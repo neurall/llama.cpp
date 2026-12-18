@@ -3466,7 +3466,12 @@ std::vector<common_speculative_type> common_speculative_types_from_gguf(const st
 
     const std::string arch = gguf_get_val_str(gguf_ctx.get(), arch_id);
     if (arch != "dflash") {
-        const uint32_t block_count = gguf_get_val_u32(gguf_ctx.get(), gguf_find_key(gguf_ctx.get(), (arch + ".block_count").c_str()));
+        // fork: a gguf without <arch>.block_count (an mmproj beside the model: arch clip) has no MTP head; reading key -1 aborted the server at start
+        const int64_t bc_id = gguf_find_key(gguf_ctx.get(), (arch + ".block_count").c_str());
+        if (bc_id < 0 || gguf_get_kv_type(gguf_ctx.get(), bc_id) != GGUF_TYPE_UINT32) {
+            return {};
+        }
+        const uint32_t block_count = gguf_get_val_u32(gguf_ctx.get(), bc_id);
 
         if (gguf_find_tensor(gguf_ctx.get(), ("blk." + std::to_string(block_count - 1) + ".nextn.eh_proj.weight").c_str()) >= 0) {
             return { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };

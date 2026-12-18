@@ -10,6 +10,10 @@
 // loaded already). With the room at its most the call was not run again: the request failed at the first trip ("Compute error"), where the same graph
 // had run a moment later. A guard trip is always run again; the guard's own count ends it.
 // (Qwen3.8 Flash Next with an MTP draft, a 3-token verify call, GGML_CUDA_LOAD_GUARD_TEST=3, 2026-11-28.)  test: tests/test-oomretry-fork.cpp
+// Smaller passes after CUDA's own memory ran out with its room at its most: only for a real failure. A guard trip is not one: the kernel's code needs the
+// same few MiB at any pass size, and the lower tokens x cells ceiling stayed for the rest of the start (Qwen3.6 16k, a 157-token call at 288 cells: every
+// later call ran in passes of 32-64 tokens, the decode chain 458 ms against 289 in one pass, 2026-12-15).
+static inline bool oom_shrinks_pass_fork(bool own, bool room, bool guard, bool splittable) { return own && !room && !guard && splittable; }
 static inline bool oom_take_back_fork(bool inst, bool own, bool room, bool shrink, bool guard, bool splittable) {
     if (!inst) { return splittable; }
     return !own || room || shrink || guard;

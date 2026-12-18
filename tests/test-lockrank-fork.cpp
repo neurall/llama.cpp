@@ -34,7 +34,17 @@ static llama_checked_mutex a5("a5_mu"), b5("b5_mu");
 static llama_checked_mutex r6("r6_mu");
 
 int main() {
+    setenv("LLAMA_LOCK_CHECK", "1", 1);   // the check is a debug switch (llama_checked_mutex::on): this test runs with it
     ggml_log_set(log_cb, nullptr);
+    {   // a try: never an edge, a mutex this thread holds is busy, a free one is taken and tracked (a lock under it records its edge)
+        static llama_checked_mutex t1("try1"), t2("try2");
+        t1.lock();
+        if (t1.try_lock()) { printf("test-lockrank-fork: FAIL: a try of a held mutex succeeded\n"); return 1; }
+        if (!t2.try_lock()) { printf("test-lockrank-fork: FAIL: a try of a free mutex failed\n"); return 1; }
+        if (llama_checked_mutex::held().n != 2) { printf("test-lockrank-fork: FAIL: a tried mutex is not tracked\n"); return 1; }
+        t2.unlock(); t1.unlock();
+        if (llama_checked_mutex::held().n != 0) { printf("test-lockrank-fork: FAIL: held list not empty after unlocks\n"); return 1; }
+    }
 
     // one order, many times, in any declaration order: quiet (b1 is declared after a1 and taken first: no order is implied by names or declarations)
     for (int i = 0; i < 3; ++i) {

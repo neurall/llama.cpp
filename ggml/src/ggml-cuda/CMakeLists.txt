@@ -111,6 +111,18 @@ if (CUDAToolkit_FOUND)
         set(CMAKE_CUDA_ARCHITECTURES ${CMAKE_CUDA_ARCHITECTURES_NATIVE})
     endif()
     message(STATUS "Using CMAKE_CUDA_ARCHITECTURES=${CMAKE_CUDA_ARCHITECTURES} CMAKE_CUDA_ARCHITECTURES_NATIVE=${CMAKE_CUDA_ARCHITECTURES_NATIVE}")
+    if (GGML_SHARED_KERNELS)   # fork: the architectures become kernel files (ggml-cuda-kernel-files); the module itself gets the small fallback only
+        set(GGML_CUDA_KF_ARCHS "${CMAKE_CUDA_ARCHITECTURES}")
+        if (GGML_CUDA_KF_ARCHS STREQUAL "all")
+            set(GGML_CUDA_KF_ARCHS "${CMAKE_CUDA_ARCHITECTURES_ALL}")         # every architecture this nvcc builds (CMake 3.23+)
+        elseif (GGML_CUDA_KF_ARCHS STREQUAL "all-major")
+            set(GGML_CUDA_KF_ARCHS "${CMAKE_CUDA_ARCHITECTURES_ALL_MAJOR}")
+        endif()
+        string(REGEX REPLACE "-(real|virtual)" "" GGML_CUDA_KF_ARCHS "${GGML_CUDA_KF_ARCHS}")
+        set(GGML_KF_ARCHS_nv "${GGML_CUDA_KF_ARCHS}" CACHE INTERNAL "the CUDA architectures of the kernel files (scripts/kernel-files.py)")
+        set(CMAKE_CUDA_ARCHITECTURES 75-virtual)
+        message(STATUS "Kernel files for ${GGML_CUDA_KF_ARCHS}; the module embeds compute_75 PTX at -O1 as the fallback")
+    endif()
 
     file(GLOB   GGML_HEADERS_CUDA "*.cuh")
     list(APPEND GGML_HEADERS_CUDA "../../include/ggml-cuda.h")
@@ -129,9 +141,33 @@ if (CUDAToolkit_FOUND)
     ggml_add_backend_library(ggml-cuda
                              ${GGML_HEADERS_CUDA}
                              ${GGML_SOURCES_CUDA}
+                             kfile-fork.cpp   # fork: kernels from nv/<arch>/<source>.fatbin beside the module
                             )
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(ggml-cuda PROPERTIES LINKER_LANGUAGE CUDA)   # fork: kfile-fork.cpp would make it a C++ link (no CUDA library folder on W10)
+    # fork: every .cu file's generated registration calls go to kfile-fork.cpp, which calls the runtime's own (kernels from kernels/nv/<arch>/*.fatbin).
+    # To the host compiler directly: nvcc drops -D of names starting with __cuda
+    set(GGML_KF_RENAMES __cudaRegisterFatBinary=ggml_kf_register_fatbin __cudaRegisterFatBinaryEnd=ggml_kf_register_fatbin_end
+              __cudaUnregisterFatBinary=ggml_kf_unregister_fatbin __cudaRegisterFunction=ggml_kf_register_function __cudaRegisterVar=ggml_kf_register_var)
+    foreach(r ${GGML_KF_RENAMES})
+        target_compile_options(ggml-cuda PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:SHELL:-Xcompiler -D${r}>")
+    endforeach()
+    if (GGML_SHARED_KERNELS)
+        set_target_properties(ggml-cuda PROPERTIES GGML_KF_ARCHS "${GGML_CUDA_KF_ARCHS}")   # fork: read by ggml-cuda-kernel-files (ggml/src/CMakeLists.txt)
+    endif()
+    include(kf-stamp.cmake)   # fork: GGML_KF_REV on kfile-fork.cpp, kf-stamp.txt
+    # fork: ccache keys on the preprocessed .cu, which does not contain the generated stub, so objects cached before the renames would come back without them.
+    # The rename list goes into every object's hash as an extra file (CCACHE_EXTRAFILES: ccache 3.x of the release image has no namespace setting, 4.x has both)
+    if (GGML_CCACHE_VARIANT STREQUAL "ccache")
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/kf-renames.txt "${GGML_KF_RENAMES}\n")
+        set_property(TARGET ggml-cuda PROPERTY RULE_LAUNCH_COMPILE "\"${CMAKE_COMMAND}\" -E env CCACHE_EXTRAFILES=${CMAKE_CURRENT_BINARY_DIR}/kf-renames.txt ccache")
+    endif()
+
+    # fork: the module's own architecture list for its ggml_backend_score (cuda-score-fork.cu), on that file only: a per-architecture
+    # module (libggml-cuda-sm86.so) is picked by the cards it runs natively
+    string(REPLACE ";" "," GGML_CUDA_ARCHS_FORK "${CMAKE_CUDA_ARCHITECTURES}")
+    set_source_files_properties(cuda-score-fork.cu PROPERTIES COMPILE_DEFINITIONS "GGML_CUDA_ARCHS_FORK=\"${GGML_CUDA_ARCHS_FORK}\"")
 
     if (GGML_CUDA_GRAPHS)
         add_compile_definitions(GGML_CUDA_USE_GRAPHS)
@@ -195,6 +231,37 @@ if (CUDAToolkit_FOUND)
     set(CUDA_CXX_FLAGS "")
 
     set(CUDA_FLAGS -use_fast_math -extended-lambda)
+    if (GGML_SHARED_KERNELS)
+        # the module sees the architecture list of a build that embeds every kernel-file architecture (a forced include):
+        # CUB's host dispatch accepts only a device code version in __CUDA_ARCH_LIST__ (an sm86 file under the PTX's 750: invalid device function),
+        # and ggml_cuda_highest_compiled_arch tunes launches by it (common.cuh: the embedded list when no kernel file serves the card).
+        # The list is redefined in the device pass too: CUB's namespace is named after it, and nvcc's host stub names the device pass's
+        # namespace (host-only list: "'_V_300403_SM_750' is not a member of 'cub'")
+        set(_kf_list "")
+        foreach (_a ${GGML_CUDA_KF_ARCHS})
+            string(REGEX MATCH "^[0-9]+" _n "${_a}")
+            math(EXPR _n "${_n} * 10")
+            list(APPEND _kf_list ${_n})
+        endforeach()
+        list(REMOVE_DUPLICATES _kf_list)
+        list(SORT _kf_list COMPARE NATURAL)
+        string(REPLACE ";" "," _kf_list "${_kf_list}")
+        string(REGEX MATCHALL "[0-9]+" _kf_embed "${CMAKE_CUDA_ARCHITECTURES}")
+        list(TRANSFORM _kf_embed APPEND 0)
+        string(REPLACE ";" "," _kf_embed "${_kf_embed}")
+        set(_kf_hdr ${CMAKE_CURRENT_BINARY_DIR}/kf-host-archs.h)
+        file(CONFIGURE OUTPUT ${_kf_hdr} CONTENT "// generated (ggml-cuda/CMakeLists.txt, GGML_SHARED_KERNELS): the module sees the kernel files' architectures\n#ifndef __CUDA_ARCH__\n#define GGML_KF_HOST_ARCH\n#define GGML_KF_EMBED_ARCH_LIST ${_kf_embed}\n#endif\n#undef __CUDA_ARCH_LIST__\n#define __CUDA_ARCH_LIST__ ${_kf_list}\n")
+        file(MD5 ${_kf_hdr} _kf_hdr_md5)
+        list(APPEND CUDA_FLAGS -DGGML_KF_HDR=${_kf_hdr_md5})   # the header's content on the command line: ccache does not see a header forced in through -Xcompiler
+        if (MSVC)
+            list(APPEND CUDA_FLAGS -Xcompiler=/FI${_kf_hdr})   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
+        else()
+            list(APPEND CUDA_FLAGS -Xcompiler=-include,${_kf_hdr})
+        endif()
+    endif()
+    if (GGML_SHARED_KERNELS AND NOT CMAKE_CUDA_FLAGS MATCHES "-Xcicc")   # libnvvm rejects an option given twice
+        list(APPEND CUDA_FLAGS -Xcicc -O1)   # fork: the fallback compiles about 6x faster; -O0 breaks __dp4a (unsupported operation)
+    endif()
 
     if (GGML_CUDA_DEBUG)
         list(APPEND CUDA_FLAGS -lineinfo)

@@ -229,6 +229,17 @@ option(GGML_VULKAN_DEBUG                    "ggml: enable Vulkan debug output"  
 option(GGML_VULKAN_MEMORY_DEBUG             "ggml: enable Vulkan memory debug output"         OFF)
 option(GGML_VULKAN_SHADER_DEBUG_INFO        "ggml: enable Vulkan shader debug info"           OFF)
 option(GGML_VULKAN_VALIDATE                 "ggml: enable Vulkan validation"                  OFF)
+# fork: GPU kernels built once as files beside the modules (kernels/nv/<arch>/*.fatbin, kernels/amd/<gfx>/*.hsaco, kernels/vk/*.spv), the same files
+# for every OS: the CUDA module embeds only a compute_75 PTX fallback, the HIP module its GPU_TARGETS, the Vulkan module no shaders; each loads the
+# files when they are present and of its own device code. Only for shared Windows/Linux builds with Python (scripts/kernel-files.py builds the CUDA/HIP
+# files); Android, Apple and static builds embed everything as upstream
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if ((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND BUILD_SHARED_LIBS AND Python3_Interpreter_FOUND)
+    set(GGML_SHARED_KERNELS_DEFAULT ON)
+else()
+    set(GGML_SHARED_KERNELS_DEFAULT OFF)
+endif()
+option(GGML_SHARED_KERNELS                  "ggml: GPU kernels as files beside the modules (kernels/nv|amd|vk), built once and shared by every OS" ${GGML_SHARED_KERNELS_DEFAULT})   # fork
 option(GGML_VULKAN_RUN_TESTS                "ggml: run Vulkan tests"                          OFF)
 set   (GGML_VULKAN_SPIRV_INCLUDE_DIR "" CACHE PATH "ggml: override the SPIRV-Headers include directory")
 option(GGML_WEBGPU                          "ggml: use WebGPU"                                OFF)

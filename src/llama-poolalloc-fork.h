@@ -604,7 +604,52 @@ template <class P> static std::vector<poolx_region> poolx_regions(const P & ap) 
     for (const auto & sg : ap.segs) {
         m.push_back({ "blocks", sg.pcls, sg.base, sg.base + (size_t) sg.n * sg.B });
     }
+    if (ap.floor_end < ap.tail_end) { m.push_back({ "ring", -1, ap.floor_end, ap.tail_end }); }
+    if (ap.vol_lo < ap.room_lo)     { m.push_back({ "tail", -1, ap.vol_lo, ap.room_lo }); }
+    if (ap.room_lo < ap.tail_real)  { m.push_back({ "room", -1, ap.room_lo, ap.tail_real }); }
     return m;
+}
+// A trial of ring floors (pricing a chunk count before it is picked: the caps, the lend potential and the slot fit read the floor): seen only by the thread that
+// runs it, through poolx_floor; every other thread reads the map's floor (the trial wrote floor_end itself, unlocked, while upload workers planned their passes
+// from it). At most one entry per card.
+struct poolx_floor_trial { const void * ap[8] = {}; size_t floor[8] = {}; int n = 0; };
+inline thread_local poolx_floor_trial t_poolx_trial;
+// every reader of a ring floor: the trial's on its own thread, else the map's
+template <class P> static size_t poolx_floor(const P & ap) {
+    const poolx_floor_trial & t = t_poolx_trial;
+    for (int i = 0; i < t.n; ++i) { if (t.ap[i] == (const void *) &ap) { return t.floor[i]; } }
+    return ap.floor_end;
+}
+// The card's region bounds behind the lend and the KV zone, the map's one record of them (user 2026-12-15: "for all actors use single global function that
+// maintains track of who owns what, in poolmap"; they were loose fields written by the tail-area shrink, the ring's chunk count, the rest ring and the build's
+// driver shortfall, each by hand, and a consumer then failed silently: qni4 12k after the shrink ran every pass on the resting ring, MoE x3):
+//   [floor_end, tail_end)   the ring reserve: the lend and the KV zone stop at floor_end; the stream writes a layer's chunk behind it (ring_n chunks a layer)
+//   [vol_lo, tail_real)     the tail area: cached experts only, no stream, lend or KV; CUDA's own memory takes [room_lo, tail_real) of it
+// tail_end == vol_lo (the ring ends where the tail area starts). One writer applies them (pool_map_set); everyone else reads.
+struct poolx_bounds { int32_t ring_n = 0; size_t floor_end = 0, tail_end = 0, vol_lo = 0, room_lo = 0, tail_real = 0; };
+// the reason a bounds record cannot be applied, nullptr when it can. R: E, gn, B, gbase (a class under the ring); S: base, n, B (a home). ring_n 0: no ring
+// (staging), the floor is only checked for order and block edge. The KV zone is not checked against the floor: a call's chunk count lowers the floor before
+// the call's layout moves the zone in front of it (kv_layout places it in [lo, floor_end)), and until then the gate (poolx_gate_kind) refuses every expert
+// write into the zone; refusing the floor there sent request 2 after a long request 1 to the resting ring
+template <class R, class S> static const char * poolx_bounds_check(const std::vector<R> & rcls, const std::vector<S> & segs, const poolx_bounds & b) {
+    if (b.floor_end > b.tail_end)                          { return "the ring's floor lies behind its end"; }
+    if (b.tail_end != b.vol_lo)                            { return "the ring does not end where the tail area starts"; }
+    if (b.vol_lo > b.room_lo || b.room_lo > b.tail_real)   { return "the tail area's start, CUDA's room and the pool's end are out of order"; }
+    for (const auto & sg : segs) {
+        if (sg.B > 0 && b.floor_end > sg.base && b.floor_end < sg.base + (size_t) sg.n * sg.B && (b.floor_end - sg.base) % sg.B != 0) { return "the floor is not on a block edge of its home"; }
+    }
+    if (b.ring_n <= 0) { return nullptr; }
+    for (const auto & rc : rcls) {
+        const int32_t lo = b.floor_end > rc.gbase ? (int32_t) ((b.floor_end - rc.gbase + rc.B - 1) / rc.B) : 0;
+        if (poolx_ring_end(rc.gbase, rc.B, b.tail_end, rc.gn) - lo < (rc.E + b.ring_n - 1) / b.ring_n) { return "a class holds less than one chunk of a layer between the floor and the tail area"; }
+    }
+    return nullptr;
+}
+// what follows from a bounds record for one class (the only place these are derived): the ring's last block (in front of the tail area) and the stream's upload
+// area start behind the floor (cs_tail_lo; none for a class without a layer on the card)
+template <class R> static int32_t poolx_bounds_ring_hi(const R & rc, const poolx_bounds & b) { return poolx_ring_end(rc.gbase, rc.B, b.tail_end, rc.gn); }
+template <class R> static int32_t poolx_bounds_tail_lo(const R & rc, const poolx_bounds & b) {
+    return rc.members == 0 ? INT32_MAX : b.floor_end > rc.gbase ? (int32_t) std::min<size_t>((size_t) rc.gn, (b.floor_end - rc.gbase + rc.B - 1) / rc.B) : 0;
 }
 // The gate every write into an expert block consults first: nullptr when [lo, hi) is clear, else "zone" (and the region in *rlo / *rhi). No allocation.
 template <class P> static const char * poolx_gate_kind(const P & ap, size_t lo, size_t hi, size_t * rlo, size_t * rhi) {
@@ -614,6 +659,44 @@ template <class P> static const char * poolx_gate_kind(const P & ap, size_t lo, 
     const size_t r0 = std::min(ap.room_lo, ap.room_lo_want);
     if (ap.room_max > 0 && r0 < ap.tail_real && lo < ap.tail_real && hi > r0) { *rlo = r0; *rhi = ap.tail_real; return "room"; }
     return nullptr;
+}
+
+// The gate's inputs as the upload workers read them, without a lock (ThreadSanitizer, tsan_preheat 2026-12-15: pool_gate read kv_start, room_lo and tail_real
+// while the decode thread's kv_zone_commit and room_lend wrote them). The map's writers, all on the decode thread (pool_map_write_locked, kv_zone_commit,
+// room_ask, room_apply, room_shrink, the build), publish after each change; a reader takes a consistent copy (a sequence lock: an odd count is a write under
+// way, a count that moved while it read means read again). An upload pays a few loads; a write, two stores more.
+struct poolx_gate_snap { size_t kv_start = 0, kv_fixed = 0, kv_h = 0, kv_row = 0, room_lo = 0, room_lo_want = 0, room_max = 0, tail_real = 0; };
+struct poolx_gate_view {
+    std::atomic<uint32_t> seq{0};
+    std::atomic<size_t>   v[8] = {};
+    poolx_gate_view() = default;
+    poolx_gate_view(const poolx_gate_view & o) { copy_from(o); }   // the pools' vector grows only while it is built, before any upload
+    poolx_gate_view & operator=(const poolx_gate_view & o) { copy_from(o); return *this; }
+    void copy_from(const poolx_gate_view & o) {
+        seq.store(o.seq.load(std::memory_order_relaxed) & ~1u, std::memory_order_relaxed);
+        for (int i = 0; i < 8; ++i) { v[i].store(o.v[i].load(std::memory_order_relaxed), std::memory_order_relaxed); }
+    }
+};
+template <class P> static void poolx_gate_publish(poolx_gate_view & g, const P & ap) {
+    const size_t x[8] = { ap.kv_start, ap.kv_fixed, ap.kv_h, ap.kv_row, ap.room_lo, ap.room_lo_want, ap.room_max, ap.tail_real };
+    const uint32_t s = g.seq.load(std::memory_order_relaxed);
+    g.seq.store(s + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    for (int i = 0; i < 8; ++i) { g.v[i].store(x[i], std::memory_order_relaxed); }
+    g.seq.store(s + 2, std::memory_order_release);
+}
+static inline poolx_gate_snap poolx_gate_read(const poolx_gate_view & g) {
+    for (;;) {
+        const uint32_t s0 = g.seq.load(std::memory_order_acquire);
+        size_t x[8];
+        for (int i = 0; i < 8; ++i) { x[i] = g.v[i].load(std::memory_order_relaxed); }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (!(s0 & 1u) && g.seq.load(std::memory_order_relaxed) == s0) {
+            poolx_gate_snap r;
+            r.kv_start = x[0]; r.kv_fixed = x[1]; r.kv_h = x[2]; r.kv_row = x[3]; r.room_lo = x[4]; r.room_lo_want = x[5]; r.room_max = x[6]; r.tail_real = x[7];
+            return r;
+        }
+    }
 }
 
 // ---- range use counts -------------------------------------------------------------------------------------------------------------------------

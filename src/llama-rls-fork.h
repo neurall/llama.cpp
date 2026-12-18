@@ -297,6 +297,8 @@ struct dsf_call {
     int seen_before = 0;                  // calls of one pass in this size class (dsf_size_class) decided before in this process
     bool blocks = false;                  // the hand-offs block the host (the start's copy probe): the ratio is a measured cost, above 1 too (dsf_prior_ratio)
     bool ranges = true;                   // the model has a token-range graph (mirror copies): without it the split shortens no compute and is never a trial
+    double u_share = 1.0;                 // the expert card's share of a pass's expert upload U: a split pass takes at least u_share x U (1: the dense split
+                                          // alone, every expert on the expert card; 1 - the helpers' share with experts on them; 0: no floor)
 };
 struct dsf_pick_out {
     int choice = 0, np = 0;               // 0 one card, 1 the split; the passes priced
@@ -315,11 +317,17 @@ static inline double dsf_prior_ratio(double c_split, double c_one, bool blocks, 
     return blocks ? c_split / c_one : std::min(1.0, c_split / c_one);
 }
 static inline int dsf_size_class(int64_t n_tokens) { return (int) std::floor(4.0 * std::log2((double) std::max<int64_t>(1, n_tokens))); }   // a quarter octave
+// The least pass the dense split runs (llama_dsplit_decide_fork weighs only passes of this many tokens and up; a shorter one runs on the decode or prompt chain)
+static constexpr int64_t DSF_LEAST_SPLIT_T = 64;
 static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, const dsf_call & c) {
     dsf_pick_out o;
     const double sd2 = RLS_SPLIT_ONE_SDLOG * RLS_SPLIT_ONE_SDLOG;
     double m1 = 0.0, v1s = 0.0, m2 = 0.0, v2s = 0.0;
     for (const dsf_arm_pass & p : passes) {
+        // a later pass the split never runs (the server's last call of a few tokens) costs the same on either arm: priced on both, the split's model, far
+        // below its samples there, made it the cheaper one and flipped the call (GLM 3.0 270-token call: this pass one card 4.36 s, split 5.33, call "1.02 s
+        // for the split" over 2 passes; split picked, 4.3-4.5 s, 417-595 ms lost on the 140-270 token calls of the rotation)
+        if (o.np > 0 && p.T < (double) DSF_LEAST_SPLIT_T) { continue; }
         double mu1 = p.mu1, v1 = p.v1, mu2 = p.mu2, v2 = p.v2;
         // MiMo 12k relcand2: one card measured 11.98 +- 0.76 s, the cap made it 11.97 +- 4.31, nothing was known, and the wide one card won a trial every request; the split (9 s) never ran.
         // So the cap is for an arm never measured (n1 0), not one measured once (rls_known wants more). One card never measured here: the moe-cache's cold prior (MiMo 3k,
@@ -341,6 +349,11 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
         // the mirror of the split's prior: a split measured against a one card never measured, its bench figure counts neither the hand-offs nor the other card's layers
         // (GLM 3.0 12k, first request: split 6.46 s measured, one card 4.90 +- 1.76 from the bench, picked, took 9.4 s)
         if (!p.kn1 && p.n1 == 0 && !c.split_prior && mu2 / c.ratio > mu1) { mu1 = std::max(p.U, mu2 / c.ratio); v1 = mu1 * mu1 * sd2; }
+        // The split's learned model has no floor of its own: fit from a few pass sizes, its fixed part trades against the upload's coefficient (Hy4 12k,
+        // planner_guardpass 2026-12-15: -1.48 s and 1.28 x U from passes of 299-3588 tokens), and far below its samples it priced a 64-token split pass at
+        // 0.27 s against an upload of 1.3 s, a 4-token pass below 0. The split leaves the upload as it is (the experts stay on the expert card): at least U
+        // (after the mirror above, which reads the split's model, not this floor).
+        mu2 = std::max(mu2, c.u_share * p.U);
         // the passes measured at this size price the pass where each arm ran twice or more here (two samples: the user's denoise rule, rls_known): the models fit
         // every size at once and miss at some (qn1m 3536 tokens, crossover audit X4: the split's model said 2.06 s, the split measured 2.55 s at this size and
         // took 2.71, one card measured 2.17); one sample of an arm stays with its model (qni3 2442: the split measured once at 1253 t/s, ran at 2025)

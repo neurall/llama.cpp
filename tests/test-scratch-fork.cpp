@@ -23,25 +23,27 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <functional>
+#include <thread>
 #include <vector>
 
 using scratch_t = size_t (*)(int, ggml_backend_buffer_t, size_t, size_t, ggml_backend_t);   // device, region buffer, offset in it, capacity, the backend the region serves (nullptr: any)
 using node_t    = size_t (*)(int, const ggml_tensor *);
 using nodes_t   = size_t (*)(int, const ggml_tensor * const *, int);
 static scratch_t scratch_fn = nullptr;
-static ggml_backend_t g_owner = nullptr;   // run_op lends the region to this backend instead of the one running the op (the owner case)
+static thread_local ggml_backend_t g_owner = nullptr;   // run_op lends the region to this backend instead of the one running the op (the owner case)
 static node_t    node_fn    = nullptr;
 static nodes_t   nodes_fn   = nullptr;
 
-static int n_failed = 0, n_run = 0, n_skipped = 0;
+static std::atomic<int> n_failed{0}, n_run{0}, n_skipped{0};   // the cards run side by side, a thread each
 
 // the pool asks the scheduler for the most scratch the nodes of a card take; the scheduler keeps each split's value until it splits again (ggml-backend.cpp)
 GGML_API size_t ggml_backend_sched_node_max_dev(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t (*fn)(void * user, struct ggml_tensor * const * nodes, int n),
         size_t (*copy_fn)(ggml_backend_t src_backend, ggml_backend_t dst_backend, const struct ggml_tensor * src, const struct ggml_tensor * dst), void * user);
 using copy_t = size_t (*)(ggml_backend_t, ggml_backend_t, const ggml_tensor *, const ggml_tensor *);
 static copy_t copy_fn = nullptr;
-static int n_asked = 0;
+static thread_local int n_asked = 0;
 static size_t count_nodes_fn(void * user, struct ggml_tensor * const * nodes, int n) {
     n_asked++;
     return nodes_fn(*(const int *) user, nodes, n);
@@ -106,15 +108,18 @@ int main(int argc, char ** argv) {
     const int64_t tokens[] = { 1, 2, 4, 8, 17, 64, 130, 512, 2049 };   // decode batches to a prompt pass: every MUL_MAT_ID path
     const int64_t cols[]   = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 256, 512, 1000, 2049 };   // around every dense kernel switch
 
+    // every card in its own thread: the ops wait on the card, so one after the other the test took minutes at half a core (user 2026-12-18)
+    std::vector<std::thread> card_threads;
     for (size_t d = 0; d < ggml_backend_reg_dev_count(reg); ++d) {
         if (only >= 0 && (int) d != only) { continue; }
+        card_threads.emplace_back([&, d]() {
         ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, d);
         ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
-        if (!be) { continue; }
+        if (!be) { return; }
         // the region the pool would lend: big enough for every case, so nothing spills (the high-water mark counts what was asked for anyway)
         const size_t cap = (size_t) 3 << 30;
         ggml_backend_buffer_t region = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), cap);
-        if (!region) { printf("card %zu: no memory for the scratch region, skipped\n", d); ggml_backend_free(be); continue; }
+        if (!region) { printf("card %zu: no memory for the scratch region, skipped\n", d); ggml_backend_free(be); return; }
         printf("Testing the scratch the matmuls take against what is computed, card %zu %s:\n", d, ggml_backend_dev_name(dev));
         int bad_card = 0;
         char what[256];
@@ -436,7 +441,9 @@ int main(int argc, char ** argv) {
         ggml_backend_buffer_free(region);
         ggml_backend_free(be);
         printf("  card %zu: %s\n", d, bad_card ? "FAILED" : "OK");
+        });
     }
+    for (std::thread & t : card_threads) { t.join(); }
     // the scheduler's input copies between cards: a gappy view on card 0 (1 KB of every 4 KB row, like a layer's K inside the token-major KV record) read by a
     // node on card 1 is gathered into a compact block on card 0 first (ggml_backend_cuda_cpy_tensor_async). Card 0 runs no op, so what it took is that block;
     // the scheduler must compute the same for card 0, and nothing for card 1 (its copy of a compact view takes nothing).
@@ -489,6 +496,6 @@ int main(int argc, char ** argv) {
         for (int c = 0; c < 2; ++c) { ggml_backend_buffer_free(rg[c]); }
         for (ggml_backend_t b : bk) { ggml_backend_free(b); }
     }
-    printf("test-scratch-fork: %d cases run, %d skipped, %d failed\n", n_run, n_skipped, n_failed);
+    printf("test-scratch-fork: %d cases run, %d skipped, %d failed\n", n_run.load(), n_skipped.load(), n_failed.load());
     return n_failed ? 1 : 0;
 }

@@ -71,6 +71,7 @@ if (Vulkan_FOUND)
                              ggml-vulkan-push-constants.h
                              ggml-vulkan-common.h
                              ggml-vulkan-buffers.cpp
+                             vk-kfile-fork.cpp
                              ggml-vulkan-comm.cpp
                              ggml-vulkan-debug.cpp
                             )
@@ -247,6 +248,13 @@ if (Vulkan_FOUND)
     )
     target_sources(ggml-vulkan PRIVATE ${_ggml_vk_header})
 
+    # fork: shaders compiled already (kernels/vk of the Linux build) are read from this folder, not compiled again (the Windows cross build, run.py xwin)
+    set(GGML_VULKAN_KERNEL_SPV_DIR "" CACHE PATH "ggml: folder of compiled shaders (<name>.spv) the kernel-file build takes instead of running glslc")
+    set(_ggml_vk_spv_args "")
+    if (GGML_SHARED_KERNELS AND GGML_VULKAN_KERNEL_SPV_DIR)
+        set(_ggml_vk_spv_args --spv-dir ${GGML_VULKAN_KERNEL_SPV_DIR})
+    endif()
+
     foreach (file_full ${_ggml_vk_shader_files})
         get_filename_component(file ${file_full} NAME)
         set (_ggml_vk_target_cpp "${CMAKE_CURRENT_BINARY_DIR}/${file}.cpp")
@@ -260,6 +268,8 @@ if (Vulkan_FOUND)
                 --output-dir ${_ggml_vk_output_dir}
                 --target-hpp ${_ggml_vk_header}
                 --target-cpp ${_ggml_vk_target_cpp}
+                $<$<BOOL:${GGML_SHARED_KERNELS}>:--kernel-files>
+                ${_ggml_vk_spv_args}
             DEPENDS ${file_full}
                     ${_ggml_vk_shaders_gen_sources}
                     vulkan-shaders-gen
@@ -268,6 +278,17 @@ if (Vulkan_FOUND)
         target_sources(ggml-vulkan PRIVATE ${_ggml_vk_target_cpp})
         list(APPEND _ggml_vk_generated_shader_files ${_ggml_vk_target_cpp})
     endforeach()
+
+    # fork: the shaders beside the module (kernels/vk), where the loader reads them (vk-kfile-fork.cpp): the build tree runs as the release does
+    if (GGML_SHARED_KERNELS)
+        set(_ggml_vk_spv_src ${_ggml_vk_output_dir})
+        if (GGML_VULKAN_KERNEL_SPV_DIR)
+            set(_ggml_vk_spv_src ${GGML_VULKAN_KERNEL_SPV_DIR})
+        endif()
+        add_custom_command(TARGET ggml-vulkan POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory ${_ggml_vk_spv_src} $<TARGET_FILE_DIR:ggml-vulkan>/kernels/vk
+            COMMENT "Vulkan shaders to kernels/vk")
+    endif()
 
     source_group("Vulkan shaders" FILES ${_ggml_vk_shader_files})
     source_group("Generated Vulkan shaders" FILES ${_ggml_vk_generated_shader_files})

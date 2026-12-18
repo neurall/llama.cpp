@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #if defined(__linux__)
 #ifdef __linux__
 #include <execinfo.h>
@@ -489,7 +490,14 @@ static void ggml_cuda_probe_child() {
     std::_Exit(0);
 }
 
+#if !defined(GGML_USE_MUSA)
+extern "C" void ggml_kf_flush_fork();   // kfile-fork.cpp: registers the .cu files' kernels from the kernel folders of the cards present
+#endif
+
 static ggml_cuda_device_info ggml_cuda_init() {
+#if !defined(GGML_USE_MUSA)
+    ggml_kf_flush_fork();
+#endif
     // fork: ggml-base and this backend must agree on the tbq3_0 block (QK_TBQ3_FORK, cmake GGML_TBQ3_QK), else the blocks are read at the wrong size
     GGML_ASSERT(ggml_blck_size(GGML_TYPE_TBQ3_0) == QK_TBQ3_0 && ggml_type_size(GGML_TYPE_TBQ3_0) == sizeof(block_tbq3_0));
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
@@ -1704,9 +1712,12 @@ static void ggml_cuda_dma(cudaStream_t stream, int device, const void * dst, siz
                    "CUDA (whoever queued it missed the room's take)", bytes, name ? name : "?", device, at / 1048576.0);
     }
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    if (ggml_backend_dma_hook_fork() != nullptr) {
+    if (const auto hook = ggml_backend_dma_hook_fork()) {
         auto * r = new ggml_cuda_dma_rec{ device, dst, bytes, {} };
         snprintf(r->who, sizeof(r->who), "%.48s queued %lld ptr %p", name ? name : "", (long long) ggml_time_us(), dst);
+        // done 2: the queuing thread itself (the begin and end calls run on CUDA's callback thread): the ledger charges the copy to who queued it, so a graph's own
+        // input copies and fills are told apart from another thread's writes into its bytes (pool_ledger.py --races, 2026-12-17)
+        hook(device, dst, bytes, r->who, 2);
         CUDA_CHECK(cudaLaunchHostFunc(stream, ggml_cuda_dma_begin_cb, r));
         copy();
         CUDA_CHECK(cudaLaunchHostFunc(stream, ggml_cuda_dma_end_cb, r));
@@ -2870,11 +2881,11 @@ static void * ggml_cuda_heap_pinned(size_t size) {
 #endif
 }
 // ggml-malloc-track-fork.cpp (no header edit): the ledger of memory outside the RAM pool (ggml-outside-fork.h) is told what no hook sees
-extern "C" GGML_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
-extern "C" GGML_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
-extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);               // ggml-backend.cpp: the RAM pool gives a kept allocation's bytes first
-extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory the driver maps (marked whatever the size)
-extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
+GGML_FORK_API void ggml_pheap_outside_note_fork(void * p, size_t bytes);   // the driver's pinned pages; bytes 0: freed
+GGML_FORK_API void ggml_pheap_lent_fork(bool on);                          // this thread's next allocations were asked of the RAM pool first
+GGML_FORK_API bool ggml_backend_host_ask_fork(size_t size);               // ggml-backend.cpp: the RAM pool gives a kept allocation's bytes first
+GGML_FORK_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory the driver maps (marked whatever the size)
+GGML_FORK_API size_t ggml_backend_host_over_floor_fork(void);   // ggml-backend.cpp: RAM available over the floor (SIZE_MAX: nobody tracks it)
 // fork: mapped pinned host memory outside any buffer (a bell, a ring, a request slot, a staging block): the one place cudaHostAlloc is called for it. The RAM
 // pool is asked for its bytes first (the part the RAM over the floor does not cover) and the driver's mapping counts inside the pool's account whatever its
 // size (bug-log 40: each such site had a reason of its own to pass the pool by, "small" or "fixed by the cards", and the driver maps 2 MiB for a record of
@@ -5681,7 +5692,7 @@ static bool ggml_cuda_xstage_on() {
     return on;
 }
 
-extern "C" GGML_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
+GGML_FORK_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
 
 // one piece through one ring slot; false: no pinned memory for the block
 static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
@@ -5808,9 +5819,9 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
 // fork: a big tensor crosses in pieces through the ring when a new pin would take more than the RAM allows (bug-log #470; the rule and its reasons:
 // xstage-piece-fork.h). Each slot waits only for its own previous piece, so a piece's upload overlaps the next one's download.
 #include "xstage-piece-fork.h"
-extern "C" GGML_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.cpp: the RAM pool's largest block (0: no pool)
-extern "C" GGML_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok);   // ggml-backend.cpp: per-request counters
-extern "C" GGML_API int  ggml_xstage_trace_fork(void);                                                    // ggml-backend.cpp: -dbg trace (log letter h)
+GGML_FORK_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.cpp: the RAM pool's largest block (0: no pool)
+GGML_FORK_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok);   // ggml-backend.cpp: per-request counters
+GGML_FORK_API int  ggml_xstage_trace_fork(void);                                                    // ggml-backend.cpp: -dbg trace (log letter h)
 // false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
 static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
     size_t piece = n;
@@ -7419,6 +7430,8 @@ static int ggml_backend_cuda_last_oom_fork(int * device, size_t * bytes, double 
 // or its capture), so before such a graph a card with the fork's room must have room for a kernel's code: else the out-of-memory comes now, before any of the
 // graph runs or loads, and libllama grows CUDA's room and runs the call again (fit = -1, CUDA's own memory). libllama keeps 64 MiB free after a give-back, so
 // this rarely trips. After 4 trips in a row without room (the room at its most) the graph runs as before.
+#include "load-guard-fork.h"
+extern "C" int ggml_backend_sched_gpu_ran_fork(void);   // ggml-backend.cpp: the non-CPU splits of the running compute that were issued
 static constexpr size_t GGML_CUDA_LOAD_ROOM_FORK = (size_t) 16 << 20;
 static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgraph) {
     if (!g_cuda_room_on_fork[device].load(std::memory_order_relaxed)) {
@@ -7445,9 +7458,10 @@ static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgr
         g_cuda_load_trips_fork[device] = 0;
         return;
     }
-    if (g_cuda_load_trips_fork[device].fetch_add(1) >= 4) {
-        return;
+    if (!ggml_cuda_load_guard_trips(f, GGML_CUDA_LOAD_ROOM_FORK, g_cuda_load_trips_fork[device].load(), ggml_backend_sched_gpu_ran_fork())) {
+        return;   // a split of this call ran already (it cannot be taken back as never run), or the fourth trip in a row
     }
+    g_cuda_load_trips_fork[device].fetch_add(1);
     GGML_LOG_WARN("%s: CUDA%d has %zu MiB free, under the %zu MiB a kernel loaded on its first use may need: CUDA's room grows before this graph runs\n", __func__,
         device, f >> 20, GGML_CUDA_LOAD_ROOM_FORK >> 20);
     throw ggml_cuda_oom{device, 0, "room for a kernel loaded on its first use", -2.0};   // -2: nothing of this graph ran (llama_context::decode takes the call back as never run)
@@ -7549,6 +7563,18 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
                 "this graph runs without a CUDA graph from now on (third failure)" : "this call runs without it, CUDA's room grows and it is captured again at its next call");
         g_cuda_last_oom = e;   // counted all the same: libllama stores the VRAM need for the next start (llama_moe_cache_vram_oom_fork)
         g_cuda_oom_count.fetch_add(1);
+#ifdef USE_CUDA_GRAPH
+        {   // fork: the other shapes' executables give their memory back (each lives 10 s after its last use; the planner's rotation makes a new shape
+            // every few calls: Inkling-2-Mini CUDA1 2026-12-15, CUDA's memory outside the pool 6 -> 248 MiB in 13 calls, 967 failed instantiations, then a
+            // kernel load failed and the request with it). Their shapes are captured again when they come back.
+            CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
+            size_t dropped = 0;
+            for (auto it = cuda_ctx->cuda_graphs.begin(); it != cuda_ctx->cuda_graphs.end(); ) {
+                if (it->first != graph_key) { it = cuda_ctx->cuda_graphs.erase(it); ++dropped; } else { ++it; }
+            }
+            if (dropped > 0) { GGML_LOG_WARN("%s: dropped %zu cached CUDA graphs of other shapes on device %d to give their memory back\n", __func__, dropped, cuda_ctx->device); }
+        }
+#endif
         try {
             ggml_cuda_graph_evaluate_and_capture(cuda_ctx, cgraph, false, false, graph_key);
         } catch (const ggml_cuda_oom & e2) {
@@ -8448,6 +8474,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_F16:
                     case GGML_TYPE_Q1_0:
                     case GGML_TYPE_Q2_0:
+                    case GGML_TYPE_PTQ1_0:
                     case GGML_TYPE_Q4_0:
                     case GGML_TYPE_Q4_1:
                     case GGML_TYPE_Q5_0:
@@ -8488,6 +8515,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                     case GGML_TYPE_I32:
                     case GGML_TYPE_Q1_0:
                     case GGML_TYPE_Q2_0:
+                    case GGML_TYPE_PTQ1_0:
                     case GGML_TYPE_Q4_0:
                     case GGML_TYPE_Q4_1:
                     case GGML_TYPE_Q5_0:

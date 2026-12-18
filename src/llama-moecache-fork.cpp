@@ -1,12 +1,16 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #if defined(__linux__)
 #include <malloc.h>
 #endif
+#include "llama-ramprobe-fork.h"
 #include "llama-idring-fork.h"
 #include "llama-fork.h"   // fork API
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
 #include "llama-kvborder-fork.h"
 #include "llama-misssplit-fork.h"
+#include "llama-csmarker-fork.h"
+#include "../ggml/src/ggml-splithead-fork.h"
 #include "../ggml/src/ggml-sim-fork.h"
 #include <array>
 #include <bitset>
@@ -29,9 +33,11 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include "llama-gpu-probe-fork.h"
 #include "llama-moestate-fork.h"
 #include "llama-lockrank-fork.h"
+#include "llama-relaxed-fork.h"
 #include "llama-dsplit-fork.h"
 #include "llama-rls-fork.h"   // the planner's estimator (one RLS per prompt path)
 #include "llama-estimate-fork.h"   // the planner's strategy estimators: metrics in, time per token out
+#include "llama-ppreplay-fork.h"   // pp_up_of, the PPDI replay record
 #include "llama-hostsync-fork.h"   // the host waits a prompt call's path takes (pp_host_syncs)
 #include "llama-splitplan-fork.h"  // the dense split's pure rules (llama_dsplit_may_take_call_fork)
 #include "llama-moe-fetchlist-fork.h"   // the predictor's ordered fetch list (decode and prompt passes)
@@ -388,7 +394,10 @@ struct moe_cache {
     bool     boot_done = false;    // a prompt batch was seen: the admit boot is over
     uint64_t boot_from = 0;        // the admit boot window counts from here (the start of the process: a cold cache; a prompt batch fills the cache by adoption and does not restart it, GLM pf12k decode -5%)
 
-    std::mutex mtx; // guards pending lists + clock (observe runs during graph exec)
+    // the cache's state lock and (below) its upload queue's lock: checked mutexes (llama-lockrank-fork.h), the order is the state lock first, the queue lock
+    // last (a leaf: nothing is locked under it). TSan 2026-12-15 (tsan_preheat): kv_blocks_apply, copyout_verify, room_settle, the alias's drop, pp_settle and
+    // the step's publish took the queue lock first, the step's job pushes under the state lock the other way round: a cycle two threads can deadlock on.
+    llama_checked_mutex mtx { "moe-cache state" }; // guards pending lists + clock (observe runs during graph exec)
 
     std::vector<layer_state> layers;
     std::vector<int> slot_owner;   // per model layer slot: the slot whose cache layer holds its experts (itself, an earlier slot in a looped model, -1 none)
@@ -506,12 +515,15 @@ struct moe_cache {
         size_t                span_full = 0;    // the lend's reach without a KV zone
         size_t                kv_row   = 0;     // bytes of one combined cell (the sum of the growing records' rows)
         size_t                kv_fixed = 0;     // bytes of the fixed records (fewer cells than the largest record, e.g. MiMo's sliding-window cache: laid out at full size, first in the zone)
+        poolx_gate_view       gate;             // what pool_gate reads, published by the writers of the fields below (llama-poolalloc-fork.h)
         size_t                kv_start = 0;     // where the zone starts (the lend's reach): moves only when a graph needs more lend than ever before
         size_t                kv_h     = 0;     // cells the zone backs (the horizon)
         size_t                kv_step  = 10240; // horizon step (from the layer pattern, llama_kv_cache)
         size_t                kv_zhi   = 0, kv_last_cells = 0;   // the zeroed pad window ends here; the cells at the last zeroing
         std::map<int32_t, size_t> need_tok;     // the most a graph of n tokens borrowed from the start of the buffer (graph + scratch + staging slots)
         std::map<int32_t, uint32_t> need_out;   // the output rows (logits) that pass held when its size was measured (need_for_call)
+        std::map<int32_t, double> need_room;    // the room that graph had (lend potential at its cells less the copies and the draft): the conditions it ran under
+        std::map<int32_t, size_t> need_base;    // what lay in front of that graph (base_off: the dense split's copies), left out by the pass cap (ppx_own_bytes)
         std::map<int32_t, size_t> need_cells;   // the cells in use when that most was measured (the graph's inputs grow with them: need_at_cells)
         std::set<int32_t>     need_est;         // the sizes of need_tok that are start-up estimates (measure-only reserves), not graphs that ran: a lend replaces them
         std::pair<uint32_t, size_t> ahead { 0, 0 };   // the pipeline: the lend a pass of .first tokens needs at the call's last cells (llama_moe_cache_call_lend_fork)
@@ -625,8 +637,8 @@ struct moe_cache {
     // thread; the new table mapping is only published at a later step() once
     // the upload has completed, so a running graph never reads a torn slot
     std::vector<std::thread> workers;
-    std::mutex               wmtx;
-    std::condition_variable  wcv;
+    llama_checked_mutex      wmtx { "moe-cache upload queue" };   // the queue's lock: a leaf, taken last (see mtx)
+    std::condition_variable_any wcv;   // waits on wmtx (a checked mutex: _any)
     std::deque<upload_job>   todo;
     uint32_t                 hpend_seen = ~0u;   // g_hpend_gen the layers' src_ready were last set at (wmtx)
     std::vector<int>         worker_link; // worker -> upload link it serves (layer_state::link), -1: all
@@ -676,7 +688,8 @@ struct moe_cache {
     std::vector<uint8_t>     cs_mix;   // per entry of cs_order: 0, 1 the prompt mix's home (computes what its blocks hold, copies nothing), 2 its shadow on the fastest link's card (the rest)
     bool                     cs_masked = false;   // a pass of this call masked device tables to their range: the call's end writes every layer's table again
     uint64_t                 cs_n_direct = 0, cs_n_map = 0;   // the pass so far: slices the RAM pool refused, read O_DIRECT into a pinned slot; slices copied from the mapping (should stay 0)
-    uint64_t                 cs_n_up = 0, cs_n_free = 0, cs_n_done = 0, cs_n_cold = 0, cs_n_ahead = 0, cs_n_cp = 0, cs_n_hook = 0, cs_n_claim = 0, cs_n_claim_fut = 0, cs_n_busy = 0;   // the pass so far: experts uploaded, their blocks were free/empty, of computed layers (cold: streamed this pass), of layers ahead; copies
+    uint64_t                 cs_n_up = 0, cs_n_free = 0, cs_n_done = 0, cs_n_cold = 0, cs_n_ahead = 0, cs_n_hook = 0, cs_n_claim = 0, cs_n_claim_fut = 0, cs_n_busy = 0;   // the pass so far: experts uploaded, their blocks were free/empty, of computed layers (cold: streamed this pass), of layers ahead; copies
+    relaxed_fork<uint64_t>   cs_n_cp;        // the pass so far: copies, counted by every upload worker
     uint64_t                 cs_n_hot = 0;   // the pass so far: decode-hot experts the stream evicted or claimed over anyway (ring keep-hot: only for the entry needed now)
     uint64_t                 cs_n_up_loop = 0, cs_n_loop_ent = 0;   // the pass so far: experts streamed into the shadow entries of looped layers' later runs, and those entries
     uint64_t                 cs_n_lost = 0;  // the pass so far: blocks taken over an expert the cache held before the pass with decode value (poolx_ring_lost; claims: its bytes)
@@ -700,13 +713,13 @@ struct moe_cache {
     uint64_t                 n_reheat = 0;          // experts queued by reheat_free_blocks, all prompts
     int64_t                  fill_from = -1;        // decode step at which the last prompt was over (pool_fill_log follows the refill), -1: not watching
     int64_t                  fill_t0   = 0;
-    std::condition_variable  dcv;           // signalled when a job lands in done
+    std::condition_variable_any dcv;        // signalled when a job lands in done (waits on wmtx)
 
-    // swap cost accounting (guarded by wmtx for the upload side)
-    double   upload_us    = 0;  // EMA of one expert upload (up+gate+down)
-    uint64_t n_uploads    = 0;
-    double   link_us[MAX_LINKS] = {}; // same, per upload link: [0] fastest GPU, [1] slower ones (layer_state::slow)
-    uint64_t n_link[MAX_LINKS] = {};
+    // swap cost accounting (written under wmtx by the upload side, read without it: relaxed_fork)
+    relaxed_fork<double>   upload_us;           // EMA of one expert upload (up+gate+down)
+    relaxed_fork<uint64_t> n_uploads;
+    relaxed_fork<double>   link_us[MAX_LINKS];  // same, per upload link: [0] fastest GPU, [1] slower ones (layer_state::slow)
+    relaxed_fork<uint64_t> n_link[MAX_LINKS];
     int64_t  last_step_us = 0;
     double   step_us_busy = 0;  // EMA of token time while uploads were in flight
     double   step_us_idle = 0;  // EMA of token time with no uploads in flight
@@ -714,8 +727,8 @@ struct moe_cache {
     int      last_budget  = 0;
     int      last_margin  = 0;
     int      link_margin[MAX_LINKS] = {}; // pay-back margin per upload link
-    double   read_link[MAX_LINKS] = {};     // EMA of the read part of one upload, per link
-    double   copy_link[MAX_LINKS] = {};     // EMA of the PCIe copy part, per link
+    relaxed_fork<double> read_link[MAX_LINKS];   // EMA of the read part of one upload, per link
+    relaxed_fork<double> copy_link[MAX_LINKS];   // EMA of the PCIe copy part, per link
     // DDR4 phases: the CPU computing uncached experts (ggml moe phase callback)
     // stream self-tuning per link (AUTO): extra lead in layers, candidates per layer, off; window counters
     int                  lead_extra[MAX_LINKS] = {};
@@ -751,12 +764,12 @@ struct moe_cache {
     std::atomic<int64_t> busy_t0{0};
     std::atomic<int64_t> busy_us{0};      // total busy time
     std::atomic<int64_t> busy_n{0};       // busy phases
-    uint64_t up_overlap = 0;              // uploads that ran while the CPU was busy (at start or end)
+    relaxed_fork<uint64_t> up_overlap;    // uploads that ran while the CPU was busy (at start or end)
     std::atomic<int64_t> gate_wait_us{0}; // time workers waited for the CPU phase to end (GATE=1)
     int64_t  seg_gate_us = 0;
     int64_t  seg_busy_us = 0, seg_busy_n = 0; uint64_t seg_overlap = 0, seg_up2 = 0, seg_steps2 = 0; int64_t seg_t0 = 0;
-    double   gbs_all      = 0;            // EMA of upload throughput, GB/s (expert sizes differ per layer, times don't compare)
-    double   gbs_link[MAX_LINKS] = {};     // same, per link
+    relaxed_fork<double> gbs_all;               // EMA of upload throughput, GB/s (expert sizes differ per layer, times don't compare)
+    relaxed_fork<double> gbs_link[MAX_LINKS];   // same, per link (written under wmtx, read by the planner without it)
     // the decode ledger per link (user 2026-12-03: decode uses part of the link, background uploads get the rest less a reserve): bytes of the running 100 ms
     // window, decode's own upload rate smoothed (GB/s); background jobs start only inside link rate x 0.9 - that rate (rp_ahead_budget, the RAM pool's same rule)
     uint64_t lw_dem_b[MAX_LINKS] = {}, lw_bg_b[MAX_LINKS] = {};
@@ -897,7 +910,7 @@ static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return o >= 0 ? (int6
 
 // A gate or up half of a fused gate_up the cache took as views with no host bytes (gate_up_split_layer, user 2026-11-30: no mmap reads, no pinned copy):
 // its expert e is the file's bytes at off + e*stride, nb[2] bytes long. The loader's map knows only the fused tensor.
-extern "C" GGML_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind);   // ggml-rampool-fork.cpp
+GGML_FORK_API void ggml_rampool_add_stride_fork(const void * key, int fd, size_t file_off, int64_t n, size_t esz, size_t fst, size_t pad, int32_t kind);   // ggml-rampool-fork.cpp
 struct split_loc { int fd = -1; size_t off = 0, stride = 0; };
 static std::mutex g_split_loc_mu;
 static std::unordered_map<const ggml_tensor *, split_loc> g_split_loc;
@@ -921,6 +934,16 @@ static thread_local std::vector<std::vector<uint8_t>> * t_src_own = nullptr;
 // new heap per layer (W10 r1zd Ergo: three fetch threads threw bad_alloc at request 2's decode start with 3.3 GiB of commit left beside the pool)
 struct bell_arena_t { uint8_t * base = nullptr; size_t cap = 0; std::atomic<size_t> used{0}; };
 static bell_arena_t g_bell_arena;
+static bool g_bell_arena_want = false;   // the bell is on (set where its split callback is installed): the next request's start takes the arena
+// Taken at a request's start (rp_request_begin), once the bell is on: no graph runs then, so the pool heap serves it inside the RAM pool's account. Taken
+// lazily by the first bell (inside a decode graph) it went to glibc whenever the pool's block was being read: 0.25 GiB outside the account for the run, the
+// INV pool-owner check (rg8g-qwen38-14k, 2026-12-17). A bell before it exists keeps the per-group vectors.
+static void bell_arena_alloc() {
+    if (g_bell_arena.base) { return; }
+    const size_t cap = ((size_t) 256 << 20) + ((size_t) 4 << 20);
+    if (void * m = malloc(cap)) { memset(m, 0, cap); g_bell_arena.base = (uint8_t *) m; g_bell_arena.cap = cap; }
+    LLAMA_LOG_WARN("moe-cache: bell arena: %s %.0f MiB for the misses' copies (request start)\n", g_bell_arena.base ? "took" : "could not take", cap / 1048576.0);
+}
 static uint8_t * bell_arena_take(size_t n) {
     if (!g_bell_arena.base) { return nullptr; }
     const size_t a = (n + 4095) & ~(size_t) 4095;
@@ -970,12 +993,12 @@ static const char * src_expert_file(const ggml_tensor * t, int32_t e) {
 // reads a pool block after the call returns, so the block is held until the event sealed behind the copies has passed (every eviction, shrink, lend and
 // free checks holds). rp_async_src: the held block (nullptr: not in RAM). The event behind the copies: rp_async_seal(be) on a stream no graph runs on (the
 // ring, after its job's copies); on a compute stream the scheduler's flush after each graph (ggml_backend_sched_graph_compute_async) covers every hook's copies on be.
-extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
-extern "C" GGML_API void ggml_rampool_async_seal_fork(ggml_backend_t backend);
-extern "C" GGML_API void ggml_rampool_async_reap_fork(bool wait);
-extern "C" GGML_API void ggml_rampool_async_head_fork(char * buf, size_t n);   // the head-of-line diagnostic
-extern "C" GGML_API void ggml_rampool_async_stats_fork(uint64_t * out5);
-extern "C" GGML_API const char * ggml_rampool_hold_fork(const void * key, int64_t e);   // held when in RAM (no read started), nullptr: not in RAM; ggml_rampool_drop_fork ends it
+GGML_FORK_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
+GGML_FORK_API void ggml_rampool_async_seal_fork(ggml_backend_t backend);
+GGML_FORK_API void ggml_rampool_async_reap_fork(bool wait);
+GGML_FORK_API void ggml_rampool_async_head_fork(char * buf, size_t n);   // the head-of-line diagnostic
+GGML_FORK_API void ggml_rampool_async_stats_fork(uint64_t * out5);
+GGML_FORK_API const char * ggml_rampool_hold_fork(const void * key, int64_t e);   // held when in RAM (no read started), nullptr: not in RAM; ggml_rampool_drop_fork ends it
 static const char * rp_async_src(const ggml_tensor * t, int32_t e, ggml_backend_t be) { return ggml_rampool_async_src_fork(t, e, be, true); }
 static void rp_async_seal(ggml_backend_t be) { if (be) { ggml_rampool_async_seal_fork(be); } }
 // The door's blocking side: a pool block one blocking copy (or a worker job, until its sync) reads is held for that time. Another thread may otherwise
@@ -1039,7 +1062,7 @@ static size_t sim_ram_held() {
     return h ? (size_t) strtoull(h, nullptr, 10) : 0;
 }
 
-extern "C" GGML_API size_t ggml_sim_commit_left_fork(void);
+GGML_FORK_API size_t ggml_sim_commit_left_fork(void);
 static size_t mem_available_bytes() {
     hot_slow("mem_available_bytes");   // Linux: a /proc/meminfo parse (llama-hotpath-fork.h)
     size_t b = 0;
@@ -1131,9 +1154,9 @@ static size_t ram_floor_bytes() {
 // live view took 4-5 GiB for 2 s every few minutes on PC1, 2026-11-10); a read of /proc/meminfo costs about 30 us
 static std::atomic<size_t> g_ram_low{SIZE_MAX};
 static std::atomic<size_t> g_req_low{SIZE_MAX};   // the least RAM available since this request began (rp_request_begin): its fall sizes the next start's give-back
-static size_t g_req_avail0 = 0;   // RAM available when the request began (after its give-back); the sampler thread reads it for a log line only
+static std::atomic<size_t> g_req_avail0{0};   // RAM available when the request began (after its give-back); the sampler thread reads it for a log line (atomic: the request start writes it while the sampler may be in its report)
 static std::atomic<bool> g_req_under_said{true};   // the under-floor line of this request is out (rp_request_begin clears it)
-extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
+GGML_FORK_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 // a request took the available RAM under the system's floor: what this process holds, once per request (bug-log 30: K3.1 32k fell 5.0 to 0.6 GiB in its prompt, nothing logged)
 static void ram_under_floor_report(size_t a) {
     size_t anon = 0, lck = 0;
@@ -1147,7 +1170,7 @@ static void ram_under_floor_report(size_t a) {
     }
 #endif
     LLAMA_LOG_WARN("moe-cache: INV-RAM: available %.2f GiB under the floor %.2f GiB inside a request (it started at %.2f GiB): process anon %.2f GiB, locked %.2f GiB, unlocked anon %.2f GiB%s\n",
-            a / 1073741824.0, ram_floor_bytes() / 1073741824.0, g_req_avail0 / 1073741824.0, anon / 1073741824.0, lck / 1073741824.0,
+            a / 1073741824.0, ram_floor_bytes() / 1073741824.0, g_req_avail0.load(std::memory_order_relaxed) / 1073741824.0, anon / 1073741824.0, lck / 1073741824.0,
             (anon > lck ? anon - lck : 0) / 1073741824.0, getenv("LLAMA_MALLOC_TRACK") ? "; live allocations follow" : " (LLAMA_MALLOC_TRACK=1 names the allocations)");
     ggml_malloc_track_report_fork([](const char * l) { LLAMA_LOG_WARN("%s\n", l); });
 }
@@ -1185,7 +1208,7 @@ static void ram_watch_start() {
 // a pinned chunk of the RAM pool itself (its fill, a piece, its growth at repay): inside the pool's account, so the outside ledger does not count it (bug-log 30:
 // the repay's regrowth of 7 GiB was reported as pinned memory outside the pool, and INV pool-owner fired on the pool's own chunks). Every pool chunk is pinned here
 // (fork/tests/test_pool_own_alloc_lint.py).
-extern "C" GGML_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp, declared here: no header edit
+GGML_FORK_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp, declared here: no header edit
 static ggml_backend_buffer_t rp_pin_buffer(moe_cache * mc, size_t bytes) {
     ggml_pheap_lent_fork(true);
     ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(mc->pin_buft, bytes);
@@ -1585,6 +1608,7 @@ static void pu_note(const moe_cache * mc, size_t li, int link, double bytes, boo
 }   // per layer: misses left to the CPU in prompt calls; 1 if the layer uses the pool branch
 static std::atomic<bool> g_prompt_call{false};   // inside a decode call that is a prompt (llama_moe_cache_prompt_call_fork, set by llama_context::decode)
 static std::atomic<int64_t> g_mb_auto { 0 };       // outside a prompt call, the largest pass on the cache path: experts per layer / experts per token, the tokens that can touch them all
+static std::atomic<bool> g_cs_short{false};      // the lend of this prompt call left a layer's class fewer blocks than one ring entry: no stream into the blocks this call (llama_moe_cache_pp_short_fork)
 static std::atomic<bool> g_pp_short{false};      // the lend of this prompt call left a layer fewer blocks than its pass may use: its passes leave the prompt chain
 static std::atomic<bool> g_pp_ns_redo{false};    // --moe staging=0: the graph being built refused the chain at a layer; it is built again for the call decided without the chain
 static std::atomic<uint32_t> g_pp_last_n{0}, g_pp_last_ub{0};   // the last decision's call (tokens, pass ceiling): decided again when the chain is refused after it
@@ -1628,31 +1652,89 @@ static bool cs_release_on() {   // --moe cs-release=0: an entry's blocks are fre
 // the KV zone reach; false when a size class would hold less than one entry there. cs_ring_apply puts it in force (between prompt calls: nothing of the ring in flight).
 static const int cs_cand[] = { 1, 2, 3, 4, 6, 8 };
 static int cs_chunks_max() { return std::max(cs_cand[sizeof(cs_cand) / sizeof(cs_cand[0]) - 1], cs_forced()); }   // the most chunks a call cuts a layer into: a shadow per chunk
-static bool cs_ring_floor(const moe_cache::alias_pool & ap, int N, size_t & fe, const char ** why = nullptr) {
+static bool cs_ring_floor(const moe_cache::alias_pool & ap, int N, size_t & fe, const char ** why = nullptr, size_t tail_end = 0) {
     if (ap.rcls.empty() || N <= 0) { return false; }
     // Nothing is set aside for the stream (user 2026-11-13: "you just introduced staging under different name"): the lend and the KV zone stop only one entry of the
     // largest class (plus two of the largest blocks: a grid block across the floor) short of the tail, the least the stream needs to place an entry at all; every further
     // block it takes from the cache itself (cs_layer: free, then its own computed writes, then cached experts by value). Was two entries of the most common class.
     if (why) { *why = "one entry of the largest class, the least the stream needs; further blocks come from the cache"; }
-    return ppx_ring_floor(ap.rcls, ap.segs, ap.tail_end, N, fe);
+    return ppx_ring_floor(ap.rcls, ap.segs, tail_end ? tail_end : ap.tail_end, N, fe);
 }
-static void cs_ring_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t fe) {
-    ap.floor_end = fe;
-    ap.cs_byte   = fe;
+// ---- The pool map's region bounds: one record, one writer (llama-poolalloc-fork.h poolx_bounds; user 2026-12-15 "single source of truth") ----
+// Every actor that moves the ring's floor, the ring's end or the tail area (the build, a call's chunk count, the rest ring, the tail-area shrink) hands the whole
+// new record to pool_map_set: it is checked for order, block edges and every class's ring (a refusal says why and keeps the map as it was), then every field
+// that follows from it is written here and nowhere else. No block changes owner when a bound moves (the ring and the tail area are both cached experts; the
+// lend and the KV zone are laid in front of the floor by their own writers, and the gate keeps expert writes out of the zone), so nothing waits at the door.
+static poolx_bounds pool_map_bounds(const moe_cache::alias_pool & ap) {
+    poolx_bounds b;
+    b.ring_n = ap.rcls.empty() ? 0 : g_cs_n.load(std::memory_order_relaxed);   // the chunk count in force; 0 before any (the ring is not checked then)
+    b.floor_end = ap.floor_end; b.tail_end = ap.tail_end; b.vol_lo = ap.vol_lo; b.room_lo = std::min(ap.room_lo, ap.room_lo_want); b.tail_real = ap.tail_real;
+    return b;
+}
+static const char * pool_map_check(const moe_cache::alias_pool & ap, const poolx_bounds & b) {
+    return poolx_bounds_check(ap.rcls, ap.segs, b);
+}
+// mc->mtx held by the caller
+static void pool_map_write_locked(moe_cache * mc, moe_cache::alias_pool & ap, const poolx_bounds & b) {
+    size_t home_end = 0;   // the lend's reach without a KV zone: the homes' end, in front of the tail area
+    for (const auto & sg : ap.segs) { if (sg.n > 0) { home_end = std::max(home_end, sg.base + (size_t) sg.n * sg.B); } }
+    ap.floor_end = b.floor_end;
+    ap.cs_byte   = b.floor_end;
+    ap.tail_end  = b.tail_end;
+    ap.vol_lo    = b.vol_lo;
+    ap.span_full = std::min(home_end, b.vol_lo);
+    if (ap.room_max > 0) { ap.room_max = std::min(ap.room_max, b.tail_real - b.vol_lo); }
     // the stream writes over the class's whole cache (ring_lo 0), not only behind the floor: the floor only keeps the lend and the KV out of its last entry's room.
     // cs_tail_lo: the class's first block behind the floor, the stream's upload area with --moe cs-tail (a class without a layer on the card has no grid base here: none)
     for (const auto & rc : ap.rcls) {
-        mc->pool[rc.pcls].ring_lo = 0;
-        mc->pool[rc.pcls].cs_tail_lo = rc.members == 0 ? INT32_MAX : fe > rc.gbase ? (int32_t) std::min<size_t>((size_t) rc.gn, (fe - rc.gbase + rc.B - 1) / rc.B) : 0;
+        auto & ps = mc->pool[rc.pcls];
+        ps.ring_lo = 0;
+        ps.cs_tail_lo = poolx_bounds_tail_lo(rc, b);
+        if (rc.members > 0) { ps.ring_hi = poolx_bounds_ring_hi(rc, b); }   // a foreign class's grid is its own card's
     }
+    poolx_gate_publish(ap.gate, ap);
+}
+static bool pool_map_set(moe_cache * mc, moe_cache::alias_pool & ap, const poolx_bounds & b, const char * who) {
+    if (const char * why = pool_map_check(ap, b)) {
+        LLAMA_LOG_WARN("moe-cache: pool map on %s: %s refused, %s (floor %.1f, ring end %.1f, tail area %.1f, CUDA's room %.1f, pool end %.1f MiB, %d chunks); "
+                       "the map stays as it was\n", ggml_backend_dev_name(ap.dev), who, why, b.floor_end / 1048576.0, b.tail_end / 1048576.0,
+                       b.vol_lo / 1048576.0, b.room_lo / 1048576.0, b.tail_real / 1048576.0, b.ring_n);
+        return false;
+    }
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
+    pool_map_write_locked(mc, ap, b);
+    return true;
+}
+// the map's bounds of every card for a layer in N chunks (the ring's floor at the cards' tail ends); false with the reason in *why when a card cannot hold it
+static bool pool_map_ring(moe_cache * mc, int N, std::vector<poolx_bounds> & out, const char ** why = nullptr) {
+    out.clear();
+    for (auto & ap : mc->alias) {
+        poolx_bounds b = pool_map_bounds(ap);
+        if (!ap.rcls.empty()) {
+            b.ring_n = N;
+            if (!cs_ring_floor(ap, N, b.floor_end)) { if (why) { *why = "a class holds less than one chunk of a layer"; } return false; }
+            if (const char * w = pool_map_check(ap, b)) { if (why) { *why = w; } return false; }
+        }
+        out.push_back(b);
+    }
+    return true;
+}
+// a trial of the bounds (pricing a chunk count before it is picked: the caps, the lend potential and the slot fit read the floor through poolx_floor): seen by
+// this thread only, for the length of fn (it wrote each card's floor_end unlocked, while upload workers planned their passes from it); nothing shared changes
+template <class F> static void pool_map_try(moe_cache * mc, const std::vector<poolx_bounds> & b, F && fn) {
+    poolx_floor_trial & t = t_poolx_trial;
+    GGML_ASSERT(t.n == 0 && mc->alias.size() <= 8 && "moe-cache: a floor trial inside another, or more cards than a trial holds");
+    for (size_t k = 0; k < mc->alias.size() && k < b.size(); ++k) { t.ap[t.n] = &mc->alias[k]; t.floor[t.n] = b[k].floor_end; t.n++; }
+    struct end_t { poolx_floor_trial & t; ~end_t() { t.n = 0; } } end { t };
+    fn();
 }
 // every card's ring for a layer in N chunks, and N for the graphs; false (nothing changed) when a card cannot hold it
 static bool cs_apply(moe_cache * mc, int N) {
-    std::vector<size_t> fe(mc->alias.size(), 0);
-    for (size_t k = 0; k < mc->alias.size(); ++k) { if (!mc->alias[k].rcls.empty() && !cs_ring_floor(mc->alias[k], N, fe[k])) { return false; } }
+    std::vector<poolx_bounds> b;
+    if (!pool_map_ring(mc, N, b)) { return false; }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
-        for (size_t k = 0; k < mc->alias.size(); ++k) { if (!mc->alias[k].rcls.empty()) { cs_ring_apply(mc, mc->alias[k], fe[k]); } }
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
+        for (size_t k = 0; k < mc->alias.size(); ++k) { if (!mc->alias[k].rcls.empty()) { pool_map_write_locked(mc, mc->alias[k], b[k]); } }
     }
     g_cs_n.store(N, std::memory_order_relaxed);
     mc->cs_rest = false;
@@ -1689,6 +1771,7 @@ static std::atomic<int64_t> g_pp_mb{0};          // this prompt call: the larges
 static bool              g_pp_mix_graph = false; // the graph being built has layers on the prompt mix (llama_moe_cache_pp_mix_fork)
 static std::atomic<bool> g_pp_cstream_call{false};   // this prompt call streams into the cache's own blocks (--moe pp-path=cstream): the graph reads every expert through the tables, no staging
 static bool g_pp_cs_reported = false;   // the call llama_moe_cache_prefill_report_fork reports streamed into the blocks (g_pp_cstream_call is reset when decode() returns, before the report)
+static std::atomic<bool> g_pp_call_forced{false};   // this prompt call's path is forced (--moe pp-path or the pp-check=2 rotation): the dense split leaves it
 static std::atomic<bool> g_pp_cs_split{false};   // this call's stream into the blocks runs under the dense split (llama_moe_cache_pp_yield_fork): said once per call
 static bool              g_pp_cstream_graph = false; // the graph being built has such layers (llama_moe_cache_pp_chain_fork returned 2)
 static bool              g_pp_cstream_built = false; // the same for the graph that runs: its experts go into blocks before it (llama_moe_cache_pp_freeze_fork)
@@ -1939,7 +2022,7 @@ static bool ovl_on() { static const bool on = [] { const char * v = moe_opt("ove
 static void ovl_set(moe_cache * mc) {
     struct ggml_rampool_stats st; ggml_rampool_stats_fork(&st, false);
     if (st.bytes == 0 || mc->layers.empty()) { return; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     size_t n_set = 0, n_lay = 0; double gib = 0.0;
     for (auto & ls : mc->layers) {
         std::fill(ls.ovl.begin(), ls.ovl.end(), 0);
@@ -1953,7 +2036,7 @@ static void ovl_set(moe_cache * mc) {
     static int said = 0;
     if (said++ < 4) { LLAMA_LOG_WARN("moe-cache: overlap hot set: %zu experts over %zu layers, %.2f GiB (the RAM pool keeps them through the prompt)\n", n_set, n_lay, gib); }
 }
-extern "C" GGML_API bool ggml_rampool_has_fork(const void * key, int64_t e);   // ggml-rampool-fork.cpp
+GGML_FORK_API bool ggml_rampool_has_fork(const void * key, int64_t e);   // ggml-rampool-fork.cpp
 // the decode start: where the overlap hot set is now (card, RAM, neither) in GiB: the line proves the arm ran, and with overlap=0 it is the ceiling of what it can save
 static void ovl_where_log(moe_cache * mc) {
     double c = 0, r = 0, x = 0;
@@ -2950,8 +3033,29 @@ static void pool_door_report(const char * when) {
                    (long long) g_door_gpu.n.load(), g_door_gpu.bytes.load() / 1048576.0, (long long) g_door_host.n.load(), g_door_host.bytes.load() / 1048576.0,
                    g_door_host.us.load() / 1e3, (long long) g_door_join.n.load(), g_door_join.us.load() / 1e3);
 }
+static std::atomic<bool> g_rot_new{false};         // a prompt call started: the pp-check=2 rotation moves on (llama_moe_cache_prompt_call_fork)
+static bool g_chk_in = false;                    // a decision made by the check itself (does not reset the count)
+// --moe sim-link-gbs=X: the host-to-card expert copies are issued at most X GB/s (all links together), and the planner's link rate is X: a small model then
+// sees a big model's ratio of upload to compute (user 2026-12-14: emulate the conditions on a tiny model, 20-40 runs at once). shortcut: throttles the cache's
+// own copies (pool_set) by holding their issue, not the scheduler's range uploads; enough for the planner's paths, which upload through the cache
+static double sim_link_gbs() { static const double v = [] { const char * e = moe_opt("sim-link-gbs"); return e ? atof(e) : 0.0; }(); return v; }
+static void sim_link_hold(size_t n) {
+    const double r = sim_link_gbs();
+    if (r <= 0.0) { return; }
+    static std::mutex mu;
+    static int64_t t_next = 0;
+    int64_t until;
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        t_next = std::max<int64_t>(t_next, ggml_time_us()) + (int64_t) ((double) n / (r * 1e3));
+        until = t_next;
+    }
+    const int64_t now = ggml_time_us();
+    if (until > now) { std::this_thread::sleep_for(std::chrono::microseconds(until - now)); }
+}
 static void pool_set(ggml_backend_t be, ggml_tensor * t, const void * data, size_t off, size_t n) {
     pool_fence_wait(be, (const char *) t->data + off, n);
+    sim_link_hold(n);
     if (be) { ggml_backend_tensor_set_async(be, t, data, off, n); } else { ggml_backend_tensor_set(t, data, off, n); }
 }
 static void pool_copy(ggml_backend_t be, const ggml_tensor * src, ggml_tensor * dst) {
@@ -3219,8 +3323,8 @@ bool pv2_take_range(moe_cache * mc, size_t a, size_t b, size_t * n_evict = nullp
     };
     for (int spin = 0; spin < 200000; ++spin) {
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (auto it = mc->todo.begin(); it != mc->todo.end(); ) { if (in_zone(*it)) { drop(*it); it = mc->todo.erase(it); } else { ++it; } }
             for (size_t k = 0; k < mc->done.size(); ) { if (in_zone(mc->done[k])) { drop(mc->done[k]); mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; } }
             bool busy = false;
@@ -3283,7 +3387,7 @@ static bool pv2_sync(moe_cache * mc, bool locked, size_t * n_ev = nullptr, bool 
     const auto & ap = mc->alias[v.ap_idx];
     std::vector<std::pair<size_t, size_t>> held;
     {
-        std::unique_lock<std::mutex> lk(mc->mtx, std::defer_lock);
+        std::unique_lock<llama_checked_mutex> lk(mc->mtx, std::defer_lock);
         if (!locked) { lk.lock(); }
         for (const auto & sg : ap.segs) {
             const auto & ps = mc->pool[sg.pcls];
@@ -3305,7 +3409,7 @@ static bool pv2_sync(moe_cache * mc, bool locked, size_t * n_ev = nullptr, bool 
         // user 2026-11-22: the host moves nothing in VRAM (its moves raced the kernels: heap NaN); residents of a new stretch leave, the card's alloc moves
         if (!pv2_take_range(mc, r.first, r.second, n_ev, relocate)) { return false; }
     }
-    std::unique_lock<std::mutex> lk(mc->mtx, std::defer_lock);
+    std::unique_lock<llama_checked_mutex> lk(mc->mtx, std::defer_lock);
     if (!locked) { lk.lock(); }
     size_t x = 0;
     for (const auto & r : u) { pv2_give_range(mc, x, r.first); x = std::max(x, r.second); }
@@ -3468,7 +3572,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
         LLAMA_LOG_WARN("moe-cache: usage profile from %s\n", from);   // a warning: the server's log keeps no library INFO lines, and whether the cache starts filled is worth seeing
     }
     size_t queued = 0;
-    std::lock_guard<std::mutex> lk(mc->wmtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
     // each layer's hottest experts (its share of the pool), then placed hottest first over ALL layers: pick_slot hands out the highest free block,
     // so the hottest experts of the model sit at the back of the pool and a prompt, which borrows from the front, evicts the coldest ones
     // (placed layer by layer, layer 0's hottest experts took the first blocks: the first ones every prompt pass borrows)
@@ -3683,7 +3787,7 @@ static void led_kind(const char * kind, const char *& rw, const char *& st) {
         { "cuda-capture", "rw", "once" }, { "cuda-replay", "rw", "once" },
         { "chain-up", "w", "once" }, { "jit-up", "w", "once" }, { "adopt", "w", "once" },
         { "node-w", "w", "once" }, { "node-r", "r", "once" }, { "mix-read", "r", "once" }, { "split-replay", "rw", "once" }, { "verify-bad", "x", "once" },
-        { "dma-start", "w", "start" }, { "dma-done", "w", "done" }, { "table", "w", "once" }, { "ggml-w", "w", "once" },
+        { "dma-queue", "o", "once" }, { "dma-start", "w", "start" }, { "dma-done", "w", "done" }, { "table", "w", "once" }, { "ggml-w", "w", "once" },
     };
     for (const auto & e : t) { if (strcmp(kind, e.kind) == 0) { rw = e.rw; st = e.st; return; } }
     rw = "?"; st = "once";
@@ -3833,7 +3937,7 @@ static void pool_move_end(const moe_cache::alias_pool & ap) {
 static std::atomic<int64_t> g_gate_refused{0};
 static bool pool_gate(const moe_cache::alias_pool & ap, size_t lo, size_t hi, const char * who) {
     size_t rlo = 0, rhi = 0;
-    const char * kind = poolx_gate_kind(ap, lo, hi, &rlo, &rhi);   // no allocation, no string compares: this runs for every upload
+    const char * kind = poolx_gate_kind(poolx_gate_read(ap.gate), lo, hi, &rlo, &rhi);   // no lock, no allocation, no string compares: this runs for every upload
     if (!kind) { return true; }
     if ((g_gate_refused++ & 63) == 0) {
         LLAMA_LOG_WARN("pool-gate: refused %s [%.3f, %.3f) MiB on %s: it reaches the %s [%.3f, %.3f) MiB (%lld refused)\n", who, lo / 1048576.0, hi / 1048576.0,
@@ -3848,8 +3952,8 @@ static bool pool_gate(const moe_cache::alias_pool & ap, size_t lo, size_t hi, co
 // Our own writers (uploads, keep-hot, zone moves, zero restores, poison) pass unnamed temporary tensors and have their own checks (pool_gate, the ledger).
 // Found by it: 2026-11-10, CUDA's init_tensor zeroed the padding behind graph tensors placed through the pool buffer before the lend (f6dbde5665).
 extern "C" void ggml_backend_fork_set_pool_access(void (*fn)(const struct ggml_tensor *, const void *, size_t, const char *));   // ggml-backend.cpp (no header edit)
-extern "C" GGML_API void ggml_backend_vram_guard_fork(int mode);                          // ggml-backend.cpp: device buffers outside the block pool, named or aborted
-extern "C" GGML_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes);
+GGML_FORK_API void ggml_backend_vram_guard_fork(int mode);                          // ggml-backend.cpp: device buffers outside the block pool, named or aborted
+GGML_FORK_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes);
 static int guard_level() {
     static const int v = [] { const char * e = moe_opt("guard"); return e ? std::max(0, atoi(e)) : 0; }();
     return v;
@@ -4100,7 +4204,7 @@ static void led_dma(int device, const void * dst, size_t bytes, const char * who
         const uint8_t * p    = (const uint8_t *) dst;
         if (p < base || p >= base + ggml_backend_buffer_get_size(ap.buf)) { continue; }
         const size_t lo = (size_t) (p - base);
-        led_line(led_card(ap), done ? "dma-done" : "dma-start", lo, lo + bytes, who);
+        led_line(led_card(ap), done == 2 ? "dma-queue" : done ? "dma-done" : "dma-start", lo, lo + bytes, who);   // 2: on the queuing thread
         return;
     }
 }
@@ -4313,6 +4417,7 @@ static std::mutex g_gdma_mu;
 static std::vector<guard_dma_ent> g_gdma;
 static void guard_dma(int device, const void * dst, size_t bytes, const char * who, int done) {
     if (led_on()) { led_dma(device, dst, bytes, who, done); }
+    if (done == 2) { return; }   // the queuing thread's report: the guard checks at the copy's start and end
     if (done) {
         if (g_cache && who && who[0] != '\0' && who[0] != ' ') { guard_ring_done(g_cache, dst, true); }   // a named copy (the ring's are): unnamed ones (keep-hot, fills) start at blocks too
         std::lock_guard<std::mutex> lk(g_gdma_mu);
@@ -4519,8 +4624,14 @@ static void tokdump_layer(moe_cache * mc, const layer_state & ls, size_t li, con
     }
 }
 
+// The preheat's calls (common_context_preheat_fork) feed token 0 at every position: every token routes to the same experts, and their counts became the heat
+// that eviction, the RAM pool and the stream keep by (qni4 12k 2026-12-15: MoE time per card 950 -> 3250 ms, 2690 -> 1705 i/s on both requests). They are not observed.
+static std::atomic<bool> g_preheat_quiet{false};
 void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct ggml_tensor * op, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
+    if (g_preheat_quiet.load(std::memory_order_relaxed)) {
+        return;
+    }
 
     const int64_t n_ids    = ids->ne[0];
     const int64_t n_tokens = ids->ne[1];
@@ -4565,7 +4676,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
         }
     }
 
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->last_prefill = prefill;
     if (prefill) { mc->boot_done = true; }   // a big prompt batch fills the cache by adoption: the strict entry of the boot is for a cold cache only
     mc->last_tokens  = n_tokens;
@@ -5352,7 +5463,7 @@ void resource_probe(moe_cache * mc, const llama_model & model) {
     // a slow layer is one whose link measured well below the fastest, not one off the prompt card (PC1 2026-11-12: both cards x16, the second card's hot
     // experts were sticky as on the old x4 slot, and 30 pinned blocks kept a Qwen3.8 layer out of its 512-block grid)
     double fastest = 0;
-    for (int k = 0; k < mc->n_links; ++k) { fastest = std::max(fastest, mc->gbs_link[k]); }
+    for (int k = 0; k < mc->n_links; ++k) { fastest = std::max(fastest, mc->gbs_link[k].load()); }
     if (fastest > 0) {
         for (auto & ls : mc->layers) {
             const double g = mc->gbs_link[ls.link];
@@ -5541,9 +5652,9 @@ void l3pf_loop(moe_cache * mc, int side, int n_dom, int cpu) {
     }
 }
 
-extern "C" GGML_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto = false);   // ggml-rampool-fork.cpp, no header edit; returns the elements refused
-extern "C" GGML_API void ggml_rampool_done_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // their copies landed: their blocks may go now
-extern "C" GGML_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used, bool reset);
+GGML_FORK_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto = false);   // ggml-rampool-fork.cpp, no header edit; returns the elements refused
+GGML_FORK_API void ggml_rampool_done_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // their copies landed: their blocks may go now
+GGML_FORK_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used, bool reset);
 // the reads ahead each source started (user 2026-12-04: layer-major decode read 188k ahead against 17k token-major): 0 predictor, 1 map fill, 2 layer-major walk,
 // 3 cstream, 4 prediction bell; said with the decode traffic line, counted from the decode start
 static std::atomic<uint64_t> g_ra_src[5];
@@ -5555,7 +5666,7 @@ static int ra_src(int src, const void * const * keys, const int32_t * ids, int n
     g_ra_src[src] += a1 >= a0 ? a1 - a0 : 0;
     return r;
 }
-extern "C" GGML_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
+GGML_FORK_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
 extern "C" { GGML_API void ggml_backend_tensor_set_batch_begin_fork(void); GGML_API void ggml_backend_tensor_set_batch_end_fork(void); }   // ggml-backend.cpp: small tensor sets of this thread as one transfer
 void pred_loop(moe_cache * mc) {
     unpin_helper();
@@ -5667,19 +5778,19 @@ void pred_loop(moe_cache * mc) {
         }
         {
             // a backlog would finish too late and delay the step's own uploads
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             if (knobs().stream <= 0 && !mc->todo.empty()) {
                 continue; // stream jobs instead go first on their link and are dropped once their layer started
             }
         }
         std::vector<int64_t> queued_by_link(MAX_LINKS, 0);   // counted under wmtx BEFORE mtx: the file's lock order is wmtx then mtx (kv_blocks_apply, pp_settle, the alias lend); the reverse deadlocked
         if (knobs().auto_tune >= 2) {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (const auto & q : mc->todo) { queued_by_link[mc->layers[q.layer_idx].link]++; }
         }
         std::vector<upload_job> jobs;
         {
-            std::lock_guard<std::mutex> lock(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lock(mc->mtx);
             if (r.step != mc->n_steps) {
                 mc->n_pred_late++;
                 continue;
@@ -5822,7 +5933,7 @@ void pred_loop(moe_cache * mc) {
         }
         if (!jobs.empty()) {
             {
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 const int64_t now = ggml_time_us();
                 for (auto it = jobs.rbegin(); it != jobs.rend(); ++it) {
                     it->t_queued = now;
@@ -5887,7 +5998,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
         const char * e = moe_opt("adopt");
         return e ? atof(e) : 1.0; // measured: 1/16 +0.3 hit pts, 1/4 +3.8, 1 +11.4 (GLM 12k, 1 GPU)
     }();
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     if (expert < 0 || expert >= (int32_t) ls.expert_slot.size()) {
         return false;
     }
@@ -6350,7 +6461,7 @@ static void moe_split_cb(ggml_backend_t backend, void * ud) {
     }
     std::vector<upload_job> ready;
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (size_t i = 0; i < mc->done.size(); ) {
             if (mc->done[i].urgent || knobs().wait == 0) {
                 ready.push_back(mc->done[i]);
@@ -6361,7 +6472,7 @@ static void moe_split_cb(ggml_backend_t backend, void * ud) {
             }
         }
     }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->gpu_started = mc->last_obs + 1;
     const bool trc = tr_on();
     const int64_t now = trc ? ggml_time_us() : 0;
@@ -6720,7 +6831,7 @@ static int moe_where_cb(const ggml_tensor * weight, int32_t lo, int32_t hi, ggml
         return 0;
     }
     layer_state & ls = mc->layers[it->second.first];
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     int lk = -1;
     for (int k = 0; k < mc->n_links; ++k) { if (mc->link_dev[k] == dev) { lk = k; break; } }
     ggml_tensor * c = ls.pub.c[it->second.second];
@@ -6764,7 +6875,7 @@ static bool moe_src_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_
         return false;
     }
     layer_state & ls = mc->layers[it->second.first];
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->boot_done = true;   // a GPU prompt batch (this callback only runs for those): the cache is warmed by adoption, the admit boot is over
     // GPU-offloaded prompt batches never reach the CPU observer (moe_obs_cb): count the prompt's
     // experts here (once per expert and batch, on up) for the lifetime usage and the saved profile.
@@ -7351,7 +7462,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         std::vector<int32_t> take, give;
         poolx_zone_diff(sg, ps.owner, lo, hi, tag, do_take, do_give, take, give);
         if (!give.empty()) {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             n_give += poolx_zone_give(ps, give, tag);
         }
         if (take.empty()) { continue; }
@@ -7369,8 +7480,8 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         for (int spin = 0; ; ++spin) {
             bool busy = false;
             {
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
-                std::lock_guard<std::mutex> lk(mc->mtx);
+                std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
                     if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
                 }
@@ -7401,7 +7512,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
             GGML_ASSERT(spin < 200000 && "kv-tail: an upload into the blocks taken for the KV never finished");
             std::this_thread::sleep_for(std::chrono::microseconds(50));
         }
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         poolx_zone_take(ps, take, &sg.blocked, [&](int32_t o, int32_t b) {
             if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
             layer_state & lo = mc->layers[o];
@@ -7416,7 +7527,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         GGML_ASSERT(pv2_sync(mc, false, &n_ev, true) && "kv-tail: pool-v2: an upload into the bytes taken for the KV never finished");
         n_evict += n_ev;
     }
-    if (mc->v2.shadow) { std::lock_guard<std::mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the zone (and the room)
+    if (mc->v2.shadow) { std::lock_guard<llama_checked_mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the zone (and the room)
     if (do_take) { pool_hand_over(ap, lo, hi, nullptr, tag == POOLX_ROOM ? "room take" : tag == -2 ? "draft area take" : "zone take"); }   // the new owner writes next
 }
 
@@ -7570,6 +7681,7 @@ static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo
                            size_t & n_take, size_t & n_give, size_t & n_evict, bool blocks = true) {   // blocks false: the pool is being built (no zone, no owner tables yet)
     const size_t lo_old = ap.kv_start, h_old = ap.kv_h;
     ap.kv_start = lo; ap.kv_fixed = F; ap.kv_row = R; ap.kv_h = h;
+    poolx_gate_publish(ap.gate, ap);   // the gate refuses the zone's blocks from here on, before they change owner
     const size_t hi = poolx_kv_end(ap);
     GGML_ASSERT((blocks || !poolx_kv_on(ap)) && "kv_zone_commit: a zone laid out before the pool's owner tables");
     if (blocks) { kv_blocks_apply(mc, ap, lo, hi, true, true, n_take, n_give, n_evict); }
@@ -7585,7 +7697,7 @@ static void kv_zone_commit(moe_cache * mc, moe_cache::alias_pool & ap, size_t lo
     if (moved || kvz_layout_changed(lo, lo_old, h, h_old)) { g_kv_epoch++; }   // graphs built before read the old places or the old extent (a zone grown in place)
     ap.kv_zhi = 0;   // the pad window (rows past the cells in use that the attention reads) is zeroed again
     if (blocks) {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         size_t held = 0;
         int32_t bc = -1, bb = -1;
         const char * bad = kvz_owners_bad(ap, lo, poolx_kv_on(ap) ? hi : lo, [&](int32_t pc, int32_t b) { return mc->pool[pc].owner[b]; }, &bc, &bb);
@@ -7667,6 +7779,8 @@ static void poison_free_blocks(moe_cache * mc, const moe_cache::alias_pool & ap)
 }
 
 static std::map<int32_t, size_t>::const_iterator need_exact(const moe_cache::alias_pool & ap, int32_t n_tokens);   // below
+static size_t need_own(const moe_cache::alias_pool & ap, int32_t n, size_t start);   // below
+static size_t front_b(const moe_cache::alias_pool & ap);                             // below
 static constexpr size_t KVZ_LAID = (size_t) -2;   // kv_zone_offsets / kv_records_as: each ring at the rows it is laid out with (kvt_run::laid)
 static void kv_zone_offsets(std::vector<moe_cache::alias_pool::kvt_run> & kvt, size_t & F, size_t & R, size_t h = (size_t) -1);   // below: the records' places in the zone at a horizon
 static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size_t l, size_t cells, bool dry, size_t lend_min = 0, const std::vector<size_t> * ring_want = nullptr) {
@@ -7863,13 +7977,13 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         if (n_tokens > 0) {
             const auto it = need_exact(ap, n_tokens);   // (not a start-up estimate once graphs that ran rule: its lend would push the zone past what the pass leaves)
             if (it != ap.need_tok.end()) {
-                const size_t nb = kv_lend_round(ap, need_at_cells(ap, n_tokens, it->second, eff));
+                const size_t nb = kv_lend_round(ap, (size_t) ppx_at_start((double) need_own(ap, n_tokens, need_at_cells(ap, n_tokens, it->second, eff)), front_b(ap)));
                 lr = std::max(lr, nb); lend_min = std::max(lend_min, nb);
             }
         }
         // the experts' floor is a hard limit (behind floor_end each size class keeps one layer's experts, past tail_end nothing is the KV's). When the cells this call
         // needs do not fit behind the lend, the lend shrinks (the call's passes get smaller: pp_cap_to_pool sees the zone), never below what a decode graph borrows.
-        const size_t fe = ap.floor_end;
+        const size_t fe = poolx_floor(ap);
         if (fe <= lr + F_call + eff * ap.kv_row) {
             const size_t floor_l = kv_lend_round(ap, ap.dec_need);   // what a decode graph borrows (measured), on its block edge
             const size_t zone_b  = F_call + eff * ap.kv_row;
@@ -8020,7 +8134,7 @@ static void kv_tail_bind(moe_cache * mc, moe_cache::alias_pool & ap) {
     kv_lend_pc_of(ap.kvt, ap.kv_lend_pc, ap.kv_lend_pc_dec);
     size_t bmax = 0; for (auto & sg2 : ap.segs) { bmax = std::max(bmax, sg2.B); }
     const size_t Fm = F;   // the rings at full size (kv_zone_offsets above, no horizon)
-    const size_t cap = R && ap.floor_end > 4 * bmax + Fm ? (ap.floor_end - 4 * bmax - Fm) / R : 0;
+    const size_t cap = R && poolx_floor(ap) > 4 * bmax + Fm ? (poolx_floor(ap) - 4 * bmax - Fm) / R : 0;
     LLAMA_LOG_WARN("%s: kv-tail: %zu record(s) on %s: fixed part (sliding-window rings, grow with the zone) up to %.1f MiB, growing part %zu B per cell in steps of %zu cells: room for %zu tokens in the pool of %.1f MiB (model cap %zu)\n",
             __func__, ap.kvt.size(), ggml_backend_dev_name(ap.dev), Fm / 1048576.0, R, ap.kv_step, cap, ap.tail_end / 1048576.0, cmax);
     for (auto & kr : ap.kvt) { kr.laid = 0; }
@@ -8259,14 +8373,22 @@ static bool need_real_only(const moe_cache::alias_pool & ap) {
     for (const auto & kv : ap.need_tok) { if (kv.first >= 512 && !ap.need_est.count(kv.first)) { return true; } }
     return false;
 }
-static std::vector<std::pair<int32_t, size_t>> need_pts(const moe_cache::alias_pool & ap, size_t cells) {
+// need_tok holds what a graph lent from the pool start (the lend the next graph of that size gets before it is built); the fits take its own bytes (ppx_own_pt):
+// the copies in front of it when it was measured (need_base) come off here, once, and each consumer adds what lies in front of the graph it plans (front_b)
+static size_t need_own(const moe_cache::alias_pool & ap, int32_t n, size_t start) {
+    const auto bi = ap.need_base.find(n);
+    return ppx_own_bytes(start, bi != ap.need_base.end() ? bi->second : 0);
+}
+static std::vector<ppx_own_pt> need_pts(const moe_cache::alias_pool & ap, size_t cells) {
     const bool real = need_real_only(ap);
-    std::vector<std::pair<int32_t, size_t>> pts;
+    std::vector<ppx_own_pt> pts;
     for (const auto & kv : ap.need_tok) {
-        if (kv.first >= 64 && !(real && ap.need_est.count(kv.first))) { pts.push_back({ kv.first, need_at_cells(ap, kv.first, need_for_call(ap, kv.first, kv.second), cells) }); }
+        if (kv.first >= 64 && !(real && ap.need_est.count(kv.first))) { pts.push_back({ kv.first, need_own(ap, kv.first, need_at_cells(ap, kv.first, need_for_call(ap, kv.first, kv.second), cells)) }); }
     }
     return pts;
 }
+// what lies in front of the next prompt graph on this card: the dense split's copies when that graph splits, else nothing
+static size_t front_b(const moe_cache::alias_pool & ap) { return llama_dsplit_cur_fork() == 1 ? ap.mirror_b : 0; }
 // the size measured for exactly n tokens, or need_tok.end() (an estimate does not count once real sizes rule)
 static std::map<int32_t, size_t>::const_iterator need_exact(const moe_cache::alias_pool & ap, int32_t n_tokens) {
     const auto it = ap.need_tok.find(n_tokens);
@@ -8277,12 +8399,12 @@ static size_t kv_prompt_lend0(const moe_cache::alias_pool & ap, int32_t n_pass =
     const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
     size_t cells = 0;
     for (auto & q : ap.kvt) { if (!q.fixed) { cells = std::max(cells, q.rows ? q.rows() : 0); } }
-    const std::vector<std::pair<int32_t, size_t>> pts = need_pts(ap, cells);
+    const std::vector<ppx_own_pt> pts = need_pts(ap, cells);
     const size_t dpc = ap.kv_lend_pc_dec * ap.dec_cells;
     size_t lend = ap.dec_need > dpc ? ap.dec_need - dpc : 0;   // no prompt graph seen yet: a decode graph's (measured)
-    double a = 0.0, b = 0.0;
-    if (ppx_lend_line(pts, a, b)) {
-        const size_t l64 = (size_t) (a + (double) std::max(64, n_pass) * b), pcc = ap.kv_lend_pc * cells;
+    ppx_own_line l;
+    if (ppx_lend_line(pts, l)) {
+        const size_t l64 = (size_t) ppx_at_start(l.own((double) std::max(64, n_pass)), front_b(ap)), pcc = ap.kv_lend_pc * cells;
         lend = std::max(lend, l64 > pcc ? l64 - pcc : 0);
     }
     (void) bmax;
@@ -8291,12 +8413,12 @@ static size_t kv_prompt_lend0(const moe_cache::alias_pool & ap, int32_t n_pass =
 // the cells a prompt's KV can grow to on this card with a zone of fixed part F and combined row R while the lend grows by pc per cell (not capped by the model's
 // context: the log shows what really fits)
 static size_t kv_prompt_cells(const moe_cache::alias_pool & ap, size_t F, size_t R, size_t pc, int32_t n_pass = 64) {
-    if (n_pass <= 64) { return kvx_cells(ap.floor_end, kv_prompt_lend0(ap, n_pass), F, R, pc); }
+    if (n_pass <= 64) { return kvx_cells(poolx_floor(ap), kv_prompt_lend0(ap, n_pass), F, R, pc); }
     // beside a prompt pass: the terms the pass cap reads too (pp_cap_to_pool), the dense split's copies in front of the graph and the pass's own growth with the cells
     // (need_at_cells' line between the start-up probes), not only the f16 copies of quantized K/V. Without them f16 "held" 137078 tokens beside a 6436-token pass
     // (Qwen3.6 128k at 4.5 GiB a card, 720 / 798 MiB of copies) whose cap at the end cells was 2528: the KV stayed f16, 1790 prompt t/s against 3017 on q8_0
     const size_t Fm = F + ap.draft_c + ap.mirror_b;
-    return kvx_cells_grow(ap.floor_end, Fm, R, pc, (double) n_pass, ap.grow_p0, ap.grow_p1, ap.kv_step, ap.grow_c1, kvx_cells(ap.floor_end, kv_prompt_lend0(ap, n_pass), Fm, R, pc));
+    return kvx_cells_grow(poolx_floor(ap), Fm, R, pc, (double) n_pass, ap.grow_p0, ap.grow_p1, ap.kv_step, ap.grow_c1, kvx_cells(poolx_floor(ap), kv_prompt_lend0(ap, n_pass), Fm, R, pc));
 }
 static bool kv_any_out(const moe_cache::alias_pool & ap);
 static size_t kv_mem_available();
@@ -8555,7 +8677,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         if (!le && !ge) { say("kv-fit: %s: tier %d's layout is neither smaller nor larger everywhere (records keep their order)", dn, tier); return false; }
         cp.up = !le;
         for (auto & r : ap.kvt) { if (!r.fixed) { cp.cells = std::max(cp.cells, r.rows ? r.rows() : 0); } }
-        const size_t room = ap.floor_end > ap.kv_start + cp.F ? (ap.floor_end - ap.kv_start - cp.F) / std::max<size_t>(1, cp.R) : 0;   // every block behind the zone's start, to the experts' floor
+        const size_t room = poolx_floor(ap) > ap.kv_start + cp.F ? (poolx_floor(ap) - ap.kv_start - cp.F) / std::max<size_t>(1, cp.R) : 0;   // every block behind the zone's start, to the experts' floor
         if (cp.cells > room) { say("kv-fit: %s: %zu cells do not fit the zone as tier %d (room for %zu)", dn, cp.cells, tier, room); return false; }
         cp.h = std::min(std::max(ap.kv_h, cp.cells), std::max(room, cp.cells));
         {   // the new extent must stay inside the one gap between class zero blocks that holds the zone (kvz_bad): bigger rows (converting up) reach past it, over a zero block, where
@@ -8697,8 +8819,8 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         ap.kv_last_cells = 0;
         for (auto & sg : ap.segs) {   // a lent block past the lend (the staging took lent ones: kv_blocks_apply lowered `blocked`) is nobody's: free
             auto & ps = mc->pool[sg.pcls];
-            std::lock_guard<std::mutex> lk(mc->mtx);
-            for (int32_t b = sg.blocked; b < sg.n; ++b) { if (ps.owner[b] == -2) { ps.owner[b] = -1; ps.free.push_back(b); } }
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+            poolx_release(ps, sg.blocked, sg.n);   // the shared rule: free in the class's home, another class's bytes (-4) outside it (by hand, every one went free)
         }
         pool_move_end(ap);
         b_new += cp.F + cp.cells * cp.R;
@@ -9026,7 +9148,7 @@ size_t llama_moe_cache_kv_tail_cap_fork(void * owner) {
             const size_t bmax = kv_bmax(ap);
             const size_t dpc = ap.kv_lend_pc_dec * ap.dec_cells;   // a decode graph's lend at no cells (quantized K/V: its f16 copies grow per cell)
             const size_t floor_b = kv_lend_round(ap, ap.dec_need > dpc ? ap.dec_need - dpc : 0) + kvz_fixed_at(ap, (size_t) -1);   // the least lend (a decode graph's, measured) on its block edge, then the fixed part
-            const size_t room = ap.floor_end > floor_b ? ap.floor_end - floor_b : 0;
+            const size_t room = poolx_floor(ap) > floor_b ? poolx_floor(ap) - floor_b : 0;
             // the zone lies in ONE gap between the class zero blocks and the attention reads its cells rounded up to the pad: what the pool can really hold is the
             // largest gap behind the least lend, in whole pads. Not the pool's bytes over the row size (OLMoE 1.0 GiB free: "room for 6308 tokens" on a card whose
             // largest gap held 3300 rows, the 3440-token prompt was admitted and failed at cell 2949, 2026-10-18)
@@ -9060,8 +9182,9 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
         size_t cells = n_call;
         for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n_call); } }
         size_t est = 0;
-        if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) { est = need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells); }
-        else { double a = 0.0, b = 0.0; if (ppx_lend_line(need_pts(ap, cells), a, b)) { est = (size_t) (a + b * (double) n_pass); } }
+        if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) {   // (from the pool start, as measured: the lend this size gets)
+            est = (size_t) ppx_at_start((double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells)), front_b(ap));
+        } else { ppx_own_line l; if (ppx_lend_line(need_pts(ap, cells), l)) { est = (size_t) ppx_at_start(l.own((double) n_pass), front_b(ap)); } }
         mc->alias[i].ahead = { n_pass, est };
         mc->alias[i].ahead_cells = cells;
         mc->alias[i].ahead_prev  = { 0, 0 };
@@ -9070,7 +9193,7 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
     }
     if (!any) { return; }
     ggml_backend_sched_synchronize(sched);
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (size_t i = 0; i < mc->alias.size(); ++i) { mc->alias[i].want_b = keep[i]; }
     const size_t n_back = alias_release(mc);
     LLAMA_LOG_WARN("moe-cache: call of %u tokens in passes of %u: the lend kept from the call before comes down to this call's pass, %zu blocks back to the experts\n", n_call, n_pass, n_back);
@@ -9084,10 +9207,10 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
 // sizes gave less than the 121.6 MiB the 512 graph borrows, the zone was cut to 1481 under a read of 1536 cells)
 static size_t kvt_lend_at(moe_cache::alias_pool & ap, uint32_t n_tokens, size_t c) {
     const auto ex = need_exact(ap, (int32_t) n_tokens);
-    if (ex != ap.need_tok.end()) { return kv_lend_round(ap, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), c)); }
-    double a = 0.0, b = 0.0;
-    if (!ppx_lend_line(need_pts(ap, c), a, b)) { return kv_lend_round(ap, ap.dec_need); }
-    return kv_lend_round(ap, (size_t) (a + (double) n_tokens * b));   // on the block edge the zone starts on
+    if (ex != ap.need_tok.end()) { return kv_lend_round(ap, (size_t) ppx_at_start((double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), c)), front_b(ap))); }
+    ppx_own_line l;
+    if (!ppx_lend_line(need_pts(ap, c), l)) { return kv_lend_round(ap, ap.dec_need); }
+    return kv_lend_round(ap, (size_t) ppx_at_start(l.own((double) n_tokens), front_b(ap)));   // on the block edge the zone starts on
 }
 // the most cells (whole pads) a pass of n_tokens leaves room for on this card: a zone of c cells in ONE gap behind THE LEND OF THIS PASS AT c CELLS, and the pool
 // holding lend + zone up to the experts' floor. Not at the decode lend or the 64-token lend: the pass the call really runs borrows more, and fewer gaps hold the zone
@@ -9101,26 +9224,31 @@ static size_t kvt_pass_cells(moe_cache::alias_pool & ap, uint32_t n_tokens, size
     for (const auto & r : ap.kvt) { if (!r.fixed) { grow = true; } }
     if (!grow || ap.kv_row == 0 || ap.need_tok.empty()) { return SIZE_MAX; }
     bool any = false;
-    for (const auto & kv : ap.need_tok) { if (kv.first >= 64) { any = true; } }
+    for (const auto & kv : ap.need_tok) { if (kv.first >= (int32_t) KVZ_LEAST_PASS) { any = true; } }
     if (!any) { return SIZE_MAX; }
     const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
     size_t pad = 1;
     for (const auto & q : ap.kvt) { if (!q.fixed) { pad = std::max<size_t>(pad, q.pad); } }
     auto fits = [&](size_t c) -> bool {
         const size_t lend = kvt_lend_at(ap, n_tokens, c);
-        return lend + kvz_zone_bytes(ap, c) <= ap.floor_end && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c in whole pads: the attention reads exactly c rows
+        return lend + kvz_zone_bytes(ap, c) <= poolx_floor(ap) && kv_gap_fit(ap, bmax, lend, ap.kv_row) >= c;   // c in whole pads: the attention reads exactly c rows
     };
-    size_t lo = 0, hi = cap / pad;   // in pads: lo fits (0 cells), hi is the advertised limit
-    while (lo < hi) {
-        const size_t mid = (lo + hi + 1) / 2;
-        if (fits(mid * pad)) { lo = mid; } else { hi = mid - 1; }
+    const size_t c = kvz_bisect_cells(cap, pad, fits);
+    if (c == 0 && cap >= pad) {   // no silent floor: a limit of 0 cells refuses every pass of this size; say what it was judged by, once per size
+        static std::set<uint32_t> said;
+        static std::mutex said_mu;
+        std::lock_guard<std::mutex> lk(said_mu);
+        if (said.insert(n_tokens).second) {
+            LLAMA_LOG_WARN("moe-cache: kv-tail %s: a %u-token pass fits no cells (floor): lend %.1f MiB at %zu cells, the experts' floor at %.1f MiB, zone row %zu B\n",
+                    ggml_backend_dev_name(ap.dev), n_tokens, kvt_lend_at(ap, n_tokens, pad) / 1048576.0, pad, poolx_floor(ap) / 1048576.0, ap.kv_row);
+        }
     }
-    return lo * pad;
+    return c;
 }
 size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
     const size_t cap = llama_moe_cache_kv_tail_cap_fork(owner);
     moe_cache * mc = g_cache;
-    if (!mc || n_tokens < 64) { return cap; }
+    if (!mc || n_tokens < KVZ_LEAST_PASS) { return cap; }
     size_t res = cap;   // the least over the cards, as in cap_fork
     for (auto & ap : mc->alias) {
         for (auto & r : ap.kvt) {
@@ -9128,7 +9256,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
             if (r.fixed || ap.kv_row == 0) { break; }
             if (ap.need_tok.empty()) { break; }
             bool any = false;
-            for (const auto & kv : ap.need_tok) { if (kv.first >= 64) { any = true; } }
+            for (const auto & kv : ap.need_tok) { if (kv.first >= (int32_t) KVZ_LEAST_PASS) { any = true; } }
             if (!any) { break; }
             const size_t bmax = std::max<size_t>(1, kv_bmax(ap));
             size_t pad = 1;
@@ -9143,7 +9271,7 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
                 for (const auto & q : ap.kvt) { if (!q.fixed) { used = std::max(used, q.rows ? q.rows() : 0); } }
                 const size_t lend = lend_at(lo * pad);
                 LLAMA_LOG_WARN("moe-cache: kv-tail %s: slot limit for a %u-token pass: %zu cells (%zu in use, graph %.1f MiB at that many, zone starts %.1f MiB, floor %.1f MiB, rings %.1f MiB, hold %s)\n",
-                        ggml_backend_dev_name(ap.dev), n_tokens, lo * pad, used, lend / 1048576.0, ap.kv_start / 1048576.0, ap.floor_end / 1048576.0,
+                        ggml_backend_dev_name(ap.dev), n_tokens, lo * pad, used, lend / 1048576.0, ap.kv_start / 1048576.0, poolx_floor(ap) / 1048576.0,
                         kvz_fixed_at(ap, (size_t) -1) / 1048576.0, g_cs_live.load() ? "on" : "off");
             }
             {   // a pass this limit refuses names its numbers (find_slot only prints the limit: "n_tokens = 7064 > size = 0" took a log read to explain, 2026-11-12)
@@ -9152,13 +9280,14 @@ size_t llama_moe_cache_kv_tail_cap_n_fork(void * owner, uint32_t n_tokens) {
                 const size_t want = kvz_read_cells(used + n_tokens, pad);
                 if (lo * pad < want) {
                     const size_t lend = lend_at(want);
-                    double a = 0.0, b = 0.0;
+                    ppx_own_line l;
                     const auto pts = need_pts(ap, want);
-                    ppx_lend_line(pts, a, b);
+                    ppx_lend_line(pts, l);
+                    const double a = l.a, b = l.b;   // (own bytes; the lend above is from the pool start)
                     LLAMA_LOG_WARN("moe-cache: kv-tail %s: a %u-token pass ending at %zu cells is refused: its graph is sized %.1f MiB (%s; %zu sizes measured, %.1f MiB + %.4f MiB per token), "
                             "the KV zone %.1f MiB, the experts' floor at %.1f MiB, the gap behind the graph holds %zu cells; %zu cells fit\n",
                             ggml_backend_dev_name(ap.dev), n_tokens, want, lend / 1048576.0, need_exact(ap, (int32_t) n_tokens) != ap.need_tok.end() ? "measured at this size" : "from the line",
-                            pts.size(), a / 1048576.0, b / 1048576.0, kvz_zone_bytes(ap, want) / 1048576.0, ap.floor_end / 1048576.0, kv_gap_fit(ap, bmax, lend, ap.kv_row), lo * pad);
+                            pts.size(), a / 1048576.0, b / 1048576.0, kvz_zone_bytes(ap, want) / 1048576.0, poolx_floor(ap) / 1048576.0, kv_gap_fit(ap, bmax, lend, ap.kv_row), lo * pad);
                 }
             }
             break;
@@ -9368,7 +9497,7 @@ std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool res
     std::vector<llama_kv_tail_stat_fork> out;
     moe_cache * mc = g_cache;
     if (!mc) { return out; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (auto & ap : mc->alias) {
         llama_kv_tail_stat_fork st;
         st.dev = ggml_backend_dev_name(ap.dev);
@@ -9411,7 +9540,7 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
     *experts = 0; *at_home = 0; *cards_short = n_pass > 0 ? 0 : -1;
     moe_cache * mc = g_cache;
     if (!mc) { return; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     // an expert the boot fill queued into a block of its layer's class counts as held: the rule is read right behind the boot fill, before its uploads land
     // (Qwen3.6 12k, 2026-11-26: "0 of 10240 experts on their layer's card" with all 10240 queued, so the rule left the pipeline off on every start)
     for (const auto & l : mc->layers) {
@@ -9426,15 +9555,15 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
             for (int32_t b = 0; b < sg.n; ++b) { pool += sg.B; if (ps.owner[b] >= 0) { held += sg.B; } }
         }
         const auto it = need_exact(ap, (int32_t) n_pass);
-        size_t lend = it != ap.need_tok.end() ? need_at_cells(ap, (int32_t) n_pass, it->second, (size_t) n_ctx) : SIZE_MAX;
+        size_t lend = it != ap.need_tok.end() ? (size_t) ppx_at_start((double) need_own(ap, (int32_t) n_pass, need_at_cells(ap, (int32_t) n_pass, it->second, (size_t) n_ctx)), front_b(ap)) : SIZE_MAX;
         const size_t kv   = kvz_zone_bytes(ap, (size_t) n_ctx);
         // a pass size no graph measured: the line through the measured passes at n_ctx cells (the lend the pass planner reads, ppx_lend_line). The pipeline runs the stock
         // tuner's passes (2048 up), not the cache path's largest, so the room it needs is the line at that size (Qwen3.6 262144 cells: 16384 tokens 46 GiB, 2048 about 6 GiB)
-        double la = 0.0, lb = 0.0;
-        const bool line = ppx_lend_line(need_pts(ap, (size_t) n_ctx), la, lb);
-        if (lend == SIZE_MAX && line) { lend = (size_t) (la + lb * (double) n_pass); }
-        if (max_pass && line) {   // the largest pass this card's pool lends beside its experts and the KV of the whole context, in steps of 256 tokens
-            const uint32_t mp = llama_pipe_max_pass((double) pool, (double) held, (double) kv, (double) ap.draft_c, la, lb);
+        ppx_own_line l;
+        const bool line = ppx_lend_line(need_pts(ap, (size_t) n_ctx), l);
+        if (lend == SIZE_MAX && line) { lend = (size_t) ppx_at_start(l.own((double) n_pass), front_b(ap)); }
+        if (max_pass && line) {   // the largest pass this card's pool lends beside its experts and the KV of the whole context, in steps of 256 tokens (the copies in front with the draft)
+            const uint32_t mp = llama_pipe_max_pass((double) pool, (double) held, (double) kv, (double) (ap.draft_c + front_b(ap)), l.a, l.b);
             *max_pass = *max_pass == 0 ? mp : std::min(*max_pass, mp);
         }
         const bool   shrt = lend == SIZE_MAX || held + kv + lend + ap.draft_c > pool;
@@ -9455,8 +9584,9 @@ void llama_moe_cache_alias_refused_fork(uint32_t n_tokens) {
         for (const auto & ap : g_cache->alias) {
             size_t cells = 0;
             for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); } }
-            double la = 0.0, lb = 0.0;
-            const bool line = ppx_lend_line(need_pts(ap, cells), la, lb);
+            ppx_own_line l;
+            const bool line = ppx_lend_line(need_pts(ap, cells), l);
+            const double la = ppx_at_start(l.a, front_b(ap)), lb = l.b;   // from the pool start, as the buffer lent below
             const auto ex = need_exact(ap, (int32_t) n_tokens);
             LLAMA_LOG_WARN("moe-cache: refused graph on %s: %u tokens at %zu cells; estimated lend %.1f MiB (%s, %zu sizes measured, mask bytes per token per cell %.2f), buffer lent %.1f MiB\n",
                     ggml_backend_dev_name(ap.dev), n_tokens, cells,
@@ -9506,8 +9636,8 @@ static void room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, i
     for (int spin = 0; spin < 200000; ++spin) {   // 10 s; what is still running then is awaited or dropped by kv_blocks_apply, as before
         bool busy = false;
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (size_t k = 0; k < mc->done.size(); ) {
                 if (in_rng(mc->done[k])) { publish_job(mc, mc->done[k]); n_pub++; mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; }
             }
@@ -9539,6 +9669,13 @@ static void room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, i
     }
 }
 // with no graph and no upload using the pool (the lend's sync, or a call taken back): the blocks CUDA is to get leave the cache, then their chunks are unmapped
+// CUDA's room asked to start at lo (room_apply grows it there before the next graph, room_shrink gives it back): the one way an actor asks, inside the tail area
+// (user 2026-12-15: one function per kind of change, the map's bounds hold for every ask; four askers each set the field by hand)
+static void room_ask(moe_cache::alias_pool & ap, size_t lo) {
+    GGML_ASSERT(lo >= ap.vol_lo && lo <= ap.tail_real && "moe-cache: CUDA's room asked outside the tail area");
+    ap.room_lo_want = lo;
+    poolx_gate_publish(ap.gate, ap);
+}
 static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) {
     bool any = false;
     bool settled = false;
@@ -9547,7 +9684,7 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
             continue;
         }
         auto fn = (room_set_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_set_room_fork");
-        if (!fn) { ap.room_lo_want = ap.room_lo; continue; }
+        if (!fn) { ap.room_lo_want = ap.room_lo; poolx_gate_publish(ap.gate, ap); continue; }
         if (!synced && sched) { ggml_backend_sched_synchronize(sched); synced = true; }
         const size_t was = ap.room_lo;
         size_t nt = 0, ng = 0, ne = 0, nd = 0, n_pub = 0, n_moved = 0;
@@ -9560,7 +9697,7 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
             const int32_t from = (int32_t) ((std::max(ap.room_lo_want, s0) - s0) / sg.B);
             const int32_t to   = (int32_t) std::min<size_t>((size_t) sg.n, (std::min(was, s1) - s0 + sg.B - 1) / sg.B);
             room_settle(mc, sg, from, to, n_pub, n_moved);
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             keep_hot_move(mc, sched, ap, sg, from, to);
         }
         pool_move_begin(ap, ap.room_lo_want, ap.tail_real);   // no upload runs there and none starts until the blocks are CUDA's
@@ -9570,10 +9707,11 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
         size_t f0 = 0, f1 = 0, tb = 0;
         ggml_backend_dev_memory(ap.dev, &f0, &tb);
         const size_t u = fn(ap.buf, ap.room_vsz - ap.room_lo_want);
-        if (u == SIZE_MAX) { ap.room_lo_want = ap.room_lo; continue; }
+        if (u == SIZE_MAX) { ap.room_lo_want = ap.room_lo; poolx_gate_publish(ap.gate, ap); continue; }
         GGML_ASSERT(ap.room_vsz - u >= ap.room_lo_want && "moe-cache: CUDA's room grew with unmapped bytes below it (they would stay in the cache)");
         ggml_backend_dev_memory(ap.dev, &f1, &tb);
         ap.room_lo = ap.room_lo_want;
+        poolx_gate_publish(ap.gate, ap);
         ap.room_unmapped = u;
         any = true;
         g_room_check = true;
@@ -9598,7 +9736,7 @@ static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, i
     if (!any) { return; }
     const int64_t cls = poolx_room_class(n_tokens);
     const bool seen = std::find(g_room_seen.begin(), g_room_seen.end(), cls) != g_room_seen.end();
-    for (auto & ap : mc->alias) { ap.room_lo_want = room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step); }
+    for (auto & ap : mc->alias) { room_ask(ap, room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step)); }
     if (!seen) {
         if (std::none_of(g_room_pending.begin(), g_room_pending.end(), [&](const poolx_room_lent & p) { return p.cls == cls; })) { g_room_pending.push_back({ cls, 0 }); }
         g_room_ran.push_back(cls);   // this pass counts for its own class only, after the call (llama_moe_cache_vram_watch_fork)
@@ -9607,7 +9745,7 @@ static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, i
 }
 // the bytes of the free blocks of a card's cache (owner -1 in the classes of its pool)
 static size_t cache_free_bytes(moe_cache * mc, const moe_cache::alias_pool & ap) {
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     std::vector<int32_t> seen;
     size_t b = 0;
     for (const auto & sg : ap.segs) {
@@ -9634,14 +9772,74 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
     size_t nt = 0, ng = 0, ne = 0;
     kv_blocks_apply(mc, ap, lo, ap.tail_real, false, true, nt, ng, ne, POOLX_ROOM);
     ap.room_lo = ap.room_lo_want = lo;
+    poolx_gate_publish(ap.gate, ap);
     LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: %.0f -> %.0f MiB of the pool's tail (%zu blocks back to the cache), %.0f MiB of VRAM still CUDA's\n",
             ggml_backend_dev_name(ap.dev), (ap.tail_real - was) / 1048576.0, (ap.tail_real - ap.room_lo) / 1048576.0, ng, u / 1048576.0);
+}
+
+// The tail area after the preheat (user 2026-12-15: "count only used kernels ... otherwise that's 1 GB wasted"): the probe sized it from every kernel of the build
+// (W10 Qwen3.8: 961 MiB, CUDA held 38 once every shape had run; the area grew with each batch of fused kernels, 186 -> 780 MiB 12-08..12-13). Once no shape is
+// pending (each ran twice: kernels and CUDA graphs loaded) the area shrinks to what CUDA holds plus the largest first-run growth seen (room_area_after_preheat),
+// and the blocks behind the old start join the lend, the KV zone and the ring like any other: tail_end, span_full and each class's ring_hi move up, and the ring
+// floor is computed again before the next prompt call (cs_rest). Called between calls (the VRAM watch), with CUDA's room given back already. Not with pool v2.
+static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t held, size_t grow) {
+    // off by default, --moe room-shrink=1 runs it: every prompt pass after the shrink ran its MoE x3 (qni4 12k on two cards 2026-12-15: 2689 -> 1714 i/s; the
+    // shrink fired after request 2 without the preheat, before request 1 with it), cause not known yet
+    static const bool on = [] { const char * v = moe_opt("room-shrink"); return v && atoi(v) != 0; }();
+    if (!on || mc->v2.on || ap.room_step == 0 || ap.room_max == 0 || ap.vol_lo != ap.room_base) { return; }   // once: the probe's area only
+    const size_t area = ap.tail_real - ap.vol_lo, want = room_area_after_preheat(held, grow, area, ap.room_step);
+    const size_t lo = want >= area ? ap.vol_lo : ap.room_base + (ap.tail_real - want - ap.room_base) / ap.room_step * ap.room_step;   // the area's own block grid
+    static const char * const why[] = { "CUDA's use plus its largest growth fills the area", "CUDA holds more than that now", "a lend asked for more" };
+    const int r = want >= area || lo <= ap.vol_lo ? 0 : lo > ap.room_lo ? 1 : lo > ap.room_lo_want ? 2 : -1;
+    if (r >= 0) {   // said once per reason (W10 Qwen3.8 2026-12-15: no shrink, and no line said why)
+        static std::atomic<unsigned> said { 0 };
+        const char * skip = why[r];
+        if (!(said.fetch_or(1u << r) & (1u << r))) {
+            LLAMA_LOG_WARN("moe-cache: tail area on %s stays %.0f MiB: %s (CUDA holds %.0f MiB, largest growth %.0f MiB, area wanted %.0f MiB, CUDA's room now %.0f MiB, "
+                    "asked %.0f MiB)\n", ggml_backend_dev_name(ap.dev), area / 1048576.0, skip, held / 1048576.0, grow / 1048576.0, want / 1048576.0,
+                    (ap.tail_real - ap.room_lo) / 1048576.0, (ap.tail_real - ap.room_lo_want) / 1048576.0);
+        }
+        return;
+    }
+    const size_t old = ap.vol_lo;
+    // through the map (it was five fields by hand): the ring ends at the new start. With a ring the floor stays (every class's ring only gains blocks; the
+    // next rest ring takes its floor at the new end, cs_rest below); with no ring (staging) the floor was the area's start and moves with it
+    poolx_bounds b = pool_map_bounds(ap);
+    b.vol_lo = b.tail_end = lo;
+    if (ap.rcls.empty() && b.floor_end == old) { b.floor_end = lo; }
+    if (!pool_map_set(mc, ap, b, "the tail-area shrink")) { return; }
+    mc->cs_rest = false;
+    LLAMA_LOG_WARN("moe-cache: tail area on %s after every shape ran: %.0f -> %.0f MiB (CUDA holds %.0f MiB, the largest first run grew it %.0f MiB); %.0f MiB join the lend, "
+            "the KV zone and the ring\n", ggml_backend_dev_name(ap.dev), area / 1048576.0, (ap.tail_real - lo) / 1048576.0, held / 1048576.0, grow / 1048576.0,
+            (lo - old) / 1048576.0);
+}
+
+// The preheat's call sizes (common_context_preheat_fork, at load before request 1), each run twice so its class is seen (poolx_room_after_call: kernels and
+// CUDA graphs loaded): the least prompt shape (the first token count past the classes up to 128, poolx_room_class) when the micro-batch reaches it, then
+// the probe's 2 tokens (it ran once) and decode's 1. With these seen and nothing pending, the VRAM watch shrinks the tail area at the last decode call
+// (room_area_shrink), so request 1 runs on the measured area too. None without a tail area (no VMM, --moe room=0, split pool) or with pool v2.
+static std::vector<int64_t> g_room_preheat;   // the preheat's shape classes: the tail area shrinks once these are seen (a class first met later, as the 4-token
+                                              // call each request makes, gets the room up to the shrunk area at its lend; W10 Qwen3.8: the shrink waited for request 2)
+LLAMA_API void llama_moe_preheat_quiet_fork(bool on) { g_preheat_quiet.store(on); }   // declared where it is used (common.cpp), no header edit
+bool llama_moe_preheat_quiet_get_fork() { return g_preheat_quiet.load(std::memory_order_relaxed); }   // llama-dsplit-fork.cpp: a preheat pass teaches the split nothing
+// Off by default: on qni4 12k (two cards) every build that ran the preheat lost 37-50% of the prompt (MoE time per card 950 -> 3250 ms, uploads 3.55 ->
+// 4.39 MiB a token at 4.1 against 5.3 GB/s, the same misses), with or without its routing counted; --moe preheat=1 runs it until the cause is known
+LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap) {
+    static const bool on = [] { const char * v = moe_opt("preheat"); return v && atoi(v) != 0; }();
+    if (!on || !g_cache || g_cache->v2.on || std::none_of(g_cache->alias.begin(), g_cache->alias.end(), [](const moe_cache::alias_pool & ap) { return ap.room_max > 0; })) {
+        return 0;
+    }
+    const std::vector<int32_t> v = room_preheat_sizes(n_ubatch);   // llama-room-fork.h
+    const int32_t n = std::min<int32_t>(cap, (int32_t) v.size());
+    std::copy(v.begin(), v.begin() + n, out);
+    for (int32_t i = 0; i < n; ++i) { if (std::find(g_room_preheat.begin(), g_room_preheat.end(), poolx_room_class(out[i])) == g_room_preheat.end()) { g_room_preheat.push_back(poolx_room_class(out[i])); } }
+    return n;
 }
 
 static void cs_shadow_drop(moe_cache * mc, bool all = false);   // below
 static void cs_drain(moe_cache * mc);         // below: the cards' upload workers have copied every ring job
 static bool cs_worker_has(int link);
-static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<std::mutex> & lk);
+static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<llama_checked_mutex> & lk);
 // The graphs of the process's other contexts (a speculative draft: its own scheduler and CUDA streams, no expert cache of its own) read the pool too: the draft's
 // graphs sit in its area and read the target's experts and KV rows. Nothing ordered the target's next pool writes (a lend, the zone, keep-hot moves, uploads into
 // blocks) after them: Qwen3.8 + MTP draft on two cards crashed in the depth-0 round, the fault seen at the draft's next sync on CUDA1, and a sync of the draft after
@@ -9685,7 +9883,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     other_join();   // a draft graph still reading the pool finishes before this lend moves anything
     if (mc && g_cs_live.load()) { cs_drain(mc); }   // no ring copy may still be queued for a block this lend or its zone hands out
     if (mc && !mc->shadows.empty() && g_cs_live.load()) {   // the last pass's shadow blocks go back before this graph's lend and zone (cs_shadow_drop)
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         cs_shadow_drop(mc);
     }
     if (mc && !mc->alias.empty() && !alias_on()) {
@@ -9830,11 +10028,15 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 LLAMA_LOG_WARN("moe-cache: lend %s: %d tokens at %zu cells: graph %.1f MiB + CUDA scratch %.1f MiB behind %.1f MiB, staging %.1f MiB (this size so far %.1f MiB at %zu cells)\n", ggml_backend_dev_name(ap.dev), n_tokens, cells_now,
                         peak / 1048576.0, scratch / 1048576.0, ap.base_off / 1048576.0, stage / 1048576.0, nt / 1048576.0, ap.need_cells.count(n_tokens) ? ap.need_cells[n_tokens] : (size_t) 0);
             }
-            if (stage_off >= nt) { ap.need_cells[n_tokens] = cells_now; ap.need_out[n_tokens] = g_pass_out.load(); }
+            if (stage_off >= nt) { ap.need_cells[n_tokens] = cells_now; ap.need_out[n_tokens] = g_pass_out.load(); ap.need_base[n_tokens] = ap.base_off;
+                                ap.need_room[n_tokens] = (double) kv_lend_potential(ap, std::max<size_t>(cells_now, ap.kv_h)) - (double) (ap.draft_c + ap.mirror_b); }
             nt = std::max(nt, stage_off);
             if (n_tokens >= 64 && llama_dsplit_cur_fork() == 1) {   // a split graph: its size under its layout too (need_lay)
+                // the graph's own bytes, without the dense split's copies in front of it (base_off): pp_cap_to_pool charges those as mirror_b, and with them in the
+                // points too the copies counted twice (Qwen3.6 squeezed pf60k request 2: fixed part 936 MB against 700 MB of room, 531 passes of 64 tokens, 337 s)
+                const size_t own = ppx_own_bytes(stage_off, ap.base_off);
                 auto & e = ap.need_lay[llama_dsplit_helpers_experts_fork(n_tokens) ? 1 : 0][n_tokens];
-                if (stage_off >= e.first) { e = { stage_off, cells_now }; }
+                if (own >= e.first) { e = { own, cells_now }; }
             }
         }
         // the lend takes whole blocks: a graph of need_b bytes holds ceil(need_b / bmax) * bmax of the buffer (the largest size class), so it reaches the KV zone when THAT passes the
@@ -9859,9 +10061,9 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             // the zone moves behind exactly this graph's lend, its start on the block edge the lend ends on (no headroom: a bigger graph later moves it again, a
             // device copy of the rows in use, ~2.5 ms per GB; 25% headroom pushed MiMo's zone 3.4 GiB further back and the decode then found no room for its cells)
             const size_t keep = kvz_bytes(ap, std::max(cells, (size_t) 1));   // the zone as it is now must still fit behind the lend
-            const size_t lr_max = ap.floor_end > keep ? kvz_block_floor(ap, ap.floor_end - keep) : 0;
+            const size_t lr_max = poolx_floor(ap) > keep ? kvz_block_floor(ap, poolx_floor(ap) - keep) : 0;
             const size_t lr = kv_lend_round(ap, need_b);   // the zone starts where the lend really ends
-            if (lr + keep > ap.floor_end) {   // the zone behind this lend would reach into the experts' floor
+            if (lr + keep > poolx_floor(ap)) {   // the zone behind this lend would reach into the experts' floor
                 LLAMA_LOG_ERROR("moe-cache: kv-tail %s: a %d-token graph needs %.1f MiB lent from the start of the pool, and %zu cells of KV (%.1f MiB) do not fit behind it in the pool of %.1f MiB\n",
                         ggml_backend_dev_name(ap.dev), n_tokens, need_b / 1048576.0, cells, cells * ap.kv_row / 1048576.0, ap.tail_end / 1048576.0);
                 // a clean refusal of this pass (the caller fails the decode, the server answers the request with an error) instead of killing the process
@@ -9875,7 +10077,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             }
             { const int64_t w0 = ggml_time_us(); ggml_backend_sched_synchronize(sched); if (ggml_time_us() - w0 > 20000) { LLAMA_LOG_WARN("moe-cache: alias wait (zone move) %.1f ms, %d tokens\n", (ggml_time_us() - w0) / 1000.0, n_tokens); } }   // the previous graph may still read the rows
             size_t h = ap.kv_h;
-            const size_t room = (ap.floor_end - lr - kvz_fixed_at(ap, (size_t) -1)) / std::max<size_t>(1, ap.kv_row);
+            const size_t room = (poolx_floor(ap) - lr - kvz_fixed_at(ap, (size_t) -1)) / std::max<size_t>(1, ap.kv_row);
             h = std::min(h, std::max(room, cells));
             kv_layout(mc, ap, h, lr, cells, false, lr);
             poison_free_blocks(mc, ap);   // --moe poison: the zone's old place holds nothing now
@@ -9927,8 +10129,8 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             for (int spin = 0; ; ++spin) {
                 bool busy = false;
                 {
-                    std::lock_guard<std::mutex> wlk(mc->wmtx);
-                    std::lock_guard<std::mutex> lk(mc->mtx);
+                    std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+                    std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                     for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
                         if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
                     }
@@ -9968,7 +10170,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 if (g_alias_err.empty()) { g_alias_err = std::string("compute alias: an upload into the borrowed blocks did not finish in 10 s on ") + ggml_backend_dev_name(ap.dev); }
                 continue;
             }
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             if (n_tokens > llama_moe_cache_max_batch_fork() && !mc->v2.on) {   // pool-v2: the heap's low end holds its coldest experts
                 keep_hot_move(mc, sched, ap, sg, blocked, need);
             }
@@ -10023,7 +10225,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         for (const auto & f : pfills) { pool_fill(*f.ap, f.lo, f.hi, f.v); }   // --moe poison
         g_ac.sync_us += ggml_time_us() - s0; g_ac.sync_n++;
     }
-    if (mc->v2.shadow) { std::lock_guard<std::mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the lend (and the room)
+    if (mc->v2.shadow) { std::lock_guard<llama_checked_mutex> lk(mc->mtx); pv2_shadow_held(mc); }   // pool-v2: the shadow hears the lend (and the room)
     return false;
 }
 
@@ -10075,12 +10277,12 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
         for (auto & r : ap->kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); pad = std::max(pad, r.pad); cmx = std::max(cmx, r.cells_max); } }
         cells = kvz_read_cells(cells, pad, cmx);
         const size_t lr = kv_lend_round(*ap, c + ap->want_b);
-        if (lr + kvz_bytes(*ap, std::max(cells, (size_t) 1)) > ap->floor_end) {
+        if (lr + kvz_bytes(*ap, std::max(cells, (size_t) 1)) > poolx_floor(*ap)) {
             LLAMA_LOG_WARN("moe-cache: draft: an area of %.1f MiB on %s leaves no room for %zu cells of KV behind it: its graphs keep a buffer of their own\n",
                     c / 1048576.0, ggml_backend_dev_name(dev), cells);
             return 0;
         }
-        const size_t room = (ap->floor_end - lr - kvz_fixed_at(*ap, (size_t) -1)) / std::max<size_t>(1, ap->kv_row);
+        const size_t room = (poolx_floor(*ap) - lr - kvz_fixed_at(*ap, (size_t) -1)) / std::max<size_t>(1, ap->kv_row);
         ap->draft_c = c;   // kv_layout's floor
         kv_layout(mc, *ap, std::min(ap->kv_h, std::max(room, cells)), lr, cells, false, lr);
         poison_free_blocks(mc, *ap);
@@ -10117,7 +10319,7 @@ size_t llama_moe_cache_draft_area_set_fork(ggml_backend_dev_t dev, size_t need, 
     if (buf) { *buf = ap->buf; }
     const size_t was = ap->draft_c;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         ap->draft_c = c;
     }
     llama_dsplit_mirror_shift_fork(dev, c);
@@ -10189,7 +10391,7 @@ static upload_job pv2_job(moe_cache * mc, size_t li, int32_t e, bool wait, int8_
 static void pv2_queue(moe_cache * mc, const std::vector<upload_job> & jobs) {
     if (jobs.empty()) { return; }
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (const auto & j : jobs) { mc->todo.push_back(j); }
         mc->n_reheat += jobs.size();
     }
@@ -10303,7 +10505,7 @@ static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
             bytes += (double) ls.pub.nb2_sum();
         }
         if (!jobs.empty()) {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (const auto & j : jobs) { mc->todo.push_back(j); }
             mc->wcv.notify_all();
         }
@@ -10384,7 +10586,7 @@ static size_t reheat_free_blocks(moe_cache * mc, bool wait, bool ini_only = fals
         return 0;
     }
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (const auto & j : jobs) {
             mc->todo.push_back(j);
         }
@@ -10867,7 +11069,7 @@ static int replay_prefetch(moe_cache * mc, double * bud) {
         }
     }
     if (!jobs.empty()) {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         for (const auto & j : jobs) { mc->todo.push_back(j); }
         mc->wcv.notify_all();
     }
@@ -10885,7 +11087,7 @@ static void replay_end(moe_cache * mc) {
     if (tot == 0) { return; }
     uint64_t jit, jitm;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         jit = mc->n_jit - r.jit0; jitm = mc->n_jit_miss - r.jitm0;
     }
     const std::string path = replay_path(g_topic.phash);
@@ -10972,7 +11174,7 @@ static void topic_store_pending(moe_cache * mc) {
     size_t   kept = 0, kept_t = 0;
     uint64_t h1 = 0, m1 = 0, have_map = 0, rec_hit = 0, rec_hit_t = 0;   // experts the recalled map rates, uses of the request's kept experts they cover
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (const auto & ls : mc->layers) {
             h1 += ls.n_hit;
             m1 += ls.n_miss;
@@ -11358,6 +11560,7 @@ static ggml_backend_buffer_type_t mc_host_buft(const moe_cache * mc) {
 }
 
 static double link_max_gbs(const moe_cache * mc, int k) {
+    if (sim_link_gbs() > 0.0) { return sim_link_gbs(); }   // --moe sim-link-gbs: the emulated link
     for (const auto & e : g_early_gbs) { if (e.first == mc->link_dev[k] && e.second > 0) { return e.second; } }
     return mc->gbs_link[k];
 }
@@ -11442,7 +11645,7 @@ static void stats_status_run(moe_cache * mc) {
         int64_t lsum = 0;
         for (int k = 0; k < mc->n_links; ++k) {
             const int64_t b = link_total(mc, k);
-            links += format(" %s %.2f/%.1f", mc->link_dev[k] ? ggml_backend_dev_name(mc->link_dev[k]) : "?", (double) (b - lk0[k]) / dt / 1e9, mc->gbs_link[k]);
+            links += format(" %s %.2f/%.1f", mc->link_dev[k] ? ggml_backend_dev_name(mc->link_dev[k]) : "?", (double) (b - lk0[k]) / dt / 1e9, mc->gbs_link[k].load());
             lsum += b - lk0[k];
             lk0[k] = b;
         }
@@ -11450,7 +11653,7 @@ static void stats_status_run(moe_cache * mc) {
         size_t todo = 0;
         int in_flight = 0;
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             todo = mc->todo.size();
             in_flight = mc->in_flight;
         }
@@ -11469,6 +11672,7 @@ static void rp_request_measure();         // below: request end, the fall of ava
 void llama_moe_request_begin_fork(const int32_t * prompt, int32_t n_prompt, bool own_text) {
     llama_cut_request_fork();
     rp_request_begin(g_cache);
+    if (g_bell_arena_want) { bell_arena_alloc(); }   // still no graph: the pool heap (after its request growth) serves it inside the RAM pool's account
     llama_moe_stats_log_fork("REQ", format("begin: %d prompt tokens", n_prompt).c_str());
     llama_moe_stats_log_fork("PHA", format("idle -> prefill: %d prompt tokens", n_prompt).c_str());
     g_req_prompt.assign(prompt, prompt + (prompt != nullptr ? std::max(0, n_prompt) : 0));
@@ -11484,11 +11688,11 @@ static std::atomic<size_t> g_rp_avail_filled{0};   // RAM available right after 
 static std::atomic<bool> g_rp_ready{false};   // the RAM pool is open and filled: the host-room hook may shrink it (during its open it crashed in ggml_rampool_shrink_fork, W10 r1t_w10)
 static constexpr size_t RP_PIECE = (size_t) 1 << 30;   // the pool's chunk ceiling (ggml_rampool_open_fork) and the prepin's piece: 1 GiB takes the CUDA host allocator's fast pin
 // The pool's raw chunks lie in ONE reserved address range after the pool heap (ggml-malloc-track-fork.cpp: the heap grows into the lowest blocks)
-extern "C" GGML_API void * ggml_pheap_chunk_map_fork(size_t bytes);
-extern "C" GGML_API bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes);
-extern "C" GGML_API void ggml_rampool_heap_on_fork(void);
-extern "C" GGML_API uint64_t ggml_rampool_heap_bytes_fork(void);
-extern "C" GGML_API void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b);
+GGML_FORK_API void * ggml_pheap_chunk_map_fork(size_t bytes);
+GGML_FORK_API bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes);
+GGML_FORK_API void ggml_rampool_heap_on_fork(void);
+GGML_FORK_API uint64_t ggml_rampool_heap_bytes_fork(void);
+GGML_FORK_API void ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b);
 static void * rp_va_map(size_t bytes) { return ggml_pheap_chunk_map_fork(bytes); }
 static void rp_va_unmap(void * p, size_t bytes) { (void) ggml_pheap_chunk_unmap_fork(p, bytes); }   // refused (stays mapped) where the heap holds part of it
 static void * rp_alloc(size_t bytes, void * ud) {
@@ -11624,12 +11828,12 @@ static void rp_pre_free(moe_cache * mc) {   // pieces the pool did not take go b
 // registration (nv_register_user_pages -> kvmalloc), and from 2 MiB on the kernel backs that array with huge pages, compacting and reclaiming for them. A 1 GiB
 // chunk's 14 MiB array drove PC1 into swap at 13 GiB free under the pin (Ergo rel_q4zb 2026-12-05: every stall's stack in nvos_create_alloc). Whole blocks: no
 // expert lies across two registrations (a copy across two would be staged).
-extern "C" GGML_API size_t ggml_rampool_block_of_fork(const void * chunk);
+GGML_FORK_API size_t ggml_rampool_block_of_fork(const void * chunk);
 static std::mutex g_rp_piece_mu;
 static std::unordered_map<char *, size_t> g_rp_piece;   // chunk -> its piece size
-extern "C" GGML_API void ggml_pheap_limit_fork(void * lim);
-extern "C" GGML_API void * ggml_pheap_fence_fork(void);
-extern "C" GGML_API bool ggml_pheap_on_fork(void);
+GGML_FORK_API void ggml_pheap_limit_fork(void * lim);
+GGML_FORK_API void * ggml_pheap_fence_fork(void);
+GGML_FORK_API bool ggml_pheap_on_fork(void);
 // The pool heap's room inside the pool: the lowest chunks (the coldest experts) up to --moe heap-room=MiB (default 8192) stay unpinned, the heap grows only there.
 // A malloc'd buffer inside pinned pieces could lie across two registrations and a CUDA copy into it fails (ids_host in mul_mat_id, Ergo rel_q4zd 2026-12-05).
 static std::atomic<char *> g_heap_room_end{nullptr};
@@ -11677,20 +11881,20 @@ static void rp_raw_free(moe_cache * mc) {   // after ggml_rampool_close_fork: no
     mc->rp_raw.clear();
     mc->rp_raw_bytes = 0;
 }
-extern "C" GGML_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
-extern "C" GGML_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
-extern "C" GGML_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
-extern "C" GGML_API size_t ggml_rampool_resize_give_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the resize's give-back: ends the pressure window
-extern "C" GGML_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
-extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
-extern "C" GGML_API void ggml_backend_host_pin_hook_fork(size_t (*f)(size_t));
-extern "C" GGML_API void ggml_backend_host_over_floor_hook_fork(size_t (*f)(void));   // ggml-backend.cpp: RAM over the floor for self-sizing pins (xstage)    // ggml-backend.cpp: pins outside any buffer (CUDA staging) ask the pool first
-extern "C" GGML_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
-extern "C" GGML_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
-extern "C" GGML_API void ggml_rampool_wait_hook_fork(void (*f)(void));
-extern "C" GGML_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
-extern "C" GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
-extern "C" GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
+GGML_FORK_API void ggml_rampool_on_chunk_fork(void (*cb)(void * chunk, void * ud));   // ggml-rampool-fork.cpp, declared here: no header edit
+GGML_FORK_API size_t ggml_rampool_grow_fork(size_t bytes, ggml_rampool_alloc_t alloc);
+GGML_FORK_API size_t ggml_rampool_shrink_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+GGML_FORK_API size_t ggml_rampool_resize_give_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the resize's give-back: ends the pressure window
+GGML_FORK_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+GGML_FORK_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
+GGML_FORK_API void ggml_backend_host_pin_hook_fork(size_t (*f)(size_t));
+GGML_FORK_API void ggml_backend_host_over_floor_hook_fork(size_t (*f)(void));   // ggml-backend.cpp: RAM over the floor for self-sizing pins (xstage)    // ggml-backend.cpp: pins outside any buffer (CUDA staging) ask the pool first
+GGML_FORK_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
+GGML_FORK_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
+GGML_FORK_API void ggml_rampool_wait_hook_fork(void (*f)(void));
+GGML_FORK_API size_t ggml_rampool_lend_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));   // the shrink of a loan (rp_give): the repay gives it back to its classes
+GGML_FORK_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
+GGML_FORK_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset);
 // a chunk rp_resize adds between requests: pinned at once (no fill read lands in it, misses fill it)
 static void * rp_grow_alloc(size_t bytes, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
@@ -11721,6 +11925,41 @@ static void rp_chunk_free(void * chunk, void * ud) {
     }
 #endif
 }
+GGML_FORK_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
+// ---- The RAM pool's size: one owner (user 2026-12-15: "single global function that maintains track of who owns what"; was flags between threads) ----
+// Every change of the pool's size (a grow, a repay, a prompt pass's loan, the resize's give, every shrink and trim) runs in rp_size_change, holding g_rp_own.mu.
+// Before, a grow pinned on its own thread behind a flag (g_rp_growing) that the give spun on, the repay skipped on, two hooks checked and then shrank (a grow
+// could start in between), and the floor guard, the bell room and the stream's snapshot room shrank without looking: their chunk frees erased from rp_bufs
+// while the grow's allocator pushed to it. The grow thread's want is state under the same lock: a give sets it to 0 while the grow waits for card room (nothing
+// pinned yet), and waits for a grow that pins (it holds the lock). The protocol is rp_owner (llama-room-fork.h, tested on two threads in test-room-fork).
+static rp_owner g_rp_own;   // llama-room-fork.h: the lock, the grow thread's want, whether one runs
+static thread_local bool t_rp_in_change = false;   // this thread is inside rp_size_change (it holds the lock): a host hook its allocation calls gives nothing
+enum rp_change_kind { RP_GROW_STEP, RP_GROW_END, RP_REPAY, RP_LEND, RP_RESIZE_GIVE, RP_SHRINK, RP_SHRINK_NOW, RP_TRIM_IDLE };
+GGML_FORK_API size_t ggml_rampool_grow_step_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint8_t * done, size_t n_done);   // ggml-rampool-fork.cpp
+GGML_FORK_API void ggml_rampool_grow_end_fork(void);
+// the one door of the pool's size; held: the caller's lock of g_rp_own.mu (asserted). queued: the repay's refill reads; done: a grow's classes grown so far
+static size_t rp_size_change(const std::unique_lock<std::mutex> & held, rp_change_kind k, size_t bytes, uint64_t * queued = nullptr, std::vector<uint8_t> * done = nullptr) {
+    GGML_ASSERT(held.owns_lock() && held.mutex() == &g_rp_own.mu && "moe-cache: the RAM pool's size changed without its owner's lock");
+    struct in_change { in_change() { t_rp_in_change = true; } ~in_change() { t_rp_in_change = false; } } guard;   // the allocator's hooks on this thread give nothing
+    switch (k) {
+        case RP_GROW_STEP:   return done ? ggml_rampool_grow_step_fork(bytes, rp_grow_alloc, done->data(), done->size()) : 0;
+        case RP_GROW_END:    ggml_rampool_grow_end_fork(); return 0;
+        case RP_REPAY:       return ggml_rampool_repay_fork(bytes, rp_grow_alloc, queued);
+        case RP_LEND:        return ggml_rampool_lend_fork(bytes, rp_chunk_free);
+        case RP_RESIZE_GIVE: return ggml_rampool_resize_give_fork(bytes, rp_chunk_free);
+        case RP_SHRINK:      return ggml_rampool_shrink_fork(bytes, rp_chunk_free);
+        case RP_SHRINK_NOW:  return ggml_rampool_shrink_now_fork(bytes, rp_chunk_free);
+        case RP_TRIM_IDLE:   return ggml_rampool_trim_idle_fork(bytes, rp_chunk_free);
+    }
+    return 0;
+}
+// the owner's lock; wait false: not taken (owns_lock() false) while a grow pins, for callers that must not wait (mid-graph hooks, the step's floor guard)
+static std::unique_lock<std::mutex> rp_size_lock(bool wait) {
+    if (t_rp_in_change) { GGML_ASSERT(!wait && "moe-cache: a RAM pool size change inside another one"); return std::unique_lock<std::mutex>(); }
+    return wait ? std::unique_lock<std::mutex>(g_rp_own.mu) : std::unique_lock<std::mutex>(g_rp_own.mu, std::try_to_lock);
+}
+// until no grow thread runs; cancel (the teardown): a grow still waiting for card room pins nothing (it waited up to 60 s for the room before)
+static void rp_grow_join(bool cancel) { if (cancel) { (void) rp_owner_take(g_rp_own); } rp_owner_join(g_rp_own); }
 // The chunks the fill read into, pinned in place: the read faulted their pages in, so the register only pins them. 4 threads pin each chunk as its last fill read lands
 // (ggml_rampool_on_chunk_fork), under the rest of the fill; what is left (a chunk no fill read touched) after it. One that is refused stays pageable (its uploads go
 // through the driver's staging, slower but right). DS 100.3 GiB: 7.69 s on 4 threads after the fill before.
@@ -12098,7 +12337,7 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
         if (now < keep) {
             uint64_t mv = 0, dr = 0;
             ggml_rampool_shrink_stats_fork(&mv, &dr, true);
-            const size_t freed = ggml_rampool_trim_idle_fork(keep - now, rp_chunk_free);
+            const size_t freed = rp_size_change(rp_size_lock(true), RP_TRIM_IDLE, keep - now);
             ggml_rampool_shrink_stats_fork(&mv, &dr, true);
             LLAMA_LOG_WARN("moe-cache: rampool: after the fill RAM available %.2f GiB < reserve %.1f + the compute buffers' pin %.2f GiB: the pool gave back %.2f GiB (%llu expert "
                     "slices moved down into free blocks, %llu dropped), RAM available now %.2f GiB\n", now / 1073741824.0, rp_grow_floor() / 1073741824.0, later / 1073741824.0,
@@ -12110,11 +12349,11 @@ static void rp_setup(moe_cache * mc, const llama_model & model) {
     llama_moe_decision_fork("stage", "rampool fill", "");
 }
 // stats.log RPL and the log: what the pool served since the last line (per request, at exit). RAM share = asked found in the pool; SSD = read into the pool now + refused (old path)
-extern "C" GGML_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
+GGML_FORK_API void ggml_malloc_track_report_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp (LLAMA_MALLOC_TRACK=1)
 static void mt_line(const char * l) { LLAMA_LOG_WARN("%s\n", l); }
-extern "C" GGML_API void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);   // ggml-malloc-track-fork.cpp
-extern "C" GGML_API void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
-extern "C" GGML_API size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp
+GGML_FORK_API void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);   // ggml-malloc-track-fork.cpp
+GGML_FORK_API void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
+GGML_FORK_API size_t ggml_pheap_outside_settle_driver_fork(void (*out)(const char * line));   // ggml-malloc-track-fork.cpp
 static void rp_log(const char * when) {
     ggml_malloc_track_report_fork(mt_line);
     {   // memory outside the RAM pool's account (ggml-outside-fork.h, bug-log 30): the callers, and a failed engine check while some of it is still live at a request's end
@@ -12174,7 +12413,7 @@ static void rp_log(const char * when) {
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
 }
 
-extern "C" GGML_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset);   // ggml-rampool-fork.cpp, no header edit
+GGML_FORK_API uint64_t ggml_rampool_key_read_fork(const void * key, bool reset);   // ggml-rampool-fork.cpp, no header edit
 // bytes read from the SSD per layer since the last line (the RAM pool's reads of the layer's tensors and this cache's own O_DIRECT reads), per request and at exit:
 // a mode that reads each layer's experts once a prompt (layer-major) should show its layers' bytes drop by the passes it saves
 static void ssd_layer_log(const char * when) {
@@ -12227,7 +12466,7 @@ static void rp_best_note(moe_cache * mc) {
     const uint64_t asked = st.asked - g_dec0_asked, hit = st.hit - g_dec0_hit;
     const double score = (double) hit / (double) asked;
     if (score <= mc->best_score) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);   // the steps change the heat under it
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);   // the steps change the heat under it
     mc->best_cnt.resize(mc->layers.size());
     mc->best_vis.resize(mc->layers.size());
     for (size_t li = 0; li < mc->layers.size(); ++li) { mc->best_cnt[li] = mc->layers[li].heat_cnt; mc->best_vis[li] = mc->layers[li].vis; }
@@ -12244,9 +12483,9 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 
 // decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
 // step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
-extern "C" GGML_API void ggml_rampool_ahead_nores_fork(bool on);
-extern "C" GGML_API void ggml_rampool_ahead_qcap_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-ahead-q=1
-extern "C" GGML_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
+GGML_FORK_API void ggml_rampool_ahead_nores_fork(bool on);
+GGML_FORK_API void ggml_rampool_ahead_qcap_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-ahead-q=1
+GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
 struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
 static dec_snap g_ds;
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
@@ -12287,7 +12526,7 @@ static void dec_window_log(const dec_snap & e) {
 static void dec_stats_log(moe_cache * mc) {
     if (!mc || !g_ds.on) { return; }
     dec_snap e;
-    { std::lock_guard<std::mutex> lk(mc->mtx); dec_snap_take(mc, e); }
+    { std::lock_guard<llama_checked_mutex> lk(mc->mtx); dec_snap_take(mc, e); }
     const dec_snap & s = g_ds;
     const double h = (double) (e.h - s.h), m = (double) (e.m - s.m), t = std::max(1.0, h + m);
     const double ra = (double) (e.rp_asked - s.rp_asked);
@@ -12371,7 +12610,7 @@ static size_t tree_fill(moe_cache * mc, const std::vector<uint32_t> & src, size_
     std::vector<w_t> want;
     size_t rated = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (size_t li = 0; li < mc->layers.size(); ++li) {
             const layer_state & ls = mc->layers[li];
             if (ls.pub.il < 0 || (uint32_t) ls.pub.il >= g_topic.store.n_layers || !ls.rp_tab[0]) { continue; }
@@ -12438,7 +12677,7 @@ void llama_moe_cache_topic_begin_fork(const llama_model & model, const int32_t *
     // request hit 12% with the old window, 43% with it emptied, the whole answer gains 1 to 2 points. ClassLRU's classes drop by two for the same reason; an expert's age stays.
     static const bool req_reset = [] { const char * e = moe_opt("req-reset"); return e && atoi(e) != 0; }();
     if (first && req_reset && mc != nullptr) {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & ls : mc->layers) {
             ls.recent.clear();
             std::fill(ls.win_count.begin(), ls.win_count.end(), 0u);
@@ -12501,7 +12740,7 @@ void llama_moe_cache_topic_begin_fork(const llama_model & model, const int32_t *
     moe_topic_text tx;
     for (int32_t i = 0; i < kn && tx.prompt.size() < 400; ++i) { topic_text_add(tx.prompt, model.vocab.token_to_piece(kt[i])); }
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ls : mc->layers) {
             std::fill(ls.topic_cnt.begin(), ls.topic_cnt.end(), 0u);
             std::fill(ls.topic_dec.begin(), ls.topic_dec.end(), 0u);
@@ -12544,7 +12783,7 @@ static size_t topic_steer(moe_cache * mc, bool thinking, float * best, size_t * 
     const size_t used = u.empty() ? 0 : g_topic.store.merge(u.data(), (size_t) g_topic.k, g_topic.min_cos, heat, best, thinking);
     size_t n = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ls : mc->layers) {
             const bool in = used > 0 && ls.pub.il >= 0 && (uint32_t) ls.pub.il < g_topic.store.n_layers;
             for (size_t e = 0; e < ls.topic_heat.size(); ++e) {
@@ -12588,7 +12827,7 @@ static void topic_phase(const llama_model & model, const int32_t * ids, int32_t 
     }
     g_topic.switched = true;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         g_topic.h_sw = g_topic.m_sw = 0;
         for (const auto & ls : mc->layers) { g_topic.h_sw += ls.n_hit; g_topic.m_sw += ls.n_miss; }
     }
@@ -12681,7 +12920,7 @@ static std::vector<float> tree_key(const float * const * rows, int n_rows, int64
 // the answer starts (its prompt's key came): its hit rate and its maps count from now, the replay records it
 static void topic_answer_begin(moe_cache * mc) {
     {   // (a prompt shorter than the cache's max batch ran as decode steps)
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         g_topic.h0 = g_topic.m0 = 0;
         for (const auto & ls : mc->layers) { g_topic.h0 += ls.n_hit; g_topic.m0 += ls.n_miss; }
         for (auto & ls : mc->layers) {
@@ -12690,7 +12929,7 @@ static void topic_answer_begin(moe_cache * mc) {
         }
     }
     if (g_rp.on) {   // replay: record this answer, play the prompt's stored trace
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         replay_begin(mc);
     }
     g_topic_answer.store(true);
@@ -12713,7 +12952,7 @@ static void tree_read(moe_cache * mc, const std::vector<float> & key, const char
     const uint32_t nx = g_topic.store.n_exp;
     size_t rated = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ls : mc->layers) {
             const bool in = src && mx > 0 && ls.pub.il >= 0 && (uint32_t) ls.pub.il < g_topic.store.n_layers;
             for (size_t e = 0; e < ls.topic_heat.size(); ++e) {
@@ -12794,7 +13033,7 @@ static void tree_prompt_end(moe_cache * mc, std::vector<float> key) {
     const float ms = g_topic_tree.pp_n > 0 ? (float) ((ggml_time_us() - g_topic_tree.pp_t0) / 1e3 / (double) g_topic_tree.pp_n) : -1.0f;   // the prompt's time over its tokens
     uint64_t h = 0, m = 0;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (const auto & ls : mc->layers) { h += ls.n_hit; m += ls.n_miss; }
     }
     // h0/m0: the counts at the request's start (topic_answer_begin sets them anew for the answer)
@@ -13020,7 +13259,6 @@ static std::mutex g_vram_mtx;
 // thousandth of the pool) is pressure too: what this session grew goes back first, as much as was swapped out, and nothing is added.
 static std::atomic<size_t> g_rp_lent{0};   // bytes prompt passes took from the pool (rp_give) the grow has not taken back yet
 static std::atomic<size_t> g_rp_pre{0};    // pool bytes before the first loan since the last repay (0: no loan waits for decode, llama_moe_cache_rp_repay_fork)
-static std::atomic<bool> g_rp_growing{false};   // a grow pins on its own thread: until it ends no resize starts and the teardown waits
 // the page tables of a RAM pool grow of `bytes` on every card: what the card's free VRAM lacks is asked from CUDA's room at the pool's tail (applied at the next
 // graph's lend). Returns the room generation to wait for (rp_room_wait), 0: nothing asked
 static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
@@ -13034,23 +13272,23 @@ static uint64_t rp_room_ask(moe_cache * mc, size_t bytes) {
         const size_t free_b = d.low != SIZE_MAX ? d.low : 0;
         if (!rap || cost <= free_b) { continue; }
         const size_t next = std::min(rap->room_max, room_now(*rap) + (cost - free_b));
-        rap->room_lo_want = std::min(rap->room_lo_want, room_edge_down(*rap, rap->tail_real - poolx_up(next, std::max<size_t>(1, rap->room_step))));
+        room_ask(*rap, std::min(rap->room_lo_want, room_edge_down(*rap, rap->tail_real - poolx_up(next, std::max<size_t>(1, rap->room_step)))));
         asked = true;
     }
     return asked ? g_room_gen.load() + 1 : 0;
 }
-static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less)
-    for (int i = 0; gen != 0 && g_room_gen.load() < gen && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+static void rp_room_wait(uint64_t gen) {   // until a lend applied the room asked for, at most 60 s (an idle server pins anyway: a pin that fails adds less), or a give cancels the grow
+    for (int i = 0; gen != 0 && g_room_gen.load() < gen && g_rp_own.want.load() > 0 && i < 6000; ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 }
-extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
-extern "C" GGML_API void ggml_xstage_trace_set_fork(int on);
-extern "C" GGML_API size_t ggml_pheap_request_fork(size_t * step);   // ggml-malloc-track-fork.cpp
+GGML_FORK_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: cross-card staging counters
+GGML_FORK_API void ggml_xstage_trace_set_fork(int on);
+GGML_FORK_API size_t ggml_pheap_request_fork(size_t * step);   // ggml-malloc-track-fork.cpp
 static size_t g_req_gave = 0;     // what this request's start gave back from the pool (rp_request_measure compares it with the fall inside the request)
 static size_t g_rp_drop_max = 0;  // the most RAM one request of this process held for a while (measured, never stored)
 static bool g_rp_req_seen = false;   // a request ended and measured it
 static void rp_request_begin(moe_cache * mc) {
     g_req_gave = 0;
-    if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_growing.load()) { g_req_avail0 = 0; return; }
+    if (mc == nullptr || !mc->rp_on || !g_rp_ready.load() || g_rp_own.growing.load()) { g_req_avail0.store(0); return; }
     const size_t avail = ram_avail_bytes(), floor = ram_floor_bytes();
     const size_t grow = rp_begin_grow(g_rp_req_seen, g_rp_drop_max, g_rp_avail_filled.load(), avail);
     const size_t ask = rp_begin_ask(avail, floor, grow);
@@ -13058,7 +13296,7 @@ static void rp_request_begin(moe_cache * mc) {
     if (ask > 0) {
         ggml_rampool_graph_fork();   // no graph runs between requests: the last two graphs' blocks may go (as rp_resize)
         ggml_rampool_graph_fork();
-        const size_t freed = ggml_rampool_shrink_now_fork(ask, rp_chunk_free);
+        const size_t freed = rp_size_change(rp_size_lock(true), RP_SHRINK_NOW, ask);
         g_req_gave = freed;
         LLAMA_LOG_WARN("moe-cache: rampool: request start: %.2f GiB given back of %.2f GiB asked: RAM available %.2f GiB, floor %.2f, growth expected %.2f GiB (%s)\n",
                 freed / 1073741824.0, ask / 1073741824.0, avail / 1073741824.0, floor / 1073741824.0, grow / 1073741824.0,
@@ -13074,7 +13312,7 @@ static void rp_request_begin(moe_cache * mc) {
                            step / 1048576.0, room / 1048576.0);
         }
     }
-    g_req_avail0 = ram_avail_bytes();
+    g_req_avail0.store(ram_avail_bytes());
     g_req_low.store(SIZE_MAX);
     g_req_under_said.store(false);
     ggml_xstage_trace_set_fork(moe_log_has("h") ? 1 : 0);   // -dbg: one line per copy that crossed in pieces
@@ -13101,9 +13339,10 @@ static void xstage_request_line() {
 static void rp_request_measure() {   // request end: this request's fall of available RAM
     xstage_request_line();
     park_request_line();
-    if (g_req_avail0 == 0) { return; }
+    const size_t avail0 = g_req_avail0.load();
+    if (avail0 == 0) { return; }
     const size_t end = ram_avail_bytes(), low = std::min(end, g_req_low.load());
-    const size_t fell = g_req_avail0 > low ? g_req_avail0 - low : 0;
+    const size_t fell = avail0 > low ? avail0 - low : 0;
     const size_t held = rp_request_transient(end, low);   // what the next request's start must find room for (the kept part shows in its available RAM)
     g_rp_drop_max = std::max(g_rp_drop_max, held);
     g_rp_req_seen = true;
@@ -13120,17 +13359,22 @@ static void rp_request_measure() {   // request end: this request's fall of avai
 }
 static void rp_resize(moe_cache * mc) {
     // rampool=1 keeps the fill's set: a block taken away would send its misses to the mapping. A grow still pinning: the next request's end looks again
-    if (mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return; }
+    if (mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_own.growing.load()) { return; }
     if (const char * g = moe_opt("rp-grow"); g && atoi(g) == 0) { return; }   // --moe rp-grow=0: the pool keeps its start size (an A/B on one binary)
     const size_t low = std::min(ram_avail_bytes(), g_ram_low.exchange(SIZE_MAX)), floor = ram_floor_bytes();
     ggml_rampool_stats st0;
-    ggml_rampool_stats_fork(&st0, false);
+    size_t lent0 = 0;
+    {   // the pool's size and its loan read together, under the owner's lock (read apart, a give between them counted its bytes twice or not at all in the need)
+        auto lk = rp_size_lock(true);
+        ggml_rampool_stats_fork(&st0, false);
+        lent0 = g_rp_lent.load();
+    }
     const double G = 1073741824.0;
     // the RAM the requests since the last resize needed beside the pool at their lowest point: the largest is kept in this process (rp_need), the start
     // and every grow leave it free (rp_start_pick, rp_grow_cap)
     // the bytes prompt passes borrowed (rp_give) count as pool, not as need: they come back (W10 Qwen3.8 2026-11-29: a need of 8.9 GiB with the loan in it
     // started the next session's pool at 2.9 GiB instead of 11)
-    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes + g_rp_lent.load(), low); nd > mc->rp_need) { mc->rp_need = nd; }   // this process only, never stored
+    if (const size_t nd = rp_need_now(mc->rp_avail0, st0.bytes + lent0, low); nd > mc->rp_need) { mc->rp_need = nd; }   // this process only, never stored
     // swapped out since the last resize, more than a thousandth of the pool: the last growth goes back (at most what this session added), and no new one
     const uint64_t swp = vm_swapped_out(), swp_b = swp - std::min(swp, g_swp_last.exchange(swp));
     static size_t grown = mc->rp_extra;   // what the grows of this session added, less what went back
@@ -13142,7 +13386,7 @@ static void rp_resize(moe_cache * mc) {
         ggml_rampool_graph_fork();
         ggml_rampool_graph_fork();
         const size_t ask = std::max(low < floor ? floor - low : 0, swap_back);
-        const size_t freed = ggml_rampool_resize_give_fork(ask, rp_chunk_free);
+        const size_t freed = rp_size_change(rp_size_lock(true), RP_RESIZE_GIVE, ask);
         grown -= std::min(grown, freed);
         const std::string line = tr_fmt("resize: %.2f GiB given back of %.2f GiB asked: RAM available fell to %.2f GiB since the last resize, floor %.2f GiB, %.2f GiB swapped out; pool %.1f GiB",
                 freed / G, ask / G, low / G, floor / G, swp_b / G, (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
@@ -13170,19 +13414,40 @@ static void rp_resize(moe_cache * mc) {
     const size_t want_ram = want;
     want = rp_grow_cap(want, mc->rp_avail0, st0.bytes, mc->rp_need, gfloor);
     // the loan of the prompt passes comes back while RAM is free now (the next pass gives it again): without it the pool only shrank (W10 Qwen3.8 10.3 -> 6.0 GiB)
-    want = rp_grow_with_loan(want, vram_cap, g_rp_lent.load(), ram_avail_bytes(), gfloor);
+    want = rp_grow_with_loan(want, vram_cap, lent0, ram_avail_bytes(), gfloor);
     if (want == 0) { return; }
     const uint64_t room_gen = rp_room_ask(mc, want);
     // pinning takes ~0.3 s per GiB (PC1, rp_prepin): on a thread of its own, the next request does not wait for it. Its chunks join under the pool's lock (readers
     // outside it index a chunk vector that never moves); rp_bufs is touched by nothing else meanwhile: a shrink waits for it (above), the teardown too
-    g_rp_growing.store(true);
+    if (!rp_owner_grow_start(g_rp_own, want)) { return; }   // the check above ran without the lock
     std::thread([mc, want, want_ram, low, gfloor, room, vram_cap, room_gen, pool0 = st0.bytes, gp = &grown]() {
         const double G = 1073741824.0;
         rp_room_wait(room_gen);
+        // in steps of one chunk, the owner's lock held for one chunk's pin at a time (it was held for the whole grow: a prompt pass's give and the decode
+        // start's repay waited for all of it, the hooks and the floor guard skipped it); one chunk per class and grow, as one call did (done)
+        std::unique_lock<std::mutex> lk;
+        const auto end = [&lk]() { if (!lk.owns_lock()) { lk = std::unique_lock<std::mutex>(g_rp_own.mu); } rp_owner_grow_end(g_rp_own, lk); };
+        std::vector<uint8_t> done(256, 0);
+        size_t added = 0;
+        int steps = 0;
         const int64_t t0 = ggml_time_us();
-        const size_t added = ggml_rampool_grow_fork(want, rp_grow_alloc);
-        *gp += added;   // read by the next resize only once g_rp_growing is false again
-        { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
+        for (;;) {
+            const size_t pin = rp_owner_grow_pin(g_rp_own, lk);
+            if (pin == 0) { break; }   // the want is pinned, or a give or a repay took the RAM meanwhile
+            const size_t a = rp_size_change(lk, RP_GROW_STEP, pin, nullptr, &done);
+            added += a; steps++;
+            { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, a))) {} }
+            if (a == 0) { break; }   // no class grows further
+            rp_owner_grow_took(g_rp_own, lk, a);   // lets go between chunks
+        }
+        if (!lk.owns_lock()) { lk = std::unique_lock<std::mutex>(g_rp_own.mu); }
+        if (steps > 0) { rp_size_change(lk, RP_GROW_END, 0); }
+        if (added == 0 && steps == 0) {   // a prompt pass's give took the RAM first: nothing pinned
+            LLAMA_LOG_WARN("moe-cache: rampool: resize of %.2f GiB cancelled while it waited for card room: a prompt pass needs the RAM (the next resize asks again)\n", want / G);
+            end();
+            return;
+        }
+        *gp += added;   // read by the next resize only once no grow thread runs
         if (added > 0) {
             std::lock_guard<std::mutex> lk(g_vram_mtx);
             const size_t cost = (size_t) ((double) std::max<size_t>(mc->rp_vram_per, ((size_t) 1 << 30) / 4096 * 8) * ((double) added / G));
@@ -13196,7 +13461,7 @@ static void rp_resize(moe_cache * mc) {
                 want < want_ram ? tr_fmt(", the heaviest request's %.1f GiB beside the pool allows %.2f", mc->rp_need / G, want / G).c_str() : "", (pool0 + added) / G);
         llama_moe_stats_log_fork("RPL", line.c_str());
         LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
-        g_rp_growing.store(false);
+        end();
     }).detach();
 }
 
@@ -13306,7 +13571,9 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
     g_room_check = false;
     std::vector<size_t> cache_free;   // per alias pool, counted before g_vram_mtx (cache_free_bytes takes mc->mtx)
     if (g_cache) { for (const auto & ap : g_cache->alias) { cache_free.push_back(cache_free_bytes(g_cache, ap)); } }
-    std::lock_guard<std::mutex> lk(g_vram_mtx);
+    struct area_cut { moe_cache::alias_pool * ap; size_t held, grow; };
+    std::vector<area_cut> cuts;   // applied after g_vram_mtx (room_area_shrink takes mc->mtx, never taken under g_vram_mtx: cache_free above)
+    std::unique_lock<std::mutex> lk(g_vram_mtx);
     for (auto & d : g_vram) {
         size_t f = 0, t = 0;
         ggml_backend_dev_memory(d.dev, &f, &t);
@@ -13315,7 +13582,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
         const int64_t outside = (int64_t) d.free_at_size - (int64_t) d.pool + (int64_t) (rap ? rap->room_unmapped : 0) - (int64_t) f;
         d.grow_max = std::max<int64_t>(d.grow_max, outside - d.u_prev);
         d.u_prev   = outside;
-        if (rap && !g_rp_growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
+        if (rap && !g_rp_own.growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
             // pins the loader has not made yet keep their page tables' share (the warmup can run before the last reads end)
             typedef size_t (*pending_t)(void);
             auto pend = (pending_t) llama_fork_proc_dev(d.dev, "ggml_backend_fork_pins_pending_fork");
@@ -13328,9 +13595,25 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             const size_t keep = rap->room_keep + poolx_pins_vram(pend ? pend() : 0, 0) + ((size_t) 64 << 20);
             const size_t lo = poolx_room_give_back_chunks(rap->room_lo, rap->room_vsz - rap->room_unmapped, rap->tail_real, f, keep, rap->room_step, rap->room_gran);
             if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
-                rap->room_lo_want = lo;
+                room_ask(*rap, lo);
                 room_shrink(g_cache, *rap);
             }
+        }
+        // with a preheat: once its classes are seen (room_preheat_ready); without: nothing pending and a prompt class seen, as before
+        const bool ready = !g_room_preheat.empty() ? room_preheat_ready(g_room_preheat, g_room_seen)
+                         : g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); });
+        // every shape seen (its kernels and CUDA graphs loaded): the tail area to what CUDA uses (room_area_shrink); after a decode call, a prompt shape seen
+        if (rap && !prompt && !ready && !g_room_pending.empty() && rap->vol_lo == rap->room_base) {   // the shrink waits for these classes: said once per class set
+            static size_t said_n = 0;
+            if (g_room_pending.size() != said_n) {
+                said_n = g_room_pending.size();
+                std::string pc;
+                for (const auto & p : g_room_pending) { pc += tr_fmt("%s%lld (%d calls)", pc.empty() ? "" : ", ", (long long) p.cls, p.calls); }
+                LLAMA_LOG_WARN("moe-cache: tail area on %s waits for shape classes still pending: %s\n", ggml_backend_dev_name(d.dev), pc.c_str());
+            }
+        }
+        if (rap && !prompt && ready) {
+            cuts.push_back({ rap, (size_t) std::max<int64_t>(0, outside), (size_t) std::max<int64_t>(0, d.grow_max) });
         }
         if (f < d.low) {
             d.low = f;
@@ -13351,6 +13634,8 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             d.from_cold = false;
         }
     }
+    lk.unlock();
+    for (const auto & c : cuts) { room_area_shrink(g_cache, *c.ap, c.held, c.grow); }
 }
 
 // fork (2026-11-16): CUDA's own memory ran out inside a graph (ggml_cuda_oom with fit < 0: a kernel loaded on first use, cuBLAS, a CUDA graph): its room at the
@@ -13371,7 +13656,7 @@ bool llama_moe_cache_room_oom_fork(int cuda_device) {
             LLAMA_LOG_ERROR("moe-cache: CUDA's own memory ran out on %s with its room at its most (%.0f MiB of the pool's tail)\n", ggml_backend_dev_name(ap.dev), cur / 1048576.0);
             return false;
         }
-        ap.room_lo_want = room_edge_down(ap, ap.tail_real - next);
+        room_ask(ap, room_edge_down(ap, ap.tail_real - next));
         LLAMA_LOG_WARN("moe-cache: CUDA's own memory ran out on %s: its room grows %.0f -> %.0f MiB of the pool's tail before the next graph runs\n",
                 ggml_backend_dev_name(ap.dev), cur / 1048576.0, (ap.tail_real - ap.room_lo_want) / 1048576.0);
         return true;
@@ -13888,7 +14173,7 @@ bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
     if (!mc || !pub) { return false; }
     if (pub->pred_on && (pub->pred_all || pub->pred_w)) { return why(1, "predictor layout"); }
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         bool held = false;
         for (const auto & ls : mc->layers) { if (&ls.pub == pub) { held = ls.hold; break; } }
         if (!held) { return why(2, "not held (no answer running)"); }
@@ -13898,6 +14183,8 @@ bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub) {
     return true;
 }
 
+GGML_FORK_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp
+static double pp_ssd_rate_gbs();   // below: the drive's measured read rate
 // fork: a prompt pass whose host buffer does not fit beside the RAM margin: the RAM pool gives way first (user 2026-11-27: RAM gives way like VRAM), the pass
 // is cut only by what is still missing. Before, the pool kept what it grew in request 1, and request 2's pass was cut from 5568 to 2112 and 1344 tokens:
 // each pass streams the experts once more (57.7 GB a pass), its prompt fell to 54 from 88 i/s (Qwen3.8 14k, W10 8 GB, 16 GB RAM, 2026-11-29).
@@ -13908,16 +14195,49 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     // lent bytes' reads from the drive. It was off because the loan stayed into decode (W10 Inkling 11-29: decode 25.6 -> 12.9 o/s); decode's first call now
     // releases the buffer and takes the loan back (llama_moe_cache_rp_repay_fork)
     static const bool on = [] { const char * e = moe_opt("rp-give"); return !e || atoi(e) != 0; }();
-    if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict || g_rp_growing.load()) { return 0; }
-    ggml_rampool_stats st0;
-    ggml_rampool_stats_fork(&st0, false);
+    if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict) { return 0; }
+    // the resize between requests grows the pool on its own thread, the loan back included ("the next pass gives it again"), and a give refused while it ran:
+    // W10 Qwen3.8 14k request 2, a 0.27 GiB grow pinning for 1.21 s, the pass found 0 MiB, was cut from 3776 to 32 tokens and ran 20 minutes (12.9 i/s against
+    // 160). A grow that pins ends on its own: the give waits for it. One still waiting for card room needs a lend on this thread, so the give cancels it
+    // (nothing is pinned before that wait ends; the room it asked is handed back by the VRAM watch when unused) and the thread ends within its 10 ms look.
+    // The repay's grow runs on this thread (llama_moe_cache_rp_repay_fork): never beside a give
     // the last two graphs' elements may go too (as rp_resize): only once no graph of the caller runs. A give inside a call (the layer-major carried rows, first
     // written after a pass's graph was queued) let blocks go that graph's uploads still read (bug-log 37); the caller's scheduler drains first, every caller
     if (sched) { ggml_backend_sched_synchronize(sched); }
     ggml_rampool_async_reap_fork(true);   // inside a call: the ring's uploads may still read blocks; they land first (ms), so no chunk stays out of the lend for them
     ggml_rampool_graph_fork();
     ggml_rampool_graph_fork();
-    const size_t freed = ggml_rampool_lend_fork(bytes, rp_chunk_free);
+    // the owner's lock after the synchronize: a pin hook a graph's staging calls on this thread finds it free (no try_lock by its owner)
+    const int64_t t_lk = ggml_time_us();
+    const bool grew = g_rp_own.growing.load();
+    bool cancelled = false;
+    std::unique_lock<std::mutex> lk = rp_owner_take(g_rp_own, &cancelled);   // a grow that pins holds it: the give waits, then lends from the grown pool
+    if (grew || cancelled) {
+        LLAMA_LOG_WARN("moe-cache: rampool: a give of %.2f GiB found the pool growing: %s, %.0f ms\n", bytes / 1073741824.0,
+                       cancelled ? "the grow waited for card room and was cancelled" : "waited for its pinning to end", (ggml_time_us() - t_lk) / 1e3);
+    }
+    ggml_rampool_stats st0;
+    ggml_rampool_stats_fork(&st0, false);   // under the lock: the size the first loan restores
+    size_t freed = rp_size_change(lk, RP_LEND, bytes);
+    // the refill a repay queued holds its blocks while its reads are in flight (RP_READING, not evictable): the pass got nothing and was cut (W10 Qwen3.8 14k
+    // 2026-12-15: a repay at the request's start, then "0.00 GiB given back of 0.21 GiB asked", the pass cut from 3776 to 32 tokens, 12 i/s against 194). The
+    // reads land first (at most twice the drive's time for the shortfall), then the rest is asked again. Was (09ca61eca5): no refill at a
+    // pass call's repay, which left the chunks empty and re-read their experts in the pass (MiMo 8k request 1 5.5 s against 4.5)
+    // The pool's own count of reads in flight is the one truth (was a second counter of the last repay's bytes, cleared by the first give whether it waited
+    // or not: a later short pass then went on beside reads still in flight). The wait is for the shortfall only: at most twice the drive's time for it
+    if (freed < bytes) {
+        if (const size_t inflight = ggml_rampool_reads_wait_fork(0); inflight > 0) {
+            const size_t short_b = bytes - freed;
+            const double gbs = pp_ssd_rate_gbs();
+            const int64_t to_us = gbs > 0.0 ? (int64_t) (2e6 * (double) short_b / (gbs * 1e9)) : 0;
+            const int64_t t0 = ggml_time_us();
+            const size_t left = ggml_rampool_reads_wait_fork(to_us);
+            const size_t more = rp_size_change(lk, RP_LEND, short_b);
+            LLAMA_LOG_WARN("moe-cache: rampool: the give was %.2f GiB short with %zu reads in flight: waited %.0f ms (%zu still in flight) and got %.2f GiB more\n",
+                           short_b / 1073741824.0, inflight, (ggml_time_us() - t0) / 1e3, left, more / 1073741824.0);
+            freed += more;
+        }
+    }
     if (freed > 0) {   // a loan: decode's first call takes it back (llama_moe_cache_rp_repay_fork), so nothing is learned from it
         g_rp_lent.fetch_add(freed);
         size_t none = 0;
@@ -13932,12 +14252,12 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
 // fork: a loan of the prompt passes waits for decode (llama-context.cpp asks on every decode call: one atomic load)
 bool llama_moe_cache_rp_owed_fork() { return g_rp_pre.load(std::memory_order_relaxed) != 0; }
 
-extern "C" GGML_API size_t ggml_rampool_ahead_drop_fork(void);
-extern "C" GGML_API void ggml_rampool_dec_ahead_set_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-dec-ahead=0
-extern "C" GGML_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
-extern "C" GGML_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp: the decode refill pass waits for the re-hot reads
-extern "C" GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
-extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_alloc_t alloc, uint64_t * queued);   // ggml-rampool-fork.cpp, declared here: no header edit
+GGML_FORK_API size_t ggml_rampool_ahead_drop_fork(void);
+GGML_FORK_API void ggml_rampool_dec_ahead_set_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-dec-ahead=0
+GGML_FORK_API void ggml_rampool_phase_fork(bool decode);   // ggml-rampool-fork.cpp: the reads-ahead cap holds during decode   // ggml-rampool-fork.cpp: drop the queued reads ahead
+GGML_FORK_API size_t ggml_rampool_reads_wait_fork(int64_t timeout_us);   // ggml-rampool-fork.cpp: the decode refill pass waits for the re-hot reads
+GGML_FORK_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_t e, void * ud), void * ud, uint64_t * queued);   // ggml-rampool-fork.cpp: decode-hot experts into the RAM pool after a layer-major call
+// (declared above, at the RAM pool size owner)
 // fork: decode's first call after prompt passes that borrowed from the RAM pool (rp_give). The caller has released the passes' host buffer (released bytes); the
 // pool takes its loan back now, before the first decode step, not after the request: decode misses are served from this pool. With the loan kept into decode the
 // pool went 4.4 -> 1.0 GiB over five passes, 27% of decode misses were read from the SSD, decode 25.6 -> 12.9 o/s, and the grow after the request added only
@@ -13946,32 +14266,41 @@ extern "C" GGML_API size_t ggml_rampool_repay_fork(size_t bytes, ggml_rampool_al
 // shortcut: no page-table room is asked from the cards (rp_room_ask): those pages held their tables before the prompt and the lend that would apply a new room
 // runs on this thread (it would wait 60 s); ask it if a repay ever fails to pin on a card filled to its last MiB. Nothing is learned (rp_learn) and the cards'
 // lowest free VRAM is not lowered: the give changed neither, and the lowest point was measured with these pages pinned.
-void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
+// add_lent: a loan to record first, under the same lock (llama_moe_cache_rp_take_room_fork: the released buffer's room; was added outside it, and a grow
+// ending in between lowered the loan by its own add before the repay read it)
+static void rp_repay(size_t released, size_t dec_buf, size_t add_lent) {
     moe_cache * mc = g_cache;
-    const size_t pre = g_rp_pre.exchange(0);
-    if (pre == 0 || mc == nullptr) { return; }
+    if (mc == nullptr) { return; }
     const double G = 1073741824.0;
+    // a grow that pins holds the owner's lock: the repay waits for it (it was skipped, and the loan stayed lent until the next resize), then repays what the
+    // grow did not take back (the grow's want counted the loan; it lowers g_rp_lent by what it added)
+    const int64_t t0 = ggml_time_us();
+    std::unique_lock<std::mutex> lk = rp_owner_take(g_rp_own);   // a grow still waiting for card room pins nothing: the repay pins now, on this thread
     ggml_rampool_stats st0;
     ggml_rampool_stats_fork(&st0, false);
-    bool idle = false;
-    if (!g_rp_growing.compare_exchange_strong(idle, true)) {   // a grow pins on its own thread: it owns rp_bufs until it ends (its want counted the loan)
-        LLAMA_LOG_WARN("moe-cache: rampool: repay skipped, a grow is pinning: pool %.2f GiB before the prompt, %.2f GiB after it\n", pre / G, st0.bytes / G);
-        return;
+    if (add_lent > 0) {
+        g_rp_lent.fetch_add(add_lent);
+        size_t none = 0;
+        g_rp_pre.compare_exchange_strong(none, std::max<size_t>(1, (size_t) st0.bytes));
     }
-    const int64_t t0 = ggml_time_us();
+    const size_t pre = g_rp_pre.exchange(0);
+    if (pre == 0) { return; }
     const size_t lent = g_rp_lent.load(), free_now = ram_avail_bytes();
     // the grow's floor and the decode buffer; RAM another program took during the prompt shows in free_now (rp_repay_bytes repays at most what is free above them)
     const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;
-    const size_t added = want > 0 ? ggml_rampool_repay_fork(want, rp_grow_alloc, &queued) : 0;
+    const size_t added = want > 0 ? rp_size_change(lk, RP_REPAY, want, &queued) : 0;
     { size_t l = g_rp_lent.load(); while (!g_rp_lent.compare_exchange_weak(l, l - std::min(l, added))) {} }
-    g_rp_growing.store(false);
     const std::string line = tr_fmt("repay: pool %.2f GiB before the prompt, %.2f GiB after it, %.2f GiB after the repay in %.0f ms (%.2f GiB added of %.2f GiB lent, "
             "%.2f GiB asked: %.2f GiB RAM available after the prompt's %.2f GiB host buffer was released, floor %.2f GiB, decode buffer %.0f MiB; %llu elements queued to refill by heat, %.2f GiB still lent)",
             pre / G, st0.bytes / G, (st0.bytes + added) / G, (ggml_time_us() - t0) / 1e3, added / G, lent / G, want / G, free_now / G, released / G,
             rp_grow_floor() / G, dec_buf / 1048576.0, (unsigned long long) queued, g_rp_lent.load() / G);
     llama_moe_stats_log_fork("RPL", line.c_str());
     LLAMA_LOG_WARN("moe-cache: rampool: %s\n", line.c_str());
+}
+void llama_moe_cache_rp_repay_fork(size_t released, size_t dec_buf) {
+    if (g_rp_pre.load() == 0) { return; }   // no loan waits for decode (the check llama_moe_cache_rp_owed_fork makes): no lock on every decode call
+    rp_repay(released, dec_buf, 0);
 }   // res_query: in the anonymous namespace
 
 // fork: decode starts with the prompt passes' host buffer still at its prompt size, but nothing was lent for it (the pool had no room to lend: an 8 GB card's
@@ -13981,12 +14310,7 @@ bool llama_moe_cache_rp_on_fork() { return g_cache != nullptr && g_cache->rp_on 
 void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
     moe_cache * mc = g_cache;
     if (mc == nullptr || !mc->rp_on || released == 0) { return; }
-    ggml_rampool_stats st0;
-    ggml_rampool_stats_fork(&st0, false);
-    g_rp_lent.fetch_add(released);
-    size_t none = 0;
-    g_rp_pre.compare_exchange_strong(none, std::max<size_t>(1, (size_t) st0.bytes));
-    llama_moe_cache_rp_repay_fork(released, dec_buf);
+    rp_repay(released, dec_buf, released);
 }
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
@@ -14894,34 +15218,37 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         ring_n = cs_forced();
                         if (ring_n <= 0) { for (int c : cs_cand) { if (cs_ring_floor(ap, c, fe)) { ring_n = c; } } }
                         GGML_ASSERT(ring_n > 0 && cs_ring_floor(ap, ring_n, fe, &ring_why) && "moe-cache: the ring reserve holds less than one layer (or chunk) of a class");
-                        cs_ring_apply(mc, ap, fe);
+                        poolx_bounds b0 = pool_map_bounds(ap);
+                        b0.ring_n = ring_n; b0.floor_end = fe;
+                        GGML_ASSERT(pool_map_set(mc, ap, b0, "the build's ring") && "moe-cache: the pool map refused the build's bounds");
                         std::string fit;
                         for (const auto & rc : ap.rcls) { fit += tr_fmt("%s%d of %d", fit.empty() ? "" : ", ", ppx_ring_hi(rc, ap.tail_end) - mc->pool[rc.pcls].ring_lo, (rc.E + ring_n - 1) / ring_n); }
                         LLAMA_LOG_WARN("moe-cache: block pool on %s: nothing set aside for the stream; the graph and the KV zone stop %.0f MiB short of the tail (%s%s; the stream's blocks per class, the whole cache, against a layer%s: %s), up to %.0f MiB\n",
-                                ggml_backend_buft_name(buft), (ap.tail_end - ap.floor_end) / 1048576.0, ring_why,
+                                ggml_backend_buft_name(buft), (ap.tail_end - poolx_floor(ap)) / 1048576.0, ring_why,
                                 ring_n > 1 ? tr_fmt(", a layer in %d chunks (%s)", ring_n, cs_forced() > 0 ? "--moe cs-chunks" : "between prompt calls; a call picks its own").c_str() : "",
-                                ring_n > 1 ? "'s chunk" : "", fit.c_str(), ap.floor_end / 1048576.0);
+                                ring_n > 1 ? "'s chunk" : "", fit.c_str(), poolx_floor(ap) / 1048576.0);
                     } else {
                         for (const auto & sg : ap.segs) {
                             // staged prompts stream a short class through the staging slots: a floor there only cut the lend, the classes lie back to back and the first
                             // one's floor ends it (2026-11-12 gate vs b15065: GLM 3.0 CUDA0 18.1 -> 8.9 GiB lendable, passes 10144 -> 4512; MiMo's 2nd card room 1387 MiB)
                             if (!pp_no_staging()) { break; }
                             const int32_t E = (int32_t) layer_t0(*ll[pl.cls[(size_t) (sg.pcls - (int32_t) pool0)].members[0]])->ne[2];
-                            if (sg.n >= E) { ap.floor_end = std::min(ap.floor_end, sg.base + (size_t) (sg.n - E) * sg.B); }
+                            if (sg.n >= E) { ap.floor_end = std::min(poolx_floor(ap), sg.base + (size_t) (sg.n - E) * sg.B); }
                         }
                         // on a block edge of the class whose blocks lie there: the lend and the KV rows mark whole blocks (the homes are disjoint, one class holds the edge)
                         for (bool moved = true; moved; ) {
                             moved = false;
                             for (const auto & sg : ap.segs) {
                                 const size_t end = sg.base + (size_t) sg.n * sg.B;
-                                if (sg.B == 0 || ap.floor_end <= sg.base || ap.floor_end >= end) { continue; }
-                                const size_t edge = sg.base + (ap.floor_end - sg.base) / sg.B * sg.B;
-                                if (edge < ap.floor_end) { ap.floor_end = edge; moved = true; }
+                                if (sg.B == 0 || poolx_floor(ap) <= sg.base || poolx_floor(ap) >= end) { continue; }
+                                const size_t edge = sg.base + (poolx_floor(ap) - sg.base) / sg.B * sg.B;
+                                if (edge < poolx_floor(ap)) { ap.floor_end = edge; moved = true; }
                             }
                         }
-                        ap.cs_byte = ap.floor_end;
+                        poolx_bounds b0 = pool_map_bounds(ap);
+                        b0.ring_n = 0;
+                        GGML_ASSERT(pool_map_set(mc, ap, b0, "the build's floor") && "moe-cache: the pool map refused the build's bounds");
                     }
-                    ap.span_full = ap.span;
                     kv_tail_bind(mc, ap);
                     if (mc->v2.on) {   // the heap: [0, floor_end) and the tail area by heat, [floor_end, tail_end) the landing area (the stream's reserve)
                         auto & v = mc->v2;
@@ -14968,6 +15295,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         LLAMA_LOG_WARN("moe-cache: pool-v2 on %s: the heap [0, %.0f) MiB kept as a shadow of the size classes (every expert's place, the lent, zone and room "
                                 "blocks), checked against them once a call; it places nothing yet\n", ggml_backend_buft_name(buft), ap.tail_real / 1048576.0);
                     }
+                    poolx_gate_publish(ap.gate, ap);
                     mc->alias.push_back(ap);
                 }
                 for (auto * b : ubufs) { mc->bufs.push_back(b); }
@@ -15265,9 +15593,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // with it (ggml-backend.cpp: the scheduler reads it into the card's pinned ring and runs its op on the GPU). Model-agnostic: whatever the placement put there.
                 size_t n_strm = 0, b_strm = 0;
                 {   // a refused host buffer takes bytes back from the RAM pool (ggml-backend.cpp, ggml_backend_buft_alloc_buffer); never during the pool's own grow
-                    ggml_backend_host_room_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() || !g_rp_ready.load() ? 0 : ggml_rampool_shrink_now_fork(b, rp_chunk_free); });
+                    // the owner's lock not waited for: a grow pinning gives nothing (it was a check of a flag, then the shrink: a grow could start in between)
+                    ggml_backend_host_room_hook_fork([](size_t b) -> size_t { if (!g_rp_ready.load()) { return 0; } auto lk = rp_size_lock(false); return lk.owns_lock() ? rp_size_change(lk, RP_SHRINK_NOW, b) : 0; });
                     // a pin outside any buffer (CUDA cross-card staging) asks first: a shrink that keeps what this graph and the one before read (it runs mid-graph)
-                    ggml_backend_host_pin_hook_fork([](size_t b) -> size_t { return g_rp_growing.load() || !g_rp_ready.load() ? 0 : ggml_rampool_shrink_fork(b, rp_chunk_free); });
+                    ggml_backend_host_pin_hook_fork([](size_t b) -> size_t { if (!g_rp_ready.load()) { return 0; } auto lk = rp_size_lock(false); return lk.owns_lock() ? rp_size_change(lk, RP_SHRINK, b) : 0; });
                     ggml_backend_host_over_floor_hook_fork([]() -> size_t { const size_t a = ram_avail_bytes(), f = ram_floor_bytes(); return a > f ? a - f : 0; });   // xstage pieces
                 }
 #ifndef _WIN32
@@ -15375,7 +15704,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 upload_job j;
                 const int64_t t_l0 = ggml_time_us(); int64_t t_l1 = 0, t_l2 = 0;   // dev: lock, wait, pick
                 {
-                    std::unique_lock<std::mutex> lk(mc->wmtx);
+                    std::unique_lock<llama_checked_mutex> lk(mc->wmtx);
                     t_l1 = ggml_time_us();
                     // the first queued job on this worker's link (-1: any)
                     const int link = mc->worker_link[w];
@@ -15431,7 +15760,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 auto & ls = mc->layers[j.layer_idx];
                 // ponytail: unlocked reads of gpu_started / n_steps; a race only delays or keeps one stale job
                 if (j.stream && (j.step != mc->n_steps || mc->gpu_started >= (int64_t) j.layer_idx)) {
-                    std::lock_guard<std::mutex> lk(mc->wmtx);
+                    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                     j.skipped = true;
                     j.done    = true;
                     mc->done.push_back(j);
@@ -15448,7 +15777,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     size_t blo = 0, bhi = 0;
                     const moe_cache::alias_pool * bap = slot_range(mc, ls, j.slot, blo, bhi);
                     if (bap && !pool_gate(*bap, blo, bhi, "upload")) {
-                        std::lock_guard<std::mutex> lk(mc->wmtx);
+                        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                         j.skipped = true; j.done = true; if (j.refill && j.bg) { g_rf_sk++; }
                         mc->done.push_back(j);
                         mc->in_flight--;
@@ -15460,7 +15789,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 size_t ulo = 0, uhi = 0;
                 const moe_cache::alias_pool * uap = slot_range(mc, ls, j.slot, ulo, uhi);
                 if (uap && !pool_try_enter(*uap, ulo, uhi, true)) {
-                    std::lock_guard<std::mutex> lk(mc->wmtx);
+                    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                     j.skipped = true; j.done = true;
                     mc->done.push_back(j);
                     mc->in_flight--;
@@ -15654,19 +15983,19 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     j.read_us = (float) t_read;
                     j.copy_us = (float) (dt - t_read);
                     {
-                        std::lock_guard<std::mutex> lk(mc->wmtx);
+                        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
                         if (!batched) {   // a batched job's time includes the batch's other copies: no rate sample
                             mc->upload_us = mc->n_uploads++ ? 0.9*mc->upload_us + 0.1*dt : dt;
                             mc->up_overlap += overlap;
-                            double & lu = mc->link_us[ls.link];
+                            auto & lu = mc->link_us[ls.link];
                             const bool first = mc->n_link[ls.link]++ == 0;
                             lu = first ? dt : 0.9*lu + 0.1*dt;
-                            double & lr = mc->read_link[ls.link];
-                            double & lc = mc->copy_link[ls.link];
+                            auto & lr = mc->read_link[ls.link];
+                            auto & lc = mc->copy_link[ls.link];
                             lr = first ? j.read_us : 0.9*lr + 0.1*j.read_us;
                             lc = first ? j.copy_us : 0.9*lc + 0.1*j.copy_us;
                             const double gbs = (double) (ls.pub.nb2_sum()) / std::max(1.0, dt) / 1e3;
-                            double & lg = mc->gbs_link[ls.link];
+                            auto & lg = mc->gbs_link[ls.link];
                             lg = first ? gbs : 0.9*lg + 0.1*gbs;
                             mc->gbs_all = mc->n_uploads == 1 ? gbs : 0.9*mc->gbs_all + 0.1*gbs;
                         }
@@ -16082,6 +16411,8 @@ static void jit_direct_done(moe_cache * mc, ggml_backend_t be) {   // the copies
     if (s.ev) { ggml_backend_event_record(s.ev, be); }
 }
 
+static pp_touch_obs g_touch;                     // the share of a layer's experts each prompt call touched (pp_touch_layer; under g_touch_mu)
+static std::mutex   g_touch_mu;
 void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids) {
     moe_cache * mc = g_cache;
     static const bool jit_all_mode = [] { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; }();   // --moe jit-all: every batch the cache serves as decode, for deterministic replay
@@ -16117,7 +16448,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
         if (prompt) { need_all(); }
         return;
     }
-    std::unique_lock<std::mutex> lock(mc->mtx);   // released before a pool wait (need_left below)
+    std::unique_lock<llama_checked_mutex> lock(mc->mtx);   // released before a pool wait (need_left below)
     layer_state * lsp = nullptr;
     for (auto & l : mc->layers) {
         if (&l.pub == pub) { lsp = &l; break; }
@@ -16142,6 +16473,12 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
             const int32_t e = *(const int32_t *) ((const char *) ids->data + t*ids->nb[1] + i*ids->nb[0]);
             if (e >= 0 && e < (int32_t) ntok.size()) { ntok[e]++; }
         }
+    }
+    if (prompt && !ntok.empty()) {   // the share of this layer's experts the call touched (pp_touch_obs)
+        size_t used = 0;
+        for (int32_t c : ntok) { used += c > 0; }
+        std::lock_guard<std::mutex> tl(g_touch_mu);
+        pp_touch_layer(g_touch, (double) ids->ne[1], (double) used, (double) ntok.size());
     }
     for (int64_t t = 0; t < ids->ne[1]; ++t) {
         for (int64_t i = 0; i < ids->ne[0]; ++i) {
@@ -16418,7 +16755,7 @@ static int64_t pp_blocks(moe_cache * mc, layer_state & ls, bool landed = false) 
 // A chain pass starts with nothing on its way: the decode step's uploads not started yet are dropped, the running ones land and are published, so "not in a block" means
 // "not on the card" for the uploads below.
 static void pp_settle(moe_cache * mc) {
-    std::unique_lock<std::mutex> wlk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
     for (auto & j : mc->todo) {
         j.skipped = true;
         j.done    = true;
@@ -16428,9 +16765,11 @@ static void pp_settle(moe_cache * mc) {
     const int64_t tw = ggml_time_us();
     mc->dcv.wait(wlk, [mc]() { return mc->in_flight == 0; });
     g_pu_wait_ns += (ggml_time_us() - tw) * 1000;
-    std::lock_guard<std::mutex> lk(mc->mtx);
-    for (const auto & j : mc->done) { publish_job(mc, j); }
-    mc->done.clear();
+    std::vector<upload_job> fin;   // out of the queue under its lock, published under the state lock after it (the queue's lock is a leaf: moe_cache::mtx)
+    fin.swap(mc->done);
+    wlk.unlock();
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+    for (const auto & j : fin) { publish_job(mc, j); }
     for (ggml_backend_t rb : mc->ring_be) { if (rb) { ggml_backend_synchronize(rb); } }   // pp-ahead copies of a call that ended early
     g_ranges.fence_all(pool_fence_sync);   // their fences passed (the streams are idle): out of the range map
     for (auto & l : mc->layers) {
@@ -16465,7 +16804,7 @@ const llama_moe_cache_layer_fork * llama_moe_cache_cs_shadow_fork(const llama_mo
     moe_cache * mc = g_cache;
     if (!mc || !pub || !dev) { return nullptr; }
     const bool run = il >= 0 && il != pub->il;
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t li = mc->layers.size();
     for (size_t i = 0; i < mc->layers.size(); ++i) { if (&mc->layers[i].pub == pub) { li = i; } }
     if (li == mc->layers.size() || mc->layers[li].pcls < 0) { return nullptr; }
@@ -16562,7 +16901,7 @@ int llama_moe_cache_cs_chunks_fork() { return g_cache && !g_cache->v2.on ? cs_ch
 int llama_moe_cache_cs_shadow_ix_fork(const llama_moe_cache_layer_fork * part) {
     moe_cache * mc = g_cache;
     if (!mc || !part) { return -1; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (size_t i = 0; i < mc->shadows.size(); ++i) { if (&mc->shadows[i].pub == part) { return (int) i; } }
     return -1;
 }
@@ -16570,7 +16909,7 @@ int llama_moe_cache_cs_shadow_ix_fork(const llama_moe_cache_layer_fork * part) {
 void llama_moe_cache_cs_range_fork(const llama_moe_cache_layer_fork * part, int32_t lo, int32_t hi) {
     moe_cache * mc = g_cache;
     if (!mc || !part) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
     for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
@@ -16621,7 +16960,7 @@ ggml_backend_dev_t llama_moe_cache_cs_expert_dev_fork(const llama_moe_cache_laye
 void llama_moe_cache_cs_drop_fork(const llama_moe_cache_layer_fork * pub) {
     moe_cache * mc = g_cache;
     if (!mc || !pub) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (size_t li = 0; li < mc->layers.size(); ++li) {
         if (&mc->layers[li].pub != pub) { continue; }
         const auto at = std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), li);
@@ -16637,7 +16976,7 @@ void llama_moe_cache_cs_drop_fork(const llama_moe_cache_layer_fork * pub) {
 void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int role) {
     moe_cache * mc = g_cache;
     if (!mc || !part) { return; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
     for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
@@ -16685,7 +17024,7 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
         };
         if (pub->jit_n > 0) { return off(0, "experts read just in time", pub->jit_n, 0); }
         if (!experts_in_file_layout(pub)) { return off(1, "experts not in the file's layout (repacked)"); }
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (size_t li = 0; li < mc->layers.size(); ++li) {
             layer_state & l = mc->layers[li];
             if (&l.pub == pub) {
@@ -16708,7 +17047,7 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
         return 0;
     }
     if (!g_pp_graph) { pp_settle(mc); }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (const auto & l : mc->layers) {   // nothing to fetch in this layer (all its experts resident): no chain, it reads its blocks in the one batched graph (--fork off's shape)
         // per layer, not per call: the zone or a lend can take a few of the last layer's blocks after the call was decided; that layer then uploads its misses
         // on the chain instead of running a CPU piece and a sync for its one output row (Qwen4 25-token call: layer 39 on the CPU 53.8 ms, 2026-12-04)
@@ -17802,7 +18141,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
     size_t cbase = 0;
     for (auto & ap : mc->alias) { for (const auto & sg : ap.segs) { if (sg.pcls == ls.pcls) { card = &ap; cbase = sg.base; } } }
     if (r0 > 0 && card) {
-        const size_t at = std::max(card->cs_byte, card->floor_end);
+        const size_t at = std::max(card->cs_byte, poolx_floor(*card));
         const int32_t b0 = at > cbase ? (int32_t) ((at - cbase + ps.B - 1) / ps.B) : r0;
         ps.cs_cur = b0 >= r0 && b0 < nb ? b0 - r0 : 0;
     } else if (ps.cs_cur >= nr) { ps.cs_cur = 0; }
@@ -17947,7 +18286,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         int32_t furthest = 0;   // past the furthest block taken from the cursor: the next entry starts behind it
         for (size_t i = 0; i < n_ring; ++i) { furthest = std::max(furthest, c[i].at); }
         ps.cs_cur = (ps.cs_cur + furthest + 1) % nr;
-        if (r0 > 0 && card) { card->cs_byte = cbase + (size_t) (c[n_ring - 1].b + 1) * ps.B; if (card->cs_byte >= card->tail_end) { card->cs_byte = card->floor_end; } }
+        if (r0 > 0 && card) { card->cs_byte = cbase + (size_t) (c[n_ring - 1].b + 1) * ps.B; if (card->cs_byte >= card->tail_end) { card->cs_byte = poolx_floor(*card); } }
     }
     if (tail) {   // --moe cs-tail: what the taken blocks hold moves out by heat first (their takes below then find them empty)
         std::vector<int32_t> tk;
@@ -18103,7 +18442,7 @@ static std::vector<cs_cp> pool_dma_hold(moe_cache * mc, layer_state & ls, const 
         cps.clear(); rr.clear();
         size_t n_stale = 0;
         {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             for (const auto & c : cps_planned) {
                 const int32_t b = c.e >= 0 && (size_t) c.e < ls.expert_slot.size() ? ls.expert_slot[(size_t) c.e] : -1;
                 if (b >= 0 && ls.slot_expert[(size_t) b] == c.e) { cps.push_back({ c.e, b }); } else { n_stale++; }
@@ -18138,7 +18477,7 @@ static std::vector<cs_cp> pool_dma_hold(moe_cache * mc, layer_state & ls, const 
         // held now: no move over these ranges starts. Did one end between the resolve and the hold? Then resolve again.
         bool same = true;
         {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             for (const auto & c : cps) { same = same && ls.expert_slot[(size_t) c.e] == c.b && ls.slot_expert[(size_t) c.b] == c.e; }
         }
         if (same) {
@@ -18357,7 +18696,7 @@ struct cs_job { size_t li; std::vector<cs_cp> cps; size_t done_at; std::vector<c
 static std::deque<cs_job>      g_cs_q[MAX_LINKS];
 static bool                    g_cs_busy[MAX_LINKS];
 static size_t                  g_cs_issued[MAX_LINKS];
-static std::condition_variable g_cs_icv;
+static std::condition_variable_any g_cs_icv;   // waits on the upload queue's lock (a checked mutex: _any)
 static bool cs_async(const moe_cache * mc) {
     static const bool on = [] { const char * v = moe_opt("cs-worker"); return !v || atoi(v) != 0; }();
     return on && g_cs_k_pass <= 0.0 && !mc->workers.empty();
@@ -18369,7 +18708,7 @@ static size_t cs_depth() {   // --moe cs-depth=N: jobs a ring stream holds queue
     static const size_t d = [] { const char * v = moe_opt("cs-depth"); return v ? (size_t) atoi(v) : (size_t) 2; }();
     return d;
 }
-static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<std::mutex> & lk) {   // wmtx held on entry and on return
+static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<llama_checked_mutex> & lk) {   // wmtx held on entry and on return
     cs_job j = std::move(g_cs_q[link].front());
     g_cs_q[link].pop_front();
     g_cs_busy[link] = true;
@@ -18392,17 +18731,17 @@ static void cs_issue(moe_cache * mc, std::vector<cs_job> & jobs) {   // no cache
         return;
     }
     {
-        std::lock_guard<std::mutex> lk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
         for (auto & j : jobs) { g_cs_q[csl(mc, j.li).link].push_back(std::move(j)); }
     }
     mc->wcv.notify_all();
 }
 static void cs_wait_issued(moe_cache * mc, int link, size_t p) {   // entry p's kernels are queued next: its copies and its ready event must be queued before them
-    std::unique_lock<std::mutex> lk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> lk(mc->wmtx);
     g_cs_icv.wait(lk, [&] { return g_cs_issued[link] > p || mc->stop; });
 }
 static void cs_drain(moe_cache * mc) {   // every planned job copied: a pass's start and end, a lend
-    std::unique_lock<std::mutex> lk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> lk(mc->wmtx);
     g_cs_icv.wait(lk, [&] {
         if (mc->stop) { return true; }
         for (int k = 0; k < MAX_LINKS; ++k) { if (!g_cs_q[k].empty() || g_cs_busy[k]) { return false; } }
@@ -18452,11 +18791,11 @@ static void cs_begin(moe_cache * mc) {
     const int64_t t_b0 = ggml_time_us();   // LLAMA_SPLIT_CTL_DEBUG=1: what the pass start waits for
     cs_drain(mc);
     {
-        std::lock_guard<std::mutex> lk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
         for (int k = 0; k < MAX_LINKS; ++k) { g_cs_issued[k] = 0; }
     }
     const int64_t t_b1 = ggml_time_us();
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     const int64_t t_b2 = ggml_time_us();
     static int n_log = 0;
     if (mc->cs_pass > 0 && (n_log < 6 || mc->cs_pass % 64 == 0)) {
@@ -18524,7 +18863,7 @@ static void cs_begin(moe_cache * mc) {
             // no commit left (the RAM pool grew into it): the pool gives back what the snapshots need and a little more, then the snapshots are pinned again.
             // Ergo 2 x 6.8 GiB at W10's 17.2 GiB commit (ews-17c, r1j 2026-12-06): a 0.2 MiB snapshot asserted here with 0.0 MiB of commit left
             const size_t want = std::max<size_t>(n_snap, 1)*sizeof(int32_t) + ((size_t) 64 << 20);
-            const size_t got  = ggml_rampool_shrink_now_fork(want, rp_chunk_free);
+            const size_t got  = rp_size_change(rp_size_lock(true), RP_SHRINK_NOW, want);
             LLAMA_LOG_WARN("moe-cache: cstream: no host memory for the table snapshots: the RAM pool gave back %.1f MiB\n", got / 1048576.0);
             mc->cs_snap_buf = ggml_backend_buft_alloc_buffer(hb, std::max<size_t>(n_snap, 1)*sizeof(int32_t));
         }
@@ -18676,6 +19015,35 @@ static std::atomic<int64_t> g_cs_hook_us{0}, g_cs_hook_n{0}, g_cs_plan_us{0};   
 void llama_moe_cache_hook_stats_fork(int64_t out[3], bool reset) { out[0] = g_cs_hook_n.load(); out[1] = g_cs_hook_us.load(); out[2] = g_cs_plan_us.load(); if (reset) { g_cs_hook_n = 0; g_cs_hook_us = 0; g_cs_plan_us = 0; } }
 struct cs_hook_timer { int64_t t0 = ggml_time_us(); ~cs_hook_timer() { g_cs_hook_us += ggml_time_us() - t0; g_cs_hook_n++; } };
 void llama_cut_layer_fork(int il);   // llama-context.cpp: the cut's mark per layer inside a prompt pass
+// fail closed (hardening 13, 2026-12-17): a cstream split whose layer marker does not match the cache (a layer number out of range, a shadow that is not that
+// layer's) cannot tell which uploads its matmuls read, so its compute stream waits for every upload of its card still pending: slower on that split, never a
+// read of a block being written (the 8 GB Qwen3.8 NaN was a skipped wait). Never taken on a matching marker. Cache lock held on entry; released for the waits
+static void cs_wait_all_pending(moe_cache * mc, ggml_backend_t cbe, int il, int shadow, const char * why, std::unique_lock<llama_checked_mutex> & lock) {
+    struct pend { size_t li; int link; int32_t pos; };
+    std::vector<pend> ps;
+    const size_t n = mc->layers.size() + mc->shadows.size();
+    for (size_t li = 0; li < n; ++li) {
+        const layer_state & ls = csl(mc, li);
+        if (ls.ring_pending && ls.ring_ev && ls.link >= 0 && ls.link < mc->n_links && mc->link_dev[ls.link] == ggml_backend_get_device(cbe)) {
+            ps.push_back({ li, ls.link, li < mc->cs_pos.size() ? mc->cs_pos[li] : -1 });
+        }
+    }
+    const bool async = cs_async(mc);
+    lock.unlock();   // the upload worker takes the cache lock in its copies: wait for it unlocked
+    // async: a planned entry's copies and ready event may still sit in the worker's queue, and its event then still marks an older upload; wait until the
+    // worker queued them (as the layer's own hook does, cs_wait_issued) before waiting on the event
+    for (const pend & q : ps) {
+        if (async && q.pos >= 0) { cs_wait_issued(mc, q.link, (size_t) q.pos); }
+        ggml_backend_event_wait(cbe, csl(mc, q.li).ring_ev);
+    }
+    static std::atomic<int64_t> n_miss{0};
+    const int64_t m = ++n_miss;
+    if (m == 1 || (m & 1023) == 0) {
+        LLAMA_LOG_WARN("moe-cache: cstream: split marker of layer %d shadow %d %s: its compute waits for all %zu pending uploads of %s (%lld times)\n",
+                       il, shadow, why, ps.size(), ggml_backend_name(cbe), (long long) m);
+    }
+}
+
 static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
     if (shadow < 0) { llama_cut_layer_fork(il); }   // shadow: -1 the layer itself, else the index of its shadow (another card's part of an expert split, a further chunk)
     cs_hook_timer hook_t;
@@ -18687,11 +19055,14 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
         used = cs_used(mc, il, (int64_t) mc->layers[(size_t) mc->cs_li[(size_t) il]].expert_slot.size());
     }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
-        if (il < 0 || (size_t) il >= mc->cs_li.size() || mc->cs_li[(size_t) il] < 0) { return; }
+        std::unique_lock<llama_checked_mutex> lock(mc->mtx);
+        const bool in_map = il >= 0 && (size_t) il < mc->cs_li.size();
+        const cs_marker_verdict mv = cs_marker_check(il, mc->cs_li.size(), in_map ? mc->cs_li[(size_t) il] : -1, shadow, mc->shadows.size(),
+                                                     shadow >= 0 && (size_t) shadow < mc->shadows.size() ? mc->shadows[(size_t) shadow].pub.il : -1);
+        if (mv == CS_MARKER_MISS) { cs_wait_all_pending(mc, cbe, il, shadow, in_map ? "names no shadow of that layer" : "is out of range", lock); return; }
+        if (mv == CS_MARKER_NOT_STREAMED) { return; }
         li = (size_t) mc->cs_li[(size_t) il];
         if (shadow >= 0) {
-            if ((size_t) shadow >= mc->shadows.size() || mc->shadows[(size_t) shadow].pub.il != il) { return; }
             li = mc->layers.size() + (size_t) shadow;
         } else if (mc->layers[li].pub.il != il) {   // a later run of a looped layer with no shadow (the graph's own chain, not built into this graph): never the layer's entry
             return;
@@ -18759,7 +19130,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
     layer_state & ls = csl(mc, li);
     if (async) { cs_wait_issued(mc, ls.link, (size_t) mc->cs_pos[li]); }
     ggml_backend_event_wait(cbe, ls.ring_ev);   // its experts and table before its kernels
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (int32_t b : ls.ring_slots) { ls.slot_in_flight[b] = false; }
     ls.ring_slots.clear();
     ls.ring_pending = false;
@@ -18772,7 +19143,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
 static void cs_release(moe_cache * mc, ggml_backend_t cbe) {
     std::vector<cs_job> jobs;
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         int k = -1;
         for (int c = 0; c < mc->n_links; ++c) { if (mc->link_dev[c] == ggml_backend_get_device(cbe)) { k = c; } }
         if (k < 0 || mc->cs_hooked[k] <= mc->cs_done[k] || mc->cs_hooked[k] > mc->cs_order.size()) { return; }
@@ -18787,9 +19158,12 @@ static void cs_release(moe_cache * mc, ggml_backend_t cbe) {
 static void cs_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_id, int n_splits, uint64_t uid) {
     if (g_pp_cstream_built && g_cache && ggml_graph_n_nodes(g) > 0) {
         if (g_cs_k_pass > 0.0) { cs_pio_hook(g_cache, be, g); }   // before the layer's own hook: its ids came back behind the split before
-        const char * nm = ggml_get_name(ggml_graph_node(g, 0));
-        if (strncmp(nm, "ffn_moe_cs_slots-", 17) == 0) { const char * d = strchr(nm + 17, '-'); cs_layer(g_cache, be, atoi(nm + 17), d && d[1] == 's' ? atoi(d + 2) : -1); }   // "-<il>-s<index>": a shadow
-        else if (strncmp(nm, "ffn_moe_cs_rel-", 15) == 0 && g_cs_live.load() && cs_release_on()) { cs_release(g_cache, be); }   // behind an entry's last expert matmul
+        // the split's marker wherever a backend's reorder put it (ggml-splithead-fork.h): read at node 0 only, a moved marker skipped the wait for the layer's
+        // uploads (NaN, Qwen3.8 at 8 GB, b18685)
+        if (const ggml_tensor * m = ggml_split_marker_fork(g, "ffn_moe_cs_slots-")) {
+            const char * nm = ggml_get_name(m); const char * d = strchr(nm + 17, '-');
+            cs_layer(g_cache, be, atoi(nm + 17), d && d[1] == 's' ? atoi(d + 2) : -1);   // "-<il>-s<index>": a shadow
+        } else if (g_cs_live.load() && cs_release_on() && ggml_split_marker_fork(g, "ffn_moe_cs_rel-")) { cs_release(g_cache, be); }   // behind an entry's last expert matmul
     }
     if (g_cs_hook_next) { g_cs_hook_next(be, g, split_id, n_splits, uid); }
 }
@@ -18797,7 +19171,7 @@ static void cs_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_id,
 // the end of a prompt call: the last pass's kernels done, the tables of every layer the passes changed written (flush_tables waited for this)
 static void cs_end(moe_cache * mc) {
     if (!g_cs_live.exchange(false)) { return; }
-    { std::lock_guard<std::mutex> wlk(mc->wmtx); }   // a worker between its pick and its wait sees the flag
+    { std::lock_guard<llama_checked_mutex> wlk(mc->wmtx); }   // a worker between its pick and its wait sees the flag
     mc->wcv.notify_all();   // jobs behind a layer's compute (early refill) were skipped while the stream ran: the workers take them now
     cs_drain(mc);
     g_cs_k_pass = 0.0;
@@ -18808,7 +19182,7 @@ static void cs_end(moe_cache * mc) {
     }
     if (guard_level() > 0) { std::lock_guard<std::mutex> lk(g_gring_mu); g_gring.clear(); }   // the ring's copies landed: notes a backend without the DMA hook left
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
             for (int32_t b : l.ring_slots) { l.slot_in_flight[b] = false; }
             l.ring_slots.clear();
@@ -18844,7 +19218,7 @@ void llama_moe_cache_pp_freeze_fork() {
     pp_settle(mc);
     flush_tables();
     if (led_level() >= 2) {   // what the home cards read in this pass, by their tables: one line per expert, and led_upload checks the block is still the layer's
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (size_t li = 0; li < mc->layers.size(); ++li) {
             const auto & ls = mc->layers[li];
             if (ls.link == 0) { continue; }
@@ -18881,7 +19255,7 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     std::vector<uint8_t> got;
     size_t n_read = 0, n_bad = 0, n_bad_past = 0;
     int said = 0;
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     if (mc->v2.on) {   // the card's tables against the host's places (a stale map ring entry reads another expert while every expert's bytes are right)
         std::vector<llama_moe_cache_layer_fork *> dirty;
         { std::lock_guard<std::mutex> tl(g_tbl_mtx); dirty = g_tbl_dirty; }
@@ -19008,7 +19382,7 @@ bool llama_moe_cache_pp_short_fork() {
     // entry could not be planned (GGML_ABORT "finds too few blocks"): the hold ends and the graph is built again in the call's entries (the room's estimate was short)
     bool hold_end = false;
     if (mc && g_lm_held.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
             if (l.home_li >= 0 || l.pub.il != g_lm_held_il.load(std::memory_order_relaxed) || l.pcls < 0) { continue; }
             const int64_t nb = pp_blocks(mc, l, true);
@@ -19021,11 +19395,26 @@ bool llama_moe_cache_pp_short_fork() {
             break;
         }
     }
+    // the stream into the blocks (cstream): its plan needs one ring entry of each layer's class beside the lend, else the late fix aborts mid-graph ("finds too few
+    // blocks"; Qwen3.6 16k at 4 GB, 2026-12-14: 202 takeable of 2275, 1111 lent). The decision's own check (cs_fits) ran before this lend.
+    if (mc && refused.empty() && g_pp_cstream_call && !g_cs_short.load(std::memory_order_relaxed)) {
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
+        for (auto & l : mc->layers) {
+            if (l.pub.n_sl == 0 || l.pcls < 0) { continue; }
+            const int64_t nb = pp_blocks(mc, l, true), need = cs_unit((int64_t) l.expert_slot.size());
+            if (nb < need) {
+                g_cs_short = true;
+                refused = format("stream into the blocks: the lend leaves layer %d %lld blocks of its class, one ring entry takes %lld: the call is decided again without the stream",
+                        l.pub.il, (long long) nb, (long long) need);
+                break;
+            }
+        }
+    }
     if (!mc || (!g_pp_built && refused.empty())) {
         return hold_end;
     }
     if (refused.empty()) {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & l : mc->layers) {
             const int64_t w = std::min<int64_t>((int64_t) l.expert_slot.size(), g_pp_want), own = l.pub.c[0] ? pp_blocks(mc, l) : 0;
             if (l.pub.c[0] && own + (own < w ? chain_grid_blocks(mc, l, w - own) : 0) < w && !moe_opt("pp-off")) {   // --moe pp-off: misses go to the miss device, the chain is not short of blocks
@@ -19042,7 +19431,7 @@ bool llama_moe_cache_pp_short_fork() {
     llama_moe_stats_log_fork("CHN", refused.c_str());
     // the pass has not run: the call is decided again among the other arms (Qwen3.8 200 tokens, both-splits 2026-11-08: the refused chain fell to the plain stream,
     // 1510 ms, while the mix was calculated at 302 ms and took 574 on the next request)
-    llama_moe_cache_pp_decide_fork(g_pp_last_n.load(std::memory_order_relaxed), g_pp_last_ub.load(std::memory_order_relaxed));
+    { const bool was = g_chk_in; g_chk_in = true; llama_moe_cache_pp_decide_fork(g_pp_last_n.load(std::memory_order_relaxed), g_pp_last_ub.load(std::memory_order_relaxed)); g_chk_in = was; }   // the same call: its trace and its option go on
     return true;
 }
 
@@ -19179,7 +19568,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
     if (mc->rp_on) {   // this pass's misses into the pool first, no lock of the cache held (the reads take ms): the uploads below are DMAs from its pinned blocks, not from the unpopulated mapping
         std::vector<int32_t> need;
         {
-            std::lock_guard<std::mutex> lock(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lock(mc->mtx);
             for (const auto & l : mc->layers) {
                 if (&l.pub != pub || !l.rp_tab[0]) { continue; }
                 std::vector<uint8_t> seen(l.expert_slot.size(), 0);
@@ -19198,7 +19587,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
         }
     }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         layer_state * lsp = nullptr;
         for (auto & l : mc->layers) {
             if (&l.pub == pub) { lsp = &l; break; }
@@ -19542,7 +19931,7 @@ double llama_moe_cache_resident_frac_fork(int il, ggml_backend_dev_t dev) {
     if (!mc || !dev) {
         return 0.0;
     }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (const auto & l : mc->layers) {
         if (l.pub.il != il || !l.pub.src[0] || !l.pub.c[0] || !l.pub.c[0]->buffer) {
             continue;
@@ -19561,6 +19950,13 @@ double llama_moe_cache_resident_frac_fork(int il, ggml_backend_dev_t dev) {
 }
 
 // bulk planners (dense split, stream, mix) get the probed link maximum: gbs_link becomes the per-expert upload average in decode (19 vs 26.7 GB/s on PC1 x16)
+double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);
+// the link's rate for pricing: measured, else the slowest other measured link (ppx_rate_known), -1 when none is measured
+static double link_gbs_known(moe_cache * mc, ggml_backend_dev_t dev) {
+    std::vector<double> others;
+    if (mc) { for (int k = 0; k < mc->n_links; ++k) { if (mc->link_dev[k] != dev) { others.push_back(llama_moe_cache_link_gbs_fork(mc->link_dev[k])); } } }
+    return ppx_rate_known(llama_moe_cache_link_gbs_fork(dev), others);
+}
 double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev) {
     for (const auto & e : g_early_gbs) {
         if (e.first == dev && e.second > 0) {
@@ -19798,7 +20194,7 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 // (user 2026-11-05: "measure maxssd speed as early as possible, the same for big vram uploads, measure and store achieved ram read bw and pcie achieved bw"). Every later span of stats.log
 // that reads the SSD logs its rate as a share of the SSD maximum, so an inefficient big read stands out.
 //   ssd_max_gbs.<dev>          O_DIRECT 1 MiB reads, best of 1..hardware threads/2 (read_threads_probe), per block device of the model file; measured once, then stored
-//   ram_read_gbs.<threads>     sequential read of 1 GiB by hardware threads/2 threads, best of three passes; measured once, then stored
+//   (RAM read: measured at every start by ram_read_probe_fork (llama-ramprobe-fork.h), the best thread count; no longer stored)
 //   h2d_gbs.<gpu index>.<name> pinned host to device, 64 MiB copies, the fastest of four (early_link_gbs); measured at every start (0.1 s), stored with the value before
 //   rd_blk_kb/rd_gap_kb/rd_qd.<dev>  the async engine's read shape on the drive (rd_shape_bench); measured once, then stored
 // A GPU's own memory speed: one 256 MiB copy inside its memory (read + write), the fastest of four. Next to the RAM read rate it says whether an expert cache
@@ -19831,32 +20227,10 @@ static double vram_copy_gbs(ggml_backend_dev_t d) {
     ggml_free(ctx);
     return best;
 }
-// RAM read: a sequential read of 1 GiB by nt threads, the fastest of three passes (ram_read_gbs.<threads>)
-static double ram_read_probe(unsigned nt) {
-    const size_t n = (size_t) 1 << 30;
-    std::vector<uint64_t> buf(n / 8, 1);   // touched here, so the passes read resident memory
-    double best = 0.0;
-    for (int pass = 0; pass < 3; ++pass) {
-        std::vector<std::thread> th;
-        std::atomic<uint64_t> sink{0};
-        const int64_t t1 = ggml_time_us();
-        for (unsigned i = 0; i < nt; ++i) {
-            th.emplace_back([&, i]() {
-                const size_t a = buf.size() / nt * i, b = i + 1 == nt ? buf.size() : buf.size() / nt * (i + 1);
-                uint64_t x = 0;
-                for (size_t k = a; k < b; ++k) { x += buf[k]; }
-                sink += x;
-            });
-        }
-        for (auto & t : th) { t.join(); }
-        best = std::max(best, (double) n / (double) std::max<int64_t>(1, ggml_time_us() - t1) / 1e3);
-    }
-    return best;
-}
 // the probes themselves, measured now (no stored values), for tests/test-bw-probe-fork.cpp
 LLAMA_API double llama_moe_link_gbs_fork(ggml_backend_dev_t d) { return early_link_gbs(d); }
 LLAMA_API double llama_moe_vram_probe_gbs_fork(ggml_backend_dev_t d) { return vram_copy_gbs(d); }
-LLAMA_API double llama_moe_ram_probe_gbs_fork(void) { return ram_read_probe(std::max(2u, std::thread::hardware_concurrency()) / 2); }
+LLAMA_API double llama_moe_ram_probe_gbs_fork(void) { return ram_read_probe_fork(); }
 LLAMA_API double llama_moe_ram_read_gbs_fork(void) { return g_ram_read_gbs; }
 LLAMA_API double llama_moe_vram_gbs_fork(ggml_backend_dev_t d) {
     for (const auto & e : g_vram_gbs) { if (e.first == d) { return e.second; } }
@@ -19910,19 +20284,13 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
     }
 #endif
     {   // RAM read: the pinned weights and the stream ring are read by the CPU and the DMA engines at this rate at most
-        const std::string key = format("ram_read_gbs.%u", hw / 2);
+        // measured at every start, never stored (well under a second; user 2026-12-16: "if cost is low ie few secs on server load and no cost
+        // during run then dont store at all"): a stored value kept one slow first reading for good
         const double s0 = llama_moe_span_now_fork();
-        if (moe_state_get(sec, key, v) && atof(v.c_str()) > 0.0) {
-            g_ram_read_gbs = atof(v.c_str());
-            LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (stored)\n", atof(v.c_str()), hw / 2);
-        } else {
-            const unsigned nt = hw / 2;
-            const double best = ram_read_probe(nt);
-            moe_state_set(sec, {{ key, format("%.3f", best) }});
-            g_ram_read_gbs = best;
-            LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (measured)\n", best, nt);
-            llama_moe_span_fork("machine benchmark: RAM read (1 GiB, all threads)", s0, llama_moe_span_now_fork(), (size_t) 1 << 30, "RAM probe");
-        }
+        unsigned nt = 0;
+        g_ram_read_gbs = ram_read_probe_fork(&nt);
+        LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (measured)\n", g_ram_read_gbs, nt);
+        llama_moe_span_fork("machine benchmark: RAM read (1 GiB, best thread count)", s0, llama_moe_span_now_fork(), (size_t) 1 << 30, "RAM probe");
     }
     {   // PCIe: every card, measured now (the value is also the one the placement and the splits use, see early_link_gbs)
         const double s0 = llama_moe_span_now_fork();
@@ -19935,15 +20303,14 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
             moe_state_get(sec, key, old);
             if (!moe_opt("simlink")) { moe_state_set(sec, {{ key, format("%.3f", g) }}); }   // a simulated link is not the machine's
             LLAMA_LOG_WARN("moe-cache: machine: PCIe upload to %s %.2f GB/s (stored before: %s)\n", ggml_backend_dev_name(d), g, old.empty() ? "none" : old.c_str());
-            // the memory speed of a card does not change: measured once, then stored (vram_rd_gbs: read by the shader cores; vram_gbs held the copy-queue time)
+            // the memory speed of a card: measured at every start (vram_copy_gbs; the stored vram_rd_gbs.<pci> key is no longer read or written)
             // keyed by the card's PCI address: under index + name ("Vulkan0") the RTX 4060's 195 GB/s was read for the Radeon 780M when the Vulkan list
             // order changed between builds, the 780M took the expert cache (RAM to RAM on shared memory) and ran out of device memory (W10, 2026-11-26)
-            const std::string kv = format("vram_rd_gbs.%s", dev_pci_id(d, (int) i).c_str());
-            double vg = moe_state_get(sec, kv, old) ? atof(old.c_str()) : 0.0;
-            const bool stored = vg > 0.0;
-            if (!stored) { vg = vram_copy_gbs(d); if (vg > 0.0) { moe_state_set(sec, {{ kv, format("%.3f", vg) }}); } }
+            // measured at every start, never stored (a 256 MiB copy, milliseconds; user 2026-12-16: "if cost is low ie few secs on server load and no cost
+            // during run then dont store at all"): a stored value kept a first reading taken while another program used the card
+            const double vg = vram_copy_gbs(d);
             g_vram_gbs.push_back({ d, vg });
-            LLAMA_LOG_WARN("moe-cache: machine: %s memory %.2f GB/s (%s), RAM read %.2f GB/s\n", ggml_backend_dev_name(d), vg, stored ? "stored" : "measured", g_ram_read_gbs);
+            LLAMA_LOG_WARN("moe-cache: machine: %s memory %.2f GB/s (measured), RAM read %.2f GB/s\n", ggml_backend_dev_name(d), vg, g_ram_read_gbs);
         }
         llama_moe_span_fork("machine benchmark: PCIe uploads to every card", s0, llama_moe_span_now_fork(), 0, "PCIe probe");
     }
@@ -20149,7 +20516,7 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
     // wait for the uploads still running into either layer
     for (int spin = 0; ; ++spin) {
         {
-            std::lock_guard<std::mutex> lk(mc->mtx);
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);
             bool busy = false;
             for (const layer_state * l : { &A, &B }) {
                 for (size_t s = 0; s < l->slot_in_flight.size() && !busy; ++s) { busy = l->slot_in_flight[s]; }
@@ -20159,7 +20526,7 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
         if (spin > 20000) { return false; }
         std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     // the cached experts of each layer, hottest first, read to host
     struct moved { int32_t e; std::vector<uint8_t> data[3]; };
     auto take = [&](layer_state & L, size_t li, bool keep) {
@@ -20528,7 +20895,7 @@ static void resdump_step(moe_cache * mc) {
     if (cnt <= 80 && (cnt % 4 == 1)) {   // the uploads still on their way in the first steps: marked placed (heap) or in the tables, not yet landed
         size_t inf = 0, q = 0;
         for (const auto & ls : mc->layers) { for (size_t e = 0; e < ls.slot_in_flight.size(); ++e) { inf += ls.slot_in_flight[e] ? 1 : 0; } }
-        { std::lock_guard<std::mutex> wl(mc->wmtx); q = mc->todo.size(); }
+        { std::lock_guard<llama_checked_mutex> wl(mc->wmtx); q = mc->todo.size(); }
         LLAMA_LOG_WARN("resdump: call %d step %d: %zu experts in flight, %zu jobs queued\n", g_resdump_call, cnt, inf, q);
     }
     if (cnt != 2 && cnt != 40) { return; }
@@ -20570,7 +20937,9 @@ static void rp_floor_guard(moe_cache * mc) {
     // first decode after it hung (rel_q4q, rel_q4r eh-1-paris: "gave back 2.97 / 1.10 GiB", then the decode graph waited for good)
     uint64_t mv = 0, dr = 0;
     ggml_rampool_shrink_stats_fork(&mv, &dr, true);
-    const size_t freed = ggml_rampool_shrink_fork(floor - avail, rp_chunk_free);
+    auto lk = rp_size_lock(false);   // never waits in the step: a grow pinning, and the next step looks again
+    if (!lk.owns_lock()) { return; }
+    const size_t freed = rp_size_change(lk, RP_SHRINK, floor - avail);
     ggml_rampool_shrink_stats_fork(&mv, &dr, true);
     LLAMA_LOG_WARN("moe-cache: rampool: RAM available %.2f GiB under the floor %.2f (%.0f GiB of it for memory pressure): the pool gave back %.2f GiB (%llu expert slices moved down into free blocks, %llu dropped)\n",
             avail / 1073741824.0, floor / 1073741824.0, extra / 1073741824.0, freed / 1073741824.0, (unsigned long long) mv, (unsigned long long) dr);
@@ -20666,7 +21035,7 @@ void llama_moe_cache_step_fork() {
     if (g_pp_built && g_prompt_call.load(std::memory_order_relaxed)) {
         // behind a pass of the prompt chain: it uploaded what it missed, there is no swap to plan and no decode step to publish for. What the prompt borrowed still comes back here (a sync
         // point): a prompt that ends on the chain may have no decode step behind it, and its blocks stayed empty into the next prompt.
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         tail_refill_now(mc);
         const size_t n_back = alias_release(mc);
         if (mc->kv_gave_back.exchange(false) || n_back > 0) { g_refill_due = true; }   // refilled by the decode start's pass, not beside the prompt
@@ -20680,7 +21049,7 @@ void llama_moe_cache_step_fork() {
     step_mark(0);
     // 1) publish completed uploads (sync point: no graph is executing)
     {
-        std::unique_lock<std::mutex> wlk(mc->wmtx);
+        std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
         // queued stream jobs were for the token that just ended: drop them (their slots are freed at publish)
         for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
             if (it->stream) {
@@ -20706,11 +21075,13 @@ void llama_moe_cache_step_fork() {
                 return a.layer_idx != b.layer_idx ? a.layer_idx < b.layer_idx : a.slot < b.slot;
             });
         }
-        std::lock_guard<std::mutex> lk(mc->mtx);
-        for (const auto & j : mc->done) {
+        std::vector<upload_job> fin;   // out of the queue under its lock, published under the state lock after it (the queue's lock is a leaf: moe_cache::mtx)
+        fin.swap(mc->done);
+        wlk.unlock();
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (const auto & j : fin) {
             publish_job(mc, j);
         }
-        mc->done.clear();
 
         // prefill preheat: the scheduler's device-to-device copies are done (the decode step syncs
         // the GPU first); publish experts whose up/gate/down all arrived, free the rest
@@ -20749,7 +21120,7 @@ void llama_moe_cache_step_fork() {
     const double frac = knobs().swap_frac;
     int budget_total;
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         const int64_t now = ggml_time_us();
         if (mc->last_step_us && mc->last_prefill && mc->prev_prefill) {
             prefill_split_tune(mc, (double) (now - mc->last_step_us));
@@ -20838,7 +21209,7 @@ void llama_moe_cache_step_fork() {
     mc->last_margin = (int) margin;
     for (int k = 0; k < mc->n_links; ++k) { mc->link_margin[k] = link_margin[k]; }   // every link (a third card's layers read mc->link_margin[2] in the JIT admission)
 
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     mc->n_steps++;
     g_step_us[mc->n_steps & 4095] = ggml_time_us();
     pv2_shadow_check(mc, "at a decode step");
@@ -21072,7 +21443,7 @@ void llama_moe_cache_step_fork() {
             }
         }
         if (!bj.empty()) {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             for (auto it = bj.rbegin(); it != bj.rend(); ++it) {
                 mc->todo.push_front(*it);
             }
@@ -21345,7 +21716,7 @@ void llama_moe_cache_step_fork() {
                 ls.slot_in_flight[id] = true;
                 ls.queued[id]         = 1;
                 const int64_t tl2 = st_on ? ggml_time_us() : 0;
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 if (st_on) { st_v2lock += ggml_time_us() - tl2; }
                 upload_job sj { li, id, id };
                 sj.t_queued = ggml_time_us();
@@ -21437,7 +21808,7 @@ void llama_moe_cache_step_fork() {
             ls.queued[id]           = 1;
 
             const int64_t tl0 = st_on ? ggml_time_us() : 0;
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             if (st_on) { st_lock += ggml_time_us() - tl0; ++st_njob; }
             upload_job sj { li, id, slot };
             if (step_victim_e >= 0) { sj.victim_li = step_victim_li; sj.victim_e = step_victim_e; }
@@ -21477,7 +21848,7 @@ void llama_moe_cache_step_fork() {
         }
         size_t queued;
         {
-            std::lock_guard<std::mutex> wlk(mc->wmtx);
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
             queued = mc->todo.size();
         }
         const uint64_t dh = h - ph, dm = m - pm;
@@ -21526,7 +21897,7 @@ void llama_moe_cache_step_fork() {
             }
             const double n = (double) std::max<uint64_t>(1, mc->ev_n[k]);
             LLAMA_LOG_WARN("moe-cache: %s link: upload %.2f ms = read %.2f + copy %.2f, %.1f GB/s (CPU %.0f GB/s) | evicted %" PRIu64 ": %.1f hits each, paid back %.0f%%, cost %.2f ms, lived %.1f s\n",
-                    tr_fmt("GPU link %d", k).c_str(), mc->link_us[k]/1e3, mc->read_link[k]/1e3, mc->copy_link[k]/1e3, mc->gbs_link[k], knobs().cpu_gbs,
+                    tr_fmt("GPU link %d", k).c_str(), mc->link_us[k]/1e3, mc->read_link[k]/1e3, mc->copy_link[k]/1e3, mc->gbs_link[k].load(), knobs().cpu_gbs,
                     mc->ev_n[k], mc->ev_hits[k]/n, 100.0*mc->ev_paid[k]/n, mc->ev_cost_us[k]/n/1e3, mc->ev_life_us[k]/n/1e6);
         }
         {
@@ -21894,16 +22265,21 @@ static void pv2_early_refill(moe_cache * mc, int k) {   // cache lock held, sche
 void llama_moe_last_pass_fork(bool last) { g_last_pass.store(last, std::memory_order_relaxed); }
 
 bool llama_moe_cache_answer_step_fork() { return g_cache != nullptr && !g_prompt_call.load(std::memory_order_relaxed); }   // an expert cache is up and no prompt call runs
+extern "C" { GGML_API void ggml_backend_sched_card_stats_all(bool on); }
 void llama_moe_cache_prompt_call_fork(bool on) {
     if (on) { g_optime_call_t0 = ggml_time_us(); }
+    {   // --moe pp-parts-all=1: card stamps on every pass of a prompt call, for the estimate replay (ggml_backend_sched_card_stats_all; the planner lists only)
+        static const bool all = [] { const char * e = moe_opt("pp-parts-all"); return e && atoi(e) != 0; }();
+        if (all) { ggml_backend_sched_card_stats_all(on); }
+    }
     if (!on && g_cache) { cs_end(g_cache); }
     if (!on && g_cache && g_prompt_call.load(std::memory_order_relaxed)) { g_resdump_arm.store(1); }
     if (!on && g_cache && g_cache->v2.on && g_prompt_call.load(std::memory_order_relaxed)) {   // pool-v2: the switch to decode
-        std::lock_guard<std::mutex> lk(g_cache->mtx);
+        std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
         pv2_switch(g_cache);
     }
     if (!on && g_cache && g_cache->v2.shadow && g_prompt_call.load(std::memory_order_relaxed)) {   // pool-v2: the shadow's check at the call's end, and the call's line
-        std::lock_guard<std::mutex> lk(g_cache->mtx);
+        std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
         pv2_shadow_check(g_cache, "at a prompt call's end");
         auto & v = g_cache->v2;
         LLAMA_LOG_WARN("moe-cache: pool-v2 shadow: %llu checks, %llu mismatches with the size classes, %llu places refused, %llu lent or zoned over a shadow expert; heap %zu residents\n",
@@ -21916,7 +22292,7 @@ void llama_moe_cache_prompt_call_fork(bool on) {
         // a prompt call ended: its free blocks are refilled now, whatever freed them. The step's refill ran only when blocks lent to a graph came back
         // (alias_release); MiMo V2.6 12k gives its blocks back through the classes' homes (cls_home) and the ring, so decode started with 1742 of 4748
         // blocks holding an expert and filled them one miss at a time: tokens 1-256 at 68.8 ms against 25.7 steady (2026-11-15)
-        std::lock_guard<std::mutex> lk(g_cache->mtx);
+        std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
         g_refill_due = true;   // the decode start's refill pass fills them (no refill beside the prompt)
     }
     if (!on) { g_pp_cstream_call = false; }
@@ -21931,9 +22307,10 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     // under decode's read-ahead cap after a request, W10 Qwen3.8 run 2: 281-285 against 305-322 prompt t/s; with rp-dec-ahead=0 no read ahead at all, 233)
     if (on && g_cache && g_cache->rp_on) { ggml_rampool_phase_fork(false); }
     if (on && g_cache && g_cache->rp_on && ovl_on() && !g_prompt_call.load(std::memory_order_relaxed)) { ovl_set(g_cache); }   // once a prompt, at its first call
+    if (on && !g_prompt_call.load(std::memory_order_relaxed)) { g_rot_new = true; }   // --moe pp-check=2: the next decision takes the next option
     g_prompt_call.store(on, std::memory_order_relaxed);
     g_pp_dec = false;
-    if (on) { g_pp_short = false; g_pp_ns_redo = false; } else { ggml_backend_pred_set_fork(0.0); }
+    if (on) { g_pp_short = false; g_pp_ns_redo = false; g_cs_short = false; } else { ggml_backend_pred_set_fork(0.0); }
     if (on && g_cache) {
         for (int k = 0; k < g_cache->n_links; ++k) {
             if (g_cache->link_dev[k]) { ggml_backend_set_link_rate_fork(g_cache->link_dev[k], g_cache->gbs_link[k]); }
@@ -22193,8 +22570,9 @@ static double pp_pass_floor(double n) {
 // The paths (PP_RING ... PP_LP), PP_MIX_COLD and PP_MIN_BATCH: llama-estimate-fork.h, beside the planner's rules and pick over them (pp_path_rules, pp_pick).
 static uint64_t g_pp_tc[PP_PATHS] = {};   // per path: the tokens x cells of a pass the pool refused it (pp_refusal_of), 0 = none; g_pp_mu
 static constexpr double PP_K_LATE = 1.3;   // predicted staging's real cost over the upload of the experts it calculates; the forced sweep's break-even at 77% of a layer's experts needed (2026-10-31, campaign predictor-upload-bw-reducer)
-static struct { double n = 0.0, us = 0.0; } g_pp_took[PP_PATHS][32];
-static double g_pp_took_split[3][32] = {};   // a dense split pass per pass of a size bucket, by the stream variant it ran with (0 ring, 1 mix, 2 layer parallel): split_variant_pick
+static pp_took_pt g_pp_took[PP_PATHS][32];
+static pp_took_pt g_pp_cfloor[32];   // per size class: the pass with the least compute per token at no context (tokens, us a token): pp_compute_floor
+static pp_split_took g_pp_took_split;   // a dense split pass per call size, by the stream variant it ran with (0 ring, 1 mix, 2 layer parallel): split_variant_pick
 static bool g_pp_no_chain[32] = {};   // per size: the chain's graph refused such a pass
 // ---- the learned planner (fork/docs/rampool.md "Robust planner design"; --moe split-model=0 keeps the per-size rules above for one release) ----
 // One RLS per path over phi = (1, n, n x cells, the path's calculated upload) predicts a pass of any size: nothing keyed to a size (fault B), the path's own
@@ -22205,8 +22583,11 @@ static bool     g_pp_rls_loaded[PP_PATHS] = {};   // the state file was consulte
 static bool     g_pp_rls_own[PP_PATHS] = {};      // and held a posterior for it
 static double   g_pp_ctok_prior = 0.0;            // compute per token before any stream pass measured it: a token's expert bytes / the card's read rate (us)
 static double   g_pp_phi[PP_PATHS][4] = {};       // the call's features per candidate path (phi[1] == 0: not a candidate), for the report to update the path that ran
+static double   g_pp_raw[PP_PATHS] = {};          // per path: the learned prediction before the compute floor, the time floor and the prior calibration (PPDI)
+static double   g_pp_lo_r[PP_PATHS] = {};         // per path: the smallest measured time / calculated upload so far (pp_floor_time)
 static double   g_pp_pmu[PP_PATHS] = {}, g_pp_var[PP_PATHS] = {}, g_pp_drw[PP_PATHS] = {};   // the call's predicted mean, variance and draw per candidate
 static int      g_pp_pick = -1;                   // the path the draws picked for this call (-1: not decided by the draws)
+static int      g_pp_one  = -1;                   // the call's one-card path (pp_one_card_pick): the split planner's one-card side
 static uint64_t g_pp_seed = 0;                    // the draws of the running request (logged only since planner-simple)
 static std::map<uint32_t, int> g_pp_size_seen;    // calls per pass size in this process: how often a pick recurs (the trial's R)
 static bool     g_pp_trial = false;               // the call's pick is a trial (value of information), not the lowest mean
@@ -22228,6 +22609,7 @@ static void pp_inv(const char * name, const std::string & text) {
 // a path's estimator, initialised at its first use: th0 = (0, compute per token measured, attention per token and cell measured, upload coefficient 1)
 // (both 0 until a stream pass measured them: a zero prior gets its uncertainty from the first call, rls_prime); a stored posterior of this build replaces it
 static std::string pp_path_name(int p);
+static ppx_floor g_pp_c_chain_f;                   // its estimator: a floor that rises when the machine got slower (ppx_floor); g_pp_c_chain mirrors its value
 static double g_pp_c_chain = 0.0;                 // compute per token bounded by the prompt chain before a stream pass measured it: a chain pass's time past its upload, the least seen (us)
 static double g_pp_rls_c[PP_PATHS] = {};          // the compute per token an arm's prior was built from
 // compute per token, the best known: the stream's measured, else the chain's bound, else the card's weight read rate over a token's expert bytes
@@ -22273,6 +22655,7 @@ static std::string pp_path_name(int p) {
 // prompt time so far, less what tries lost already: a small call soon, a big one after enough work to pay for it. A loss is taken back at the next call of that size (the measured times decide).
 // --moe pp-try=0: every size tries, as before.
 static double g_pp_total_us = 0.0, g_pp_lost_us = 0.0;
+static ppx_floor g_pp_wait_f[32];   // per size: the router wait's estimator (ppx_floor); g_pp_wait_us mirrors their values
 static double g_pp_wait_us[32] = {}, g_pp_up_call = 0.0;   // per size: the least a prompt chain pass spent on top of its upload and compute, waiting for the router's ids (0 = no sample); the call's calculated upload
 static bool pp_try_ok(double known_us) {
     static const char * const o = moe_opt("pp-try");
@@ -22306,15 +22689,7 @@ static double pp_cal_at(double n, double * built) {   // this size's, else a nei
 // the path's time at n tokens, through its measured points as pp_pass_us; 0 when it never ran near this size
 static double pp_took_us(int path, double n) {
     if (g_pp_took[path][pp_bucket(n)].n <= 0.0) { return 0.0; }
-    double n0 = 0.0, u0 = 0.0, n1 = 0.0, u1 = 0.0;
-    for (const auto & p : g_pp_took[path]) {
-        if (p.n <= 0.0) { continue; }
-        if (n <= p.n) { return n0 > 0.0 ? u0 + (p.us - u0) * (n - n0) / (p.n - n0) : p.us; }
-        n1 = n0; u1 = u0;
-        n0 = p.n; u0 = p.us;
-    }
-    // above the last point: on through the last two, a pass has a fixed part (Qwen3.6: 281 ms at 606 tokens scaled from zero said 407 ms at 902, it took 340, and the mix lost a size it won)
-    return n1 > 0.0 && u0 > u1 ? u0 + (u0 - u1) * (n - n0) / (n0 - n1) : u0 * n / n0;
+    return pp_took_interp(g_pp_took[path], 32, n);   // llama-estimate-fork.h
 }
 // the fastest path but one (the chain, unless told) at n tokens, measured there; 0 when none ran there
 static double pp_other_us(double n, int skip = PP_CHAIN) {
@@ -22433,7 +22808,7 @@ static double pp_mapped_expert_bytes(const layer_state & l, ggml_backend_buffer_
 static void pp_expert_bytes(moe_cache * mc, ggml_backend_dev_t dev, double & E, double & R, double * Mm = nullptr) {
     E = 0.0; R = 0.0;
     if (Mm) { *Mm = 0.0; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     ggml_backend_buffer_type_t pinned_buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
     for (const auto & l : mc->layers) {
         if (l.pub.n_sl == 0) {
@@ -22485,11 +22860,11 @@ double llama_moe_cache_pass_upload_ms_fork(uint32_t n_tokens, uint32_t n_used, u
 static uint32_t pp_record(moe_cache * mc, uint32_t n, uint32_t ub) {
     double U = 0.0;
     if (mc->n_links > 0 && mc->link_dev[0]) {
-        const double gbs = llama_moe_cache_link_gbs_fork(mc->link_dev[0]);
         double E = 0.0, R = 0.0;
         pp_expert_bytes(mc, mc->link_dev[0], E, R);
-        U = gbs > 0.0 ? std::max(0.0, E - R) / (gbs * 1e3) : 0.0;
-        if (pp_no_staging()) { U *= cs_share(mc); }   // an expert split's cards upload their shares side by side (as in pp_plan)
+        U = ppx_upload_us(E - R, link_gbs_known(mc, mc->link_dev[0]));
+        if (U < 0.0) { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); U = g_pp_U_us; }   // no rate measured: the upload stays what it was (never a free upload)
+        else if (pp_no_staging()) { U *= cs_share(mc); }   // an expert split's cards upload their shares side by side (as in pp_plan)
     }
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     pp_add(n, ub, U, -1);
@@ -22524,7 +22899,7 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
     if (ap.need_tok.empty()) { return seeded(); }
     // every measured size at the cells this call ends at (need_at_cells): the fit below then includes the masks' growth with the context
     const bool real_only = need_real_only(ap);   // (need_pts: the start-up estimates leave the fit once a prompt-sized pass ran)
-    std::vector<std::pair<int32_t, size_t>> pts = need_pts(ap, cells_end);
+    std::vector<ppx_own_pt> pts = need_pts(ap, cells_end);   // own bytes: the copies in front are charged once below, as mirror_b
     if (pts.empty()) { return seeded(); }
     // a split call: the sizes of the layout its passes run with (the helpers' experts or not, as the split controller has them for a pass of ub tokens), when two
     // of them ran; need_tok keeps the larger of both per size, and one line through two layouts' sizes made the fixed part 1.8 GB (staged 128k: cap 64, 666 t/s)
@@ -22532,19 +22907,20 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
     if (lay_fit) {
         pts.clear();
         for (const auto & kv : ap.need_lay[llama_dsplit_helpers_experts_fork((int64_t) ub) ? 1 : 0]) {
-            pts.push_back({ kv.first, need_at_cells(ap, kv.first, kv.second.first, cells_end, kv.second.second) });
+            pts.push_back({ kv.first, need_at_cells(ap, kv.first, kv.second.first, cells_end, kv.second.second) });   // (need_lay holds own bytes)
         }
     }
     // graph bytes = a + b x tokens through every measured size at the cells this call ends at (ppx_lend_line: least squares, the slope never above the least
     // bytes per token measured; GLM 3.0's passes of 8995 and 8973 tokens, then 6552 and 6554, gave slopes of noise: passes capped to 96 tokens, 239 of them)
-    double a = 0.0, b = 0.0;
-    if (!ppx_lend_line(pts, a, b)) { return ub; }
+    ppx_own_line l;
+    if (!ppx_lend_line(pts, l)) { return ub; }
+    const double a = l.a, b = l.b;
     // Past the largest measured size the line is an extrapolation from small graphs (a cold start measures 64-512-token calibration graphs): the same
     // headroom there (Qwen3.6-35B, 3 GiB free per card, cold: a 4128-token pass lent 1222 of the x4 card's 1282 MiB and its KV did not fit, 2026-10-22)
     if (moe_log_has("w")) {   // the cap's inputs: a 22381-token call of GLM (split-pass=0, 55k cells) was capped to 96 tokens (239 passes)
         LLAMA_LOG_WARN("moe-cache: pass cap: n %u cells_end %zu pts %zu a %.0f b %.0f mirror %zu lend_potential %zu -> %u\n", n_prompt, cells_end, pts.size(), a, b, ap.mirror_b,
                 (size_t) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)), kvz_pass_cap(ap, cells_end, ub, a, b, pad, ap.draft_c + ap.mirror_b));
-        for (const auto & p : pts) { LLAMA_LOG_WARN("moe-cache: pass cap point: %d tokens -> %zu B\n", p.first, p.second); }
+        for (const auto & p : pts) { LLAMA_LOG_WARN("moe-cache: pass cap point: %d tokens -> %zu B own\n", p.n, p.own); }
     }
     unsigned cap = kvz_pass_cap(ap, cells_end, ub, a, b, pad, ap.draft_c + ap.mirror_b);
     // a graph measured at this very size is the truth, not the line (find_slot checks with it): Qwen3.8 staging=0, the 5408-token graph measured 3811 MiB, the
@@ -22556,8 +22932,29 @@ static uint32_t pp_cap_to_pool(const moe_cache::alias_pool & ap, uint32_t n_prom
             if (m > a + b * (double) cap) { cap = kvz_pass_cap(ap, cells_end, ub, m - b * (double) cap, b, pad, ap.draft_c + ap.mirror_b); }
         }
     } else if (const auto ex = ap.need_tok.find((int32_t) cap); ex != ap.need_tok.end() && !(real_only && ap.need_est.count(ex->first))) {
-        const double m = (double) need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells_end);
+        const double m = (double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells_end));
         if (m > a + b * (double) cap) { cap = kvz_pass_cap(ap, cells_end, ub, m - b * (double) cap, b, pad, ap.draft_c + ap.mirror_b); }
+    }
+    if (cap <= KVZ_LEAST_PASS && ub > KVZ_LEAST_PASS) {   // on the floor: a pass that ran at these cells contradicts the estimate (ppx_floor_fallback), and the floor never passes silently
+        std::vector<ppx_ran> ran;
+        for (const auto & kv : ap.need_tok) {
+            if (kv.first < (int32_t) KVZ_LEAST_PASS || ap.need_est.count(kv.first)) { continue; }
+            const auto c = ap.need_cells.find(kv.first); const auto r = ap.need_room.find(kv.first);
+            if (c != ap.need_cells.end() && r != ap.need_room.end()) { ran.push_back({ kv.first, c->second, r->second }); }
+        }
+        const double room_now = (double) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)) - (double) (ap.draft_c + ap.mirror_b);
+        const uint32_t fb = ppx_floor_fallback(cap, KVZ_LEAST_PASS, ub, ran, cells_end, room_now);
+        static std::set<std::pair<const void *, uint32_t>> said;   // once per card and pass size: a new size on the floor is news, a repeat is not
+        static std::mutex said_mu;
+        std::unique_lock<std::mutex> lk(said_mu);
+        if (said.insert({ (const void *) ap.dev, ub }).second) {
+            lk.unlock();
+            LLAMA_LOG_WARN("moe-cache: pass cap on %s at its floor (%u tokens): %zu sizes, own bytes %.0f MB + %.0f KB per token, room %.0f MB less copies %.0f MB, at %zu cells; %s %u tokens\n",
+                    ggml_backend_dev_name(ap.dev), cap, pts.size(), a / 1e6, b / 1e3,
+                    (double) kvz_lend_potential(ap, kvz_read_cells(std::max<size_t>(cells_end, ap.kv_h), pad)) / 1e6, (double) (ap.draft_c + ap.mirror_b) / 1e6, cells_end,
+                    fb > cap ? "a pass that ran at these cells sets the cap:" : "no pass ran at these cells, the floor stays:", fb);
+        }
+        cap = fb;
     }
     return cap;   // the zone for the padded prompt rows lies in a gap: the lend can reach only what kvz_lend_potential says (OLMoE 3440-token prompt, 1.0 GiB free: planned from the pool end, the zone then held 2962 cells behind a 451-token pass: no slot, 2026-10-18)
 }
@@ -22596,9 +22993,23 @@ static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end
         uint32_t c = pp_cap_to_pool(a, n, ub, cells_end);
         const auto pts = need_pts(a, cells_end);   // (the sizes every fit reads: no start-up estimate once graphs that ran rule)
         if (extra > 0 && !pts.empty()) {
-            const double b = (double) pts.back().second / (double) std::max(1, pts.back().first);   // bytes per token of the largest graph measured
+            const double b = (double) pts.back().own / (double) std::max(1, pts.back().n);   // own bytes per token of the largest graph measured
             // never above the pool's own cap, and 0 (cannot run) stays 0: max(64, ...) made a refused candidate a pass of 64 tokens
-            if (b > 0.0 && c > 0) { c = std::max<uint32_t>(std::min<uint32_t>(c, 64), (uint32_t) ((double) c * b / (b + (double) extra * embd * 4.0)) / 32 * 32); }
+            if (b > 0.0 && c > 0) {
+                const uint32_t r = ppx_cap_with_entries(c, b, extra, embd, 0);   // the bare value, for the warning (llama-passplan-fork.h)
+                // on the floor: the entries leave room for less than the least pass, so this chunk count cannot run (0: cs_pick drops the candidate; a
+                // forced count reaches the call as 0 and llama_context::decode runs its least pass with a warning). Said once per chunk count. Until
+                // 2026-12-15 it returned min(c, 64): a pass the pool was not shown to hold.
+                if (r < KVZ_LEAST_PASS) {
+                    static std::atomic<uint64_t> said{0};
+                    const uint64_t bit = N > 0 && N < 64 ? 1ull << N : 0;
+                    if (bit && !(said.fetch_or(bit) & bit)) {
+                        LLAMA_LOG_WARN("moe-cache: stream pass cap on the floor: %d chunks a layer leave %u tokens (pool cap %u, %d further entries of %.0f floats a token against %.0f own bytes a token), under the least pass of %u: this chunk count does not fit\n",
+                                N, r, c, extra, embd, b, KVZ_LEAST_PASS);
+                    }
+                }
+                c = ppx_cap_with_entries(c, b, extra, embd, KVZ_LEAST_PASS);
+            }
         }
         cap = std::min(cap, c);
     }
@@ -22615,32 +23026,36 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     uint32_t cap[NC];
     int      extra[NC];
     double   us[NC];
-    std::vector<size_t> old;
-    for (const auto & a : mc->alias) { old.push_back(a.floor_end); }
+    std::string map_why;   // why the map refused a candidate's bounds (said with the pick, or with the line below when none can be applied)
     for (int i = 0; i < NC; ++i) {
         cap[i]   = 0;
         extra[i] = ppx_extra_entries(cs_cand[i], share);
-        std::vector<size_t> fe(mc->alias.size(), 0);
-        bool ok = true;
-        for (size_t k = 0; k < mc->alias.size() && ok; ++k) { fe[k] = old[k]; ok = mc->alias[k].rcls.empty() || cs_ring_floor(mc->alias[k], cs_cand[i], fe[k]); }
-        if (!ok) { continue; }
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = fe[k]; }   // the caps below read the floor
-        for (const auto & a : mc->alias) {
-            if (a.kvt.empty()) { continue; }
-            // the KV of the call's end and a decode graph's lend fit in front of this ring, or the candidate cannot run
-            size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
-            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-            if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
-        }
-        const uint32_t c = ok ? cs_cap(mc, n, ub, cells_end, cs_cand[i]) : 0;
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
+        std::vector<poolx_bounds> bt;
+        const char * why = nullptr;
+        if (!pool_map_ring(mc, cs_cand[i], bt, &why)) { map_why += format("%s%d: %s", map_why.empty() ? "" : "; ", cs_cand[i], why ? why : "?"); continue; }
+        uint32_t c = 0;
+        pool_map_try(mc, bt, [&] {   // the caps below read the floor
+            bool ok = true;
+            for (const auto & a : mc->alias) {
+                if (a.kvt.empty()) { continue; }
+                // the KV of the call's end and a decode graph's lend fit in front of this ring, or the candidate cannot run
+                size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+                for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+                if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
+            }
+            c = ok ? cs_cap(mc, n, ub, cells_end, cs_cand[i]) : 0;
+        });
         cap[i] = c;
     }
     double E = 0.0, R = 0.0, Mm = 0.0;
     pp_expert_bytes(mc, mc->link_dev[0], E, R, &Mm);
-    const double gbs   = llama_moe_cache_link_gbs_fork(mc->link_dev[0]);
     // every expert over the link (the cards' links side by side in an expert split), beside it the experts only the drives have (ppx_stream_pass_us)
-    const double up_us = ppx_stream_pass_us(gbs > 0.0 ? E / (gbs * 1e3) * share : 0.0, Mm, pp_ssd_rate_gbs());
+    const double up1 = ppx_upload_us(E, link_gbs_known(mc, mc->link_dev[0]));
+    if (up1 < 0.0) {   // no link rate measured: the stream cannot be priced, no pick (a missing rate is not a free upload)
+        LLAMA_LOG_WARN("moe-cache: stream of %u tokens: no chunk count picked, no link rate measured on %s: the ring stays at rest\n", n, ggml_backend_dev_name(mc->link_dev[0]));
+        return false;
+    }
+    const double up_us = ppx_stream_pass_us(up1 * share, Mm, pp_ssd_rate_gbs());
     double c_us = 0.0;
     {
         std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
@@ -22678,14 +23093,28 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
     if (c_us <= 0.0) { for (int i = 0; i < NC; ++i) { if (extra[i] > 1) { cap[i] = 0; } } }
     const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr);
-    if (b < 0 || !cs_apply(mc, cs_cand[b])) { return false; }
+    if (b < 0 || !cs_apply(mc, cs_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
+        std::string why;
+        for (int i = 0; i < NC; ++i) { why += format("%s%d: cap %u, extra %d", why.empty() ? "" : "; ", cs_cand[i], cap[i], extra[i]); }
+        for (const auto & a : mc->alias) {
+            if (a.rcls.empty()) { continue; }
+            size_t fe = 0;
+            const bool ok = b >= 0 && cs_ring_floor(a, cs_cand[b], fe);
+            why += format("; %s: tail_end %.1f MiB, floor_end %.1f, vol_lo %.1f, room_lo %.1f, tail_real %.1f%s", ggml_backend_dev_name(a.dev), a.tail_end / 1048576.0,
+                          poolx_floor(a) / 1048576.0, a.vol_lo / 1048576.0, a.room_lo / 1048576.0, a.tail_real / 1048576.0,
+                          b < 0 ? "" : ok ? format(", the pick's floor %.1f fits", fe / 1048576.0).c_str() : ", the pick's floor does not fit");
+        }
+        LLAMA_LOG_WARN("moe-cache: stream of %u tokens to %zu cells: no chunk count %s, the ring stays at rest: %s%s%s\n", n, cells_end,
+                       b < 0 ? "has a pass that fits" : "could be applied on every card", why.c_str(), map_why.empty() ? "" : "; the pool map refused ", map_why.c_str());
+        return false;
+    }
     std::string tab;
     for (int i = 0; i < NC; ++i) {
         if (cap[i] == 0) { tab += format("%s%d: %s", tab.empty() ? "" : "; ", cs_cand[i], c_us <= 0.0 && extra[i] > 1 ? "not tried before the compute is measured" : "cannot run"); continue; }
         tab += format("%s%d: %u passes of at most %u, %.1f s", tab.empty() ? "" : "; ", cs_cand[i], (n + cap[i] - 1) / cap[i], cap[i], us[i] / 1e6);
     }
     size_t ring_b = 0, cells_log = cells_end;
-    for (const auto & a : mc->alias) { if (!a.rcls.empty()) { ring_b = std::max(ring_b, a.tail_end - a.floor_end); } }
+    for (const auto & a : mc->alias) { if (!a.rcls.empty()) { ring_b = std::max(ring_b, a.tail_end - poolx_floor(a)); } }
     if (cells_log == 0) { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); cells_log = (size_t) g_pp_cells; }
     const std::string line = format("stream of %u tokens to %zu cells: a layer in %d chunk%s (the graph and the KV stop %.0f MiB short of the tail, one entry; by chunks: %s; upload or SSD reads %.0f ms a pass, compute %s, a card holds %.2f of a layer%s)",
             n, cells_log, cs_cand[b], cs_cand[b] > 1 ? "s" : "", ring_b / 1048576.0, tab.c_str(), up_us / 1e3,
@@ -22717,41 +23146,38 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
     // as it is, llama-graph.cpp), so the ring keeps a card's share, not the whole layer (K3.1: 5.9 GB a layer did not fit a card's 4.7 GB, half of it does)
     static const int hold_opt = [] { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; }();   // --moe lm-split-hold=0: one entry a layer even under a split (NaN hunt)
     const int n_hold = hold_opt != 0 && cs_share(mc) < 1.0 ? std::max(1, mc->n_links) : 1;
-    std::vector<size_t> old;
-    for (const auto & a : mc->alias) { old.push_back(a.floor_end); }
-    std::vector<size_t> fe(mc->alias.size(), 0);
-    bool ok = true;
-    for (size_t k = 0; k < mc->alias.size() && ok; ++k) { fe[k] = old[k]; ok = mc->alias[k].rcls.empty() || cs_ring_floor(mc->alias[k], n_hold, fe[k]); }
+    std::vector<poolx_bounds> bt;
+    bool ok = pool_map_ring(mc, n_hold, bt);
     uint32_t c = 0;
-    if (ok) {
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = fe[k]; }
-        for (const auto & a : mc->alias) {
-            if (a.kvt.empty()) { continue; }
-            size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
-            for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-            if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
-        }
-        c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
-        // under the hold's own floors (still in force here, as cs_cap saw them and as the slot will see them once cs_apply sets them): judged at the floors of
-        // before the hold, the 7008-token chunk passed and the slot refused it 7 ms later at the hold's floor of 7160 MiB (rel_ergo_t9, row 43371)
-        const auto clamp_fit = [&](const char * at) {
-            static const bool off = [] { const char * e = moe_opt("lm-clamp"); return e && atoi(e) == 0; }();   // --moe lm-clamp=0: the chunk as cs_cap gave it (bug-log 29 repro)
-            if (off) { return; }
-            if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
-                const uint32_t c0 = c;
-                for (auto & a : mc->alias) {
-                    size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
-                    for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-                    const size_t want = kvz_read_cells(cells, pad);
-                    while (c >= 64 && kvt_pass_cells(a, c, std::max(want, (size_t) a.kv_h)) < want) { c = c > 96 ? (c - 32) / 32 * 32 : 0; }
-                }
-                if (c != c0) {
-                    LLAMA_LOG_WARN("moe-cache: layer-major hold: chunk %u -> %u tokens: the KV zone of the call's end and the graph of a %u-token chunk do not fit together on a card (at %s)\n", c0, c, c0, at);
-                }
+    // under the hold's own floors (still in force here, as cs_cap saw them and as the slot will see them once cs_apply sets them): judged at the floors of
+    // before the hold, the 7008-token chunk passed and the slot refused it 7 ms later at the hold's floor of 7160 MiB (rel_ergo_t9, row 43371)
+    const auto clamp_fit = [&](const char * at) {
+        static const bool off = [] { const char * e = moe_opt("lm-clamp"); return e && atoi(e) == 0; }();   // --moe lm-clamp=0: the chunk as cs_cap gave it (bug-log 29 repro)
+        if (off) { return; }
+        if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
+            const uint32_t c0 = c;
+            for (auto & a : mc->alias) {
+                size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+                for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+                const size_t want = kvz_read_cells(cells, pad);
+                while (c >= 64 && kvt_pass_cells(a, c, std::max(want, (size_t) a.kv_h)) < want) { c = c > 96 ? (c - 32) / 32 * 32 : 0; }
             }
-        };
-        clamp_fit("the hold's floors");
-        for (size_t k = 0; k < mc->alias.size(); ++k) { mc->alias[k].floor_end = old[k]; }
+            if (c != c0) {
+                LLAMA_LOG_WARN("moe-cache: layer-major hold: chunk %u -> %u tokens: the KV zone of the call's end and the graph of a %u-token chunk do not fit together on a card (at %s)\n", c0, c, c0, at);
+            }
+        }
+    };
+    if (ok) {
+        pool_map_try(mc, bt, [&] {
+            for (const auto & a : mc->alias) {
+                if (a.kvt.empty()) { continue; }
+                size_t pad = 1, cells = cells_end > 0 ? cells_end : (size_t) n;
+                for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
+                if (kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad)) <= kv_lend_round(a, a.dec_need) + a.mirror_b) { ok = false; break; }
+            }
+            c = ok ? cs_cap(mc, n, ub, cells_end, n_hold) : 0;
+            clamp_fit("the hold's floors");
+        });
         clamp_fit("the floors before the hold");   // and as the cache stands now: whichever floor the slot reads, the chunk passes
     }
     g_lm_split_hold.store(false);
@@ -22798,11 +23224,12 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
     for (const auto & a : mc->alias) {
         size_t pad = 1, cmx = 0, cells = cells_end;
         for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); cmx = std::max(cmx, r.cells_max); cells = std::max(cells, r.rows ? r.rows() : 0); } }
-        double la = 0.0, lb = 0.0;
-        ppx_lend_line(need_pts(a, cells), la, lb);
+        ppx_own_line l;
+        ppx_lend_line(need_pts(a, cells), l);
+        const double la = l.a;   // (own bytes, logged only)
         // the layer's other N-1 entries live in cache blocks in front of the floor: a lend over them evicts the layer and every super-chunk streams it again
         // (6767-token super-chunks at 2 chunks a layer: 150 GB uploaded a prompt against 33.5 GB at 4377, Qwen3.8 14k sim-vram 8192, 2026-12-02)
-        const double entry = a.tail_end > a.floor_end ? (double) (a.tail_end - a.floor_end) : 0.0;
+        const double entry = a.tail_end > poolx_floor(a) ? (double) (a.tail_end - poolx_floor(a)) : 0.0;
         // not held (lm-hold=0): the layer comes again for every super-chunk anyway, so its other entries are not kept out of the lend; the fixed part is the FFN half's
         // own (its CUDA scratch, 29 MiB at 1011 tokens on PC1), not the prompt graph's intercept: both cut W10's room to 239 MiB, 754-token super-chunks,
         // 1030-1130 GB uploaded a prompt (80-90 s of the 145-165 s call)
@@ -22835,7 +23262,7 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
 bool llama_moe_cache_lm_hold_ok_fork(int il) {
     moe_cache * mc = g_cache;
     if (!mc || il < 0) { return false; }
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     for (auto & l : mc->layers) {
         if (l.home_li >= 0 || l.pub.il != il || l.pcls < 0) { continue; }
         return pp_blocks(mc, l, true) >= (int64_t) l.expert_slot.size() + 2;
@@ -22850,7 +23277,7 @@ double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b) {
     int32_t pcls = -1, E = 0, ring_hi = 0;
     double  B = 0.0;
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (const auto & l : mc->layers) {
             if (l.home_li >= 0 || l.pub.il != il || l.pub.n_sl == 0 || l.pcls < 0 || (size_t) l.pcls >= mc->pool.size()) { continue; }
             if (layer_b) { *layer_b = (double) l.pub.nbytes_sum(); }
@@ -22880,7 +23307,7 @@ double llama_moe_cache_lm_hold_room_fork(int il, double * layer_b) {
 size_t llama_moe_cache_lend_down_fork() {
     moe_cache * mc = g_cache;
     if (!mc) { return 0; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (auto & ap : mc->alias) { ap.want_b = std::min(ap.want_b, ap.draft_c + ap.mirror_b); }
     return alias_release(mc);
 }
@@ -22894,10 +23321,10 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
         lm_card c;
         size_t pad = 1, cells = cells_end > 0 ? cells_end : n;
         for (const auto & r : a.kvt) { if (!r.fixed) { pad = std::max<size_t>(pad, r.pad); if (cells_end == 0) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n); } } }
-        double la = 0.0, lb = 0.0;
-        if (ppx_lend_line(need_pts(a, cells), la, lb)) { c.lend_a = la; c.lend_b = lb; }
+        ppx_own_line l;   // own bytes: free_b below takes the copies off (mirror_b)
+        if (ppx_lend_line(need_pts(a, cells), l)) { c.lend_a = l.a; c.lend_b = l.b; }
         const double lend_max = (double) kvz_lend_potential(a, kvz_read_cells(std::max<size_t>(cells, a.kv_h), pad));
-        const double ring     = (double) (a.tail_end > a.floor_end ? a.tail_end - a.floor_end : 0);
+        const double ring     = (double) (a.tail_end > poolx_floor(a) ? a.tail_end - poolx_floor(a) : 0);
         c.free_b   = std::max(0.0, lend_max + ring - (double) (a.draft_c + a.mirror_b));
         c.link_gbs = llama_moe_cache_link_gbs_fork(a.dev);
         in.cards.push_back(c);
@@ -22905,7 +23332,7 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     in.layers.assign(n_layer, lm_layer{});
     for (auto & x : in.layers) { x.card = -1; x.state_b = state_b; }
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (const auto & l : mc->layers) {
             if (l.home_li >= 0 || l.pub.n_sl == 0 || l.pub.il < 0 || (uint32_t) l.pub.il >= n_layer) { continue; }
             const ggml_tensor * c = l.pub.c[0];
@@ -23168,7 +23595,7 @@ static int pp_cur_path() {
         for (double m = g_pp_k_m; m > 1.0; m /= 2.0) { ++path; }
     }
     if (path == PP_RING && g_pp_cstream_built && g_pp_lp_built) { path = PP_LP; }
-    return path;
+    return pp_ran_path(path, g_pp_cstream_built, g_pp_path_call.load(std::memory_order_relaxed));
 }
 static int g_pp_pass_learned = 0;   // passes of this call that taught their path (the call's end then adds no second sample)
 // split passes of this call, counted as they end: by the call's end the decode's first graph has moved the split flag, and the call taught its one-card
@@ -23180,9 +23607,71 @@ static int g_pp_pass_split = 0;
 // the micro-batch pipeline runs (llama_context, llama-pipe-fork.h): a pass's host time is no pass time (the host runs passes ahead), no sample of its path
 static std::atomic<bool> g_pipe_on{false};
 void llama_moe_cache_pipe_set_fork(bool on) { g_pipe_on.store(on, std::memory_order_relaxed); }
+// --moe pp-check=1: the planner decides again before every pass and a change is judged by its token time (llama_moe_cache_pp_check_pass_fork, below).
+// Run it with --moe pipeline=0: a pipeline pass's time is host time. Off by default.
+static int g_chk_run = -1;                       // the path the passes run on (llama_moe_cache_pp_check_pass_fork)
+static void pp_check_pass_done(uint32_t n, double us, double cells);
+static int g_chk_pass = 0;                       // passes of this call so far (the decision resets it)
+static int g_chk_level() { static const int v = [] { const char * e = moe_opt("pp-check"); return e ? atoi(e) : 0; }(); return v; }
+static bool g_chk_on() { return g_chk_level() == 1; }
+// --moe pp-check=2: every prompt call takes the next option in turn (the planner's own decision, then each path forced), so a run that sends each call size
+// once per option (run.py --grow-rep 6) measures every option at every size and cell count; the PPROT line names the option of the call
+static int g_rot_call = 0;
+// The planner's trace (user 2026-12-14: "every prompt grows as processed, just log estimators each n tokens like moe stats did"): after every pass, what each
+// path's estimator and learned arm say for a pass of this size at this pass's cells, beside what the pass took on the path that ran. One long prompt then
+// samples every estimator over the whole range of cells; fork/tools/estsweep.py and tests/test-estimate-replay-fork.cpp read the PPTRACE lines back.
+// The call's estimator inputs are kept from the decision (pp_trace_keep); nothing here changes a decision. --moe pp-trace=0: off.
+static bool g_tr_ok[PP_PATHS] = {};
+static pp_metrics g_tr_pm;
+static std::vector<double> g_tr_Uk, g_tr_Mk;
+static uint64_t g_tr_c0 = 0;     // the call's first cell
+static uint32_t g_tr_done = 0;   // tokens of the call's passes traced so far
+static bool g_tr_kept = false;   // the call being run was decided with its inputs kept (a call the planner returned early on has none)
+// experts on the cards now, every layer (read without mc->mtx: ints, a pass boundary; the trace only reports them)
+static int64_t pp_resident_now() {
+    int64_t r = 0;
+    if (!g_cache) { return 0; }
+    for (const auto & l : g_cache->layers) { for (int32_t v : l.expert_slot) { r += v >= 0; } }
+    return r;
+}
+static bool pp_trace_on() { static const bool on = [] { const char * e = moe_opt("pp-trace"); return !e || atoi(e) != 0; }(); return on; }
+bool llama_moe_cache_pp_trace_on_fork() { return pp_trace_on(); }
+static void pp_trace_keep(const pp_metrics & pm, const pp_sums & sums, const bool * ok, uint64_t c0) {   // g_pp_mu held
+    g_tr_pm = pm; g_tr_Uk = sums.Uk; g_tr_Mk = sums.Mk; g_tr_pm.Uk = nullptr; g_tr_pm.Mk = nullptr;
+    for (int p = 0; p < PP_PATHS; ++p) { g_tr_ok[p] = ok[p]; }
+    if (!g_chk_in) { g_tr_c0 = c0; g_tr_done = 0; }   // decided again between passes (--moe pp-check): the call's cells go on
+    g_tr_kept = true;
+}
+// a path's estimator, as the decision feeds it to the arm (cand(p, ...))
+static double pp_trace_est(int p, const pp_metrics & m) {   // the queued-upload drop is the decision's, not the pass's: 0 here
+    return pp_up_of(m, p, 0.0, PP_K_LATE);   // llama-ppreplay-fork.h: one estimate per path for the planner, this trace and the replay tests
+}
+static void pp_trace_pass(uint32_t n, double us) {   // g_pp_mu held
+    const double cells = (double) (g_tr_c0 + g_tr_done) + 0.5 * (double) n;   // the pass's middle cell
+    g_tr_done += n;
+    pp_metrics m = g_tr_pm;
+    m.n = (double) n; m.Uk = g_tr_Uk.data(); m.Mk = g_tr_Mk.data();
+    if (g_pp_c_us > 0.0) { m.comp_us_tok = g_pp_c_us + g_pp_a_us * cells; }
+    std::string s = format("moe-cache: PPTRACE pass %u tokens, cells %.0f, ran %s, took %.0f us, pipeline %d, planned %s, resident %lld; inputs comp_us_tok %.3f a_us %.6f ssd_gbs %.2f U %.0f M %.0f Um %.0f Mm %.0f up %.0f cpu %.0f ssd_miss %.0f wait %.0f chunk %.0f dec_f %.0f dec_r %.3f dec_kc %.3f",
+            n, cells, pp_path_name(pp_cur_path()).c_str(), us, (int) g_pipe_on.load(std::memory_order_relaxed), g_chk_run >= 0 ? pp_path_name(g_chk_run).c_str() : "-", (long long) pp_resident_now(), m.comp_us_tok, g_pp_a_us, m.ssd_gbs, m.U, m.M, m.Um, m.Mm, m.up, m.cpu, m.ssd_miss, m.wait_us, m.chunk_us, m.dec_f, m.dec_r, m.dec_kc);
+    for (size_t c = 0; c < m.Ul.size(); ++c) { s += format(" Ul%zu %.0f Ml%zu %.0f share%zu %.3f", c, m.Ul[c], c, c < m.Ml.size() ? m.Ml[c] : 0.0, c, c < m.share.size() ? m.share[c] : 0.0); }
+    for (int p = 0; p < PP_PATHS; ++p) {
+        if (g_pp_phi[p][1] <= 0.0) { continue; }
+        const double est = pp_trace_est(p, m);
+        const double phi[4] = { 1.0, (double) n, (double) n * g_pp_a_us * cells, est };
+        double v = 0.0;
+        const double mean = rls_pred(pp_rls(p), phi, &v);
+        s += format(" | %s: ok %d est %.0f mean %.0f sd %.0f runs %d", pp_path_name(p).c_str(), (int) g_tr_ok[p], est, mean, std::sqrt(std::max(0.0, v)), pp_rls(p).n);
+    }
+    LLAMA_LOG_WARN("%s\n", s.c_str());
+}
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
+    if (g_preheat_quiet.load(std::memory_order_relaxed)) { return; }   // the preheat's passes: no trace, no crossover time, nothing learned
+    if (pp_trace_on() && g_tr_kept && g_cache && us > 0.0) { pp_trace_pass(n, us); }
+    if (us > 0.0) { llama_xo_add_us_fork("prompt_path", us); }
+    if (g_chk_on() && us > 0.0) { pp_check_pass_done(n, us, (double) (g_tr_c0 + g_tr_done)); }   // --moe pp-check: the test's pass times (llama_moe_cache_pp_check_pass_fork)   // before the cases that teach nothing: a pipeline pass is traced too (its flag says its time is host time)
     if (!g_cache || us <= 0.0 || n < 64 || g_pipe_on.load(std::memory_order_relaxed)) { return; }
     const int path = pp_cur_path();
     if (path == PP_DENSE) { g_pp_pass_split++; return; }
@@ -23191,6 +23680,7 @@ void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     if ((double) n < 0.8 * planned || (double) n > 1.25 * planned) { return; }   // a pass of another size than the features were built for (the call's tail)
     dsf_rls & rp = pp_rls(path);
     const double nis = rls_update(rp, g_pp_phi[path], us);
+    pp_lo_ratio_add(g_pp_lo_r[path], us, g_pp_phi[path][3]);
     if (nis > 1.0) { g_pp_redraw = true; }
     if (rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }
     g_pp_pass_learned++;
@@ -23199,6 +23689,51 @@ void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
         const double m = rls_pred(rp, g_pp_phi[path], &v);
         LLAMA_LOG_WARN("moe-cache: pass of %u tokens on %s took %.2f s: its arm now %.2f +- %.2f s (n=%d, nis %.2f)\n", n, pp_path_name(path).c_str(), us / 1e6, m / 1e6, std::sqrt(std::max(0.0, v)) / 1e6, rp.n, nis);
     }
+}
+// --moe pp-check=1 (user 2026-12-14: whenever the planner changes its decision, "did token time improve measurably"): the planner decides again before every
+// pass of a prompt call (llama_context::process_ubatch), once 3 passes ran on the current path; when it moves to another path, the token time of the 3 passes after the change is set against the 3 before
+// it, their spread being the noise, and the verdict is logged (PPCHECK). Nothing is forced, so no test disturbs the cache; the experts on the cards before and
+// after say whether the change moved them. The cells grow pass by pass, so a change is judged slightly against itself. true: build the graph again.
+static std::vector<double> g_chk_hist;       // us a token of this call's passes on g_chk_run, newest last
+static int g_chk_from = -1, g_chk_after = 0; // a change under watch: the path it left, passes measured after it
+static double g_chk_before = 0.0, g_chk_noise = 0.0, g_chk_sum = 0.0, g_chk_ntok = 0.0, g_chk_c0 = 0.0;
+static int64_t g_chk_r0 = 0;
+bool llama_moe_cache_pp_check_pass_fork(uint32_t n_ub) {
+    if (!g_chk_on() || !g_cache || !g_prompt_call.load(std::memory_order_relaxed) || n_ub < 64) { return false; }
+    if (g_chk_pass++ == 0) { g_chk_run = g_pp_path_call; return false; }   // the call's first pass: the planner's decision of the call
+    if (g_chk_from >= 0) { return false; }   // a change under watch runs its passes undisturbed
+    if (g_chk_hist.size() < 3) { return false; }   // the switch waits for 3 passes on the path it would leave: a measured baseline right before it (user 2026-12-14)
+    g_pp_dec.store(false, std::memory_order_relaxed);   // a decode-chain pass before: the decision returns early while it is set
+    g_chk_in = true;
+    llama_moe_cache_pp_decide_fork(g_pp_last_n.load(std::memory_order_relaxed), g_pp_last_ub.load(std::memory_order_relaxed));
+    g_chk_in = false;
+    const int now = g_pp_path_call;
+    if (now == g_chk_run) { return false; }
+    {   // the 3 passes before the change
+        const size_t k = 3;
+        double mn = 1e300, mx = 0.0, sm = 0.0;
+        for (size_t i = g_chk_hist.size() - k; i < g_chk_hist.size(); ++i) { sm += g_chk_hist[i]; mn = std::min(mn, g_chk_hist[i]); mx = std::max(mx, g_chk_hist[i]); }
+        g_chk_before = sm / (double) k; g_chk_noise = mx - mn;
+        g_chk_from = g_chk_run; g_chk_after = 0; g_chk_sum = 0.0; g_chk_ntok = 0.0; g_chk_r0 = pp_resident_now();
+        g_chk_c0 = (double) (g_tr_c0 + g_tr_done);
+    }
+    g_chk_run = now;
+    g_chk_hist.clear();
+    return true;
+}
+// a pass ended (pp_pass_learn, g_pp_mu held): its token time into the history; 3 passes after a change: the verdict
+static void pp_check_pass_done(uint32_t n, double us, double cells) {
+    if (n == 0) { return; }
+    g_chk_hist.push_back(us / (double) n);
+    if (g_chk_from < 0) { return; }
+    g_chk_sum += us; g_chk_ntok += n;
+    if (++g_chk_after < 3) { return; }
+    const double after = g_chk_sum / g_chk_ntok, d = g_chk_before - after;
+    const int64_t r1 = pp_resident_now();
+    LLAMA_LOG_WARN("moe-cache: PPCHECK change %s -> %s at %.0f-%.0f cells: %.1f us a token before (noise %.1f), %.1f after (%+.1f%%), experts on the cards %lld -> %lld: %s\n",
+            pp_path_name(g_chk_from).c_str(), pp_path_name(g_chk_run).c_str(), g_chk_c0, cells, g_chk_before, g_chk_noise, after, 100.0 * (after - g_chk_before) / g_chk_before,
+            (long long) g_chk_r0, (long long) r1, d > g_chk_noise ? "improved" : -d > g_chk_noise ? "worse" : "within noise");
+    g_chk_from = -1;
 }
 void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
     moe_cache * mc = g_cache;
@@ -23212,8 +23747,8 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         if (moe_log_has("k")) {   // zero on a pass that ran: the card's counters saw none of its expert matmuls
             LLAMA_LOG_WARN("moe-cache: prompt counters: %zu of %zu layer experts counted\n", (size_t) std::count(used.begin(), used.end(), (uint8_t) 1), used.size());
         }
-        if (counted) {
-            std::lock_guard<std::mutex> lock(mc->mtx);
+        if (counted && !g_preheat_quiet.load(std::memory_order_relaxed)) {   // read to clear; the preheat's token-0 routing is not counted (moe_obs_cb)
+            std::lock_guard<llama_checked_mutex> lock(mc->mtx);
             for (auto & ls : mc->layers) {
                 if (ls.pub.il < 0 || ls.pub.il >= mc->pf_count_layers) {
                     continue;
@@ -23231,7 +23766,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         }
         if (!swaps.empty()) {
             {
-                std::lock_guard<std::mutex> wlk(mc->wmtx);
+                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
                 for (const auto & j : swaps) { mc->todo.push_back(j); }
                 mc->n_reheat += swaps.size();
             }
@@ -23255,6 +23790,9 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
     // Without it such a call read as one pass (OLMoE 2761 tokens on the prompt chain: "predicted 197 ms per pass, took 1105"), so neither its time per size nor the router's wait was ever learned
     const int path = g_pp_pass_split > 0 ? PP_DENSE : pp_cur_path();
     g_pp_pass_split = 0;
+    if (g_preheat_quiet.load(std::memory_order_relaxed)) {   // the preheat's calls (token 0 everywhere, few experts) teach no path its time
+        return;
+    }
     const double phi_n = path >= 0 && path < PP_PATHS ? g_pp_phi[path][1] : 0.0;
     const double P = n_tokens == g_pp_n && g_pp_P > 0 ? (double) g_pp_P : phi_n >= 1.0 && (double) n_tokens > phi_n ? std::ceil((double) n_tokens / phi_n) : 1.0;
     if (mc && us > 0 && n_tokens > 0 && path != PP_DENSE && !g_pp_dec_built) {
@@ -23294,6 +23832,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
                 // INV phi fired on Qwen4 12k lm run 2, rel_q4zn 2026-12-05)
                 const bool lm_call = g_lm_ended.load();
                 const double nis = learned > 0 || !streamed || lm_call ? rp.nis : rls_update(rp, g_pp_phi[path], took);   // the passes taught the arm already (llama_moe_cache_pp_pass_learn_fork)
+                if (!(learned > 0 || !streamed || lm_call)) { pp_lo_ratio_add(g_pp_lo_r[path], took, g_pp_phi[path][3]); }
                 if (nis > 1.0) { g_pp_redraw = true; }   // the posterior moved more than it expected: the next call draws again
                 // stored only when determined and quiet (feedback_stored_values_policy): a next start begins from it as its prior
                 if (!lm_call && rp.storable()) { llama_dsplit_state_set_fork(("pp.rls." + std::to_string(path)).c_str(), rls_str(rp)); }
@@ -23323,11 +23862,15 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
             if (path == PP_CHAIN && n1 >= PP_MIN_BATCH && n1 >= 0.8 * phi_n && n1 <= 1.25 * phi_n) {
                 const double rest = std::max(1.0, took - g_pp_up_call);   // the pass past its upload: the router's wait and the compute
                 if (g_pp_c_us > 0.0) {
-                    double & w = g_pp_wait_us[pp_bucket(n1)];
-                    const double got = std::max(1.0, rest - g_pp_c_us * n1);
-                    w = w > 0.0 ? std::min(w, got) : got;
+                    // the compute at the cells this call's passes read (c0 + a x cells, the fit's own x): with c0 alone a late pass of a long prompt counted its
+                    // attention as router wait
+                    const double x_mid = g_pp_n > 0 ? g_pp_xc / (double) g_pp_n : (double) g_pp_cells;
+                    const int bk = pp_bucket(n1);
+                    ppx_floor_add(g_pp_wait_f[bk], std::max(1.0, rest - (g_pp_c_us + g_pp_a_us * x_mid) * n1));
+                    g_pp_wait_us[bk] = g_pp_wait_f[bk].m;
                 } else {   // no stream measured the compute yet: the rest bounds it (as a wait it would be counted twice once a stream measures the compute)
-                    g_pp_c_chain = g_pp_c_chain > 0.0 ? std::min(g_pp_c_chain, rest / n1) : rest / n1;
+                    ppx_floor_add(g_pp_c_chain_f, rest / n1);
+                    g_pp_c_chain = g_pp_c_chain_f.m;
                 }
             }
             const uint64_t pk = g_ppc_picked.exchange(0), pa = g_ppc_all.exchange(0), pm = g_ppc_miss.exchange(0);
@@ -23373,7 +23916,8 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         } else {
             auto & t = g_pp_took[path][pp_bucket((double) n_tokens / P)];
             t.n = (double) n_tokens / P; t.us = (double) us / P;
-            if (path == PP_DENSE) { g_pp_took_split[g_pp_mix_call.load() ? 1 : g_pp_lp_call.load() ? 2 : 0][pp_bucket((double) n_tokens / P)] = (double) us / P; }
+            // keyed by the call, as the planner reads it; a split call that ran a k arm or a chain is none of the three variants (it went into the stream's slot until 2026-12-15)
+            if (path == PP_DENSE && !g_pp_k_built && !g_pp_built && !g_pp_dec_built) { g_pp_took_split.put((double) n_tokens, g_pp_mix_call.load() ? 1 : g_pp_lp_call.load() ? 2 : 0, (double) us); }
             if (path == PP_DEC && g_pp_de0 > 0.0) {   // the first call of the path is not counted above (it pays the preload's uploads): neither here
                 // each part learns from the calls it dominates (see g_pp_dec_kc): a 15k-token call teaches the chunks, a 4-token call the misses
                 const double took = (double) us / P, d0 = g_pp_de0, ch = g_pp_dec_chunk;
@@ -23440,6 +23984,12 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         c_new = std::max(0.0, (double) us - Usum) / nt;
         how = "the pass time less the upload estimate";
     }
+    // a call that read the SSD: its kernel span holds the drive waits (pp_compute_sample)
+    if (c_new >= 0.0 && pp_self_read_bytes() > g_pp_rb0 + (1ull << 30)) {
+        const double was = c_new;
+        c_new = pp_compute_sample(c_new, true, g_pp_c_us, llama_dsplit_compute_calc_us_fork(mc->link_dev[0]));
+        if (c_new < was) { how += format(", capped from %.1f: the call read the SSD", was); }
+    }
     if (c_new >= 0.0) {
         // the fit c = c0 + a x cells over the measurements, older ones decayed (x 0.7 each): the slope only from points at least 8k cells apart; a stays >= 0
         for (double & f : g_fit) { f *= 0.7; }
@@ -23450,6 +24000,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         }
         const double c0_new = std::max(0.0, c_new - g_pp_a_us * x);
         g_pp_c_us = g_pp_c_us > 0.0 ? 0.5 * (g_pp_c_us + c0_new) : c0_new;
+        pp_compute_floor_add(g_pp_cfloor[pp_bucket(nt / std::max(1u, g_pp_P))], nt / std::max(1u, g_pp_P), c0_new);
         LLAMA_LOG_WARN("moe-cache: prompt compute measured: %.0f tokens in %.0f ms over %u passes (upload estimate %.0f ms) at %.0f cells: %.1f us per token -> c0 %.1f us + %.5f us per cell (from %s)\n",
                 nt, us / 1e3, g_pp_P, Usum / 1e3, x, c_new, g_pp_c_us, g_pp_a_us, how.c_str());
         // ini-fix (2026-10-22): not written to the state file any more (see pp_c_us_stored): a start plans from its own measurement only
@@ -23475,8 +24026,8 @@ uint32_t llama_moe_cache_pp_even_pass_fork(uint32_t n_tokens) {
     if (!mc || !mc->link_dev[0] || n_tokens < 64) { return 0; }
     double E = 0.0, R = 0.0;
     pp_expert_bytes(mc, mc->link_dev[0], E, R);
-    const double gbs   = llama_moe_cache_link_gbs_fork(mc->link_dev[0]);
-    const double up_us = gbs > 0.0 ? E / (gbs * 1e3) * cs_share(mc) : 0.0;
+    const double up1   = ppx_upload_us(E, link_gbs_known(mc, mc->link_dev[0]));   // (-1: no rate, no even pass below)
+    const double up_us = up1 > 0.0 ? up1 * cs_share(mc) : 0.0;
     double c_us = 0.0;
     {
         std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
@@ -23484,7 +24035,7 @@ uint32_t llama_moe_cache_pp_even_pass_fork(uint32_t n_tokens) {
     }
     if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
     if (up_us <= 0.0 || c_us <= 0.0) { return 0; }
-    return (uint32_t) std::min<double>((double) n_tokens, std::max(64.0, up_us / c_us));
+    return (uint32_t) std::min<double>((double) n_tokens, std::max<double>(KVZ_LEAST_PASS, up_us / c_us));
 }
 // the pass planner's measured compute of one prompt token on the offload card, all layers, us (0 = not measured yet)
 double llama_moe_cache_compute_us_fork() {
@@ -23515,11 +24066,14 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     g_pp_lp_call = false;       // and on the expert card (--moe moe-split=home keeps layer parallel on, llama_moe_cache_cs_expert_dev_fork)
     g_pp_save_us = 0.0;
     g_pp_cs_reported = false;
+    g_pp_call_forced = false;   // set below once this call's option is known
     g_pp_last_n.store(n_tokens, std::memory_order_relaxed); g_pp_last_ub.store(ub_max, std::memory_order_relaxed);
     // no call learns with an earlier call's features: one that returns below unplanned learns nothing (the report needs phi[1] > 0). Left set, the 128-token call
     // after Inkling's 9344-token prompt pass (DSpark draft) was learned as a pass of 9344 ("INV phi: stream: features for 9344 tokens, the pass had 128")
     for (auto & f : g_pp_phi) { f[1] = 0.0; }
-    g_pp_pick = -1;
+    g_pp_pick = -1; g_pp_one = -1;
+    g_tr_kept = false;   // the trace's inputs belong to one call (pp_trace_keep)
+    if (!g_chk_in) { g_chk_pass = 0; g_chk_hist.clear(); g_chk_from = -1; }   // a new call: the planner decides (--moe pp-check)
     // a refused chain (g_pp_short) only takes the chain arm out below: the other arms are still decided (llama_moe_cache_pp_short_fork)
     if (!mc || !pp_chain_on() || !g_prompt_call.load(std::memory_order_relaxed) || g_pp_dec.load(std::memory_order_relaxed) || !mb_is_auto() || ub_max == 0 || mc->n_links <= 0) {
         return;
@@ -23530,7 +24084,9 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // --moe staging=0: the router path uploads a layer's misses and then computes (no slots, nothing ahead), the stream uploads under the compute. Priced with no
     // compute before a pass was timed, both looked like their uploads and the router won the first 12k call: GLM 3.0 16.3 s against the stream's 12.1-12.7 s
     // (2026-11-12). The staged router path fetches ahead through its slots, so its sum is no model of it: left as it was there.
-    const double C_calc = pp_no_staging() ? llama_dsplit_compute_calc_us_fork(mc->link_dev[0]) : 0.0;   // same lock rule as R_read
+    // Since 2026-12-15 the calculated compute is used with staging too: a first call priced the staged paths with no compute at all while every later call
+    // had the measured one, so call 1 and call 2 ran two different models of the same paths (missing input read as 0, bughotspots.md item 4).
+    const double C_calc = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]);   // same lock rule as R_read
     double A = 0.0;   // the expert bytes one token reads, all layers: what the decode chain's chunks read again for every token
     pp_sums sums((size_t) PP_KN, (size_t) std::max(0, mc->n_links));   // llama-estimate-fork.h: every expert added below, the same sums a simulated machine fills
     std::vector<pp_miss> & v = sums.miss;      // the experts no card holds
@@ -23546,7 +24102,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                               // experts gets its tensors as plain graph inputs, as the forced cstream rows ran (Qwen3.8 at 8 GiB: 43 of 48 layers in the ring, 915 t/s; with "every"
                               // the stream was off and the 12k prompt ran as the decode chain, 363 t/s, 2026-11-12)
     {
-        std::lock_guard<std::mutex> lock(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         // the stream, the mix and the predictions copy whole layers: the link's probed maximum (gbs_link is the per-expert upload average, 10.2 against 21.1 GB/s
         // after a chain pass of Qwen3.8 IQ3_S 2442 tokens, 2026-11-14: the stream's upload priced 2863 ms against 1054 and the router won)
         const double r0 = link_max_gbs(mc, 0) * 1e3;   // bytes / us
@@ -23594,6 +24150,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
             }
         }
     }
+    if (g_cs_short.load(std::memory_order_relaxed)) { cs_fits = false; }   // the lend of this call left a class short of one ring entry (llama_moe_cache_pp_short_fork)
     // before g_pp_mu: the split's bucket reads the cells under g_pp_mu (dsplit_bucket_of), and g_plan_mu is taken before g_pp_mu, never after
     bool ds_x = false;
     for (const auto & a : mc->alias) { ds_x = ds_x || a.mirror_b > 0; }
@@ -23605,13 +24162,40 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // A chain pass drops the uploads that have not started (pp_settle). Right after a start those are the hot set on its way, the slower link last: the first 2-token call threw away most of what
     // the x4 card was to hold, its blocks stayed reserved and counted as full (Qwen3.8: 17% of the asked experts on the fast card, 31% without the chain, a fifth more bytes per pass).
     bool busy = false;
+    double drop_us = 0.0;   // the queued uploads a prompt chain pass would drop, uploaded again later (pp_dropped_upload_us)
     {
-        std::lock_guard<std::mutex> wlk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
         busy = !mc->todo.empty() || mc->in_flight > 0;
+        std::vector<double> qb, qr;
+        for (const auto & j : mc->todo) {
+            // a refill after a prompt (reheat_free_blocks) is queued again after this call: dropping it loses nothing this call needs
+            if (j.layer_idx >= mc->layers.size() || j.bg || j.refill) { continue; }
+            const auto & l = mc->layers[j.layer_idx];
+            qb.push_back((double) l.pub.nb2_sum());
+            qr.push_back(mc->gbs_link[l.link] * 1e3);
+        }
+        drop_us = pp_dropped_upload_us(qb.data(), qr.data(), qb.size());
     }
     // --moe pp-path=stream|mix|chain (test rows): every prompt call takes this path, whatever was measured. The planner picks by time, so a path may run once in a long request or
     // never: the prompt mix's first try came on the last call of the second request, and a bug on it looked like a bug of the second request (2026-11-02). fork/runs/paths.csv forces each one.
-    static const char * const force = moe_opt("pp-path");
+    static const char * const force_opt = moe_opt("pp-path");
+    const char * force = force_opt && llama_force_window_now_fork() ? force_opt : nullptr;   // outside --moe force-from/force-len the planner decides
+    if (g_chk_level() == 2 && !force_opt) {   // --moe pp-check=2: this call's option in turn (a decision again within the call keeps it)
+        static const char * rot_now = nullptr;
+        if (g_rot_new.exchange(false)) {   // one option a prompt call (a request's call of many passes keeps it in every pass)
+            int k_max = 0;
+            for (int i = 0; pp_k_arms_apply(sums) && i < PP_KN && (double) mc->n_expert_used * (double) (1 << i) < (double) n_expert; ++i) { k_max = 1 << i; }
+            rot_now = pp_rot_takes_call(n_tokens) ? pp_rot_option(g_rot_call, has_slower, k_max) : nullptr;
+            LLAMA_LOG_WARN("moe-cache: PPROT call %u tokens at %llu cells: option %s\n", n_tokens, (unsigned long long) g_pp_cells, rot_now ? rot_now : "planner");
+        }
+        force = rot_now;
+    }
+    g_pp_call_forced = force != nullptr;
+    if (force && g_cs_short.load(std::memory_order_relaxed) && pp_force_when_cs_short(force, true) != force) {
+        static int said = 0;
+        if (said++ < 4) { LLAMA_LOG_WARN("moe-cache: forced %s cannot stream into the blocks this call (the lend left too few): decode chain\n", force); }
+        force = pp_force_when_cs_short(force, true);
+    }
     // Upload or CPU is decided behind each layer's router, for every pass, from the real picks and misses x the known costs (llama_moe_cache_jit_fork, user 2026-11-02: "number of miss moes
     // multiplied by known cost"). Here, before any router ran, only the graph is chosen: the decode chain has a CPU side, the prompt chain and the stream have none. The odds of a miss say too little
     // for that alone: the uploads and the CPU work on the same misses side by side, so the decode chain's time is up x cpu / (up + cpu) (2026-11-02, GLM, MiMo, DeepSeek, cold and warm, 100-token
@@ -23687,7 +24271,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     const double cells_mid = std::max(0.0, (double) g_pp_cells - 0.5 * (double) n_tokens);
     if (R_read > 0.0 && A > 0.0) { g_pp_ctok_prior = A / R_read * 1e6; }   // the cells a pass of this call attends to, about
     for (auto & f : g_pp_phi) { f[1] = 0.0; }
-    g_pp_pick = -1;
+    g_pp_pick = -1; g_pp_one = -1;
     auto cand = [&](int p, double Up) { g_pp_phi[p][0] = 1.0; g_pp_phi[p][1] = n; g_pp_phi[p][2] = n * g_pp_a_us * cells_mid; g_pp_phi[p][3] = Up; };
     // U per path: the stream's bound by its link and by the SSD reads (Ts; the design names U, Ts is U wherever the experts are not mapped), the mix's
     // upload, the misses the prompt chain uploads behind the router, the decode chain's misses plus its 4-token chunk reads, the predictions the stream's
@@ -23695,43 +24279,52 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     // 5.5-11 s calculated without it): the misses' mapped bytes over the stream's SSD rate, the same rate Ts uses
     const double ssd_miss = ssd_rate > 0.0 ? miss_ssd_bytes / (ssd_rate * 1e3) : 0.0;
     pp_metrics pm;
-    pm.n = n; pm.comp_us_tok = g_pp_c_us > 0.0 ? g_pp_c_us : g_pp_c_chain > 0.0 ? g_pp_c_chain : C_calc; pm.ssd_gbs = ssd_rate;   // the chain's bound until a stream measures it (not the load-time read rate: 20x high on OLMoE)
+    const double comp_known = ppx_compute_known(g_pp_c_us, g_pp_c_chain, C_calc);
+    if (comp_known < 0.0) {   // no figure at all (no probe, nothing measured): priced without compute, said once
+        static std::atomic<bool> said{false};
+        if (!said.exchange(true)) { LLAMA_LOG_WARN("moe-cache: pass planner: no compute figure (none measured, no matmul probe): the paths are priced by their uploads alone\n"); }
+    }
+    pm.n = n; pm.comp_us_tok = std::max(0.0, comp_known); pm.ssd_gbs = ssd_rate;   // the chain's bound until a stream measures it (not the load-time read rate: 20x high on OLMoE)
     pm.U = U; pm.M = M; pm.Um = Um; pm.Mm = Mm; pm.up = up; pm.cpu = cpu; pm.ssd_miss = ssd_miss;
     pm.wait_us = pp_wait_us(n); pm.chunk_us = chunk_at(n); pm.dec_f = dec_f; pm.dec_r = dec_r; pm.dec_kc = g_pp_dec_kc;
     pm.Uk = Uk; pm.Mk = Mk;
     pp_metrics_cards(pm, sums);
     const bool home_all = moe_split_mode() != 0 && pp_home_holds_all(sums, has_slower);   // nothing to copy anywhere: each layer where it sits (--moe moe-split=expert: never)
     g_pp_home_all = home_all;
-    cand(PP_RING, estimate_fullstream_upload_time(pm));
+    cand(PP_RING, pp_up_of(pm, PP_RING, drop_us, PP_K_LATE));   // llama-ppreplay-fork.h: the estimate the replay test prices with too
     // layer parallel (user 2026-11-13: the old staging=0 layout as a planner option, priced by its own estimator and weighed on every call): staging=0 with layers on two
     // or more cards; each card computes its own layers' experts, the cached ones where they sit, the others over its own link, the cards in turns. --moe moe-split=expert: never.
     // Where the dense split takes the call with experts on its helpers (its copies placed, the split controller's share for a pass of this size), layer parallel's
     // time is the split's plus the helpers' share of the experts run on one card (each layer's experts on its home card while the other card waits; both use both
     // links): it never wins there, and its pick only moved the split's graphs (Qwen3.6 128k: passes 4576 against 5504, 2882 prompt t/s against 3283)
     const double lp_us = pp_no_staging() && has_slower && (moe_split_mode() == 1 || (moe_split_mode() != 0 && (!ds_x || home_all))) ? estimate_layerparallel_time(pm) : 0.0;
-    if (lp_us > 0.0) { cand(PP_LP, estimate_layerparallel_upload_time(pm)); }
+    if (lp_us > 0.0) { cand(PP_LP, pp_up_of(pm, PP_LP, drop_us, PP_K_LATE)); }
     // (--moe staging=0: the mix's share on the fastest link's card is that card's shadow of the layer, filled by the stream like any other entry: llama_moe_cache_cs_mix_dev_fork.
     // It was switched off on 2026-11-13 while that share still ran as plain graph inputs with no fetch ahead: 1113 prompt t/s against the stream's 1507.)
-    if (has_slower && pp_mix_opt() && n * (double) mc->n_expert_used >= (double) n_expert) { cand(PP_MIX, estimate_mix_upload_time(pm)); }
+    if (has_slower && pp_mix_opt() && n * (double) mc->n_expert_used >= (double) n_expert) { cand(PP_MIX, pp_up_of(pm, PP_MIX, drop_us, PP_K_LATE)); }
     // (the chains at any size are candidates again: the calculated crossover dec_max overruled their learned estimates; an unknown chain is now only a
     // trial whose stake pays, and a known slow one loses on its mean - replay: no pick changed). The prompt chain's uploads wait for the same SSD reads.
-    if (!busy && (uint32_t) n < g_pp_chain_refused && chain_fits) { cand(PP_CHAIN, estimate_moe_miss_ongpu_time(pm)); }
+    if ((uint32_t) n < g_pp_chain_refused && chain_fits) { cand(PP_CHAIN, pp_up_of(pm, PP_CHAIN, drop_us, PP_K_LATE)); }
     // its calculated time (uploads and CPU side by side, the chunks, the learned ratios), not its uploads alone: the uploads alone priced a 100-token GLM call at 4.8 s, the
     // calculation said 1.6 s, it took 2.1 s, and the stream (3.3 s) won every such call (2026-11-10, two cards)
-    if (cpu_known) { cand(PP_DEC, estimate_decodechain_time(pm)); }
+    if (cpu_known) { cand(PP_DEC, pp_up_of(pm, PP_DEC, drop_us, PP_K_LATE)); }
     // a prediction of 2^i x the picks uploads what the call's tokens rank that high (the same SSD rule as Ts), not the whole layer: the stream's upload at a
     // long prompt where every expert is touched, a fraction at a short one. x PP_K_LATE: what the forced sweep shows it pays beyond that (late fixes, the ranking nodes).
     // Was the stream's upload x (1 - 2^i x picks / experts), upside down: k x32 cost nothing, the planner tried it first (rows 2026-11-08: 57 k x32 picks against 5 k x1).
     for (int i = 0; k_auto && pp_k_arms_apply(sums) && i < PP_KN && (double) mc->n_expert_used * (double) (1 << i) < (double) n_expert; ++i) {
-        cand(PP_K + i, estimate_predictor_upload_time(pm, i, PP_K_LATE));
+        cand(PP_K + i, pp_up_of(pm, PP_K + i, drop_us, PP_K_LATE));
     }
     const char * pick_why = "";   // the learned planner's reason (pp_pick)
+    const double cfloor = pp_compute_floor(g_pp_cfloor, 32, (double) n);
     for (int p = 0; p < PP_PATHS; ++p) {
         if (g_pp_phi[p][1] <= 0.0) { continue; }
         dsf_rls & rp = pp_rls(p);
         // no path beats the compute itself: a few short samples extrapolated to a long call gave the chain -494459 ms (GLM, 4475 tokens, 2026-11-10), and a negative mean always won
-        g_pp_pmu[p] = std::max(g_pp_c_us > 0.0 ? g_pp_c_us * (double) n : 0.0, rls_pred(rp, g_pp_phi[p], &g_pp_var[p]));
+        g_pp_raw[p] = rls_pred(rp, g_pp_phi[p], &g_pp_var[p]);   // kept for the replay record (PPDI)
+        g_pp_pmu[p] = std::max(pp_compute_floor_of(p, cfloor), g_pp_raw[p]);
         rls_draw(rp, g_pp_phi[p], rls_mix(g_pp_seed + (uint64_t) p), &g_pp_drw[p]);
+        g_pp_pmu[p] = pp_floor_time(g_pp_pmu[p], g_pp_lo_r[p], g_pp_phi[p][3]);
+        g_pp_drw[p] = pp_floor_time(g_pp_drw[p], g_pp_lo_r[p], g_pp_phi[p][3]);
     }
     {   // the never-run arms priced by what a prior missed by at this size (rls_prior_cal; user 2026-11-15: "planner shall calculate it")
         int ns[PP_PATHS];
@@ -23741,72 +24334,88 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         rls_prior_cal(g_pp_pmu, g_pp_var, ns, PP_PATHS, cal, g_pp_rls_c, cal_c);
         for (int p = 0; p < PP_PATHS; ++p) { g_pp_cal_on[p] = ns[p] == 0 ? (cal > 0.0 && g_pp_rls_c[p] == cal_c ? cal : 1.0) : 0.0; }
     }
-    {
-        bool ok[PP_PATHS];
-        for (int p = 0; p < PP_PATHS; ++p) { ok[p] = g_pp_phi[p][1] > 0.0; }
-        if (g_pp_short.load(std::memory_order_relaxed)) { ok[PP_CHAIN] = false; }   // the lend left a chain layer too few blocks for this call
-        // deterministic: the lowest mean among the paths known here, a trial only where its stake pays over the calls of this size so far (pp_pick)
-        const double R = (double) ++g_pp_size_seen[(uint32_t) n];
-        bool known[PP_PATHS], kn[PP_PATHS], tonly[PP_PATHS];
-        int runs[PP_PATHS];
-        for (int p = 0; p < PP_PATHS; ++p) { kn[p] = rls_known(g_pp_rls[p], g_pp_pmu[p], g_pp_var[p]); runs[p] = g_pp_rls[p].n; }
+    std::vector<std::vector<int32_t>> all_sl;   // the slot tables for the no-fetch override (read without mc->mtx: ints, a stale view only keeps the pick)
+    for (const auto & l : mc->layers) { all_sl.push_back(l.expert_slot); }
+    static const bool nofetch_opt = [] { const char * e = moe_opt("pp-nofetch"); return !e || atoi(e) != 0; }();   // --moe pp-nofetch=0: no no-fetch override
+    const bool all_res = moe_all_resident_fork(all_sl);
+    {   // the decision itself is pure (pp_decide, llama-estimate-fork.h): tests/test-pp-decide-fork.cpp runs the same function on synthetic machines
+        pp_decide_in di;
+        di.pm = pm;
+        for (int p = 0; p < PP_PATHS; ++p) {
+            di.cand[p] = g_pp_phi[p][1] > 0.0; di.mu[p] = g_pp_pmu[p]; di.var[p] = g_pp_var[p];
+            di.kn[p] = rls_known(g_pp_rls[p], g_pp_pmu[p], g_pp_var[p]); di.runs[p] = g_pp_rls[p].n; di.tc[p] = g_pp_tc[p];
+        }
+        di.R = (double) ++g_pp_size_seen[(uint32_t) n];
         static const bool pp_switch_r1 = [] { const char * e = moe_opt("pp-switch"); return !e || atoi(e) != 0; }();
         // the switch below decides only on a measured input (pp_switch_pick); a call it leaves alone falls under R1 as before it existed
-        const bool sw_in = g_pp_c_us > 0.0 || g_pp_c_chain > 0.0 || pm.wait_us > 0.0;   // compute timed by a pass (the stream's, or the chain's bound), a router wait timed
-        const bool sw_decides = pp_switch_r1 && (sw_in || pp_took_us(PP_CHAIN, n) > 0.0 || pp_took_us(PP_RING, n) > 0.0);
+        di.sw_in = g_pp_c_us > 0.0 || g_pp_c_chain > 0.0 || pm.wait_us > 0.0;   // compute timed by a pass (the stream's, or the chain's bound), a router wait timed
+        di.sw_decides = pp_switch_r1 && (di.sw_in || pp_took_us(PP_CHAIN, n) > 0.0 || pp_took_us(PP_RING, n) > 0.0);
+        di.switch_on = pp_switch_r1;
         // R1's crossover (pp_path_rules). (g_mb_auto = experts / picks is 32 on these models, and the chains win well past it. Forced sweep 2026-10-31, t/s, cache / stream: MiMo 100 tokens 59/28, 200 64/55, 300 62/82; GLM 3.0 56/27, 62/54, 60/80;
         // DeepSeek 200 53/13, 500 52/27, 1000 57/57. So up to the calculated crossover dec_max, at most 256 tokens: dec_max alone says thousands before a stream pass measured the compute, and a chain loses there; a chain that ran competes on its mean at any size)
-        // shortcut: 256 is the sweep's crossover on MiMo and GLM, not computed (DeepSeek's is near 1000); use dec_max alone once it is built from a measured compute and link rate
-        const double xo = std::max((double) g_mb_auto.load(std::memory_order_relaxed), std::min(dec_max, 256.0));
-        pp_path_rules(n, xo, sw_decides, busy, g_pp_pmu, runs, kn, ok, known, tonly);   // llama-estimate-fork.h: the smallest batch, R1 and its mirror, the mix's, the k arms' order
-        // --moe staging=0: the stream, the mix, layer parallel and the predictions' k arms all run into the cache's blocks (cstream, below). The mix was struck out here
-        // while its fast card's share had no fetch ahead (1113 prompt t/s against the stream's 1507); with its shadow on the stream (mix_zero_first) it beat the stream
-        // by 6-12% at 4k on five models, and the strike-out left it to forced rows only (user 2026-11-13: "there for sure will be situations where it wins").
-        if (pp_no_staging()) {
-            if (!cs_fits) { ok[PP_RING] = false; ok[PP_MIX] = false; for (int p = PP_K; p < PP_PATHS; ++p) { ok[p] = false; } }
-            if (moe_split_mode() == 1 && ok[PP_LP]) { ok[PP_RING] = false; }   // --moe moe-split=home: the stream runs layer parallel
-            if (home_all && ok[PP_LP]) { ok[PP_RING] = false; ok[PP_MIX] = false; for (int p = PP_K; p < PP_K + PP_KN; ++p) { ok[p] = false; } }   // they would copy resident layers
+        // the 256 cap holds only while no pass measured the compute (pp_r1_crossover)
+        di.xo = pp_r1_crossover((double) g_mb_auto.load(std::memory_order_relaxed), dec_max, g_pp_c_us > 0.0 || g_pp_c_chain > 0.0);
+        di.ran_r = pp_took_us(PP_CHAIN, n); di.ran_s = pp_took_us(PP_RING, n);
+        di.busy = busy; di.chain_short = g_pp_short.load(std::memory_order_relaxed);
+        di.no_staging = pp_no_staging(); di.cs_fits = cs_fits; di.home_all = home_all; di.pipe_on = g_pipe_on.load(std::memory_order_relaxed);
+        di.split_mode = moe_split_mode(); di.cells = (double) g_pp_cells;
+        const double * vt = g_pp_took_split.at(n);   // the dense split ran this size: the stream variant from its passes per variant (pp_pick)
+        di.split_took = pp_took_us(PP_DENSE, n) > 0.0 ? vt : nullptr;
+        di.v2 = mc->v2.on; di.all_resident = all_res; di.no_fetch_override = !force && nofetch_opt;
+        const pp_decide_out dd = pp_decide(di);
+        {   // the replay record (llama-ppreplay-fork.h, tests/test-planner-ppdi-fork.cpp): every input of this decision, one line a prompt call
+            pp_di_rec rr;
+            rr.in = di; rr.drop = drop_us; rr.k_late = PP_K_LATE; rr.pick = dd.path; rr.cfl = cfloor;
+            for (int p = 0; p < PP_PATHS; ++p) {
+                rr.up[p] = g_pp_phi[p][3]; rr.lor[p] = g_pp_lo_r[p]; rr.th3[p] = g_pp_rls[p].k >= 4 ? g_pp_rls[p].th[3] : 0.0;
+                rr.raw[p] = g_pp_raw[p]; rr.cal[p] = g_pp_cal_on[p];
+            }
+            LLAMA_LOG_WARN("moe-cache: %s\n", pp_di_dump(rr).c_str());
         }
-        // a path the pool refused a pass of this size (llama_moe_cache_pp_refused_fork) sits out the calls that would ask it for one again
+        const bool * ok = dd.ok;
         for (int p = 0; p < PP_PATHS; ++p) {
-            if (ok[p] && !pp_pass_under(g_pp_tc[p], n, (double) g_pp_cells)) {
-                ok[p] = false;
+            if (dd.refused[p]) {
                 LLAMA_LOG_WARN("moe-cache: planner: %s sits out a pass of %.0f tokens at %llu cells (the pool refused it %llu tokens x cells)\n", pp_path_name(p).c_str(), n,
                         (unsigned long long) g_pp_cells, (unsigned long long) g_pp_tc[p]);
             }
         }
-        if (llama_pipe_lp_only(g_pipe_on.load(std::memory_order_relaxed), ok[PP_LP])) {   // llama-pipe-fork.h: no host step per layer under the pipeline
+        if (dd.pipe_only) {
             static bool told = false;
             if (!told) { told = true; LLAMA_LOG_WARN("moe-cache: planner: the pipeline runs: prompt calls take layer parallel, every other path sits out (no host step per layer)\n"); }
-            for (int p = 0; p < PP_PATHS; ++p) { ok[p] = ok[p] && p == PP_LP; }
         }
-        // Router or full stream (user 2026-11-10): time per token of the path that ran here against the estimate of the other, and the stream as soon as it costs the same or less.
-        // A path measured at this size counts with its real time. The estimates: the router waits for its ids, uploads its picks and computes; the full stream uploads every expert
-        // (one expert's upload x the experts) while it computes, so it takes the longer of the two. No stored threshold. --moe pp-switch=0: both compete on their means, as before.
-        static const bool pp_switch = [] { const char * e = moe_opt("pp-switch"); return !e || atoi(e) != 0; }();
         g_pp_up_call = up;
-        if (pp_switch && ok[PP_RING] && ok[PP_CHAIN]) {
+        if (dd.sw != PP_SWITCH_NONE || (pp_switch_r1 && dd.ok[PP_RING] && dd.ok[PP_CHAIN])) {
             const double wait = pp_wait_us(n), comp = pm.comp_us_tok * n;
-            const double ran_r = pp_took_us(PP_CHAIN, n), ran_s = pp_took_us(PP_RING, n);
-            // both carry the SSD now (it was left out while the SSD term counted locked and pool weights as file reads: 93 GB of GLM's at 6.3 GB/s, 14.8 s against a 3.9 s upload)
-            const double t_r = ran_r > 0.0 ? ran_r : estimate_router_time_per_token(pm) * n, t_s = ran_s > 0.0 ? ran_s : estimate_fullstream_time_per_token(pm) * n;
-            const int sw = pp_switch_pick(pm, ran_r, ran_s, sw_in);   // llama-estimate-fork.h
-            const bool stream = sw == PP_SWITCH_ROUTER_OUT;
-            if (sw != PP_SWITCH_NONE) { ok[stream ? PP_CHAIN : PP_RING] = false; }
+            const double t_r = di.ran_r > 0.0 ? di.ran_r : estimate_router_time_per_token(pm) * n, t_s = di.ran_s > 0.0 ? di.ran_s : estimate_fullstream_time_per_token(pm) * n;
             llama_moe_stats_log_fork("DEC", format("prompt call of %.0f tokens: %s: router %.3f ms per token (%s; picks %.0f, wait %.0f, compute %.0f ms), full stream %.3f ms per token (%s; upload %.0f ms)", n,
-                    sw == PP_SWITCH_NONE ? "neither struck (no input measured here: the older rules pick)" : stream ? "full stream" : "router",
-                    t_r / 1e3 / n, ran_r > 0.0 ? "measured" : "estimate", up / 1e3, wait / 1e3, comp / 1e3, t_s / 1e3 / n, ran_s > 0.0 ? "measured" : "estimate", U / 1e3).c_str());
+                    dd.sw == PP_SWITCH_NONE ? "neither struck (no input measured here: the older rules pick)" : dd.sw == PP_SWITCH_ROUTER_OUT ? "full stream" : "router",
+                    t_r / 1e3 / n, di.ran_r > 0.0 ? "measured" : "estimate", up / 1e3, wait / 1e3, comp / 1e3, t_s / 1e3 / n, di.ran_s > 0.0 ? "measured" : "estimate", U / 1e3).c_str());
         }
-        // the dense split ran this size: the stream variant from its passes per variant (pp_pick)
-        const double * vt = g_pp_took_split[pp_bucket(n)];
-        const pp_pick_out pk = pp_pick(g_pp_pmu, g_pp_var, ok, known, tonly, R, pp_took_us(PP_DENSE, n) > 0.0 ? vt : nullptr);
+        const pp_pick_out & pk = dd.pk;
         if (pk.drawn >= 0) {
             LLAMA_LOG_WARN("moe-cache: prompt call of %.0f tokens runs the dense split: stream variant %s, not the drawn %s (split passes here: stream %.1f s, mix %.1f s, layer parallel %.1f s; 0 = not run yet, tried first)\n",
                     n, pp_path_name(pk.pick).c_str(), pp_path_name(pk.drawn).c_str(), vt[0] / 1e6, vt[1] / 1e6, vt[2] / 1e6);
         }
         g_pp_pick  = pk.pick;
+        g_pp_one   = pp_one_card_pick(pk);
         g_pp_trial = pk.trial;
         pick_why   = pk.why;
+        // --moe pp-touch=S (default 0.8, 0 off): the call size where the measured share of a layer's experts reaches S decides stream or chain (pp_touch_pick)
+        static const double touch_share = [] { const char * v = moe_opt("pp-touch"); return v ? atof(v) : 0.8; }();
+        if (touch_share > 0.0 && pk.drawn < 0) {
+            double n_at = 0.0;
+            { std::lock_guard<std::mutex> tl(g_touch_mu); n_at = pp_touch_call_end(g_touch, touch_share); }   // the last call's layers counted: its share against the trigger
+            double took[PP_PATHS];
+            for (int p = 0; p < PP_PATHS; ++p) { took[p] = pp_took_us(p, n); }   // what each path took at this size: a slower replacement is not taken
+            const int tp = pp_touch_pick(g_pp_pick, n, n_at, ok, took);
+            if (tp != g_pp_pick) {
+                static thread_local std::string tw;
+                tw = format("a call of %.0f tokens touched %.0f%% of each layer's experts: %s from that size (the planner had %s)", n_at, touch_share * 100.0,
+                        n >= n_at ? "stream" : "a chain", pp_path_name(g_pp_pick).c_str());
+                g_pp_pick = tp; g_pp_one = tp; g_pp_trial = false; pick_why = tw.c_str();
+            }
+        }
+        if (pp_trace_on()) { pp_trace_keep(pm, sums, ok, g_pp_cells > n_tokens ? g_pp_cells - n_tokens : 0); }   // the passes' trace (pp_trace_pass)
     }
     bool chain, dec, mix, lp;
     double m;
@@ -23836,36 +24445,31 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     if (why_mix[0]) { why = why_mix; }
     const double r = pp_took_us(mix ? PP_MIX : PP_RING, n);
     m = k_auto && !force && !chain && !dec && !why_mix[0] && (!pp_no_staging() || cs_fits) ? pp_k_pick(n, r, mix ? Um : U, (int) mc->n_expert_used, n_expert, &why) : 0.0;
+    if (force && force[0] == 'k' && atoi(force + 1) > 0) { m = (double) atoi(force + 1); }   // --moe pp-check=2's predictor rungs (k1, k2, k4)
     if (pp_no_staging() && !force && !chain && !dec && !cs_fits) {   // no stream into the blocks for this call (a layer has fewer blocks than experts): the decode chain
         dec = true; g_pp_dec = true; g_pp_mb = ub_max; why = "--moe staging=0: no layer has a layer's worth of blocks for the stream into the cache";
         mix = false; g_pp_mix_call = false;
     }
-    lp = pp_no_staging() && moe_split_mode() == 1 && !chain && !dec && !mix && m <= 0.0;   // the old rules weigh no layer parallel: only --moe moe-split=home runs it
+    lp = pp_no_staging() && (force ? strcmp(force, "lp") == 0 && has_slower : moe_split_mode() == 1) && !chain && !dec && !mix && m <= 0.0;   // the old rules weigh no layer parallel: only --moe moe-split=home (or a forced lp) runs it
     g_pp_lp_call = lp;
     }
-    if (mc->v2.on) {   // pool-v2: the prompt chain's uploads, the k arm, the mix and layer parallel are not on the heap: the decode chain or the stream into it
-        chain = false; mix = false; lp = false; m = 0.0;
-        g_pp_mix_call = false; g_pp_lp_call = false;
-        if (!dec) { g_pp_mb = ub_max; }
-    }
-    // every layer holds all its experts: no path has anything to fetch, and a stream would evict resident experts for nothing (Qwen4 full card, 35-token call
-    // streamed: 10240 -> 7079 experts on the card after it, 2026-12-04). The chain then builds no chain (llama_moe_cache_pp_chain_fork: one batched graph).
-    // shortcut: reads the slot tables without mc->mtx (ints, a stale view only picks the old rules), take the lock if a path ever writes them here
-    if (!force) {
-        std::vector<std::vector<int32_t>> sl;
-        for (const auto & l : mc->layers) { sl.push_back(l.expert_slot); }
-        if (moe_no_fetch_override_fork(moe_all_resident_fork(sl), lp)) {
-            chain = true; dec = false; mix = false; lp = false; m = 0.0;
-            g_pp_dec = false; g_pp_mb = ub_max; g_pp_mix_call = false; g_pp_lp_call = false;
-            why = "every expert is on the card: nothing to fetch, one batched graph";
+    {   // pool-v2 (the prompt chain's uploads, the k arm, the mix and layer parallel are not on its heap) and the no-fetch override (every layer holds all its experts:
+        // a stream would evict resident experts for nothing, Qwen4 full card 2026-12-04), the same function the unit tests run (pp_after_overrides)
+        int pth = chain ? PP_CHAIN : dec ? PP_DEC : m > 0.0 ? PP_K + (int) std::lround(std::log2(m)) : mix ? PP_MIX : lp ? PP_LP : PP_RING;
+        const int was = pth;
+        pth = pp_after_overrides(pth, mc->v2.on, all_res, !force && nofetch_opt, &why);
+        if (pth != was || mc->v2.on) {
+            chain = pth == PP_CHAIN; dec = pth == PP_DEC; mix = pth == PP_MIX; lp = pth == PP_LP;
+            m = pth >= PP_K && pth < PP_K + PP_KN ? (double) (1 << (pth - PP_K)) : 0.0;
+            g_pp_dec = dec; g_pp_mix_call = mix; g_pp_lp_call = lp;
+            g_pp_mb = chain || dec || mc->v2.on ? ub_max : 0;
         }
     }
     // The stream into the cache's blocks (cs_begin, cs_layer): the stream's own copies (whole layers, ahead of compute, on the expert card's upload stream) with the cache's
     // blocks as their destination, the kernels reading the tables. --moe pp-path=cstream forces it; with --moe staging=0 every stream pick is it (user 2026-11-12: the
     // staging removal changes only where the stream uploads to; 11-11 had dropped the stream for the chains instead, which upload one expert at a time, 3x slower at 12k).
     // A k arm (m > 0) is the same stream with only the predicted experts and the late fix (cs_sel, cs_layer); 11-12 had switched those off under staging=0 (user 11-13).
-    const bool cstream = force ? strcmp(force, "cstream") == 0 || (pp_no_staging() && (strcmp(force, "stream") == 0 || strcmp(force, "mix") == 0))
-                               : pp_no_staging() && !chain && !dec;   // the mix too: its fast card's share is a shadow on the stream (llama_moe_cache_cs_mix_dev_fork)
+    const bool cstream = pp_call_streams_into_blocks(force, pp_no_staging(), chain, dec);   // the mix too: its fast card's share is a shadow on the stream (llama_moe_cache_cs_mix_dev_fork)
     g_pp_cstream_call = cstream;
     g_pp_cs_split = false;
     g_pp_cs_reported = cstream;
@@ -23900,7 +24504,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     const std::string est = format("calculated per pass: stream %.0f ms, mix %.0f ms, layer parallel %s", std::max(Ts, comp_at(n)) / 1e3, estimate_mix_time_per_token(pm) * n / 1e3,
             lp_us > 0.0 ? format("%.0f ms", lp_us / 1e3).c_str() : "-");
     std::string links;
-    for (int k = 0; k < mc->n_links; ++k) { links += format("%s%.1f", k ? "/" : "", mc->gbs_link[k]); }
+    for (int k = 0; k < mc->n_links; ++k) { links += format("%s%.1f", k ? "/" : "", mc->gbs_link[k].load()); }
     const std::string pick = format("prompt call of %.0f tokens: %s (%s; decode chain to %.0f tokens, %.0f ms calculated against %.0f; took: decode chain %.0f ms, chain %.0f ms, stream %.0f ms, mix %.0f ms, dense %.0f ms%s; %s; streaming upload %.0f ms, with the mix %.0f ms, misses uploaded %.0f ms or on the CPU %.0f ms over %zu experts off the card; links %s GB/s, CPU %.1f GB/s; stream reads %.1f GB from the SSD at %.2f GB/s; decode chain: misses x%.2f, 4-token chunks %.0f ms x%.2f at %.0f GB/s weight read, fixed %.0f ms; compute %.0f ms)",
             n, chain ? "prompt chain" : dec ? "decode chain" : sname.c_str(), why, std::min(dec_max, (double) ub_max), de / 1e3, ot / 1e3, td / 1e3, pp_took_us(PP_CHAIN, n) / 1e3, pp_took_us(PP_RING, n) / 1e3, pp_took_us(PP_MIX, n) / 1e3,
             pp_took_us(PP_DENSE, n) / 1e3, ks.c_str(), est.c_str(), U / 1e3, Um / 1e3, up / 1e3, cpu / 1e3, v.size(), links.c_str(), mc->cpu_gbs_meas > 0 ? mc->cpu_gbs_meas : knobs().cpu_gbs, M / 1e9, ssd_rate, dec_r, g_pp_dec_chunk / 1e3, g_pp_dec_kc, R_read / 1e9, dec_f / 1e3, comp_at(n) / 1e3);
@@ -23917,6 +24521,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
                 (chain ? std::string("prompt chain") : dec ? std::string("decode chain") : sname).c_str());
         LLAMA_LOG_WARN("moe-cache: %s\n", pl.c_str());
         llama_moe_stats_log_fork("PLN", pl.c_str());
+        llama_xo_rec_fork("prompt_path", n_tokens, chain ? std::string("prompt chain") : dec ? std::string("decode chain") : sname, g_pp_call_forced.load(std::memory_order_relaxed), 0.0);
     }
     {   // a pass that waits for the host once a layer with nothing to upload (llama-hostsync-fork.h): the per-layer top-k waits, shown until they are fixed
         const int pth = g_pp_path_call.load(std::memory_order_relaxed);
@@ -23932,7 +24537,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
 double llama_moe_cache_pp_one_draw_fork(int64_t n, int64_t c, double * mu, double * var, int * path, bool * known, int * n_obs) {
     // planner-simple: the one-card side is the path this call picked, its posterior mean and variance at this pass (no draws); -1 when none
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
-    const int p = g_pp_pick >= 0 ? g_pp_pick : -1;
+    const int p = g_pp_pick < 0 ? -1 : g_pp_one >= 0 ? g_pp_one : g_pp_pick;
     if (p < 0 || g_pp_phi[p][1] <= 0.0) { return -1.0; }
     const double phi[4] = { 1.0, (double) n, (double) n * g_pp_a_us * (double) c, g_pp_phi[p][3] };
     double v = 0.0;
@@ -24014,7 +24619,7 @@ uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, doub
     *tc_all = r.path_only ? 0 : r.tc;
     if (r.path_only) {
         {   // the other paths' caps fit graphs that ran, not the refused layout's (need_tok is written under the cache lock, moe_alias)
-            std::lock_guard<std::mutex> lk(g_cache->mtx);
+            std::lock_guard<llama_checked_mutex> lk(g_cache->mtx);
             for (auto & ap : g_cache->alias) { pp_refusal_drop(r, n_tokens, ap.need_tok); }
         }
         std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
@@ -24029,8 +24634,9 @@ uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, doub
 
 // the split is expected faster than this call's path: the call streams instead (no decode chain, no prompt chain, no predicted staging), so the split can run under it
 bool llama_moe_cache_pp_yield_fork(const char * why) {
-    static const bool k_auto = moe_opt("pp-k") == nullptr, forced = moe_opt("pp-path") != nullptr;
-    if (forced || (!k_auto && ggml_backend_pred_get_fork() > 0.0)) { return false; }   // a path the user set keeps its passes
+    static const bool k_auto = moe_opt("pp-k") == nullptr;
+    const bool forced = moe_opt("pp-path") != nullptr && llama_force_window_now_fork();   // outside --moe force-from/force-len the path is the planner's
+    if (!pp_split_may_take(forced, g_pp_call_forced.load(std::memory_order_relaxed), !k_auto, ggml_backend_pred_get_fork())) { return false; }   // a path the user or the rotation set keeps its passes
     // --moe staging=0: the call's stream is the one into the cache's blocks and it runs on under the split (build_moe_ffn, range_cache), so the cache path stays on.
     // With it off the split's experts were plain graph inputs, copied when their layer came up: GLM 3.0 12k, 2 x 3090, the expert card waited 4.2 s of a 15.4 s
     // pass for them (760 prompt t/s against 1030 staged). Every pass of the call asks again (the cache path still takes its size): nothing left to change then.
@@ -24099,7 +24705,7 @@ std::string llama_moe_cache_map_fork() {
     const double G = 1073741824.0;
     std::string s;
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         for (auto & ap : mc->alias) {
             size_t graph = 0, zone = 0, exp = 0, fr = 0;
             for (const auto & sg : ap.segs) {
@@ -24144,7 +24750,7 @@ std::string llama_moe_cache_map_json_fork() {
     const int64_t now = ggml_time_us();
     std::string s = "\"map\":{\"churn_s\":10,\"cards\":[";
     {
-        std::lock_guard<std::mutex> lk(mc->mtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         bool first = true;
         for (auto & ap : mc->alias) {
             const size_t total = ap.buf ? ggml_backend_buffer_get_size(ap.buf) : 0;
@@ -24235,7 +24841,7 @@ std::string llama_moe_cache_refill_stats_fork() {
 bool llama_moe_cache_refilling_fork() {
     moe_cache * mc = g_cache;
     if (!mc) { return false; }
-    std::lock_guard<std::mutex> lk(mc->wmtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
     return mc->in_flight_stream > 0 || std::any_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.bg; });
 }
 
@@ -24251,7 +24857,7 @@ void llama_moe_cache_fill_fork(uint64_t * filled, uint64_t * total) {
     *filled = *total = 0;
     moe_cache * mc = g_cache;
     if (!mc) { return; }
-    std::lock_guard<std::mutex> lk(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     for (const auto & p : mc->pool) {
         for (int32_t o : p.owner) { *total += o != -4; *filled += o >= 0; }   // -4: another class's bytes (a grid)
     }
@@ -24378,7 +24984,7 @@ void llama_moe_cache_free_fork() {
         mc->pred_thr.join();
     }
     {
-        std::lock_guard<std::mutex> lk(mc->wmtx);
+        std::lock_guard<llama_checked_mutex> lk(mc->wmtx);
         mc->stop = true;
     }
     mc->wcv.notify_all();
@@ -24443,7 +25049,7 @@ void llama_moe_cache_free_fork() {
         rp_log("exit");
         ssd_layer_log("exit");
         if (auto set = (void (*)(const void * (*)(const ggml_tensor *, int64_t))) cpu_proc_fork("ggml_backend_cpu_set_expert_ptr_hook")) { set(nullptr); }
-        while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }   // a grow between requests still pinning (rp_resize)
+        rp_grow_join(true);   // a grow between requests (rp_resize)
         ggml_rampool_close_fork();
         for (auto * b : mc->rp_bufs) { ggml_backend_buffer_free(b); }
         mc->rp_bufs.clear();
@@ -24534,13 +25140,14 @@ int32_t llama_moe_cache_cpu_sat_threads_fork() {
 // from before its launch (not this thread behind the launch: a launch can stand behind a kernel that waits for the host, see ggml_sched_bell_thread):
 // the same host chain (the graph builder's expert_chain, same observation of the picks), the same RAM pool request for the missing experts, the same tables.
 // What a bell token does not do: upload a missing expert in the middle of its layer (llama_moe_cache_jit_fork). The uploads between tokens stay.
+#include "llama-bellwait-fork.h"
 struct bell_layer {
     void *         mem   = nullptr;   // the layer's ggml_bell, memory its card maps
     bool           tried = false;
     void         (*free_fn)(void *) = nullptr;
     ggml_context * tctx  = nullptr;
     ggml_tensor *  table = nullptr;   // "no expert is on a card": the host chain computes every pick it is given
-    uint32_t       seen  = 0;
+    bell_count_fork cnt;              // the rings this layer owes the host in the split under way (llama-bellwait-fork.h)
     int            cmp_n = 0, cmp_rows = 0, cmp_same = 0;   // --moe bell-cmp (bell_pool_cmp)
     double         cmp_diff = 0.0, cmp_ref = 0.0;
 };
@@ -24589,7 +25196,6 @@ static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * mi
 }
 
 #include "llama-bellpool-fork.h"
-#include "llama-bellwait-fork.h"
 extern "C" bool llama_bell_dots_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx2-fork.cpp: *dot / *dot2 nullptr where a type has none
 extern "C" bool llama_bell_dots512_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx512-fork.cpp: the AVX-512 VNNI kernels, on a CPU that has them
 
@@ -24979,14 +25585,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     }
     const size_t grp = std::max<size_t>(1, cap_b / per);
     const ggml_type tu = c.up->src[0]->type, tg = c.gate->src[0]->type, td = c.down->src[0]->type;
-    if (!g_bell_arena.base) {   // once: a group's copies (256 MiB) from the first bell on; none (bad_alloc) keeps the per-group vectors
-        static std::once_flag once;
-        std::call_once(once, [] {
-            const size_t cap = ((size_t) 256 << 20) + ((size_t) 4 << 20);
-            if (void * m = malloc(cap)) { memset(m, 0, cap); g_bell_arena.base = (uint8_t *) m; g_bell_arena.cap = cap; }
-            LLAMA_LOG_WARN("moe-cache: bell arena: %s %.0f MiB for the misses' copies\n", g_bell_arena.base ? "took" : "could not take", cap / 1048576.0);
-        });
-    }
+    // the arena (256 MiB of a group's copies) is taken at the request's start (bell_arena_alloc); without it the per-group vectors
     size_t g0 = 0;
     do {
         const size_t g1 = std::min(todo.size(), g0 + grp);
@@ -25128,6 +25727,7 @@ static void pred_poll() {
 }
 
 // ggml_bell_host_wait, reading the prediction bells while it spins, and with the way out of a launch that failed (llama-bellwait-fork.h): -1
+GGML_FORK_API void ggml_backend_set_split_bell_arm_callback_fork(ggml_backend_split_bell_cb_t cb);   // ggml-backend.cpp: called before the launch of a split with bells
 extern "C" int ggml_backend_sched_bell_cancelled_fork(void);   // ggml-backend.cpp: the split's launch failed and what it had launched has ended
 static int bell_wait_polling(const ggml_bell * b, uint32_t seen, int64_t timeout_us) {
     const bool pred = !g_pred_armed.empty();
@@ -25147,22 +25747,23 @@ static bool bell_serve(bell_chain & c) {
     const hot_scope hot;
     bell_layer & bl = g_bell_layers[c.pub];
     ggml_bell * b = c.b;
-    const int rang = bell_wait_polling(b, bl.seen, 10 * 1000 * 1000);
+    const uint32_t want = bell_count_next(bl.cnt);   // this node's ring: a looped layer rings once a visit
+    const int rang = bell_wait_polling(b, want - 1, 10 * 1000 * 1000);
     if (rang < 0) {
-        LLAMA_LOG_WARN("moe-cache: bell: the launch failed before layer %d rang (seq %u): its bells are not waited for, the call runs again\n", c.pub->il, (unsigned) bl.seen);
+        LLAMA_LOG_WARN("moe-cache: bell: the launch failed before layer %d rang (seq %u): its bells are not waited for, the call runs again\n", c.pub->il, (unsigned) want);
         return false;
     }
     if (!rang) {
-        LLAMA_LOG_ERROR("moe-cache: bell: layer %d did not publish its picks within 10 s (seq %u)\n", c.pub->il, (unsigned) bl.seen);
+        LLAMA_LOG_ERROR("moe-cache: bell: layer %d did not publish its picks within 10 s (waited for seq %u)\n", c.pub->il, (unsigned) want);
         for (const auto & o : g_bell_chains) {   // every bell of this graph build: which layers rang, and which card waits for rows
             const bell_layer & ol = g_bell_layers[o.pub];
             // straight to stderr: the log's own thread does not get to these lines before the abort below
-            fprintf(stderr, "moe-cache: bell: layer %d: seq %u (served %u), flag %u, missing %d, rows step over for seq %d%s\n", o.pub->il, (unsigned) o.b->seq, (unsigned) ol.seen,
+            fprintf(stderr, "moe-cache: bell: layer %d: seq %u (served %u), flag %u, missing %d, rows step over for seq %d%s\n", o.pub->il, (unsigned) o.b->seq, (unsigned) ol.cnt.seen,
                     (unsigned) o.b->flag, (int) o.b->n_miss, (int) o.b->rows_seq, (uint32_t) o.b->rows_seq != o.b->seq ? "  <- the card is in or before this layer's rows step" : "");
         }
         GGML_ABORT("moe-cache: bell: a layer never rang");
     }
-    bl.seen = b->seq;
+    if (!bell_count_take(bl.cnt, b->seq)) { return true; }   // an earlier node of the split served the card's newest ring: the ones between had no misses
     // the picks of every token of the call (an MTP verify call rings once with all of them): the chain was built for that many tokens
     const int32_t n_pick = ggml_bell_picks(b);
     GGML_ASSERT(b->n_tok == c.x->ne[2] && n_pick <= GGML_BELL_MAX_PICKS && "moe-cache: bell: the card rang with another token count than the host chain's");
@@ -25193,7 +25794,7 @@ static bool bell_serve(bell_chain & c) {
         for (int i = 0; i < n_pick && !pooled; ++i) {
             if (miss[i] >= 0) { memcpy((char *) ggml_bell_rows(b) + (size_t) i * row, (const char *) c.out->data + (size_t) i * row, row); }
         }
-        ggml_bell_host_done(b, bl.seen);
+        ggml_bell_host_done(b, bl.cnt.seen);
         if (bt_on) {
             static int64_t s_comp = 0, s_copy = 0, s_miss = 0, s_n = 0, s_hist[5] = {0}, s_fetch = 0;
             s_fetch += t_bell_fetch_us;
@@ -25234,6 +25835,20 @@ static void bell_count(const ggml_bell * b, int il) {
     cb(name, &t, nullptr, ud);
 }
 
+// on the scheduler thread, before a split with bells launches (ggml-backend.cpp): none of its bells has rung yet and every bell of the splits before it was
+// served, so each layer's count of the rings it owes starts at its card's seq now
+static void bell_split_arm(ggml_backend_t backend, ggml_cgraph * graph, void * ud) {
+    GGML_UNUSED(backend); GGML_UNUSED(ud);
+    for (int i = 0; i < ggml_graph_n_nodes(graph); ++i) {
+        const ggml_tensor * t = ggml_graph_node(graph, i);
+        if (t->op != GGML_OP_MOE_BELL || t->op_params[2]) { continue; }   // a count-only bell does not ring
+        void * b; memcpy(&b, t->op_params, sizeof(b));
+        for (const auto & c : g_bell_chains) {
+            if ((void *) c.b == b) { bell_count_arm(g_bell_layers[c.pub].cnt, c.b->seq); break; }
+        }
+    }
+}
+
 static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud) {
     GGML_UNUSED(backend); GGML_UNUSED(ud);
     g_pred_armed.clear();
@@ -25261,8 +25876,8 @@ static void bell_split_cb(ggml_backend_t backend, ggml_cgraph * graph, void * ud
 // a bell's mapped memory, pinned by its backend: the RAM pool gives its bytes first and the mapping counts inside the pool's account, as every kept pinned host
 // allocation (bug-log 40: 14 bells of 2 MiB were the last 27 MiB the INV pool-owner found outside the account on Qwen4 8 GB, t28). Every bell is allocated here
 // (fork/tests/test_host_alloc_one_door_lint.py)
-extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: floor-aware ask, marks the thread when it returns true
-extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory a driver maps: marked whatever the size
+GGML_FORK_API bool ggml_backend_host_ask_fork(size_t size);   // ggml-backend.cpp: floor-aware ask, marks the thread when it returns true
+GGML_FORK_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave);   // the same for memory a driver maps: marked whatever the size
 static void * bell_pin_alloc(void * (*alloc)(ggml_backend_dev_t, size_t), ggml_backend_dev_t dev, size_t bytes) {
     // the pool gives only what the RAM over the floor does not cover (bug-log 47); marked whatever the size: the driver maps at least 2 MiB for any bell
     const bool asked = ggml_backend_host_ask_pinned_fork(bytes, nullptr);
@@ -25280,7 +25895,7 @@ size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched) {
     if (sched) { ggml_backend_sched_synchronize(sched); }   // no graph of the caller reads a block the give lets go (bug-log 37)
     ggml_rampool_graph_fork();
     ggml_rampool_graph_fork();
-    const size_t freed = ggml_rampool_shrink_fork(ask, rp_chunk_free);
+    const size_t freed = rp_size_change(rp_size_lock(true), RP_SHRINK, ask);
     g_bell_room_state.store(2);
     LLAMA_LOG_WARN("moe-cache: bell: the RAM pool gave back %.0f MiB of %.0f MiB asked for the bells (graphs drained first)\n", freed / 1048576.0, ask / 1048576.0);
     return freed;
@@ -25331,7 +25946,9 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
     bl.mem = mem;
     if (!g_bell_on) {
         g_bell_on = true;
+        g_bell_arena_want = true;
         ggml_backend_set_split_bell_callback(bell_split_cb, nullptr);
+        ggml_backend_set_split_bell_arm_callback_fork(bell_split_arm);
         LLAMA_LOG_WARN("moe-cache: bell on (--moe bell=1): a decode layer meets the host through %zu bytes of mapped memory (calls of up to %d tokens), a card's layers are one graph\n",
                        ggml_bell_size_t((int32_t) n_used, (int32_t) n_embd, n_tok_max), (int) n_tok_max);
     }
@@ -25405,6 +26022,7 @@ void llama_moe_cache_bell_expand_fork(ggml_cgraph * gf) {
 }
 
 static void bell_free_all() {
+    ggml_backend_set_split_bell_arm_callback_fork(nullptr);
     ggml_backend_set_split_bell_callback(nullptr, nullptr);
     g_bell_on = false;   // a model loaded later in this process sets it again
     if (g_bell_n_graphs > 0) {
@@ -25530,9 +26148,9 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     const int64_t t0 = ggml_time_us();
     if (g_boot_model) { llama_model_wait_loaded_fork(g_boot_model); }
     const int64_t t1 = ggml_time_us();
-    while (g_rp_growing.load()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    rp_grow_join(false);
     const int64_t t2 = ggml_time_us();
-    std::unique_lock<std::mutex> wlk(mc->wmtx);
+    std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
     const size_t n = (size_t) std::count_if(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; });
     mc->dcv.wait(wlk, [mc]() { return mc->stop || (mc->in_flight == 0 && std::none_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return j.boot; })); });
     // the first request's expected growth (rp_begin_grow) counts the fall of available RAM from here: what the load still charged after the fill (the pool's own
@@ -25571,7 +26189,7 @@ double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) 
     moe_cache * mc = g_cache;
     if (!mc) { return 0.0; }
     const double ssd = pp_ssd_rate_gbs();
-    std::lock_guard<std::mutex> lock(mc->mtx);
+    std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     double slow = 0.0;
     for (const auto & l : mc->layers) {
         if (l.home_li >= 0 || l.pub.n_sl == 0) { continue; }

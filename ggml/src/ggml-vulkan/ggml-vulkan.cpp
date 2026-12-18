@@ -682,6 +682,8 @@ static void ggml_vk_init_iq_grids(vk_device & device) {
     ggml_vk_buffer_write(device->iq_grid_buf, 0, grids.get(), sizeof(vk_iq_grids));
 }
 
+bool ggml_vk_kernel_file_fork(const void ** data, size_t * size);   // fork: vk-kfile-fork.cpp (shaders from kernels/vk/<name>.spv)
+
 static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipeline, size_t spv_size, const void* spv_data, const std::string entrypoint,
                                          uint32_t parameter_count, std::array<uint32_t, 3> wg_denoms, std::vector<uint32_t> specialization_constants,
                                          bool disable_robustness, bool require_full_subgroups, uint32_t required_subgroup_size) {
@@ -691,6 +693,9 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
     GGML_ASSERT(parameter_count > 0);
     GGML_ASSERT(parameter_count <= MAX_PARAMETER_COUNT);
     GGML_ASSERT(wg_denoms[0] > 0 && wg_denoms[1] > 0 && wg_denoms[2] > 0); // NOLINT
+    if (!ggml_vk_kernel_file_fork(&spv_data, &spv_size)) {
+        GGML_ABORT("ggml_vulkan: no kernel file for pipeline %s", pipeline->name.c_str());
+    }
 
     vk::ShaderModuleCreateInfo shader_module_create_info({}, spv_size, reinterpret_cast<const uint32_t *>(spv_data));
 
@@ -1162,7 +1167,13 @@ static void ggml_vk_keepalive_init(vk_device & device, uint32_t family, uint32_t
             qi.flags = eInternallySynchronizedKHR;
         }
         ka.queue = device->device.getQueue2(qi);
-        ka.module = device->device.createShaderModule({ {}, keepalive_len, reinterpret_cast<const uint32_t *>(keepalive_data) });
+        const void * ka_spv = keepalive_data;
+        size_t       ka_len = keepalive_len;
+        if (!ggml_vk_kernel_file_fork(&ka_spv, &ka_len)) {
+            GGML_LOG_WARN("ggml_vulkan: %s: keep-alive not available (no kernel file)\n", device->name.c_str());
+            return;
+        }
+        ka.module = device->device.createShaderModule({ {}, ka_len, reinterpret_cast<const uint32_t *>(ka_spv) });
         const vk::DescriptorSetLayoutBinding binding{ 0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute };
         ka.dsl = device->device.createDescriptorSetLayout({ {}, 1, &binding });
         const vk::PushConstantRange pc{ vk::ShaderStageFlagBits::eCompute, 0, sizeof(uint32_t) };
@@ -7370,6 +7381,10 @@ vk_subbuffer ggml_vk_tensor_subbuffer(
     GGML_ASSERT(allow_misalign || misalign_bytes == 0);
     offset = descriptor_offset;
     size += misalign_bytes;
+    // fork: a view may describe more than its buffer holds (the KV cache's set_rows dst over the pool's kv-tail zone: 2^20 cells of 32 KiB,
+    // 32 GiB, on a 6 GB pool buffer); a descriptor range past the buffer end is invalid (VUID-VkDescriptorBufferInfo-range-00342) and crashed
+    // NVIDIA's Windows driver (nvoglv64.dll, W10 RTX 4060). The shader touches only the rows it writes, all inside the buffer
+    size = std::min<size_t>(size, ggml_vk_get_max_buffer_range(ctx, buffer, offset));
 
     return vk_subbuffer{buffer, offset, size};
 }
@@ -19803,6 +19818,12 @@ static void ggml_backend_vk_device_event_synchronize(ggml_backend_dev_t dev, ggm
         VK_CHECK(device->device.waitSemaphores(swi, UINT64_MAX), "event_synchronize", device);
         if (ggml_vk_event_log_on()) { GGML_LOG_WARN("vk-ev: synchronized %p thread %u\n", (void *) event, ggml_vk_tid()); }
 
+        // fork: two threads may synchronize one event at once (W10 RTX 4060: the server thread and a moe-cache worker, same microsecond); both ran
+        // the reset below, reset its VkEvents and command buffer twice and put the events on the free list twice (validation:
+        // UNASSIGNED-Threading-MultipleThreads-Write on vkResetEvent / vkResetCommandBuffer), then NVIDIA's driver crashed. The second one finds
+        // nothing left to reset
+        static std::mutex reset_mutex;
+        std::lock_guard<std::mutex> reset_lock(reset_mutex);
         // Reset and move submitted events
         for (auto& event : vkev->events_submitted) {
             device->device.resetEvent(event);

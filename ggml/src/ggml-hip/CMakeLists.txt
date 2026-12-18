@@ -74,7 +74,9 @@ list(APPEND GGML_SOURCES_ROCM ${SRCS})
 ggml_add_backend_library(ggml-hip
                          ${GGML_HEADERS_ROCM}
                          ${GGML_SOURCES_ROCM}
+                         ../ggml-cuda/kfile-fork.cpp   # fork: kernels from kernels/amd/<gfx>/<source>.hsaco beside the module (defines the __hipRegister* calls)
                         )
+include(../ggml-cuda/kf-stamp.cmake)   # fork: GGML_KF_REV on kfile-fork.cpp
 
 # TODO: do not use CUDA definitions for HIP
 if (NOT GGML_BACKEND_DL)
@@ -136,6 +138,22 @@ if (CXX_IS_HIPCC)
 else()
     set_source_files_properties(${GGML_SOURCES_ROCM} PROPERTIES LANGUAGE HIP)
 endif()
+
+# fork: the module's own gfx list for its ggml_backend_score (../ggml-cuda/cuda-score-fork.cu), on that file only: a per-architecture module
+# (libggml-hip-rdna3.so) is picked by the cards it was compiled for
+set(GGML_HIP_ARCHS_FORK "${CMAKE_HIP_ARCHITECTURES}")
+if (NOT GGML_HIP_ARCHS_FORK)
+    set(GGML_HIP_ARCHS_FORK "${GPU_TARGETS}")
+endif()
+if (GGML_SHARED_KERNELS)
+    set_target_properties(ggml-hip PROPERTIES GGML_KF_ARCHS "${GGML_HIP_ARCHS_FORK}")   # fork: read by ggml-hip-kernel-files (ggml/src/CMakeLists.txt)
+endif()
+string(REPLACE ";" "," GGML_HIP_ARCHS_FORK "${GGML_HIP_ARCHS_FORK}")
+foreach(SRC IN LISTS GGML_SOURCES_ROCM)
+    if (SRC MATCHES "cuda-score-fork\\.cu$")
+        set_property(SOURCE ${SRC} APPEND PROPERTY COMPILE_DEFINITIONS "GGML_CUDA_ARCHS_FORK=\"${GGML_HIP_ARCHS_FORK}\"")
+    endif()
+endforeach()
 
 if (GGML_STATIC)
     message(FATAL_ERROR "Static linking not supported for HIP/ROCm")

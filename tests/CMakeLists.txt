@@ -185,6 +185,9 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     # these tests are disabled on Windows because they use internal functions not exported with LLAMA_API (when building with shared libraries)
     # the fork's expert pool rules (header-only, no GPU, no model): src/llama-poolalloc-fork.h, src/llama-kvzone-fork.h
     llama_build_and_test(test-pool-fork.cpp)
+    llama_build_and_test(test-spec-types-fork.cpp)   # draft auto-pick: an mmproj beside the model has no block_count (common/speculative.cpp)
+    llama_build_and_test(test-kfile-neutral-fork.cpp)   # kernel names: a Windows host library matches the Linux kernel files (ggml-cuda/kfile-neutral-fork.h)
+    llama_build_and_test(test-splithead-fork.cpp)   # a split named by its cut node, not by its first node after a reorder (2026-12-17 NaN class)
     llama_build_and_test(test-poolv2-fork.cpp)    # pool v2: one byte heap in heat order, no size classes (src/llama-poolv2-fork.h); --sim replays recorded heat
     llama_build_and_test(test-mapsync-fork.cpp)   # pool v2: expert-table entries to the card through a mapped ring (src/llama-mapsync-fork.h)
     llama_build_and_test(test-classtail-fork.cpp) # gapless classes: tail blocks given to KV, work, a neighbour class (src/llama-poolalloc-fork.h)
@@ -225,6 +228,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-moe-loop-fork.cpp)       # one expert-cache layer per expert tensor: looped models share tensors across slots (src/llama-moe-loop-fork.h), no GPU
     llama_build_and_test(test-moe-scale-fork.cpp)      # a cache chain's per-expert scales follow the expert ids, not the blocks (src/llama-moe-scale-fork.h), CPU backend
     llama_build_and_test(test-misssplit-fork.cpp)      # the expert cache's miss split: upload or compute on the CPU (src/llama-misssplit-fork.h)
+    llama_build_and_test(test-estimate-replay-fork.cpp)  # the prompt planner's estimators replayed on PPTRACE lines (src/llama-estimate-fork.h)
     llama_build_and_test(test-router-fork.cpp)          # the router behind a selection the model computed itself: its layer's home card for the bell (src/llama-router-fork.h), CPU backend
     llama_build_and_test(test-moetopic-fork.cpp)
     llama_build_and_test(test-pass-fork.cpp)
@@ -240,7 +244,9 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-rls-fork.cpp)   # the planner's estimator (src/llama-rls-fork.h)
     llama_build_and_test(test-bugreplay-fork.cpp)   # the known bad splits, passes and paths of fork/docs/bug-log.md replayed (a known failure stays printed), no GPU
     llama_build_and_test(test-planner-replay-fork.cpp)   # the planner's replay gate (built-in GLM 12k medians; fork/planner_events.py for the logs)
+    llama_build_and_test(test-planner-ppdi-fork.cpp)     # the planner replay on the live decision code: PPDI records of every known model (tools/planner_fixtures.py)
     llama_build_and_test(test-estimate-fork.cpp)         # the planner's strategy estimators, each alone (src/llama-estimate-fork.h)
+    llama_build_and_test(test-pp-decide-fork.cpp)        # the prompt planner's real decision (pp_decide) over synthetic machines: picks and crossovers against the estimators
     llama_build_and_test(test-crossover-fork.cpp)        # the planner's crossover picks in closed loop on measured times (fork/docs/planner-crossovers.md X2-X5), no GPU
     if (NOT GGML_BACKEND_DL)   # it calls the CPU backend's ggml_graph_plan/compute directly: no such symbols to link when the CPU backends load at run time (release recipe)
         llama_build_and_test(test-cpuplan-fork.cpp)      # the CPU plan of a decode layer's host steps: no thread team when nothing is computed (ggml-cpu.c)
@@ -258,7 +264,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-fence-ledger-fork.cpp)     # the fence ledger: a graph waits for another scheduler's last graph on bytes they share (ggml/src/ggml-fence-ledger-fork.h), no GPU
     llama_build_and_test(test-hazard-fork.cpp)           # the host hazard map: an async copy and whoever touches its host bytes before it ran (ggml/src/ggml-hazard-fork.h), no GPU
     llama_build_and_test(test-sched-fence-fork.cpp)      # the 2-card MTP crash without a model: B's host-copied input over A's running graph in one buffer (needs a GPU, skips without)
-    llama_build_and_test(test-bellwait-fork.cpp)         # the host's wait for a bell ends when the graph's launch failed (src/llama-bellwait-fork.h), no GPU
+    llama_build_and_test(test-bellwait-fork.cpp)         # the host's wait for a bell ends when the graph's launch failed, each node waits for its own ring (src/llama-bellwait-fork.h), no GPU
+    llama_build_and_test(test-relaxed-fork.cpp)          # statistics read without their writers' lock: counters lose nothing, rates are never torn (src/llama-relaxed-fork.h)
     llama_build_and_test(test-oomretry-fork.cpp)         # a kernel-load guard trip is run again also with CUDA's room at its most (src/llama-oomretry-fork.h), no GPU
     llama_build_and_test(test-bell-ops-fork.cpp)         # the bell's two ops on the CPU backend and every GPU found (ggml_moe_bell, ggml_moe_rows)
     llama_build_and_test(test-queue-order-fork.cpp)      # uploads keep stream order with kernels and copies, every GPU (Vulkan transfer queue forced)
@@ -514,6 +521,7 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
     # these tests use the backends directly and cannot be built with dynamic loading
     llama_build_and_test(test-barrier.cpp  LABEL "main behavior"  LINK ggml)
     llama_build_and_test(test-quantize-fns.cpp  LABEL "main behavior"  LINK ggml)
+    llama_build_and_test(test-ptq1_0-element-map.cpp  LABEL "main behavior"  LINK ggml)
     llama_build_and_test(test-quantize-perf.cpp  LABEL "main behavior backend"  LINK ggml)
     llama_build_and_test(test-rope.cpp  LABEL "main behavior backend"  LINK ggml)
     llama_build_and_test(test-col2im-1d.cpp  LABEL "main behavior backend"  LINK ggml)

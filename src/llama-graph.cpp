@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "llama-graph.h"
 #include "llama-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
@@ -2159,8 +2160,8 @@ void llm_graph_result::set_max_nodes(int64_t max_nodes) {
     this->max_nodes = max_nodes;
 }
 
-extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n);   // ggml-backend.cpp
-extern "C" GGML_API void   ggml_lazy_free_fork(void * p);
+GGML_FORK_API void * ggml_lazy_alloc_fork(size_t n);   // ggml-backend.cpp
+GGML_FORK_API void   ggml_lazy_free_fork(void * p);
 void llm_graph_result::lazy_del_fork::operator()(uint8_t * p) const { ggml_lazy_free_fork(p); }
 
 void llm_graph_result::reset() {

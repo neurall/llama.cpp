@@ -238,6 +238,26 @@ static void test_repay_classes(int fd) {
     g_live.clear();
 }
 
+// a repay at a request's start whose first call runs prompt passes: the chunks come back empty (no refill reads), so the pass's borrow right after takes
+// them back whole. With the refill queued, every block of the repaid chunks was RP_READING and the borrow got 0 (W10 Qwen3.8 14k 2026-12-15: 0.00 of 0.21
+// GiB, the pass cut from 3776 to 32 tokens, 12 i/s against 194)
+static void test_repay_then_borrow(int fd) {
+    static int ka = 0;
+    ggml_rampool_add_fork(&ka, fd, 0, N, ESZ, 0, 0);
+    CHECK(ggml_rampool_open_fork((size_t) N / 4 * ESZ, t_alloc, t_heat, nullptr, 2));
+    ggml_rampool_evict_fork(true);
+    ggml_rampool_fill_fork();
+    next_graphs();
+    const size_t lent = ggml_rampool_lend_fork(1, t_free);
+    CHECK(lent > 0);
+    CHECK(ggml_rampool_repay_fork(lent, t_alloc, nullptr) == lent);   // no refill
+    next_graphs();
+    CHECK(ggml_rampool_lend_fork(lent, t_free) == lent);   // the next pass borrows it all back at once
+    ggml_rampool_close_fork();
+    for (void * q : g_live) { free(q); }
+    g_live.clear();
+}
+
 // bug-log 48: a repay asked for exactly the RAM room (rp_repay_bytes: the RAM over the floor) while the allocator refuses what passes the room. The chunk is its
 // blocks plus one pad block: the first ask was refused, and the refusal ended the whole repay (0.00 GiB added of 0.53 asked, rg8g-qwen4-12k request 2)
 static size_t g_room = 0;
@@ -576,6 +596,7 @@ int main() {
     g_live.clear();
     test_repay_classes(fd);
     test_repay_room(fd);
+    test_repay_then_borrow(fd);
     test_stride(fd, (size_t) N * ESZ + (size_t) N * (2 * 4096 + 300));
     close(fd);
 

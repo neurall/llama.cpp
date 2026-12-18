@@ -17,52 +17,30 @@ No `-c`, `-ub`, `-ngl` or `--moe` flags: the context, the micro-batch, the exper
 
 One row per model and machine: our best valid run against the official stock binary, on the same machine and with the same request, each build on its own defaults (`-np 1` only). **i/s** = prompt tokens per second, **o/s** = generated tokens per second. Both answers are linked (ours, then stock). Sorted by the bigger of the two gains.
 
-| model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ppl: stock → ours | ours | stock | answers |
-|---|---|---|---|---|---|---|---|---|
-| Kimi K3.1 Pro IQ1_S | TR | 13k/1k | 1.5 → 67.9 (**45x**) | 0.31 → 2.41 (7.8x) | - | b15843 | b12426 | [31918](fork/outputs/31918.txt), [29437s](fork/outputs/29437s.txt) |
-| MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | 1.8758 → 1.8758 | b14965 | b11829 | [24369](fork/outputs/24369.txt), [18221s](fork/outputs/18221s.txt) |
-| DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | 1.567 → 1.5662 | b14939 | b11887 | [24094](fork/outputs/24094.txt), [19818s](fork/outputs/19818s.txt) |
-| Ling 3.2 Flash 189G | TR | 12k/1k | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | - | b18571 | b13146 | [45432](fork/outputs/45432.txt), [45118s](fork/outputs/45118s.txt), [45125s](fork/outputs/45125s.txt) |
-| MiMo 2.6 Flash 3-bit | 5090 | 12k/1k | 141.3 → 3016.3 (**21.3x**) | 6.83 → 36.13 (5.3x) | 1.8758 → 1.8758 | b13348 | b11799 | [14701](fork/outputs/14701.txt), [14700s](fork/outputs/14700s.txt) |
-| GLM 5.3 Flash 3-bit | R7 | 16k/1k† | 41.7 → 869.6 (**20.9x**) | 12.53 → 19.56 (1.6x†) | 1.7626 → 1.7578 | b14939 | b11887 | [24065](fork/outputs/24065.txt), [19572s](fork/outputs/19572s.txt) |
-| GLM 5.3 Flash 3.5-bit | R7 | 12k/1k | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | 1.6326 → 1.6265 | b14954 | b11829 | [24296](fork/outputs/24296.txt), [18275s](fork/outputs/18275s.txt) |
-| GLM 5.3 Flash 3-bit | TR | 5k/1k | 42.1 → 700.5 (**16.6x**) | 12.98 → 19.65 (1.5x) | 1.7626 → 1.7578 | b13869 | b11829 | [15973](fork/outputs/15973.txt), [15971s](fork/outputs/15971s.txt) |
-| DeepSeek 4.1 Flash IQ2_XXS | TR | 16k/1k | 43.9 → 315.8 (7.2x) | 1.47 → 22.97 (**15.6x**) | 1.567 → 1.5662 | b14032 | b11887 | [16637](fork/outputs/16637.txt), [16635](fork/outputs/16635.txt), [16652s](fork/outputs/16652s.txt) |
-| Ergo IQ2_XXS (265 GiB) | TR | 12k/1k | 25.5 → 377.7 (**14.8x**) | 0.84§ → 10.54 (12.5x) | - → 1.2611 | b18088 | b13086 | [44325](fork/outputs/44325.txt), [44313s](fork/outputs/44313s.txt) |
-| Qwen3.8 Flash Next IQ4_XS | TR | 12k/1k | 213.1 → 2921.6 (**13.7x**) | 32.64 → 80.33 (2.5x) | 1.1263 → 1.1219 | b18685 | b11829 | [47524](fork/outputs/47524.txt), [15260s](fork/outputs/15260s.txt) |
-| MiMo 2.6 Flash 3-bit | TR | 8k/1k | 119.1 → 1446.0 (**12.1x**) | 29.19 → 56.63 (1.9x) | 1.5805 → 1.5750 | b18685 | b13171 | [47525](fork/outputs/47525.txt), [47453s](fork/outputs/47453s.txt) |
-| Qwen3.8 Flash Next IQ4_XS | R7 | 15k/1k | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | 1.4101 → 1.4101 | b13845, b14705 | b12131 | [23477](fork/outputs/23477.txt), [23510](fork/outputs/23510.txt), [23452s](fork/outputs/23452s.txt) |
-| Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 503.3 (2.6x) | 3.78 → 30.69 (**8.1x**) | 1.4605 → 1.4588 | b17461 | b12833 | [39228](fork/outputs/39228.txt), [37377s](fork/outputs/37377s.txt) |
-| Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2714.9 (**6.1x**) | 50.42 → 79.86 (1.6x) | 1.4101 → 1.4101 | b15862, b17509 | b12499 | [30944](fork/outputs/30944.txt), [40134](fork/outputs/40134.txt), [30903s](fork/outputs/30903s.txt) |
-| Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | 1.3927 → 1.3927 | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
-| Qwen4 35B-A3B IQ4_XS | 4060L | 14k/1k | 410.3 → 1803.9 (**4.4x**) | 34.72 → 53.46 (1.5x) | - → 1.525 | b17942 | b13029 | [42632](fork/outputs/42632.txt), [42524s](fork/outputs/42524s.txt), [42589s](fork/outputs/42589s.txt) |
-| Inkling 2 Mini IQ4_XS | TR | tetris/1k | 43.9 → 109.0 (2.5x) | 22.47◊ → 91.86 (**4.1x**) | 1.4605 → 1.4588 | b16796 | b12670 | [34066](fork/outputs/34066.txt), [34076s](fork/outputs/34076s.txt) |
-| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | - → 1.5987 | b17365 | b12220 + [PR #31925](https://github.com/ggml-org/llama.cpp/pull/31925) (ERNIE support)‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
-| Qwen3.8 Flash Next IQ3_S | TR | 14k/1k | 754.5 → 2664.8 (**3.5x**) | 58.22 → 81.08 (1.4x) | 1.3927 → 1.3927 | b15998 | b12499 | [31590](fork/outputs/31590.txt), [30905s](fork/outputs/30905s.txt) |
-| Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1055.9 (**3.2x**) | 28.2 → 39.37 (1.4x) | - → 1.9983 | b16923 | b12804 | [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
-| Qwen3.6 35B-A3B 2-bit | 4060L | 12k/1k | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | 1.523 → 1.5205 | b17210 | b12833 | [37331](fork/outputs/37331.txt), [37351s](fork/outputs/37351s.txt) |
-| OLMoE 1B-7B Q4_0 | TR | tetris/1k | 147.0 → 166.4 (1.1x) | 161.9 → 386.0 (**2.4x**) | - | b17391 | b12845 | [38222](fork/outputs/38222.txt), [38224s](fork/outputs/38224s.txt), [38225s](fork/outputs/38225s.txt) |
-| Inkling 2 Mini IQ3_S | 4060L | 12k/1k | 384.3 → 642.6 (1.7x) | 21.4 → 43.1 (**2.0x**) | - | b18586 | b13146 | [45912](fork/outputs/45912.txt), [45913](fork/outputs/45913.txt), [45131s](fork/outputs/45131s.txt), [45117s](fork/outputs/45117s.txt) |
-| Qwen4 35B-A3B IQ4_XS | TR | 16k/1k | 4851.0 → 8242.6 (**1.7x**) | 113.7 → 149.1 (1.3x) | - | b18668 | b13171 | [47198](fork/outputs/47198.txt), [46013s](fork/outputs/46013s.txt) |
-| Qwen4 35B-A3B IQ4_XS, MTP draft (stock: no draft) | TR | 16k/1k | 4851.0 → 6846.5 (1.4x) | 113.7 → 181.8 (**1.6x**) | - | b18684 | b13171 | [47293](fork/outputs/47293.txt), [46013s](fork/outputs/46013s.txt) |
+| model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ours | stock | answers |
+|---|---|---|---|---|---|---|---|
+| Kimi K3.1 Pro IQ1_S | TR | 13k/1k | 1.5 → 67.9 (**45x**) | 0.31 → 5.19 (16.7x) | b15843, b17466 | b12426 | [31918](fork/outputs/31918.txt), [39433](fork/outputs/39433.txt), [29437s](fork/outputs/29437s.txt) |
+| MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | b14965 | b11829 | [24369](fork/outputs/24369.txt), [18221s](fork/outputs/18221s.txt) |
+| DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | b14939 | b11887 | [24094](fork/outputs/24094.txt), [19818s](fork/outputs/19818s.txt) |
+| Ling 3.2 Flash 189G | TR | 12k/1k | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | b18571 | b13146 | [45432](fork/outputs/45432.txt), [45118s](fork/outputs/45118s.txt), [45125s](fork/outputs/45125s.txt) |
+| MiMo 2.6 Flash 3-bit | 5090 | 12k/1k | 141.3 → 3016.3 (**21.3x**) | 6.83 → 36.13 (5.3x) | b13348 | b11799 | [14701](fork/outputs/14701.txt), [14700s](fork/outputs/14700s.txt) |
+| GLM 5.3 Flash 3-bit | R7 | 16k/1k† | 41.7 → 869.6 (**20.9x**) | 12.53 → 19.56 (1.6x†) | b14939 | b11887 | [24065](fork/outputs/24065.txt), [19572s](fork/outputs/19572s.txt) |
+| GLM 5.3 Flash 3.5-bit | R7 | 12k/1k | 34.3 → 614.9 (**17.9x**) | 10.72 → 15.18 (1.4x) | b14954 | b11829 | [24296](fork/outputs/24296.txt), [18275s](fork/outputs/18275s.txt) |
+| Ergo IQ2_XXS (265 GiB) | TR | 12k/1k | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | b18088 | b13086 | [44325](fork/outputs/44325.txt), [44313s](fork/outputs/44313s.txt) |
+| MiMo 2.6 Flash 3-bit | TR | 12k/1k | 115.6 → 1699.9 (**14.7x**) | 30.01 → 47.90 (1.6x) | b15463, b17365 | b12317 | [28397](fork/outputs/28397.txt), [38640](fork/outputs/38640.txt), [26475s](fork/outputs/26475s.txt) |
+| Qwen3.8 Flash Next IQ4_XS | R7 | 15k/1k | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | b13845, b14705 | b12131 | [23477](fork/outputs/23477.txt), [23510](fork/outputs/23510.txt), [23452s](fork/outputs/23452s.txt) |
+| Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | b18096, b18077 | b12833 | [44066](fork/outputs/44066.txt), [43879](fork/outputs/43879.txt), [37377s](fork/outputs/37377s.txt) |
+| DeepSeek 4.1 Flash IQ2_XXS | TR | 2k/1k | 81.0 → 371.5 (4.6x) | 5.02 → 38.97 (**7.8x**) | b15065 | b12317 | [26851](fork/outputs/26851.txt), [26797s](fork/outputs/26797s.txt) |
+| Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2769.1 (**6.2x**) | 50.42 → 80.67 (1.6x) | b17509 | b12499 | [40135](fork/outputs/40135.txt), [30903s](fork/outputs/30903s.txt) |
+| Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
+| ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
+| Qwen3.8 Flash Next IQ3_S | TR | 14k/1k | 754.5 → 2631.2 (**3.5x**) | 58.22 → 57.05 (1.0x) | b15781 | b12499 | [30408](fork/outputs/30408.txt), [30905s](fork/outputs/30905s.txt) |
+| Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1104.6 (**3.4x**) | 28.2 → 39.37 (1.4x) | b16907, b16923 | b12804 | [36108](fork/outputs/36108.txt), [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
+| Qwen3.6 35B-A3B 2-bit | 4060L | 12k/1k | 874.6 → 2336.2 (**2.7x**) | 42.84 → 62.26 (1.5x) | b17210 | b12833 | [37331](fork/outputs/37331.txt), [37351s](fork/outputs/37351s.txt) |
 
-**ppl:** perplexity of stock and ours on the same text and context (lower is better; equal means the same output quality), per model. **Tests:** 12k/1k = 12.4k-13.8k-token code-review prompt, 1024 tokens out (13k-16k: the same review, longer); 5k/1k = a 5k-token code-review prompt, 1024 tokens out; 8k/1k = the same review at 8k; tetris/1k = "write the smallest HTML Tetris" (a few dozen tokens in), 1024 tokens out; 2k/1k and 3k/1k = a 2k-3k-token source file to review or edit; 4k edit = a 4k-token source file plus an edit instruction; short/1k = one-line prompt, 1024 tokens out (too short to time the prompt).
+**Tests:** 12k/1k = 12.4k-13.8k-token code-review prompt, 1024 tokens out (13k-16k: the same review, longer); 2k/1k and 3k/1k = a 2k-3k-token source file to review or edit; 4k edit = a 4k-token source file plus an edit instruction; short/1k = one-line prompt, 1024 tokens out (too short to time the prompt).
 **Machines:** **TR** = Threadripper PRO 3975WX (32 cores), 256 GB DDR4-3200 in 8 channels, 2x RTX 3090 (both PCIe 4.0 x16); **R7** = Ryzen 7 3700X, 128 GB DDR4-3200, 2x RTX 3090 (x16 + x4); **5090** = a rented server with one RTX 5090 (PCIe 5.0 x16); **4060L** = laptop, Ryzen 9 8945HS (8 cores), 32 GB RAM, RTX 4060 Laptop 8 GB, Windows 10.
-◊ stock answered with an empty text there (5 characters), so its decode rate is over a few tokens. † stock was asked for 64 tokens there, so that decode gain is for information. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream [PR #31925](https://github.com/ggml-org/llama.cpp/pull/31925) (ERNIE 5.5 support) and our model loader. Models that fit in VRAM, and dense models, run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](fork/docs/perf-history.md), [fork/docs/features.md](fork/docs/features.md). § stock stopped after 601 of 1024 tokens, so its decode rate is over 601 tokens.
-
-## Autofuser (measured on b18684, in b18685)
-
-Similar to PyTorch's `torch.compile`, the autofuser is universal: it speeds up decode of old, new and not yet known model architectures without a hand-made fused kernel for each new one. Shared CUDA fusers match the decode graph by pattern, in any node order, and run each chain they find as one kernel (q8 reuse, gated add with the shared expert's down matvec folded in, shared expert inside the routed MoE kernel, router, hyper-connection mix, data moves). Each one can be turned off with its `GGML_CUDA_<NAME>=0` switch.
-
-Qwen4 35B-A3B IQ4_XS, TR, 16k-token prompt, 1024 tokens out, same session, two runs each (o/s = output tokens per second, i/s = prompt tokens per second):
-
-| Qwen4 decode | b18607 (o/s) | b18684 (o/s) | gain |
-|---|---|---|---|
-| one GPU, no draft | 135.3 / 135.4 | 147.0 / 148.0 | **+9%** |
-| two GPUs, no draft | 136.7 / 135.0 | 149.9 / 149.9 | **+10%** |
-| two GPUs, MTP draft | 137.8 / 144.3 | 176.4 / 181.8 | **+27%** |
-
-Prompt on two GPUs: 4782-5465 i/s on b18607, 7110-8162 i/s on b18684. All fusers off against all on, same build, one GPU: 128 against 148 o/s.
+† stock was asked for 64 tokens there, so that decode gain is for information. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream PR #31925 and our model loader. Models that fit in VRAM, and dense models, run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](fork/docs/perf-history.md), [fork/docs/features.md](fork/docs/features.md).
 
 ## Where it wins
 
@@ -105,7 +83,7 @@ Every `--moe` key and its default: [fork/docs/fork-knobs.md](fork/docs/fork-knob
 - **Georgi Gerganov ([ggerganov](https://github.com/ggerganov)) and every contributor to [llama.cpp](https://github.com/ggml-org/llama.cpp) and ggml**: this fork is a small layer on a fantastic project that has given so much to so many people for so many years. Thank you.
 - **[@csantiago78](https://github.com/csantiago78)** and their pull request [#27861](https://github.com/ggml-org/llama.cpp/pull/27861) ("GPU-resident LRU cache for host-offloaded MoE expert weights"), the starting point of this fork's expert cache. It has since diverged (window and admission instead of LRU, one global pool instead of fixed slots per layer), but the idea and the first working version are theirs.
 - **People who tried this fork and reported back**: [@MichaelDietzel](https://github.com/MichaelDietzel) (tested on a 2080 Ti and asked for documentation of the `--moe` keys and of multi-GPU use), [@Volunteer-1](https://github.com/Volunteer-1) (Windows build report and the same documentation questions; every flag is now documented in [fork/docs/fork-knobs.md](fork/docs/fork-knobs.md)), [@homeofe](https://github.com/homeofe) (the small-VRAM data point where the cache was slower than stock, and the AVX2 dot products for IQ3_S and IQ3_XXS in `ggml-cpu`, merged into this fork, MIT license) and [@yuffx](https://github.com/yuffx) (the PCIe-bound explanation of that result).
-- [Strata](https://github.com/Niko1221/Strata) for per mix kernel, per-core CPU expert thread pool and overlapped decode ideas
+- **[Strata](https://github.com/Niko1221/Strata) by [@Niko1221](https://github.com/Niko1221) and the Strata contributors**: ideas for a few of this fork's later decode tweaks, worth up to about a fifth more decode speed on some models, on top of the lead over stock shown in the table above: a dedicated per-core thread pool for the experts the CPU computes (the fork computed them through the CPU backend before), split kernels for the hyper-connection mix, and overlapping the parts of a decode token on the card. We reimplemented these ideas in our own code and carried some of them over to models Strata does not support yet, GLM 5.3 and MiMo 2.6, with Kimi K3.1 next; the gains there are still small. Strata's speeds are a benchmark target we measure against.
 
 ---
 

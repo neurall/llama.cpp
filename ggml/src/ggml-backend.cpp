@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // fork: GGML_FORK_API
 // Note: porting this file to C++ is a work in progress
 
 #ifdef _WIN32
@@ -18,6 +19,7 @@
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-sim-fork.h"
 #include "ggml-backend.h"
+#include "ggml-splithead-fork.h"   // fork: split identity independent of a reorder
 #include "ggml-backend-impl.h"
 #include "ggml-alloc.h"
 #include "ggml-rampool-fork.h"
@@ -152,11 +154,11 @@ static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now)
 // The pool's own buffers are allocated before it is armed; host buffers (pinned or not) are not VRAM.
 static std::atomic<int>      g_vram_guard{0};
 static std::atomic<uint64_t> g_vram_out_n{0}, g_vram_out_b{0};
-extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n);   // committed on first touch (defined before ggml_backend_sched_free)
-extern "C" GGML_API void   ggml_lazy_free_fork(void * p);
-extern "C" GGML_API void ggml_backend_vram_guard_fork(int mode) { g_vram_guard.store(mode); }
-extern "C" GGML_API int  ggml_backend_vram_guard_mode_fork(void) { return g_vram_guard.load(); }   // >0: the pool owns the cards, a device buffer outside it is a bug
-extern "C" GGML_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes) { *n = g_vram_out_n.load(); *bytes = g_vram_out_b.load(); }
+GGML_FORK_API void * ggml_lazy_alloc_fork(size_t n);   // committed on first touch (defined before ggml_backend_sched_free)
+GGML_FORK_API void   ggml_lazy_free_fork(void * p);
+GGML_FORK_API void ggml_backend_vram_guard_fork(int mode) { g_vram_guard.store(mode); }
+GGML_FORK_API int  ggml_backend_vram_guard_mode_fork(void) { return g_vram_guard.load(); }   // >0: the pool owns the cards, a device buffer outside it is a bug
+GGML_FORK_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes) { *n = g_vram_out_n.load(); *bytes = g_vram_out_b.load(); }
 
 static void vram_guard_report(int mode, const char * what, size_t size) {
     const uint64_t n = ++g_vram_out_n;
@@ -190,7 +192,7 @@ static void vram_guard_check(ggml_backend_buffer_type_t buft, size_t size) {
 }
 
 // a backend's own device memory that no buffer type allocates (Vulkan's temporaries, ggml_vk_preallocate_buffers): before 2026-11-16 the guard never saw them
-extern "C" GGML_API void ggml_backend_vram_guard_note_fork(const char * what, size_t size) {
+GGML_FORK_API void ggml_backend_vram_guard_note_fork(const char * what, size_t size) {
     const int mode = g_vram_guard.load(std::memory_order_relaxed);
     if (mode > 0 && size > 0) {
         vram_guard_report(mode, what, size);
@@ -201,7 +203,7 @@ extern "C" GGML_API void ggml_backend_vram_guard_note_fork(const char * what, si
 // reproducible under same constraints"). Committed = the process's anonymous + shared RSS (pinned memory included) + every GPU's used VRAM (WDDM commits VRAM
 // allocations too). SIZE_MAX: no limit set, or not Linux. shortcut: RSS counts touched pages only (Windows commits at allocation); the allocation check below adds
 // the asked bytes, so a buffer is charged in full at its allocation.
-extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
+GGML_FORK_API size_t ggml_sim_commit_left_fork(void) {
     static const size_t lim = [] { const char * e = getenv("GGML_SIM_COMMIT_MB"); return e ? (size_t) strtoull(e, nullptr, 10) << 20 : SIZE_MAX; }();
     if (lim == SIZE_MAX) { return SIZE_MAX; }
 #if !defined(__linux__)
@@ -236,38 +238,38 @@ extern "C" GGML_API size_t ggml_sim_commit_left_fork(void) {
 // allocation is tried once more. The pool grows into all the commit it is allowed; every later host buffer then failed (Ergo 8g 2026-12-06: the bell's
 // host chains, 63 MiB, "no memory for the host chains"; the cstream snapshots, 0.2 MiB, an assert; W10: an uncaught throw at the first decode)
 static size_t (*g_host_room_hook)(size_t) = nullptr;
-extern "C" GGML_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t)) { g_host_room_hook = f; }
+GGML_FORK_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t)) { g_host_room_hook = f; }
 // fork: pinned host memory a backend takes outside any buffer (the CUDA cross-card staging blocks, ggml_cuda_xstage_copy) asks the RAM pool for its bytes first:
 // a pin beside a pool sized to the RAM left drops the free RAM by the pin (Ergo two cards 2026-12-07: 13 staging blocks, 10 GiB outside the pool, the RAM guard
 // killed the run). The expert cache sets the hook (a shrink that keeps the blocks this graph and the one before read); 0 without a pool.
 static size_t (*g_host_pin_hook)(size_t) = nullptr;
-extern "C" GGML_API void   ggml_backend_host_pin_hook_fork(size_t (*f)(size_t)) { g_host_pin_hook = f; }
-extern "C" GGML_API size_t ggml_backend_host_pin_ask_fork(size_t bytes) { return g_host_pin_hook != nullptr && bytes > 0 ? g_host_pin_hook(bytes) : 0; }
+GGML_FORK_API void   ggml_backend_host_pin_hook_fork(size_t (*f)(size_t)) { g_host_pin_hook = f; }
+GGML_FORK_API size_t ggml_backend_host_pin_ask_fork(size_t bytes) { return g_host_pin_hook != nullptr && bytes > 0 ? g_host_pin_hook(bytes) : 0; }
 // RAM available over the floor, for pins that size themselves (the CUDA cross-card staging, xstage-piece-fork.h); set by the RAM pool's owner
 static size_t (*g_host_over_floor_hook)(void) = nullptr;
-extern "C" GGML_API void   ggml_backend_host_over_floor_hook_fork(size_t (*f)(void)) { g_host_over_floor_hook = f; }
+GGML_FORK_API void   ggml_backend_host_over_floor_hook_fork(size_t (*f)(void)) { g_host_over_floor_hook = f; }
 // fork: cross-card staging counters (ggml-cuda's xstage copies; the backend is a module, the counters live here). Summed per request and printed by
 // the expert cache at the request's end under its debug log letter h; trace: one line per copy that crossed in pieces (user 2026-12-07: heavily changed
 // hot paths perf monitored, talkative in dbg mode)
 static std::atomic<uint64_t> g_xs_n{0}, g_xs_pieced{0}, g_xs_pieces{0}, g_xs_bytes{0}, g_xs_peer{0}, g_xs_us{0};
 static std::atomic<int> g_xs_trace{0};
-extern "C" GGML_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok) {
+GGML_FORK_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok) {
     g_xs_n.fetch_add(1, std::memory_order_relaxed); g_xs_bytes.fetch_add(bytes, std::memory_order_relaxed); g_xs_us.fetch_add(issue_us, std::memory_order_relaxed);
     if (pieces > 1) { g_xs_pieced.fetch_add(1, std::memory_order_relaxed); g_xs_pieces.fetch_add(pieces, std::memory_order_relaxed); }
     if (!ok) { g_xs_peer.fetch_add(1, std::memory_order_relaxed); }
 }
 // out: copies, copies in pieces, pieces, bytes, copies that fell back to the peer copy, host issue microseconds; reset: zero them after the read
-extern "C" GGML_API void ggml_xstage_stats_fork(uint64_t out[6], int reset) {
+GGML_FORK_API void ggml_xstage_stats_fork(uint64_t out[6], int reset) {
     std::atomic<uint64_t> * v[6] = { &g_xs_n, &g_xs_pieced, &g_xs_pieces, &g_xs_bytes, &g_xs_peer, &g_xs_us };
     for (int i = 0; i < 6; ++i) { out[i] = reset ? v[i]->exchange(0) : v[i]->load(); }
 }
-extern "C" GGML_API void ggml_xstage_trace_set_fork(int on) { g_xs_trace.store(on, std::memory_order_relaxed); }
-extern "C" GGML_API int  ggml_xstage_trace_fork(void) { return g_xs_trace.load(std::memory_order_relaxed); }
-extern "C" GGML_API size_t ggml_backend_host_over_floor_fork(void) { return g_host_over_floor_hook != nullptr ? g_host_over_floor_hook() : SIZE_MAX; }
+GGML_FORK_API void ggml_xstage_trace_set_fork(int on) { g_xs_trace.store(on, std::memory_order_relaxed); }
+GGML_FORK_API int  ggml_xstage_trace_fork(void) { return g_xs_trace.load(std::memory_order_relaxed); }
+GGML_FORK_API size_t ggml_backend_host_over_floor_fork(void) { return g_host_over_floor_hook != nullptr ? g_host_over_floor_hook() : SIZE_MAX; }
 static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, size_t size);
-extern "C" GGML_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp: this thread's next allocations were asked of the RAM pool first
-extern "C" GGML_API bool ggml_pheap_lent_is_fork(void);
-extern "C" GGML_API size_t ggml_rampool_block_min_fork(void);   // ggml-rampool-fork.cpp
+GGML_FORK_API void ggml_pheap_lent_fork(bool on);   // ggml-malloc-track-fork.cpp: this thread's next allocations were asked of the RAM pool first
+GGML_FORK_API bool ggml_pheap_lent_is_fork(void);
+GGML_FORK_API size_t ggml_rampool_block_min_fork(void);   // ggml-rampool-fork.cpp
 
 // fork: the RAM pool's ask for host memory of `size` bytes (the door below, and host memory taken outside a buffer: the server's saved prompt states): the pool
 // gives the part the RAM over the floor does not cover, and this thread's next allocations are marked as asked (inside the pool's account). true: marked, the
@@ -285,11 +287,11 @@ static bool host_ask(size_t size, bool any_size, size_t * gave) {
     ggml_pheap_lent_fork(true);
     return true;
 }
-extern "C" GGML_API bool ggml_backend_host_ask_fork(size_t size) { return host_ask(size, false, nullptr); }
+GGML_FORK_API bool ggml_backend_host_ask_fork(size_t size) { return host_ask(size, false, nullptr); }
 // fork: the same door for pinned memory a backend's driver maps outside any buffer (a bell's mapped memory, a request slot, a cross-card staging block;
 // bug-log 40: 14 bells were 14 mappings of 2 MiB outside the account). The ask stays the caller's bytes: what the driver maps beyond them shows in the
 // available RAM the pool's resize reads at the request's end
-extern "C" GGML_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave) { return host_ask(size, true, gave); }
+GGML_FORK_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave) { return host_ask(size, true, gave); }
 
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     GGML_ASSERT(buft);
@@ -576,7 +578,7 @@ const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
 }
 
-extern "C" GGML_API void ggml_backend_host_touch_fork(const void * p, size_t len, int write);   // fork: the host hazard map (below)
+GGML_FORK_API void ggml_backend_host_touch_fork(const void * p, size_t len, int write);   // fork: the host hazard map (below)
 
 void ggml_backend_buffer_free(ggml_backend_buffer_t buffer) {
     if (buffer == NULL) {
@@ -781,18 +783,18 @@ static void ggml_hz_wait(const hazard_map::need & nd) {
     if (waited) { g_hz_wait_n.fetch_add(1, std::memory_order_relaxed); g_hz_wait_us.fetch_add(ggml_time_us() - t0, std::memory_order_relaxed); ggml_hz_report(); }
 }
 // before a host thread reads (write 0) or writes (write 1) [p, p + len): the async copies in flight over those bytes that conflict have run. No copy in flight: one load
-extern "C" GGML_API void ggml_backend_host_touch_fork(const void * p, size_t len, int write) {
+GGML_FORK_API void ggml_backend_host_touch_fork(const void * p, size_t len, int write) {
     if (len == 0 || p == NULL || g_hz.n.load(std::memory_order_acquire) == 0) { return; }
     std::vector<hazard_map::need> nd;
     g_hz.begin(NULL, (uintptr_t) p, (uintptr_t) p + len, write != 0, nd);
     for (const hazard_map::need & d : nd) { ggml_hz_wait(d); }
 }
 // touches that waited and the microseconds they waited (the measuring line); reset: zero them after the read
-extern "C" GGML_API void ggml_backend_host_touch_stats_fork(int64_t out[2], int reset) {
+GGML_FORK_API void ggml_backend_host_touch_stats_fork(int64_t out[2], int reset) {
     out[0] = reset ? g_hz_wait_n.exchange(0) : g_hz_wait_n.load();
     out[1] = reset ? g_hz_wait_us.exchange(0) : g_hz_wait_us.load();
 }
-extern "C" GGML_API int64_t ggml_backend_host_map_peak_fork(void) { return (int64_t) g_hz.peak.load(std::memory_order_relaxed); }   // the most copies in the map at once
+GGML_FORK_API int64_t ggml_backend_host_map_peak_fork(void) { return (int64_t) g_hz.peak.load(std::memory_order_relaxed); }   // the most copies in the map at once
 // one async copy of backend be over host bytes [p, p + len) (w: the copy writes them, a download): in the map from before it is queued until its fence passed
 struct ggml_hz_op {
     ggml_backend_t be = NULL; uintptr_t lo = 0, hi = 0; bool w = false; uint64_t sum = 0;
@@ -935,13 +937,13 @@ static bool ggml_backend_tensor_spans_fork(bool set, struct ggml_tensor * const 
 // CUDA's init_tensor padding clear, the matmuls' padding clear) pass through here first, so a write into bytes another owner holds right now is named where it
 // happens (2026-11-10: init_tensor zeroed row padding inside cached experts, which no check of ours could see). NULL: off, one pointer test per call.
 static void (*g_pool_access_fork)(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op) = NULL;
-extern "C" GGML_API void ggml_backend_fork_set_pool_access(void (*fn)(const struct ggml_tensor *, const void *, size_t, const char *)) { g_pool_access_fork = fn; }
-extern "C" GGML_API void ggml_backend_fork_pool_access(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op) {
+GGML_FORK_API void ggml_backend_fork_set_pool_access(void (*fn)(const struct ggml_tensor *, const void *, size_t, const char *)) { g_pool_access_fork = fn; }
+GGML_FORK_API void ggml_backend_fork_pool_access(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op) {
     if (g_pool_access_fork != NULL && len > 0) { g_pool_access_fork(t, ptr, len, op); }
 }
 // fork: two handles over the same memory (a buffer and the gallocr twin copied from it share its context). The guard and the ledger place a tensor in a pool by
 // this, never by its address alone: every Vulkan buffer's addresses start at the same fake base (a compute buffer outside the pool read as the KV zone, 2026-11-16).
-extern "C" GGML_API bool ggml_backend_buffer_same_memory_fork(ggml_backend_buffer_t a, ggml_backend_buffer_t b) {
+GGML_FORK_API bool ggml_backend_buffer_same_memory_fork(ggml_backend_buffer_t a, ggml_backend_buffer_t b) {
     return a == b || (a != NULL && b != NULL && a->context != NULL && a->context == b->context && a->buft == b->buft);
 }
 
@@ -1780,6 +1782,9 @@ static void ggml_backend_sched_card_roll(void) {   // under g_chain_mu
     g_card_gen++;
 }
 // The last complete measurement summed per card (returns the number of cards, 0 when there is none) and its generation.
+static std::atomic<bool> g_card_all{false};
+extern "C" { GGML_API void ggml_backend_sched_card_stats_all(bool on); }
+void ggml_backend_sched_card_stats_all(bool on) { g_card_all.store(on, std::memory_order_relaxed); }
 int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, long * gen) {
     std::lock_guard<std::mutex> lk(g_chain_mu);
     ggml_backend_sched_card_roll();
@@ -1878,6 +1883,7 @@ void ggml_backend_set_split_callback(ggml_backend_split_cb_t cb, void * user_dat
 // The thread sleeps between splits: it is woken before the launch, and the first bell rings only after the launch and the layer's attention.
 static ggml_backend_split_bell_cb_t g_split_bell_cb = NULL;
 static void *                       g_split_bell_ud = NULL;
+static ggml_backend_split_bell_cb_t g_split_bell_arm_cb = NULL;   // fork: on this thread, before the launch of a split with bells (llama-moecache-fork.cpp bell_split_arm)
 
 // fork: where the scheduler thread's time goes in big graphs (one line every 8 of them, the decode's 1000-split graphs): launches, waits for the bell thread
 static int64_t g_sched_tl_fork = 0, g_sched_tb_fork = 0;
@@ -1918,7 +1924,8 @@ static ggml_sched_bell_thread * g_bell_thread = nullptr;
 // fork: the launch of the split the bell thread serves failed, and what it had launched has ended: no further bell of it rings (the host's wait reads it,
 // src/llama-bellwait-fork.h). Set and cleared by the thread that launches, around its wait for the bell thread.
 static std::atomic<int> g_bell_cancel_fork{0};
-extern "C" GGML_API int ggml_backend_sched_bell_cancelled_fork(void) { return g_bell_cancel_fork.load(std::memory_order_relaxed); }
+GGML_FORK_API void ggml_backend_set_split_bell_arm_callback_fork(ggml_backend_split_bell_cb_t cb) { g_split_bell_arm_cb = cb; }
+GGML_FORK_API int ggml_backend_sched_bell_cancelled_fork(void) { return g_bell_cancel_fork.load(std::memory_order_relaxed); }
 
 static bool ggml_sched_split_has_bell(const struct ggml_cgraph * g) {
     for (int i = 0; i < g->n_nodes; ++i) { if (g->nodes[i]->op == GGML_OP_MOE_BELL) { return true; } }
@@ -2330,6 +2337,10 @@ struct ggml_backend_sched_split {
     int inputs_capacity;
     // graph view of this split
     struct ggml_cgraph graph;
+    // fork: the node the split was cut at (its first node before any backend's graph_optimize). Every scheduler lookup that names a split (the cstream upload
+    // wait, the staged MUL_MAT_ID upload, its id range, the traces) reads this, never the graph's current first node: a reorder moved that one and the
+    // wait for the layer's expert uploads was skipped (NaN, Qwen3.8 at 8 GB, b18685)
+    struct ggml_tensor * head;
     // fork: ggml_backend_sched_node_max_dev's values for this split, valid while the split keeps the uid they were computed for: the most scratch its nodes
     // take on its own card, and per source backend the most the copy of one of its inputs takes there
     uint64_t node_max_uid;
@@ -2588,7 +2599,7 @@ static void ggml_backend_sched_in_record(ggml_backend_sched_t sched) {
 static std::atomic<int64_t> g_in_settle_n{0}, g_in_settle_us{0};
 // before the caller writes a graph's inputs (llm_graph_result::set_inputs): every input upload queued for an earlier graph has read its host source. The
 // wait ends when that upload ran: behind the graph before it on the card's stream, so the graph queued last keeps running while its successor is prepared
-extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched) {
+GGML_FORK_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched) {
     if (sched == NULL || sched->in_host == NULL || sched->in_host->empty()) { return; }
     int64_t w0[2], w1[2];
     ggml_backend_host_touch_stats_fork(w0, 0);
@@ -2598,7 +2609,7 @@ extern "C" GGML_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sche
     if (w1[0] != w0[0]) { g_in_settle_n.fetch_add(1, std::memory_order_relaxed); g_in_settle_us.fetch_add(w1[1] - w0[1], std::memory_order_relaxed); }
 }
 // settles that waited, and the microseconds they waited (the measuring line of the fix); reset: zero them after the read
-extern "C" GGML_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset) {
+GGML_FORK_API void ggml_backend_sched_inputs_settle_stats_fork(int64_t out[2], int reset) {
     out[0] = reset ? g_in_settle_n.exchange(0) : g_in_settle_n.load();
     out[1] = reset ? g_in_settle_us.exchange(0) : g_in_settle_us.load();
 }
@@ -3264,18 +3275,21 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     for (int i = 0; i < sched->n_splits; i++) {
         struct ggml_backend_sched_split * split = &sched->splits[i];
         split->graph = ggml_graph_view(graph, split->i_start, split->i_end);
+        split->head  = split->graph.n_nodes > 0 ? split->graph.nodes[0] : NULL;
 
-        // fork: a split is named by its first node (the cstream upload wait, the staged MUL_MAT_ID upload, the pass trace), so a backend's reorder must not
-        // move it: a CUDA view hoist did, and the matmul read expert blocks still being uploaded (NaN, Qwen3.8 at 8 GB, b18685). Put back, said once.
-        ggml_tensor * n0 = split->graph.n_nodes > 0 ? split->graph.nodes[0] : NULL;
+        // fork: the scheduler reads split->head; readers outside it (the split hooks, a backend's copy_experts callback) still take the graph's first node, so a
+        // backend's reorder must not move it: a CUDA view hoist did, and the matmul read expert blocks still being uploaded (NaN, Qwen3.8 at 8 GB, b18685).
+        // Put back, said once. Legal for any reorder: the cut node was first, so nothing in the split comes before it
+        ggml_tensor * n0 = split->head;
         ggml_backend_graph_optimize(sched->backends[split->backend_id], &split->graph, &opt_params);
-        if (n0 != NULL && split->graph.nodes[0] != n0) {
+        const int moved = ggml_split_keep_head_fork(split->graph.nodes, split->graph.n_nodes, n0);
+        if (moved != 0) {
             static bool said = false;
-            if (!said) { said = true; GGML_LOG_WARN("%s: %s's graph optimize moved split %d's first node %s: put back first\n", __func__, ggml_backend_name(sched->backends[split->backend_id]), i, n0->name); }
-            int k = 1;
-            while (k < split->graph.n_nodes && split->graph.nodes[k] != n0) { ++k; }
-            for (; k > 0 && k < split->graph.n_nodes; --k) { split->graph.nodes[k] = split->graph.nodes[k - 1]; }
-            split->graph.nodes[0] = n0;
+            if (!said) {
+                said = true;
+                GGML_LOG_WARN("%s: %s's graph optimize %s split %d's first node %s%s\n", __func__, ggml_backend_name(sched->backends[split->backend_id]),
+                              moved > 0 ? "moved" : "dropped", i, n0->name, moved > 0 ? ": put back first" : "");
+            }
         }
     }
 
@@ -3637,12 +3651,12 @@ static void ggml_backend_sched_rd_stream_done(int i, const void * got, void * ud
 // the reader as one queue, and a file run that ends where the next range's file bytes start (a run's MMQ pad behind its last expert) joins it
 // fork: bytes of host weights the scheduler copied to cards (decode's misses on the cache path go here, not through the expert cache's own uploads); read by the decode traffic line
 static std::atomic<uint64_t> g_sched_wup_bytes{0};
-extern "C" GGML_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
+GGML_FORK_API uint64_t ggml_backend_sched_weight_up_bytes_fork(void);
 uint64_t ggml_backend_sched_weight_up_bytes_fork(void) { return g_sched_wup_bytes.load(std::memory_order_relaxed); }
 
 // the RAM pool's door for async readers (ggml-rampool-fork.cpp): a block an async copy reads is held until the event sealed behind the copies has passed
-extern "C" GGML_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
-extern "C" GGML_API void ggml_rampool_async_flush_fork(void);
+GGML_FORK_API const char * ggml_rampool_async_src_fork(const void * key, int64_t e, ggml_backend_t backend, bool use);
+GGML_FORK_API void ggml_rampool_async_flush_fork(void);
 static void ggml_backend_sched_upload_weight_ranges(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
                                                     const size_t * offs, const size_t * lens, int n_ranges) {
     for (int i = 0; i < n_ranges; ++i) { g_sched_wup_bytes.fetch_add(lens[i], std::memory_order_relaxed); }
@@ -3824,12 +3838,12 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
 // fork: the same upload for llama_context's copy callback (sched_copy_experts: the experts a chain or predicted pass uses that no card holds). It uploaded from
 // input->data, the file mapping where the experts stayed mapped (DeepSeek, --moe map-guard 2026-11-10: blk.0.ffn_gate_exps read through the mapping by cudaMemcpyAsync
 // in a 117-token decode chain call and in the stream with predicted staging; page cache next to the RAM pool and 3-5 MiB of readahead per page fault).
-extern "C" GGML_API void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n);
+GGML_FORK_API void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n);
 void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n) {
     ggml_backend_sched_upload_weight(sched, backend, input, input_cpy, off, n);
 }
 // --moe batch-reads: the copy callback's runs of one weight in one call (one read queue per round instead of one read per run)
-extern "C" GGML_API void ggml_backend_sched_upload_runs_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
+GGML_FORK_API void ggml_backend_sched_upload_runs_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
                                                              int n, const size_t * offs, const size_t * lens);
 void ggml_backend_sched_upload_runs_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
                                          int n, const size_t * offs, const size_t * lens) {
@@ -3988,7 +4002,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             sched->events[split_backend_id][sched->cur_copy] == NULL &&
             ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
         static const bool range_async = !(getenv("GGML_SCHED_RANGE_ASYNC") && atoi(getenv("GGML_SCHED_RANGE_ASYNC")) == 0);
-        const struct ggml_tensor * n0 = split->graph.nodes[0];
+        const struct ggml_tensor * n0 = split->head;
         if (range_async && n0->op == GGML_OP_MUL_MAT_ID && ggml_fork_mmid_range_hi(n0) > ggml_fork_mmid_range_lo(n0) && n0->src[0] == input_cpy && input->ne[2] > 0 &&
                 ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
             const int64_t lo = ggml_fork_mmid_range_lo(n0), hi = std::min<int64_t>(ggml_fork_mmid_range_hi(n0), input->ne[2]);
@@ -4183,7 +4197,7 @@ static bool ggml_backend_sched_prefetch_target(ggml_backend_sched_t sched, struc
         *why = 1;
         return false;
     }
-    ggml_tensor * node = s->graph.nodes[0];
+    ggml_tensor * node = s->head;
     if (node->op != GGML_OP_MUL_MAT_ID) {
         *why = 2;
         return false;
@@ -4267,7 +4281,7 @@ static size_t ggml_backend_sched_expert_pad(ggml_backend_sched_t sched, int back
 static size_t ggml_backend_sched_prefetch_bytes(ggml_backend_sched_t sched, const struct ggml_backend_sched_split * s, const struct ggml_tensor * in) {
     static const bool compact = !(getenv("GGML_PF_COMPACT") && atoi(getenv("GGML_PF_COMPACT")) == 0);
     const size_t full = ggml_backend_buft_get_alloc_size(ggml_backend_get_default_buffer_type(sched->backends[s->backend_id]), in);
-    const struct ggml_tensor * node = s->graph.nodes[0];
+    const struct ggml_tensor * node = s->head;
     if (compact && ggml_fork_mmid_range_hi(node) > ggml_fork_mmid_range_lo(node) && in->ne[2] > 0) {
         const int64_t lo = ggml_fork_mmid_range_lo(node), hi = std::min<int64_t>(ggml_fork_mmid_range_hi(node), in->ne[2]);
         const size_t tail = full > ggml_nbytes(in) ? full - ggml_nbytes(in) : 0;
@@ -4478,7 +4492,7 @@ static void ggml_backend_sched_nan_check(ggml_backend_sched_t sched, int split_i
                 (long long) first, (long long) (t->ne[0] > 0 ? (first / t->ne[0]) % std::max<int64_t>(1, t->ne[1]) : 0),
                 (long long) (t->ne[0] * t->ne[1] > 0 ? first / (t->ne[0] * t->ne[1]) : 0));
         GGML_LOG_WARN("nan-check: op_params %d %d .. range [%d,%d); first node of the split: %s %s\n", (int) t->op_params[0], (int) t->op_params[1],
-                (int) ggml_fork_mmid_range_lo(t), (int) ggml_fork_mmid_range_hi(t), ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name);
+                (int) ggml_fork_mmid_range_lo(t), (int) ggml_fork_mmid_range_hi(t), ggml_op_name(split->head->op), split->head->name);
         for (int k = 0; k < GGML_MAX_SRC; k++) {
             const struct ggml_tensor * src = t->src[k];
             if (src == NULL) { continue; }
@@ -4627,7 +4641,7 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
             (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], ggml_type_name(t->type), (long long) bad, (long long) ggml_nelements(t),
             (long long) first, (long long) (per2 > 0 ? first / per2 : 0), (long long) (t->ne[0] > 0 ? (first / t->ne[0]) % (t->ne[1] > 0 ? t->ne[1] : 1) : 0));
     GGML_LOG_WARN("nan-node:   op_params %d %d, expert range [%d,%d); first node of the split: %s %s\n", (int) t->op_params[0], (int) t->op_params[1],
-            (int) ggml_fork_mmid_range_lo(t), (int) ggml_fork_mmid_range_hi(t), ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name);
+            (int) ggml_fork_mmid_range_lo(t), (int) ggml_fork_mmid_range_hi(t), ggml_op_name(split->head->op), split->head->name);
     if (t->op == GGML_OP_MUL_MAT_ID && t->type == GGML_TYPE_F32) {
         // which experts gave the bad values: an output row is (token, the token's n-th expert); with an expert cache's chain GGML_FORK_MMID_SRC_TABLE holds the ids, GGML_FORK_MMID_SRC_AUX the table id -> block
         const int64_t nc = t->ne[0], ns = t->ne[1];
@@ -4722,7 +4736,7 @@ static void ggml_backend_sched_pf_verify(ggml_backend_sched_t sched, int split_i
 // fork: the splits of the running compute on a device other than the CPU that were issued; a call that failed before any of them is taken back as never run
 // (llama_context::decode: no state moved, a DeepSeek V4 cache gives back its cells without a snapshot)
 static thread_local int g_sched_gpu_ran_fork = 0;
-extern "C" GGML_API int ggml_backend_sched_gpu_ran_fork(void) { return g_sched_gpu_ran_fork; }
+GGML_FORK_API int ggml_backend_sched_gpu_ran_fork(void) { return g_sched_gpu_ran_fork; }
 
 static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
     GGML_ASSERT(sched);
@@ -4894,8 +4908,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 std::vector<int> first_read(pred.size() + 1, -1);
                 for (int j = 0; j < sched->n_splits; j++) {
                     const struct ggml_cgraph & g = splits[j].graph;
-                    if (g.n_nodes == 0 || g.nodes[0]->op != GGML_OP_MUL_MAT_ID) { continue; }
-                    const char * nm = strstr(g.nodes[0]->src[0]->name, "blk.");
+                    if (g.n_nodes == 0 || splits[j].head->op != GGML_OP_MUL_MAT_ID) { continue; }
+                    const char * nm = strstr(splits[j].head->src[0]->name, "blk.");
                     int L = -1;
                     if (nm && sscanf(nm, "blk.%d.", &L) == 1 && L >= 0 && L < (int) first_read.size() && first_read[L] < 0) { first_read[L] = j; }
                 }
@@ -4903,7 +4917,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                     const struct ggml_cgraph & g = splits[j].graph;
                     for (int k = 1; k < g.n_nodes; k++) {
                         if (g.nodes[k]->op == GGML_OP_MUL_MAT_ID) {
-                            GGML_LOG_WARN("pred-order: split %d starts with %s %s, its expert matmul %s is node %d of %d\n", j, ggml_op_name(g.nodes[0]->op), g.nodes[0]->name, g.nodes[k]->src[0]->name, k, g.n_nodes);
+                            GGML_LOG_WARN("pred-order: split %d starts with %s %s, its expert matmul %s is node %d of %d\n", j, ggml_op_name(splits[j].head->op), splits[j].head->name, g.nodes[k]->src[0]->name, k, g.n_nodes);
                             break;
                         }
                     }
@@ -4921,10 +4935,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         pred_cap.assign(pred.size(), -1);
         for (int j = 0; j < sched->n_splits; j++) {
             const struct ggml_cgraph & g = splits[j].graph;
-            if (g.n_nodes == 0 || g.nodes[0]->op != GGML_OP_MUL_MAT_ID) { continue; }
-            const char * nm = strstr(g.nodes[0]->src[0]->name, "blk.");
+            if (g.n_nodes == 0 || splits[j].head->op != GGML_OP_MUL_MAT_ID) { continue; }
+            const char * nm = strstr(splits[j].head->src[0]->name, "blk.");
             int L = -1;
-            if (nm && sscanf(nm, "blk.%d.", &L) == 1 && L >= 0 && L < (int) pred_S.size()) { pred_S[L] += (double) g.nodes[0]->src[0]->nb[2]; }
+            if (nm && sscanf(nm, "blk.%d.", &L) == 1 && L >= 0 && L < (int) pred_S.size()) { pred_S[L] += (double) splits[j].head->src[0]->nb[2]; }
         }
     }
     // the split that computes layer T's ranking has been launched: copy the rows to the host, behind it on its card's stream, and record the event
@@ -5164,7 +5178,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         }
         pfs_fired++;
         if (pf_trace && sched->n_splits > 300) {
-            const ggml_tensor * mmn = s->graph.nodes[0];
+            const ggml_tensor * mmn = s->head;
             GGML_LOG_WARN("pf-trace: staged split %d card %s experts [%d,%d) issued at %lld us while launching split %d\n", target_id, ggml_backend_name(s_backend),
                     (int) ggml_fork_mmid_range_lo(mmn), (int) ggml_fork_mmid_range_hi(mmn), (long long) (ggml_time_us() - pft_t0), pft_cur);
         }
@@ -5197,7 +5211,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         s->graph.uid = ggml_graph_next_uid();
         // Only the experts this MUL_MAT_ID owns (--moe prefill-split gives each card an id range, op_params 8 and 9; 0 is the precision, 1 the skip flag, 3 the src1 precision): one copy of that contiguous range,
         // not the whole tensor. The padding after the range is the MMQ rule of sched_copy_experts: the next expert's first bytes must not hold NaNs.
-        const ggml_tensor * mm_node = s->graph.nodes[0];
+        const ggml_tensor * mm_node = s->head;
         p.lo = 0; p.hi = input->ne[2];
         if (ggml_fork_mmid_range_hi(mm_node) > ggml_fork_mmid_range_lo(mm_node)) { p.lo = ggml_fork_mmid_range_lo(mm_node); p.hi = std::min<int64_t>(ggml_fork_mmid_range_hi(mm_node), input->ne[2]); }
         // A slot that holds only the range (see ggml_backend_sched_prefetch_bytes) starts with expert `lo`: the tensor's data pointer is moved back by lo experts,
@@ -5234,7 +5248,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             const double pf_rt = pred_T >= 0 ? ggml_backend_sched_pf_rate(s_backend->device) : 0.0;
             const double up_b0 = pfs_up_b;
             if (pred_T >= 0) {
-                const int n_used = s->graph.n_nodes > 0 && s->graph.nodes[0]->src[2] ? (int) s->graph.nodes[0]->src[2]->ne[0] : 8;
+                const int n_used = s->graph.n_nodes > 0 && s->head->src[2] ? (int) s->head->src[2]->ne[0] : 8;
                 const bool first_of_layer = pred_cap[pred_T] < 0;
                 if (first_of_layer) {
                     const double left = pf_time_left(ri, pred_T - pred_look), S = pred_S[pred_T];
@@ -5370,7 +5384,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         for (int j = 0; j < sched->n_splits; j++) {
             const struct ggml_backend_sched_split * sj = &splits[j];
             if (sj->graph.n_nodes == 0) { continue; }
-            const struct ggml_tensor * n0 = sj->graph.nodes[0];
+            const struct ggml_tensor * n0 = sj->head;
             if (n0->op != GGML_OP_MUL_MAT_ID || !(ggml_fork_mmid_range_hi(n0) > ggml_fork_mmid_range_lo(n0))) { continue; }
             const char * dash = strrchr(n0->name, '-');
             if (dash == NULL || dash[1] < '0' || dash[1] > '9') { continue; }
@@ -5408,10 +5422,14 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // A pass that streams into the cache's blocks (--moe staging=0) has no chain stamps: its expert splits start at the table read, not at a MUL_MAT_ID with an id
     // range. Without card stamps the dense split's balance saw no pass at all: no balance line, the token shares stayed where they started (GLM 3.0 12k, 2026-11-12)
     bool cs_pass = false;
+    // every multi-split pass of a prompt call while the caller asks for it (--moe pp-parts-all=1, ggml_backend_sched_card_stats_all): the planner's estimate
+    // replay needs each pass's kernel times, also of the stream from RAM and of passes with every expert on the card
+    // shortcut: those stamps reach the dense split's balance as well; a diagnostic switch for the planner lists, not for timed A/Bs
+    const bool all_pass = g_card_all.load(std::memory_order_relaxed) && ch_set < 0 && g_stamp_fn != NULL && !sched->callback_eval && sched->n_splits > 1;
     if (ch_set < 0 && g_stamp_fn != NULL && !sched->callback_eval && sched->n_splits > 1) {
-        for (int j = 0; j < sched->n_splits && !cs_pass; j++) { cs_pass = splits[j].graph.n_nodes > 0 && ggml_sched_cs_split(splits[j].graph.nodes[0]); }
+        for (int j = 0; j < sched->n_splits && !cs_pass; j++) { cs_pass = splits[j].graph.n_nodes > 0 && ggml_sched_cs_split(splits[j].head); }
     }
-    if (card_stats && (ch_set >= 0 || cs_pass) && sched->n_splits <= GGML_SCHED_MAX_CARD_STAMPS && sched->n_backends <= GGML_SCHED_CARD_MAX_BE) {
+    if (card_stats && (ch_set >= 0 || cs_pass || all_pass) && sched->n_splits <= GGML_SCHED_MAX_CARD_STAMPS && sched->n_backends <= GGML_SCHED_CARD_MAX_BE) {
         std::lock_guard<std::mutex> lk(g_chain_mu);
         ggml_backend_sched_card_roll();
         if (g_card_live < 0) {
@@ -5421,7 +5439,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 const struct ggml_backend_sched_split * sj = &splits[j];
                 if (sj->graph.n_nodes == 0) { continue; }
                 if (ggml_backend_dev_type(ggml_backend_get_device(sched->backends[sj->backend_id])) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }   // the stamp is a GPU stream function
-                const struct ggml_tensor * n0 = sj->graph.nodes[0];
+                const struct ggml_tensor * n0 = sj->head;
                 struct ggml_sched_card_stamp & c = g_card_buf[cs_set][n];
                 c.backend_id = sj->backend_id;
                 // (a stream pass: the layer's chain on a card that is not the router's starts a split of its own at its first MUL_MAT_ID, behind the copy of the
@@ -5544,15 +5562,15 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         }
         pft_cur = split_id;
         char nvtx_name[200] = "";
-        if (g_nvtx_on && split->graph.n_nodes > 0) { snprintf(nvtx_name, sizeof nvtx_name, "SPLIT %d %s %s %s", split_id, ggml_backend_name(split_backend), ggml_op_name(split->graph.nodes[0]->op), split->graph.nodes[0]->name); }
+        if (g_nvtx_on && split->graph.n_nodes > 0) { snprintf(nvtx_name, sizeof nvtx_name, "SPLIT %d %s %s %s", split_id, ggml_backend_name(split_backend), ggml_op_name(split->head->op), split->head->name); }
         nvtx_scope nvtx_split(nvtx_name);
         static const bool pf_trace_all = getenv("GGML_PF_TRACE") && atoi(getenv("GGML_PF_TRACE")) == 2;
         if (pf_trace_all && sched->n_splits >= 40 && split->graph.n_nodes > 0) {   // GGML_PF_TRACE=2: every split launch, to find the splits that take the host long
-            const ggml_tensor * n0 = split->graph.nodes[0];
+            const ggml_tensor * n0 = split->head;
             GGML_LOG_WARN("launch-trace: split %d/%d card %s nodes %d first %s %s inputs %d at %lld us abs %lld\n", split_id, sched->n_splits, ggml_backend_name(split_backend), split->graph.n_nodes,
                     ggml_op_name(n0->op), n0->name, split->n_inputs, (long long) (ggml_time_us() - pft_t0), (long long) ggml_time_us());
         }
-        if (pf_trace && sched->n_splits > 300 && split->graph.n_nodes > 0 && split->graph.nodes[0]->op == GGML_OP_MUL_MAT_ID) {
+        if (pf_trace && sched->n_splits > 300 && split->graph.n_nodes > 0 && split->head->op == GGML_OP_MUL_MAT_ID) {
             GGML_LOG_WARN("pf-trace: launch split %d card %s MUL_MAT_ID at %lld us (staged %s)\n", split_id, ggml_backend_name(split_backend), (long long) (ggml_time_us() - pft_t0),
                     (pf_on && lookahead[split_id].slot != -1) ? "yes" : "no");
         }
@@ -5771,7 +5789,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             // fork (GGML_PRED_K): the experts the layer's real ids use and the slot lacks (not predicted, not on the card) are uploaded now, behind the predicted
             // ones on the ring's stream; the ready event is recorded again behind them. The ids are read once per layer (gate, up and down share them).
             prefetch_pending & q = lookahead[split_id];
-            const ggml_tensor * ids = split->graph.nodes[0]->src[2];
+            const ggml_tensor * ids = split->head->src[2];
             const int64_t n_exp = q.input->ne[2];
             const int64_t t_late0 = ggml_time_us();
             pfs_ntok = std::max<int64_t>(pfs_ntok, ids->ne[1]);
@@ -5864,7 +5882,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         // the stream into the cache's blocks: the hook queued the wait for this layer's experts on the compute stream (an event), so the wait for the upload ends here.
         // Always stamped (not only with the pass statistics): the prompt planner's compute per token is the cards' kernel share, which without this stamp counts the
         // waits for the uploads as kernel time (llama_dsplit_kernel_share_fork)
-        if (cs_set >= 0 && cs_idx[split_id] >= 0 && split->graph.n_nodes > 0 && ggml_sched_cs_split(split->graph.nodes[0])) {
+        if (cs_set >= 0 && cs_idx[split_id] >= 0 && split->graph.n_nodes > 0 && ggml_sched_cs_split(split->head)) {
             g_stamp_fn(split_backend, &g_card_buf[cs_set][cs_idx[split_id]].tw);
         }
         if (!sched->callback_eval) {
@@ -5879,10 +5897,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             const bool bells = g_split_bell_cb && ggml_sched_split_has_bell(&split->graph);
             if (bells) {
                 if (!g_bell_thread) { g_bell_thread = new ggml_sched_bell_thread; g_bell_thread->thread = std::thread([] { g_bell_thread->run(); }); }
+                if (g_split_bell_arm_cb) { g_split_bell_arm_cb(split_backend, &split->graph, g_split_bell_ud); }   // nothing of the split has rung: the host's ring counts start here
                 g_bell_thread->post(split_backend, &split->graph);
             }
             if (nan_mode == 2 && sched->n_splits >= ggml_sched_nan_min_splits() &&
-                    (!nan_only || (split->graph.n_nodes > 0 && strstr(split->graph.nodes[0]->name, nan_only)))) {
+                    (!nan_only || (split->graph.n_nodes > 0 && strstr(split->head->name, nan_only)))) {
                 ggml_sched_trace_install();
                 for (int nj = 0; nj < split->graph.n_nodes && ec == GGML_STATUS_SUCCESS; nj++) {
                     ggml_sched_trace_note(sched, split_id, nj, nan_graph2);
@@ -5964,7 +5983,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                             pred_cap[T] = left >= 0.0 && rt > 0.0 && pred_S[T] > 0.0 ? (int64_t) (left * rt / pred_S[T]) : INT64_MAX;
                             first_of_layer = false;
                         }
-                        const int n_used = splits[j].graph.nodes[0]->src[2] ? (int) splits[j].graph.nodes[0]->src[2]->ne[0] : 8;
+                        const int n_used = splits[j].head->src[2] ? (int) splits[j].head->src[2]->ne[0] : 8;
                         std::vector<uint8_t> want;
                         const auto held = [&](int64_t id) { return id < q.lo || id >= q.hi || q.filled[(size_t) (id - q.lo)] || (!q.remote.empty() && q.remote[id]); };
                         pred_pick(T, q.input, n_used, pred_cap[T], held, want);
@@ -6046,7 +6065,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             }
             const struct ggml_cgraph & g = split->graph;
             fprintf(tr_file, "%ld,%d,%s,%lld,%d,%s,%s,%d,%zu,%zu,%lld,%lld,%lld,%lld\n", tr_graph, split_id, ggml_backend_name(split_backend), (long long) tr_tokens, g.n_nodes,
-                    g.n_nodes > 0 ? g.nodes[0]->name : "", g.n_nodes > 0 ? g.nodes[g.n_nodes - 1]->name : "", split->n_inputs, in_bytes, hw_bytes,
+                    g.n_nodes > 0 ? split->head->name : "", g.n_nodes > 0 ? g.nodes[g.n_nodes - 1]->name : "", split->n_inputs, in_bytes, hw_bytes,
                     (long long) (tr_prev_end ? tr_t0 - tr_prev_end : 0), (long long) (tr_tb - tr_t0), (long long) (tr_tc - tr_tb), (long long) (tr_td - tr_tc));
             fflush(tr_file);
             tr_prev_end = tr_td;
@@ -6250,7 +6269,7 @@ static LONG CALLBACK lazy_veh(PEXCEPTION_POINTERS ep) {
 }
 }
 #endif
-extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n) {
+GGML_FORK_API void * ggml_lazy_alloc_fork(size_t n) {
 #ifdef _WIN32
     if (n >= ((size_t) 16 << 20)) {   // small buffers: the heap (a range per buffer would be wasted on them)
         std::call_once(g_lazy_once, [] { AddVectoredExceptionHandler(1, lazy_veh); });
@@ -6285,7 +6304,7 @@ extern "C" GGML_API void * ggml_lazy_alloc_fork(size_t n) {
 #endif
     return calloc(1, n ? n : 1);
 }
-extern "C" GGML_API void ggml_lazy_free_fork(void * p) {
+GGML_FORK_API void ggml_lazy_free_fork(void * p) {
     if (p == nullptr) { return; }
 #if defined(__linux__)
     for (auto & r : g_lazy_lx) {
@@ -6506,7 +6525,7 @@ void ggml_backend_sched_set_external_buffer(ggml_backend_sched_t sched, ggml_bac
 // fork (no header edit): the backend's graphs are planned by the caller's allocator in its external buffer (ggml_gallocr_set_external_heap)
 extern "C" void ggml_gallocr_set_external_heap(ggml_gallocr_t galloc, int buffer_id, size_t (*alloc)(void *, size_t, const struct ggml_tensor *), void (*freef)(void *, size_t, size_t),
                                                void (*reset)(void *), void * ud);
-extern "C" GGML_API void ggml_backend_sched_set_external_heap(ggml_backend_sched_t sched, ggml_backend_t backend, size_t (*alloc)(void *, size_t, const struct ggml_tensor *),
+GGML_FORK_API void ggml_backend_sched_set_external_heap(ggml_backend_sched_t sched, ggml_backend_t backend, size_t (*alloc)(void *, size_t, const struct ggml_tensor *),
                                                               void (*freef)(void *, size_t, size_t), void (*reset)(void *), void * ud) {
     for (int i = 0; i < sched->n_backends; i++) {
         if (sched->backends[i] == backend) {
@@ -6727,13 +6746,13 @@ void ggml_backend_sched_set_realloc_callback(ggml_backend_sched_t sched, ggml_ba
 }
 
 // fork: the splits' shape in one line, for the decode graph's log (which backend each split runs on, its first node): "G:attn_norm-0 C:wqkv-0 G:..." up to cap chars
-extern "C" GGML_API void ggml_backend_sched_splits_desc_fork(ggml_backend_sched_t sched, char * out, size_t cap) {
+GGML_FORK_API void ggml_backend_sched_splits_desc_fork(ggml_backend_sched_t sched, char * out, size_t cap) {
     size_t n = 0;
     if (cap) { out[0] = 0; }
     for (int i = 0; i < sched->n_splits && n + 48 < cap; i++) {
         const struct ggml_backend_sched_split & sp = sched->splits[i];
         const bool gpu = ggml_backend_dev_type(ggml_backend_get_device(sched->backends[sp.backend_id])) == GGML_BACKEND_DEVICE_TYPE_GPU;
-        const char * first = sp.graph.n_nodes > 0 ? sp.graph.nodes[0]->name : "-";
+        const char * first = sp.graph.n_nodes > 0 ? sp.head->name : "-";
         n += (size_t) snprintf(out + n, cap - n, "%s%c:%.24s/%d", i ? " " : "", gpu ? 'G' : 'C', first, sp.n_inputs);
     }
 }

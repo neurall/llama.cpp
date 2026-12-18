@@ -29,6 +29,10 @@ int main() {
                              !call_is_pass(32, 0, true, 32) && call_is_pass(2, 1, false, 32) && call_is_pass(20, 1, false, 32) && call_is_pass(20, 0, false, 32) &&
                              call_is_pass(12000, 1, false, 32) && call_is_pass(12000, 0, true, 32) && call_is_pass(64, 64, false, 32) && call_is_pass(33, 33, false, 32);
         if (!pass_ok) { printf("FAIL call_is_pass: a verify call of a few tokens or a draft's catch-up is booked as a prompt pass\n"); g_fail++; }
+        // last_pass_waits: only the expert cache learns from the last pass's time; a dense model without it (Qwen3.8-27B, moe_cache 0) must not stall on it
+        const bool wait_ok = last_pass_waits(true, true, true) && !last_pass_waits(true, true, false) && !last_pass_waits(true, false, true) &&
+                             !last_pass_waits(false, true, true);
+        if (!wait_ok) { printf("FAIL last_pass_waits: a call without the expert cache waits for the cards, or a middle pass does\n"); g_fail++; }
     }
     // 100 tokens, 10 us compute per token; all times in us, SSD 2 GB/s = 2000 bytes per us
     pp_metrics m;
@@ -828,6 +832,13 @@ int main() {
         check("split model given a later shard: the largest", ppx_bench_file("d/q-00003-of-00003.gguf", size) == "d/q-00002-of-00003.gguf");
         check("one file: itself", ppx_bench_file("d/one.gguf", size) == "d/one.gguf");
         check("shards not found: the path given", ppx_bench_file("x/m-00001-of-00002.gguf", size) == "x/m-00001-of-00002.gguf");
+    }
+    {   // the eviction cost: copies into free room evict nothing; past it, the evicted bytes come back at the refetch cost x how often they are needed again
+        check("eviction: copies fit the free blocks, no cost", estimate_eviction_cost(100.0, 100.0, 1.0, 2.0) == 0.0);
+        check("eviction: every copied byte past the free room comes back", estimate_eviction_cost(100.0, 40.0, 1.0, 2.0) == 120.0);
+        check("eviction: half of the evicted are needed again", estimate_eviction_cost(100.0, 0.0, 0.5, 2.0) == 100.0);
+        check("eviction: no reuse measured, no cost", estimate_eviction_cost(100.0, 0.0, 0.0, 2.0) == 0.0);
+        check("eviction: a reuse above 1 counts as 1", estimate_eviction_cost(10.0, 0.0, 3.0, 1.0) == 10.0);
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;

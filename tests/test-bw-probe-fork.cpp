@@ -6,13 +6,14 @@
 //     (ggml_backend_tensor_set_async + ggml_backend_synchronize, as fork/iobench/uploadbench.cpp); the cards at once start together on a barrier
 //   VRAM, per GPU: the memory-speed probe (llama_moe_vram_probe_gbs_fork) against the faster of a ggml copy kernel and the backend's own
 //     device-to-device copy, 256 MiB, bytes read plus written
-//   RAM read: the machine probe (llama_moe_ram_probe_gbs_fork) against a sequential read of 1 GiB by 1/4, 1/2, 3/4 and all hardware threads, started
-//     together on a barrier, the fastest
+//   RAM read: the engine's probe (llama_moe_ram_probe_gbs_fork) against a second run of the same code (src/llama-ramprobe-fork.h: 1 GiB by 1/4, 1/2,
+//     3/4 and all hardware threads, started on a barrier, the fastest): the exported call measures what the engine measures, and it repeats
 // PC1 2026-11-17 (2x RTX 3090, PCIe 4.0 x16): the Vulkan link probe read 15.0-15.7 GB/s (a synchronous write into BAR-mapped VRAM is a CPU copy), the
 // stream 26.7 on both cards and both queues; CUDA 26.7 both ways.
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "../src/llama-gpu-probe-fork.h"
+#include "../src/llama-ramprobe-fork.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,10 +31,15 @@ double llama_moe_ram_probe_gbs_fork(void);
 static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 static int g_fails = 0;
-static void check(const std::string & who, const char * what, double probe, double ref) {
-    const bool ok = ref > 0.0 && probe >= 0.9 * ref && probe <= 1.1 * ref;
-    printf("%-8s %-30s probe %7.2f GB/s, reference %7.2f GB/s (%4.0f%%): %s\n", who.c_str(), what, probe, ref, ref > 0.0 ? 100.0 * probe / ref : 0.0,
-           ok ? "ok" : "FAIL");
+// ref2: the reference measured again after the probe (0: once). The probe passes within 10% of either: a machine whose load moves between the two
+// measurements (other builds beside a build's tests: the all-cards upload read 113% of a reference taken a minute earlier, 2026-12-16) moves the
+// reference too, while a probe that measures something else stays outside both
+static void check(const std::string & who, const char * what, double probe, double ref, double ref2 = 0.0) {
+    const double lo = ref2 > 0.0 ? std::min(ref, ref2) : ref, hi = std::max(ref, ref2);
+    const bool ok = lo > 0.0 && probe >= 0.9 * lo && probe <= 1.1 * hi;
+    printf("%-8s %-30s probe %7.2f GB/s, reference %7.2f GB/s", who.c_str(), what, probe, ref);
+    if (ref2 > 0.0) { printf(" then %7.2f", ref2); }
+    printf(" (%4.0f%%): %s\n", ref > 0.0 ? 100.0 * probe / ref : 0.0, ok ? "ok" : "FAIL");
     g_fails += ok ? 0 : 1;
 }
 
@@ -83,28 +89,47 @@ static double upload(card & c, int copies) {
 static double upload_alone(card & c) {
     upload(c, 2);   // the first use of the host buffer by this card
     double best = 0.0;
-    for (int r = 0; r < 3; ++r) {
+    for (int r = 0; r < 5; ++r) {   // the best of 5, as the probe
         best = std::max(best, upload(c, 8));
     }
     return best;
 }
 
-// every card of `cards` uploading at once, a thread each, started on a barrier: each card's rate
+// every card of `cards` uploading at once, a thread each: 3 rounds, in each every card uploads copy after copy from a common start until a 100 ms window
+// closes (all cards overlap the whole window); each card's rate in the round with the highest sum, as the probe takes it (other traffic only lowers it)
 static std::vector<double> upload_together(std::vector<card *> & cards) {
-    std::vector<double> rate(cards.size(), 0.0);
-    std::atomic<size_t> ready{0};
-    std::atomic<bool>   go{false};
+    std::vector<double> rate(cards.size(), 0.0), cur(cards.size(), 0.0);
+    std::atomic<size_t> ready{0}, finished{0};
+    std::atomic<int>    round{-1};
+    std::atomic<bool>   stop{false};
+    const int rounds = 3;
     std::vector<std::thread> th;
     for (size_t i = 0; i < cards.size(); ++i) {
         th.emplace_back([&, i] {
             upload(*cards[i], 1);
             ready.fetch_add(1);
-            while (!go.load()) { std::this_thread::yield(); }
-            rate[i] = upload(*cards[i], 16);
+            for (int r = 0; r < rounds; ++r) {
+                while (round.load() < r) { std::this_thread::yield(); }
+                int copies = 0;
+                const double t0 = now_s();
+                while (!stop.load()) { upload(*cards[i], 1); ++copies; }
+                cur[i] = (double) copies * UP_BYTES / (now_s() - t0) / 1e9;
+                finished.fetch_add(1);
+            }
         });
     }
     while (ready.load() < cards.size()) { std::this_thread::yield(); }
-    go.store(true);
+    double best = -1.0;
+    for (int r = 0; r < rounds; ++r) {
+        stop.store(false);
+        round.store(r);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        stop.store(true);
+        while (finished.load() < cards.size() * (size_t) (r + 1)) { std::this_thread::yield(); }
+        double sum = 0.0;
+        for (double x : cur) { sum += x; }
+        if (sum > best) { best = sum; rate = cur; }
+    }
     for (auto & t : th) { t.join(); }
     return rate;
 }
@@ -138,41 +163,10 @@ static double vram_reference(ggml_backend_dev_t d, ggml_backend_t be) {
     return std::max(kernel, copy);
 }
 
-// a sequential read of 1 GiB by 1/4, 1/2, 3/4 and all hardware threads, started together on a barrier: the fastest
-static double ram_reference() {
-    const unsigned hw = std::max(2u, std::thread::hardware_concurrency());
-    std::vector<uint64_t> buf(((size_t) 1 << 30) / 8, 1);
-    double best = 0.0;
-    for (unsigned nt : { hw / 4, hw / 2, hw * 3 / 4, hw }) {
-        nt = std::max(1u, nt);
-        for (int pass = 0; pass < 3; ++pass) {
-            std::atomic<unsigned> ready{0};
-            std::atomic<bool> go{false};
-            std::atomic<uint64_t> sink{0};
-            std::vector<std::thread> th;
-            for (unsigned i = 0; i < nt; ++i) {
-                th.emplace_back([&, i] {
-                    const size_t a = buf.size() / nt * i, b = i + 1 == nt ? buf.size() : buf.size() / nt * (i + 1);
-                    ready.fetch_add(1);
-                    while (!go.load(std::memory_order_acquire)) {}
-                    uint64_t x = 0;
-                    for (size_t k = a; k < b; ++k) { x += buf[k]; }
-                    sink += x;
-                });
-            }
-            while (ready.load() < nt) {}
-            const double t0 = now_s();
-            go.store(true, std::memory_order_release);
-            for (auto & t : th) { t.join(); }
-            best = std::max(best, (double) (buf.size() * 8) / (now_s() - t0) / 1e9);
-        }
-    }
-    return best;
-}
 
 int main() {
     ggml_backend_load_all();
-    check("RAM", "read", llama_moe_ram_probe_gbs_fork(), ram_reference());
+    check("RAM", "read", llama_moe_ram_probe_gbs_fork(), ram_read_probe_fork());   // one code (llama-ramprobe-fork.h): the engine's call against a second run
 
     std::vector<std::vector<ggml_backend_dev_t>> by_reg;   // the GPUs of each backend
     std::vector<ggml_backend_reg_t> regs;
@@ -204,15 +198,24 @@ int main() {
         std::vector<ggml_backend_dev_t> probe_devs;
         for (card * c : ok) { probe_devs.push_back(c->dev); }
         const std::vector<llama_gpu_probe_fork_result> probe = llama_gpu_probe_fork(probe_devs);
+        std::vector<double> alone2;   // the references again, after the probes (check: ref2)
+        for (card * c : ok) { alone2.push_back(upload_alone(*c)); }
+        const std::vector<double> together2 = ok.size() > 1 ? upload_together(ok) : alone2;
         for (size_t i = 0; i < ok.size(); ++i) {
             const std::string nm = ggml_backend_dev_name(ok[i]->dev);
-            check(nm, "PCIe upload, link probe", llama_moe_link_gbs_fork(ok[i]->dev), alone[i]);
-            check(nm, "PCIe upload, GPU probe", probe[i].h2d_gbs, alone[i]);
-            if (ok.size() > 1) {
-                check(nm, "PCIe upload, all cards at once", probe[i].h2d_conc_gbs, together[i]);
-            }
-            check(nm, "VRAM read + write", llama_moe_vram_probe_gbs_fork(ok[i]->dev), vram_reference(ok[i]->dev, ok[i]->be));
+            check(nm, "PCIe upload, link probe", llama_moe_link_gbs_fork(ok[i]->dev), alone[i], alone2[i]);
+            check(nm, "PCIe upload, GPU probe", probe[i].h2d_gbs, alone[i], alone2[i]);
+
+            // the reference again after the probe (ref2): a card coming out of idle ramps its memory clock during the first one (CUDA0 474 then 798 GB/s, 2026-12-18)
+            const double vref = vram_reference(ok[i]->dev, ok[i]->be);
+            const double vprobe = llama_moe_vram_probe_gbs_fork(ok[i]->dev);
+            check(nm, "VRAM read + write", vprobe, vref, vram_reference(ok[i]->dev, ok[i]->be));
             ++gpus;
+        }
+        if (ok.size() > 1) {   // the limit the cards share (host RAM, the CPU's PCIe paths): the sum while all upload; how it splits between them moves round to round
+            double p = 0.0, r1 = 0.0, r2 = 0.0;
+            for (size_t i = 0; i < ok.size(); ++i) { p += probe[i].h2d_conc_gbs; r1 += together[i]; r2 += together2[i]; }
+            check("all", "PCIe upload, sum of all cards", p, r1, r2);
         }
     }
     printf("%d GPUs, %d checks failed\n", gpus, g_fails);

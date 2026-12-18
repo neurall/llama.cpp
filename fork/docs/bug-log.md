@@ -825,3 +825,17 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | `kvx_select_pass_fewest`: when the pick does not hold the request beside the wanted pass, the cheapest in-place tier whose largest pass (binary search, micro-batch cap) runs the call in the fewest passes (`kvx_fewest_passes`) |
 | verified | tests/test-kvtier-fork.cpp test_kv_type_request1 (that run's logged caps: old rule q4_0, new rule f16; 64k on the same card keeps a quant tier; Qwen3.6 137k case unchanged); pieces1c rerun on the fixed build: both requests f16, answers agree |
 | class | estimate-before-measure (a fallback that pays quality on an unmeasured guess) |
+
+## 2026-12-17: 8 GB (simulated) Qwen3.8 14k: NaN logits at token 0, FIXED; class hardening open
+
+| | |
+|---|---|
+| found | 2026-12-17 (regress cell rg8g-qwen38-14k-pf14k1k, rows 49921-49956, rel_kf and the fat kf_off_ptq1); shown by 8 GB squeeze rows since 12-14 (48100, 48103, 48389-90, 48430-33) and dropped; published release b18685 has it (rows 49964-65) |
+| repro (CLI) | `python3 run.py run regress -b <build> -onl rg8g-qwen38-14k -ns -cs --keep-going` |
+| symptom | first token NaN logits / no answer; `GGML_SCHED_NAN_CHECK=1` hides it (its drain waits for the uploads) |
+| where | `ggml/src/ggml-backend.cpp` split loop (graph_optimize per split); `ggml/src/ggml-cuda/ggml-cuda.cu` ggml_cuda_hoist_leaf_views_fork; `ggml/src/ggml-cuda/fusion.cu` ggml_cuda_gather_dataflow_fork; reader `src/llama-moecache-fork.cpp` cs_split_cb |
+| cause | the scheduler and the cstream hook name a split by its first node (`ffn_moe_cs_slots-<il>` at nodes[0]); the CUDA view hoist (95a00ec2f2) and the fusion gather moved another node in front, the hook found no marker and queued no wait for the layer's expert uploads, so the matmul read blocks still being uploaded. Only squeeze streams experts in a pass |
+| solved | d35a81a7be the hoist keeps the first node first; 484d4eb527 the scheduler puts a moved first node back (warns once); e6a9832ac2 the gather never moves node 0 |
+| verified | unfixed kf_off_ptq1 NaN 4/4 (rows 50005-06); split_head_never_moved rows 50060-61 ok, guard line 0 times; full regress on sched_keeps_split_head 23 cells 0 failed |
+| class | position-identity (a correctness wait found by a node's place in the graph; a lookup miss skips the wait instead of waiting) |
+| hardening | open (todo Hardening 11): fail closed on a lookup miss; one position-free marker function for every split lookup; the wait tied to the layer's upload event; reorder fuzz test and a source check against new nodes[0] identity lookups |

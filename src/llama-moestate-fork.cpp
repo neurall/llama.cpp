@@ -878,6 +878,7 @@ static void fast_gpu_sampler_start() {}
 void llama_moe_decision_fork(const char * name, const char * value, const char * why) {
     // the server's phase changes (load, idle, prefill, decode) are events of stats.log, not decisions; through here because llama.h stays as it is
     if (strcmp(name, "phase") == 0) { llama_moe_stats_log_fork("PHA", value); return; }
+    if (strcmp(name, "request") == 0) { void llama_xo_flush_fork(); llama_xo_flush_fork(); }   // the request's crossover records (llama-dsplit-fork.cpp), written only now
     // start-up stages (user 2026-11-05: "measure and log all stages and delta times to stats.log as they are happening"): a span from the end of the previous stage to this one
     if (strcmp(name, "stage") == 0) {
         static std::mutex mu;
@@ -1098,6 +1099,15 @@ void llama_moe_prompt_progress_fork(uint32_t done) {
         const double up_all = in_ms + bs_ms;
         const std::string ups = nl > 0 ? format(", uploads in %d of %d layers, %.0f%% beside compute (in the graph %.0f ms, beside %.0f ms, waited %.0f ms)", ul, nl,
                 up_all > 0 ? 100.0 * std::max(0.0, bs_ms - w_ms) / up_all : 0.0, in_ms, bs_ms, w_ms) : std::string();
+        {   // the pass's measured parts beside its PPTRACE line (the planner's estimators are checked part by part: tests/test-estimate-replay-fork.cpp)
+            std::string llama_dsplit_card_parts_fork();   // llama-dsplit-fork.cpp (no header edit)
+            bool llama_moe_cache_pp_trace_on_fork();
+            if (llama_moe_cache_pp_trace_on_fork()) {
+                int llama_dsplit_cur_fork(); int llama_lm_phase_fork();   // the dense split this pass ran (1) and the layer-major phase (0 off): the other decisions by call size
+                LLAMA_LOG_WARN("moe-cache: PPPARTS pass %u tokens, %.0f us, split %d, layer-major %d; uploads in graph %.2f beside %.2f waited %.2f ms in %d of %d layers; %s; cards%s\n", done - prev, s_pass * 1e6, llama_dsplit_cur_fork(), llama_lm_phase_fork(),
+                        in_ms, bs_ms, w_ms, ul, nl, tok_per_token(g_pass_snap, pass_end, done - prev).c_str(), llama_dsplit_card_parts_fork().c_str());
+            }
+        }
         if (const std::string mp = llama_moe_cache_map_fork(); !mp.empty()) { llama_moe_stats_log_fork("MAP", mp.c_str()); }
         llama_moe_stats_log_fork("PAS", (pass_line + ups + format(", %.2f ms per token; ", done > prev ? s_pass * 1e3 / (done - prev) : 0.0) + tok_per_token(g_pass_snap, pass_end, done - prev)).c_str());
         g_pass_snap = pass_end;
@@ -1125,6 +1135,7 @@ void llama_moe_prompt_done_fork(uint32_t n_tokens, double ms) {
         e = e > 0 ? 0.5 * e + 0.5 * tps : tps;
     }
 }
+std::string llama_xo_json_fork();   // llama-dsplit-fork.cpp
 int llama_moe_stats_json_fork(char * buf, int cap) {
     char b[512];
     std::string o;
@@ -1151,7 +1162,7 @@ int llama_moe_stats_json_fork(char * buf, int cap) {
         }
         o += "],";
     }
-    o += llama_moe_bw_json_fork() + "," + llama_dsplit_state_json_fork() + "," + llama_moe_cache_map_json_fork() + "}";
+    o += llama_moe_bw_json_fork() + "," + llama_dsplit_state_json_fork() + "," + llama_moe_cache_map_json_fork() + "," + llama_xo_json_fork() + "}";
     const int len = (int) o.size();
     if (cap <= 0) { return len; }
     const int m = std::min(len, cap - 1);

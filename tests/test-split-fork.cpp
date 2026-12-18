@@ -292,6 +292,64 @@ static void test_nc_plan() {
         report("a card 1000x slower is left out: same time as the other two alone", o.s[0] == 0.0 && std::fabs(o.t_split / o2.t_split - 1.0) < 1e-6,
                fmt("%.3f, %.0f vs %.0f", o.s[0], o.t_split, o2.t_split));
     }
+    {   // dense split + experts (dsxn_layer_x_us): every expert on the expert card is the dense split alone
+        auto in = model_n(8000, 2);
+        const auto o = dsxn_plan(in);
+        const double t0 = dsxn_split_x_us(in, o.s, { 0.0, 1.0 });
+        report("experts all on the expert card: the dense split alone's time", std::fabs(t0 / o.t_split - 1.0) < 1e-9, fmt("%.0f vs %.0f", t0, o.t_split));
+    }
+    {   // two equal cards, experts held on both (no uploads), cheap hand-offs: half the experts on the helper cuts the pass; the shares are even
+        auto in = model_n(8000, 2);
+        in.held.assign(2, std::vector<double>(in.L, 1.0));
+        in.b_in = in.b_out = 0.0;
+        const auto o = dsxn_plan(in);
+        const auto fx = dsxn_expert_shares(in);
+        const double tx = dsxn_split_x_us(in, o.s, fx);
+        report("equal cards, experts held on both: even shares, the pass faster than the dense split alone", std::fabs(fx[0] - 0.5) < 1e-9 && tx < 0.9 * o.t_split,
+               fmt("fx %.2f, %.0f vs %.0f", fx[0], tx, o.t_split));
+    }
+    {   // the helper holds none of the experts and its link is slow: its share is small and the experts on it gain nothing worth a mode
+        auto in = model_n(2000, 2);
+        in.held[1].assign(in.L, 1.0);
+        in.B = { 2.0, 24.0 };
+        const auto o = dsxn_plan(in);
+        const auto fx = dsxn_expert_shares(in);
+        const double tx = dsxn_split_x_us(in, o.s, fx);
+        report("helper on a slow link without the experts: small share, no real gain", fx[0] < 0.2 && tx > 0.95 * o.t_split, fmt("fx %.2f, %.0f vs %.0f", fx[0], tx, o.t_split));
+    }
+    {   // whole layers: the helper holds the experts of half the layers, a slow link: it takes those (no uploads), not the others
+        auto in = model_n(8000, 2);
+        in.b_in = in.b_out = 0.0;
+        // each card holds the experts of every other layer (the residency the user recalled: "stickier to cards"); a layer stays on the card that holds it.
+        // The pass runs its layers in order, so a layer moved gains only what its card would upload or compute slower, not overlap.
+        in.held.assign(2, std::vector<double>(in.L, 0.0));
+        for (int il = 0; il < in.L; ++il) { in.held[0][il] = il % 2 ? 1.0 : 0.0; in.held[1][il] = il % 2 ? 0.0 : 1.0; }
+        in.B = { 0.5, 24.0 };
+        const auto o = dsxn_plan(in);
+        const auto lo = dsxn_split_layers_us(in, o.s);
+        bool only_held = lo.K > 0;
+        for (int k = 0; k < lo.K; ++k) { only_held = only_held && in.held[0][lo.order[k]] == 1.0; }
+        report("whole layers on a slow link: the helper takes only layers it holds, and the pass is faster", only_held && lo.t < o.t_split,
+               fmt("K %d, %.0f vs %.0f", lo.K, lo.t, o.t_split));
+        const auto l0 = dsxn_split_layers_us(model_n(8000, 2), dsxn_plan(model_n(8000, 2)).s);
+        report("whole layers, the helper holds nothing on its link: never slower than the dense split alone", l0.t <= dsxn_plan(model_n(8000, 2)).t_split + 1e-6,
+               fmt("K %d", l0.K));
+    }
+    {   // which split mode a call runs (dsf_split_mode): modes alone / + experts fraction / + experts whole layers. GLM-5.3 12k: 981 us/token alone, 788 fraction
+        bool ok = true; std::string why;
+        auto chk = [&](const char * name, int got, int want) { if (got != want) { ok = false; if (why.empty()) { why = fmt("%s: got %d", name, got); } } };
+        const std::vector<bool> all = { true, true, true }, nox = { true, false, false };
+        chk("nothing measured, ratios 1 / 0.80 / 0.75: layers",     dsf_split_mode({ -1, -1, -1 }, { 0, 0, 0 }, { 1, 0.80, 0.75 }, all).mode, 2);
+        chk("nothing measured, ratios 1 / 1.1 / 1.2: alone",        dsf_split_mode({ -1, -1, -1 }, { 0, 0, 0 }, { 1, 1.1, 1.2 }, all).mode, 0);
+        chk("modes not allowed: alone",                             dsf_split_mode({ -1, -1, -1 }, { 0, 0, 0 }, { 1, 0.80, 0.75 }, nox).mode, 0);
+        chk("alone measured 12.2 s, ratio 0.80: fraction",          dsf_split_mode({ 12.2e6, -1, -1 }, { 1e10, 0, 0 }, { 1, 0.80, -1 }, all).mode, 1);
+        chk("fraction measured slower than alone: alone",           dsf_split_mode({ 10e6, 11e6, -1 }, { 1e10, 1e10, 0 }, { 1, 0.80, -1 }, all).mode, 0);
+        chk("fraction measured 9 s, layers never, ratio 0.70: layers", dsf_split_mode({ 12e6, 9e6, -1 }, { 1e10, 1e10, 0 }, { 1, 0.80, 0.70 }, all).mode, 2);
+        chk("only fraction measured, 12 s, ratio 1.2: alone",       dsf_split_mode({ -1, 12e6, -1 }, { 0, 1e10, 0 }, { 1, 1.20, -1 }, all).mode, 0);
+        const dsf_xmode m = dsf_split_mode({ 12.2e6, -1, -1 }, { 1e10, 0, 0 }, { 1, 0.80, -1 }, all);
+        chk("the unmeasured mode is the measured one x the ratio",  std::fabs(m.mu[1] - 9.76e6) < 1.0, true);
+        report("split mode pick over the combinations, from the models and the plan's ratios", ok, why);
+    }
     {   // the KV of a long context read over the links raises the split's time
         auto a = model_n(8000, 2), b = a;
         b.lcard.assign(b.L, 0);

@@ -473,6 +473,145 @@ static void test_outputs_rows() {
     report("a call without outputs on this pass's tokens: smaller than measured", ppx_need_for_outputs(seen, 1707, row, tok, 0) < seen);
 }
 
+static void test_split_points_without_copies() {
+    printf("a split pass's sizes leave out the dense split's copies (Qwen3.6 squeezed pf60k request 2, 2026-12-15, --moe log=w on CUDA1)\n");
+    // the split layout's graphs at 68276 cells, measured from the start of the buffer (the copies, 798 MiB, in front): the cap charged the copies again as mirror_b
+    struct seg { size_t base = 0, B = 0; int n = 0, pcls = 0; };
+    struct pool { std::vector<int> kvt; std::vector<seg> segs; size_t span = 0, kv_h = 0, kv_fixed = 0, kv_row = 0, floor_end = 0, tail_end = 0, kv_start = 0; } ap;
+    ap.span = ap.tail_end = ap.floor_end = 1541210112;   // the logged lend potential (no zone in this stand-in: the potential is the span)
+    const size_t mirror = 836763648;
+    const std::vector<std::pair<int32_t, size_t>> logged = { { 2160, 1313057310 }, { 2272, 1314527262 }, { 5664, 1868755230 }, { 5728, 1942923038 } };
+    std::vector<ppx_own_pt> own;
+    for (const auto & p : logged) { own.push_back({ p.first, ppx_own_bytes(p.second, mirror) }); }
+    double a = 0.0, b = 0.0;
+    ppx_own_line l;
+    const bool l1 = ppx_lend_line(logged, a, b), l2 = ppx_lend_line(own, l);
+    const double a2 = l.a, b2 = l.b;
+    const unsigned old_cap = l1 ? kvz_pass_cap(ap, 68276, 8384, a, b, 1, mirror) : 0, cap = l2 ? kvz_pass_cap(ap, 68276, 8384, a2, b2, 1, mirror) : 0;
+    report("old rule: copies in the points and in mirror_b: the cap falls to its floor of 64", old_cap == 64, fmt("cap %u, a %.0f MB", old_cap, a / 1e6));
+    report("new rule: the cap is a real pass size and its estimate fits the room", cap >= 2048 && (double) mirror + a2 + b2 * cap <= (double) ap.span, fmt("cap %u, a %.0f MB", cap, a2 / 1e6));
+}
+
+static void test_cap_admits_what_ran() {
+    printf("round trip: a pass that ran, recorded and fed back through the cap at the same room, is admitted again (any copies in front, any sizes)\n");
+    // the class of bug: a size recorded in one frame (from the pool start, the copies inside) and charged in another (the copies added again as mirror_b)
+    struct seg { size_t base = 0, B = 0; int n = 0, pcls = 0; };
+    struct pool { std::vector<int> kvt; std::vector<seg> segs; size_t span = 0, kv_h = 0, kv_fixed = 0, kv_row = 0, floor_end = 0, tail_end = 0, kv_start = 0; } ap;
+    std::mt19937_64 rng(7);
+    int bad = 0, n = 0;
+    std::string why;
+    for (int it = 0; it < 2000; ++it, ++n) {
+        const double fixed = std::uniform_real_distribution<double>(20e6, 400e6)(rng), per = std::uniform_real_distribution<double>(50e3, 400e3)(rng);
+        const size_t base = it % 3 == 0 ? 0 : (size_t) std::uniform_real_distribution<double>(100e6, 1500e6)(rng);
+        const int32_t t1 = 256 + (int32_t) (rng() % 4096), t2 = t1 + 512 + (int32_t) (rng() % 4096);
+        // what the record sees: stage_off from the pool start, the copies in front
+        std::vector<ppx_own_pt> pts;
+        for (int32_t t : { t1, t2 }) { pts.push_back({ t, ppx_own_bytes(base + (size_t) (fixed + per * t), base) }); }
+        ppx_own_line l;
+        if (!ppx_lend_line(pts, l)) { continue; }
+        const double a = l.a, b = l.b;
+        // the other direction: the lend from the pool start the line gives back for a measured size is what that graph lent (the zone layout, the lend-ahead)
+        const double back = ppx_at_start(l.own((double) t2), base), meas = (double) base + fixed + per * t2;
+        if (std::fabs(back - meas) > 1e-6 * meas + 64.0) { ++bad; if (why.empty()) { why = fmt("lend from the start %.0f MB, measured %.0f MB", back / 1e6, meas / 1e6); } }
+        ap.span = ap.tail_end = ap.floor_end = base + (size_t) (fixed + per * t2) + 1;   // exactly the room the larger pass had
+        const unsigned cap = kvz_pass_cap(ap, 4096, 65536, a, b, 1, base);
+        if (cap + 32 < (unsigned) t2) { ++bad; if (why.empty()) { why = fmt("base %zu MB: ran %d tokens, cap %u", base / 1000000, t2, cap); } }
+    }
+    report("every recorded pass is admitted at the room it ran with", bad == 0, bad ? why : fmt("%d cases", n));
+}
+
+static void test_floor_fallback() {
+    printf("no silent floor: a cap on its floor yields to a pass that ran at as many cells (bughotspots.md, the pass cap)\n");
+    // bug N's numbers: request 1's passes ran with 1238 MB of room; request 2 has 700 MB
+    const std::vector<ppx_ran> ran = { { 2272, 68276, 650e6 }, { 5728, 68276, 1238e6 }, { 8384, 20000, 600e6 } };
+    report("floor, passes ran at these cells with no more room: the largest of them (2272)", ppx_floor_fallback(64, 64, 8384, ran, 68272, 700e6) == 2272);
+    report("stale: the 5728 pass ran with more room than now, it proves nothing", ppx_floor_fallback(64, 64, 8384, ran, 68272, 1000e6) == 2272);
+    report("same room as request 1: the 5728 pass counts", ppx_floor_fallback(64, 64, 8384, ran, 68272, 1238e6) == 5728);
+    report("floor, nothing ran at these cells: the floor stays", ppx_floor_fallback(64, 64, 8384, ran, 90000, 2000e6) == 64);
+    report("a pass with no recorded room counts for nothing", ppx_floor_fallback(64, 64, 8384, { { 4096, 70000, 0.0 } }, 68272, 2000e6) == 64);
+    report("not on the floor: the cap stands", ppx_floor_fallback(3680, 64, 8384, ran, 68272, 700e6) == 3680);
+    report("never above the micro-batch", ppx_floor_fallback(64, 64, 2048, ran, 68272, 700e6) == 2048);
+}
+
+static void test_missing_rate_not_free() {
+    printf("missing inputs are never 0: a link with no measured rate is not a free upload (bughotspots.md)\n");
+    report("own rate measured: it", ppx_rate_known(12.0, { 3.0 }) == 12.0);
+    report("own missing: the slowest other measured link", ppx_rate_known(0.0, { 12.0, 3.0, 0.0 }) == 3.0);
+    report("nothing measured: missing (-1), not 0", ppx_rate_known(0.0, { 0.0 }) < 0.0 && ppx_rate_known(-1.0, {}) < 0.0);
+    report("an upload at a missing rate is -1, never 0 us", ppx_upload_us(1e9, -1.0) < 0.0 && ppx_upload_us(1e9, 0.0) < 0.0);
+    report("an upload at a known rate", std::fabs(ppx_upload_us(12e9, 12.0) - 1e6) < 1e-6);
+}
+
+static void test_rising_floor() {
+    printf("a floor that can rise: the lower envelope of one-sided noisy samples, following the machine when it gets slower or faster\n");
+    std::mt19937_64 rng(5);
+    std::exponential_distribution<double> ex(1.0);
+    const double v = 1000.0, s = 50.0;   // true value, mean excess (the chain's compute per token and its contention noise, us; any scale works: all relative)
+    ppx_floor f;
+    double err = 0.0; int cnt = 0;
+    for (int i = 0; i < 10000; ++i) { ppx_floor_add(f, v + s * ex(rng)); if (i >= 100) { err += f.m - v; ++cnt; } }
+    report("steady machine: the floor's mean error stays under the mean excess (it tracks the envelope, not the mean)", err / cnt < s, fmt("%.1f vs %.1f", err / cnt, s));
+    ppx_floor g = f;
+    ppx_floor_add(g, 1.6 * v);
+    report("one outlier does not move it", g.m == f.m);
+    int took = -1;
+    for (int i = 0; i < 2000 && took < 0; ++i) { ppx_floor_add(g, 1.6 * v + s * ex(rng)); if (g.m >= 1.6 * v) { took = i + 1; } }
+    report("60% slower: the floor follows", took > 1 && took < 2000, fmt("after %d samples", took));
+    double err2 = 0.0; for (int i = 0; i < 1000; ++i) { ppx_floor_add(g, 1.6 * v + s * ex(rng)); err2 += g.m - 1.6 * v; }
+    report("and then tracks the new envelope", err2 / 1000.0 < s, fmt("%.1f", err2 / 1000.0));
+    ppx_floor_add(g, 0.7 * v);
+    report("faster: it falls at once", g.m == 0.7 * v);
+    ppx_floor z; ppx_floor_add(z, 0.0); ppx_floor_add(z, -1.0);
+    report("no sample, a 0 or a negative: no floor (0)", z.m == 0.0);
+}
+
+static void test_compute_known() {
+    printf("the compute a call is priced with: the first known figure, never a silent 0\n");
+    report("stream measured wins", ppx_compute_known(5.0, 7.0, 9.0) == 5.0);
+    report("chain when no stream", ppx_compute_known(0.0, 7.0, 9.0) == 7.0);
+    report("the calculated one on a first call (it was 0 with staging on)", ppx_compute_known(0.0, 0.0, 9.0) == 9.0);
+    report("none known: -1, not 0", ppx_compute_known(0.0, 0.0, 0.0) == -1.0);
+}
+
+static void test_cap_with_entries() {
+    printf("the stream pass cap with further chunk entries: smaller, on the step, and 0 when under the least pass (never a pass the pool was not shown to hold)\n");
+    report("no further entries: the pool cap", ppx_cap_with_entries(4096, 1e5, 0, 4096, 64) == 4096);
+    report("no bytes known: the pool cap", ppx_cap_with_entries(4096, 0.0, 2, 4096, 64) == 4096);
+    report("pool cap 0 stays 0", ppx_cap_with_entries(0, 1e5, 2, 4096, 64) == 0);
+    const uint32_t r = ppx_cap_with_entries(4096, 1e5, 2, 4096, 64);   // 1e5 / (1e5 + 2 x 4096 x 4) of 4096
+    report("two entries shrink it by b / (b + 2 x embd x 4), on 32", r == (uint32_t) (4096.0 * 1e5 / (1e5 + 32768.0)) / 32 * 32, fmt("%u", r));
+    report("under the least pass: 0, this chunk count does not fit", ppx_cap_with_entries(96, 1e4, 8, 8192, 64) == 0);
+    report("the bare value without a least pass", ppx_cap_with_entries(96, 1e4, 8, 8192, 0) == 0 || ppx_cap_with_entries(96, 1e4, 8, 8192, 0) < 64);
+}
+
+static void test_refused_pass() {
+    printf("the pass after a refusal: the pool's ratio, else the fit estimate, else a bisection; always smaller, on the step, never under the least pass\n");
+    report("the pool's ratio: 12288 of 16384 with room 3/4 of the need", ppx_refused_pass(16384, 4000, 3000, 0, 64, 32) == 12288);
+    report("no numbers: the fit estimate at these cells", ppx_refused_pass(16384, 0, 0, 9000, 64, 32) == 8992);
+    report("the estimate admits the refused size: half", ppx_refused_pass(16384, 0, 0, 20000, 64, 32) == 8192);
+    report("room just under the need: still one step smaller", ppx_refused_pass(16384, 1000, 999, 0, 64, 32) == 16352);
+    report("never under the least pass", ppx_refused_pass(96, 0, 0, 0, 64, 32) == 64);
+    bool ok = true;
+    for (uint32_t n = 96; n <= 65536; n += 97) { const uint32_t u = ppx_refused_pass(n, 0, 0, 0, 64, 32); ok = ok && u < n && u >= 64 && u % 32 == 0; }
+    report("every size from 96 up: smaller, a multiple of the step, at least the least pass", ok);
+}
+
+static void test_bisect_cells() {
+    printf("the slot limit's bisection over cells (kv-tail cap): the most whole pads a monotone fit admits, never more\n");
+    std::mt19937_64 rng(11);
+    int bad = 0; std::string why;
+    for (int it = 0; it < 5000; ++it) {
+        const size_t pad = (size_t) 1 << (rng() % 9), cap = rng() % 300000, lim = rng() % 320000;
+        const auto fits = [&](size_t c) { return c <= lim; };
+        const size_t got = kvz_bisect_cells(cap, pad, fits);
+        const size_t want = std::min(cap, lim) / pad * pad;   // what a linear scan over pads finds (closed form: the test stays fast)
+        if (got != want || got % pad != 0 || got > cap) { ++bad; if (why.empty()) { why = fmt("pad %zu cap %zu lim %zu: got %zu want %zu", pad, cap, lim, got, want); } }
+    }
+    report("equals a scan over pads, in whole pads, never above the cap (5000 random cases)", bad == 0, why);
+    report("nothing fits: 0 (the caller warns)", kvz_bisect_cells(4096, 256, [](size_t) { return false; }) == 0);
+    report("pad 0: 0, no endless loop", kvz_bisect_cells(4096, 0, [](size_t) { return true; }) == 0);
+}
+
 static void test_no_zone_cap() {
     printf("a pool without a KV zone caps the pass too (Inkling 2 Mini PPL, 2026-11-28, --moe log=w)\n");
     // call 1 of the chunk (no outputs) lent 2752 tokens: 1159.4 + 61.7 MiB, 2688 tokens: 1161.1 + 60.2 MiB; the graph holds 1151 KiB per output row (start-up reserve).
@@ -608,6 +747,15 @@ int main(int argc, char ** argv) {
     test_ring_floor();
     test_refused_rerun();
     test_outputs_rows();
+    test_split_points_without_copies();
+    test_cap_admits_what_ran();
+    test_floor_fallback();
+    test_missing_rate_not_free();
+    test_bisect_cells();
+    test_compute_known();
+    test_cap_with_entries();
+    test_refused_pass();
+    test_rising_floor();
     test_no_zone_cap();
     test_no_zone_floor();
     test_call_lend_keep();

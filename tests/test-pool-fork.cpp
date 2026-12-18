@@ -55,7 +55,7 @@ struct tpool {
     std::vector<tseg> segs; std::vector<tps> ps; std::vector<int> kvt;
     size_t tail_end = 0, floor_end = 0, kv_fixed = 0, kv_h = 0, kv_row = 0, kv_start = 0, span = 0, want_b = 0;
     size_t draft_c = 0;   // the draft's compute area at the pool start (poolx_draft_area)
-    size_t room_max = 0, room_lo = 0, room_lo_want = 0, tail_real = 0;   // CUDA's room at the tail: [min(room_lo, room_lo_want), tail_real) when room_max > 0
+    size_t room_max = 0, room_lo = 0, room_lo_want = 0, tail_real = 0, vol_lo = 0;   // CUDA's room at the tail: [min(room_lo, room_lo_want), tail_real) when room_max > 0
 };
 // grids (--moe staging=0): a class's block grid runs on from its home to the pool's end; blocks past its home are -4 until the ring claims them
 static tpool make_pool(std::mt19937_64 & rng, bool with_zone_rows, bool grids = false) {
@@ -802,6 +802,86 @@ static void test_range_async() {
         if (mb == std::string::npos) { bad += " no pool_move_begin"; } else { fn_at(mc, mb + 13, body); if (body.find("other_join(") == std::string::npos) { bad += " pool_move_begin does not join"; } if (body.find("pool_hand_over(") == std::string::npos) { bad += " pool_move_begin does not wait for copy-outs over the moved bytes"; } }
         report("the door, VRAM: every take for a non-expert owner hands over after the copy-outs; every move joins the other contexts",
                bad.empty() && n_take >= 2, bad.empty() ? fmt("%d take sites", n_take) : bad);
+        bad.clear();
+        // the pool map's region bounds (user 2026-12-15: "single source of truth"): written by the map's one writer (pool_map_write_locked) and the build
+        // before the map exists (a floor's trial is thread-local, poolx_floor); the ring's write cursor cs_byte also by the stream's plan (cs_plan). The tail-area shrink, the
+        // chunk count and cs_pick's pricing each wrote them by hand (qni4 12k after the shrink: every pass on the resting ring, MoE x3)
+        int n_bound = 0;
+        for (const char * fld : { "vol_lo", "tail_end", "floor_end", "cs_byte", "span_full", "room_max", "ring_hi", "ring_lo", "cs_tail_lo" }) {
+            for (const char * pre : { ".", "->" }) {
+                const std::string pat = std::string(pre) + fld;
+                for (size_t at = mc.find(pat); at != std::string::npos; at = mc.find(pat, at + 1)) {
+                    size_t e = at + pat.size();
+                    if (isalnum((unsigned char) mc[e]) || mc[e] == '_') { continue; }
+                    while (mc[e] == ' ') { ++e; }
+                    const bool w = (mc[e] == '=' && mc[e + 1] != '=') || ((mc[e] == '+' || mc[e] == '-') && mc[e + 1] == '=');
+                    if (!w) { continue; }
+                    size_t b0 = at; while (b0 > 0 && (isalnum((unsigned char) mc[b0 - 1]) || mc[b0 - 1] == '_')) { --b0; }
+                    if (mc.compare(b0, at - b0, "b") == 0) { continue; }   // a bounds record being filled (poolx_bounds b), not the map
+                    const std::string f = fn_at(mc, at, body);
+                    n_bound++;
+                    if (f == "pool_map_write_locked" || f == "llama_moe_cache_init_fork" ||
+                        (f == "cs_plan" && std::string(fld) == "cs_byte")) { continue; }
+                    bad += std::string(" ") + fld + " in " + f;
+                }
+            }
+        }
+        report("the pool map: its region bounds have one writer (pool_map_set), the build aside", bad.empty() && n_bound >= 9,
+               bad.empty() ? fmt("%d writes", n_bound) : bad);
+        bad.clear();
+        // CUDA's room is asked through room_ask (applied by room_apply, given back by room_shrink); a block's owner changes only in the ledger's functions
+        // (llama-poolalloc-fork.h) and the layer doors pool_take, pool_release and cls_claim (kv_convert_run freed stray lent blocks by hand, outside the home too)
+        int n_room = 0, n_own = 0;
+        for (size_t at = mc.find("room_lo_want"); at != std::string::npos; at = mc.find("room_lo_want", at + 1)) {
+            size_t e = at + 12; while (mc[e] == ' ') { ++e; }
+            if (!(mc[e] == '=' && mc[e + 1] != '=')) { continue; }
+            size_t q = at; while (q > 0 && mc[q - 1] == ' ') { --q; }
+            if (q > 0 && mc[q - 1] == ',') { continue; }   // the field's declaration (size_t ..., room_lo_want = 0, ...)
+            const std::string f = fn_at(mc, at, body);
+            n_room++;
+            if (f != "room_ask" && f != "room_apply" && f != "room_shrink" && f != "llama_moe_cache_init_fork") { bad += " room_lo_want in " + f; }
+        }
+        for (size_t at = mc.find("owner["); at != std::string::npos; at = mc.find("owner[", at + 1)) {
+            size_t e = mc.find(']', at); if (e == std::string::npos) { break; }
+            ++e; while (mc[e] == ' ') { ++e; }
+            if (!(mc[e] == '=' && mc[e + 1] != '=')) { continue; }
+            const std::string f = fn_at(mc, at, body);
+            n_own++;
+            if (f != "pool_take" && f != "pool_release" && f != "cls_claim" && f != "llama_moe_cache_init_fork") { bad += " owner[] in " + f; }
+        }
+        report("the pool map: CUDA's room has one asker (room_ask), block owners change in the ledger's doors only", bad.empty() && n_room >= 3 && n_own >= 3,
+               bad.empty() ? fmt("%d room writes, %d owner writes", n_room, n_own) : bad);
+        bad.clear();
+        // the RAM pool's size: every grow, repay, loan, give and shrink runs in rp_size_change, which asserts the owner's lock (rp_owner, llama-room-fork.h).
+        // The floor guard, the bell room and the stream's snapshot room shrank beside a pinning grow (their chunk frees erased from rp_bufs while it pushed)
+        int n_rp = 0;
+        for (const char * call : { "ggml_rampool_grow_fork(", "ggml_rampool_grow_step_fork(", "ggml_rampool_grow_end_fork(", "ggml_rampool_repay_fork(", "ggml_rampool_lend_fork(", "ggml_rampool_resize_give_fork(",
+                                   "ggml_rampool_shrink_fork(", "ggml_rampool_shrink_now_fork(", "ggml_rampool_trim_idle_fork(" }) {
+            for (size_t at = mc.find(call); at != std::string::npos; at = mc.find(call, at + 1)) {
+                const size_t ls = mc.rfind('\n', at) + 1;
+                if (mc.compare(ls, 10, "extern \"C\"") == 0 || mc.compare(ls, 13, "GGML_FORK_API") == 0) { continue; }   // its declaration
+                n_rp++;
+                const std::string f = fn_at(mc, at, body);
+                if (f != "rp_size_change") { bad += std::string(" ") + call + " in " + f; }
+            }
+        }
+        report("the RAM pool's size: one door (rp_size_change, under the owner's lock)", bad.empty() && n_rp == 8, bad.empty() ? fmt("%d calls", n_rp) : bad);
+        bad.clear();
+        // its loan (g_rp_lent, g_rp_pre) changes only where the owner's lock is held: the give, the repay and the resize's grow (take_room added the loan outside
+        // it, and a grow ending in between lowered it first); no second counter of reads in flight beside the pool's own (g_rp_refill_b, cleared by a give that
+        // did not wait: a later short pass went on beside reads still in flight)
+        int n_loan = 0;
+        for (const char * v : { "g_rp_lent.", "g_rp_pre." }) {
+            for (size_t at = mc.find(v); at != std::string::npos; at = mc.find(v, at + 1)) {
+                const size_t m = at + strlen(v);
+                if (mc.compare(m, 4, "load") == 0) { continue; }
+                n_loan++;
+                const std::string f = fn_at(mc, at, body);
+                if (f != "llama_moe_cache_rp_give_fork" && f != "rp_repay" && f != "rp_resize") { bad += std::string(" ") + v + " in " + f; }
+            }
+        }
+        if (mc.find("g_rp_refill_b") != std::string::npos) { bad += " a second count of reads in flight (g_rp_refill_b)"; }
+        report("the RAM pool's loan: changed only under the owner's lock, no second count of reads in flight", bad.empty() && n_loan >= 5, bad.empty() ? fmt("%d writes", n_loan) : bad);
         bad.clear();
         if (gb.find("ggml_rampool_use_fork(") != std::string::npos || gb.find("ggml_rampool_get_fork(") != std::string::npos) { bad += " a bare pool source in ggml-backend.cpp"; }
         const size_t ca = gb.find("enum ggml_status ggml_backend_sched_graph_compute_async(");
@@ -2195,6 +2275,58 @@ static void test_dense_region() {
 }
 
 
+// the pool map's region bounds (2026-12-15): one record, checked as a whole before any actor applies it. Layout: Qwen3.8 IQ3_S at 8 GB simulated (2026-11-28,
+// tests/test-pass-fork.cpp test_ring_floor), seven classes back to back, each grid from its own base
+static void test_bounds_one_record() {
+    printf("Testing the pool map's region bounds (one record, checked whole: ring floor, ring end, tail area, CUDA's room):\n");
+    struct R { int32_t E, gn; size_t B, gbase; size_t members; };
+    struct S { size_t base; int n; size_t B; };
+    const size_t B[7] = { 1900800, 2663424, 1749888, 1511424, 2344320, 2201472, 1983744 };
+    const int    n[7] = { 112, 36, 108, 180, 324, 504, 540 };
+    const int    g[7] = { 1781, 1191, 1758, 1911, 1116, 843, 540 };   // each grid reaches over the classes behind its home
+    std::vector<R> rc; std::vector<S> sg; size_t base = 0;
+    for (int i = 0; i < 7; ++i) { rc.push_back({ 512, g[i], B[i], base, 1 }); sg.push_back({ base, n[i], B[i] }); base += (size_t) n[i] * B[i]; }
+    const size_t last = sg[6].base;   // the tail area: the last class's last 163 blocks (as on that card)
+    poolx_bounds b;
+    b.tail_real = base; b.vol_lo = b.tail_end = last + (size_t) (540 - 163) * B[6]; b.room_lo = b.tail_real; b.ring_n = 8;
+    b.floor_end = last + (size_t) (540 - 163 - 2 * 64 - 4) * B[6];   // 8 chunks of 512 experts: 64 blocks of the last class, plus two blocks, on its edge
+    report("a whole record passes", poolx_bounds_check(rc, sg, b) == nullptr);
+    poolx_bounds x = b; x.floor_end = x.tail_end + B[6];
+    report("a floor behind the ring's end is refused", poolx_bounds_check(rc, sg, x) != nullptr);
+    x = b; x.vol_lo += B[6];
+    report("a ring that does not end where the tail area starts is refused", poolx_bounds_check(rc, sg, x) != nullptr);
+    x = b; x.floor_end += 4096;
+    report("a floor off its home's block edge is refused", poolx_bounds_check(rc, sg, x) != nullptr);
+    x = b; x.ring_n = 1;
+    report("a ring that holds less than one chunk of a layer of each class is refused (1 chunk: 512 blocks of the last class)", poolx_bounds_check(rc, sg, x) != nullptr);
+    x = b; x.room_lo = x.vol_lo - B[6];
+    report("CUDA's room in front of the tail area is refused", poolx_bounds_check(rc, sg, x) != nullptr);
+    // the tail-area shrink: the area's start moves up 60 blocks; the ring's end and every class's ring_hi follow from the record alone
+    x = b; x.vol_lo = x.tail_end = b.tail_end + 60 * B[6];
+    report("the shrink's record passes, the floor kept", poolx_bounds_check(rc, sg, x) == nullptr);
+    report("the last class's ring ends at the new start (377 -> 437 blocks)", poolx_bounds_ring_hi(rc[6], b) == 377 && poolx_bounds_ring_hi(rc[6], x) == 437);
+    report("a class whose grid ends in front of the tail area keeps its whole grid", poolx_bounds_ring_hi(rc[0], b) == 1781 && poolx_bounds_ring_hi(rc[0], x) == 1781);
+    report("the stream's upload start behind the floor is the floor's block", poolx_bounds_tail_lo(rc[6], b) == 540 - 163 - 2 * 64 - 4);
+    {   // a floor's trial is seen by its own thread only: another thread planning meanwhile reads the map's floor
+        struct P { size_t floor_end; } card { 1000 };
+        std::atomic<bool> go{false}, stop{false};
+        std::atomic<long> seen_trial{0}, reads{0};
+        std::thread other([&] { while (!go.load()) {} while (!stop.load()) { seen_trial += poolx_floor(card) != 1000; reads++; } });
+        poolx_floor_trial & t = t_poolx_trial;
+        t.ap[0] = &card; t.floor[0] = 500; t.n = 1;
+        go = true;
+        bool mine = true;
+        for (int i = 0; i < 200000; ++i) { mine = mine && poolx_floor(card) == 500; }
+        while (reads.load() < 1000) {}
+        stop = true; other.join();
+        t.n = 0;
+        report("a floor's trial: its thread reads the trial's floor", mine);
+        report("a floor's trial: another thread reads the map's floor throughout", seen_trial.load() == 0 && poolx_floor(card) == 1000);
+    }
+    R foreign = rc[6]; foreign.members = 0;
+    report("a class without a layer on the card has no upload start", poolx_bounds_tail_lo(foreign, b) == INT32_MAX);
+}
+
 // bug-log 38 (user 2026-12-07: "if mechanism for growing shrinking is not using single source of truth poolmap fix it", "moves changes that pool map doesnt know
 // about is big problem and shall not happen"): the KV zone had three writers (kv_layout, the retype, kv_tail_bind), each setting the place, the blocks and the
 // views by hand, and the map left out a zone of rings only. Now one writer (kv_zone_commit) and these rules: the map, the gate and kvz_bad see a ring-only zone;
@@ -2250,6 +2382,40 @@ static void test_regress_zone_one_writer() {
     report("after the move ends a copy is not covered", !rg.moving_covers(&k1, 150, 200));
 }
 
+static void test_gate_view() {
+    printf("Testing the gate's published view (the upload workers read it without a lock while the decode thread writes):\n");
+    struct P { size_t kv_start = 0, kv_fixed = 0, kv_h = 0, kv_row = 0, room_lo = 0, room_lo_want = 0, room_max = 0, tail_real = 0; };
+    P ap; ap.kv_start = 100; ap.kv_fixed = 10; ap.kv_h = 4; ap.kv_row = 5; ap.room_lo = ap.room_lo_want = 900; ap.room_max = 200; ap.tail_real = 1000;
+    poolx_gate_view g;
+    poolx_gate_publish(g, ap);
+    size_t rlo = 0, rhi = 0;
+    report("a copy in the zone is refused", poolx_gate_kind(poolx_gate_read(g), 110, 120, &rlo, &rhi) != nullptr && rlo == 100 && rhi == 130);
+    report("a copy between the zone and the room passes", poolx_gate_kind(poolx_gate_read(g), 200, 300, &rlo, &rhi) == nullptr);
+    ap.room_lo_want = 250;   // room_ask: CUDA asked for more, the room's blocks are refused before they change owner
+    report("an ask not published yet is not seen", poolx_gate_kind(poolx_gate_read(g), 260, 270, &rlo, &rhi) == nullptr);
+    poolx_gate_publish(g, ap);
+    report("a published ask is refused at once", poolx_gate_kind(poolx_gate_read(g), 260, 270, &rlo, &rhi) != nullptr && rlo == 250);
+    poolx_gate_view c = g;   // the pools' vector grows while it is built
+    report("a copied view reads the same", poolx_gate_read(c).room_lo_want == 250 && poolx_gate_read(c).kv_h == 4);
+    // a writer moves every field together (each record's fields are k-derived); a reader never sees fields of two records
+    auto rec = [](size_t k) { P q; q.kv_start = k; q.kv_fixed = k + 1; q.kv_h = k + 2; q.kv_row = k + 3; q.room_lo = k + 4; q.room_lo_want = k + 5; q.room_max = k + 6; q.tail_real = k + 7; return q; };
+    poolx_gate_publish(g, rec(999));   // the reader may start before the writer's first record: it reads this one
+    std::atomic<bool> stop{false};
+    std::atomic<long> mixed{0}, reads{0};
+    std::thread rd([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            const poolx_gate_snap r = poolx_gate_read(g);
+            const size_t k = r.kv_start;
+            if (r.kv_fixed != k + 1 || r.kv_h != k + 2 || r.kv_row != k + 3 || r.room_lo != k + 4 || r.room_lo_want != k + 5 || r.room_max != k + 6 || r.tail_real != k + 7) { mixed++; }
+            reads++;
+        }
+    });
+    for (size_t k = 1000; k < 201000; ++k) { poolx_gate_publish(g, rec(k)); }
+    while (reads.load() < 1000) { std::this_thread::yield(); }
+    stop = true; rd.join();
+    report("a reader never sees two records mixed", mixed.load() == 0);
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -2298,6 +2464,8 @@ int main(int argc, char ** argv) {
     test_regress_room_keeps_while_cache_free();
     test_regress_guard_owner();
     test_regress_zone_one_writer();
+    test_bounds_one_record();
+    test_gate_view();
     n_failed += test_ring_grows();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);

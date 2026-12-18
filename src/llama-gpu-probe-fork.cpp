@@ -135,6 +135,32 @@ double bulk_gbs(ggml_tensor * t, const void * src, int reps) {
     return best;
 }
 
+// the most a card's link takes (user 2026-12-16: "measure on load that maximizes bw", "we are finding what theoretical maximum is"): copy sizes of 1, 2, 8 and
+// 32 MB, 1, 4 or 16 in flight before one wait, each the best of 3; the best of all (single copies saturate at 16-32 MiB, 26.7 GB/s on PC1; small ones
+// queued deep may reach it too: the sweep decides). A copy's launch and wait cost a few us, so a small copy or one wait per copy
+// reads below the link; another program's traffic only lowers a reading. *chunk / *depth: the load that reached it (the all-cards window uses it)
+double max_gbs(ggml_tensor * t, const void * src, size_t * chunk = nullptr, int * depth = nullptr) {
+    ggml_backend_t be = backend_of(t);
+    if (!be) { return 0.0; }
+    const size_t n = ggml_nbytes(t);
+    double best = 0.0;
+    upload(be, t, src, n);   // warm-up: the first use of the host buffer by this card
+    for (size_t sz : { (size_t) 1 << 20, (size_t) 2 << 20, (size_t) 8 << 20, (size_t) 32 << 20 }) {
+        if (sz > n) { continue; }
+        for (int d : { 1, 4, 16 }) {
+            for (int r = 0; r < 3; ++r) {
+                const int64_t t0 = ggml_time_us();
+                for (int k = 0; k < d; ++k) { ggml_backend_tensor_set_async(be, t, (const char *) src + (k * sz) % (n - sz + 1), 0, sz); }
+                ggml_backend_synchronize(be);
+                const double gbs = (double) sz * d / 1e3 / (double) std::max<int64_t>(1, ggml_time_us() - t0);
+                if (gbs > best) { best = gbs; if (chunk) { *chunk = sz; } if (depth) { *depth = d; } }
+            }
+        }
+    }
+    ggml_backend_free(be);
+    return best;
+}
+
 double latency_us(ggml_tensor * t, const void * src) {
     std::vector<double> v;
     for (int i = 0; i < LAT_SAMPLES + 4; ++i) {
@@ -245,6 +271,8 @@ static std::map<ggml_backend_dev_t, early_rate> g_early_rate;   // llama_gpu_rat
 
 std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<ggml_backend_dev_t> & gpus, std::vector<std::vector<double>> * conc) {
     std::vector<llama_gpu_probe_fork_result> out(gpus.size());
+    std::vector<size_t> best_chunk(gpus.size(), PROBE_BYTES);   // the load that reached each card's maximum (max_gbs), used again with all cards at once
+    std::vector<int>    best_depth(gpus.size(), 1);
     // per card, alone: upload, latency, compute
     for (size_t i = 0; i < gpus.size(); ++i) {
         out[i].dev  = gpus[i];
@@ -255,7 +283,7 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
         ggml_tensor * big   = ggml_new_tensor_1d(c.ctx, GGML_TYPE_I8, (int64_t) PROBE_BYTES);
         ggml_tensor * small = ggml_new_tensor_1d(c.ctx, GGML_TYPE_I8, (int64_t) LAT_BYTES);
         if (c.alloc(gpus[i])) {
-            out[i].h2d_gbs = bulk_gbs(big, h.ptr, 2);
+            out[i].h2d_gbs = max_gbs(big, h.ptr, &best_chunk[i], &best_depth[i]);
             out[i].lat_us  = latency_us(small, h.ptr);
         }
     }
@@ -285,9 +313,14 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
     const size_t n = gpus.size();
     if (conc) { conc->assign((size_t) 1 << n, std::vector<double>(n, 0.0)); }
     for (unsigned mask = 1; mask < ((unsigned) 1 << n); ++mask) {
-        std::vector<double> rate(n, 0.0);
-        std::atomic<bool> go{false};
-        std::atomic<int>  ready{0};   // threads that finished their set-up and warm-up: the start is a real barrier, not a sleep
+        // CONC_ROUNDS rounds; in each, every member uploads copy after copy from a common start until the window closes, so the cards overlap for the whole
+        // window (one timed shot each let a card that finished first leave the others uploading alone, read as their shared rate: 113% of a reference,
+        // 2026-12-16). The round with the highest sum counts: other traffic only lowers it
+        constexpr int CONC_ROUNDS = 3;
+        constexpr int64_t CONC_WINDOW_US = 25000;
+        std::vector<double> rate(n, 0.0), cur(n, 0.0);
+        std::atomic<int>  ready{0}, round{-1}, finished{0};
+        std::atomic<bool> stop{false};
         int               want = 0;
         std::vector<std::thread> th;
         for (size_t i = 0; i < n; ++i) {
@@ -301,17 +334,37 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
                 ggml_backend_t be = ok ? backend_of(big) : nullptr;
                 if (ok) { upload(be, big, h.ptr, PROBE_BYTES); }   // warm-up
                 ready.fetch_add(1);   // (also when the allocation failed, so the barrier cannot hang)
-                if (!ok) { return; }
-                while (!go.load()) { std::this_thread::yield(); }
-                const int reps = 4;
-                const int64_t t0 = ggml_time_us();
-                upload(be, big, h.ptr, PROBE_BYTES, reps);
-                rate[i] = (double) PROBE_BYTES * reps / 1e3 / (double) std::max<int64_t>(1, ggml_time_us() - t0);
+                for (int r = 0; r < CONC_ROUNDS; ++r) {
+                    while (round.load() < r) { std::this_thread::yield(); }
+                    if (ok) {
+                        int64_t copies = 0;
+                        const int64_t t0 = ggml_time_us();
+                        const size_t sz = best_chunk[i]; const int d = best_depth[i];   // the card's own maximum load (max_gbs)
+                        while (!stop.load()) {
+                            for (int k = 0; k < d; ++k) { ggml_backend_tensor_set_async(be, big, (const char *) h.ptr + (k * sz) % (PROBE_BYTES - sz + 1), 0, sz); }
+                            ggml_backend_synchronize(be);
+                            copies += d;
+                        }
+                        cur[i] = (double) sz * (double) copies / 1e3 / (double) std::max<int64_t>(1, ggml_time_us() - t0);
+                    }
+                    finished.fetch_add(1);
+                }
                 if (be) { ggml_backend_free(be); }
             });
         }
         while (ready.load() < want) { std::this_thread::yield(); }
-        go.store(true);
+        double best_sum = -1.0;
+        for (int r = 0; r < CONC_ROUNDS; ++r) {
+            stop.store(false);
+            std::fill(cur.begin(), cur.end(), 0.0);
+            round.store(r);
+            std::this_thread::sleep_for(std::chrono::microseconds(CONC_WINDOW_US));
+            stop.store(true);
+            while (finished.load() < want * (r + 1)) { std::this_thread::yield(); }
+            double sum = 0.0;
+            for (double x : cur) { sum += x; }
+            if (sum > best_sum) { best_sum = sum; rate = cur; }
+        }
         for (auto & t : th) { t.join(); }
         if (conc) { (*conc)[mask] = rate; }
         if (mask == ((unsigned) 1 << n) - 1) { for (size_t i = 0; i < n; ++i) { out[i].h2d_conc_gbs = rate[i]; } }

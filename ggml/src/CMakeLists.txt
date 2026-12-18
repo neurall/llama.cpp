@@ -625,6 +625,47 @@ ggml_add_backend(Hexagon)
 ggml_add_backend(ZenDNN)
 ggml_add_backend(OPENVINO)
 
+# fork: `cmake --build BUILD --target ggml-cuda-kernel-files` (or ggml-hip-kernel-files): the kernel files of this tree beside the module
+# (kernels/nv|amd/<arch>/<source>, kernels.idx and kernels.keys, as the release ships them; only files whose key changed are compiled), by scripts/kernel-files.py.
+# With GGML_SHARED_KERNELS ON they are part of every build, for the module's architectures; the module loads them when present
+# (and of its own device code), else its embedded code
+if (GGML_SHARED_KERNELS AND (GGML_CUDA OR GGML_HIP))
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+else()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+endif()
+set(GGML_SHARED_KERNELS_REUSE "" CACHE STRING "folders holding a kernels/ directory (an unpacked release): kernel files of equal key are linked from there, not compiled")
+foreach (_ggml_kf_mod ggml-cuda ggml-hip)
+    if (TARGET ${_ggml_kf_mod} AND Python3_Interpreter_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py)
+        get_target_property(_ggml_kf_archs ${_ggml_kf_mod} GGML_KF_ARCHS)
+        if (_ggml_kf_archs)
+            set(_ggml_kf_all ALL)
+            set(_ggml_kf_arg --archs ${_ggml_kf_archs})
+            if (GGML_SHARED_KERNELS_REUSE)
+                list(APPEND _ggml_kf_arg --reuse ${GGML_SHARED_KERNELS_REUSE})
+            endif()
+        else()
+            set(_ggml_kf_all "")
+            set(_ggml_kf_arg "")
+        endif()
+        if (NOT TARGET ggml-kfile-check)   # the load check: every kernel name of the library in every architecture folder (no GPU, under a second)
+            add_executable(ggml-kfile-check ggml-cuda/kfile-check-fork.cpp)
+            target_compile_features(ggml-kfile-check PRIVATE cxx_std_17)
+        endif()
+        if (_ggml_kf_mod STREQUAL "ggml-cuda")
+            set(_ggml_kf_kind nv)
+        else()
+            set(_ggml_kf_kind amd)
+        endif()
+        add_custom_target(${_ggml_kf_mod}-kernel-files ${_ggml_kf_all}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/kernel-files.py ${CMAKE_BINARY_DIR} $<TARGET_FILE_DIR:${_ggml_kf_mod}> ${_ggml_kf_arg}
+            COMMAND $<TARGET_FILE:ggml-kfile-check> $<TARGET_FILE:${_ggml_kf_mod}> $<TARGET_FILE_DIR:${_ggml_kf_mod}>/kernels/${_ggml_kf_kind}
+            DEPENDS ${_ggml_kf_mod} ggml-kfile-check
+            USES_TERMINAL
+            COMMENT "Kernel files of ${_ggml_kf_mod}")
+    endif()
+endforeach()
+
 foreach (target ggml-base ggml)
     target_include_directories(${target} PUBLIC    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include> $<INSTALL_INTERFACE:include>)
     target_compile_features   (${target} PRIVATE c_std_11 cxx_std_17) # don't bump

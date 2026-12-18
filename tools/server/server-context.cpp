@@ -1787,6 +1787,7 @@ private:
         if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) {
             SRV_TRC("%s", "speculative decoding will use checkpoints\n");
         }
+        { void common_context_preheat_fork(llama_context *); common_context_preheat_fork(ctx_tgt); }   // fork: common.cpp, the shapes' kernels before request 1
 
         // setup slots
         SRV_INF("initializing, n_slots = %d, n_ctx_slot = %d, kv_unified = '%s'\n",

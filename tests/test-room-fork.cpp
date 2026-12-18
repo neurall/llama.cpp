@@ -9,6 +9,7 @@
 #include "../src/llama-room-fork.h"
 
 #include <cstdio>
+#include <thread>
 
 static const size_t MiB       = (size_t) 1 << 20;
 static const size_t B         = (size_t) (2.43 * MiB);
@@ -51,6 +52,103 @@ int main() {
     check(lo_of(vol_lo, false, room_max / 2) == vol_lo, "a larger room than asked stays (the room only grows here)");
     check(lo_of(tail_real, false, 0) == tail_real, "no room on the card (no VMM, --moe room=0): nothing changes");
 
+    {   // the tail area after the preheat
+        const size_t MiB = (size_t) 1 << 20, st = B;
+        const size_t a = room_area_after_preheat(38 * MiB, 20 * MiB, 961 * MiB, st);
+        check(a >= 58 * MiB && a < 58 * MiB + st && a % st == 0, "preheat: held 38 + largest first run 20 MiB, in whole blocks");
+        check(room_area_after_preheat(38 * MiB, 0, 961 * MiB, st) == poolx_up(38 * MiB + st, st), "preheat: no growth measured: one block of headroom");
+        check(room_area_after_preheat(900 * MiB, 200 * MiB, 961 * MiB, st) == 961 * MiB, "preheat: never more than the probe's area");
+        check(room_area_after_preheat(38 * MiB, 20 * MiB, 961 * MiB, 0) == 961 * MiB, "preheat: no blocks: the area stays");
+    }
+    {   // the preheat's sizes
+        check(room_least_prompt_n() == 129 && poolx_room_class(room_least_prompt_n()) == 256, "preheat: the least prompt shape is 129 tokens (class 256)");
+        const std::vector<int32_t> a = room_preheat_sizes(512), b = room_preheat_sizes(128);
+        check(a.size() == 5 && a[0] == 129 && a[1] == 129 && a.back() == 1, "preheat: the prompt shape twice, ends on a decode call");
+        check(b.size() == 3 && b[0] == 2, "preheat: a micro-batch under the prompt shape: decode shapes only");
+        std::vector<poolx_room_lent> pend; std::vector<int64_t> seen, ran;
+        std::vector<int32_t> calls = { 2 };   // the probe decode (common_context_can_seq_rm) ran 2 tokens once before the preheat
+        calls.insert(calls.end(), a.begin(), a.end());
+        for (int32_t n : calls) { const int64_t c = poolx_room_class(n); if (std::find(seen.begin(), seen.end(), c) == seen.end() && std::none_of(pend.begin(), pend.end(), [&](const poolx_room_lent & q) { return q.cls == c; })) { pend.push_back({ c, 0 }); } ran = { c }; poolx_room_after_call(pend, seen, ran); }
+        check(pend.empty() && seen.size() == 3, "preheat: every class seen, nothing pending after it");
+        std::vector<int64_t> pre;
+        for (int32_t n : a) { if (std::find(pre.begin(), pre.end(), poolx_room_class(n)) == pre.end()) { pre.push_back(poolx_room_class(n)); } }
+        check(room_preheat_ready(pre, seen), "preheat: ready once its classes are seen");
+        pend.push_back({ 4, 1 });   // the 4-token call each request makes, seen only after request 2
+        check(room_preheat_ready(pre, seen), "preheat: a class met later does not hold the shrink back");
+        check(!room_preheat_ready(pre, { 1, 2 }) && !room_preheat_ready({}, seen), "preheat: not ready before the prompt class is seen, nor without a preheat");
+    }
+    {   // the RAM pool's size owner (rp_owner): a grow thread against a give, many interleavings
+        int both = 0, during = 0, early = 0;
+        for (int it = 0; it < 2000; ++it) {
+            rp_owner o;
+            std::atomic<bool> pinning{false};
+            bool pinned = false, cancelled = false;
+            rp_owner_grow_start(o, 1 << 20);
+            std::thread grow([&] {
+                for (int i = 0; i < it % 7; ++i) { std::this_thread::yield(); }   // the room wait, of varying length
+                std::unique_lock<std::mutex> lk;
+                if (rp_owner_grow_pin(o, lk) > 0) {
+                    pinned = true; pinning.store(true);
+                    for (int i = 0; i < it % 5; ++i) { std::this_thread::yield(); }   // the pinning
+                    pinning.store(false);
+                }
+                rp_owner_grow_end(o, lk);
+            });
+            for (int i = 0; i < it % 3; ++i) { std::this_thread::yield(); }
+            {
+                std::unique_lock<std::mutex> lk = rp_owner_take(o, &cancelled);
+                during += pinning.load();   // the give holds the owner: no grow pins beside it
+            }
+            rp_owner_join(o);
+            early += o.growing.load();
+            grow.join();
+            both += pinned && cancelled;   // neither is allowed: a give after the grow ended finds nothing to cancel
+        }
+        check(both == 0, "rp_owner: a grow that pinned was never also cancelled");
+        check(during == 0, "rp_owner: a give never runs while a grow pins");
+        check(early == 0, "rp_owner: join returns only after the grow ended");
+        {   // a grow in steps: a give comes in between two chunks, never during one, and the grow pins nothing after it
+            int during_step = 0, after_give = 0, gives_between = 0;
+            for (int it = 0; it < 500; ++it) {
+                rp_owner o;
+                rp_owner_grow_start(o, 8);   // eight chunks of 1
+                std::atomic<bool> pinning{false}, gave{false};
+                std::thread grow([&] {
+                    std::unique_lock<std::mutex> lk;
+                    for (;;) {
+                        if (rp_owner_grow_pin(o, lk) == 0) { break; }
+                        pinning = true;
+                        if (gave.load()) { after_give++; }
+                        for (int i = 0; i < 1 + it % 3; ++i) { std::this_thread::yield(); }
+                        pinning = false;
+                        rp_owner_grow_took(o, lk, 1);
+                    }
+                    rp_owner_grow_end(o, lk);
+                });
+                for (int i = 0; i < it % 11; ++i) { std::this_thread::yield(); }
+                {
+                    bool c = false;
+                    auto lk = rp_owner_take(o, &c);
+                    during_step += pinning.load();
+                    gives_between += c;
+                    gave = true;
+                }
+                rp_owner_join(o);
+                grow.join();
+            }
+            check(during_step == 0, "rp_owner: a give never runs during a grow's step");
+            check(after_give == 0, "rp_owner: after a give the grow pins no further step");
+            check(gives_between > 0, "rp_owner: a give gets in between the steps (it waits one chunk, not the whole grow)");
+        }
+        rp_owner o;
+        check(rp_owner_grow_start(o, 1) && !rp_owner_grow_start(o, 1), "rp_owner: one grow thread at a time");
+        bool c = false;
+        { auto lk = rp_owner_take(o, &c); }
+        std::unique_lock<std::mutex> lk;
+        check(c && rp_owner_grow_pin(o, lk) == 0, "rp_owner: a grow waiting for room when a give comes pins nothing");
+        rp_owner_grow_end(o, lk);
+        check(!o.growing.load() && rp_owner_grow_start(o, 1), "rp_owner: after its end a new grow may start");
+    }
     fprintf(stderr, "rule:\n");
     const int n_new = failed(start_rule, plan_rule);
     fprintf(stderr, "old order (the pins' share at the start, the room grew after the plan):\n");

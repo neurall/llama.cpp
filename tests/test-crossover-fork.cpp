@@ -6,8 +6,10 @@
 // build: cmake --build <dir> --target test-crossover-fork;  run: ctest -R test-crossover-fork
 // standalone: g++ -std=c++17 -O2 tests/test-crossover-fork.cpp -o /tmp/test-crossover-fork && /tmp/test-crossover-fork
 #include "../src/llama-estimate-fork.h"   // pp_path_rules, pp_pick (X2, X3); llama-rls-fork.h with it (dsf_pick: X4)
-#include "../src/llama-splitplan-fork.h" // dsplit_xtrial_start, dsplit_xtrial_verdict (X5)
+#include "../src/llama-splitplan-fork.h"
+static inline bool force_window_in(double from, double to, double n) { return (from <= 0.0 || n >= from) && (to <= 0.0 || n <= to); }   // copy of llama-dsplit-fork.h (that header pulls libllama) // dsplit_xtrial_start, dsplit_xtrial_verdict (X5)
 
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -285,10 +287,20 @@ static void x23_sims() {
 struct x5_case { const char * name; double v0, gain; };   // the dense split alone (us/token); the experts pass at the even share: v0 x (1 - gain)
 
 static void x5_sims() {
-    const double T = 13782, xw0 = 3065, extra = 2563, ev = 0.5;
+    const double T = 13782, xw0 = 3065, extra = 2563, ev = 0.5, least = dsplit_least_share(512);   // Qwen3.8-Flash-Next: 512 experts a layer (gguf expert_count); equal cards: saved = extra
     {   // (c) on the verdict alone: an experts pass never timed (0) is never judged faster
-        const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 0.3 }, [] { return std::vector<double>{ 0.5, 0.5 }; });
+        const dsplit_xverdict vd = dsplit_xtrial_verdict(0.0, 353.1, { 0.5 }, { 1000.0 }, { 2563.0 }, 2563.0, 1.0 / 512, 0.006, [] { return std::vector<double>{ 0.5, 0.5 }; });
         check("X5 (c) an experts pass that was never timed is not judged faster", !vd.better && !vd.more, vd.f[0]);
+    }
+    {   // (d) the reference before the experts pass decides alone (dsplit_xtrial_ref_decides), from the logged inputs
+        // GLM-5.3 12k on planner_splitidle2: one pass a call from 0 cells (corr 0), experts 782.0 against 982.7 us/token: judged without a reference pass
+        check("X5 (d) GLM-5.3 12k one pass a call: the earlier reference decides", dsplit_xtrial_ref_decides(782.0, 982.7, 0.0, 0.006), 0.0);
+        // GLM 3.0 64k (2026-11-07): 1205 against a 1197 reference from an earlier context; a correction of 30 us/token could flip it: a reference pass is needed
+        check("X5 (d) a gap smaller than the context correction needs its own reference pass", !dsplit_xtrial_ref_decides(1205.0, 1197.0, 30.0, 0.006), 0.0);
+        check("X5 (d) a gap larger than the correction decides", dsplit_xtrial_ref_decides(1173.0, 1415.0, -60.0, 0.006), 0.0);
+        check("X5 (d) no measured reference never decides", !dsplit_xtrial_ref_decides(782.0, 0.0, 0.0, 0.006), 0.0);
+        check("X5 (d) noise not measured yet: never decides without its reference pass", !dsplit_xtrial_ref_decides(782.0, 982.7, 0.0, -1.0), 0.0);
+        check("X5 (d) a gap inside the measured noise needs its reference pass", !dsplit_xtrial_ref_decides(1000.0, 1010.0, 0.0, 0.02), 0.0);
     }
     const x5_case cases[] = {
         { "Qwen3.8 IQ4_XS 13782 as logged (the experts 2.8% faster)", 353.1, 1 - 343.1 / 353.1 },
@@ -306,6 +318,7 @@ static void x5_sims() {
             int phase = 2, wait = 1, first_verdict = -1;
             double ref_v = 0.0, exp_v = 0.0, f = 0.0, late = 0.0, last_v = 0.0, last_fh = 0.0;
             std::vector<double> exp_f, exp_idle;
+            dsplit_noise nz;   // the engine's estimator, fed every pass of the dense split alone as dsplit_expert_trial_impl does (one context: no correction)
             bool tried = false;
             std::string seq;
             for (int p = 0; p < NP; ++p) {
@@ -313,10 +326,11 @@ static void x5_sims() {
                 const double idle = fh > 0 ? 0.63 * std::max(0.0, 1 - fh / ev) : xw0 / (T * k.v0 / 1e3);
                 if (p >= NP - 16) { late += v_of(fh) / 16; }
                 seq += fh <= 0 ? '0' : fh >= ev - 1e-9 ? 'E' : 'e';
+                if (fh <= 0) { dsplit_noise_add(nz, v, -1.0, 0.0); }
                 if (fh <= 0 && phase == 5) {   // the pair's reference pass: the verdict on the experts pass before it
                     ref_v = v;
                     bad_pair += !(last_fh > 0 && exp_v == last_v && exp_v > 0);   // (c): both passes of the pair timed, the experts pass right before
-                    const dsplit_xverdict vd = dsplit_xtrial_verdict(exp_v, ref_v, exp_f, exp_idle, [&] { return std::vector<double>{ ev, 1 - ev }; });
+                    const dsplit_xverdict vd = dsplit_xtrial_verdict(exp_v, ref_v, exp_f, exp_idle, { extra }, extra, least, dsplit_noise_of(nz), [&] { return std::vector<double>{ ev, 1 - ev }; });
                     phase = vd.phase; if (vd.wait >= 0) { wait = vd.wait; }
                     f = vd.f[0];
                     if (first_verdict < 0) { first_verdict = p; }
@@ -324,15 +338,12 @@ static void x5_sims() {
                     ref_v = ref_v > 0 && phase == 2 ? 0.5 * (ref_v + v) : v;
                     phase = 2;
                     if (--wait <= 0) {
-                        if (idle * span < 0.05 * span) { wait = 8; }
-                        else {
-                            bool capped = false;
-                            const double st = dsplit_xtrial_start(idle * span, extra, ev, &capped);
-                            if (st < 0.02) { wait = 8; } else { f = st; phase = 1; tried = true; }
-                        }
+                        bool capped = false;
+                        const double st = dsplit_xtrial_start(dsplit_xshares_balance({ idle * span }, { extra }, extra)[0], ev, &capped);
+                        if (st < least) { wait = 8; } else { f = st; phase = 1; tried = true; }
                     }
                 } else if (!(phase == 3 && --wait > 0)) {   // an experts pass: judged at the reference pass after it (settled shares: every 8th)
-                    exp_v = v; exp_f = { fh }; exp_idle = { idle };
+                    exp_v = v; exp_f = { fh }; exp_idle = { idle * span };
                     f = 0.0; phase = 5;
                 }
                 last_v = v; last_fh = fh;
@@ -362,6 +373,94 @@ static void teach_rule() {
 }
 
 int main() {
+    {   // the force window: a forced option holds only for calls of from..to tokens (0: no bound)
+        const bool ok = force_window_in(0, 0, 5) && force_window_in(1000, 0, 4000) && !force_window_in(1000, 0, 999) && force_window_in(1000, 8000, 8000) &&
+                        !force_window_in(1000, 8000, 8001) && force_window_in(0, 500, 34);
+        if (!ok) { fprintf(stderr, "FAIL force window bounds\n"); return 1; }
+        printf("ok: force window from..to\n");
+    }
+
+    {   // the helper's idle time where hand-offs go through host memory: GLM 30k, pass 83680 ms, kernels 53895, upload wait 0 (stall 29785)
+        const double idle = dsplit_idle_ms(83680.0, 53895.0, 0.0);
+        bool capped = false;
+        const double st = dsplit_xtrial_start(dsplit_xshares_balance({ idle }, { 18796.0 }, 18796.0)[0], 0.5, &capped);   // all experts at its speed would add about the expert card's 18.8 s
+        if (!(st >= dsplit_least_share(256))) { fprintf(stderr, "FAIL idle %.0f start %.2f: the trial must start\n", idle, st); return 1; }
+        if (dsplit_idle_ms(1000.0, 900.0, 200.0) != 0.0) { fprintf(stderr, "FAIL idle never negative\n"); return 1; }
+        if (dsplit_idle_ms(0.0, 900.0, 0.0) != -1.0 || dsplit_idle_ms(1000.0, 0.0, 0.0) != -1.0) { fprintf(stderr, "FAIL a pass with no timing: idle not measured (-1), not 0 or the whole pass\n"); return 1; }
+        bool c2 = false;
+        if (dsplit_xtrial_start(dsplit_xshares_balance({ -1.0 }, { 18796.0 }, 18796.0)[0], 0.5, &c2) != 0.0) { fprintf(stderr, "FAIL no start on an unmeasured idle\n"); return 1; }
+        // GLM 30k: the start share against the least share of a 256-expert model (one expert of a layer), the derived gate that replaced 2%
+        if (!(st >= dsplit_least_share(256)) || dsplit_least_share(0) != 0.0) { fprintf(stderr, "FAIL least share\n"); return 1; }
+        {   // the balance: every helper given a share ends with the expert card (idle_i - f_i extra_i = saved x sum f); one helper on an equal card is the old idle / (2 extra)
+            const std::vector<double> one = dsplit_xshares_balance({ 3065.0 }, { 2563.0 }, 2563.0);
+            if (std::fabs(one[0] - 3065.0 / (2 * 2563.0)) > 1e-12) { fprintf(stderr, "FAIL one equal helper %.4f\n", one[0]); return 1; }
+            const std::vector<double> idle3 = { 4000.0, 1500.0, 100.0 }, extra3 = { 3000.0, 6000.0, 2000.0 };
+            const double sv = 2500.0;
+            const std::vector<double> f3 = dsplit_xshares_balance(idle3, extra3, sv);
+            double S = 0.0; for (double v : f3) { S += v; }
+            for (size_t i = 0; i < 3; ++i) {
+                if (f3[i] < 0.0) { fprintf(stderr, "FAIL negative share\n"); return 1; }
+                // a helper with a share ends with the expert card; one without could not pay its part (its idle is under the expert card's saving)
+                if (f3[i] > 0.0 ? std::fabs(idle3[i] - f3[i] * extra3[i] - sv * S) > 1e-6 : idle3[i] > sv * S + 1e-6) { fprintf(stderr, "FAIL helper %zu not balanced\n", i); return 1; }
+            }
+            if (f3[2] != 0.0) { fprintf(stderr, "FAIL the helper with 100 ms idle gets no share\n"); return 1; }
+            printf("ok: balanced shares %.3f %.3f %.3f\n", f3[0], f3[1], f3[2]);
+        }
+        {   // the noise estimator: mean relative difference of consecutive passes, taken to the same context; unknown until two passes
+            dsplit_noise z;
+            if (dsplit_noise_of(z) >= 0.0) { fprintf(stderr, "FAIL noise known before any pass\n"); return 1; }
+            dsplit_noise_add(z, 1000.0, 1000.0, 0.01);
+            if (dsplit_noise_of(z) >= 0.0) { fprintf(stderr, "FAIL noise known after one pass\n"); return 1; }
+            dsplit_noise_add(z, 1030.0, 3000.0, 0.01);   // 2000 cells later at 0.01 us per token and cell: 1020 expected, 1030 measured
+            if (std::fabs(dsplit_noise_of(z) - 10.0 / 1030.0) > 1e-12) { fprintf(stderr, "FAIL noise %.5f\n", dsplit_noise_of(z)); return 1; }
+            printf("ok: dense-split noise from consecutive passes at one context (%.2f%%)\n", 100.0 * dsplit_noise_of(z));
+        }
+        {   // the attention slope from the dense split's own passes (dsplit_att), on the logged passes of Qwen3.6 60k request 1 (planner_ppdi, 2026-12-15):
+            // the dense split alone, 5 passes of 5728 tokens and one of 5664, at 4823 5044 4894 4466 4222 3601 t/s. The trial read 0 there, as in all 870
+            // pair verdicts of the logs of 2026-12-12..15.
+            dsplit_att a;
+            const double tps[6] = { 4823, 5044, 4894, 4466, 4222, 3601 };
+            const int64_t T[6] = { 5728, 5728, 5728, 5728, 5728, 5664 };
+            double pos = 0.0, sxy = 0.0, sxx = 0.0, pv = 0.0, pc = -1.0;
+            for (int i = 0; i < 6; ++i) {
+                const double v = 1e6 / tps[i], cm = pos + 0.5 * (double) T[i];
+                dsplit_att_add(a, v, cm, T[i]);
+                if (i == 0 && dsplit_att_of(a) >= 0.0) { fprintf(stderr, "FAIL attention slope known after one pass\n"); return 1; }
+                if (pc >= 0.0) { sxy += (cm - pc) * (v - pv); sxx += (cm - pc) * (cm - pc); }
+                pv = v; pc = cm; pos += (double) T[i];
+            }
+            const double s = dsplit_att_of(a);
+            if (std::fabs(s - sxy / sxx) > 1e-12 || s < 0.002 || s > 0.003) { fprintf(stderr, "FAIL attention slope %.6f (closed form %.6f)\n", s, sxy / sxx); return 1; }
+            dsplit_att_add(a, 150.0, 2864.0, 5728);   // a new request (fewer cells) on another level: no pair
+            dsplit_att_add(a, 120.0, 8592.0, 64);     // a pass of another size class: no pair
+            if (dsplit_att_of(a) != s) { fprintf(stderr, "FAIL a new request or another pass size moved the slope\n"); return 1; }
+            dsplit_att a2;
+            dsplit_att_add(a2, 210.0, 2864.0, 5728); dsplit_att_add(a2, 200.0, 8592.0, 5728);   // a cold first pass slower than the next
+            if (dsplit_att_of(a2) != 0.0) { fprintf(stderr, "FAIL a falling trend gives %.6f, not 0\n", dsplit_att_of(a2)); return 1; }
+            // the verdict it changes: an experts pass one pass (5728 cells) after its reference, 3% faster than the dense split alone would be there
+            const double ref = 1e6 / tps[0], aged = ref + s * 5728.0, exp_v = 0.97 * aged;
+            const auto ev2 = [] { return std::vector<double>{ 0.5, 0.5 }; };
+            const dsplit_xverdict v0 = dsplit_xtrial_verdict(exp_v, ref,  { 0.25 }, { -1.0 }, { 100.0 }, 50.0, 0.01, 0.01, ev2);   // slope 0: the young reference
+            const dsplit_xverdict v1 = dsplit_xtrial_verdict(exp_v, aged, { 0.25 }, { -1.0 }, { 100.0 }, 50.0, 0.01, 0.01, ev2);
+            if (v0.better || !v1.better) { fprintf(stderr, "FAIL verdicts: young reference %d, aged %d\n", (int) v0.better, (int) v1.better); return 1; }
+            printf("ok: attention %.5f us per token and cell from the dense split's own passes; a 3%% faster experts pass a pass later is faster only against the aged reference\n", s);
+        }
+        {   // a layer-major step is no pass of the split planner (dsf_lm_step), on the logged Qwen-Next IQ4_XS 17.6k layer-major call (planner_guardpass,
+            // 2026-12-15): 48 layers, a group of one layer at a time, then the last group to the end (window hi -1, read as n). The whole model and its default
+            // window are a pass; every group, the last one, and a half of a layer (phase 1 attention, 2 FFN) over the whole model are steps
+            const int n = 48, big = INT_MAX;
+            if (dsf_lm_step(0, n, n, 0) || dsf_lm_step(0, big, big, 0)) { fprintf(stderr, "FAIL the whole model read as a layer-major step\n"); return 1; }
+            for (int il = 0; il < n; ++il) {   // read as the engine reads it (llama_lm_window_fork over INT_MAX layers): the last group's hi -1 reads INT_MAX
+                const int hi = il + 1 == n ? big : il + 1;
+                if (!dsf_lm_step(il, hi, big, 0)) { fprintf(stderr, "FAIL group [%d, %d) read as a pass\n", il, hi); return 1; }
+            }
+            if (!dsf_lm_step(47, big, big, 0)) { fprintf(stderr, "FAIL the last group read as a pass\n"); return 1; }
+            if (!dsf_lm_step(0, big, big, 1) || !dsf_lm_step(0, big, big, 2)) { fprintf(stderr, "FAIL a layer's half over the whole window read as a pass\n"); return 1; }
+            printf("ok: layer-major steps (48 groups, the last one, the halves) are no split passes; the whole model is\n");
+        }
+        printf("ok: helper idle from the pass less kernels and upload waits (%.0f ms, start %.0f%%)\n", idle, 100.0 * st);
+    }
+
     teach_rule();
     x23_replays();
     x23_sims();

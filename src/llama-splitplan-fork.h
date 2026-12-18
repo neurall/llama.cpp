@@ -304,6 +304,117 @@ static inline dsxn_out dsxn_plan(const dsxn_in & in) {
     return o;
 }
 
+// The dense split plus experts on the helpers (prefill mode "dense split + experts", user 2026-12-15: "have ds+moes as sep strategy to ds"). fx: each card's share
+// of every layer's experts (the expert card's is 1 - the helpers'). Per layer the dense parts run as in dsxn_layer_us; then every card with a share computes it:
+// its compute at its speed, plus (a helper) the other ranges' hidden states in and their expert sums back over its link; its uploads run ahead.
+static inline double dsxn_layer_x_us(const dsxn_in & in, int il, const std::vector<double> & s, const std::vector<double> & f, const std::vector<double> & fx) {
+    if (in.E[il] <= 0.0) { return dsxn_layer_us(in, il, s, f); }
+    const double T  = (double) in.T;
+    const double cb = in.c_base * T * in.w[il] / in.w_sum;
+    const double Dm = cb * (1.0 - in.xf[il]), Da = in.att_tok * in.att_w[il] * T, X = cb * in.xf[il];
+    const bool   blk = in.xb_a > 0.0 || in.xb_b > 0.0;
+    double front = 0.0, serial = 0.0;
+    for (int i = 0; i < (int) s.size(); ++i) {
+        if (s[i] <= 0.0) { continue; }
+        double t = s[i] * (Dm + Da * f[i]) / std::max(1e-9, in.rel[i]);
+        if (in.kv_b[il] > 0.0 && in.lcard[il] != i) {
+            if (blk) { serial += in.xb_a + in.kv_b[il] * in.xb_b; } else { t += in.kv_b[il] / (std::min(in.B[i], in.lB[il]) * 1e3); }
+        }
+        if (i != in.x) {
+            const double by = s[i] * T * (in.b_in + in.b_out);
+            if (blk) { serial += 2.0 * in.xb_a + by * in.xb_b; } else { t += by / (std::min(in.B[i], in.B[in.x]) * 1e3); }
+        }
+        front = std::max(front, t);
+    }
+    double end = 0.0, up_all = 0.0, chain_max = 0.0;
+    for (int i = 0; i < (int) fx.size() && i < (int) in.rel.size(); ++i) {
+        if (fx[i] <= 0.0) { continue; }
+        double chain = fx[i] * X / std::max(1e-9, in.rel[i]);
+        if (i != in.x) {   // the other ranges' hidden states to this helper and its expert sums back
+            const double by = (1.0 - (i < (int) s.size() ? s[i] : 0.0)) * T * (in.b_in + in.b_out);
+            if (blk) { serial += 2.0 * in.xb_a + by * in.xb_b; } else { chain += by / (std::min(in.B[i], in.B[in.x]) * 1e3); }
+        }
+        const double up = fx[i] * in.E[il] * (1.0 - in.held[i][il]) / (in.B[i] * 1e3);
+        up_all += up; chain_max = std::max(chain_max, chain);
+        end = std::max(end, std::max(front + chain, up));
+    }
+    return blk ? front + chain_max + up_all + serial : end;
+}
+// The experts' shares of the cards for "dense split + experts": every card's expert chain ends together, a card's time for all the experts being the larger of
+// its compute (X / rel) and its uploads (the bytes it does not hold over its link), summed over the expert layers. Out: fx per card, summing to 1.
+static inline std::vector<double> dsxn_expert_shares(const dsxn_in & in) {
+    const int n = (int) in.rel.size();
+    std::vector<double> t(n, 0.0), fx(n, 0.0);
+    for (int il = 0; il < in.L; ++il) {
+        if (in.E[il] <= 0.0) { continue; }
+        const double X = in.c_base * (double) in.T * in.w[il] / in.w_sum * in.xf[il];
+        for (int i = 0; i < n; ++i) { t[i] += std::max(X / std::max(1e-9, in.rel[i]), in.E[il] * (1.0 - in.held[i][il]) / (in.B[i] * 1e3)); }
+    }
+    double inv = 0.0;
+    for (int i = 0; i < n; ++i) { if (t[i] > 0.0) { inv += 1.0 / t[i]; } }
+    for (int i = 0; i < n; ++i) { fx[i] = t[i] > 0.0 && inv > 0.0 ? 1.0 / t[i] / inv : 0.0; }
+    return fx;
+}
+// the pass with the dense split's shares s and the experts at fx
+static inline double dsxn_split_x_us(const dsxn_in & in, const std::vector<double> & s, const std::vector<double> & fx) {
+    const std::vector<double> f = dsxn_att_pos(in, s);
+    double t = 0.0;
+    for (int il = 0; il < in.L; ++il) { t += dsxn_layer_x_us(in, il, s, f, fx); }
+    return t;
+}
+
+// "dense split + experts by whole layers" (user 2026-12-15: "based on layer to prevent crosscard delay"): two cards, helper 0 takes every expert of K MoE layers,
+// the expert card the rest, so no layer sums experts across cards. The layers go in the order of what the helper holds of them (most first: no uploads for
+// those); K is the prefix length with the least pass time. K = 0 is the dense split alone, so t is never above it. Out: t (us), K, order (MoE layers, held first).
+struct dsxn_layers_out { double t = 0.0; int K = 0; std::vector<int> order; };
+static inline dsxn_layers_out dsxn_split_layers_us(const dsxn_in & in, const std::vector<double> & s) {
+    dsxn_layers_out o;
+    const std::vector<double> f = dsxn_att_pos(in, s);
+    std::vector<double> alone(in.L, 0.0), gain(in.L, 0.0);
+    for (int il = 0; il < in.L; ++il) { alone[il] = dsxn_layer_us(in, il, s, f); o.t += alone[il]; }
+    if (in.rel.size() != 2 || in.x != 1) { return o; }
+    const std::vector<double> fx = { 1.0, 0.0 };
+    for (int il = 0; il < in.L; ++il) {
+        if (in.E[il] <= 0.0) { continue; }
+        o.order.push_back(il);
+        gain[il] = dsxn_layer_x_us(in, il, s, f, fx) - alone[il];
+    }
+    std::stable_sort(o.order.begin(), o.order.end(), [&](int a, int b) { return in.held[0][a] != in.held[0][b] ? in.held[0][a] > in.held[0][b] : gain[a] < gain[b]; });
+    double t = o.t, best = o.t;
+    for (int k = 0; k < (int) o.order.size(); ++k) {
+        t += gain[o.order[k]];
+        if (t < best) { best = t; o.K = k + 1; }
+    }
+    o.t = best;
+    return o;
+}
+
+// Which split mode a call runs (the combinations of the dense split with experts on the helpers, user 2026-12-15): mode 0 the dense split alone, then each
+// "dense split + experts" variant. m[k], v[k]: each mode's model mean and variance for the pass (us, m < 0: that model has no sample); r[k]: the plan's ratio
+// of mode k's modelled pass to mode 0's (r[0] = 1, <= 0: not modelled); ok[k]: mode k may be picked. A mode never measured is priced from a measured one
+// times the ratio of the two (the plan is trusted for ratios, never for sizes); with nothing measured the ratios alone pick. Out: the mode and every mode's mean.
+struct dsf_xmode { int mode = 0; std::vector<double> mu, v; };
+static inline dsf_xmode dsf_split_mode(const std::vector<double> & m, const std::vector<double> & v, const std::vector<double> & r, const std::vector<bool> & ok) {
+    dsf_xmode o;
+    const size_t n = m.size();
+    o.mu.assign(n, -1.0); o.v.assign(n, 0.0);
+    int ref = -1;   // the measured mode the others are priced from: mode 0 when measured, else the first measured one with a ratio
+    for (size_t k = 0; k < n && ref < 0; ++k) { if (m[k] >= 0.0 && (k == 0 || r[k] > 0.0)) { ref = (int) k; } }
+    for (size_t k = 0; k < n; ++k) {
+        if (m[k] >= 0.0) { o.mu[k] = m[k]; o.v[k] = v[k]; continue; }
+        if (ref >= 0 && r[k] > 0.0 && r[ref] > 0.0) { const double q = r[k] / r[ref]; o.mu[k] = m[ref] * q; o.v[k] = v[ref] * q * q; }
+    }
+    bool any = false;
+    for (size_t k = 0; k < n; ++k) { any = any || m[k] >= 0.0; }
+    double best = 1e300;
+    for (size_t k = 0; k < n; ++k) {
+        if (k > 0 && !ok[k]) { continue; }
+        const double score = any ? o.mu[k] : (r[k] > 0.0 ? r[k] : -1.0);   // nothing measured: the ratios
+        if (score > 0.0 && score < best) { best = score; o.mode = (int) k; }
+    }
+    return o;
+}
+
 // May the dense split take a prompt call from its one-card path? With --moe staging=0 only a call that streams into the cache's blocks (stream, mix, layer parallel,
 // a prediction): the split's expert card reads that stream. A chain or decode chain call has none, and its experts were plain graph inputs, every expert of every
 // layer copied when its layer came up (Qwen3.8 IQ3_S 2442 tokens, 2 x 3090, 2026-11-14: 50 GB at 15.9 GB/s, 3.0 s against the chain's 2.45). Staged: any call.
@@ -353,28 +464,120 @@ inline std::string dsplit_card_key(const std::string & backend, const std::strin
 // The experts-on-the-helpers trial's two decisions (dsplit_expert_trial_impl, llama-dsplit-fork.cpp), pure so tests/test-crossover-fork.cpp runs them (X5).
 // The start of helper i's expert share: half its idle time xw over extra, what all the experts would add to its chain (the other half stays, the chain must
 // not become the long pole), at most its even share ev (0: none known; capped: it was). The try is made where one helper's start is 2% or more.
-static inline double dsplit_xtrial_start(double xw, double extra, double ev, bool * capped) {
-    double f = extra > 0.0 ? std::min(1.0, 0.5 * xw / extra) : 0.0;
-    *capped = ev > 0.0 && f > ev;
-    if (*capped) { f = ev; }
+// A helper's idle time in a measured split pass: the pass less its kernels and its waits for its own uploads. Was its wait in front of splits that read
+// another GPU's tensor only; where the hand-offs go through host memory (no peer copies) no split carries that mark, every wait was counted as stall and
+// the idle time read 0 ms, so the trial never started (GLM 30k on 2 cards, 2026-12-15: pass 83680 ms, kernels 53895, stall 29785, "waited at most 0 ms";
+// split-experts=1 was 17-40% faster than the dense split alone on GLM-5.3 12k, 30-37% on MiMo 12k, 2026-11-14).
+// -1 when the pass carries no timing (no span, or no kernels on a card that ran tokens): not measured is not "no idle time" (bughotspots.md item 4).
+static inline double dsplit_idle_ms(double span, double kernels, double up_wait) {
+    if (span <= 0.0 || kernels <= 0.0) { return -1.0; }
+    return std::max(0.0, span - kernels - up_wait);
+}
+// The least expert share a helper can be given: one expert of a layer (a share under 1 / n_expert moves nothing). 0 when the expert count is not known.
+static inline double dsplit_least_share(uint32_t n_expert) { return n_expert > 0 ? 1.0 / (double) n_expert : 0.0; }
+// The helpers' expert shares at which each helper's chain ends with the expert card's. Per unit share, helper i takes extra_i ms more work (the expert card's
+// expert time at its speed or the uploads over its link, plus hand-offs) and the expert card sheds `saved` ms (its expert kernels plus its waits for their
+// uploads). Every helper given a share ends with the expert card: idle_i - f_i extra_i = saved x sum_j f_j. Solved for the sum, then each f_i; a helper whose
+// idle cannot pay its part gets 0 and the rest is solved again. idle_i < 0 (not measured) or extra_i <= 0: no share. Replaces "half the idle over extra"
+// (the 0.5 was not derived; one helper on an equal card, saved = extra, gives idle / (2 extra), the old start).
+static inline std::vector<double> dsplit_xshares_balance(const std::vector<double> & idle, const std::vector<double> & extra, double saved) {
+    const size_t n = idle.size();
+    const double sv = std::max(0.0, saved);
+    std::vector<double> f(n, 0.0);
+    std::vector<char> on(n, 0);
+    for (size_t i = 0; i < n; ++i) { on[i] = i < extra.size() && idle[i] > 0.0 && extra[i] > 0.0; }
+    for (bool drop = true; drop; ) {
+        drop = false;
+        double a = 0.0, b = 0.0;
+        for (size_t i = 0; i < n; ++i) { if (on[i]) { a += idle[i] / extra[i]; b += 1.0 / extra[i]; } }
+        const double S = a / (1.0 + sv * b);
+        for (size_t i = 0; i < n; ++i) {
+            f[i] = on[i] ? (idle[i] - sv * S) / extra[i] : 0.0;
+            if (f[i] < 0.0) { on[i] = 0; f[i] = 0.0; drop = true; }
+        }
+    }
     return f;
 }
-// A pair's verdict at its reference pass: exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
+// The start share of a helper: the balanced share, at most its even share (ev: the cards' expert chains end together) and at most all of them.
+static inline double dsplit_xtrial_start(double f_bal, double ev, bool * capped) {
+    *capped = ev > 0.0 && f_bal > ev;
+    return std::min(1.0, *capped ? ev : std::max(0.0, f_bal));
+}
+// An experts pass judged against the dense-split-alone reference measured before it, without a reference pass of its own: only when the reference's
+// context correction (corr, us per token: the attention cost per token and cell times the cells between the two passes) cannot flip the verdict, so
+// both the corrected and the uncorrected reference give the same answer. A prompt of one pass per call (GLM-5.3 12k: 12412 tokens in one pass, every call
+// from 0 cells) has corr 0, and the reference pass of a pair cost a whole call (12.8 s against 10.1 s with the experts on the helper).
+// noise: the measured relative pass-to-pass difference of the dense split alone (dsplit_noise_add); < 0 not measured yet: never decides without its reference pass.
+static inline bool dsplit_xtrial_ref_decides(double exp_v, double ref_v, double corr, double noise) {
+    return noise >= 0.0 && exp_v > 0.0 && ref_v > 0.0 && std::fabs(exp_v - ref_v) > std::fabs(corr) + noise * ref_v;
+}
+// The pass-to-pass noise of the dense split alone, from consecutive passes of it: the mean relative difference of a pass against the one before, taken to the
+// same context (the attention cost per token and cell, as the reference). Replaces the trial's fixed "faster by 1%": over 5883 such pairs in the logs
+// (2026-12-15) the difference was 0.6% at the median, 1.6% at p75 and 11% at p90 (cold passes, context growth), so no one margin fits every machine and model.
+struct dsplit_noise { double sum = 0.0; int n = 0; double prev_v = 0.0, prev_cm = -1.0; };
+static inline void dsplit_noise_add(dsplit_noise & z, double v, double cm, double att) {
+    if (v <= 0.0) { return; }
+    if (z.prev_v > 0.0) {
+        const double prev = z.prev_v + (z.prev_cm >= 0.0 && cm >= 0.0 ? att * (cm - z.prev_cm) : 0.0);
+        if (prev > 0.0) { z.sum += std::fabs(v - prev) / std::max(v, prev); z.n++; }
+    }
+    z.prev_v = v; z.prev_cm = cm;
+}
+static inline double dsplit_noise_of(const dsplit_noise & z) { return z.n > 0 ? z.sum / (double) z.n : -1.0; }
+// The size class of a pass of n tokens: classes x1.41 apart above 256 tokens (the size part of dsplit_bucket_of, which adds the context band).
+static inline int dsplit_size_class(int64_t n) {
+    int b = 0;
+    double edge = 256.0;
+    while ((double) n > edge * 1.2 && b < 40) { edge *= 1.41421356; ++b; }
+    return b;
+}
+// The attention cost per token and cell of the dense split alone (us), from its own consecutive passes of one size class in one request: the least-squares
+// slope of their differences, sum(dc dv) / sum(dc^2), which drops each request's own level (a request starts on other cache contents; a pass at fewer
+// cells than the one before starts a new request). The trial took this slope from the moe-cache's prompt fit, which is fitted once per request and stays 0
+// on the split path: all 870 pair verdicts in the logs of 2026-12-12..15 ran with 0, so an experts pass was judged against a reference a whole pass
+// earlier in the context (Qwen3.6 60k, passes of 5728: 0.0025 us per cell, 14 of 221 us a token) and the same 0 went into the noise.
+struct dsplit_att { double sxy = 0.0, sxx = 0.0; int n = 0; double prev_v = 0.0, prev_cm = -1.0; int prev_k = -1; };
+static inline void dsplit_att_add(dsplit_att & a, double v, double cm, int64_t T) {
+    if (v <= 0.0 || cm < 0.0 || T <= 0) { return; }
+    const int k = dsplit_size_class(T);
+    if (a.prev_cm >= 0.0 && cm > a.prev_cm && k == a.prev_k) {
+        const double dc = cm - a.prev_cm;
+        a.sxy += dc * (v - a.prev_v); a.sxx += dc * dc; a.n++;
+    }
+    a.prev_v = v; a.prev_cm = cm; a.prev_k = k;
+}
+// us per token and cell; < 0: not measured (no two passes of one size class in one request yet). A falling trend reads as 0: more cells never take work off.
+static inline double dsplit_att_of(const dsplit_att & a) { return a.n > 0 && a.sxx > 0.0 ? std::max(0.0, a.sxy / a.sxx) : -1.0; }
+// A layer-major step (the call runs one group of layers, or one half of a layer, over all its tokens: llama_lm_window_fork, llama_lm_phase_fork) is no pass
+// of the split planner: its time and card times are the group's, not the model's. Booked as whole passes, the 96 steps of one Qwen-Next IQ4_XS 17.6k call
+// (48 layers x 2 halves of 8.8k tokens, 0.4-0.6 s each; planner_guardpass, layer-major rotation, 2026-12-15) taught the split model 0.39 s for an 8.8k-token
+// pass that takes 15.9 s (NIS 6330, then a negative time per token), a model the state file keeps. The window is read over n layers: [0, n), phase 0, is the model.
+static inline bool dsf_lm_step(int lo, int hi, int n, int phase) { return phase != 0 || lo > 0 || hi < n; }
+// A pair's verdict at its reference pass (noise: dsplit_noise_of; not measured counts as no margin, the pair's reference pass is measured itself): exp_v the experts pass (us per token), ref_v the dense split alone right after it (taken to the experts pass's
 // context), fi the helpers' shares the experts pass ran with, exp_idle each helper's wait in it as a share of the pass, even_shares() the most a helper is
-// given (asked only when faster). Faster by 1% or more: x1.5 for each helper that still idled over 10% (phase 1), else settled (phase 3, a new pair in 8
-// passes); not faster: half (phase 1); under 2% together: abandoned (phase 2, a new try in 8 passes). wait -1: unchanged; tot: the shares before abandoning.
+// given (asked only when faster). Faster by more than the measured noise (until 2026-12-15: 1%): each helper that still idled in the experts pass gets the balanced step from that idle
+// (dsplit_xshares_balance with the start's extra and saved; it grows only by one expert of a layer or more, `least`) (phase 1), else settled (phase 3, a new
+// pair in 8 passes); not faster: half, a bisection between 0 and the share tried (phase 1); under one expert of a layer together: abandoned (phase 2, a new try
+// in 8 passes). exp_idle in ms. wait -1: unchanged; tot: the shares before abandoning. (until 2026-12-15: x1.5 while idle over 10%, abandoned under 2%.)
 struct dsplit_xverdict { std::vector<double> f; int phase = 1, wait = -1; bool better = false, more = false, abandoned = false; double tot = 0.0; };
 template <class EvenShares>
-static inline dsplit_xverdict dsplit_xtrial_verdict(double exp_v, double ref_v, std::vector<double> fi, const std::vector<double> & exp_idle, EvenShares even_shares) {
+static inline dsplit_xverdict dsplit_xtrial_verdict(double exp_v, double ref_v, std::vector<double> fi, const std::vector<double> & exp_idle,
+                                                    const std::vector<double> & extra, double saved, double least, double noise, EvenShares even_shares) {
     dsplit_xverdict o;
-    o.better = exp_v > 0.0 && exp_v < ref_v * 0.99;
+    o.better = exp_v > 0.0 && exp_v < ref_v * (1.0 - std::max(0.0, noise));
     if (o.better) {
         // more while the helper idled in the EXPERTS pass (this pass is the dense split alone, where a helper always waits: read here, every faster pair
         // grew the share to 100% and the trial never settled), up to its even share
         const std::vector<double> ev = even_shares();
+        std::vector<double> idle(fi.size(), -1.0);   // only helpers holding a share under their cap grow
         for (size_t i = 0; i < fi.size(); ++i) {
-            const double cap = ev[i] > 0.0 ? ev[i] : 1.0;
-            if (fi[i] > 0.0 && fi[i] < cap && i < exp_idle.size() && exp_idle[i] > 0.10) { fi[i] = std::min(cap, fi[i] * 1.5); o.more = true; }
+            const double cap = i < ev.size() && ev[i] > 0.0 ? ev[i] : 1.0;
+            if (fi[i] > 0.0 && fi[i] < cap && i < exp_idle.size()) { idle[i] = exp_idle[i]; }
+        }
+        const std::vector<double> d = dsplit_xshares_balance(idle, extra, saved);
+        for (size_t i = 0; i < fi.size(); ++i) {
+            const double cap = i < ev.size() && ev[i] > 0.0 ? ev[i] : 1.0;
+            if (d[i] >= least && d[i] > 0.0) { fi[i] = std::min(cap, fi[i] + d[i]); o.more = true; }
         }
         o.phase = o.more ? 1 : 3;
         if (!o.more) { o.wait = 8; }
@@ -383,7 +586,7 @@ static inline dsplit_xverdict dsplit_xtrial_verdict(double exp_v, double ref_v, 
         o.phase = 1;
     }
     for (double v : fi) { o.tot += v; }
-    if (o.tot < 0.02) {
+    if (o.tot < least) {
         std::fill(fi.begin(), fi.end(), 0.0);
         o.phase = 2; o.wait = 8; o.abandoned = true;
     }

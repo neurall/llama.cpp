@@ -5,6 +5,7 @@
 #include "ggml.h"
 #include "ggml-backend.h"
 
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -50,10 +51,26 @@ struct llama_dsplit_plan_fork {
     double t_split_ms = 0.0;
     double t_raw_ms   = 0.0;   // the split's modelled time before the learned factor and before the one-off copy and refill terms
     double t_add_ms   = 0.0;   // those one-off terms (not scaled by the factor, and not part of what the factor is learned from)
+    double t_rawx_ms  = 0.0;   // the same pass as "dense split + experts": the experts at fx over the cards (dsxn_split_x_us), 0 = not modelled
+    std::vector<double> fx;    // that mode's expert share per card, in range order (the expert card last)
+    double t_rawl_ms  = 0.0;   // "dense split + experts by whole layers" at its best K (dsxn_split_layers_us), 0 = not modelled
+    int    xl_K       = 0;     // that K: the helper takes every expert of the K MoE layers it holds most of
 };
 llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int64_t n_tokens);
 // --moe split-experts: -1 auto (planner + tuner), 0 dense split only (helpers hold no experts), 1 dense split plus experts (link-ratio start + controller)
 int llama_dsplit_experts_mode_fork();
+int llama_dsplit_experts_mode_set_fork();   // the switch as given, the force window not applied
+// --moe force-from=Y,force-len=N (tokens of the prompt call; 0 = no bound): a forced option (pp-path, dense-split=1, split-experts=1, layer-major) holds only for
+// calls of Y..Y+N tokens, the planner decides the others. Many options gain only past some call size and lose again past a larger one (user 2026-12-15).
+static inline bool force_window_in(double from, double to, double n) { return (from <= 0.0 || n >= from) && (to <= 0.0 || n <= to); }
+// Crossover records (user 2026-12-15: in memory, written to stats.log only at the request's end, -dbg runs only): one per prompt call and decision kind, its
+// pick and time; tools/crossover_db.py reads the XOC lines (and the server log where there are none).
+void llama_xo_rec_fork(const char * kind, int64_t tokens, const std::string & pick, bool forced, double us);   // a decision of a call (us 0: added by its passes)
+void llama_xo_add_us_fork(const char * kind, double us);   // a pass of the last call of that kind
+void llama_xo_flush_fork();                                 // the request ended: one XOC line per call to stats.log
+std::string llama_xo_json_fork();                           // /moe/stats: "calls" and "crossovers"
+void llama_force_window_call_fork(int64_t n_tokens);   // the call being decided (llama_context::decode)
+bool llama_force_window_now_fork();                     // the call is inside the window (always, without force-from / force-len)
 // --moe split-f16: how the hidden states and the experts' sums cross between the cards. 0: f32 both ways; 1: f16 both ways; 2 (split-f16=in): f16 to the
 // card that computes the experts, f32 back (see llama-dsplit-fork.cpp)
 int llama_dsplit_hop_mode_fork();
@@ -65,6 +82,8 @@ double llama_dsplit_plan_helper_f_fork(int il, int64_t n_tokens);
 // --moe dense-split=auto: which configuration a prompt pass of n_tokens runs in, chosen from measured pass times (see llama-dsplit-fork.cpp).
 // Called before the graph of a pass is built; returns true when the choice differs from the one the last graph was built with (the graph must be rebuilt).
 bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens);
+// --moe ds-check=2: the choice every pass of the current prompt call takes (-1: the planner's), set per call by the context
+void llama_dsplit_rot_set_fork(int choice);
 // the choice for the graph being built: -1 not managed (option off, no copies, a pass under 64 tokens), 0 one card, 1 split over the cards (dense and experts)
 int  llama_dsplit_cur_fork();
 // the graphs reserved at context creation are sized for the split (the larger graph) whenever the split may be used

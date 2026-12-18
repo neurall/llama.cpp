@@ -120,6 +120,25 @@ int main() {
         // median 1.45 on GLM 3.5, whose split measures 0.73-1.09 of one card), so the split's prior is one card's and a trial of it is the exploration (measured 87.1 s vs 77.4)
         dsf_call k3; k3.ratio = 1.0;
         const dsf_pick_out a = dsf_pick({ pass(995, 22.2, 81.1, 11.0, false, 1) }, k3);
+        {   // GLM 3.0 rotation, 270-token call (planner_rotations 2026-12-15 01:10): this pass one card 4.36 +- 0.47 s, split 5.33 +- 1.87 (n=1), and the
+            // request's last call of 4 tokens priced on both arms (the split's model far below its samples there): "call 1.02 s for the split", picked, lost
+            dsf_call g3; g3.ratio = 1.0; g3.split_prior = false; g3.split = &meas;
+            const dsf_pick_out t = dsf_pick({ pass(270, 3.3, 4.36, 0.47, true, 1, 5.33, 1.87), pass(4, 0.1, 2.0, 0.5, true, 1, 0.28, 0.1) }, g3);
+            check("a later pass under the split's least size is not priced: one card", t.choice == 0 && t.np == 1, t.am[1] / s);
+            const dsf_pick_out t2 = dsf_pick({ pass(270, 3.3, 4.36, 0.47, true, 1, 5.33, 1.87), pass(270, 3.3, 4.36, 0.47, true, 1, 5.33, 1.87) }, g3);
+            check("later passes the split can run still count", t2.np == 2, t2.np);
+        }
+        {   // Hy4 12k, a 64-token call (planner_guardpass 2026-12-15): one card 0.92 +- 0.11 s, known; the split's model 0.27 +- 0.27 s (n=8, its fixed part
+            // -1.48 s) and a fill of 0.30 s owed; the split's upload at 64 tokens 1.29 s (its prior's line at that size). Logged pick: trial of the split
+            dsf_call h; h.ratio = 1.0; h.split_prior = false; h.split = &meas; h.f_mu = 0.30 * s; h.f_v = 0.03 * 0.03 * s * s;
+            const dsf_arm_pass p64 = pass(64, 1.29, 0.92, 0.11, true, 8, 0.27, 0.27);
+            const dsf_pick_out f = dsf_pick({ p64 }, h);
+            check("Hy4 64 tokens: the split priced at least its upload, one card", f.choice == 0 && !f.trial && f.mu2_0 >= 1.29 * s, f.mu2_0 / s);
+            dsf_call hx = h; hx.u_share = 0.5;   // half the experts on the helpers: the expert card's link carries half the upload
+            check("with experts on the helpers the floor is the expert card's share", std::fabs(dsf_pick({ p64 }, hx).mu2_0 - 0.645 * s) < 1.0, dsf_pick({ p64 }, hx).mu2_0 / s);
+            dsf_call h0 = h; h0.u_share = 0.0;   // no floor, the pricing before the fix: the split's model takes the call
+            check("no floor: the split's model wins the call (the logged fault)", dsf_pick({ p64 }, h0).choice == 1, 0);
+        }
         check("K3 995 cold, equal priors: the split is a trial, never a mean pick", a.choice == 1 && a.trial, a.am[1] / s);
         dsf_call k3m; k3m.ratio = 1.0; k3m.split_prior = false; k3m.split = &meas;
         const dsf_pick_out b = dsf_pick({ pass(995, 22.2, 77.4, 2.0, true, 3, 87.1, 3.0) }, k3m);
