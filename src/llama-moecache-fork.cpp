@@ -3077,7 +3077,8 @@ static bool copy_out_ready(moe_cache * mc, const layer_state & lo, int32_t b, gg
 // SSD with the RAM pool at 3.5 of 8.4 GiB while 1035 evictions copied back (2026-12-18): which branch drops the copy
 enum { EVR_CALLS, EVR_NO_RP, EVR_DEFER, EVR_NOT_ON_CARD, EVR_NOT_READY, EVR_COPIED, EVR_REFUSED, EVR_N };
 static std::atomic<uint64_t> g_evr[EVR_N];
-static std::atomic<uint64_t> g_evr_other[6];   // 0 the worker swap's refused slices, 1 stream pick, 2 urgent upload, 3 adopt, 4 stream promote, 5 batch upload: evictions with no copy to RAM
+static std::atomic<uint64_t> g_evr_other[6];
+static std::atomic<uint64_t> g_rpfree_site[4];   // diag: RAM copies freed after an upload: 0 worker upload, 1 JIT upload, 2 chain-up, 3 read ahead   // 0 the worker swap's refused slices, 1 stream pick, 2 urgent upload, 3 adopt, 4 stream promote, 5 batch upload: evictions with no copy to RAM
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     g_evr[EVR_CALLS].fetch_add(1, std::memory_order_relaxed);
     if (!mc->rp_on || !lo.pub.host_table) { g_evr[EVR_NO_RP].fetch_add(1, std::memory_order_relaxed); return; }
@@ -12419,6 +12420,10 @@ static void rp_log(const char * when) {
         for (int i = 0; i < 6; ++i) { o[i] = g_evr_other[i].exchange(0); }
         LLAMA_LOG_WARN("rampool: %s: card evictions without a copy here (the worker's swap copies the upload victims: it refused %llu slices): stream pick %llu, urgent upload %llu, adopt %llu, stream promote %llu, batch upload %llu\n", when, (unsigned long long) o[0],
                 (unsigned long long) o[1], (unsigned long long) o[2], (unsigned long long) o[3], (unsigned long long) o[4], (unsigned long long) o[5]);
+        uint64_t f[4];
+        for (int i = 0; i < 4; ++i) { f[i] = g_rpfree_site[i].exchange(0); }
+        LLAMA_LOG_WARN("rampool: %s: RAM copies freed after an upload, by uploader: worker %llu, JIT %llu, prompt chain %llu, read ahead %llu\n", when,
+                (unsigned long long) f[0], (unsigned long long) f[1], (unsigned long long) f[2], (unsigned long long) f[3]);
     }
     {   // the measuring line of the async-reader door (G2): "still in flight where the old rule let the block go" > 0 = refills under a DMA it prevented
         uint64_t as[5] = {};
@@ -15879,7 +15884,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 pool_set(nullptr, &z, pc + sz, 0, pb);
                             }
                             ggml_rampool_drop_fork(srcs[k], j.expert);
-                            if (!j.stream) { ggml_rampool_free_fork(srcs[k], j.expert); }   // the card holds it now: one tier per expert, the RAM block goes free
+                            if (!j.stream) { ggml_rampool_free_fork(srcs[k], j.expert); g_rpfree_site[0].fetch_add(k == 0, std::memory_order_relaxed); }   // the card holds it now: one tier per expert, the RAM block goes free
                             n_rp++; continue;
                         }
                     }
@@ -16720,7 +16725,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 pool_set(be, &z, rp ? rp + sz : dr && past_next ? dr + sz : from, 0, pb);   // the pool's block carries the past bytes
             }   // rp stays held until these copies land: the scheduler's flush after this graph
             if (dr) { jit_direct_done(mc, be); }
-            if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
+            if (rp) { ggml_rampool_free_fork(srcs[k], id); g_rpfree_site[1].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
         }
         ls.slot_expert[slot]    = id;
         ls.expert_slot[id]      = slot;
@@ -19726,7 +19731,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                         ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
                         pool_set(be, &z, rp ? rp + sz : from, 0, pb);
                     }
-                    if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
+                    if (rp) { ggml_rampool_free_fork(srcs[k], id); g_rpfree_site[2].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
                 }   // the pool blocks read above stay held until these copies land (the scheduler's flush after this graph)
                 ls.slot_expert[slot]   = id;
                 ls.expert_slot[id]     = slot;
@@ -19832,7 +19837,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                     ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], *l, a.slot) + sz, pb);
                     pool_set(rb, &z, rp ? rp + sz : from, 0, pb);
                 }
-                if (rp) { ggml_rampool_free_fork(srcs[k], a.e); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
+                if (rp) { ggml_rampool_free_fork(srcs[k], a.e); g_rpfree_site[3].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
             }
         }
         rp_async_seal(rb);   // the pool blocks read above stay held until these copies land
