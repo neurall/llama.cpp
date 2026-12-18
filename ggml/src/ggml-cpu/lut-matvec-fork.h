@@ -17,6 +17,7 @@
 
 #include <immintrin.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -287,5 +288,178 @@ static inline void lut3_dot(const lut3_block * w, int nb, const block_q8_K * y, 
     for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
 }
 static void lut3_dot32(const lut3_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) { lut3_dot<1, false>(w, nb, y, tab, out); }
+
+// ================= rounded tables (lossy): the table entries are the sums / products divided by a per-sub-block scale and rounded to a few bits, so one
+// table and one byte accumulator do where the exact kernels need two (IQ1_S) or three (IQ3_S) part tables. The repacked weights are the exact kernels'.
+// Not bit-exact: for a switch, judged by perplexity. The error of the result is measured in tests/test-lut-matvec-fork.cpp (variants i8*).
+// scale of a sub-block whose values span lim, for entries up to qmax: entry = round(v * m / 32768), v ~ entry * (32768 / m); exact (m ~ 1) when lim <= qmax
+static inline int lutq_mul(int lim, int qmax, float * s) {
+    const int m = lim <= qmax ? 32767 : (int) ((int64_t) qmax * 32768 / lim);
+    *s = lim <= qmax ? 1.0f : 32768.0f / (float) m;
+    return m;
+}
+
+// IQ1_S: per block 64 groups * 16 bytes (entry = (subset sum - the group's lowest sum) / s in 0..31: 8 groups add up in a byte, and a row's + and -
+// planes both take 8 entries, so the offsets cancel in their difference), then the 8 sub-block scales s as floats.
+static const size_t lut1q_tab_bytes = 64 * 16 + 8 * sizeof(float);
+static void lut1q_tables(const block_q8_K * y, int b0, int b1, uint8_t * tab) {
+    __m256i mask[4];
+    for (int k = 0; k < 4; ++k) {
+        int16_t m[16];
+        for (int e = 0; e < 16; ++e) { m[e] = (e >> k) & 1 ? -1 : 0; }
+        mask[k] = _mm256_loadu_si256((const __m256i *) m);
+    }
+    for (int b = b0; b < b1; ++b) {
+        uint8_t * tb = tab + lut1q_tab_bytes * b;
+        for (int sb = 0; sb < 8; ++sb) {
+            int mn[8], range = 0;
+            for (int g = 0; g < 8; ++g) {
+                const int8_t * a = y[b].qs + 32 * sb + 4 * g;
+                int lo = 0, hi = 0;
+                for (int k = 0; k < 4; ++k) { lo += a[k] < 0 ? a[k] : 0; hi += a[k] > 0 ? a[k] : 0; }
+                mn[g] = lo; range = hi - lo > range ? hi - lo : range;
+            }
+            float s;
+            const __m256i m = _mm256_set1_epi16((short) lutq_mul(range, 31, &s));
+            memcpy(tb + 64 * 16 + sizeof(float) * sb, &s, sizeof(float));
+            for (int g = 0; g < 8; ++g) {
+                const int8_t * a = y[b].qs + 32 * sb + 4 * g;
+                __m256i v = _mm256_and_si256(_mm256_set1_epi16(a[0]), mask[0]);
+                v = _mm256_add_epi16(v, _mm256_and_si256(_mm256_set1_epi16(a[1]), mask[1]));
+                v = _mm256_add_epi16(v, _mm256_and_si256(_mm256_set1_epi16(a[2]), mask[2]));
+                v = _mm256_add_epi16(v, _mm256_and_si256(_mm256_set1_epi16(a[3]), mask[3]));
+                const __m256i e = _mm256_mulhrs_epi16(_mm256_sub_epi16(v, _mm256_set1_epi16((short) mn[g])), m);
+                _mm_storeu_si128((__m128i *) (tb + 16 * (8 * sb + g)), _mm256_castsi256_si128(_mm256_permute4x64_epi64(_mm256_packus_epi16(e, e), 0xD8)));
+            }
+        }
+    }
+}
+
+template <int NT>
+static inline void lut1q_dot(const lut1_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256();
+    const __m256i t_ls8 = _mm256_broadcastsi128_si256(_mm_setr_epi8(8, 24, 40, 56, 72, 88, 104, 120, 8, 24, 40, 56, 72, 88, 104, 120));
+    const __m256i t_lsd = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, -1, -3, -5, -7, -9, -11, -13, -15));
+    __m256 accf[NT][4];
+    for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accf[k][j] = _mm256_setzero_ps(); } }
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t * tb = tab + lut1q_tab_bytes * b;
+        __m256 accb[NT][4];
+        for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accb[k][j] = _mm256_setzero_ps(); } }
+        for (int sb = 0; sb < 8; ++sb) {
+            __m256i p[NT], n[NT];
+            for (int k = 0; k < NT; ++k) { p[k] = n[k] = z; }
+            for (int g = 0; g < 8; ++g) {
+                const __m256i t0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 16 * (8 * sb + g))));
+                for (int k = 0; k < NT; ++k) {
+                    const __m256i ix = _mm256_loadu_si256((const __m256i *) w[(size_t) k * nb + b].idx[8 * sb + g]);
+                    p[k] = _mm256_add_epi8(p[k], _mm256_shuffle_epi8(t0, _mm256_and_si256(ix, nib)));
+                    n[k] = _mm256_add_epi8(n[k], _mm256_shuffle_epi8(t0, _mm256_and_si256(_mm256_srli_epi16(ix, 4), nib)));
+                }
+            }
+            float s;
+            memcpy(&s, tb + 64 * 16 + sizeof(float) * sb, sizeof(float));
+            const __m256 sv = _mm256_set1_ps(s);
+            // the shift term in units of s too, so one vpmaddwd does 8 ls * lsum + (ls delta) * bsum as in the exact kernel
+            const __m256i bs = _mm256_set1_epi16((short) std::lrint((float) (y[b].bsums[2 * sb] + y[b].bsums[2 * sb + 1]) / s));
+            for (int k = 0; k < NT; ++k) {
+                const __m256i sl = _mm256_sub_epi16(_mm256_unpacklo_epi8(p[k], z), _mm256_unpacklo_epi8(n[k], z));
+                const __m256i sh = _mm256_sub_epi16(_mm256_unpackhi_epi8(p[k], z), _mm256_unpackhi_epi8(n[k], z));
+                const __m256i code = lut_nibbles32(w[(size_t) k * nb + b].sc[sb]);
+                const __m256i a8 = _mm256_shuffle_epi8(t_ls8, code), d8 = _mm256_shuffle_epi8(t_lsd, code);
+                const __m256i al = _mm256_unpacklo_epi8(a8, z), ah = _mm256_unpackhi_epi8(a8, z);
+                const __m256i dl = _mm256_srai_epi16(_mm256_unpacklo_epi8(z, d8), 8), dh = _mm256_srai_epi16(_mm256_unpackhi_epi8(z, d8), 8);
+                accb[k][0] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(sl, bs), _mm256_unpacklo_epi16(al, dl))), accb[k][0]);
+                accb[k][1] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(sl, bs), _mm256_unpackhi_epi16(al, dl))), accb[k][1]);
+                accb[k][2] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(sh, bs), _mm256_unpacklo_epi16(ah, dh))), accb[k][2]);
+                accb[k][3] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(sh, bs), _mm256_unpackhi_epi16(ah, dh))), accb[k][3]);
+            }
+        }
+        const __m256 dy = _mm256_set1_ps(y[b].d * 0.125f);
+        for (int k = 0; k < NT; ++k) {
+            for (int j = 0; j < 4; ++j) {
+                const __m256 dx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (w[(size_t) k * nb + b].d + 8 * j)));
+                accf[k][j] = _mm256_fmadd_ps(_mm256_mul_ps(dx, dy), accb[k][j], accf[k][j]);
+            }
+        }
+    }
+    for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
+}
+
+// IQ3_S: per block 256 activations * 16 bytes (entry = round(weight * activation / s), |entry| <= 127 / (2 Q): the 2 Q entries of Q index bytes add up
+// in a byte before they are widened), then the 8 sub-block scales. Q = 1, 2, 4, 8: 6, 5, 4, 3 bits and sign.
+static const size_t lut3q_tab_bytes = QK_K * 16 + 8 * sizeof(float);
+template <int Q>
+static void lut3q_tables(const block_q8_K * y, int b0, int b1, uint8_t * tab) {
+    int16_t wv[16];
+    for (int c = 0; c < 16; ++c) { wv[c] = (int16_t) ((c & 8 ? -1 : 1) * (2 * (c & 7) + 1)); }
+    const __m256i w = _mm256_loadu_si256((const __m256i *) wv);
+    for (int b = b0; b < b1; ++b) {
+        uint8_t * tb = tab + lut3q_tab_bytes * b;
+        for (int sb = 0; sb < 8; ++sb) {
+            int amax = 0;
+            for (int k = 0; k < 32; ++k) { const int a = std::abs((int) y[b].qs[32 * sb + k]); amax = a > amax ? a : amax; }
+            float s;
+            const __m256i m = _mm256_set1_epi16((short) lutq_mul(15 * amax, 127 / (2 * Q), &s));
+            memcpy(tb + QK_K * 16 + sizeof(float) * sb, &s, sizeof(float));
+            for (int k = 32 * sb; k < 32 * sb + 32; ++k) {
+                const __m256i e = _mm256_mulhrs_epi16(_mm256_mullo_epi16(w, _mm256_set1_epi16(y[b].qs[k])), m);
+                _mm_storeu_si128((__m128i *) (tb + 16 * k), _mm256_castsi256_si128(_mm256_permute4x64_epi64(_mm256_packs_epi16(e, e), 0xD8)));
+            }
+        }
+    }
+}
+
+template <int NT, int Q>
+static inline void lut3q_dot(const lut3_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256();
+    const __m256i t_ls = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31));
+    __m256 accf[NT][4];
+    for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accf[k][j] = _mm256_setzero_ps(); } }
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t * tb = tab + lut3q_tab_bytes * b;
+        __m256 accb[NT][4];
+        for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accb[k][j] = _mm256_setzero_ps(); } }
+        for (int sb = 0; sb < 8; ++sb) {
+            __m256i lo[NT], hi[NT], a8[NT];   // the sub-block's sums as int16: rows 0-7,16-23 and 8-15,24-31
+            for (int k = 0; k < NT; ++k) { lo[k] = hi[k] = a8[k] = z; }
+            for (int p = 0; p < 16; ++p) {
+                const int pp = 16 * sb + p;
+                const __m256i t0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 16 * (2 * pp))));
+                const __m256i t1 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 16 * (2 * pp + 1))));
+                for (int k = 0; k < NT; ++k) {
+                    const __m256i ix = _mm256_loadu_si256((const __m256i *) w[(size_t) k * nb + b].idx[pp]);
+                    a8[k] = _mm256_add_epi8(a8[k], _mm256_add_epi8(_mm256_shuffle_epi8(t0, _mm256_and_si256(ix, nib)),
+                                                                   _mm256_shuffle_epi8(t1, _mm256_and_si256(_mm256_srli_epi16(ix, 4), nib))));
+                    if (p % Q == Q - 1) {
+                        const __m256i sg = _mm256_cmpgt_epi8(z, a8[k]);
+                        lo[k] = _mm256_add_epi16(lo[k], _mm256_unpacklo_epi8(a8[k], sg));
+                        hi[k] = _mm256_add_epi16(hi[k], _mm256_unpackhi_epi8(a8[k], sg));
+                        a8[k] = z;
+                    }
+                }
+            }
+            float s;
+            memcpy(&s, tb + QK_K * 16 + sizeof(float) * sb, sizeof(float));
+            const __m256 sv = _mm256_set1_ps(s);
+            for (int k = 0; k < NT; ++k) {
+                const __m256i s8 = _mm256_shuffle_epi8(t_ls, lut_nibbles32(w[(size_t) k * nb + b].sc[sb]));
+                const __m256i s_lo = _mm256_unpacklo_epi8(s8, z), s_hi = _mm256_unpackhi_epi8(s8, z);
+                accb[k][0] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(lo[k], z), _mm256_unpacklo_epi16(s_lo, z))), accb[k][0]);
+                accb[k][1] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(lo[k], z), _mm256_unpackhi_epi16(s_lo, z))), accb[k][1]);
+                accb[k][2] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(hi[k], z), _mm256_unpacklo_epi16(s_hi, z))), accb[k][2]);
+                accb[k][3] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(hi[k], z), _mm256_unpackhi_epi16(s_hi, z))), accb[k][3]);
+            }
+        }
+        const __m256 dy = _mm256_set1_ps(y[b].d);
+        for (int k = 0; k < NT; ++k) {
+            for (int j = 0; j < 4; ++j) {
+                const __m256 dx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (w[(size_t) k * nb + b].d + 8 * j)));
+                accf[k][j] = _mm256_fmadd_ps(_mm256_mul_ps(dx, dy), accb[k][j], accf[k][j]);
+            }
+        }
+    }
+    for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
+}
 
 #endif // __AVX2__

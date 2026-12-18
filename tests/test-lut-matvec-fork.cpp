@@ -5,6 +5,7 @@
 //   g++ -std=c++17 -O3 -march=native -fopenmp -I ggml/include -I ggml/src tests/test-lut-matvec-fork.cpp -o /tmp/test-lut-matvec-fork \
 //       -L build-cpu/bin -Wl,--no-as-needed -lggml -lggml-cpu -lggml-base -Wl,-rpath,$PWD/build-cpu/bin && /tmp/test-lut-matvec-fork
 #include "ggml-cpu/lut-matvec-fork.h"
+#include "gguf.h"
 
 #include <algorithm>
 #include <chrono>
@@ -199,9 +200,27 @@ static void lutm_dot32(const lutm_block * w, int nb, const block_q8_K * y, const
 // variant: ggml, or t<tile>[pf][one] (rows per call = 32 * tile; pf: prefetch; one: both tables of a group from one load), or tl2 (IQ1_S mirror packing).
 // IQ4_XS (ggml only) is the reference that shows whether the passes were quiet.
 extern "C" void ggml_vec_dot_iq4_xs_q8_K(int, float *, size_t, const void *, size_t, const void *, size_t, int);
+extern "C" void quantize_row_q8_K(const float *, void *, int64_t);
+// LUT_GGUF=file [LUT_TENSOR=name]: the rows are that tensor's first M rows (real weights; NB must be its row length / 256) and the activations a
+// gaussian vector through quantize_row_q8_K, for the error of the rounded-table variants (i8*), which is printed as "rms max" relative to the result's rms.
+static bool load_rows(void * dst, size_t bytes, int n_per_row) {
+    const char * path = getenv("LUT_GGUF");
+    if (!path) { return false; }
+    const char * name = getenv("LUT_TENSOR") ? getenv("LUT_TENSOR") : "blk.8.ffn_gate_exps.weight";
+    gguf_init_params ip = { true, nullptr };
+    gguf_context * g = gguf_init_from_file(path, ip);
+    const int64_t id = g ? gguf_find_tensor(g, name) : -1;
+    FILE * f = id >= 0 ? fopen(path, "rb") : nullptr;
+    if (!f || gguf_get_tensor_size(g, id) < bytes) { fprintf(stderr, "no tensor %s of %zu bytes in %s\n", name, bytes, path); exit(2); }
+    (void) n_per_row;
+    fseek(f, (long) (gguf_get_data_offset(g) + gguf_get_tensor_offset(g, id)), SEEK_SET);
+    const bool ok = fread(dst, 1, bytes, f) == bytes;
+    fclose(f); gguf_free(g);
+    return ok;
+}
 template <typename B, typename L>
 static int one(int M, int NB, int tile, int passes, dot_t cur_dot, void (*repack)(const B *, int, L *), void (*tables)(const block_q8_K *, int, int, uint8_t *),
-               void (*dotn)(const L *, int, const block_q8_K *, const uint8_t *, float *), size_t tab_bytes) {
+               void (*dotn)(const L *, int, const block_q8_K *, const uint8_t *, float *), size_t tab_bytes, bool lossy = false) {
     const bool use_lut = dotn != nullptr;
     const int N = NB * QK_K, MB = (lut_batches(M) + 3) / 4 * 4;
     std::vector<B> X((size_t) 32 * MB * NB);
@@ -213,6 +232,11 @@ static int one(int M, int NB, int tile, int passes, dot_t cur_dot, void (*repack
         for (int k = 0; k < QK_K; ++k) { b.qs[k] = (int8_t) ((int) (xs() % 255) - 127); }
         for (int j = 0; j < 16; ++j) { int s = 0; for (int k = 0; k < 16; ++k) { s += b.qs[16 * j + k]; } b.bsums[j] = (int16_t) s; }
     }
+    if (load_rows(X.data(), (size_t) M * NB * sizeof(B), N)) {
+        std::vector<float> yf(N);
+        for (float & v : yf) { float g = 0; for (int i = 0; i < 12; ++i) { g += (float) (xs() % 65536) / 65536.0f; } v = g - 6.0f; }   // ~N(0, 1)
+        quantize_row_q8_K(yf.data(), Y.data(), N);
+    }
     std::vector<L> W(use_lut ? (size_t) MB * NB : 0);
     std::vector<uint8_t> tab(tab_bytes * NB + 64);
     std::vector<float> out((size_t) 32 * MB), ref(M);
@@ -223,10 +247,14 @@ static int one(int M, int NB, int tile, int passes, dot_t cur_dot, void (*repack
         t.push_back(use_lut ? best_us(5, iters, [&]() { tables(Y.data(), 0, NB, tab.data()); for (int r = 0; r < M; r += 32 * tile) { dotn(&W[(size_t) (r / 32) * NB], NB, Y.data(), tab.data(), &out[r]); } })
                             : best_us(5, iters, [&]() { for (int r = 0; r < M; ++r) { cur_dot(N, &out[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); } }));
     }
-    double mag = 0, err = 0;
-    for (int r = 0; r < M; ++r) { cur_dot(N, &ref[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); mag += std::fabs(ref[r]); }
-    for (int r = 0; r < M; ++r) { err = std::max(err, std::fabs((double) out[r] - ref[r]) / (mag / M)); }
+    double mag = 0, err = 0, e2 = 0, r2 = 0;
+    for (int r = 0; r < M; ++r) { cur_dot(N, &ref[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); mag += std::fabs(ref[r]); r2 += (double) ref[r] * ref[r]; }
+    for (int r = 0; r < M; ++r) { const double e = std::fabs((double) out[r] - ref[r]); err = std::max(err, e / (mag / M)); e2 += e * e; }
     std::sort(t.begin(), t.end());
+    if (lossy) {
+        printf("%.2f %.2f %.2f rms %.4f max %.4f\n", t[t.size() / 2], t.front(), t.back(), std::sqrt(e2 / r2), std::sqrt(e2 > 0 ? 1.0 : 0.0) * err * (mag / M) / std::sqrt(r2 / M));
+        return 0;
+    }
     printf("%.2f %.2f %.2f%s\n", t[t.size() / 2], t.front(), t.back(), err < 1e-4 ? "" : " ERR");
     return err < 1e-4 ? 0 : 1;
 }
@@ -247,6 +275,8 @@ int main(int argc, char ** argv) {
             };
             if (v == "tl2") { return one<block_iq1_s, lutm_block>(M, NB, 1, passes, cur, lutm_repack, lutm_tables, lutm_dot32, 32 * 88); }
             for (const auto & x : vs) { if (v == x.name) { return one<block_iq1_s, lut1_block>(M, NB, x.tile, passes, cur, lut1_repack, lut1_tables, x.f, 32 * 64); } }
+            const struct { const char * name; int tile; f_t f; } qs[] = { { "i8t1", 1, lut1q_dot<1> }, { "i8t2", 2, lut1q_dot<2> }, { "i8t4", 4, lut1q_dot<4> } };
+            for (const auto & x : qs) { if (v == x.name) { return one<block_iq1_s, lut1_block>(M, NB, x.tile, passes, cur, lut1_repack, lut1q_tables, x.f, lut1q_tab_bytes, true); } }
         }
         if (ty == "IQ3_S") {
             typedef void (*f_t)(const lut3_block *, int, const block_q8_K *, const uint8_t *, float *);
@@ -255,6 +285,12 @@ int main(int argc, char ** argv) {
                 { "t1pf", 1, lut3_dot<1, true> }, { "t2pf", 2, lut3_dot<2, true> }, { "t4pf", 4, lut3_dot<4, true> },
             };
             for (const auto & x : vs) { if (v == x.name) { return one<block_iq3_s, lut3_block>(M, NB, x.tile, passes, ggml_vec_dot_iq3_s_q8_K, lut3_repack, lut3_tables, x.f, 48 * QK_K); } }
+            typedef void (*tb_t)(const block_q8_K *, int, int, uint8_t *);
+            const struct { const char * name; int tile; f_t f; tb_t tb; } qs[] = {
+                { "i8q1t1", 1, lut3q_dot<1, 1>, lut3q_tables<1> }, { "i8q1t2", 2, lut3q_dot<2, 1>, lut3q_tables<1> }, { "i8q2t1", 1, lut3q_dot<1, 2>, lut3q_tables<2> }, { "i8q2t2", 2, lut3q_dot<2, 2>, lut3q_tables<2> },
+                { "i8q4t1", 1, lut3q_dot<1, 4>, lut3q_tables<4> }, { "i8q4t2", 2, lut3q_dot<2, 4>, lut3q_tables<4> }, { "i8q8t1", 1, lut3q_dot<1, 8>, lut3q_tables<8> }, { "i8q8t2", 2, lut3q_dot<2, 8>, lut3q_tables<8> },
+            };
+            for (const auto & x : qs) { if (v == x.name) { return one<block_iq3_s, lut3_block>(M, NB, x.tile, passes, ggml_vec_dot_iq3_s_q8_K, lut3_repack, x.tb, x.f, lut3q_tab_bytes, true); } }
         }
         return 2;
     }
