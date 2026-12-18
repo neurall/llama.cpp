@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 extern "C" void ggml_cpu_init(void);
@@ -88,13 +89,121 @@ static bool run(const char * name, int M, int NB, dot_t ref_dot, dot_t cur_dot, 
     return err < 1e-4;
 }
 
-// one kernel on one thread, for many pinned runs at once: `one IQ1_S|IQ3_S|IQ4_XS rows blocks ggml|lut passes` prints the passes' median, min and max
-// us per matvec (per-token tables included for lut). IQ4_XS (ggml only) is the reference that shows whether the passes were quiet.
+// ---- experiment, IQ1_S with mirror packing (as bitnet.cpp's TL2): 3 ternary weights are 27 patterns = a sign bit and a 4-bit index into the 14 sums of
+// the patterns whose first non-zero weight is +1. 11 groups per 32-weight sub-block (the last holds 2 weights): 5 bits per 3 weights, 1.91 bits per
+// weight with scales and d. Per group: one more vpshufb pair than a plane pair of 4 weights, plus the sign mask (broadcast, shuffle, and, compare)
+// and four masked adds; the byte parts are widened twice per sub-block (after 6 and 5 groups: 6 * 31 fits a byte, 11 * 31 does not).
+struct lutm_block {
+    uint8_t  nib[44][32];   // groups 2j (low nibble) and 2j+1 of row r
+    uint32_t sgn[88];       // group G: bit r = the pattern of row r is negated
+    uint8_t  sc[8][16];
+    uint16_t d[32];
+};
+static void lutm_tables(const block_q8_K * y, int b0, int b1, uint8_t * tab) {
+    __m256i dig[3];
+    for (int k = 0; k < 3; ++k) {
+        int16_t m[16] = {};
+        int p3 = k == 0 ? 1 : k == 1 ? 3 : 9;
+        for (int c = 0; c < 14; ++c) { m[c] = (int16_t) (((13 + c) / p3) % 3 - 1); }
+        dig[k] = _mm256_loadu_si256((const __m256i *) m);
+    }
+    for (int b = b0; b < b1; ++b) {
+        for (int G = 0; G < 88; ++G) {
+            const int k0 = 32 * (G / 11) + 3 * (G % 11);
+            const int8_t * a = y[b].qs + k0;
+            __m256i v = _mm256_mullo_epi16(_mm256_set1_epi16(a[0]), dig[0]);
+            v = _mm256_add_epi16(v, _mm256_mullo_epi16(_mm256_set1_epi16(a[1]), dig[1]));
+            if (G % 11 != 10) { v = _mm256_add_epi16(v, _mm256_mullo_epi16(_mm256_set1_epi16(a[2]), dig[2])); }
+            const __m256i p = _mm256_packs_epi16(_mm256_and_si256(v, _mm256_set1_epi16(31)), _mm256_srai_epi16(v, 5));
+            _mm256_storeu_si256((__m256i *) (tab + 32 * (88 * b + G)), _mm256_permute4x64_epi64(p, 0xD8));
+        }
+    }
+}
+static void lutm_repack(const block_iq1_s * x, int row_blocks, lutm_block * out) {
+    for (int b = 0; b < row_blocks; ++b) {
+        lutm_block & o = out[b];
+        memset(&o, 0, sizeof(o));
+        for (int r = 0; r < 32; ++r) {
+            const block_iq1_s & xb = x[(size_t) r * row_blocks + b];
+            int8_t wv[QK_K + 1] = {};
+            for (int ib = 0; ib < 8; ++ib) {
+                const uint16_t qh = xb.qh[ib];
+                o.sc[ib][r / 2] |= (uint8_t) ((qh >> 12) << (4 * (r % 2)));
+                for (int l = 0; l < 4; ++l) { memcpy(wv + 32 * ib + 8 * l, iq1s_grid + (xb.qs[4 * ib + l] | (((qh >> 3 * l) & 7) << 8)), 8); }
+            }
+            for (int G = 0; G < 88; ++G) {
+                const int k0 = 32 * (G / 11) + 3 * (G % 11);
+                const int w2 = G % 11 == 10 ? 0 : wv[k0 + 2];
+                const int code = (wv[k0] + 1) + 3 * (wv[k0 + 1] + 1) + 9 * (w2 + 1);
+                const int c = code >= 13 ? code - 13 : 13 - code;
+                o.nib[G / 2][r] |= (uint8_t) (c << (4 * (G % 2)));
+                if (code < 13) { o.sgn[G] |= 1u << r; }
+            }
+        }
+        for (int l = 0; l < 32; ++l) { o.d[l] = x[(size_t) lane_row[l] * row_blocks + b].d; }
+    }
+}
+static void lutm_dot32(const lutm_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256();
+    const __m256i spread = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+    const __m256i sel = _mm256_set1_epi64x((long long) 0x8040201008040201ull);
+    const __m256i t_ls8 = _mm256_broadcastsi128_si256(_mm_setr_epi8(8, 24, 40, 56, 72, 88, 104, 120, 8, 24, 40, 56, 72, 88, 104, 120));
+    const __m256i t_lsd = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, -1, -3, -5, -7, -9, -11, -13, -15));
+    __m256 accf[4] = { _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps() };
+    for (int b = 0; b < nb; ++b) {
+        const lutm_block & wb = w[b];
+        __m256i acc[4] = { z, z, z, z };
+        for (int sb = 0; sb < 8; ++sb) {
+            __m256i sl = z, sh = z;
+            for (int st = 0; st < 2; ++st) {
+                __m256i p0 = z, p1 = z, n0 = z, n1 = z;
+                for (int j = st ? 6 : 0; j < (st ? 11 : 6); ++j) {
+                    const int G = 11 * sb + j;
+                    const uint8_t * t = tab + 32 * (88 * b + G);
+                    const __m256i t0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) t));
+                    const __m256i t1 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (t + 16)));
+                    const __m256i ix = _mm256_loadu_si256((const __m256i *) wb.nib[G / 2]);
+                    const __m256i c = _mm256_and_si256(G % 2 ? _mm256_srli_epi16(ix, 4) : ix, nib);
+                    const __m256i m = _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int) wb.sgn[G]), spread), sel), sel);
+                    const __m256i l0 = _mm256_shuffle_epi8(t0, c), l1 = _mm256_shuffle_epi8(t1, c);
+                    p0 = _mm256_add_epi8(p0, _mm256_andnot_si256(m, l0)); n0 = _mm256_add_epi8(n0, _mm256_and_si256(m, l0));
+                    p1 = _mm256_add_epi8(p1, _mm256_andnot_si256(m, l1)); n1 = _mm256_add_epi8(n1, _mm256_and_si256(m, l1));
+                }
+                const __m256i lo  = _mm256_sub_epi16(_mm256_unpacklo_epi8(p0, z), _mm256_unpacklo_epi8(n0, z));
+                const __m256i hi  = _mm256_sub_epi16(_mm256_unpackhi_epi8(p0, z), _mm256_unpackhi_epi8(n0, z));
+                const __m256i lo1 = _mm256_sub_epi16(_mm256_srai_epi16(_mm256_unpacklo_epi8(z, p1), 8), _mm256_srai_epi16(_mm256_unpacklo_epi8(z, n1), 8));
+                const __m256i hi1 = _mm256_sub_epi16(_mm256_srai_epi16(_mm256_unpackhi_epi8(z, p1), 8), _mm256_srai_epi16(_mm256_unpackhi_epi8(z, n1), 8));
+                sl = _mm256_add_epi16(sl, _mm256_add_epi16(lo, _mm256_slli_epi16(lo1, 5)));
+                sh = _mm256_add_epi16(sh, _mm256_add_epi16(hi, _mm256_slli_epi16(hi1, 5)));
+            }
+            const __m256i code = lut_nibbles32(wb.sc[sb]);
+            const __m256i a8 = _mm256_shuffle_epi8(t_ls8, code), d8 = _mm256_shuffle_epi8(t_lsd, code);
+            const __m256i al = _mm256_unpacklo_epi8(a8, z), ah = _mm256_unpackhi_epi8(a8, z);
+            const __m256i dl = _mm256_srai_epi16(_mm256_unpacklo_epi8(z, d8), 8), dh = _mm256_srai_epi16(_mm256_unpackhi_epi8(z, d8), 8);
+            const __m256i bs = _mm256_set1_epi16((short) (y[b].bsums[2 * sb] + y[b].bsums[2 * sb + 1]));
+            acc[0] = _mm256_add_epi32(acc[0], _mm256_madd_epi16(_mm256_unpacklo_epi16(sl, bs), _mm256_unpacklo_epi16(al, dl)));
+            acc[1] = _mm256_add_epi32(acc[1], _mm256_madd_epi16(_mm256_unpackhi_epi16(sl, bs), _mm256_unpackhi_epi16(al, dl)));
+            acc[2] = _mm256_add_epi32(acc[2], _mm256_madd_epi16(_mm256_unpacklo_epi16(sh, bs), _mm256_unpacklo_epi16(ah, dh)));
+            acc[3] = _mm256_add_epi32(acc[3], _mm256_madd_epi16(_mm256_unpackhi_epi16(sh, bs), _mm256_unpackhi_epi16(ah, dh)));
+        }
+        const __m256 dy = _mm256_set1_ps(y[b].d * 0.125f);
+        for (int k = 0; k < 4; ++k) {
+            accf[k] = _mm256_fmadd_ps(_mm256_mul_ps(_mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (wb.d + 8 * k))), dy), _mm256_cvtepi32_ps(acc[k]), accf[k]);
+        }
+    }
+    lut_out32(accf, out);
+}
+
+// one kernel variant on one thread, for many pinned runs at once: `one IQ1_S|IQ3_S|IQ4_XS rows blocks variant passes` prints the passes' median, min
+// and max us per matvec (per-token tables included for the lookup-table variants) and ERR when the variant's result is off the ggml dot's.
+// variant: ggml, or t<tile>[pf][one] (rows per call = 32 * tile; pf: prefetch; one: both tables of a group from one load), or tl2 (IQ1_S mirror packing).
+// IQ4_XS (ggml only) is the reference that shows whether the passes were quiet.
 extern "C" void ggml_vec_dot_iq4_xs_q8_K(int, float *, size_t, const void *, size_t, const void *, size_t, int);
 template <typename B, typename L>
-static int one(int M, int NB, bool use_lut, int passes, dot_t cur_dot, void (*repack)(const B *, int, L *), void (*tables)(const block_q8_K *, int, int, uint8_t *),
-               void (*dot32)(const L *, int, const block_q8_K *, const uint8_t *, float *), size_t tab_bytes) {
-    const int N = NB * QK_K, MB = lut_batches(M);
+static int one(int M, int NB, int tile, int passes, dot_t cur_dot, void (*repack)(const B *, int, L *), void (*tables)(const block_q8_K *, int, int, uint8_t *),
+               void (*dotn)(const L *, int, const block_q8_K *, const uint8_t *, float *), size_t tab_bytes) {
+    const bool use_lut = dotn != nullptr;
+    const int N = NB * QK_K, MB = (lut_batches(M) + 3) / 4 * 4;
     std::vector<B> X((size_t) 32 * MB * NB);
     std::vector<block_q8_K> Y(NB);
     for (size_t i = 0; i < (size_t) M * NB * sizeof(B); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
@@ -106,27 +215,47 @@ static int one(int M, int NB, bool use_lut, int passes, dot_t cur_dot, void (*re
     }
     std::vector<L> W(use_lut ? (size_t) MB * NB : 0);
     std::vector<uint8_t> tab(tab_bytes * NB + 64);
-    std::vector<float> out((size_t) 32 * MB);
-    if (use_lut) { for (int r = 0; r < M; r += 32) { repack(&X[(size_t) r * NB], NB, &W[(size_t) (r / 32) * NB]); } }
+    std::vector<float> out((size_t) 32 * MB), ref(M);
+    if (use_lut) { for (int r = 0; r < 32 * MB; r += 32) { repack(&X[(size_t) r * NB], NB, &W[(size_t) (r / 32) * NB]); } }
     std::vector<double> t;
     const int iters = std::max(1, (int) (2000000 / ((int64_t) M * NB)));
     for (int p = 0; p < passes; ++p) {
-        t.push_back(use_lut ? best_us(5, iters, [&]() { tables(Y.data(), 0, NB, tab.data()); for (int r = 0; r < M; r += 32) { dot32(&W[(size_t) (r / 32) * NB], NB, Y.data(), tab.data(), &out[r]); } })
+        t.push_back(use_lut ? best_us(5, iters, [&]() { tables(Y.data(), 0, NB, tab.data()); for (int r = 0; r < M; r += 32 * tile) { dotn(&W[(size_t) (r / 32) * NB], NB, Y.data(), tab.data(), &out[r]); } })
                             : best_us(5, iters, [&]() { for (int r = 0; r < M; ++r) { cur_dot(N, &out[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); } }));
     }
+    double mag = 0, err = 0;
+    for (int r = 0; r < M; ++r) { cur_dot(N, &ref[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); mag += std::fabs(ref[r]); }
+    for (int r = 0; r < M; ++r) { err = std::max(err, std::fabs((double) out[r] - ref[r]) / (mag / M)); }
     std::sort(t.begin(), t.end());
-    printf("%.2f %.2f %.2f\n", t[t.size() / 2], t.front(), t.back());
-    return 0;
+    printf("%.2f %.2f %.2f%s\n", t[t.size() / 2], t.front(), t.back(), err < 1e-4 ? "" : " ERR");
+    return err < 1e-4 ? 0 : 1;
 }
 
 int main(int argc, char ** argv) {
     ggml_cpu_init();
     if (argc == 7 && !strcmp(argv[1], "one")) {
         const int M = atoi(argv[3]), NB = atoi(argv[4]), passes = atoi(argv[6]);
-        const bool use_lut = !strcmp(argv[5], "lut");
-        if (!strcmp(argv[2], "IQ1_S")) { return one<block_iq1_s, lut1_block>(M, NB, use_lut, passes, ggml_vec_dot_iq1_s_q8_K_avx2, lut1_repack, lut1_tables, lut1_dot32, 32 * 64); }
-        if (!strcmp(argv[2], "IQ3_S")) { return one<block_iq3_s, lut3_block>(M, NB, use_lut, passes, ggml_vec_dot_iq3_s_q8_K, lut3_repack, lut3_tables, lut3_dot32, 48 * QK_K); }
-        if (!strcmp(argv[2], "IQ4_XS")) { return one<block_iq4_xs, lut1_block>(M, NB, false, passes, ggml_vec_dot_iq4_xs_q8_K, nullptr, nullptr, nullptr, 0); }
+        const std::string ty = argv[2], v = argv[5];
+        if (ty == "IQ4_XS") { return one<block_iq4_xs, lut1_block>(M, NB, 1, passes, ggml_vec_dot_iq4_xs_q8_K, nullptr, nullptr, nullptr, 0); }
+        if (ty == "IQ1_S") {
+            const dot_t cur = ggml_vec_dot_iq1_s_q8_K_avx2;
+            typedef void (*f_t)(const lut1_block *, int, const block_q8_K *, const uint8_t *, float *);
+            const struct { const char * name; int tile; f_t f; } vs[] = {
+                { "ggml", 1, nullptr }, { "t1", 1, lut1_dot<1, false, false> }, { "t2", 2, lut1_dot<2, false, false> }, { "t4", 4, lut1_dot<4, false, false> },
+                { "t1pf", 1, lut1_dot<1, true, false> }, { "t2pf", 2, lut1_dot<2, true, false> }, { "t4pf", 4, lut1_dot<4, true, false> },
+                { "t1one", 1, lut1_dot<1, false, true> }, { "t2one", 2, lut1_dot<2, false, true> }, { "t4one", 4, lut1_dot<4, false, true> },
+            };
+            if (v == "tl2") { return one<block_iq1_s, lutm_block>(M, NB, 1, passes, cur, lutm_repack, lutm_tables, lutm_dot32, 32 * 88); }
+            for (const auto & x : vs) { if (v == x.name) { return one<block_iq1_s, lut1_block>(M, NB, x.tile, passes, cur, lut1_repack, lut1_tables, x.f, 32 * 64); } }
+        }
+        if (ty == "IQ3_S") {
+            typedef void (*f_t)(const lut3_block *, int, const block_q8_K *, const uint8_t *, float *);
+            const struct { const char * name; int tile; f_t f; } vs[] = {
+                { "ggml", 1, nullptr }, { "t1", 1, lut3_dot<1, false> }, { "t2", 2, lut3_dot<2, false> }, { "t4", 4, lut3_dot<4, false> },
+                { "t1pf", 1, lut3_dot<1, true> }, { "t2pf", 2, lut3_dot<2, true> }, { "t4pf", 4, lut3_dot<4, true> },
+            };
+            for (const auto & x : vs) { if (v == x.name) { return one<block_iq3_s, lut3_block>(M, NB, x.tile, passes, ggml_vec_dot_iq3_s_q8_K, lut3_repack, lut3_tables, x.f, 48 * QK_K); } }
+        }
         return 2;
     }
     bool ok = true;
