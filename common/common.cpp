@@ -3314,14 +3314,6 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         if (model_dry) {
             cparams_dft.n_ubatch = common_speculative_draft_ubatch(model_dry.get(), cparams_dft.n_ubatch);
         }
-    } else if (spec_mtp) {   // the target's own MTP head: the runtime's rule (common_mtp_head_ubatch in common_speculative_init_result)
-        llama_model_params mp_dry = common_model_params_to_llama(params);
-        mp_dry.no_alloc  = true;
-        mp_dry.load_mode = LLAMA_LOAD_MODE_NONE;
-        llama_model_ptr model_dry(common_model_load(params.model.get_paths(), mp_dry));
-        if (model_dry) {
-            cparams_dft.n_ubatch = common_mtp_head_ubatch(model_dry.get(), cparams_dft.n_ubatch);
-        }
     }
 
     const common_fit_extra_model extra = {

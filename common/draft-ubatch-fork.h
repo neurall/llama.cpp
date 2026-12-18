@@ -32,17 +32,3 @@ static inline uint32_t common_speculative_draft_ubatch(const llama_model * model
     return draft_ubatch_fork(llama_vocab_n_tokens(llama_model_get_vocab(model_dft)), llama_model_size(model_dft), n_ubatch_tgt,
                              ring ? (uint32_t) llama_model_n_swa(model_dft) + 64 : 0);
 }
-
-// The target's own MTP head (no draft file) runs in a context of the target model, so the rule above saw the whole model's size and kept the
-// target's ubatch: W10 RTX 4060 8 GB, Qwen4 35B IQ4_XS, b18871 llama-cli: the MTP context's graphs at ubatch 16384 asked 2819 MiB, more than half
-// the pool could lend, took a buffer of their own outside the pool, the expert cache shrank to 4.2 GiB and decode fell to 8-9 t/s (spec-auto=0:
-// 43.5). Same rule with the head's weights as the budget: one layer's share of the model per MTP layer (n_layer counts the MTP layers).
-// shortcut: the per-layer share includes the embeddings and output head (a few % of a big MoE); exact per-layer bytes need a model API.
-static inline uint64_t mtp_head_bytes_fork(uint64_t model_bytes, int32_t n_layer, int32_t n_nextn) {
-    return n_layer > 0 && n_nextn > 0 && n_nextn <= n_layer ? model_bytes / (uint64_t) n_layer * (uint64_t) n_nextn : 0;
-}
-
-static inline uint32_t common_mtp_head_ubatch(const llama_model * model_tgt, uint32_t n_ubatch_tgt) {
-    const uint64_t b = mtp_head_bytes_fork(llama_model_size(model_tgt), llama_model_n_layer(model_tgt), llama_model_n_layer_nextn(model_tgt));
-    return b ? draft_ubatch_fork(llama_vocab_n_tokens(llama_model_get_vocab(model_tgt)), b, n_ubatch_tgt, 0) : n_ubatch_tgt;
-}

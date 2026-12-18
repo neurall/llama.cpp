@@ -24,19 +24,6 @@ int main() {
     CHECK(draft_ubatch_fork(131072, 3072 * MiB, 4096, 192) == 256);
     // the ring never cuts below 64
     CHECK(draft_ubatch_fork(131072, 3072 * MiB, 4096, 1) == 64);
-    // the target's own MTP head (W10 4060, Qwen4 35B IQ4_XS, b18871 llama-cli: the head's context kept the target's 16384 and its graphs
-    // took 2819 MiB outside the pool): 29.8 GiB over 41 layers, one MTP layer = 744 MiB; vocab 248320 (1.9 MiB of rows a token) -> 256
-    {
-        const uint64_t head = mtp_head_bytes_fork(30515ull * MiB, 41, 1);
-        CHECK(head == 30515ull * MiB / 41);
-        CHECK(draft_ubatch_fork(248320, head, 16384, 0) == 256);
-        // before: no rule for the head (the target's 16384); the draft-file rule with the whole model as budget would still give 8192
-        CHECK(draft_ubatch_fork(248320, 30515ull * MiB, 16384, 0) == 8192);
-    }
-    // no MTP layers, or a count above the layers: no budget (the caller keeps the target's ubatch)
-    CHECK(mtp_head_bytes_fork(30515ull * MiB, 41, 0) == 0);
-    CHECK(mtp_head_bytes_fork(30515ull * MiB, 0, 1) == 0);
-    CHECK(mtp_head_bytes_fork(30515ull * MiB, 1, 2) == 0);
     if (g_fail) { fprintf(stderr, "test-draft-ubatch-fork: %d failed\n", g_fail); return 1; }
     printf("test-draft-ubatch-fork: ok\n");
     return 0;

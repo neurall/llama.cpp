@@ -3810,16 +3810,6 @@ common_speculative_init_result::common_speculative_init_result(
 
         LOG_INF("%s: creating MTP draft context against the target model '%s'\n", __func__, model_path.c_str());
 
-        {   // the head's graphs grow with ubatch x vocab like a draft file's (common/draft-ubatch-fork.h)
-            const uint32_t ub = common_mtp_head_ubatch(model_tgt, cparams.n_ubatch);
-            if (ub < cparams.n_ubatch) {
-                LOG_INF("%s: MTP head ubatch %u (target %u): vocab-wide rows %.1f MiB a token, head weights %.0f MiB\n", __func__, ub, cparams.n_ubatch,
-                        llama_vocab_n_tokens(llama_model_get_vocab(model_tgt)) * 8 / 1048576.0,
-                        mtp_head_bytes_fork(llama_model_size(model_tgt), llama_model_n_layer(model_tgt), llama_model_n_layer_nextn(model_tgt)) / 1048576.0);
-                cparams.n_ubatch = ub;
-            }
-        }
-
         common_speculative_decode_shape(model_tgt, params, cparams, false);
         llama_context * ctx_dft = llama_init_from_model(model_tgt, cparams);
         if (ctx_dft == nullptr) {
