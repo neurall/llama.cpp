@@ -20439,9 +20439,9 @@ LLAMA_API void llama_moe_early_bench_fork(const char * model_path) {
         // measured at every start, never stored (well under a second; user 2026-12-16: "if cost is low ie few secs on server load and no cost
         // during run then dont store at all"): a stored value kept one slow first reading for good
         const double s0 = llama_moe_span_now_fork();
-        unsigned nt = 0;
-        g_ram_read_gbs = ram_read_probe_fork(&nt);
-        LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (measured)\n", g_ram_read_gbs, nt);
+        unsigned nt = 0, np = 0;
+        g_ram_read_gbs = ram_read_probe_fork(&nt, &np);
+        LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (measured, fastest of %u passes)\n", g_ram_read_gbs, nt, np);
         llama_moe_span_fork("machine benchmark: RAM read (1 GiB, best thread count)", s0, llama_moe_span_now_fork(), (size_t) 1 << 30, "RAM probe");
     }
     {   // PCIe: every card, measured now (the value is also the one the placement and the splits use, see early_link_gbs)

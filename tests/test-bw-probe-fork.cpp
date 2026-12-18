@@ -166,6 +166,10 @@ static double vram_reference(ggml_backend_dev_t d, ggml_backend_t be) {
 
 int main() {
     ggml_backend_load_all();
+    // the settle rule (ram_probe_settled_fork): W10 starts read 30-44 GB/s against a median of 47.5 when other start work ran beside the probe
+    // (134 of 2311 server logs, 2026-12-18): a round that still lifts the best beyond its own spread is not the end
+    if (ram_probe_settled_fork(43.97, 47.40, 1.0)) { fprintf(stderr, "FAIL: a round that lifted 43.97 to 47.40 GB/s (spread 1.0) ended the probe\n"); return 1; }
+    if (!ram_probe_settled_fork(47.40, 47.60, 0.9)) { fprintf(stderr, "FAIL: a round within its own spread did not end the probe\n"); return 1; }
     check("RAM", "read", llama_moe_ram_probe_gbs_fork(), ram_read_probe_fork());   // one code (llama-ramprobe-fork.h): the engine's call against a second run
 
     std::vector<std::vector<ggml_backend_dev_t>> by_reg;   // the GPUs of each backend
