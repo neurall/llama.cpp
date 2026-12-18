@@ -7089,6 +7089,9 @@ void llm_graph_context::build_sampling() const {
     if (samplers.empty() || !res->t_logits) {
         return;
     }
+    if (!res->t_sampling_all.empty() || !res->t_sampled.empty()) {
+        return;   // fork: built already by the model (qwen4exp's folded MTP layer embeds the sampled tokens)
+    }
 
     std::array<ggml_tensor *, 2> outs;
     outs[0] = res->t_logits;

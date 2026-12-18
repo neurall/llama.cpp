@@ -1415,7 +1415,18 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         ggml_tensor * e = nullptr;   // [n_embd, n_tokens]: each row's next token, embedded
         ggml_tensor * pick = nullptr;
         if (fold_no > 0) {
-            pick = ggml_argmax(ctx0, res->t_logits);   // I32 [n_out]
+            // the MTP layer drafts behind the token the answer goes on with: with backend sampling (-bs) that is the sampled one, else the card's top token.
+            // A sampled answer drafted behind the top token: every round the sampler took another token had no draft but paid the layer (W10 Qwen4,
+            // 2026-12-18: 140 of 375 calls). A row without a backend-sampled token (a CPU sampler in the chain) keeps the top token.
+            if (!samplers.empty() && [] { const char * o = llama_moe_get_opt("mtp-fold-sampled"); return !(o && atoi(o) == 0); }()) {
+                build_sampling();
+                if ((int64_t) res->t_sampled.size() >= fold_no &&
+                    std::all_of(res->t_sampled.begin(), res->t_sampled.begin() + fold_no, [](ggml_tensor * t) { return t != nullptr; })) {
+                    pick = ggml_reshape_1d(ctx0, res->t_sampled[0], 1);
+                    for (int64_t r = 1; r < fold_no; ++r) { pick = ggml_concat(ctx0, pick, ggml_reshape_1d(ctx0, res->t_sampled[r], 1), 0); }
+                }
+            }
+            if (!pick) { pick = ggml_argmax(ctx0, res->t_logits); }   // I32 [n_out]
             ggml_set_name(pick, "mtp_fold_pick");
             ggml_set_output(pick);
             ggml_build_forward_expand(gf, pick);
