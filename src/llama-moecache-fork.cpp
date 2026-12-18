@@ -25269,7 +25269,7 @@ static bool bell_dots_on() {
     static const bool on = !getenv("LLAMA_BELL_DOTS") || atoi(getenv("LLAMA_BELL_DOTS")) != 0;
     return on;
 }
-// LLAMA_BELL_LUT=1 (off by default until model runs confirm it): the bell pool's IQ1_S and IQ3_S up / gate rows from lookup tables (llama-belldots-avx2-fork.cpp,
+// LLAMA_BELL_LUT (on by default since Paris passed on OLMoE iq1_s / iq3_s and W10 Qwen4 IQ3; =0 turns it off): the bell pool's IQ1_S and IQ3_S up / gate rows from lookup tables (llama-belldots-avx2-fork.cpp,
 // ggml/src/ggml-cpu/lut-matvec-fork.h): one thread, 640 rows of 2560, IQ1_S 29.3 us and IQ3_S 55.0 us against 130 us for the dot of each row (all 32 cores busy). A matrix is repacked at its first
 // use here and the copy is kept, up to LLAMA_BELL_LUT_MB (default 512) in all.
 // shortcut: copies live on the heap, are made on the calling thread and never leave; upgrade to a repack area of the RAM pool with its own eviction.
@@ -25283,7 +25283,7 @@ struct llama_bell_lut {
 extern "C" bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
 // the repacked copy of expert `expert` of tensor t (n_rows rows of n_in weights at `rows`, w_row bytes a row), or nullptr; `out`: its kernels
 static const char * bell_lut_get(const ggml_tensor * t, int expert, const char * rows, int n_rows, int n_in, size_t w_row, bellpool_lut & out) {
-    static const bool on = getenv("LLAMA_BELL_LUT") && atoi(getenv("LLAMA_BELL_LUT")) != 0;
+    static const bool on = !getenv("LLAMA_BELL_LUT") || atoi(getenv("LLAMA_BELL_LUT")) != 0;   // on by default, LLAMA_BELL_LUT=0 turns it off
     out = bellpool_lut();
     llama_bell_lut lut;
     if (!on || !rows || n_rows % 32 != 0 || n_in % 256 != 0 || w_row < 64 || !llama_bell_lut_fork((int) t->type, &lut) || n_rows % lut.rows != 0) { return nullptr; }
@@ -25309,7 +25309,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
         memcpy(c.head, rows, 64);
         if (!said) {
             said = true;
-            LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d from lookup tables (LLAMA_BELL_LUT=1): %zu bytes repacked per expert matrix of %d rows, at most %zu MiB\n",
+            LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d from lookup tables (LLAMA_BELL_LUT=0 turns off): %zu bytes repacked per expert matrix of %d rows, at most %zu MiB\n",
                     ggml_type_name(t->type), n_in, need, n_rows, cap >> 20);
         }
     }
