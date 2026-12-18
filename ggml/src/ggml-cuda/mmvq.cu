@@ -77,6 +77,7 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
     if (!ggml_is_quantized(type)) {
         return false;
     }
+    if (const char * e = getenv("IQMV_TMP_MMVQ_MAXN")) { return ne11 <= atoi(e); }   // TEMP experiment (never commit): force MMQ above this many columns
 #if !defined(GGML_USE_HIP)
     // PTQ1_0 has an MMQ path only with Turing+ MMA, which is faster from 8 columns up.
     if (type == GGML_TYPE_PTQ1_0 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING) {
