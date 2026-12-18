@@ -82,6 +82,29 @@ static void lut3_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut3_
 // 64 rows a call: the six tables of two weights are loaded once for both batches (640 x 2560, one thread: 55.0 us against 62.9 for 32 rows a call)
 static void lut3_dot64_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut3_dot<2, false>((const lut3_block *) w, nb, (const block_q8_K *) q, tab, out); }
 
+static void lut1m_repack_v(const void * rows, int row_blocks, void * out) { lut1m_repack((const block_iq1_m *) rows, row_blocks, (lut1m_block *) out); }
+static void lut1m_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut1m_tables((const block_q8_K *) q, b0, b1, tab); }
+// 32 rows a call with prefetch (640 x 2560, one thread: 38.1 us against 103.6 for the pool dot, 43.4 for 64 rows a call)
+static void lut1m_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut1m_dot<1, true>((const lut1m_block *) w, nb, (const block_q8_K *) q, tab, out); }
+
+// a codebook type: config C, NT batches of 32 rows a call and PF (prefetch of the next block's codes) as timed (kernel-gains.md)
+#define BELL_LUTC(name, BLK, NT, PF, rp, ...) \
+    static void name##_repack(const void * rows, int row_blocks, void * out) { rp<__VA_ARGS__>((const BLK *) rows, row_blocks, (lutc_block<__VA_ARGS__> *) out); } \
+    static void name##_tables(const void * q, int b0, int b1, uint8_t * tab) { lutc_tables<__VA_ARGS__>((const block_q8_K *) q, b0, b1, tab); } \
+    static void name##_dot(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, NT, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
+    static const llama_bell_lut name = { name##_repack, name##_tables, name##_dot, lutc_tab_bytes<__VA_ARGS__>, sizeof(lutc_block<__VA_ARGS__>), 32 * NT };
+// Q3_K: two-part products, 64 rows a call (640 x 2560, one thread: 52.3 us against 62.4 for the pool dot, 53.9 for 32 rows a call)
+BELL_LUTC(lutc_pick_q3_K, block_q3_K, 2, false, lutc_repack_q3_K, lutc_q3k<5, 2, 8, 8, false>)
+// IQ3_XXS: three 4-bit parts, 64 rows a call, prefetch (640 x 2560, one thread: 65.9 us against 145.5 for the pool dot)
+BELL_LUTC(lutc_pick_iq3_xxs, block_iq3_xxs, 2, true, lutc_repack_iq3_xxs, lutc_iq3xxs<4, 3, 16, 8, false>)
+// IQ2_XXS: 5-bit parts, 64 rows a call, prefetch (640 x 2560, one thread: 71.3 us against 91.6 for the pool dot)
+BELL_LUTC(lutc_pick_iq2_xxs, block_iq2_xxs, 2, true, lutc_repack_iq2_xxs, lutc_iq2<8, 5, 3, 8, 16, false>)
+// IQ2_XS: 5-bit parts, 32 rows a call (640 x 2560, one thread: 72.5 us against 99.4 for the pool dot)
+BELL_LUTC(lutc_pick_iq2_xs, block_iq2_xs, 1, false, lutc_repack_iq2_xs, lutc_iq2<16, 5, 3, 8, 16, false>)
+// IQ2_S: 5-bit parts, 32 rows a call (640 x 2560, one thread: 73.7 us against 100.2 for the pool dot)
+BELL_LUTC(lutc_pick_iq2_s, block_iq2_s, 1, false, lutc_repack_iq2_s, lutc_iq2<16, 5, 3, 8, 16, false>)
+//LUTC_PICKS
+
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
     static const bool cpu = bell_cpu_avx2_fma_f16c();
     if (!cpu) {
@@ -90,6 +113,12 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
     switch (type) {
         case GGML_TYPE_IQ1_S: *lut = { lut1_repack_v, lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block), 32 }; return true;
         case GGML_TYPE_IQ3_S: *lut = { lut3_repack_v, lut3_tables_v, lut3_dot64_v, 48 * 256, sizeof(lut3_block), 64 }; return true;
+        case GGML_TYPE_Q3_K:  *lut = lutc_pick_q3_K; return true;
+        case GGML_TYPE_IQ3_XXS: *lut = lutc_pick_iq3_xxs; return true;
+        case GGML_TYPE_IQ2_XXS: *lut = lutc_pick_iq2_xxs; return true;
+        case GGML_TYPE_IQ2_XS: *lut = lutc_pick_iq2_xs; return true;
+        case GGML_TYPE_IQ2_S: *lut = lutc_pick_iq2_s; return true;
+        case GGML_TYPE_IQ1_M: *lut = { lut1m_repack_v, lut1m_tables_v, lut1m_dot32_v, lut1m_tab_bytes, sizeof(lut1m_block), 32 }; return true;
         default:              return false;
     }
 }

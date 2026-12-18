@@ -17,6 +17,7 @@
 
 #include <immintrin.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -287,5 +288,700 @@ static inline void lut3_dot(const lut3_block * w, int nb, const block_q8_K * y, 
     for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
 }
 static void lut3_dot32(const lut3_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) { lut3_dot<1, false>(w, nb, y, tab, out); }
+
+// ================= rounded tables (lossy): the table entries are the sums / products divided by a per-sub-block scale and rounded to a few bits, so one
+// table and one byte accumulator do where the exact kernels need two (IQ1_S) or three (IQ3_S) part tables. The repacked weights are the exact kernels'.
+// Not bit-exact: for a switch, judged by perplexity. The error of the result is measured in tests/test-lut-matvec-fork.cpp (variants i8*).
+// scale of a sub-block whose values span lim, for entries up to qmax: entry = round(v * m / 32768), v ~ entry * (32768 / m); exact (m ~ 1) when lim <= qmax
+static inline int lutq_mul(int lim, int qmax, float * s) {
+    const int m = lim <= qmax ? 32767 : (int) ((int64_t) qmax * 32768 / lim);
+    *s = lim <= qmax ? 1.0f : 32768.0f / (float) m;
+    return m;
+}
+
+// IQ1_S: per block 64 groups * 16 bytes (entry = (subset sum - the group's lowest sum) / s in 0..31: 8 groups add up in a byte, and a row's + and -
+// planes both take 8 entries, so the offsets cancel in their difference), then the 8 sub-block scales s as floats.
+static const size_t lut1q_tab_bytes = 64 * 16 + 8 * sizeof(float);
+static void lut1q_tables(const block_q8_K * y, int b0, int b1, uint8_t * tab) {
+    __m256i mask[4];
+    for (int k = 0; k < 4; ++k) {
+        int16_t m[16];
+        for (int e = 0; e < 16; ++e) { m[e] = (e >> k) & 1 ? -1 : 0; }
+        mask[k] = _mm256_loadu_si256((const __m256i *) m);
+    }
+    for (int b = b0; b < b1; ++b) {
+        uint8_t * tb = tab + lut1q_tab_bytes * b;
+        for (int sb = 0; sb < 8; ++sb) {
+            int mn[8], range = 0;
+            for (int g = 0; g < 8; ++g) {
+                const int8_t * a = y[b].qs + 32 * sb + 4 * g;
+                int lo = 0, hi = 0;
+                for (int k = 0; k < 4; ++k) { lo += a[k] < 0 ? a[k] : 0; hi += a[k] > 0 ? a[k] : 0; }
+                mn[g] = lo; range = hi - lo > range ? hi - lo : range;
+            }
+            float s;
+            const __m256i m = _mm256_set1_epi16((short) lutq_mul(range, 31, &s));
+            memcpy(tb + 64 * 16 + sizeof(float) * sb, &s, sizeof(float));
+            for (int g = 0; g < 8; ++g) {
+                const int8_t * a = y[b].qs + 32 * sb + 4 * g;
+                __m256i v = _mm256_and_si256(_mm256_set1_epi16(a[0]), mask[0]);
+                v = _mm256_add_epi16(v, _mm256_and_si256(_mm256_set1_epi16(a[1]), mask[1]));
+                v = _mm256_add_epi16(v, _mm256_and_si256(_mm256_set1_epi16(a[2]), mask[2]));
+                v = _mm256_add_epi16(v, _mm256_and_si256(_mm256_set1_epi16(a[3]), mask[3]));
+                const __m256i e = _mm256_mulhrs_epi16(_mm256_sub_epi16(v, _mm256_set1_epi16((short) mn[g])), m);
+                _mm_storeu_si128((__m128i *) (tb + 16 * (8 * sb + g)), _mm256_castsi256_si128(_mm256_permute4x64_epi64(_mm256_packus_epi16(e, e), 0xD8)));
+            }
+        }
+    }
+}
+
+template <int NT>
+static inline void lut1q_dot(const lut1_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256();
+    const __m256i t_ls8 = _mm256_broadcastsi128_si256(_mm_setr_epi8(8, 24, 40, 56, 72, 88, 104, 120, 8, 24, 40, 56, 72, 88, 104, 120));
+    const __m256i t_lsd = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, -1, -3, -5, -7, -9, -11, -13, -15));
+    __m256 accf[NT][4];
+    for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accf[k][j] = _mm256_setzero_ps(); } }
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t * tb = tab + lut1q_tab_bytes * b;
+        __m256 accb[NT][4];
+        for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accb[k][j] = _mm256_setzero_ps(); } }
+        for (int sb = 0; sb < 8; ++sb) {
+            __m256i p[NT], n[NT];
+            for (int k = 0; k < NT; ++k) { p[k] = n[k] = z; }
+            for (int g = 0; g < 8; ++g) {
+                const __m256i t0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 16 * (8 * sb + g))));
+                for (int k = 0; k < NT; ++k) {
+                    const __m256i ix = _mm256_loadu_si256((const __m256i *) w[(size_t) k * nb + b].idx[8 * sb + g]);
+                    p[k] = _mm256_add_epi8(p[k], _mm256_shuffle_epi8(t0, _mm256_and_si256(ix, nib)));
+                    n[k] = _mm256_add_epi8(n[k], _mm256_shuffle_epi8(t0, _mm256_and_si256(_mm256_srli_epi16(ix, 4), nib)));
+                }
+            }
+            float s;
+            memcpy(&s, tb + 64 * 16 + sizeof(float) * sb, sizeof(float));
+            const __m256 sv = _mm256_set1_ps(s);
+            // the shift term in units of s too, so one vpmaddwd does 8 ls * lsum + (ls delta) * bsum as in the exact kernel
+            const __m256i bs = _mm256_set1_epi16((short) std::lrint((float) (y[b].bsums[2 * sb] + y[b].bsums[2 * sb + 1]) / s));
+            for (int k = 0; k < NT; ++k) {
+                const __m256i sl = _mm256_sub_epi16(_mm256_unpacklo_epi8(p[k], z), _mm256_unpacklo_epi8(n[k], z));
+                const __m256i sh = _mm256_sub_epi16(_mm256_unpackhi_epi8(p[k], z), _mm256_unpackhi_epi8(n[k], z));
+                const __m256i code = lut_nibbles32(w[(size_t) k * nb + b].sc[sb]);
+                const __m256i a8 = _mm256_shuffle_epi8(t_ls8, code), d8 = _mm256_shuffle_epi8(t_lsd, code);
+                const __m256i al = _mm256_unpacklo_epi8(a8, z), ah = _mm256_unpackhi_epi8(a8, z);
+                const __m256i dl = _mm256_srai_epi16(_mm256_unpacklo_epi8(z, d8), 8), dh = _mm256_srai_epi16(_mm256_unpackhi_epi8(z, d8), 8);
+                accb[k][0] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(sl, bs), _mm256_unpacklo_epi16(al, dl))), accb[k][0]);
+                accb[k][1] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(sl, bs), _mm256_unpackhi_epi16(al, dl))), accb[k][1]);
+                accb[k][2] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(sh, bs), _mm256_unpacklo_epi16(ah, dh))), accb[k][2]);
+                accb[k][3] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(sh, bs), _mm256_unpackhi_epi16(ah, dh))), accb[k][3]);
+            }
+        }
+        const __m256 dy = _mm256_set1_ps(y[b].d * 0.125f);
+        for (int k = 0; k < NT; ++k) {
+            for (int j = 0; j < 4; ++j) {
+                const __m256 dx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (w[(size_t) k * nb + b].d + 8 * j)));
+                accf[k][j] = _mm256_fmadd_ps(_mm256_mul_ps(dx, dy), accb[k][j], accf[k][j]);
+            }
+        }
+    }
+    for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
+}
+
+// IQ3_S: per block 256 activations * 16 bytes (entry = round(weight * activation / s), |entry| <= 127 / (2 Q): the 2 Q entries of Q index bytes add up
+// in a byte before they are widened), then the 8 sub-block scales. Q = 1, 2, 4, 8: 6, 5, 4, 3 bits and sign.
+static const size_t lut3q_tab_bytes = QK_K * 16 + 8 * sizeof(float);
+template <int Q>
+static void lut3q_tables(const block_q8_K * y, int b0, int b1, uint8_t * tab) {
+    int16_t wv[16];
+    for (int c = 0; c < 16; ++c) { wv[c] = (int16_t) ((c & 8 ? -1 : 1) * (2 * (c & 7) + 1)); }
+    const __m256i w = _mm256_loadu_si256((const __m256i *) wv);
+    for (int b = b0; b < b1; ++b) {
+        uint8_t * tb = tab + lut3q_tab_bytes * b;
+        for (int sb = 0; sb < 8; ++sb) {
+            int amax = 0;
+            for (int k = 0; k < 32; ++k) { const int a = std::abs((int) y[b].qs[32 * sb + k]); amax = a > amax ? a : amax; }
+            float s;
+            const __m256i m = _mm256_set1_epi16((short) lutq_mul(15 * amax, 127 / (2 * Q), &s));
+            memcpy(tb + QK_K * 16 + sizeof(float) * sb, &s, sizeof(float));
+            for (int k = 32 * sb; k < 32 * sb + 32; ++k) {
+                const __m256i e = _mm256_mulhrs_epi16(_mm256_mullo_epi16(w, _mm256_set1_epi16(y[b].qs[k])), m);
+                _mm_storeu_si128((__m128i *) (tb + 16 * k), _mm256_castsi256_si128(_mm256_permute4x64_epi64(_mm256_packs_epi16(e, e), 0xD8)));
+            }
+        }
+    }
+}
+
+template <int NT, int Q>
+static inline void lut3q_dot(const lut3_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256();
+    const __m256i t_ls = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31));
+    __m256 accf[NT][4];
+    for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accf[k][j] = _mm256_setzero_ps(); } }
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t * tb = tab + lut3q_tab_bytes * b;
+        __m256 accb[NT][4];
+        for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accb[k][j] = _mm256_setzero_ps(); } }
+        for (int sb = 0; sb < 8; ++sb) {
+            __m256i lo[NT], hi[NT], a8[NT];   // the sub-block's sums as int16: rows 0-7,16-23 and 8-15,24-31
+            for (int k = 0; k < NT; ++k) { lo[k] = hi[k] = a8[k] = z; }
+            for (int p = 0; p < 16; ++p) {
+                const int pp = 16 * sb + p;
+                const __m256i t0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 16 * (2 * pp))));
+                const __m256i t1 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 16 * (2 * pp + 1))));
+                for (int k = 0; k < NT; ++k) {
+                    const __m256i ix = _mm256_loadu_si256((const __m256i *) w[(size_t) k * nb + b].idx[pp]);
+                    a8[k] = _mm256_add_epi8(a8[k], _mm256_add_epi8(_mm256_shuffle_epi8(t0, _mm256_and_si256(ix, nib)),
+                                                                   _mm256_shuffle_epi8(t1, _mm256_and_si256(_mm256_srli_epi16(ix, 4), nib))));
+                    if (p % Q == Q - 1) {
+                        const __m256i sg = _mm256_cmpgt_epi8(z, a8[k]);
+                        lo[k] = _mm256_add_epi16(lo[k], _mm256_unpacklo_epi8(a8[k], sg));
+                        hi[k] = _mm256_add_epi16(hi[k], _mm256_unpackhi_epi8(a8[k], sg));
+                        a8[k] = z;
+                    }
+                }
+            }
+            float s;
+            memcpy(&s, tb + QK_K * 16 + sizeof(float) * sb, sizeof(float));
+            const __m256 sv = _mm256_set1_ps(s);
+            for (int k = 0; k < NT; ++k) {
+                const __m256i s8 = _mm256_shuffle_epi8(t_ls, lut_nibbles32(w[(size_t) k * nb + b].sc[sb]));
+                const __m256i s_lo = _mm256_unpacklo_epi8(s8, z), s_hi = _mm256_unpackhi_epi8(s8, z);
+                accb[k][0] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(lo[k], z), _mm256_unpacklo_epi16(s_lo, z))), accb[k][0]);
+                accb[k][1] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(lo[k], z), _mm256_unpackhi_epi16(s_lo, z))), accb[k][1]);
+                accb[k][2] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpacklo_epi16(hi[k], z), _mm256_unpacklo_epi16(s_hi, z))), accb[k][2]);
+                accb[k][3] = _mm256_fmadd_ps(sv, _mm256_cvtepi32_ps(_mm256_madd_epi16(_mm256_unpackhi_epi16(hi[k], z), _mm256_unpackhi_epi16(s_hi, z))), accb[k][3]);
+            }
+        }
+        const __m256 dy = _mm256_set1_ps(y[b].d);
+        for (int k = 0; k < NT; ++k) {
+            for (int j = 0; j < 4; ++j) {
+                const __m256 dx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (w[(size_t) k * nb + b].d + 8 * j)));
+                accf[k][j] = _mm256_fmadd_ps(_mm256_mul_ps(dx, dy), accb[k][j], accf[k][j]);
+            }
+        }
+    }
+    for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
+}
+
+// ================= codebook types (IQ3_XXS, IQ2_XXS, IQ2_XS, IQ2_S, IQ4_XS): a weight is one of 16 signed values (4-bit code) times a sub-block scale,
+// as IQ3_S above, but the products are larger than three byte parts over 16 weights hold. A config C names the split of a product v into P byte parts
+// (P-1 parts of B bits, the rest signed) and how many weights a byte sum takes: S01 for the low parts and SH for the signed part (16, or 8 = the two
+// weights of an index byte go to two byte sums). Parts 0 and 1 make the int16 L, the others the int16 H, and one vpmaddwd takes L * s + H * (s << 2B).
+// lutc_fits() is the proof that no byte or int16 sum of a config overflows for any activation in -128..127; lutc_dot does not compile without it.
+//   C::cb[16] codebook, C::mult factor on d, C::NS scales per block (8: per 32 weights, 16: per 16), C::SCB 4: scale code s is a nibble, scale 2s+1;
+//   8: the scale itself as int8 (-32..31), C::DUP: the tables are stored twice (32 bytes) so that vpshufb reads them from memory.
+template <typename C> constexpr bool lutc_fits() {
+    int cmax = 0, cmin = 0;
+    for (int c = 0; c < 16; ++c) { cmax = C::cb[c] > cmax ? C::cb[c] : cmax; cmin = C::cb[c] < cmin ? C::cb[c] : cmin; }
+    // products with activations in C::YMIN..127 (-128, or -127: quantize_row_q8_K never gives -128)
+    const int vmax = 127 * cmax > C::YMIN * cmin ? 127 * cmax : C::YMIN * cmin, vmin = C::YMIN * cmax < 127 * cmin ? C::YMIN * cmax : 127 * cmin;
+    const int low = C::B * (C::P - 1), pmax = (1 << C::B) - 1, lb = C::P == 2 ? C::B : 2 * C::B;   // lb: the bits of L
+    const int himax = vmax >> low, himin = -((-vmin + (1 << low) - 1) >> low);
+    return (C::P == 2 || C::P == 3 || C::P == 4) && (C::S01 == 8 || C::S01 == 16) && (C::SH == 8 || C::SH == 16) && (C::NS == 8 || C::NS == 16)
+        && pmax * C::S01 <= 255 && himax * C::SH <= 127 && himin * C::SH >= -128
+        && (256 / C::NS) * ((1 << lb) - 1) <= 32767                                   // L over the weights of one scale
+        && (256 / C::NS) * (((vmax > -vmin ? vmax : -vmin) >> lb) + 1) <= 32767       // H
+        && (32 << lb) <= 32768;                                                       // s << lb, |s| <= 32 (only -32 reaches it)
+}
+#define LUTC_SIGNED(a, b, c, d, e, f, g, h) { a, b, c, d, e, f, g, h, -(a), -(b), -(c), -(d), -(e), -(f), -(g), -(h) }
+// IQ3_XXS: magnitudes 4, 12, .., 52, 62 (code = magnitude >> 3), here halved
+template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_iq3xxs {
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 8, SCB = 4; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = -128; static constexpr float mult = 0.5f;
+    static constexpr int16_t cb[16] = LUTC_SIGNED(2, 6, 10, 14, 18, 22, 26, 31);
+};
+// IQ2_XXS (NS 8), IQ2_XS and IQ2_S (NS 16): magnitudes 8, 25, 43
+template <int NS_, int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_iq2 {
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = NS_, SCB = 4; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = -128; static constexpr float mult = 0.125f;
+    static constexpr int16_t cb[16] = LUTC_SIGNED(8, 25, 43, 0, 0, 0, 0, 0);
+};
+template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_iq4xs {
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 8, SCB = 8; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = -128; static constexpr float mult = 1.0f;
+    static constexpr int16_t cb[16] = { -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 };   // kvalues_iq4nl
+};
+// Q3_K: q - 4 or q (q in 0..3) times a 6-bit scale - 32 per 16 weights; code = q | high bit << 2. Two parts (P 2) hold the products only for
+// activations from -127, which is what quantize_row_q8_K gives (an activation of -128 would overflow the high byte sum).
+template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_q3k {
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 16, SCB = 8; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = P_ == 2 ? -127 : -128; static constexpr float mult = 1.0f;
+    static constexpr int16_t cb[16] = { -4, -3, -2, -1, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0 };
+};
+// Q2_K: d * scale * q - dmin * min, q in 0..3, a 4-bit scale and a 4-bit min per 16 weights. C::MIN: the block also holds the mins and dmin, and a
+// row's min term is the sum of min * (the 16 activations' sum, bsums of Q8_K) over the 16 halves.
+template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_q2k {
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 16, SCB = 8; static constexpr bool DUP = DUP_, MIN = true; static constexpr int YMIN = -128; static constexpr float mult = 1.0f;
+    static constexpr int16_t cb[16] = { 0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+};
+
+template <bool MIN> struct lutc_min_part {};
+template <> struct lutc_min_part<true> {
+    uint8_t  mn[16][32];                            // min of row r for each 16 weights
+    uint16_t dmin[32];                              // as d
+};
+template <typename C> struct lutc_block : lutc_min_part<C::MIN> {
+    uint8_t  idx[128][32];                          // weights 2p and 2p+1 of row r: code of 2p in the low nibble
+    uint8_t  sc[C::NS][C::SCB == 4 ? 16 : 32];      // scale of row r: nibble r%2 of byte r/2, or byte r
+    uint16_t d[32];
+};
+template <typename C> static constexpr size_t lutc_tab_bytes = (size_t) QK_K * 16 * C::P * (C::DUP ? 2 : 1);   // per block of 256 activations
+
+template <typename C> static void lutc_tables(const block_q8_K * y, int b0, int b1, uint8_t * tab) {
+    const __m256i w = _mm256_loadu_si256((const __m256i *) C::cb), m = _mm256_set1_epi16((1 << C::B) - 1);
+    const int ts = C::DUP ? 32 : 16;
+    for (int b = b0; b < b1; ++b) {
+        for (int k = 0; k < QK_K; ++k) {
+            const __m256i v = _mm256_mullo_epi16(w, _mm256_set1_epi16(y[b].qs[k]));
+            uint8_t * t = tab + (size_t) ts * C::P * ((size_t) QK_K * b + k);
+            for (int j = 0; j < C::P; ++j) {
+                const __m256i part = j < C::P - 1 ? _mm256_and_si256(_mm256_srli_epi16(v, C::B * j), m) : _mm256_srai_epi16(v, C::B * j);
+                const __m128i p8 = _mm256_castsi256_si128(_mm256_permute4x64_epi64(_mm256_packs_epi16(part, part), 0xD8));
+                _mm_storeu_si128((__m128i *) (t + ts * j), p8);
+                if (C::DUP) { _mm_storeu_si128((__m128i *) (t + ts * j + 16), p8); }
+            }
+        }
+    }
+}
+
+// dec(block, code[256], sc[NS]): the 4-bit codes and the scale codes of one ggml block
+template <typename BLK> static inline uint16_t lutc_d(const BLK & xb) { return xb.d; }
+static inline uint16_t lutc_d(const block_q2_K & xb) { return xb.data.data.d; }
+template <typename C, typename BLK, typename DEC> static inline void lutc_repack_with(const BLK * x, int row_blocks, lutc_block<C> * out, DEC dec) {
+    for (int b = 0; b < row_blocks; ++b) {
+        lutc_block<C> & o = out[b];
+        memset(o.sc, 0, sizeof(o.sc));
+        for (int r = 0; r < 32; ++r) {
+            const BLK & xb = x[(size_t) r * row_blocks + b];
+            uint8_t code[QK_K]; int8_t sc[16];
+            dec(xb, code, sc);
+            for (int p = 0; p < 128; ++p) { o.idx[p][r] = (uint8_t) (code[2 * p] | code[2 * p + 1] << 4); }
+            for (int i = 0; i < C::NS; ++i) {
+                if (C::SCB == 4) { o.sc[i][r / 2] |= (uint8_t) (sc[i] << (4 * (r % 2))); } else { o.sc[i][r] = (uint8_t) sc[i]; }
+            }
+        }
+        for (int l = 0; l < 32; ++l) { o.d[l] = lutc_d(x[(size_t) lane_row[l] * row_blocks + b]); }
+    }
+}
+// a grid entry's 8 (or 4) magnitudes with their sign bits -> codes; MAGC: magnitude -> code
+#define LUTC_IQ2_CODE(mag) ((mag) == 8 ? 0 : (mag) == 25 ? 1 : 2)
+template <typename C> static void lutc_repack_iq3_xxs(const block_iq3_xxs * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_iq3_xxs & xb, uint8_t * code, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            uint32_t aux; memcpy(&aux, xb.qs + QK_K / 4 + 4 * ib, 4);
+            sc[ib] = (int8_t) (aux >> 28);
+            for (int l = 0; l < 4; ++l) {
+                const uint8_t signs = ksigns_iq2xs[(aux >> 7 * l) & 127];
+                for (int j = 0; j < 8; ++j) {
+                    const int mag = (iq3xxs_grid[xb.qs[8 * ib + 2 * l + j / 4]] >> (8 * (j % 4))) & 255;
+                    code[32 * ib + 8 * l + j] = (uint8_t) (mag >> 3 | ((signs >> j) & 1) << 3);
+                }
+            }
+        }
+    });
+}
+template <typename C> static void lutc_repack_iq2_xxs(const block_iq2_xxs * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_iq2_xxs & xb, uint8_t * code, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            uint32_t aux[2]; memcpy(aux, xb.qs + 4 * ib, 8);
+            for (int i = 0; i < C::NS / 8; ++i) { sc[ib * (C::NS / 8) + i] = (int8_t) (aux[1] >> 28); }
+            for (int l = 0; l < 4; ++l) {
+                const uint64_t grid = iq2xxs_grid[(aux[0] >> 8 * l) & 255];
+                const uint8_t signs = ksigns_iq2xs[(aux[1] >> 7 * l) & 127];
+                for (int j = 0; j < 8; ++j) { const int mag = (int) ((grid >> 8 * j) & 255); code[32 * ib + 8 * l + j] = (uint8_t) (LUTC_IQ2_CODE(mag) | ((signs >> j) & 1) << 3); }
+            }
+        }
+    });
+}
+template <typename C> static void lutc_repack_iq2_xs(const block_iq2_xs * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_iq2_xs & xb, uint8_t * code, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            sc[2 * ib] = (int8_t) (xb.scales[ib] & 15); sc[2 * ib + 1] = (int8_t) (xb.scales[ib] >> 4);
+            for (int l = 0; l < 4; ++l) {
+                const uint64_t grid = iq2xs_grid[xb.qs[4 * ib + l] & 511];
+                const uint8_t signs = ksigns_iq2xs[xb.qs[4 * ib + l] >> 9];
+                for (int j = 0; j < 8; ++j) { const int mag = (int) ((grid >> 8 * j) & 255); code[32 * ib + 8 * l + j] = (uint8_t) (LUTC_IQ2_CODE(mag) | ((signs >> j) & 1) << 3); }
+            }
+        }
+    });
+}
+template <typename C> static void lutc_repack_iq2_s(const block_iq2_s * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_iq2_s & xb, uint8_t * code, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            sc[2 * ib] = (int8_t) (xb.scales[ib] & 15); sc[2 * ib + 1] = (int8_t) (xb.scales[ib] >> 4);
+            for (int l = 0; l < 4; ++l) {
+                const uint64_t grid = iq2s_grid[xb.qs[4 * ib + l] | ((xb.qh[ib] << (8 - 2 * l)) & 0x300)];
+                const uint8_t signs = xb.qs[QK_K / 8 + 4 * ib + l];
+                for (int j = 0; j < 8; ++j) { const int mag = (int) ((grid >> 8 * j) & 255); code[32 * ib + 8 * l + j] = (uint8_t) (LUTC_IQ2_CODE(mag) | ((signs >> j) & 1) << 3); }
+            }
+        }
+    });
+}
+template <typename C> static void lutc_repack_iq4_xs(const block_iq4_xs * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_iq4_xs & xb, uint8_t * code, int8_t * sc) {
+        for (int k = 0; k < QK_K; ++k) { code[k] = (uint8_t) ((xb.qs[16 * (k / 32) + k % 16] >> (4 * ((k / 16) % 2))) & 15); }   // low nibbles: the first 16 weights of 32
+        for (int ib = 0; ib < 8; ++ib) { sc[ib] = (int8_t) ((((xb.scales_l[ib / 2] >> (4 * (ib % 2))) & 15) | (((xb.scales_h >> (2 * ib)) & 3) << 4)) - 32); }
+    });
+}
+template <typename C> static void lutc_repack_q3_K(const block_q3_K * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_q3_K & xb, uint8_t * code, int8_t * sc) {
+        for (int k = 0; k < QK_K; ++k) {   // as dequantize_row_q3_K: 2 bits of qs byte 32 * (k / 128) + k % 32, the high bit is bit k / 32 of hmask byte k % 32
+            const int q = (xb.qs[32 * (k / 128) + k % 32] >> (2 * ((k / 32) % 4))) & 3, h = (xb.hmask[k % 32] >> (k / 32)) & 1;
+            code[k] = (uint8_t) (q | h << 2);
+        }
+        uint32_t aux[4];
+        memcpy(aux, xb.scales, 12);
+        const uint32_t tmp = aux[2], kmask1 = 0x03030303, kmask2 = 0x0f0f0f0f;
+        aux[2] = ((aux[0] >> 4) & kmask2) | (((tmp >> 4) & kmask1) << 4);
+        aux[3] = ((aux[1] >> 4) & kmask2) | (((tmp >> 6) & kmask1) << 4);
+        aux[0] = (aux[0] & kmask2) | (((tmp >> 0) & kmask1) << 4);
+        aux[1] = (aux[1] & kmask2) | (((tmp >> 2) & kmask1) << 4);
+        for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (((const uint8_t *) aux)[i] - 32); }
+    });
+}
+template <typename C> static void lutc_repack_q2_K(const block_q2_K * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_q2_K & xb, uint8_t * code, int8_t * sc) {
+        for (int k = 0; k < QK_K; ++k) { code[k] = (uint8_t) ((xb.qs[32 * (k / 128) + k % 32] >> (2 * ((k / 32) % 4))) & 3); }
+        for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (xb.scales[i] & 15); }
+    });
+    for (int b = 0; b < row_blocks; ++b) {
+        for (int r = 0; r < 32; ++r) { for (int i = 0; i < 16; ++i) { out[b].mn[i][r] = (uint8_t) (x[(size_t) r * row_blocks + b].scales[i] >> 4); } }
+        for (int l = 0; l < 32; ++l) { out[b].dmin[l] = x[(size_t) lane_row[l] * row_blocks + b].data.data.dmin; }
+    }
+}
+
+// NT batches of 32 rows at once (batch k at w + k * nb); PF: the index rows of the next block are prefetched
+template <typename C, int NT, bool PF>
+static inline void lutc_dot(const lutc_block<C> * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    static_assert(lutc_fits<C>(), "a byte or int16 sum of this config can overflow");
+    enum { P = C::P, B = C::B, TS = C::DUP ? 32 : 16, TB = P * TS, X01 = C::S01 == 8, XH = C::SH == 8, HSC = C::NS == 16 };
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256();
+    const __m256i t_ls = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31));
+    __m256 accf[NT][4];
+    for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accf[k][j] = _mm256_setzero_ps(); } }
+    for (int b = 0; b < nb; ++b) {
+        __m256i acc[NT][4];
+        for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { acc[k][j] = z; } }
+        for (int sb = 0; sb < 8; ++sb) {
+            __m256i L[NT][2], H[NT][2];   // int16 per row: [0] rows 0-7,16-23, [1] rows 8-15,24-31
+            for (int h = 0; h < 2; ++h) {
+                __m256i a[NT][P][2];      // byte sums per part; [1]: the second weight of an index byte where a sum takes only 8 weights
+                for (int k = 0; k < NT; ++k) {
+                    for (int j = 0; j < P; ++j) { a[k][j][0] = a[k][j][1] = z; }
+                    if (PF && b + 1 < nb) {
+                        const char * nx = (const char *) w[(size_t) k * nb + b + 1].idx[16 * sb + 8 * h];
+                        _mm_prefetch(nx, _MM_HINT_T0); _mm_prefetch(nx + 64, _MM_HINT_T0); _mm_prefetch(nx + 128, _MM_HINT_T0); _mm_prefetch(nx + 192, _MM_HINT_T0);
+                    }
+                }
+                for (int p = 0; p < 8; ++p) {
+                    const int pp = 16 * sb + 8 * h + p;
+                    const uint8_t * t = tab + (size_t) TB * ((size_t) QK_K * b + 2 * pp);
+                    __m256i tt[2][P];
+                    for (int i = 0; i < 2; ++i) {
+                        for (int j = 0; j < P; ++j) {
+                            tt[i][j] = C::DUP ? _mm256_loadu_si256((const __m256i *) (t + TB * i + TS * j))
+                                              : _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (t + TB * i + TS * j)));
+                        }
+                    }
+                    for (int k = 0; k < NT; ++k) {
+                        const __m256i ix = _mm256_loadu_si256((const __m256i *) w[(size_t) k * nb + b].idx[pp]);
+                        const __m256i c0 = _mm256_and_si256(ix, nib), c1 = _mm256_and_si256(_mm256_srli_epi16(ix, 4), nib);
+                        for (int j = 0; j < P; ++j) {
+                            const int y1 = j < P - 1 ? X01 : XH;
+                            a[k][j][0]  = _mm256_add_epi8(a[k][j][0],  _mm256_shuffle_epi8(tt[0][j], c0));
+                            a[k][j][y1] = _mm256_add_epi8(a[k][j][y1], _mm256_shuffle_epi8(tt[1][j], c1));
+                        }
+                    }
+                }
+                for (int k = 0; k < NT; ++k) {
+                    for (int hl = 0; hl < 2; ++hl) {
+                        __m256i u[P];   // the parts as int16
+                        for (int j = 0; j < P; ++j) {
+                            const bool sg = j == P - 1, two = sg ? XH : X01;
+                            __m256i v = z;
+                            for (int i = 0; i <= (two ? 1 : 0); ++i) {
+                                const __m256i e = sg ? _mm256_srai_epi16(hl ? _mm256_unpackhi_epi8(z, a[k][j][i]) : _mm256_unpacklo_epi8(z, a[k][j][i]), 8)
+                                                     : (hl ? _mm256_unpackhi_epi8(a[k][j][i], z) : _mm256_unpacklo_epi8(a[k][j][i], z));
+                                v = _mm256_add_epi16(v, e);
+                            }
+                            u[j] = v;
+                        }
+                        const __m256i l = P == 2 ? u[0] : _mm256_add_epi16(u[0], _mm256_slli_epi16(u[1], B));
+                        const __m256i hh = P == 2 ? u[1] : P == 3 ? u[2] : _mm256_add_epi16(u[2], _mm256_slli_epi16(u[P - 1], B));
+                        if (!HSC && h == 1) { L[k][hl] = _mm256_add_epi16(L[k][hl], l); H[k][hl] = _mm256_add_epi16(H[k][hl], hh); }
+                        else                { L[k][hl] = l; H[k][hl] = hh; }
+                    }
+                }
+                if (HSC || h == 1) {
+                    for (int k = 0; k < NT; ++k) {
+                        const uint8_t * scp = w[(size_t) k * nb + b].sc[HSC ? 2 * sb + h : sb];
+                        __m256i s[2];
+                        if (C::SCB == 4) {
+                            const __m256i s8 = _mm256_shuffle_epi8(t_ls, lut_nibbles32(scp));
+                            s[0] = _mm256_unpacklo_epi8(s8, z); s[1] = _mm256_unpackhi_epi8(s8, z);
+                        } else {
+                            const __m256i s8 = _mm256_loadu_si256((const __m256i *) scp);
+                            s[0] = _mm256_srai_epi16(_mm256_unpacklo_epi8(z, s8), 8); s[1] = _mm256_srai_epi16(_mm256_unpackhi_epi8(z, s8), 8);
+                        }
+                        for (int hl = 0; hl < 2; ++hl) {
+                            const __m256i sH = _mm256_slli_epi16(s[hl], P == 2 ? B : 2 * B);
+                            acc[k][2 * hl]     = _mm256_add_epi32(acc[k][2 * hl],     _mm256_madd_epi16(_mm256_unpacklo_epi16(L[k][hl], H[k][hl]), _mm256_unpacklo_epi16(s[hl], sH)));
+                            acc[k][2 * hl + 1] = _mm256_add_epi32(acc[k][2 * hl + 1], _mm256_madd_epi16(_mm256_unpackhi_epi16(L[k][hl], H[k][hl]), _mm256_unpackhi_epi16(s[hl], sH)));
+                        }
+                    }
+                }
+            }
+        }
+        if constexpr (C::MIN) {
+            for (int k = 0; k < NT; ++k) {
+                const lutc_block<C> & wb = w[(size_t) k * nb + b];
+                __m256i am[4] = { z, z, z, z };
+                for (int i = 0; i < 16; ++i) {
+                    const __m256i mb = _mm256_loadu_si256((const __m256i *) wb.mn[i]), bs = _mm256_set1_epi16(y[b].bsums[i]);
+                    const __m256i m0 = _mm256_unpacklo_epi8(mb, z), m1 = _mm256_unpackhi_epi8(mb, z);
+                    am[0] = _mm256_add_epi32(am[0], _mm256_madd_epi16(_mm256_unpacklo_epi16(m0, z), bs));
+                    am[1] = _mm256_add_epi32(am[1], _mm256_madd_epi16(_mm256_unpackhi_epi16(m0, z), bs));
+                    am[2] = _mm256_add_epi32(am[2], _mm256_madd_epi16(_mm256_unpacklo_epi16(m1, z), bs));
+                    am[3] = _mm256_add_epi32(am[3], _mm256_madd_epi16(_mm256_unpackhi_epi16(m1, z), bs));
+                }
+                for (int j = 0; j < 4; ++j) {
+                    const __m256 dm = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (wb.dmin + 8 * j)));
+                    accf[k][j] = _mm256_fnmadd_ps(_mm256_mul_ps(dm, _mm256_set1_ps(y[b].d)), _mm256_cvtepi32_ps(am[j]), accf[k][j]);
+                }
+            }
+        }
+        const __m256 dy = _mm256_set1_ps(y[b].d * C::mult);
+        for (int k = 0; k < NT; ++k) {
+            for (int j = 0; j < 4; ++j) {
+                const __m256 dx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (w[(size_t) k * nb + b].d + 8 * j)));
+                accf[k][j] = _mm256_fmadd_ps(_mm256_mul_ps(dx, dy), _mm256_cvtepi32_ps(acc[k][j]), accf[k][j]);
+            }
+        }
+    }
+    for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
+}
+
+// ================= IQ1_M: the planes and the subset-sum tables of IQ1_S (lut1_tables), but a 3-bit scale per 16 weights, a shift sign per 8 weights and
+// no d (an fp16 scale per block in the top nibbles of scales). The shift term of 16 weights is +-sum8 +-sum8 of its two 8-activation sums: a row's four
+// shift signs of a sub-block are one nibble, and per 16 activations a 16-entry table (low byte, high byte: -2048..2032) gives the term from that nibble.
+// Per block 64 * 32 bytes of lut1_tables and then 16 * 32 bytes of shift tables. Repacked 2.31 bits per weight (IQ1_M 1.75).
+static const size_t lut1m_tab_bytes = 64 * 32 + 16 * 32;
+static void lut1m_tables(const block_q8_K * y, int b0, int b1, uint8_t * tab) {
+    for (int b = b0; b < b1; ++b) {
+        uint8_t * tb = tab + lut1m_tab_bytes * b;
+        uint8_t tmp[64 * 32];
+        lut1_tables(y + b, 0, 1, tmp);
+        memcpy(tb, tmp, sizeof(tmp));
+        for (int h = 0; h < 16; ++h) {
+            int s8[2] = { 0, 0 };
+            for (int k = 0; k < 16; ++k) { s8[k / 8] += y[b].qs[16 * h + k]; }
+            for (int c = 0; c < 16; ++c) {   // nibble: bit l = the shift of octet l of the sub-block is negative; this half's octets are 2 * (h % 2) and the next
+                const int c2 = (c >> (2 * (h % 2))) & 3;
+                const int v = (c2 & 1 ? -s8[0] : s8[0]) + (c2 & 2 ? -s8[1] : s8[1]);
+                tb[64 * 32 + 32 * h + c] = (uint8_t) (v & 255); tb[64 * 32 + 32 * h + 16 + c] = (uint8_t) (v >> 8);
+            }
+        }
+    }
+}
+struct lut1m_block {
+    uint8_t  idx[64][32];   // group g, row r: plane +1 in the low nibble, plane -1 in the high one
+    uint8_t  sc[16][16];    // 16 weights, row r: nibble = 3-bit scale
+    uint8_t  dl[8][16];     // sub-block, row r: nibble = the four shift signs
+    uint16_t d[32];         // lane l: fp16 scale of row lane_row[l]
+};
+static inline uint16_t lut1m_d(const block_iq1_m & xb) {
+    uint16_t sc[4]; memcpy(sc, xb.scales, 8);
+    return (uint16_t) ((sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000));
+}
+static void lut1m_repack(const block_iq1_m * x, int row_blocks, lut1m_block * out) {
+    for (int b = 0; b < row_blocks; ++b) {
+        lut1m_block & o = out[b];
+        memset(o.sc, 0, sizeof(o.sc)); memset(o.dl, 0, sizeof(o.dl));
+        for (int r = 0; r < 32; ++r) {
+            const block_iq1_m & xb = x[(size_t) r * row_blocks + b];
+            uint16_t sc[4]; memcpy(sc, xb.scales, 8);
+            for (int ib = 0; ib < 8; ++ib) {
+                const uint8_t * qh = xb.qh + 2 * ib;
+                for (int h = 0; h < 2; ++h) { o.sc[2 * ib + h][r / 2] |= (uint8_t) (((sc[ib / 2] >> (6 * (ib % 2) + 3 * h)) & 7) << (4 * (r % 2))); }
+                const int dn = ((qh[0] >> 3) & 1) | ((qh[0] >> 7) & 1) << 1 | ((qh[1] >> 3) & 1) << 2 | ((qh[1] >> 7) & 1) << 3;
+                o.dl[ib][r / 2] |= (uint8_t) (dn << (4 * (r % 2)));
+                for (int l = 0; l < 4; ++l) {
+                    const int8_t * grid = (const int8_t *) (iq1s_grid + (xb.qs[4 * ib + l] | (((uint16_t) qh[l / 2] << (8 - 4 * (l % 2))) & 0x700)));
+                    for (int h = 0; h < 2; ++h) {
+                        int pos = 0, neg = 0;
+                        for (int j = 0; j < 4; ++j) { pos |= (grid[4 * h + j] == 1) << j; neg |= (grid[4 * h + j] == -1) << j; }
+                        o.idx[8 * ib + 2 * l + h][r] = (uint8_t) (pos | neg << 4);
+                    }
+                }
+            }
+        }
+        for (int l = 0; l < 32; ++l) { o.d[l] = lut1m_d(x[(size_t) lane_row[l] * row_blocks + b]); }
+    }
+}
+template <int NT, bool PF>
+static inline void lut1m_dot(const lut1m_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256();
+    // scale code -> 8 * (2s+1) and 2s+1
+    const __m256i t_ls8 = _mm256_broadcastsi128_si256(_mm_setr_epi8(8, 24, 40, 56, 72, 88, 104, 120, 0, 0, 0, 0, 0, 0, 0, 0));
+    const __m256i t_ls  = _mm256_broadcastsi128_si256(_mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, 0, 0, 0, 0, 0, 0, 0, 0));
+    __m256 accf[NT][4];
+    for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accf[k][j] = _mm256_setzero_ps(); } }
+    for (int b = 0; b < nb; ++b) {
+        const uint8_t * tb = tab + lut1m_tab_bytes * b;
+        __m256i acc[NT][4];
+        for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { acc[k][j] = z; } }
+        for (int h = 0; h < 16; ++h) {   // 16 weights
+            __m256i p0[NT], p1[NT], n0[NT], n1[NT];
+            for (int k = 0; k < NT; ++k) {
+                p0[k] = p1[k] = n0[k] = n1[k] = z;
+                if (PF && b + 1 < nb) {
+                    const char * nx = (const char *) w[(size_t) k * nb + b + 1].idx[4 * h];
+                    _mm_prefetch(nx, _MM_HINT_T0); _mm_prefetch(nx + 64, _MM_HINT_T0);
+                }
+            }
+            for (int g = 0; g < 4; ++g) {
+                const uint8_t * t = tb + 32 * (4 * h + g);
+                const __m256i t0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) t));
+                const __m256i t1 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (t + 16)));
+                for (int k = 0; k < NT; ++k) {
+                    const __m256i ix = _mm256_loadu_si256((const __m256i *) w[(size_t) k * nb + b].idx[4 * h + g]);
+                    const __m256i ip = _mm256_and_si256(ix, nib), in = _mm256_and_si256(_mm256_srli_epi16(ix, 4), nib);
+                    p0[k] = _mm256_add_epi8(p0[k], _mm256_shuffle_epi8(t0, ip));
+                    p1[k] = _mm256_add_epi8(p1[k], _mm256_shuffle_epi8(t1, ip));
+                    n0[k] = _mm256_add_epi8(n0[k], _mm256_shuffle_epi8(t0, in));
+                    n1[k] = _mm256_add_epi8(n1[k], _mm256_shuffle_epi8(t1, in));
+                }
+            }
+            const __m256i td0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 64 * 32 + 32 * h)));
+            const __m256i td1 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (tb + 64 * 32 + 32 * h + 16)));
+            for (int k = 0; k < NT; ++k) {
+                const lut1m_block & wb = w[(size_t) k * nb + b];
+                const __m256i lo  = _mm256_sub_epi16(_mm256_unpacklo_epi8(p0[k], z), _mm256_unpacklo_epi8(n0[k], z));
+                const __m256i hi  = _mm256_sub_epi16(_mm256_unpackhi_epi8(p0[k], z), _mm256_unpackhi_epi8(n0[k], z));
+                const __m256i lo1 = _mm256_sub_epi16(_mm256_srai_epi16(_mm256_unpacklo_epi8(z, p1[k]), 8), _mm256_srai_epi16(_mm256_unpacklo_epi8(z, n1[k]), 8));
+                const __m256i hi1 = _mm256_sub_epi16(_mm256_srai_epi16(_mm256_unpackhi_epi8(z, p1[k]), 8), _mm256_srai_epi16(_mm256_unpackhi_epi8(z, n1[k]), 8));
+                const __m256i sl = _mm256_add_epi16(lo, _mm256_slli_epi16(lo1, 5));
+                const __m256i sh = _mm256_add_epi16(hi, _mm256_slli_epi16(hi1, 5));
+                const __m256i dn = lut_nibbles32(wb.dl[h / 2]);
+                const __m256i d0 = _mm256_shuffle_epi8(td0, dn), d1 = _mm256_shuffle_epi8(td1, dn);
+                const __m256i dlo = _mm256_unpacklo_epi8(d0, d1), dhi = _mm256_unpackhi_epi8(d0, d1);   // the shift term as int16
+                const __m256i code = lut_nibbles32(wb.sc[h]);
+                const __m256i a8 = _mm256_shuffle_epi8(t_ls8, code), s8 = _mm256_shuffle_epi8(t_ls, code);
+                const __m256i al = _mm256_unpacklo_epi8(a8, z), ah = _mm256_unpackhi_epi8(a8, z), ml = _mm256_unpacklo_epi8(s8, z), mh = _mm256_unpackhi_epi8(s8, z);
+                acc[k][0] = _mm256_add_epi32(acc[k][0], _mm256_madd_epi16(_mm256_unpacklo_epi16(sl, dlo), _mm256_unpacklo_epi16(al, ml)));
+                acc[k][1] = _mm256_add_epi32(acc[k][1], _mm256_madd_epi16(_mm256_unpackhi_epi16(sl, dlo), _mm256_unpackhi_epi16(al, ml)));
+                acc[k][2] = _mm256_add_epi32(acc[k][2], _mm256_madd_epi16(_mm256_unpacklo_epi16(sh, dhi), _mm256_unpacklo_epi16(ah, mh)));
+                acc[k][3] = _mm256_add_epi32(acc[k][3], _mm256_madd_epi16(_mm256_unpackhi_epi16(sh, dhi), _mm256_unpackhi_epi16(ah, mh)));
+            }
+        }
+        const __m256 dy = _mm256_set1_ps(y[b].d * 0.125f);
+        for (int k = 0; k < NT; ++k) {
+            for (int j = 0; j < 4; ++j) {
+                const __m256 dx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (w[(size_t) k * nb + b].d + 8 * j)));
+                accf[k][j] = _mm256_fmadd_ps(_mm256_mul_ps(dx, dy), _mm256_cvtepi32_ps(acc[k][j]), accf[k][j]);
+            }
+        }
+    }
+    for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
+}
+
+// ================= IQ4_NL x Q8_0: the codebook of IQ4_XS, but blocks of 32 weights with their own d on both sides and no sub-block scale: the int32
+// sum of every 32 weights goes to float with d_weights[row] * d_activations. C: a lutc_iq4xs config (parts and spans as above).
+struct lutn_block {
+    uint8_t  idx[16][32];   // weights 2p and 2p+1 of row r
+    uint16_t d[32];         // lane l: fp16 d of row lane_row[l]
+};
+template <typename C> static constexpr size_t lutn_tab_bytes = (size_t) QK4_NL * 16 * C::P * (C::DUP ? 2 : 1);   // per block of 32 activations
+template <typename C> static void lutn_tables(const block_q8_0 * y, int b0, int b1, uint8_t * tab) {
+    const __m256i w = _mm256_loadu_si256((const __m256i *) C::cb), m = _mm256_set1_epi16((1 << C::B) - 1);
+    const int ts = C::DUP ? 32 : 16;
+    for (int b = b0; b < b1; ++b) {
+        for (int k = 0; k < QK4_NL; ++k) {
+            const __m256i v = _mm256_mullo_epi16(w, _mm256_set1_epi16(y[b].qs[k]));
+            uint8_t * t = tab + (size_t) ts * C::P * ((size_t) QK4_NL * b + k);
+            for (int j = 0; j < C::P; ++j) {
+                const __m256i part = j < C::P - 1 ? _mm256_and_si256(_mm256_srli_epi16(v, C::B * j), m) : _mm256_srai_epi16(v, C::B * j);
+                const __m128i p8 = _mm256_castsi256_si128(_mm256_permute4x64_epi64(_mm256_packs_epi16(part, part), 0xD8));
+                _mm_storeu_si128((__m128i *) (t + ts * j), p8);
+                if (C::DUP) { _mm_storeu_si128((__m128i *) (t + ts * j + 16), p8); }
+            }
+        }
+    }
+}
+static void lutn_repack(const block_iq4_nl * x, int row_blocks, lutn_block * out) {
+    for (int b = 0; b < row_blocks; ++b) {
+        for (int r = 0; r < 32; ++r) {
+            const block_iq4_nl & xb = x[(size_t) r * row_blocks + b];
+            for (int p = 0; p < 16; ++p) {   // weight k: low nibbles are the first 16 weights
+                const int k0 = 2 * p, k1 = 2 * p + 1;
+                out[b].idx[p][r] = (uint8_t) (((xb.qs[k0 % 16] >> (4 * (k0 / 16))) & 15) | ((xb.qs[k1 % 16] >> (4 * (k1 / 16))) & 15) << 4);
+            }
+        }
+        for (int l = 0; l < 32; ++l) { out[b].d[l] = x[(size_t) lane_row[l] * row_blocks + b].d; }
+    }
+}
+template <typename C, int NT, bool PF>
+static inline void lutn_dot(const lutn_block * w, int nb, const block_q8_0 * y, const uint8_t * tab, float * out) {
+    static_assert(lutc_fits<C>(), "a byte or int16 sum of this config can overflow");
+    enum { P = C::P, B = C::B, TS = C::DUP ? 32 : 16, TB = P * TS, X01 = C::S01 == 8, XH = C::SH == 8 };
+    const __m256i nib = _mm256_set1_epi8(15), z = _mm256_setzero_si256(), one_h = _mm256_set1_epi32(1 | (1 << 2 * B) << 16);
+    __m256 accf[NT][4];
+    for (int k = 0; k < NT; ++k) { for (int j = 0; j < 4; ++j) { accf[k][j] = _mm256_setzero_ps(); } }
+    for (int b = 0; b < nb; ++b) {
+        __m256i L[NT][2], H[NT][2];
+        for (int h = 0; h < 2; ++h) {
+            __m256i a[NT][P][2];
+            for (int k = 0; k < NT; ++k) {
+                for (int j = 0; j < P; ++j) { a[k][j][0] = a[k][j][1] = z; }
+                if (PF && h == 0 && b + 1 < nb) {
+                    const char * nx = (const char *) &w[(size_t) k * nb + b + 1];
+                    for (int i = 0; i < 9; ++i) { _mm_prefetch(nx + 64 * i, _MM_HINT_T0); }
+                }
+            }
+            for (int p = 0; p < 8; ++p) {
+                const int pp = 8 * h + p;
+                const uint8_t * t = tab + (size_t) TB * ((size_t) QK4_NL * b + 2 * pp);
+                __m256i tt[2][P];
+                for (int i = 0; i < 2; ++i) {
+                    for (int j = 0; j < P; ++j) {
+                        tt[i][j] = C::DUP ? _mm256_loadu_si256((const __m256i *) (t + TB * i + TS * j))
+                                          : _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *) (t + TB * i + TS * j)));
+                    }
+                }
+                for (int k = 0; k < NT; ++k) {
+                    const __m256i ix = _mm256_loadu_si256((const __m256i *) w[(size_t) k * nb + b].idx[pp]);
+                    const __m256i c0 = _mm256_and_si256(ix, nib), c1 = _mm256_and_si256(_mm256_srli_epi16(ix, 4), nib);
+                    for (int j = 0; j < P; ++j) {
+                        const int y1 = j < P - 1 ? X01 : XH;
+                        a[k][j][0]  = _mm256_add_epi8(a[k][j][0],  _mm256_shuffle_epi8(tt[0][j], c0));
+                        a[k][j][y1] = _mm256_add_epi8(a[k][j][y1], _mm256_shuffle_epi8(tt[1][j], c1));
+                    }
+                }
+            }
+            for (int k = 0; k < NT; ++k) {
+                for (int hl = 0; hl < 2; ++hl) {
+                    __m256i u[P];
+                    for (int j = 0; j < P; ++j) {
+                        const bool sg = j == P - 1, two = sg ? XH : X01;
+                        __m256i v = z;
+                        for (int i = 0; i <= (two ? 1 : 0); ++i) {
+                            const __m256i e = sg ? _mm256_srai_epi16(hl ? _mm256_unpackhi_epi8(z, a[k][j][i]) : _mm256_unpacklo_epi8(z, a[k][j][i]), 8)
+                                                 : (hl ? _mm256_unpackhi_epi8(a[k][j][i], z) : _mm256_unpacklo_epi8(a[k][j][i], z));
+                            v = _mm256_add_epi16(v, e);
+                        }
+                        u[j] = v;
+                    }
+                    const __m256i l = _mm256_add_epi16(u[0], _mm256_slli_epi16(u[1], B));
+                    const __m256i hh = P == 3 ? u[2] : _mm256_add_epi16(u[2], _mm256_slli_epi16(u[P - 1], B));
+                    if (h == 1) { L[k][hl] = _mm256_add_epi16(L[k][hl], l); H[k][hl] = _mm256_add_epi16(H[k][hl], hh); } else { L[k][hl] = l; H[k][hl] = hh; }
+                }
+            }
+        }
+        const __m256 dy = _mm256_set1_ps(_cvtsh_ss(y[b].d));
+        for (int k = 0; k < NT; ++k) {
+            for (int j = 0; j < 4; ++j) {
+                const __m256i li = j % 2 ? _mm256_unpackhi_epi16(L[k][j / 2], H[k][j / 2]) : _mm256_unpacklo_epi16(L[k][j / 2], H[k][j / 2]);
+                const __m256 dx = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (w[(size_t) k * nb + b].d + 8 * j)));
+                accf[k][j] = _mm256_fmadd_ps(_mm256_mul_ps(dx, dy), _mm256_cvtepi32_ps(_mm256_madd_epi16(li, one_h)), accf[k][j]);
+            }
+        }
+    }
+    for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
+}
 
 #endif // __AVX2__
