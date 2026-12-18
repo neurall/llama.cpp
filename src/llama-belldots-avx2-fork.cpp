@@ -34,6 +34,9 @@ struct llama_bell_lut {
     int rows;   // rows per dot32 call (32 or 64)
 };
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
+// the same with dot32 and rows of variant v (lut_var_rows, lut_var_pf: 0..5 = 32 / 64 / 128 rows a call x prefetch off / on; the copy and the tables are
+// the same for every variant); v < 0: the starting value above
+bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut);
 }
 
 #if defined(__AVX2__) && (defined(__GNUC__) || defined(__clang__))
@@ -89,6 +92,14 @@ static void lut1m_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut1
 // 32 rows a call with prefetch (640 x 2560, one thread: 38.1 us against 103.6 for the pool dot, 43.4 for 64 rows a call)
 static void lut1m_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut1m_dot<1, true>((const lut1m_block *) w, nb, (const block_q8_K *) q, tab, out); }
 
+typedef void (*bell_lut_dot_fn)(const void * w, int nb, const void * q, const uint8_t * tab, float * out);
+#define BELL_LUT_VARS(name, fn, BLK, ...) \
+    template <int NT, bool PF> static void name##_var(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { fn<NT, PF __VA_OPT__(,) __VA_ARGS__>((const BLK *) w, nb, (const block_q8_K *) q, tab, out); } \
+    static const bell_lut_dot_fn name##_vars[LUT_N_VAR] = { name##_var<1, false>, name##_var<1, true>, name##_var<2, false>, name##_var<2, true>, name##_var<4, false>, name##_var<4, true> };
+BELL_LUT_VARS(lut1,  lut1_dot,  lut1_block, false)
+BELL_LUT_VARS(lut3,  lut3_dot,  lut3_block)
+BELL_LUT_VARS(lut1m, lut1m_dot, lut1m_block)
+
 // L1 data cache of this core in bytes: cpuid leaf 4 (Intel) or 0x8000001D (AMD), sub-leaf 0; 32 KiB when neither answers
 static size_t bell_l1d_bytes() {
     for (unsigned leaf : { 4u, 0x8000001Du }) {
@@ -114,6 +125,8 @@ static int bell_lut_nt(size_t tab_block, size_t w_block) {
     static void name##_dot1(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, 1, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
     static void name##_dot2(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, 2, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
     static void name##_dot4(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, 4, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
+    template <int NT, bool PF2> static void name##_var(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, NT, PF2>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
+    static const bell_lut_dot_fn name##_vars[LUT_N_VAR] = { name##_var<1, false>, name##_var<1, true>, name##_var<2, false>, name##_var<2, true>, name##_var<4, false>, name##_var<4, true> }; \
     static llama_bell_lut name() { \
         const int nt = bell_lut_nt(lutc_tab_bytes<__VA_ARGS__>, sizeof(lutc_block<__VA_ARGS__>)); \
         return { name##_repack, name##_tables, nt == 4 ? name##_dot4 : nt == 2 ? name##_dot2 : name##_dot1, lutc_tab_bytes<__VA_ARGS__>, sizeof(lutc_block<__VA_ARGS__>), 32 * nt }; \
@@ -148,6 +161,25 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
     }
 }
 
+bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut) {
+    if (!llama_bell_lut_fork(type, lut)) { return false; }
+    if (v < 0 || v >= LUT_N_VAR) { return true; }
+    const bell_lut_dot_fn * vars = nullptr;
+    switch (type) {
+        case GGML_TYPE_IQ1_S:   vars = lut1_vars; break;
+        case GGML_TYPE_IQ3_S:   vars = lut3_vars; break;
+        case GGML_TYPE_IQ1_M:   vars = lut1m_vars; break;
+        case GGML_TYPE_Q3_K:    vars = lutc_pick_q3_K_vars; break;
+        case GGML_TYPE_IQ3_XXS: vars = lutc_pick_iq3_xxs_vars; break;
+        case GGML_TYPE_IQ2_XXS: vars = lutc_pick_iq2_xxs_vars; break;
+        case GGML_TYPE_IQ2_XS:  vars = lutc_pick_iq2_xs_vars; break;
+        case GGML_TYPE_IQ2_S:   vars = lutc_pick_iq2_s_vars; break;
+        default: return false;
+    }
+    lut->dot32 = vars[v]; lut->rows = lut_var_rows(v);
+    return true;
+}
+
 bool llama_bell_dots_fork(int type, int * act, llama_bell_dot_fn * dot, llama_bell_dot2_fn * dot2) {
     static const bool cpu = bell_cpu_avx2_fma_f16c();
     *dot = nullptr; *dot2 = nullptr;
@@ -179,4 +211,5 @@ bool llama_bell_dots_fork(int, int *, llama_bell_dot_fn * dot, llama_bell_dot2_f
     return false;
 }
 bool llama_bell_lut_fork(int, struct llama_bell_lut *) { return false; }
+bool llama_bell_lut_var_fork(int, int, struct llama_bell_lut *) { return false; }
 #endif

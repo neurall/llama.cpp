@@ -66,7 +66,7 @@ struct bellpool_lut {
     void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out) = nullptr;   // `rows` repacked rows of nb blocks -> their products
     size_t tab_block = 0;   // table bytes per 256 inputs
     size_t w_block   = 0;   // bytes of 32 repacked rows per 256 inputs
-    int    rows      = 32;  // rows per call: 32 or 64 (the batches of 32 are contiguous)
+    int    rows      = 32;  // rows per call: 32, 64 or 128 (the batches of 32 are contiguous)
 };
 
 #define BELLPOOL_MAX_PICKS 64   // the picks of one bell exchange (ggml-bell-fork.h, GGML_BELL_MAX_PICKS)
@@ -192,7 +192,7 @@ struct bellpool {
             const size_t xo = L.xi[e];
             const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
             const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
-            float u[64], g[64] = {};
+            float u[128], g[128] = {};
             if (lut_u) {
                 L.lut_up.dot32(L.p_up[e] + (size_t) (r / 32) * nb * L.lut_up.w_block, nb, qu, tab_up.data() + xo * nb * L.lut_up.tab_block, u);
             } else {
@@ -299,6 +299,8 @@ struct bellpool {
     struct phase_time { int64_t quant = 0, upg = 0, wait0 = 0, dn = 0, wait2 = 0; int64_t n = 0, experts = 0; } pt;
     static int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
+    bool    time_upg = false;   // the kernel pick's measurement: upg_ns = this layer's time from its start to the end of the up / gate phase
+    int64_t upg_ns   = 0;      // (quantize, table build, wake, rows, the wait for the slowest worker)
     // one layer: returns when every out row is written
     void run(const bellpool_layer & L) {
         if (L.n <= 0) { return; }
@@ -306,6 +308,7 @@ struct bellpool {
         if (!cpus.empty()) { static thread_local bool pinned = false; if (!pinned) { pinned = true; bellpool_pin_self(cpus[0]); } }
         static const bool timed = [] { const char * e = getenv("LLAMA_BELL_TIME"); return e && atoi(e) != 0; }();
         int64_t t0 = timed ? now_ns() : 0, t1 = 0;
+        const int64_t tm0 = time_upg ? now_ns() : 0;
         job = &L;
         // each token's input quantized once (a token whose picks are all on the card costs its quantize here: ~1 us)
         if (L.up.quant) {
@@ -325,7 +328,7 @@ struct bellpool {
             lut_g = dims && all_g && L.act != 2 && L.gate.quant && L.lut_gate.dot32 && L.lut_gate.tables;
             lut_rows = lut_u ? L.lut_up.rows : L.lut_gate.rows;
             if (lut_u && lut_g && L.lut_gate.rows != lut_rows) { lut_g = false; }   // one claim size a layer: the gate keeps its dots
-            if ((lut_u || lut_g) && (L.n_ff % lut_rows != 0 || lut_rows > 64)) { lut_u = lut_g = false; }
+            if ((lut_u || lut_g) && (L.n_ff % lut_rows != 0 || lut_rows > 128)) { lut_u = lut_g = false; }
             tab_g_shared = lut_g && lut_u && same_q && L.lut_gate.tables == L.lut_up.tables;
             const int nb = L.n_embd / 256;
             if (lut_u) {
@@ -356,6 +359,7 @@ struct bellpool {
         if (timed) { t1 = now_ns(); pt.upg += t1 - t0; t0 = t1; }
         phase_done[0].fetch_add(1, std::memory_order_acq_rel);
         wait_phase(0, n_workers);
+        if (time_upg) { upg_ns = now_ns() - tm0; }
         if (timed) { t1 = now_ns(); pt.wait0 += t1 - t0; t0 = t1; }
         down(0);
         if (timed) { t1 = now_ns(); pt.dn += t1 - t0; t0 = t1; }

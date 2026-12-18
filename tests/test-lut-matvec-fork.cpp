@@ -414,10 +414,12 @@ struct llama_bell_lut {
     int rows;
 };
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
+bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut);
 }
-template <typename BLK> static bool wired(const char * name, int type, dot_t gen) {
+template <typename BLK> static bool wired(const char * name, int type, dot_t gen, int var = -1) {
     llama_bell_lut lut;
-    if (!llama_bell_lut_fork(type, &lut)) { printf("%s: no lookup-table rows in the bell pool\n", name); return true; }
+    if (!llama_bell_lut_var_fork(type, var, &lut)) { if (var < 0) { printf("%s: no lookup-table rows in the bell pool\n", name); } return var < 0; }
+    if (var < 0) { for (int v = 0; v < LUT_N_VAR; ++v) { if (!wired<BLK>((std::string(name) + " " + lut_var_name(v)).c_str(), type, gen, v)) { return false; } } }   // each of the six variants the kernel pick times
     const int M = 128, NB = 3, N = NB * QK_K;
     std::vector<BLK> X((size_t) M * NB);
     std::vector<block_q8_K> Y(NB);
@@ -435,8 +437,8 @@ template <typename BLK> static bool wired(const char * name, int type, dot_t gen
     for (int r = 0; r < M; ++r) { err = std::max(err, std::fabs((double) out[r] - ref[r]) / (mag / M)); }
     bool guard = true;
     for (int i = 0; i < 64; ++i) { guard &= W[wb + i] == 0xA5 && tab[tb + i] == 0xA5; }
-    const bool ok = err < 1e-4 && guard && M % lut.rows == 0;
-    printf("%s in the bell pool: %d rows a call, %zu bytes per 32 rows x 256 weights, tables %zu bytes per 256: %s\n", name, lut.rows, lut.w_block, lut.tab_block, ok ? "ok" : "FAILED");
+    const bool ok = err < 1e-4 && guard && M % lut.rows == 0 && (var < 0 || lut.rows == lut_var_rows(var));
+    if (var < 0 || !ok) printf("%s in the bell pool: %d rows a call, %zu bytes per 32 rows x 256 weights, tables %zu bytes per 256: %s\n", name, lut.rows, lut.w_block, lut.tab_block, ok ? "ok" : "FAILED");
     return ok;
 }
 // IQ1_M at its limits: every weight +1 or -1, every shift sign equal, the largest scale, activations of all 127, -127 or -128
