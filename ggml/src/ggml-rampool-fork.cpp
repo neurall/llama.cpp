@@ -593,7 +593,12 @@ void rp_reader(rp_pool * p) {
             if (ok) {
                 t.ptr[jj.e].store(dst, std::memory_order_release);
                 r.state = RP_IN;
-                if (r.left != RP_LEFT_NEVER) { p->st_rev_n[r.left]++; p->st_rev_b[r.left] += t.esz; }   // read before: a revisit (rp_rec::left)
+                if (r.left != RP_LEFT_NEVER) {   // read before: a revisit (rp_rec::left)
+                    // a card took it: is it still on a card (the CPU read it beside the card's copy) or gone (lost on the card)? [RP_LEFT_HERE] holds the first
+                    const bool on_card = r.left == RP_LEFT_CARD && p->heat && p->heat(t.key, jj.e, p->ud) == HUGE_VAL;
+                    const int k = on_card ? RP_LEFT_HERE : r.left;
+                    p->st_rev_n[k]++; p->st_rev_b[k] += t.esz;
+                }
                 r.left = RP_LEFT_HERE;
                 (pfd.on ? p->bw_ahead_b : p->bw_dem_b) += t.esz;   // the decode ledger (ahead_ok)
                 p->st_cold_b += t.esz;

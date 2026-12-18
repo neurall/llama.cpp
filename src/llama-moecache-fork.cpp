@@ -12425,10 +12425,10 @@ static void rp_log(const char * when) {
     llama_moe_stats_log_fork("RPL", line.c_str());
     // one tier per expert (user 2026-12-18: "make sure vram move works so ssd dont need to be revisited"): drive re-reads of slices this run already had, by why
     // they left RAM. "a card took them" = the card lost them without moving them back (the bug class); "evicted by the pool" = the RAM pool was too small
-    LLAMA_LOG_WARN("rampool: %s: drive re-reads of slices the run had: a card took them %llu (%.2f GiB, lost on the card without a move back), evicted by the pool %llu (%.2f GiB), "
-        "reheat swaps %llu (%.2f GiB), left out of a read %llu\n", when,
-        (unsigned long long) st.rev_n[1], st.rev_bytes[1] / 1073741824.0, (unsigned long long) st.rev_n[2], st.rev_bytes[2] / 1073741824.0,
-        (unsigned long long) st.rev_n[3], st.rev_bytes[3] / 1073741824.0, (unsigned long long) st.rev_n[0]);
+    LLAMA_LOG_WARN("rampool: %s: drive re-reads of slices the run had: a card took them and lost them %llu (%.2f GiB), a card holds them and the CPU read them anyway %llu (%.2f GiB), "
+        "evicted by the pool %llu (%.2f GiB), reheat swaps %llu (%.2f GiB)\n", when,
+        (unsigned long long) st.rev_n[1], st.rev_bytes[1] / 1073741824.0, (unsigned long long) st.rev_n[0], st.rev_bytes[0] / 1073741824.0,
+        (unsigned long long) st.rev_n[2], st.rev_bytes[2] / 1073741824.0, (unsigned long long) st.rev_n[3], st.rev_bytes[3] / 1073741824.0);
     {   // one tier per expert: RAM blocks the uploads gave back (ggml_rampool_free_fork)
         const uint64_t fr = ggml_rampool_on_card_freed_fork(true);
         const uint64_t fc = ggml_rampool_from_card_fork(true);
