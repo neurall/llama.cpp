@@ -19818,6 +19818,12 @@ static void ggml_backend_vk_device_event_synchronize(ggml_backend_dev_t dev, ggm
         VK_CHECK(device->device.waitSemaphores(swi, UINT64_MAX), "event_synchronize", device);
         if (ggml_vk_event_log_on()) { GGML_LOG_WARN("vk-ev: synchronized %p thread %u\n", (void *) event, ggml_vk_tid()); }
 
+        // fork: two threads may synchronize one event at once (W10 RTX 4060: the server thread and a moe-cache worker, same microsecond); both ran
+        // the reset below, reset its VkEvents and command buffer twice and put the events on the free list twice (validation:
+        // UNASSIGNED-Threading-MultipleThreads-Write on vkResetEvent / vkResetCommandBuffer), then NVIDIA's driver crashed. The second one finds
+        // nothing left to reset
+        static std::mutex reset_mutex;
+        std::lock_guard<std::mutex> reset_lock(reset_mutex);
         // Reset and move submitted events
         for (auto& event : vkev->events_submitted) {
             device->device.resetEvent(event);
