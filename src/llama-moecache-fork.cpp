@@ -25720,6 +25720,14 @@ static std::string lut_runs_text(const lut_runs & R) {   // us: median (quartile
     for (int k = 1; k <= LUT_N_KERN; ++k) { const int i = k % LUT_N_KERN; if (R.med[i] > 0) { s += format("%s%s %.1f (%.1f-%.1f)", s.empty() ? "" : ", ", lut_var_name(i - 1), R.med[i] / 1e3, R.lo[i] / 1e3, R.hi[i] / 1e3); } }
     return s;
 }
+// when a pick's measurement ran: the context says before each decode whether it is the tools' warm-up decode (llama_moe_cache_defer_fork)
+static std::atomic<bool> g_pick_warmup{false};
+void llama_kernel_pick_warmup_fork(bool warmup);
+void llama_kernel_pick_warmup_fork(bool warmup) { g_pick_warmup.store(warmup, std::memory_order_relaxed); }
+static const char * bell_pick_when() {
+    return g_pick_warmup.load(std::memory_order_relaxed) ? "in the warm-up decode, before the first request"
+                                                         : "INSIDE a request's time (no warm-up decode: --no-warmup, or the warm-up did not reach this shape)";
+}
 struct bell_pick { int nn = 0; int n[8] = {}; int var[8] = {}; double saved_ns[8] = {}; };   // per picks a call: the variant, and the ns a matrix's use saves against its dots
 static std::mutex g_bell_pick_mtx;
 static std::map<std::tuple<int, int, int, int>, bell_pick> g_bell_picks;   // by up type, gate type, row length, rows
@@ -25952,8 +25960,8 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
                 got >= 0 ? "its range lies below the dots'" : R.pick >= 0 ? "not settled" : "no variant's range lies below the dots'", verdict.c_str(), force ? format("; LLAMA_BELL_LUT_VAR: %s is used", lut_var_name(use)).c_str() : use != got ? "; LLAMA_BELL_PICK=est: the estimate is used" : "");
     }
     pool->time_upg = false;
-    LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: took %.0f ms (one thread, in cache: dots %.1f us a matrix, tables %.1f us + %.1f us table build; repack %.2f ms a matrix)\n",
-            name.c_str(), (bellpool::now_ns() - t_start) / 1e6, comp_dots / 1e3, comp[lut_pick_measured(comp, 1e30) < 0 ? 0 : lut_pick_measured(comp, 1e30)] / 1e3, serial / 1e3, repack_ns / 1e6);
+    LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: took %.0f ms %s (one thread, in cache: dots %.1f us a matrix, tables %.1f us + %.1f us table build; repack %.2f ms a matrix)\n",
+            name.c_str(), (bellpool::now_ns() - t_start) / 1e6, bell_pick_when(), comp_dots / 1e3, comp[lut_pick_measured(comp, 1e30) < 0 ? 0 : lut_pick_measured(comp, 1e30)] / 1e3, serial / 1e3, repack_ns / 1e6);
     if (forced == -2 && strcmp(mode, "est") && moe_state_enabled()) { moe_state_set("machine", {{ skey, bell_pick_encode(P) }}); }
     std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
     g_bell_picks[key] = P;
@@ -26219,7 +26227,7 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
         }
         g_cpu_rows_picks[slot] = P; g_cpu_rows_n_picks.store(slot + 1, std::memory_order_release);
     }
-    if (n_done > 0) { LLAMA_LOG_WARN("moe-cache: cpu backend: kernel pick: %d shapes timed in %.0f ms\n", n_done, (bellpool::now_ns() - t_all) / 1e6); }
+    if (n_done > 0) { LLAMA_LOG_WARN("moe-cache: cpu backend: kernel pick: %d shapes timed in %.0f ms %s\n", n_done, (bellpool::now_ns() - t_all) / 1e6, bell_pick_when()); }
     return n_done;
 }
 // once, at the first decode of any context: the hook, and the measured picks for the model's matrices in RAM (model nullptr: the hook only)
