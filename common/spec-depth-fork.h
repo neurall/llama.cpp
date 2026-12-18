@@ -394,6 +394,13 @@ struct spec_window_fork {
             const double r = tokens(j, match) / c;
             if (r > r_best) { r_best = r; b = j; }
         }
+        // drafting is ruled out only once the 2-row round has run past its warm-up into steady samples: the opening rounds of an answer are slow (a graph
+        // of a new size, the decode-start refill) and their first drafts often miss. W10 Qwen4 + folded MTP (2026-12-18): 2-row rounds of 47, 34, 31 ms
+        // then 24.1, the first 3 drafts missed, and that one 31 ms sample with draft 1 at 0.20 kept 95 of 355 rounds without a draft (+6.8% for +20%)
+        if (b == 0 && n_prop > 0 && !why[0] && seen[2] < 2 * STEADY + 2) {
+            b = 1;
+            snprintf(why, sizeof(why), "spec window: 1 draft of %d: 2-row rounds run %d times, drafting is weighed from %d on", n_prop, seen[2], 2 * STEADY + 2);
+        }
         if (b == 0 && n_prop > 0 && !why[0]) {   // drafting does not pay by what was measured: say the numbers it was weighed by
             snprintf(why, sizeof(why), "spec window: 0 drafts of %d: 1 row %.0f us, 2 rows %.0f us, draft 1 holds %.2f", n_prop, cost_est(1), cost_est(2), q(1));
         }

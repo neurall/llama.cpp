@@ -183,6 +183,34 @@ int main() {
             if (i == 1) { assert(r[ARBITER] > 1.05 * r[FIRST]); }
         }
     }
+    // the answer's opening rounds are slow (the decode-start refill after the prompt): one 2-row sample from them must not keep drafting off for the ~90
+    // rounds it takes to age. W10 Qwen4 + folded MTP (2026-12-18): 1 row 20.7 ms, 2 rows 24.1 ms, draft 1 holds 0.55; the first 2-row sample was 31.4 ms
+    // and 95 of 355 rounds ran without a draft (+6.8% against +20% possible)
+    {
+        const auto sim = [](bool policy, unsigned seed) {
+            spec_window_fork w; std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0, rows1 = 0, n_draft = 0;
+            int ran[3] = {};
+            double t = 0.0;
+            while (n_gen < 512) {
+                w.round(now, n_gen);
+                const int j = policy ? w.pick(1) : 1;
+                w.why[0] = 0;   // the server prints the reason and clears it every round
+                if (!policy) { w.cur_t = j + 1; }
+                int acc = 0;
+                if (j > 0) { acc = n_draft++ < 3 ? 0 : (u(rng) < 0.55 ? 1 : 0); }   // the opening drafts miss, as they did on W10
+                static const double warm[3] = { 23000.0, 10000.0, 7300.0 };       // a size's first rounds: 47, 34, 31 ms for 2 rows
+                const int k = ran[j]++;
+                const double dt = (j == 0 ? 20700.0 : 24100.0) + (j == 1 && k < 3 ? warm[k] : 0.0);   // the 1-row graph is warm from the answer before
+                now += (int64_t) dt; t += dt; n_gen += 1 + acc; rows1 += j == 0;
+            }
+            return std::make_pair(n_gen / (t / 1e3), rows1);
+        };
+        double r_all = 0.0, r_pol = 0.0; int rows1 = 0;   // over 20 answers: one answer's opening luck may rightly stop drafting
+        for (unsigned seed = 1; seed <= 20; ++seed) { const auto a = sim(false, seed), p = sim(true, seed); r_all += a.first; r_pol += p.first; rows1 += p.second; }
+        printf("slow answer start, 20 answers: always 1 draft %.4f t/ms, policy %.4f t/ms (%.1f rounds an answer without a draft)\n", r_all / 20, r_pol / 20, rows1 / 20.0);
+        assert(r_pol >= 0.97 * r_all);
+    }
     printf("ok\n");
     return 0;
 }
