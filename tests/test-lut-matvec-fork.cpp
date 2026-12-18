@@ -62,6 +62,7 @@ template <typename F> static double best_us(int rounds, int iters, F f) {
 }
 
 typedef void (*dot_t)(int, float *, size_t, const void *, size_t, const void *, size_t, int);
+static bool g_quick = false;   // `check`
 
 // B: ggml block, L: repacked block; tab_bytes per 256 weights
 template <typename B, typename L>
@@ -93,7 +94,7 @@ static bool run(const char * name, int M, int NB, dot_t ref_dot, dot_t cur_dot, 
     const double blocks = (double) M * NB;
     printf("%s m=%d k=%d: %.2f bits per weight repacked (%.2f in ggml), tables %zu KB per token, largest |difference to _generic| / mean |result| %.3g\n",
            name, M, N, 8.0 * sizeof(L) / (32.0 * QK_K), 8.0 * sizeof(B) / QK_K, tab_bytes * NB / 1024, err);
-    for (int pass = 1; pass <= 2; ++pass) {
+    for (int pass = 1; pass <= (g_quick ? 0 : 2); ++pass) {   // check: exactness only, no timing passes (they took minutes on a busy machine)
         const int it1 = M * NB > 100000 ? 1 : 20, itN = M * NB > 100000 ? 50 : 500;
         const double c1 = best_us(7, it1, [&]() { for (int r = 0; r < M; ++r) { cur_dot(N, &cur[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); } });
         const double l1 = best_us(7, it1, [&]() { tables(Y.data(), 0, NB, tab.data()); for (int r = 0; r < M; r += 32) { dot32(&W[(size_t) (r / 32) * NB], NB, Y.data(), tab.data(), &lut[r]); } });
@@ -552,9 +553,13 @@ int main(int argc, char ** argv) {
     }
     bool ok = true;
     const bool quick = argc == 2 && !strcmp(argv[1], "check");   // exactness only, no timing
+    g_quick = quick;
     // repack pays: free room, a hot copy against cold experts, a cold copy against hot experts, equal
     ok &= lut_repack_pays(1.0, 100.0, 0.0, 0.0) && lut_repack_pays(50.0, 90e3, 2.0, 1e6) && !lut_repack_pays(1.0, 90e3, 2.0, 1e6) && !lut_repack_pays(10.0, 1e3, 1.0, 1e4)
        && !lut_repack_pays(0.0, 90e3, 0.0, 0.0);
+    // background repack: unmeasured = the first use; measured = once the uses paid it (10 ms repack, 100 us saved a use: the 100th use); never for tables that save nothing
+    ok &= lut_repack_due(1, false, 0, 0) && !lut_repack_due(0, false, 0, 0) && !lut_repack_due(99, true, 100e3, 10e6) && lut_repack_due(100, true, 100e3, 10e6)
+       && !lut_repack_due(1000000, true, 0.0, 10e6) && !lut_repack_due(1000000, true, -5e3, 10e6) && lut_repack_due(1, true, 100e3, 50e3);
     // rows a call: Zen 2 (32 KiB L1d) takes 2 batches of a three-part and of a two-part codebook kernel, a 16 KiB cache 1, a 48 KiB cache 4; never above the limit
     ok &= lut_pick_nt(32768, 12288, 4288, 4) == 2 && lut_pick_nt(32768, 8192, 4672, 4) == 2 && lut_pick_nt(16384, 12288, 4288, 4) == 1
        && lut_pick_nt(49152, 12288, 4288, 4) == 4 && lut_pick_nt(49152, 12288, 4288, 2) == 2 && lut_pick_nt(32768, 2560, 2496, 1) == 1;

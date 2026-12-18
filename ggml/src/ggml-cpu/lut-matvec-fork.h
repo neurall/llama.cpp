@@ -13,7 +13,18 @@
 // Needs AVX2 + FMA + F16C at run time. Test and timing: tests/test-lut-matvec-fork.cpp.
 #pragma once
 
-#if defined(__AVX2__)
+#include <cstdint>
+
+// Whether a matrix gets its repacked copy now. The copy is made in the background and the calls until it is ready keep their dots, so a repack never
+// sits in a token's time. Rent or buy: the copy is due once the uses so far would have paid for it (uses * saved_ns >= repack_ns), so a matrix used
+// once never costs a repack and a busy one runs on dots for about one repack's worth of time. Nothing measured yet for this type and shape: the first
+// use is due (its repack and a timed pass of both kernels are the measurement). Tables not quicker than the dots on this CPU (saved_ns <= 0): never.
+static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns, double repack_ns) {
+    if (!measured) { return uses >= 1; }
+    return saved_ns > 0 && (double) uses * saved_ns >= repack_ns;
+}
+
+#if defined(__AVX2__) && !defined(LUT_MATVEC_RULES_ONLY)   // RULES_ONLY: only the pure rules above (src/llama-moecache-fork.cpp)
 
 #include <immintrin.h>
 
