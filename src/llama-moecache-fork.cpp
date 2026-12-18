@@ -12601,7 +12601,8 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 GGML_FORK_API void ggml_rampool_ahead_nores_fork(bool on);
 GGML_FORK_API void ggml_rampool_ahead_qcap_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-ahead-q=1
 GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
-struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0, busy_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
+struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0, busy_us = 0, bell_b = 0, bell_ns = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
+static std::atomic<uint64_t> g_bell_wbytes{0}, g_bell_run_ns{0};   // the bell pool's expert weight bytes read and the time its runs took (live RAM bandwidth)
 static dec_snap g_ds;
 static double g_ram_read_gbs = 0.0;   // the RAM read rate, measured at every start (machine benchmark, ram_read_probe_fork)
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
@@ -12615,6 +12616,7 @@ static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock he
     d.up_b  = mc->up_bytes.load();
     d.cpu_b = mc->cpu_bytes.load();
     d.busy_us = mc->busy_us.load();
+    d.bell_b = (int64_t) g_bell_wbytes.load(); d.bell_ns = (int64_t) g_bell_run_ns.load();
     d.wup_b = ggml_backend_sched_weight_up_bytes_fork();
     d.t_us  = ggml_time_us();
     if (mc->rp_on) {
@@ -12659,7 +12661,7 @@ static void dec_window_log(const dec_snap & e) {
             (unsigned long long) a[6], a[6] ? (double) vd / (double) a[6] : 0.0, a[6] ? (double) nd / (double) a[6] : 0.0);
     {   // live RAM bandwidth (user 2026-12-18 "add live bandwidth counter to decode stats"): the CPU experts' bytes over the time their step was busy,
         // against the start's measured maximum; the gap is what the cards' copies and other programs took from the RAM bus, or a compute-bound kernel
-        const double gb = (double) (e.cpu_b - s.cpu_b) / 1e9, bs = (double) (e.busy_us - s.busy_us) / 1e6;
+        const double gb = (double) (e.bell_b - s.bell_b) / 1e9, bs = (double) (e.bell_ns - s.bell_ns) / 1e9;   // the bell pool's runs: the CPU experts' work
         if (gb > 0 && bs > 0) {
             LLAMA_LOG_WARN("moe-cache: decode window: RAM live: CPU experts read %.2f GB in %.1f ms busy = %.1f GB/s (start maximum %.1f GB/s measured, %.0f%%), %.1f%% of the wall time busy\n",
                     gb, bs * 1e3, gb / bs, g_ram_read_gbs, g_ram_read_gbs > 0 ? 100.0 * gb / bs / g_ram_read_gbs : 0.0, 100.0 * bs / sec);
@@ -12697,8 +12699,8 @@ static void dec_stats_log(moe_cache * mc) {
     LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s) + %.2f GB by the scheduler (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
             tok, sec, (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.cold_b - s.cold_b) / 1e9 / sec,
             (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.wup_b - s.wup_b) / 1e9, (e.wup_b - s.wup_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
-    if (e.busy_us > s.busy_us && e.cpu_b > s.cpu_b) {   // the request's live RAM bandwidth: CPU expert bytes over their busy time, against the start's maximum
-        const double gb = (double) (e.cpu_b - s.cpu_b) / 1e9, bs = (double) (e.busy_us - s.busy_us) / 1e6;
+    if (e.bell_ns > s.bell_ns && e.bell_b > s.bell_b) {   // the request's live RAM bandwidth: the bell pool's expert bytes over its run time, against the start's maximum
+        const double gb = (double) (e.bell_b - s.bell_b) / 1e9, bs = (double) (e.bell_ns - s.bell_ns) / 1e9;
         LLAMA_LOG_WARN("moe-cache: decode stats: RAM live: CPU experts %.1f GB/s while busy (start maximum %.1f GB/s measured, %.0f%%), busy %.1f%% of decode\n",
                 gb / bs, g_ram_read_gbs, g_ram_read_gbs > 0 ? 100.0 * gb / bs / g_ram_read_gbs : 0.0, 100.0 * bs / sec);
     }
@@ -26508,7 +26510,10 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             L.p_up[e]   = bell_lut_get(c.up->src[0],   ex, L.w_up[e],   L.n_ff, L.n_embd, L.up.w_row,   L.up,   L.lut_up,   pick_var, pick_saved);     // nullptr: dots
             L.p_gate[e] = bell_lut_get(c.gate->src[0], ex, L.w_gate[e], L.n_ff, L.n_embd, L.gate.w_row, L.gate, L.lut_gate, pick_var, pick_saved);
         }
+        const auto t_run = std::chrono::steady_clock::now();
         pool->run(L);
+        g_bell_run_ns.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_run).count(), std::memory_order_relaxed);
+        g_bell_wbytes.fetch_add((uint64_t) L.n * ((uint64_t) L.n_ff * (L.up.w_row + (L.act != 2 ? L.gate.w_row : 0)) + (uint64_t) L.n_embd * L.down.w_row), std::memory_order_relaxed);
         {   // which kernel computed this group's rows: counted for the decode lines, and a type's and shape's first use of a path is logged once
             const uint64_t n = (uint64_t) L.n * L.n_ff;
             g_bell_rows[tu][pool->lut_u ? 0 : 1].fetch_add(n, std::memory_order_relaxed);
