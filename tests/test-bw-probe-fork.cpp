@@ -206,7 +206,10 @@ int main() {
             check(nm, "PCIe upload, link probe", llama_moe_link_gbs_fork(ok[i]->dev), alone[i], alone2[i]);
             check(nm, "PCIe upload, GPU probe", probe[i].h2d_gbs, alone[i], alone2[i]);
 
-            check(nm, "VRAM read + write", llama_moe_vram_probe_gbs_fork(ok[i]->dev), vram_reference(ok[i]->dev, ok[i]->be));
+            // the reference again after the probe (ref2): a card coming out of idle ramps its memory clock during the first one (CUDA0 474 then 798 GB/s, 2026-12-18)
+            const double vref = vram_reference(ok[i]->dev, ok[i]->be);
+            const double vprobe = llama_moe_vram_probe_gbs_fork(ok[i]->dev);
+            check(nm, "VRAM read + write", vprobe, vref, vram_reference(ok[i]->dev, ok[i]->be));
             ++gpus;
         }
         if (ok.size() > 1) {   // the limit the cards share (host RAM, the CPU's PCIe paths): the sum while all upload; how it splits between them moves round to round
