@@ -378,6 +378,7 @@ struct upload_job {
     bool    refill  = false; // any refill after a prompt (both parts of reheat_free_blocks): no DDR gate (upload_gate_for)
     bool    boot    = false; // the boot fill's job: no DDR gate and one sync per refill-batch MiB, as a refill (one sync a 288 KiB job left the link idle 73% of
                              // Qwen3.6's boot fill: 52779 copies in 2.59 s, 0.69 s busy, still running in request 1's prompt, 2026-11-29)
+    bool    rp_free = false;   // the upload read the expert from the RAM pool: its RAM block goes free when the job is published (publish_job), not when the copy lands
     int32_t victim_li = -1, victim_e = -1;   // a swap (user 2026-12-04): the expert this upload replaces moves card -> RAM first, in the worker, not in the eviction
     ggml_backend_event_t wait_ev = nullptr;   // pool-v2 early refill: its victim's layer computes in the running prompt pass; the copy waits for that compute
 };
@@ -4949,6 +4950,10 @@ void publish_job(moe_cache * mc, const upload_job & j) {
     }
     ls.slot_expert[j.slot]     = j.expert;
     ls.expert_slot[j.expert]   = j.slot;
+    if (j.rp_free && mc->rp_on) {   // the card holds it now: one tier per expert, its RAM block goes free (once no graph reads it)
+        for (int k = 0; k < ls.pub.n_sl; ++k) { if (ls.pub.src[k]) { ggml_rampool_free_fork(ls.pub.src[k], j.expert); } }
+        g_rpfree_site[0].fetch_add(1, std::memory_order_relaxed);
+    }
     ls.slot_last_use[j.slot]   = ++mc->clock;
     ls.slot_in_flight[j.slot]  = false;
     ls.queued[j.expert]        = 0;
@@ -15933,7 +15938,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                 pool_set(nullptr, &z, pc + sz, 0, pb);
                             }
                             ggml_rampool_drop_fork(srcs[k], j.expert);
-                            if (!j.stream) { ggml_rampool_free_fork(srcs[k], j.expert); g_rpfree_site[0].fetch_add(k == 0, std::memory_order_relaxed); }   // the card holds it now: one tier per expert, the RAM block goes free
+                            if (!j.stream) { j.rp_free = true; }   // one tier per expert: freed when publish_job puts it in the table. Freed here, a job a zone take dropped from the done list left it nowhere (W10 Inkling 2026-12-18: 96 slices lost), the RAM block goes free
                             n_rp++; continue;
                         }
                     }
