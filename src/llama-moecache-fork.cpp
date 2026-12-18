@@ -12601,8 +12601,9 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 GGML_FORK_API void ggml_rampool_ahead_nores_fork(bool on);
 GGML_FORK_API void ggml_rampool_ahead_qcap_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-ahead-q=1
 GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
-struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
+struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0, busy_us = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
 static dec_snap g_ds;
+static double g_ram_read_gbs = 0.0;   // the RAM read rate, measured at every start (machine benchmark, ram_read_probe_fork)
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
     d = dec_snap();
     d.on = true;
@@ -12613,6 +12614,7 @@ static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock he
     d.steps = mc->n_steps;
     d.up_b  = mc->up_bytes.load();
     d.cpu_b = mc->cpu_bytes.load();
+    d.busy_us = mc->busy_us.load();
     d.wup_b = ggml_backend_sched_weight_up_bytes_fork();
     d.t_us  = ggml_time_us();
     if (mc->rp_on) {
@@ -12655,6 +12657,14 @@ static void dec_window_log(const dec_snap & e) {
             "both visited %llu: victim next %.0f, newcomer next %.0f steps from now (mean)\n",
             (unsigned long long) a[0], (unsigned long long) a[1], (unsigned long long) a[2], (unsigned long long) a[3], (unsigned long long) a[4], (unsigned long long) a[5],
             (unsigned long long) a[6], a[6] ? (double) vd / (double) a[6] : 0.0, a[6] ? (double) nd / (double) a[6] : 0.0);
+    {   // live RAM bandwidth (user 2026-12-18 "add live bandwidth counter to decode stats"): the CPU experts' bytes over the time their step was busy,
+        // against the start's measured maximum; the gap is what the cards' copies and other programs took from the RAM bus, or a compute-bound kernel
+        const double gb = (double) (e.cpu_b - s.cpu_b) / 1e9, bs = (double) (e.busy_us - s.busy_us) / 1e6;
+        if (gb > 0 && bs > 0) {
+            LLAMA_LOG_WARN("moe-cache: decode window: RAM live: CPU experts read %.2f GB in %.1f ms busy = %.1f GB/s (start maximum %.1f GB/s measured, %.0f%%), %.1f%% of the wall time busy\n",
+                    gb, bs * 1e3, gb / bs, g_ram_read_gbs, g_ram_read_gbs > 0 ? 100.0 * gb / bs / g_ram_read_gbs : 0.0, 100.0 * bs / sec);
+        }
+    }
     {   // the bell pool's lookup-table copies of this window: repacks run on their own thread, never in a token's time
         static uint64_t pn = 0, pu = 0, pw = 0;
         const uint64_t n = g_bell_lut_n_repack.load(), u = g_bell_lut_repack_us.load(), w = g_bell_lut_n_wait.load();
@@ -12687,6 +12697,11 @@ static void dec_stats_log(moe_cache * mc) {
     LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s) + %.2f GB by the scheduler (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
             tok, sec, (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.cold_b - s.cold_b) / 1e9 / sec,
             (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.wup_b - s.wup_b) / 1e9, (e.wup_b - s.wup_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
+    if (e.busy_us > s.busy_us && e.cpu_b > s.cpu_b) {   // the request's live RAM bandwidth: CPU expert bytes over their busy time, against the start's maximum
+        const double gb = (double) (e.cpu_b - s.cpu_b) / 1e9, bs = (double) (e.busy_us - s.busy_us) / 1e6;
+        LLAMA_LOG_WARN("moe-cache: decode stats: RAM live: CPU experts %.1f GB/s while busy (start maximum %.1f GB/s measured, %.0f%%), busy %.1f%% of decode\n",
+                gb / bs, g_ram_read_gbs, g_ram_read_gbs > 0 ? 100.0 * gb / bs / g_ram_read_gbs : 0.0, 100.0 * bs / sec);
+    }
     {   // the dense stream at decode (since the last prompt call's line reset them): file bytes a token and the read rate the scheduler thread saw
         uint64_t ups[6] = { 0 };
         ggml_backend_upload_stats_fork(ups, true);
@@ -20352,7 +20367,6 @@ static void rd_shape_bench(const char * path, unsigned long long dev, const std:
 // A GPU's own memory speed: one 256 MiB copy inside its memory (read + write), the fastest of four. Next to the RAM read rate it says whether an expert cache
 // can pay at all: a GPU that shares system RAM (780M, Strix Halo) copies at about RAM speed, a discrete card several times faster (user 2026-11-08:
 // "measure gpus latency and speed and compare to ram and if not bigger disable moe cache")
-static double g_ram_read_gbs = 0.0;
 static std::vector<std::pair<ggml_backend_dev_t, double>> g_vram_gbs;
 // The copy runs as a graph (ggml CPY) on a backend of the card's own, so its shader cores read and write, as the experts' kernels do. A buffer-to-buffer copy
 // (ggml_backend_tensor_copy) was timed before: Vulkan runs that on its DMA transfer queue, 82 GB/s on an RTX 3090 that CUDA reads at 836, so the card counted
