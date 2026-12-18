@@ -25269,6 +25269,52 @@ static bool bell_dots_on() {
     static const bool on = !getenv("LLAMA_BELL_DOTS") || atoi(getenv("LLAMA_BELL_DOTS")) != 0;
     return on;
 }
+// LLAMA_BELL_LUT=1 (off by default until model runs confirm it): the bell pool's IQ1_S up / gate rows from lookup tables (llama-belldots-avx2-fork.cpp,
+// ggml/src/ggml-cpu/lut-matvec-fork.h): one thread, 640 rows of 2560, 26.6 us against 128 us for the dot of each row. A matrix is repacked at its first
+// use here and the copy is kept, up to LLAMA_BELL_LUT_MB (default 512) in all.
+// shortcut: copies live on the heap, are made on the calling thread and never leave; upgrade to a repack area of the RAM pool with its own eviction.
+struct llama_bell_lut {
+    void (*repack)(const void * rows, int row_blocks, void * out);
+    void (*tables)(const void * q, int b0, int b1, uint8_t * tab);
+    void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out);
+    size_t tab_block, w_block;
+};
+extern "C" bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
+// the repacked copy of expert `expert` of tensor t (n_rows rows of n_in weights at `rows`, w_row bytes a row), or nullptr; `out`: its kernels
+static const char * bell_lut_get(const ggml_tensor * t, int expert, const char * rows, int n_rows, int n_in, size_t w_row, bellpool_lut & out) {
+    static const bool on = getenv("LLAMA_BELL_LUT") && atoi(getenv("LLAMA_BELL_LUT")) != 0;
+    out = bellpool_lut();
+    llama_bell_lut lut;
+    if (!on || !rows || n_rows % 32 != 0 || n_in % 256 != 0 || w_row < 64 || !llama_bell_lut_fork((int) t->type, &lut)) { return nullptr; }
+    struct copy { std::vector<char> bytes; char head[64]; };
+    static std::mutex mtx;
+    static std::map<std::pair<const ggml_tensor *, int>, copy> copies;
+    static size_t total = 0;
+    static const size_t cap = (size_t) (getenv("LLAMA_BELL_LUT_MB") ? std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) : 512) << 20;
+    static bool said = false, full = false;
+    const int nb = n_in / 256;
+    const size_t need = (size_t) (n_rows / 32) * nb * lut.w_block;
+    std::lock_guard<std::mutex> lk(mtx);
+    copy & c = copies[{ t, expert }];
+    if (c.bytes.size() != need || memcmp(c.head, rows, 64) != 0) {   // first use, or another model's tensor at this address
+        if (c.bytes.empty() && total + need > cap) {
+            if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies reached LLAMA_BELL_LUT_MB = %zu MiB, further experts keep their dots\n", cap >> 20); }
+            copies.erase({ t, expert });
+            return nullptr;
+        }
+        total += need - c.bytes.size();
+        c.bytes.resize(need);
+        for (int b = 0; b < n_rows / 32; ++b) { lut.repack(rows + (size_t) b * 32 * w_row, nb, c.bytes.data() + (size_t) b * nb * lut.w_block); }
+        memcpy(c.head, rows, 64);
+        if (!said) {
+            said = true;
+            LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d from lookup tables (LLAMA_BELL_LUT=1): %zu bytes repacked per expert matrix of %d rows, at most %zu MiB\n",
+                    ggml_type_name(t->type), n_in, need, n_rows, cap >> 20);
+        }
+    }
+    out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block;
+    return c.bytes.data();
+}
 // this library's kernel sets, in the order they are timed (each against what was picked before it)
 struct bell_dots_set { bool (*get)(int, int *, bellpool_dot_t *, bellpool_dot2_t *); const char * isa; };
 static const bell_dots_set k_bell_dots_sets[] = { { llama_bell_dots_fork, "AVX2" }, { llama_bell_dots512_fork, "AVX-512 VNNI" } };
@@ -25629,6 +25675,8 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             L.w_up[L.n] = bell_pool_expert(c.up->src[0], miss[i], own); L.w_gate[L.n] = bell_pool_expert(c.gate->src[0], miss[i], own); L.w_down[L.n] = bell_pool_expert(c.down->src[0], miss[i], own); }
             L.out[L.n] = (float *) ((char *) ggml_bell_rows(c.b) + (size_t) i * row);
             L.xi[L.n]  = (uint8_t) (i / c.b->n_used);
+            L.p_up[L.n]   = bell_lut_get(c.up->src[0],   miss[i], L.w_up[L.n],   L.n_ff, L.n_embd, L.up.w_row,   L.lut_up);     // nullptr: dots
+            L.p_gate[L.n] = bell_lut_get(c.gate->src[0], miss[i], L.w_gate[L.n], L.n_ff, L.n_embd, L.gate.w_row, L.lut_gate);
             L.n++;
         }
         if (L.n > 0) {   // this library's kernels where measured quicker on this CPU: one row first (bell_dot1_pick), then rows in pairs against the winner

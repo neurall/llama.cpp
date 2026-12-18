@@ -11,6 +11,7 @@
 #include "llama-iq4-avx2-fork.h"
 #include "llama-kq-avx2-fork.h"
 #include "llama-iq1-avx2-fork.h"
+#include "../ggml/src/ggml-cpu/lut-matvec-fork.h"
 
 #include "ggml.h"
 
@@ -22,6 +23,16 @@ typedef void (*llama_bell_dot2_fn)(int n, float * s_a, float * s_b, const void *
 // the kernels for weight type `type` against activation type *act (the one the caller must have quantized to). *dot: one row (nullptr: the backend's
 // stays), *dot2: two rows against one activation row (nullptr: none). false: nothing for this type or this CPU
 bool llama_bell_dots_fork(int type, int * act, llama_bell_dot_fn * dot, llama_bell_dot2_fn * dot2);
+// the lookup-table rows for weight type `type` against Q8_K activations (ggml/src/ggml-cpu/lut-matvec-fork.h). repack: 32 weight rows of row_blocks
+// blocks each -> row_blocks * w_block bytes; tables: the tables of blocks [b0, b1) of a quantized input, tab_block bytes per block; dot32: 32 repacked
+// rows against the input and its tables. false: nothing for this type or this CPU
+struct llama_bell_lut {
+    void (*repack)(const void * rows, int row_blocks, void * out);
+    void (*tables)(const void * q, int b0, int b1, uint8_t * tab);
+    void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out);
+    size_t tab_block, w_block;
+};
+bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
 }
 
 #if defined(__AVX2__) && (defined(__GNUC__) || defined(__clang__))
@@ -61,6 +72,21 @@ BELL_DOT2(d2_iq4_nl,  llama_dot2_iq4_nl_q8_0_avx2)
 BELL_DOT2(d2_mxfp4,   llama_dot2_mxfp4_q8_0_avx2)
 BELL_DOT2(d2_q2_0,    llama_dot2_q2_0_q8_0_avx2)
 
+static void lut1_repack_v(const void * rows, int row_blocks, void * out) { lut1_repack((const block_iq1_s *) rows, row_blocks, (lut1_block *) out); }
+static void lut1_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut1_tables((const block_q8_K *) q, b0, b1, tab); }
+static void lut1_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut1_dot32((const lut1_block *) w, nb, (const block_q8_K *) q, tab, out); }
+
+bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
+    static const bool cpu = bell_cpu_avx2_fma_f16c();
+    if (!cpu) {
+        return false;
+    }
+    switch (type) {
+        case GGML_TYPE_IQ1_S: *lut = { lut1_repack_v, lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block) }; return true;
+        default:              return false;
+    }
+}
+
 bool llama_bell_dots_fork(int type, int * act, llama_bell_dot_fn * dot, llama_bell_dot2_fn * dot2) {
     static const bool cpu = bell_cpu_avx2_fma_f16c();
     *dot = nullptr; *dot2 = nullptr;
@@ -91,4 +117,5 @@ bool llama_bell_dots_fork(int, int *, llama_bell_dot_fn * dot, llama_bell_dot2_f
     *dot = nullptr; *dot2 = nullptr;
     return false;
 }
+bool llama_bell_lut_fork(int, struct llama_bell_lut *) { return false; }
 #endif
