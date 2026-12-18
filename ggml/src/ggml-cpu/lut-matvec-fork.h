@@ -49,6 +49,7 @@ static inline int lut_pick_measured(const double * tab_ns, double dots_ns) {
 // (hi[v] < lo[dots]: the margin exceeds the runs' spread); among those the lowest median. Otherwise the dots (the stock path needs no proof).
 // Model check that asked for it: PC1 OLMoE iq1_m, t2pf 40.5 us against dots 40.8 was picked and the model ran 6% slower.
 // Index k = variant + 1, k = 0: the dots. med[k] <= 0: not measured.
+#include <vector>
 #define LUT_N_KERN (LUT_N_VAR + 1)
 #define LUT_PICK_MIN_RUNS 5   // the fewest runs whose quartiles are not their extremes (sorted runs 1 and 3 of 0..4)
 static inline void lut_runs_range(double * runs /* sorted here */, int n, double * lo, double * med, double * hi) {
@@ -62,18 +63,59 @@ static inline int lut_pick_margin(const double * lo, const double * med, const d
     }
     return best;
 }
-// One more round of runs is worth it while it still changes the answer: the pick differs from the one before the round, or a kernel's median left
-// the range it had before the round (a drift: the clock rising, pages still coming in). As ram_probe_settled_fork for the RAM rate.
-static inline bool lut_pick_settled(int pick_before, int pick_after, const double * lo_before, const double * hi_before, const double * med_after) {
+// One more round of runs is worth it while it still changes the answer. A round is LUT_PICK_ROUND runs of every kernel (as ram_read_probe_fork's
+// rounds of 3 passes); it changed the answer when the pick differs from the one before it, or when the round's median of a kernel that decides (the
+// dots, the quickest variant) lies outside ALL that kernel's earlier runs (a drift: the clock rising, pages still coming in; one more run of a
+// steady kernel cannot do that: the median of 3 new runs beats all of 6 old ones in 1 of 12 cases). mn / mx: the earlier runs' extremes.
+#define LUT_PICK_ROUND 3
+static inline bool lut_pick_settled(int pick_before, int pick_after, const double * mn_before, const double * mx_before, const double * round_med, int quickest_var) {
     if (pick_before != pick_after) { return false; }
-    for (int k = 0; k < LUT_N_KERN; ++k) { if (med_after[k] > 0 && (med_after[k] < lo_before[k] || med_after[k] > hi_before[k])) { return false; } }
+    const int ks[2] = { 0, quickest_var + 1 };
+    for (int i = 0; i < (quickest_var >= 0 ? 2 : 1); ++i) {
+        const int k = ks[i];
+        if (round_med[k] > 0 && (round_med[k] < mn_before[k] || round_med[k] > mx_before[k])) { return false; }
+    }
     return true;
 }
-// The rounds a measurement may take when it does not settle: what fits the time budget at the measured cost of a round, never under the fewest runs.
-static inline int lut_pick_max_rounds(double round_ns, double budget_ns) {
-    const double r = round_ns > 0 ? budget_ns / round_ns : (double) LUT_PICK_MIN_RUNS;
-    return r < LUT_PICK_MIN_RUNS + 1 ? LUT_PICK_MIN_RUNS + 1 : r > 1e6 ? 1000000 : (int) r;
+// The runs a measurement may take when it does not settle: what fits the time budget at the measured cost of a run of every kernel, never under
+// the first check's (rounds that hold LUT_PICK_MIN_RUNS, then one more round).
+#define LUT_PICK_FIRST_CHECK (((LUT_PICK_MIN_RUNS + LUT_PICK_ROUND - 1) / LUT_PICK_ROUND + 1) * LUT_PICK_ROUND)
+static inline int lut_pick_max_runs(double run_ns, double budget_ns) {
+    const double r = run_ns > 0 ? budget_ns / run_ns : 0.0;
+    return r < LUT_PICK_FIRST_CHECK ? LUT_PICK_FIRST_CHECK : r > 1e6 ? 1000000 : (int) r;
 }
+// A measurement's runs per kernel (0: the dots, variant + 1), in order of time, and the pick from them. round(): after every LUT_PICK_ROUND runs of
+// each kernel; use(): the pick, the dots while not settled (an unsettled timing proves nothing).
+struct lut_runs {
+    std::vector<double> t[LUT_N_KERN];
+    double lo[LUT_N_KERN] = {}, med[LUT_N_KERN] = {}, hi[LUT_N_KERN] = {};
+    int pick = LUT_PICK_DOTS, rounds = 0;
+    bool settled = false;
+    bool round() {
+        double mn[LUT_N_KERN], mx[LUT_N_KERN], rm[LUT_N_KERN], x;
+        const int p0 = pick;
+        bool had = !t[0].empty();
+        int quick = -1;
+        for (int k = 0; k < LUT_N_KERN; ++k) {
+            const int n = (int) t[k].size(), r = n < LUT_PICK_ROUND ? n : LUT_PICK_ROUND;   // the last r runs: this round's
+            std::vector<double> a(t[k].begin(), t[k].end() - r), b(t[k].end() - r, t[k].end()), all = t[k];
+            lut_runs_range(a.data(), n - r, &x, &x, &x);
+            mn[k] = n - r > 0 ? a[0] : 0.0; mx[k] = n - r > 0 ? a[n - r - 1] : 0.0;
+            lut_runs_range(b.data(), r, &x, &rm[k], &x);
+            lut_runs_range(all.data(), n, &lo[k], &med[k], &hi[k]);
+            if (n < LUT_PICK_MIN_RUNS) { lo[k] = med[k] = hi[k] = rm[k] = 0.0; }
+            if (k == 0 && n - r < LUT_PICK_MIN_RUNS) { had = false; }
+            if (k > 0 && med[k] > 0 && (quick < 0 || med[k] < med[quick + 1])) { quick = k - 1; }
+        }
+        rounds++;
+        pick = med[0] > 0 ? lut_pick_margin(lo, med, hi) : LUT_PICK_DOTS;
+        if (quick >= 0 && (int) t[quick + 1].size() - LUT_PICK_ROUND < LUT_PICK_MIN_RUNS) { had = false; }
+        settled = had && lut_pick_settled(p0, pick, mn, mx, rm, quick);
+        return settled;
+    }
+    int use() const { return settled ? pick : LUT_PICK_DOTS; }
+    int runs() const { return (int) t[0].size(); }
+};
 // The estimate, for one layer call (or one matrix on one thread), ns. Memory rate of `workers` threads: each streams bw1 bytes/ns alone, all together
 // at most bw_all (both measured on this machine at start: PC1 reads 110 GB/s with 32 threads, W10 (dual channel) 47.5 with 8).
 static inline double lut_est_bw(int workers, double bw1, double bw_all) {

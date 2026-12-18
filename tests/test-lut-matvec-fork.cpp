@@ -767,9 +767,25 @@ int main(int argc, char ** argv) {
             ok &= lut_pick_margin(l, m, h) == LUT_PICK_DOTS;
             m[1] = 33; l[2] = 20; m[2] = 22; h[2] = 24;   // two clear variants: the lower median
             ok &= lut_pick_margin(l, m, h) == 1;
-            const double in[LUT_N_KERN] = { 41.0, 34, 23 }, drift[LUT_N_KERN] = { 41.0, 36, 23 };
-            ok &= lut_pick_settled(1, 1, l, h, in) && !lut_pick_settled(0, 1, l, h, in) && !lut_pick_settled(1, 1, l, h, drift);
-            ok &= lut_pick_max_rounds(1e6, 2e9) == 2000 && lut_pick_max_rounds(1e9, 2e9) == LUT_PICK_MIN_RUNS + 1 && lut_pick_max_rounds(0, 2e9) == LUT_PICK_MIN_RUNS + 1;
+            const double in[LUT_N_KERN] = { 41.0, 34, 23 }, drift[LUT_N_KERN] = { 41.0, 34, 25 }, other[LUT_N_KERN] = { 41.0, 99, 23 };   // l / h as earlier extremes; variant 1 (t1pf) the quickest
+            ok &= lut_pick_settled(1, 1, l, h, in, 1) && !lut_pick_settled(0, 1, l, h, in, 1) && !lut_pick_settled(1, 1, l, h, drift, 1) && lut_pick_settled(1, 1, l, h, other, 1);
+            ok &= lut_pick_max_runs(1e6, 2e9) == 2000 && lut_pick_max_runs(1e9, 2e9) == LUT_PICK_FIRST_CHECK && lut_pick_max_runs(0, 2e9) == LUT_PICK_FIRST_CHECK && LUT_PICK_FIRST_CHECK == 9;
+            // lut_runs on series: steady runs (+-1% noise) with t1 20% under the dots settle on t1 at the first check; the same with a variant inside the
+            // dots' noise settle on the dots; runs that rise 2% each (a drift) never settle in 60 runs: the dots
+            auto series = [](double var_rel, double rise, int max_runs, int * runs) {
+                lut_runs R;
+                uint32_t s = 12345u;
+                for (int i = 0; i < max_runs; ++i) {
+                    for (int k = 0; k < 2; ++k) { s = s * 1664525u + 1013904223u; R.t[k].push_back((k ? var_rel : 1.0) * 100e3 * (1.0 + rise * i) * (0.99 + 0.02 * (double) (s >> 8) / 16777216.0)); }
+                    if ((i + 1) % LUT_PICK_ROUND == 0 && R.round()) { break; }
+                }
+                *runs = R.runs();
+                return R.use() * 10 + (R.settled ? 1 : 0);
+            };
+            int n1, n2, n3;
+            const int s1 = series(0.8, 0.0, 60, &n1), s2 = series(1.005, 0.0, 60, &n2), s3 = series(0.8, 0.02, 60, &n3);
+            ok &= s1 == 1 && n1 <= 4 * LUT_PICK_ROUND && s2 == LUT_PICK_DOTS * 10 + 1 && n2 <= 4 * LUT_PICK_ROUND && s3 == LUT_PICK_DOTS * 10 && n3 == 60;
+            if (s1 != 1 || s2 != -9 || s3 != -10) { printf("lut_runs series: steady %d (%d runs), noise %d (%d), drift %d (%d)\n", s1, n1, s2, n2, s3, n3); }
             if (!ok) { printf("kernel pick margin / settle rules FAILED\n"); }
         }
         {   // tile in the estimate: it pays the weights' bytes, not the copy's, and no repack share: a slower tile (60 us against 40 in cache) wins where
