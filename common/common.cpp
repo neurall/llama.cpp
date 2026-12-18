@@ -5,6 +5,7 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
+#include "draft-arch-fork.h"
 
 #include "build-info.h"
 #include "common.h"
@@ -3422,6 +3423,21 @@ static bool common_gpus_in_use_fork(const common_params & params) {
 
 common_init_result::common_init_result(common_params & params, bool model_only) :
     pimpl(new impl{}) {
+    // fork (2026-12-18): a draft model (DSpark/DFlash, EAGLE3, Gemma 4 assistant) given as the main model cannot run alone: it reads the target's embeddings
+    // and output. Said once here; before, the fit and the placement retries reported "out of memory" three times.
+    if (!params.model.path.empty()) {
+        gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        if (gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp)) {
+            const int64_t k = gguf_find_key(g, "general.architecture");
+            const std::string arch = k >= 0 ? gguf_get_val_str(g, k) : "";
+            gguf_free(g);
+            if (common_arch_draft_only_fork(arch)) {
+                LOG_ERR("%s: '%s' is a draft model (architecture %s): it runs only beside its target model. Give the target with -m and this file with -md\n",
+                        __func__, params.model.path.c_str(), arch.c_str());
+                return;
+            }
+        }
+    }
     common_refresh_ssd(params);
     common_moe_cache_auto(params);
     common_spec_auto(params);
