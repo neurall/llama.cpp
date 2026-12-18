@@ -26186,6 +26186,22 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     if (g_rp_ready.load()) { g_rp_avail_filled.store(ram_avail_bytes()); }
     LLAMA_LOG_WARN("moe-cache: ready after all is loaded: weights read %.1f ms, RAM pool grow %.1f ms, boot fill %.1f ms (%zu experts were still queued)\n",
         (t1 - t0) / 1e3, (t2 - t1) / 1e3, (ggml_time_us() - t2) / 1e3, n);
+    if (mc->rp_on) {   // diag (2026-12-18, W10 Inkling sim-ram 12000: request 1 read 5.1 GiB from the SSD with the RAM pool at 3.5 of 8.4 GiB): one tier per expert,
+        // so every expert should be on a card or in RAM at ready; the rest is read from the SSD on first use
+        size_t on_card = 0, in_ram = 0, both = 0, neither = 0, queued = 0;
+        double neither_b = 0.0;
+        for (auto & ls : mc->layers) {
+            if (!ls.pub.src[0]) { continue; }
+            const char * const * tb = ggml_rampool_table_fork(ls.pub.src[0]);
+            for (size_t e = 0; e < ls.expert_slot.size(); ++e) {
+                const bool c = ls.expert_slot[e] >= 0, r = tb && tb[e] != nullptr;
+                on_card += c && !r; in_ram += r && !c; both += c && r; queued += ls.queued[e] != 0;
+                if (!c && !r) { ++neither; for (int k = 0; k < ls.pub.n_sl; ++k) { if (ls.pub.src[k]) { neither_b += (double) ls.pub.src[k]->nb[2]; } } }
+            }
+        }
+        LLAMA_LOG_WARN("moe-cache: tiers at ready: %zu experts on a card only, %zu in RAM only, %zu in both, %zu in neither (%.2f GiB the SSD serves on first use), %zu queued\n",
+            on_card, in_ram, both, neither, neither_b / 1073741824.0, queued);
+    }
 }
 
 // fork (--moe kv-keep-experts, llama_context::kv_fit_select): the expert bytes a KV of tier t (0 f16, 1 q8_0, 2 q4_0) at n_cells takes beyond the zone it has
