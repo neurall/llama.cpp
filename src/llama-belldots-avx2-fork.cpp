@@ -82,6 +82,14 @@ static void lut3_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut3_
 // 64 rows a call: the six tables of two weights are loaded once for both batches (640 x 2560, one thread: 55.0 us against 62.9 for 32 rows a call)
 static void lut3_dot64_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut3_dot<2, false>((const lut3_block *) w, nb, (const block_q8_K *) q, tab, out); }
 
+// a codebook type: config C and NT batches of 32 rows a call as timed (kernel-gains.md)
+#define BELL_LUTC(name, BLK, NT, rp, ...) \
+    static void name##_repack(const void * rows, int row_blocks, void * out) { rp<__VA_ARGS__>((const BLK *) rows, row_blocks, (lutc_block<__VA_ARGS__> *) out); } \
+    static void name##_tables(const void * q, int b0, int b1, uint8_t * tab) { lutc_tables<__VA_ARGS__>((const block_q8_K *) q, b0, b1, tab); } \
+    static void name##_dot(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, NT, false>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
+    static const llama_bell_lut name = { name##_repack, name##_tables, name##_dot, lutc_tab_bytes<__VA_ARGS__>, sizeof(lutc_block<__VA_ARGS__>), 32 * NT };
+//LUTC_PICKS
+
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
     static const bool cpu = bell_cpu_avx2_fma_f16c();
     if (!cpu) {
