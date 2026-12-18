@@ -25973,6 +25973,7 @@ struct ggml_cpu_rows_hook {   // as in ggml-cpu.c
 static std::atomic<uint64_t> g_cpu_rows_tab{0};    // weight rows the backend computed from tables
 static std::atomic<uint64_t> g_cpu_rows_meas_n{0}; // the same during the measurement (not decode's rows)
 static std::atomic<int> g_cpu_rows_meas{-2};       // the variant under measurement; -2: none
+static std::atomic<bool> g_kernel_ab_dots{false};  // the in-decode A/B's arm or verdict (llama_kernel_ab_feed_fork): the dots whatever the pick says
 struct cpu_rows_pick { int type, n_in, n_rows, id, var; double saved_ns; };   // id: 1 MUL_MAT_ID (experts), 0 MUL_MAT
 static cpu_rows_pick g_cpu_rows_picks[64];           // written by the context's thread before the count rises, between ops
 static std::atomic<int> g_cpu_rows_n_picks{0};
@@ -25982,6 +25983,7 @@ static int cpu_rows_var(const ggml_tensor * w, int64_t n_rows, int64_t n_in, dou
     const int m = g_cpu_rows_meas.load(std::memory_order_relaxed);
     if (m != -2) { return m; }
     if (bell_pick_forced() != -2) { return bell_pick_forced(); }
+    if (g_kernel_ab_dots.load(std::memory_order_relaxed)) { return LUT_PICK_DOTS; }
     const int n = g_cpu_rows_n_picks.load(std::memory_order_acquire), id = w->ne[2] > 1;
     for (int i = 0; i < n; ++i) {
         const cpu_rows_pick & p = g_cpu_rows_picks[i];
@@ -26029,6 +26031,35 @@ static bool cpu_rows_dot(const ggml_tensor * w, int64_t expert, const void * row
 }
 uint64_t llama_cpu_rows_count_fork(void);
 uint64_t llama_cpu_rows_count_fork(void) { return g_cpu_rows_tab.load(); }
+// A decode token's time feeds the lookup tables' A/B (kernel_ab, src/llama-estimate-fork.h), for the bell pool's tables and the CPU backend's rows hook alike:
+// called from llama_context::thread_tune_feed once the thread count is settled. dt_us -1: the samples are void (the thread search starts again), -2: a prompt
+// call passed. True while it samples (the CPU/GPU split's A/B waits: two comparisons at once confound each other). LLAMA_BELL_AB=0: no A/B, the pick stays;
+// a forced variant (LLAMA_BELL_LUT_VAR) is never compared.
+bool llama_kernel_ab_feed_fork(int64_t dt_us);
+bool llama_kernel_ab_feed_fork(int64_t dt_us) {
+    static const bool on = !getenv("LLAMA_BELL_AB") || atoi(getenv("LLAMA_BELL_AB")) != 0;
+    if (!on || bell_pick_forced() != -2) { return false; }
+    static kernel_ab ab;
+    static uint64_t rows_seen = 0, repacks0 = 0;
+    uint64_t rows = g_cpu_rows_tab.load(std::memory_order_relaxed);
+    for (int t = 0; t < GGML_TYPE_COUNT; ++t) { rows += g_bell_rows[t][0].load(std::memory_order_relaxed); }
+    const bool was = ab.sampling();
+    if (dt_us == -1) { ab.abort(); } else if (dt_us == -2) { ab.resume(); }
+    else if (ab.feed((double) dt_us, rows - rows_seen)) {
+        const thread_search & ts = ab.ts;
+        LLAMA_LOG_WARN("moe-cache: kernel A/B in decode: lookup tables %.2f ms/token vs dots %.2f ms/token; at the same trend the tables %+.2f +- %.2f ms/token over %d pairs "
+                "(%llu table copies made meanwhile) -> %s (LLAMA_BELL_AB=0: no A/B, LLAMA_BELL_LUT_VAR forces a variant)\n",
+                ts.last_c / 1e3, ts.last_b / 1e3, ts.last_d / 1e3, ts.last_se / 1e3, ts.last_pairs, (unsigned long long) (g_bell_lut_n_repack.load() - repacks0),
+                ab.verdict == 1 ? "the tables stay" : ab.verdict == -1 ? "the dots for this process: the tables lost" : "the dots for this process: undecided, the tables did not prove quicker");
+    }
+    if (!was && ab.sampling()) {
+        repacks0 = g_bell_lut_n_repack.load();
+        LLAMA_LOG_WARN("moe-cache: kernel A/B in decode: decode tokens alternate the picked lookup tables with the dots from here\n");
+    }
+    rows_seen = rows;
+    g_kernel_ab_dots.store(ab.dots(), std::memory_order_relaxed);
+    return ab.sampling();
+}
 
 // The measured pick for the backend's own multiplies: for every type + shape + op among `ts` that has table kernels, the dots and each variant are timed
 // as a one-node graph on the real matrices through `cpu` (the context's backend: its threads, its chunking, the input's quantize and the threads' table
@@ -26320,7 +26351,8 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             L.down2 = bell_dot2_pick(td, L.down, L.n_ff, L.w_down[0], L.n_embd);
         }
         double pick_saved = 0.0;
-        const int pick_var = bell_pick_get((int) tu, (int) tg, L.n_embd, L.n_ff, L.n, &pick_saved);   // measured at the chain's first call (bell_pick_measure)
+        int pick_var = bell_pick_get((int) tu, (int) tg, L.n_embd, L.n_ff, L.n, &pick_saved);   // measured at the chain's first call (bell_pick_measure)
+        if (g_kernel_ab_dots.load(std::memory_order_relaxed)) { pick_var = LUT_PICK_DOTS; }   // the in-decode A/B's dots arm, or its verdict
         for (int e = 0; e < L.n; ++e) {   // after the picks: the copies' worker times the dot the pool runs
             const int ex = miss[todo[g0 + e]];
             L.p_up[e]   = bell_lut_get(c.up->src[0],   ex, L.w_up[e],   L.n_ff, L.n_embd, L.up.w_row,   L.up,   L.lut_up,   pick_var, pick_saved);     // nullptr: dots

@@ -517,8 +517,10 @@ CTYPES(DECL)
 void llama_cpu_rows_hook_fork(const struct llama_model *, ggml_backend_t, int, bool);
 int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
 uint64_t llama_cpu_rows_count_fork(void);
+bool llama_kernel_ab_feed_fork(int64_t dt_us);
 static int cpurows(const char * var) {
-    const bool pick = !strcmp(var, "pick");   // no forced variant: the measured pick (whatever it is, the products must be the dots')
+    const bool ab = !strcmp(var, "ab");       // the pick, then the in-decode A/B fed with made-up token times: tables twice the dots' must end on the dots
+    const bool pick = ab || !strcmp(var, "pick");   // no forced variant: the measured pick (whatever it is, the products must be the dots')
     // pick: without a state file unless one is named (LLAMA_MOE_STATE=FILE twice: the second run must log "measured (stored)")
     const bool stateless = pick && !getenv("LLAMA_MOE_STATE");
 #ifdef _WIN32
@@ -527,7 +529,7 @@ static int cpurows(const char * var) {
     if (!pick) { setenv("LLAMA_BELL_LUT_VAR", var, 1); } else if (stateless) { setenv("LLAMA_MOE_STATE", "0", 1); }
 #endif
     const int N = 512, M = 128, E = 4;
-    ggml_init_params ip = { (size_t) 64 << 20, nullptr, false };
+    ggml_init_params ip = { (size_t) (ab ? 256 : 64) << 20, nullptr, false };   // every pass takes its work buffer from the context
     ggml_context * ctx = ggml_init(ip);
     ggml_tensor * w = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ1_S, N, M, E), * wd = ggml_new_tensor_2d(ctx, GGML_TYPE_IQ1_S, N, M);
     for (ggml_tensor * t : { w, wd }) {
@@ -557,6 +559,21 @@ static int cpurows(const char * var) {
         if (llama_cpu_rows_count_fork() != 0) { printf("cpu backend rows hook pick: FAILED (the measurement's rows counted as decode's)\n"); return 1; }
         for (int pass = 0; pass < 3; ++pass) { ggml_graph_compute_with_ctx(ctx, gf, 4); }
         all = true;
+        if (ab) {   // a pass is a token: its time is made up from the arm it ran on (rows from tables or not)
+            uint64_t c0 = llama_cpu_rows_count_fork();
+            if (c0 == 0) { printf("cpu backend rows hook ab: NOT EXERCISED (the measured pick is the dots for both shapes)\n"); return 0; }
+            int tab = 0, dots = 0;
+            for (int tok = 0; tok < 40; ++tok) {
+                ggml_graph_compute_with_ctx(ctx, gf, 4);
+                const uint64_t c = llama_cpu_rows_count_fork();
+                (c != c0 ? tab : dots)++;
+                llama_kernel_ab_feed_fork(c != c0 ? 20000 + tok : 10000 + tok);
+                c0 = c;
+            }
+            for (int tok = 0; tok < 3; ++tok) { ggml_graph_compute_with_ctx(ctx, gf, 4); }
+            if (llama_cpu_rows_count_fork() != c0 || tab < 5 || dots < 5) { printf("cpu backend rows hook ab: FAILED (tables lost every pair yet rows still come from tables; %d table and %d dot tokens)\n", tab, dots); return 1; }
+            printf("cpu backend rows hook ab: the tables lost and the dots took over (%d table and %d dot tokens)\n", tab, dots);
+        }
     }
     for (int pass = 0; pass < 400 && !all; ++pass) {
         const uint64_t c0 = llama_cpu_rows_count_fork();
