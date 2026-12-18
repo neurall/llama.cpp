@@ -1,0 +1,62 @@
+run 50886 | strata-0.2.29 | 14k-1k | Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | decode 60.3 o/s | prompt 1296.5 i/s | 1024 tokens | args: -np 1 | power ? W | 2026-12-18 20:29:51
+
+The user wants a code review of the provided source file. It's a large file (json-schema-to-grammar.cpp) plus the beginning of arg.cpp. Let me do a thorough code review focusing on correctness, bugs, style, maintainability, performance, and security.
+
+Let me analyze the code carefully.
+
+### `build_repetition`
+
+```cpp
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+    auto has_max = max_items != std::numeric_limits<int>::max();
+
+    if (max_items == 0) {
+        return "";
+    }
+    if (min_items == 0 && max_items == 1) {
+        return item_rule + "?";
+    }
+    ...
+```
+
+Issues:
+- `max_items == 0` returns "" — but if min_items > 0 that's contradictory (min > max). No validation. Also for arrays with max_items == 0, the caller produces `"[" space  space "]"` which allows whitespace but no items — fine, but min_items>0 with max 0 is silently ignored.
+- `min_items == 0 && max_items == 1` returns `item_rule + "?"` — but if item_rule contains alternation without parens, e.g. `"a" | "b"`, then `item_rule + "?"` binds only to the last alternative. This is a real bug: precedence. Similarly `item_rule + "+"`, `item_rule + "*"`, `item_rule + "{...}"`. In `_build_object_rule` and elsewhere, rules joined with " | " are passed... Let's check: in `visit` KIND_ARRAY, `item_rule_name` is a rule name (identifier), so fine. In KIND_STRING, char_rule is a rule name. In `_visit_pattern` curly braces: `sub` may be a literal or a rule id — handled with quotes. But `to_rule(seq.back()) + c` for `*`, `+`, `?` — `seq.back()` could be a literal string that was joined? Actually literals are single items; but a literal could be `"a" | "b"`? No — literals are raw text. Hmm, but consider `seq.back()` being a group `( ... )` — fine. Actually there's a subtle bug: `*`/`+`/`?
+
+I have thought about this long enough; time to give my answer.
+
+---
+# Code Review: `common/json-schema-to-grammar.cpp`
+
+## Summary
+
+This file converts JSON Schema definitions into GBNF grammars for constrained text generation. It also includes the beginning of `common/arg.cpp`. The code is generally well-structured but has several issues ranging from correctness bugs to maintainability concerns.
+
+---
+
+## Critical / Correctness Issues
+
+### 1. `build_repetition` — incorrect separator handling when `min_items == 0`
+
+```cpp
+auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+if (min_items == 0) {
+    result = "(" + result + ")?";
+}
+```
+
+When `min_items == 0`, the recursive call passes `0` as the new minimum, which means the inner repetition can produce an empty string. This is then wrapped in `(...)?`, which is redundant but not wrong. However, when `min_items == 1`, the recursive call gets `0` as min, so the separator+item group is optional — this is correct. But the logic is fragile and hard to reason about. Consider adding a comment explaining the intent, or restructuring to avoid the double-optional pattern.
+
+### 2. `build_min_max_int` — `std::function` with `std::string_view` parameters captures by reference unsafely
+
+```cpp
+std::function<void(const std::string_view &, const std::string_view &)> uniform_range =
+    [&](const std::string_view & from, const std::string_view & to) {
+```
+
+The recursive lambda captures `out` by reference, which is fine, but `std::function` with `string_view` parameters is dangerous if any caller passes a temporary. In practice, callers pass `std::string` objects that outlive the call, but this is a latent risk. Consider using a plain recursive lambda (C++23 deducing this) or a named struct/ functor to make lifetime explicit.
+
+### 3. `build_min_max_int` — `std::stoll` can throw on overflow
+
+```cpp
+build_min_max_int(std::stoll(min_s.substr(1)), std::numeric
