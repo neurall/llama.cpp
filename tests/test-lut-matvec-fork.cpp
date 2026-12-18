@@ -257,6 +257,30 @@ static inline void fill_y(block_q8_0 & b) {
     b.d = _cvtss_sh(0.001f * (float) (1 + xs() % 1000), 0);
     for (int k = 0; k < 32; ++k) { b.qs[k] = (int8_t) ((int) (xs() % 255) - 127); }
 }
+// `one TYPE rows blocks [cfg]rp|rpf passes`: one matrix's repack alone, the compare one (rp) and the table one (rpf): median, min, max us over the passes
+template <typename B, typename L> static int rp_time(int M, int NB, int passes, void (*rp)(const B *, int, L *)) {
+    std::vector<B> X((size_t) M * NB);
+    for (size_t i = 0; i < X.size() * sizeof(B); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
+    std::vector<L> W((size_t) (M / 32) * NB);
+    std::vector<double> t;
+    const int iters = std::max(1, (int) (200000 / ((int64_t) M * NB)));
+    for (int p = 0; p < passes; ++p) { t.push_back(best_us(5, iters, [&]() { for (int r = 0; r < M; r += 32) { rp(&X[(size_t) r * NB], NB, &W[(size_t) (r / 32) * NB]); } })); }
+    std::sort(t.begin(), t.end());
+    printf("%.2f %.2f %.2f\n", t[t.size() / 2], t.front(), t.back());
+    return 0;
+}
+// a table repack writes the bytes of the compare one: 32 rows of 64 blocks of random bytes (65536 grid indices), every byte of the copy
+template <typename B, typename L> static bool same_repack(const char * name, void (*a)(const B *, int, L *), void (*b)(const B *, int, L *)) {
+    const int NB = 64;
+    std::vector<B> X(32 * NB);
+    for (size_t i = 0; i < X.size() * sizeof(B); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
+    std::vector<L> A(NB), Bv(NB);
+    memset((void *) A.data(), 0xA5, NB * sizeof(L)); memset((void *) Bv.data(), 0x5A, NB * sizeof(L));
+    a(X.data(), NB, A.data()); b(X.data(), NB, Bv.data());
+    const bool same = memcmp((const void *) A.data(), (const void *) Bv.data(), NB * sizeof(L)) == 0;
+    if (!same) { printf("%s table repack FAILED\n", name); }
+    return same;
+}
 template <typename B, typename L, typename YB = block_q8_K>
 static int one(int M, int NB, int tile, int passes, dot_t cur_dot, void (*repack)(const B *, int, L *), void (*tables)(const YB *, int, int, uint8_t *),
                void (*dotn)(const L *, int, const YB *, const uint8_t *, float *), size_t tab_bytes, bool lossy = false) {
@@ -495,13 +519,15 @@ int main(int argc, char ** argv) {
             if (v == "bell") { return one<BLK, lut1_block, block_q8_K>(M, NB, 1, passes, bell, nullptr, nullptr, nullptr, 0); } \
             if (v == "bell2") { g_dot2 = bell2; return one<BLK, lut1_block, block_q8_K>(M, NB, 1, passes, dot, nullptr, nullptr, nullptr, 0); } \
             CFGS(ONE_CFG_##rp) return 2; }
-#define ONE_CFG_lutc_repack_iq3_xxs(cn, C) if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq3_xxs<cfg_t>, v.substr(strlen(cn))); }
-#define ONE_CFG_lutc_repack_iq2_xxs(cn, C) if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq2_xxs<cfg_t>, v.substr(strlen(cn))); }
-#define ONE_CFG_lutc_repack_iq2_xs(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq2_xs<cfg_t>,  v.substr(strlen(cn))); }
-#define ONE_CFG_lutc_repack_iq2_s(cn, C)   if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq2_s<cfg_t>,   v.substr(strlen(cn))); }
-#define ONE_CFG_lutc_repack_iq4_xs(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq4_xs<cfg_t>,  v.substr(strlen(cn))); }
-#define ONE_CFG_lutc_repack_q3_K(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_q3_K<cfg_t>,  v.substr(strlen(cn))); }
-#define ONE_CFG_lutc_repack_q2_K(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_q2_K<cfg_t>,  v.substr(strlen(cn))); }
+#define ONE_CFG_BODY(rp, cn, C) { typedef UNPAREN C cfg_t; if (v.rfind(cn "t", 0) == 0) { return onec<blk_t, cfg_t>(M, NB, passes, cur, rp<cfg_t>, v.substr(strlen(cn))); } \
+            if (v == cn "rp") { return rp_time<blk_t, lutc_block<cfg_t>>(M, NB, passes, rp<cfg_t>); } if (v == cn "rpf") { return rp_time<blk_t, lutc_block<cfg_t>>(M, NB, passes, rp##_fast<cfg_t>); } }
+#define ONE_CFG_lutc_repack_iq3_xxs(cn, C) ONE_CFG_BODY(lutc_repack_iq3_xxs, cn, C)
+#define ONE_CFG_lutc_repack_iq2_xxs(cn, C) ONE_CFG_BODY(lutc_repack_iq2_xxs, cn, C)
+#define ONE_CFG_lutc_repack_iq2_xs(cn, C) ONE_CFG_BODY(lutc_repack_iq2_xs, cn, C)
+#define ONE_CFG_lutc_repack_iq2_s(cn, C) ONE_CFG_BODY(lutc_repack_iq2_s, cn, C)
+#define ONE_CFG_lutc_repack_iq4_xs(cn, C) ONE_CFG_BODY(lutc_repack_iq4_xs, cn, C)
+#define ONE_CFG_lutc_repack_q3_K(cn, C) ONE_CFG_BODY(lutc_repack_q3_K, cn, C)
+#define ONE_CFG_lutc_repack_q2_K(cn, C) ONE_CFG_BODY(lutc_repack_q2_K, cn, C)
         if (ty == "IQ4_XS" && v == "pair") { return one<block_iq4_xs, lutp_rows>(M, NB, 1, passes, ggml_vec_dot_iq4_xs_q8_K, lutp_repack, lutp_tables, lutp_dot32, 65536); }
         CTYPES(ONE_TYPE)
         if (ty == "IQ4_NL") {   // NB: blocks of 32 (80 for a row of 2560)
@@ -520,6 +546,7 @@ int main(int argc, char ** argv) {
                 { "t1", 1, lut1m_dot<1, false> }, { "t2", 2, lut1m_dot<2, false> }, { "t4", 4, lut1m_dot<4, false> },
                 { "t1pf", 1, lut1m_dot<1, true> }, { "t2pf", 2, lut1m_dot<2, true> }, { "t4pf", 4, lut1m_dot<4, true> },
             };
+            if (v == "rp" || v == "rpf") { return rp_time<block_iq1_m, lut1m_block>(M, NB, passes, v == "rp" ? lut1m_repack : lut1m_repack_fast); }
             if (v == "bell") { return one<block_iq1_m, lut1m_block, block_q8_K>(M, NB, 1, passes, llama_dot_iq1_m_q8_K_avx2, nullptr, nullptr, nullptr, 0); }
             if (v == "bell2") { g_dot2 = llama_dot2_iq1_m_q8_K_avx2; return one<block_iq1_m, lut1m_block, block_q8_K>(M, NB, 1, passes, ggml_vec_dot_iq1_m_q8_K_avx2, nullptr, nullptr, nullptr, 0); }
             if (v == "ggml") { return one<block_iq1_m, lut1m_block, block_q8_K>(M, NB, 1, passes, ggml_vec_dot_iq1_m_q8_K_avx2, nullptr, nullptr, nullptr, 0); }
@@ -533,18 +560,11 @@ int main(int argc, char ** argv) {
                 { "t1pf", 1, lut1_dot<1, true, false> }, { "t2pf", 2, lut1_dot<2, true, false> }, { "t4pf", 4, lut1_dot<4, true, false> },
                 { "t1one", 1, lut1_dot<1, false, true> }, { "t2one", 2, lut1_dot<2, false, true> }, { "t4one", 4, lut1_dot<4, false, true> },
             };
-            {   // tile: rows repacked per call from the weights (no copy); rp / rpf: one matrix's repack alone, the old one and the table one
+            {   // tile: rows repacked per call from the weights (no copy); rp / rpf: rp_time
                 typedef void (*g_t)(const lut1_raw *, int, const block_q8_K *, const uint8_t *, float *);
                 const struct { const char * name; int tile; g_t f; } ts[] = { { "tile1", 1, lut1_tile_dot<1> }, { "tile2", 2, lut1_tile_dot<2> }, { "tile4", 4, lut1_tile_dot<4> } };
                 for (const auto & x : ts) { if (v == x.name) { return one<block_iq1_s, lut1_raw>(M, NB, x.tile, passes, cur, [](const block_iq1_s * r, int nb, lut1_raw * o) { memcpy((void *) o, r, (size_t) 32 * nb * sizeof(block_iq1_s)); }, lut1_tables, x.f, 32 * 64); } }
-                if (v == "rp" || v == "rpf") {
-                    std::vector<block_iq1_s> X((size_t) M * NB);
-                    for (size_t i = 0; i < X.size() * sizeof(block_iq1_s); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
-                    std::vector<lut1_block> W((size_t) (M / 32) * NB);
-                    const double us = best_us(5, 20, [&]() { for (int r = 0; r < M; r += 32) { (v == "rp" ? lut1_repack : lut1_repack_fast)(&X[(size_t) r * NB], NB, &W[(size_t) (r / 32) * NB]); } });
-                    printf("%.2f\n", us);
-                    return 0;
-                }
+                if (v == "rp" || v == "rpf") { return rp_time<block_iq1_s, lut1_block>(M, NB, passes, v == "rp" ? lut1_repack : lut1_repack_fast); }
             }
             if (v == "tl2") { return one<block_iq1_s, lutm_block>(M, NB, 1, passes, cur, lutm_repack, lutm_tables, lutm_dot32, 32 * 88); }
             for (const auto & x : vs) { if (v == x.name) { return one<block_iq1_s, lut1_block>(M, NB, x.tile, passes, cur, lut1_repack, lut1_tables, x.f, 32 * 64); } }
@@ -557,6 +577,7 @@ int main(int argc, char ** argv) {
                 { "ggml", 1, nullptr }, { "t1", 1, lut3_dot<1, false> }, { "t2", 2, lut3_dot<2, false> }, { "t4", 4, lut3_dot<4, false> },
                 { "t1pf", 1, lut3_dot<1, true> }, { "t2pf", 2, lut3_dot<2, true> }, { "t4pf", 4, lut3_dot<4, true> },
             };
+            if (v == "rp" || v == "rpf") { return rp_time<block_iq3_s, lut3_block>(M, NB, passes, v == "rp" ? lut3_repack : lut3_repack_fast); }
             for (const auto & x : vs) { if (v == x.name) { return one<block_iq3_s, lut3_block>(M, NB, x.tile, passes, ggml_vec_dot_iq3_s_q8_K, lut3_repack, lut3_tables, x.f, 48 * QK_K); } }
             typedef void (*tb_t)(const block_q8_K *, int, int, uint8_t *);
             const struct { const char * name; int tile; f_t f; tb_t tb; } qs[] = {
@@ -578,16 +599,8 @@ int main(int argc, char ** argv) {
     ok &= lut_repack_due(1, false, 0, 0, 0) && !lut_repack_due(0, false, 0, 0, 0) && lut_repack_due(1, true, 100e3, 10e6, 0) && !lut_repack_due(0, true, 100e3, 10e6, 0)
        && !lut_repack_due(99, true, 100e3, 10e6, 1) && lut_repack_due(100, true, 100e3, 10e6, 1) && !lut_repack_due(299, true, 100e3, 10e6, 3) && lut_repack_due(300, true, 100e3, 10e6, 3)
        && !lut_repack_due(1000000, true, 0.0, 10e6, 0) && !lut_repack_due(1000000, true, -5e3, 10e6, 1);
-    {   // the table repack of IQ1_S writes the same bytes as the compare one
-        std::vector<block_iq1_s> X(32 * 3);
-        for (size_t i = 0; i < X.size() * sizeof(block_iq1_s); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
-        std::vector<lut1_block> A(3), B(3);
-        memset((void *) A.data(), 0xA5, 3 * sizeof(lut1_block)); memset((void *) B.data(), 0x5A, 3 * sizeof(lut1_block));
-        lut1_repack(X.data(), 3, A.data()); lut1_repack_fast(X.data(), 3, B.data());
-        const bool same = memcmp(A.data(), B.data(), 3 * sizeof(lut1_block)) == 0;
-        if (!same) { printf("IQ1_S table repack FAILED\n"); }
-        ok &= same;
-    }
+    ok &= same_repack<block_iq1_s, lut1_block>("IQ1_S", lut1_repack, lut1_repack_fast) && same_repack<block_iq3_s, lut3_block>("IQ3_S", lut3_repack, lut3_repack_fast)
+       && same_repack<block_iq1_m, lut1m_block>("IQ1_M", lut1m_repack, lut1m_repack_fast);   // the codebook types: per config in CHK_BODY below
     {   // kernel pick: the estimate must pick the measured winner (tables against dots) in every recorded case; the variant it names must lie inside
         // the measured best's p10-p90 where the matrix is in cache (the estimate's compute terms are one-thread in-cache times)
         struct pick_case {
@@ -699,7 +712,8 @@ int main(int argc, char ** argv) {
         ok &= run<block_iq3_s, lut3_block>("IQ3_S", M, NB, ggml_vec_dot_iq3_s_q8_K_generic, ggml_vec_dot_iq3_s_q8_K,      lut3_repack, lut3_tables, lut3_dot32, 48 * QK_K);
     }
 #define CHK_TYPE(tn, BLK, CFGS, rp, dot, bell, bell2) { typedef BLK blk_t; const dot_t gen = dot##_generic; const char * tname = tn; CFGS(CHK_##rp) }
-#define CHK_BODY(rp, cn, C) { typedef UNPAREN C cfg_t; ok &= checkc<blk_t, cfg_t>((std::string(tname) + " " + cn).c_str(), gen, rp<cfg_t>); }
+#define CHK_BODY(rp, cn, C) { typedef UNPAREN C cfg_t; ok &= checkc<blk_t, cfg_t>((std::string(tname) + " " + cn).c_str(), gen, rp<cfg_t>) \
+        && same_repack<blk_t, lutc_block<cfg_t>>((std::string(tname) + " " + cn).c_str(), rp<cfg_t>, rp##_fast<cfg_t>); }
 #define CHK_lutc_repack_iq3_xxs(cn, C) CHK_BODY(lutc_repack_iq3_xxs, cn, C)
 #define CHK_lutc_repack_iq2_xxs(cn, C) CHK_BODY(lutc_repack_iq2_xxs, cn, C)
 #define CHK_lutc_repack_iq2_xs(cn, C)  CHK_BODY(lutc_repack_iq2_xs, cn, C)

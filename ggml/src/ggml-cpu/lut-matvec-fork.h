@@ -342,6 +342,46 @@ static void lut3_repack(const block_iq3_s * x, int row_blocks, lut3_block * out)
     }
 }
 
+// The repacks by table (lut1_repack_fast above is the first): the same bytes as the compare ones, which stay as the unit tests' reference.
+// A grid entry's magnitudes (a byte each: 4 in a uint32, 8 in a uint64) -> their codes, a nibble each; built at first use from ggml's own grids.
+template <typename T, typename G, typename F> static const T * lut_grid_tab(T * t, const G * grid, int n, F code) {
+    for (int i = 0; i < n; ++i) {
+        T c = 0;
+        for (int j = 0; j < 2 * (int) sizeof(T); ++j) { c |= (T) ((T) code((int) ((grid[i] >> 8 * j) & 255)) << 4 * j); }
+        t[i] = c;
+    }
+    return t;
+}
+// the sign bits of 8 weights -> bit 3 of their 8 code nibbles
+static const uint32_t * lut_sign_tab() {
+    static const uint32_t * const tab = [] {
+        static uint32_t t[256];
+        for (int s = 0; s < 256; ++s) { uint32_t v = 0; for (int j = 0; j < 8; ++j) { v |= (uint32_t) ((s >> j) & 1) << (4 * j + 3); } t[s] = v; }
+        return t;
+    }();
+    return tab;
+}
+static void lut3_repack_fast(const block_iq3_s * x, int row_blocks, lut3_block * out) {
+    static uint16_t tg[512];
+    static const uint16_t * const T = lut_grid_tab(tg, iq3s_grid, 512, [](int mag) { return (mag - 1) / 2; });
+    const uint32_t * S = lut_sign_tab();
+    for (int b = 0; b < row_blocks; ++b) {
+        lut3_block & o = out[b];
+        memset(o.sc, 0, sizeof(o.sc));
+        for (int r = 0; r < 32; ++r) {
+            const block_iq3_s & xb = x[(size_t) r * row_blocks + b];
+            for (int g = 0; g < 32; ++g) {   // 8 weights: two grid entries and a sign byte -> 4 index bytes
+                const uint32_t qh = xb.qh[g / 4] >> ((2 * g) % 8);
+                const uint32_t v = (uint32_t) T[xb.qs[2 * g] | (qh & 1) << 8] | (uint32_t) T[xb.qs[2 * g + 1] | (qh & 2) << 7] << 16 | S[xb.signs[g]];
+                uint8_t * p = o.idx[4 * g];
+                p[r] = (uint8_t) v; p[32 + r] = (uint8_t) (v >> 8); p[64 + r] = (uint8_t) (v >> 16); p[96 + r] = (uint8_t) (v >> 24);
+            }
+            for (int ib = 0; ib < 8; ++ib) { o.sc[ib][r / 2] |= (uint8_t) (((xb.scales[ib / 2] >> (4 * (ib % 2))) & 15) << (4 * (r % 2))); }
+        }
+        for (int l = 0; l < 32; ++l) { o.d[l] = x[(size_t) lane_row[l] * row_blocks + b].d; }
+    }
+}
+
 // NT batches of 32 rows at once (batch k at w + k * nb); PF: the index rows of the next block are prefetched
 template <int NT, bool PF>
 static inline void lut3_dot(const lut3_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
@@ -748,15 +788,133 @@ template <typename C> static void lutc_repack_q3_K(const block_q3_K * x, int row
         for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (((const uint8_t *) aux)[i] - 32); }
     });
 }
+template <typename C> static void lutc_q2k_min(const block_q2_K * x, int row_blocks, lutc_block<C> * out) {
+    for (int b = 0; b < row_blocks; ++b) {
+        for (int r = 0; r < 32; ++r) { for (int i = 0; i < 16; ++i) { out[b].mn[i][r] = (uint8_t) (x[(size_t) r * row_blocks + b].scales[i] >> 4); } }
+        for (int l = 0; l < 32; ++l) { out[b].dmin[l] = x[(size_t) lane_row[l] * row_blocks + b].data.data.dmin; }
+    }
+}
 template <typename C> static void lutc_repack_q2_K(const block_q2_K * x, int row_blocks, lutc_block<C> * out) {
     lutc_repack_with<C>(x, row_blocks, out, [](const block_q2_K & xb, uint8_t * code, int8_t * sc) {
         for (int k = 0; k < QK_K; ++k) { code[k] = (uint8_t) ((xb.qs[32 * (k / 128) + k % 32] >> (2 * ((k / 32) % 4))) & 3); }
         for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (xb.scales[i] & 15); }
     });
+    lutc_q2k_min(x, row_blocks, out);
+}
+
+// The codebook repacks by table / by vector: dec(block, pk[128], sc[NS]) gives a row's 128 index bytes (two codes each) at once.
+template <typename C, typename BLK, typename DEC> static inline void lutc_repack_pk(const BLK * x, int row_blocks, lutc_block<C> * out, DEC dec) {
     for (int b = 0; b < row_blocks; ++b) {
-        for (int r = 0; r < 32; ++r) { for (int i = 0; i < 16; ++i) { out[b].mn[i][r] = (uint8_t) (x[(size_t) r * row_blocks + b].scales[i] >> 4); } }
-        for (int l = 0; l < 32; ++l) { out[b].dmin[l] = x[(size_t) lane_row[l] * row_blocks + b].data.data.dmin; }
+        lutc_block<C> & o = out[b];
+        memset(o.sc, 0, sizeof(o.sc));
+        for (int r = 0; r < 32; ++r) {
+            const BLK & xb = x[(size_t) r * row_blocks + b];
+            uint8_t pk[128]; int8_t sc[16];
+            dec(xb, pk, sc);
+            for (int p = 0; p < 128; ++p) { o.idx[p][r] = pk[p]; }
+            for (int i = 0; i < C::NS; ++i) {
+                if (C::SCB == 4) { o.sc[i][r / 2] |= (uint8_t) (sc[i] << (4 * (r % 2))); } else { o.sc[i][r] = (uint8_t) sc[i]; }
+            }
+        }
+        for (int l = 0; l < 32; ++l) { o.d[l] = lutc_d(x[(size_t) lane_row[l] * row_blocks + b]); }
     }
+}
+static inline int lutc_iq2_code(int mag) { return LUTC_IQ2_CODE(mag); }
+template <typename C> static void lutc_repack_iq3_xxs_fast(const block_iq3_xxs * x, int row_blocks, lutc_block<C> * out) {
+    static uint16_t tg[256];
+    static const uint16_t * const T = lut_grid_tab(tg, iq3xxs_grid, 256, [](int mag) { return mag >> 3; });
+    static const uint32_t * const S = lut_sign_tab();
+    lutc_repack_pk<C>(x, row_blocks, out, [](const block_iq3_xxs & xb, uint8_t * pk, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            uint32_t aux; memcpy(&aux, xb.qs + QK_K / 4 + 4 * ib, 4);
+            sc[ib] = (int8_t) (aux >> 28);
+            for (int l = 0; l < 4; ++l) {
+                const uint32_t v = (uint32_t) T[xb.qs[8 * ib + 2 * l]] | (uint32_t) T[xb.qs[8 * ib + 2 * l + 1]] << 16 | S[ksigns_iq2xs[(aux >> 7 * l) & 127]];
+                memcpy(pk + 16 * ib + 4 * l, &v, 4);
+            }
+        }
+    });
+}
+template <typename C> static void lutc_repack_iq2_xxs_fast(const block_iq2_xxs * x, int row_blocks, lutc_block<C> * out) {
+    static uint32_t tg[256];
+    static const uint32_t * const T = lut_grid_tab(tg, iq2xxs_grid, 256, lutc_iq2_code);
+    static const uint32_t * const S = lut_sign_tab();
+    lutc_repack_pk<C>(x, row_blocks, out, [](const block_iq2_xxs & xb, uint8_t * pk, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            uint32_t aux[2]; memcpy(aux, xb.qs + 4 * ib, 8);
+            for (int i = 0; i < C::NS / 8; ++i) { sc[ib * (C::NS / 8) + i] = (int8_t) (aux[1] >> 28); }
+            for (int l = 0; l < 4; ++l) { const uint32_t v = T[(aux[0] >> 8 * l) & 255] | S[ksigns_iq2xs[(aux[1] >> 7 * l) & 127]]; memcpy(pk + 16 * ib + 4 * l, &v, 4); }
+        }
+    });
+}
+template <typename C> static void lutc_repack_iq2_xs_fast(const block_iq2_xs * x, int row_blocks, lutc_block<C> * out) {
+    static uint32_t tg[512];
+    static const uint32_t * const T = lut_grid_tab(tg, iq2xs_grid, 512, lutc_iq2_code);
+    static const uint32_t * const S = lut_sign_tab();
+    lutc_repack_pk<C>(x, row_blocks, out, [](const block_iq2_xs & xb, uint8_t * pk, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            sc[2 * ib] = (int8_t) (xb.scales[ib] & 15); sc[2 * ib + 1] = (int8_t) (xb.scales[ib] >> 4);
+            for (int l = 0; l < 4; ++l) { const uint32_t v = T[xb.qs[4 * ib + l] & 511] | S[ksigns_iq2xs[xb.qs[4 * ib + l] >> 9]]; memcpy(pk + 16 * ib + 4 * l, &v, 4); }
+        }
+    });
+}
+template <typename C> static void lutc_repack_iq2_s_fast(const block_iq2_s * x, int row_blocks, lutc_block<C> * out) {
+    static uint32_t tg[1024];
+    static const uint32_t * const T = lut_grid_tab(tg, iq2s_grid, 1024, lutc_iq2_code);
+    static const uint32_t * const S = lut_sign_tab();
+    lutc_repack_pk<C>(x, row_blocks, out, [](const block_iq2_s & xb, uint8_t * pk, int8_t * sc) {
+        for (int ib = 0; ib < 8; ++ib) {
+            sc[2 * ib] = (int8_t) (xb.scales[ib] & 15); sc[2 * ib + 1] = (int8_t) (xb.scales[ib] >> 4);
+            for (int l = 0; l < 4; ++l) {
+                const uint32_t v = T[xb.qs[4 * ib + l] | ((xb.qh[ib] << (8 - 2 * l)) & 0x300)] | S[xb.qs[QK_K / 8 + 4 * ib + l]];
+                memcpy(pk + 16 * ib + 4 * l, &v, 4);
+            }
+        }
+    });
+}
+// 32 code bytes (values 0..15) -> their 16 index bytes
+static inline void lutc_pair32(__m256i code, uint8_t * pk) {
+    const __m256i w = _mm256_maddubs_epi16(code, _mm256_set1_epi16(0x1001));   // code[2i] + 16 * code[2i + 1]
+    const __m256i b = _mm256_permute4x64_epi64(_mm256_packus_epi16(w, w), 0xD8);
+    _mm_storeu_si128((__m128i *) pk, _mm256_castsi256_si128(b));
+}
+template <typename C> static void lutc_repack_iq4_xs_fast(const block_iq4_xs * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_pk<C>(x, row_blocks, out, [](const block_iq4_xs & xb, uint8_t * pk, int8_t * sc) {
+        const __m128i m = _mm_set1_epi8(15);
+        for (int ib = 0; ib < 8; ++ib) {   // low nibbles: the first 16 weights of 32
+            const __m128i q = _mm_loadu_si128((const __m128i *) (xb.qs + 16 * ib));
+            lutc_pair32(_mm256_set_m128i(_mm_and_si128(_mm_srli_epi16(q, 4), m), _mm_and_si128(q, m)), pk + 16 * ib);
+            sc[ib] = (int8_t) ((((xb.scales_l[ib / 2] >> (4 * (ib % 2))) & 15) | (((xb.scales_h >> (2 * ib)) & 3) << 4)) - 32);
+        }
+    });
+}
+// the 2-bit fields j (0..7) of the 64 qs bytes of a Q3_K / Q2_K block: the 32 weights 32j..32j+31
+static inline __m256i lutc_k_q2(const uint8_t * qs, int j) {
+    return _mm256_and_si256(_mm256_srli_epi16(_mm256_loadu_si256((const __m256i *) (qs + 32 * (j / 4))), 2 * (j % 4)), _mm256_set1_epi8(3));
+}
+template <typename C> static void lutc_repack_q3_K_fast(const block_q3_K * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_pk<C>(x, row_blocks, out, [](const block_q3_K & xb, uint8_t * pk, int8_t * sc) {
+        const __m256i hm = _mm256_loadu_si256((const __m256i *) xb.hmask);
+        for (int j = 0; j < 8; ++j) {
+            const __m256i h = _mm256_and_si256(_mm256_srli_epi16(hm, j), _mm256_set1_epi8(1));
+            lutc_pair32(_mm256_or_si256(lutc_k_q2(xb.qs, j), _mm256_slli_epi16(h, 2)), pk + 16 * j);
+        }
+        uint32_t aux[4];
+        memcpy(aux, xb.scales, 12);
+        const uint32_t tmp = aux[2], kmask1 = 0x03030303, kmask2 = 0x0f0f0f0f;
+        aux[2] = ((aux[0] >> 4) & kmask2) | (((tmp >> 4) & kmask1) << 4);
+        aux[3] = ((aux[1] >> 4) & kmask2) | (((tmp >> 6) & kmask1) << 4);
+        aux[0] = (aux[0] & kmask2) | (((tmp >> 0) & kmask1) << 4);
+        aux[1] = (aux[1] & kmask2) | (((tmp >> 2) & kmask1) << 4);
+        for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (((const uint8_t *) aux)[i] - 32); }
+    });
+}
+template <typename C> static void lutc_repack_q2_K_fast(const block_q2_K * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_pk<C>(x, row_blocks, out, [](const block_q2_K & xb, uint8_t * pk, int8_t * sc) {
+        for (int j = 0; j < 8; ++j) { lutc_pair32(lutc_k_q2(xb.qs, j), pk + 16 * j); }
+        for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (xb.scales[i] & 15); }
+    });
+    lutc_q2k_min(x, row_blocks, out);
 }
 
 // NT batches of 32 rows at once (batch k at w + k * nb); PF: the index rows of the next block are prefetched
@@ -921,6 +1079,29 @@ static void lut1m_repack(const block_iq1_m * x, int row_blocks, lut1m_block * ou
                         for (int j = 0; j < 4; ++j) { pos |= (grid[4 * h + j] == 1) << j; neg |= (grid[4 * h + j] == -1) << j; }
                         o.idx[8 * ib + 2 * l + h][r] = (uint8_t) (pos | neg << 4);
                     }
+                }
+            }
+        }
+        for (int l = 0; l < 32; ++l) { o.d[l] = lut1m_d(x[(size_t) lane_row[l] * row_blocks + b]); }
+    }
+}
+static void lut1m_repack_fast(const block_iq1_m * x, int row_blocks, lut1m_block * out) {
+    const uint16_t * T = lut1_code_tab();
+    for (int b = 0; b < row_blocks; ++b) {
+        lut1m_block & o = out[b];
+        memset(o.sc, 0, sizeof(o.sc)); memset(o.dl, 0, sizeof(o.dl));
+        for (int r = 0; r < 32; ++r) {
+            const block_iq1_m & xb = x[(size_t) r * row_blocks + b];
+            uint16_t sc[4]; memcpy(sc, xb.scales, 8);
+            for (int ib = 0; ib < 8; ++ib) {
+                const uint8_t * qh = xb.qh + 2 * ib;
+                for (int h = 0; h < 2; ++h) { o.sc[2 * ib + h][r / 2] |= (uint8_t) (((sc[ib / 2] >> (6 * (ib % 2) + 3 * h)) & 7) << (4 * (r % 2))); }
+                const int dn = ((qh[0] >> 3) & 1) | ((qh[0] >> 7) & 1) << 1 | ((qh[1] >> 3) & 1) << 2 | ((qh[1] >> 7) & 1) << 3;
+                o.dl[ib][r / 2] |= (uint8_t) (dn << (4 * (r % 2)));
+                for (int l = 0; l < 4; ++l) {
+                    const uint16_t c = T[xb.qs[4 * ib + l] | (((uint16_t) qh[l / 2] << (8 - 4 * (l % 2))) & 0x700)];
+                    uint8_t * p = o.idx[8 * ib + 2 * l];
+                    p[r] = (uint8_t) c; p[32 + r] = (uint8_t) (c >> 8);
                 }
             }
         }
