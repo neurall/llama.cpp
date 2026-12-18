@@ -12554,6 +12554,11 @@ static void dec_window_log(const dec_snap & e) {
                     (unsigned long long) (n - pn), (double) (u - pu) / 1e3, (unsigned long long) (w - pw));
         }
         pn = n; pu = u; pw = w;
+        static uint64_t pr = 0;
+        uint64_t llama_cpu_rows_count_fork(void);
+        const uint64_t r = llama_cpu_rows_count_fork();
+        if (r != pr) { LLAMA_LOG_WARN("moe-cache: decode window: cpu backend: %llu weight rows from lookup tables\n", (unsigned long long) (r - pr)); }
+        pr = r;
     }
     kernel_counts_log("decode window", 0, true);
 }
@@ -25944,6 +25949,60 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
     if (forced == -2 && strcmp(mode, "est") && moe_state_enabled()) { moe_state_set("machine", {{ skey, bell_pick_encode(P) }}); }
     std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
     g_bell_picks[key] = P;
+}
+
+// ---- the lookup-table rows in the CPU backend's own MUL_MAT / MUL_MAT_ID (no expert cache, no card: --moe-expert-cache 0, -dev none), where the bell
+// pool never runs. The backend calls in through ggml_cpu_rows_hook (ggml-cpu.c) for a multiply against one input column; the kernels, the background
+// copies and their cap are the pool's (bell_lut_get), the per-input tables are built by each thread for itself (no serial part before the workers).
+// shortcut: the variant is LLAMA_BELL_LUT_VAR's only (without it the dots stay); the measured pick through the backend's own threads is owed
+// (bell_pick_measure times the pool's threads), as are multiplies against more than one column (the tables would be rebuilt per chunk and column).
+struct ggml_cpu_rows_hook {   // as in ggml-cpu.c
+    int  (*rows)(const struct ggml_tensor * src0, int vec_dot_type, int64_t n_rows, int64_t n_in, int64_t n_cols);
+    bool (*dot)(const struct ggml_tensor * src0, int64_t expert, const void * w, int64_t n_rows, int64_t n_in, int64_t r0, int rows, const void * q, uint64_t epoch, float * out);
+};
+static std::atomic<uint64_t> g_cpu_rows_tab{0};   // weight rows the backend computed from tables
+static int cpu_rows_n(const ggml_tensor * w, int vec_dot_type, int64_t n_rows, int64_t n_in, int64_t n_cols) {
+    static const bool on = !getenv("LLAMA_BELL_LUT") || atoi(getenv("LLAMA_BELL_LUT")) != 0;
+    const int v = bell_pick_forced();
+    llama_bell_lut lut;
+    if (!on || v < 0 || n_cols != 1 || vec_dot_type != GGML_TYPE_Q8_K || n_in % 256 != 0 || !llama_bell_lut_var_fork((int) w->type, v, &lut) || n_rows % lut.rows != 0) { return 0; }
+    return lut.rows;
+}
+static bool cpu_rows_dot(const ggml_tensor * w, int64_t expert, const void * rows, int64_t n_rows, int64_t n_in, int64_t r0, int n, const void * q, uint64_t epoch, float * out) {
+    struct tl { const ggml_tensor * t = nullptr; int64_t expert = -2; uint64_t epoch = ~0ull, tab_epoch = ~0ull; const void * q = nullptr; const char * copy = nullptr;
+                bellpool_lut k; void (*tables)(const void *, int, int, uint8_t *) = nullptr; std::vector<uint8_t> tab; };
+    static thread_local tl T;
+    const int nb = (int) (n_in / 256);
+    if (T.t != w || T.expert != expert || T.epoch != epoch) {   // this thread's first rows of this matrix in this op: its copy (nullptr: not made yet)
+        bellpool_type ty;
+        bell_pool_type(w, n_in, ty);   // the dot and the quantizer, for the copy worker's one-thread timing line
+        T.copy = bell_lut_get(w, (int) expert, (const char *) rows, (int) n_rows, (int) n_in, ggml_row_size(w->type, n_in), ty, T.k, bell_pick_forced(), 1e12);
+        T.t = w; T.expert = expert; T.epoch = epoch;
+    }
+    if (!T.copy || T.k.rows != n) { return false; }
+    if (T.tab_epoch != epoch || T.q != q || T.tables != T.k.tables) {   // this input's tables, once a thread and op
+        T.tab.resize((size_t) nb * T.k.tab_block + 64);
+        T.k.tables(q, 0, nb, T.tab.data());
+        T.tab_epoch = epoch; T.q = q; T.tables = T.k.tables;
+    }
+    T.k.dot32(T.copy + (size_t) (r0 / 32) * nb * T.k.w_block, nb, q, T.tab.data(), out);
+    if (g_cpu_rows_tab.fetch_add((uint64_t) n, std::memory_order_relaxed) == 0) {
+        LLAMA_LOG_WARN("moe-cache: cpu backend: %s rows of %d from lookup tables (%s, LLAMA_BELL_LUT_VAR), %d rows a call, each thread builds the input's tables\n",
+                ggml_type_name(w->type), (int) n_in, lut_var_name(bell_pick_forced()), n);
+    }
+    return true;
+}
+uint64_t llama_cpu_rows_count_fork(void);
+uint64_t llama_cpu_rows_count_fork(void) { return g_cpu_rows_tab.load(); }
+void llama_cpu_rows_hook_fork(void);
+void llama_cpu_rows_hook_fork(void) {   // once, at the first decode of any context
+    static const ggml_cpu_rows_hook hook = { cpu_rows_n, cpu_rows_dot };
+    static const bool set = [] {
+        auto f = (void (*)(const ggml_cpu_rows_hook *)) cpu_proc_fork("ggml_backend_cpu_set_rows_hook");
+        if (f && bell_pick_forced() >= 0) { f(&hook); }
+        return f != nullptr;
+    }();
+    (void) set;
 }
 
 #include "llama-bellfetch-fork.h"

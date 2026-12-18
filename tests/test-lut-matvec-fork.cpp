@@ -15,6 +15,8 @@
 #include "../src/llama-iq1-avx2-fork.h"
 #include "../src/llama-kq-avx2-fork.h"
 
+#include "ggml-cpu.h"
+#include <thread>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -509,8 +511,58 @@ static bool sat1m() {
     extern "C" void dot##_generic(int, float *, size_t, const void *, size_t, const void *, size_t, int);
 CTYPES(DECL)
 
+// `cpurows VARIANT`: the CPU backend's own MUL_MAT_ID (two experts of one token, each its own input) and MUL_MAT against one column, IQ1_S, 4 threads:
+// first the backend's dots, then with libllama's rows hook (LLAMA_BELL_LUT_VAR=VARIANT). A copy variant keeps the dots until the background copies
+// are made: passes repeat until one took every row from tables; that pass must match the dots.
+void llama_cpu_rows_hook_fork(void);
+uint64_t llama_cpu_rows_count_fork(void);
+static int cpurows(const char * var) {
+#ifdef _WIN32
+    _putenv_s("LLAMA_BELL_LUT_VAR", var);
+#else
+    setenv("LLAMA_BELL_LUT_VAR", var, 1);
+#endif
+    const int N = 512, M = 128, E = 4;
+    ggml_init_params ip = { (size_t) 64 << 20, nullptr, false };
+    ggml_context * ctx = ggml_init(ip);
+    ggml_tensor * w = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ1_S, N, M, E), * wd = ggml_new_tensor_2d(ctx, GGML_TYPE_IQ1_S, N, M);
+    for (ggml_tensor * t : { w, wd }) {
+        block_iq1_s * b = (block_iq1_s *) t->data;
+        const size_t n = ggml_nbytes(t) / sizeof(block_iq1_s);
+        for (size_t i = 0; i < n * sizeof(block_iq1_s); ++i) { ((uint8_t *) b)[i] = (uint8_t) xs(); }
+        for (size_t i = 0; i < n; ++i) { set_d(b[i], 0.01f + 1e-4f * (float) (xs() % 1000)); }
+    }
+    ggml_tensor * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N, 2, 1), * xd = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, 1), * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 2, 1);
+    for (ggml_tensor * t : { x, xd }) { for (int64_t i = 0; i < ggml_nelements(t); ++i) { ((float *) t->data)[i] = (float) (int) (xs() % 2001) / 1000.0f - 1.0f; } }
+    ((int32_t *) ids->data)[0] = 1; ((int32_t *) ids->data)[1] = 3;
+    ggml_tensor * y = ggml_mul_mat_id(ctx, w, x, ids), * yd = ggml_mul_mat(ctx, wd, xd);
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, y); ggml_build_forward_expand(gf, yd);
+    ggml_graph_compute_with_ctx(ctx, gf, 4);
+    const int n_out = 3 * M;
+    std::vector<float> ref(n_out), got(n_out);
+    memcpy(ref.data(), y->data, 2 * M * sizeof(float)); memcpy(ref.data() + 2 * M, yd->data, M * sizeof(float));
+    llama_cpu_rows_hook_fork();
+    bool all = false;
+    for (int pass = 0; pass < 400 && !all; ++pass) {
+        const uint64_t c0 = llama_cpu_rows_count_fork();
+        ggml_graph_compute_with_ctx(ctx, gf, 4);
+        all = llama_cpu_rows_count_fork() - c0 == (uint64_t) n_out;
+        if (!all) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+    }
+    memcpy(got.data(), y->data, 2 * M * sizeof(float)); memcpy(got.data() + 2 * M, yd->data, M * sizeof(float));
+    double mag = 0, err = 0;
+    for (int i = 0; i < n_out; ++i) { mag += std::fabs(ref[i]); }
+    for (int i = 0; i < n_out; ++i) { err = std::max(err, std::fabs((double) got[i] - ref[i]) / (mag / n_out)); }
+    const bool ok = all && err < 1e-4;
+    printf("cpu backend rows hook %s: %s (every row of a pass from tables: %s, largest difference %.3g)\n", var, ok ? "ok" : "FAILED", all ? "yes" : "NO", err);
+    ggml_free(ctx);
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char ** argv) {
     ggml_cpu_init();
+    if (argc == 3 && !strcmp(argv[1], "cpurows")) { return cpurows(argv[2]); }
     if (argc == 7 && !strcmp(argv[1], "one")) {
         const int M = atoi(argv[3]), NB = atoi(argv[4]), passes = atoi(argv[6]);
         const std::string ty = argv[2], v = argv[5];

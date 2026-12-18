@@ -759,6 +759,11 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
 extern "C" {
 const void * (*ggml_cpu_expert_ptr_hook)(const struct ggml_tensor * src0, int64_t expert) = nullptr;
 }
+// fork: a type's whole-rows kernel from outside (ggml-cpu.c: struct ggml_cpu_rows_hook); nullptr: none
+extern "C" {
+const struct ggml_cpu_rows_hook * ggml_cpu_rows_hook_p = nullptr;
+}
+static void ggml_backend_cpu_set_rows_hook(const struct ggml_cpu_rows_hook * h) { ggml_cpu_rows_hook_p = h; }
 static void ggml_backend_cpu_set_expert_ptr_hook(const void * (*hook)(const struct ggml_tensor *, int64_t)) { ggml_cpu_expert_ptr_hook = hook; }
 // fork: a dense weight past the RAM budget on a box without a card: its bytes from the hook before its node (ggml-cpu.c ws_stage); nullptr: off
 extern "C" {
@@ -826,6 +831,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (strcmp(name, "ggml_backend_cpu_get_gpu_shape") == 0) {
         return (void *)ggml_cpu_gpu_shape;       // its current state (GGML_CPU_GPU_SHAPE at start, then the setter)
+    }
+    if (strcmp(name, "ggml_backend_cpu_set_rows_hook") == 0) {
+        return (void *)ggml_backend_cpu_set_rows_hook;
     }
     if (strcmp(name, "ggml_backend_cpu_set_vec_dot") == 0) {
         return (void *)ggml_cpu_set_vec_dot;
