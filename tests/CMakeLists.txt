@@ -578,7 +578,7 @@ if (TARGET gguf-model-data)
 endif()
 
 # lookup-table matvec kernels against ggml's dots (exactness and timing per type and variant, any machine: W10 sweep)
-if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64" AND NOT WIN32)   # shortcut: Windows needs the CPU dots compiled in (the CPU DLL exports none), see kernel-agent-handoff
     llama_build(test-lut-matvec-fork.cpp)
     target_include_directories(test-lut-matvec-fork PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/src)
     if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
