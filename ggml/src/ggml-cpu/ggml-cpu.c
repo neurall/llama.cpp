@@ -8,6 +8,7 @@
 #include "traits.h"
 #include "ggml-cpu-impl.h"
 #include "ggml-impl.h"
+#include "ggml-evlog-fork.h"
 #include "ggml-op-slots-fork.h"
 #include "quants.h"
 #include "ggml-threading.h"
@@ -3806,6 +3807,9 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             ggml_barrier(state->threadpool);
         }
 
+        // fork: one event per CPU op on thread 0 (GGML_EVLOG graph): W10 Inkling request 1 spent 2.9 s of 3.3 s in CPU splits that take ~1 ms later (2026-12-18)
+        const uint64_t ev_t0 = (state->ith == 0 && (ggml_evlog_mask & (1u << GGML_EV_GRAPH))) ? ggml_evlog_now() : 0;
+        const int ev_node = node_n;
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
@@ -3824,6 +3828,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }
+        if (ev_t0) { ggml_evlog_rec(GGML_EV_GRAPH, ggml_op_desc(cgraph->nodes[ev_node]), ev_t0, ggml_evlog_now(), ev_node, cgraph->nodes[ev_node]->src[0] ? (int64_t) cgraph->nodes[ev_node]->src[0]->type : -1); }
     }
 #ifdef GGML_USE_OPENMP
     GGML_PRINT_DEBUG("thread #%d compute-done cplan %p\n", state->ith, (const void *)cplan);
