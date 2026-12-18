@@ -3080,6 +3080,8 @@ enum { EVR_CALLS, EVR_NO_RP, EVR_DEFER, EVR_NOT_ON_CARD, EVR_NOT_READY, EVR_COPI
 static std::atomic<uint64_t> g_evr[EVR_N];
 static std::atomic<uint64_t> g_evr_other[6];
 static std::atomic<uint64_t> g_rpfree_site[4];   // diag: RAM copies freed after an upload: 0 worker upload, 1 JIT upload, 2 chain-up, 3 read ahead   // 0 the worker swap's refused slices, 1 stream pick, 2 urgent upload, 3 adopt, 4 stream promote, 5 batch upload: evictions with no copy to RAM
+GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e);   // diag: 0 out, 1 reading, 2 in
+static std::atomic<uint64_t> g_evref[3];   // diag: evict_to_ram copies refused by the element's state: 0 out (no block: the copy is lost), 1 being read, 2 in RAM already
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     g_evr[EVR_CALLS].fetch_add(1, std::memory_order_relaxed);
     if (!mc->rp_on || !lo.pub.host_table) { g_evr[EVR_NO_RP].fetch_add(1, std::memory_order_relaxed); return; }
@@ -3101,7 +3103,7 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
         ggml_tensor * c = lo.pub.c[k];
         if (!src || !c || !c->buffer) { continue; }
         char * dst = ggml_rampool_put_begin_fork(src, v);   // only experts not in RAM copy
-        if (!dst) { g_evr[EVR_REFUSED].fetch_add(1, std::memory_order_relaxed); continue; }
+        if (!dst) { g_evr[EVR_REFUSED].fetch_add(1, std::memory_order_relaxed); const int st = ggml_rampool_state_fork(src, v); if (st >= 0) { g_evref[st].fetch_add(1, std::memory_order_relaxed); } continue; }
         g_evr[EVR_COPIED].fetch_add(1, std::memory_order_relaxed);
         const size_t off = slot_off(c, lo, b), n = src->nb[2];
         ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(c->buffer));
@@ -12469,6 +12471,10 @@ static void rp_log(const char * when) {
                 (unsigned long long) sr[0], (unsigned long long) sr[1], (unsigned long long) sr[2], (unsigned long long) sr[3]);
         uint64_t cx[16] = {};
         ggml_rampool_exit_stats_fork(cx, true);
+        uint64_t er[3];
+        for (int i = 0; i < 3; ++i) { er[i] = g_evref[i].exchange(0); }
+        LLAMA_LOG_WARN("rampool: %s: evict_to_ram copies refused: no block (lost) %llu, being read %llu, in RAM already %llu\n", when,
+                (unsigned long long) er[0], (unsigned long long) er[1], (unsigned long long) er[2]);
         LLAMA_LOG_WARN("rampool: %s: slices lost on a card, by the path that dropped them: evict_slot %llu, stream pick %llu, urgent upload %llu, adopt %llu, layer leaves card %llu, "
                 "stream promote %llu, batch upload %llu, shadow unmap %llu, shadow drop %llu, untagged %llu\n", when,
                 (unsigned long long) cx[1], (unsigned long long) cx[2], (unsigned long long) cx[3], (unsigned long long) cx[4], (unsigned long long) cx[5],
