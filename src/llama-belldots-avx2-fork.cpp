@@ -16,6 +16,8 @@
 #include "ggml.h"
 
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 
 extern "C" {
 typedef void (*llama_bell_dot_fn)(int n, float * s, size_t bs, const void * vx, size_t bx, const void * vy, size_t by, int nrc);
@@ -79,6 +81,12 @@ BELL_DOT2(d2_mxfp4,   llama_dot2_mxfp4_q8_0_avx2)
 BELL_DOT2(d2_q2_0,    llama_dot2_q2_0_q8_0_avx2)
 
 static void lut1_repack_v(const void * rows, int row_blocks, void * out) { lut1_repack((const block_iq1_s *) rows, row_blocks, (lut1_block *) out); }
+static void lut1_repack_fast_v(const void * rows, int row_blocks, void * out) { lut1_repack_fast((const block_iq1_s *) rows, row_blocks, (lut1_block *) out); }
+// tile: the "copy" is the weight rows themselves (the pool passes the weights; only the tests copy), repacked at each call (lut1_tile_dot)
+static void lut1_tile_rows_v(const void * rows, int row_blocks, void * out) { memcpy(out, rows, (size_t) 32 * row_blocks * sizeof(block_iq1_s)); }
+template <int NT> static void lut1_tile_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut1_tile_dot<NT>((const lut1_raw *) w, nb, (const block_q8_K *) q, tab, out); }
+// the table repack (lut1_repack_fast: the same bytes, 2189 -> 237 us per 1024 x 2048 matrix on Zen 2); LLAMA_BELL_REPACK=old: the compare one
+static bool bell_repack_old() { static const bool o = getenv("LLAMA_BELL_REPACK") && !strcmp(getenv("LLAMA_BELL_REPACK"), "old"); return o; }
 static void lut1_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut1_tables((const block_q8_K *) q, b0, b1, tab); }
 static void lut1_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut1_dot32((const lut1_block *) w, nb, (const block_q8_K *) q, tab, out); }
 
@@ -149,7 +157,7 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
         return false;
     }
     switch (type) {
-        case GGML_TYPE_IQ1_S: *lut = { lut1_repack_v, lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block), 32 }; return true;
+        case GGML_TYPE_IQ1_S: *lut = { bell_repack_old() ? lut1_repack_v : lut1_repack_fast_v, lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block), 32 }; return true;
         case GGML_TYPE_IQ3_S: *lut = { lut3_repack_v, lut3_tables_v, lut3_dot64_v, 48 * 256, sizeof(lut3_block), 64 }; return true;
         case GGML_TYPE_Q3_K:  *lut = lutc_pick_q3_K(); return true;
         case GGML_TYPE_IQ3_XXS: *lut = lutc_pick_iq3_xxs(); return true;
@@ -164,6 +172,12 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
 bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut) {
     if (!llama_bell_lut_fork(type, lut)) { return false; }
     if (v < 0 || v >= LUT_N_VAR) { return true; }
+    if (lut_var_tile(v)) {   // IQ1_S only so far
+        static const bell_lut_dot_fn tile[3] = { lut1_tile_v<1>, lut1_tile_v<2>, lut1_tile_v<4> };
+        if (type != GGML_TYPE_IQ1_S) { return false; }
+        lut->repack = lut1_tile_rows_v; lut->dot32 = tile[v - 6]; lut->w_block = 32 * sizeof(block_iq1_s); lut->rows = lut_var_rows(v);
+        return true;
+    }
     const bell_lut_dot_fn * vars = nullptr;
     switch (type) {
         case GGML_TYPE_IQ1_S:   vars = lut1_vars; break;

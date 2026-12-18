@@ -27,12 +27,14 @@ static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns,
 
 // ---- kernel pick per machine + type + shape: measured where a measurement exists, estimated until then ----
 // Variants of a table kernel: index = 2 * (0: 32, 1: 64, 2: 128 rows a call) + (1: prefetch of the next block's codes). LUT_PICK_DOTS: a dot per row.
-#define LUT_N_VAR 6
+// Index 6, 7, 8: tile (32, 64, 128 rows a call repacked from the weights at each call into the thread's scratch: no copy in RAM, the weights' own bytes).
+#define LUT_N_VAR 9
 #define LUT_PICK_DOTS (-1)
-static inline int lut_var_rows(int v) { return 32 << (v / 2); }
-static inline bool lut_var_pf(int v) { return (v & 1) != 0; }
+static inline bool lut_var_tile(int v) { return v >= 6; }
+static inline int lut_var_rows(int v) { return 32 << (lut_var_tile(v) ? v - 6 : v / 2); }
+static inline bool lut_var_pf(int v) { return !lut_var_tile(v) && (v & 1) != 0; }
 static inline const char * lut_var_name(int v) {
-    static const char * const n[LUT_N_VAR] = { "t1", "t1pf", "t2", "t2pf", "t4", "t4pf" };
+    static const char * const n[LUT_N_VAR] = { "t1", "t1pf", "t2", "t2pf", "t4", "t4pf", "tile1", "tile2", "tile4" };
     return v >= 0 && v < LUT_N_VAR ? n[v] : "dots";
 }
 // The measured pick: the quickest table variant when it is quicker than the dots, else the dots. tab_ns[v] <= 0: variant not measured.
@@ -65,7 +67,9 @@ static inline int lut_pick_estimated(const double * tab_compute_ns, double dots_
                                      int workers, double bw1, double bw_all, double repack_ns, double uses, double * est_ns /* [LUT_N_VAR + 1], last: dots; may be null */) {
     double t[LUT_N_VAR];
     for (int v = 0; v < LUT_N_VAR; ++v) {
-        t[v] = tab_compute_ns[v] > 0 ? lut_est_tables_ns(tab_compute_ns[v], serial_ns, copy_bytes, workers, bw1, bw_all, repack_ns, uses) : 0.0;
+        // a tile variant reads the weights themselves and has no copy to earn (its repack is in its compute time)
+        t[v] = tab_compute_ns[v] <= 0 ? 0.0 : lut_var_tile(v) ? lut_est_tables_ns(tab_compute_ns[v], serial_ns, weight_bytes, workers, bw1, bw_all, 0.0, 0.0)
+                                            : lut_est_tables_ns(tab_compute_ns[v], serial_ns, copy_bytes, workers, bw1, bw_all, repack_ns, uses);
         if (est_ns) { est_ns[v] = t[v]; }
     }
     const double d = lut_est_dots_ns(dots_compute_ns, weight_bytes, workers, bw1, bw_all);
@@ -290,7 +294,7 @@ template <int NT>
 static void lut1_tile_dot(const lut1_raw * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
     static thread_local lut1_block * s = nullptr;
     static thread_local int cap = 0;
-    if (cap < NT * nb) { free(s); cap = NT * nb; s = (lut1_block *) aligned_alloc(64, (size_t) cap * sizeof(lut1_block)); }
+    if (cap < NT * nb) { free(s); cap = NT * nb; s = (lut1_block *) malloc((size_t) cap * sizeof(lut1_block)); }   // malloc: no aligned_alloc in the Windows CRT, and no aligned load reads it
     for (int k = 0; k < NT; ++k) { lut1_repack_fast((const block_iq1_s *) (w + (size_t) k * nb), nb, s + (size_t) k * nb); }
     lut1_dot<NT, false, false>(s, nb, y, tab, out);
 }

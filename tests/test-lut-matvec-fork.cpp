@@ -442,7 +442,7 @@ bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut);
 }
 template <typename BLK> static bool wired(const char * name, int type, dot_t gen, int var = -1) {
     llama_bell_lut lut;
-    if (!llama_bell_lut_var_fork(type, var, &lut)) { if (var < 0) { printf("%s: no lookup-table rows in the bell pool\n", name); } return var < 0; }
+    if (!llama_bell_lut_var_fork(type, var, &lut)) { if (var < 0) { printf("%s: no lookup-table rows in the bell pool\n", name); } return var < 0 || lut_var_tile(var); }   // tile: not every type has it
     if (var < 0) { for (int v = 0; v < LUT_N_VAR; ++v) { if (!wired<BLK>((std::string(name) + " " + lut_var_name(v)).c_str(), type, gen, v)) { return false; } } }   // each of the six variants the kernel pick times
     const int M = 128, NB = 3, N = NB * QK_K;
     std::vector<BLK> X((size_t) M * NB);
@@ -685,7 +685,15 @@ int main(int argc, char ** argv) {
         }
         const double none[LUT_N_VAR] = {}, one[LUT_N_VAR] = { 0, 0, 5.0, 0, 4.0, 0 };
         ok &= lut_pick_measured(none, 10.0) == LUT_PICK_DOTS && lut_pick_measured(one, 10.0) == 4 && lut_pick_measured(one, 4.0) == LUT_PICK_DOTS
-           && lut_var_rows(0) == 32 && lut_var_rows(3) == 64 && lut_var_rows(5) == 128 && lut_var_pf(3) && !lut_var_pf(4);
+           && lut_var_rows(0) == 32 && lut_var_rows(3) == 64 && lut_var_rows(5) == 128 && lut_var_pf(3) && !lut_var_pf(4)
+           && lut_var_tile(6) && !lut_var_tile(5) && lut_var_rows(6) == 32 && lut_var_rows(8) == 128 && !lut_var_pf(7) && !strcmp(lut_var_name(8), "tile4");
+        {   // tile in the estimate: it pays the weights' bytes, not the copy's, and no repack share: a slower tile (60 us against 40 in cache) wins where
+            // the copy is twice the weights at 10 GB/s (1 MB against 0.5 MB: 40 + 100 against 60 + 50 us); in cache (no bytes) the copy wins
+            llama_bell_lut tl;
+            const double tt[LUT_N_VAR] = { 40e3, 0, 0, 0, 0, 0, 60e3 };
+            ok &= lut_pick_estimated(tt, 500e3, 0, 1e6, 0.5e6, 1, 10, 10, 0, 0, nullptr) == 6 && lut_pick_estimated(tt, 500e3, 0, 0, 0, 1, 10, 10, 0, 0, nullptr) == 0
+               && llama_bell_lut_var_fork(19, 7, &tl) && tl.rows == 64 && tl.w_block == 32 * sizeof(block_iq1_s) && !llama_bell_lut_var_fork(21, 6, &tl);
+        }
         // a repack that must be earned: 2 ms over 10 uses adds 200 us to a 50 us table call, the 100 us dots win; over 1000 uses the tables win
         const double c1[LUT_N_VAR] = { 50e3 };
         ok &= lut_pick_estimated(c1, 100e3, 0, 0, 0, 1, 10, 110, 2e6, 10, nullptr) == LUT_PICK_DOTS && lut_pick_estimated(c1, 100e3, 0, 0, 0, 1, 10, 144, 2e6, 1000, nullptr) == 0;
