@@ -12408,6 +12408,12 @@ static void rp_log(const char * when) {
             when, (unsigned long long) st.asked, 100.0 * st.hit / a, 100.0 * (st.cold + st.refused) / a, (unsigned long long) st.cold, (unsigned long long) st.refused, st.cold_bytes / 1073741824.0,
             st.wait_us / 1e3, (unsigned long long) st.evicted, (unsigned long long) adm, (unsigned long long) dec, (unsigned long long) ra, (unsigned long long) ru, 100.0 * st.pp_hit / pp, (unsigned long long) st.pp_hit, (unsigned long long) (st.pp_hit + st.pp_miss), st.used / 1073741824.0, st.bytes / 1073741824.0);
     llama_moe_stats_log_fork("RPL", line.c_str());
+    // one tier per expert (user 2026-12-18: "make sure vram move works so ssd dont need to be revisited"): drive re-reads of slices this run already had, by why
+    // they left RAM. "a card took them" = the card lost them without moving them back (the bug class); "evicted by the pool" = the RAM pool was too small
+    LLAMA_LOG_WARN("rampool: %s: drive re-reads of slices the run had: a card took them %llu (%.2f GiB, lost on the card without a move back), evicted by the pool %llu (%.2f GiB), "
+        "reheat swaps %llu (%.2f GiB), left out of a read %llu\n", when,
+        (unsigned long long) st.rev_n[1], st.rev_bytes[1] / 1073741824.0, (unsigned long long) st.rev_n[2], st.rev_bytes[2] / 1073741824.0,
+        (unsigned long long) st.rev_n[3], st.rev_bytes[3] / 1073741824.0, (unsigned long long) st.rev_n[0]);
     {   // one tier per expert: RAM blocks the uploads gave back (ggml_rampool_free_fork)
         const uint64_t fr = ggml_rampool_on_card_freed_fork(true);
         const uint64_t fc = ggml_rampool_from_card_fork(true);
@@ -16727,7 +16733,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 pool_set(be, &z, rp ? rp + sz : dr && past_next ? dr + sz : from, 0, pb);   // the pool's block carries the past bytes
             }   // rp stays held until these copies land: the scheduler's flush after this graph
             if (dr) { jit_direct_done(mc, be); }
-            if (rp) { ggml_rampool_free_fork(srcs[k], id); g_rpfree_site[1].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
+            if (mc->rp_on) { ggml_rampool_free_fork(srcs[k], id); g_rpfree_site[1].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
         }
         ls.slot_expert[slot]    = id;
         ls.expert_slot[id]      = slot;
@@ -19733,7 +19739,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                         ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], ls, slot) + sz, pb);
                         pool_set(be, &z, rp ? rp + sz : from, 0, pb);
                     }
-                    if (rp) { ggml_rampool_free_fork(srcs[k], id); g_rpfree_site[2].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
+                    if (mc->rp_on) { ggml_rampool_free_fork(srcs[k], id); g_rpfree_site[2].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
                 }   // the pool blocks read above stay held until these copies land (the scheduler's flush after this graph)
                 ls.slot_expert[slot]   = id;
                 ls.expert_slot[id]     = slot;
@@ -19839,7 +19845,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                     ggml_tensor z = expert_past_view(dsts[k], slot_off(dsts[k], *l, a.slot) + sz, pb);
                     pool_set(rb, &z, rp ? rp + sz : from, 0, pb);
                 }
-                if (rp) { ggml_rampool_free_fork(srcs[k], a.e); g_rpfree_site[3].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
+                if (mc->rp_on) { ggml_rampool_free_fork(srcs[k], a.e); g_rpfree_site[3].fetch_add(k == 0, std::memory_order_relaxed); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
             }
         }
         rp_async_seal(rb);   // the pool blocks read above stay held until these copies land

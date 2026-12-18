@@ -3803,7 +3803,7 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         }
 
         if (g_ws_need_n > 0 && g_ws_need[node_n]) {   // fork: a streamed weight (ws_stage above)
-            if (state->ith == 0) { ws_stage(cgraph, node_n); }
+            if (state->ith == 0) { const uint64_t e0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0; ws_stage(cgraph, node_n); if (e0) { ggml_evlog_rec(GGML_EV_GRAPH, "cpu ws_stage", e0, ggml_evlog_now(), node_n, 0); } }
             ggml_barrier(state->threadpool);
         }
 
@@ -4071,6 +4071,7 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     struct ggml_threadpool * threadpool = cplan->threadpool;
 
     bool disposable_threadpool = false;
+    const uint64_t ev_g0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0;   // fork: the CPU compute's setup before its first op (diag, W10 Inkling request 1)
 
     if (threadpool == NULL) {
         //GGML_PRINT_DEBUG("Threadpool is not specified. Will create a disposable threadpool : n_threads %d\n", n_threads);
@@ -4087,7 +4088,10 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
         threadpool->abort            = -1;
         threadpool->ec               = GGML_STATUS_SUCCESS;
     }
+    if (ev_g0) { ggml_evlog_rec(GGML_EV_GRAPH, threadpool == cplan->threadpool ? "cpu setup" : "cpu setup (new threadpool)", ev_g0, ggml_evlog_now(), n_threads, cgraph->n_nodes); }
+    const uint64_t ev_w0 = ev_g0 ? ggml_evlog_now() : 0;
     ws_plan(cgraph);   // fork: streamed weights (no hook: nothing)
+    if (ev_w0) { ggml_evlog_rec(GGML_EV_GRAPH, "cpu ws_plan", ev_w0, ggml_evlog_now(), g_ws_need_n, 0); }
 
 #ifdef GGML_USE_OPENMP
     if (n_threads > 1) {

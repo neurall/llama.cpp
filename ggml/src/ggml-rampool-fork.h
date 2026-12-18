@@ -65,6 +65,8 @@ struct ggml_rampool_stats {
     uint64_t bytes, used;                          // pool bytes, bytes holding an element
     int      classes;
     uint64_t churn_bytes;                          // of cold_bytes, re-reads of experts the drive read before in the same epoch (evicted, then revisited)
+    uint64_t rev_n[4], rev_bytes[4];               // drive re-reads of elements the run had, by why they left RAM: 0 left out of a read, 1 a card took them (lost there),
+                                                   // 2 evicted by the pool, 3 swapped out by the reheat
 };
 GGML_API void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset);
 // time callers waited for demand reads since the pool opened, never reset (the decode thread tuner takes it out of the token time); 0 without a pool
