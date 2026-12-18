@@ -22,7 +22,14 @@
 #include <string>
 #include <vector>
 
+#ifdef LUT_TEST_STANDALONE
+// the CPU backend's dots are compiled into this test (tests/CMakeLists.txt; Windows: the CPU backend is a loadable DLL that exports none of them), so
+// their tables live here. Only the fp16 table is filled: the other three serve types this test does not run
+extern "C" { float ggml_table_f32_f16[1 << 16]; float ggml_table_f32_e8m0_half[1 << 8]; float ggml_table_f32_ue4m3[1 << 8]; float ggml_table_f32_f8_e4m3[1 << 8]; }
+static void ggml_cpu_init(void) { for (int i = 0; i < 65536; ++i) { ggml_table_f32_f16[i] = _cvtsh_ss((uint16_t) i); } }
+#else
 extern "C" void ggml_cpu_init(void);
+#endif
 extern "C" void ggml_vec_dot_iq1_s_q8_K_avx2(int, float *, size_t, const void *, size_t, const void *, size_t, int);      // the form the tuner picks on Zen 2
 extern "C" void ggml_vec_dot_iq1_s_q8_K_generic(int, float *, size_t, const void *, size_t, const void *, size_t, int);
 extern "C" void ggml_vec_dot_iq3_s_q8_K(int, float *, size_t, const void *, size_t, const void *, size_t, int);

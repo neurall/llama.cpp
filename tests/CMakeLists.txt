@@ -578,9 +578,20 @@ if (TARGET gguf-model-data)
 endif()
 
 # lookup-table matvec kernels against ggml's dots (exactness and timing per type and variant, any machine: W10 sweep)
-if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64" AND NOT WIN32)   # shortcut: Windows needs the CPU dots compiled in (the CPU DLL exports none), see kernel-agent-handoff
-    llama_build(test-lut-matvec-fork.cpp)
-    target_include_directories(test-lut-matvec-fork PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/src)
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    set(LUT_TEST_DOTS)
+    if (WIN32)   # the CPU backend DLL and llama.dll export none of the dots and tables the test calls: they are compiled into the test (LUT_TEST_STANDALONE)
+        set(LUT_TEST_DOTS ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/quants.c ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants.c
+                          ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants-avx2-form.c ${PROJECT_SOURCE_DIR}/src/llama-belldots-avx2-fork.cpp)
+        # as in ggml/src/ggml-cpu/CMakeLists.txt (source file properties do not leave their directory)
+        set_source_files_properties(${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants-avx2-form.c PROPERTIES
+            COMPILE_OPTIONS "-mno-avx512f;-mno-avxvnni;-mno-bmi2" COMPILE_DEFINITIONS "GGML_CPU_AVX2_FORM")
+    endif()
+    llama_build(test-lut-matvec-fork.cpp ${LUT_TEST_DOTS})
+    target_include_directories(test-lut-matvec-fork PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu ${PROJECT_SOURCE_DIR}/src)
+    if (WIN32)
+        target_compile_definitions(test-lut-matvec-fork PRIVATE LUT_TEST_STANDALONE)
+    endif()
     if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(test-lut-matvec-fork PRIVATE -mavx2 -mfma -mf16c -mbmi2)
     else()
