@@ -3141,6 +3141,14 @@ static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) 
 // a swap's victim rides its upload job (swap_out_victim on the worker, right before the upload overwrites the slot). A job that never uploads (skipped as
 // stale, dropped by a KV-zone take) left the victim with no copy anywhere: W10 Inkling sim-ram 12000 (2026-12-18), 102 slices read from the drive again after a
 // card took them. Every path that discards a job copies its victim out first (the slot still holds its bytes: nothing was written into it)
+GGML_FORK_API void ggml_rampool_card_exit_fork(const void * key, int64_t e, int site);
+GGML_FORK_API void ggml_rampool_exit_stats_fork(uint64_t * out16, bool reset);
+// diag (2026-12-18, W10 Inkling: 99 slices lost on the card): every path that drops an expert from a card tags it; a lost revisit is counted by the tag
+enum { CX_EVICT_SLOT = 1, CX_STREAM_PICK, CX_URGENT, CX_ADOPT, CX_LAYER_LEAVES, CX_STREAM_PROMOTE, CX_BATCH, CX_SHADOW_UNMAP, CX_SHADOW_DROP, CX_N };
+static void card_exit(const layer_state & lo, int32_t e, int site) {
+    if (e < 0) { return; }
+    for (int k = 0; k < lo.pub.n_sl; ++k) { if (lo.pub.src[k]) { ggml_rampool_card_exit_fork(lo.pub.src[k], e, site); } }
+}
 static std::atomic<uint64_t> g_vsave[4];   // victims saved by: 0 a skipped job's publish, 1 pool-v2 zone drop, 2 KV zone drop, 3 KV zone drop (lend)
 static void job_victim_save(moe_cache * mc, const upload_job & j, int site) {
     if (j.victim_e < 0 || j.victim_li < 0) { return; }
@@ -3152,6 +3160,7 @@ void evict_slot(moe_cache * mc, layer_state & lo, int32_t b) {
     if (v < 0) {
         return;
     }
+    card_exit(lo, v, CX_EVICT_SLOT);
     evict_to_ram(mc, lo, b, v);
     lo.expert_slot[v] = -1;
     lo.slot_expert[b] = -1;
@@ -5900,6 +5909,7 @@ void pred_loop(moe_cache * mc) {
                         ls.stream_step[slot]  = r.step;
                         const int32_t victim = ls.slot_expert[slot];
                         if (victim >= 0) {
+                            card_exit(ls, victim, CX_STREAM_PICK);
                             ls.expert_slot[victim] = -1;
                             ls.slot_expert[slot]   = -1;
                             g_evr_other[1].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
@@ -5937,6 +5947,7 @@ void pred_loop(moe_cache * mc) {
                     }
                     const int32_t victim = ls.slot_expert[slot];
                     if (victim >= 0) {
+                        card_exit(ls, victim, CX_URGENT);
                         ls.expert_slot[victim] = -1;
                         ls.slot_expert[slot]   = -1;
                         g_evr_other[2].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
@@ -6049,6 +6060,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
         if (pk.owner >= 0) {
             layer_state & lo = mc->layers[pk.owner];
             const int32_t victim = lo.slot_expert[slot];
+            card_exit(lo, victim, CX_ADOPT);
             lo.expert_slot[victim] = -1; // no later batch reads the slot as the victim
             lo.slot_expert[slot]   = -1;
             g_evr_other[3].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
@@ -12450,6 +12462,12 @@ static void rp_log(const char * when) {
         for (int i = 0; i < 4; ++i) { sr[i] = g_swref[i].exchange(0); }
         LLAMA_LOG_WARN("rampool: %s: swap copies card -> RAM refused: no block %llu, a drive read of it began first %llu, in RAM already %llu; victims whose bytes were not ready %llu\n", when,
                 (unsigned long long) sr[0], (unsigned long long) sr[1], (unsigned long long) sr[2], (unsigned long long) sr[3]);
+        uint64_t cx[16] = {};
+        ggml_rampool_exit_stats_fork(cx, true);
+        LLAMA_LOG_WARN("rampool: %s: slices lost on a card, by the path that dropped them: evict_slot %llu, stream pick %llu, urgent upload %llu, adopt %llu, layer leaves card %llu, "
+                "stream promote %llu, batch upload %llu, shadow unmap %llu, shadow drop %llu, untagged %llu\n", when,
+                (unsigned long long) cx[1], (unsigned long long) cx[2], (unsigned long long) cx[3], (unsigned long long) cx[4], (unsigned long long) cx[5],
+                (unsigned long long) cx[6], (unsigned long long) cx[7], (unsigned long long) cx[8], (unsigned long long) cx[9], (unsigned long long) cx[0]);
         LLAMA_LOG_WARN("rampool: %s: swap victims of jobs that never uploaded, copied out on discard: skipped %llu, pool-v2 zone %llu, KV zone %llu, KV zone (lend) %llu\n", when,
                 (unsigned long long) vs[0], (unsigned long long) vs[1], (unsigned long long) vs[2], (unsigned long long) vs[3]);
         LLAMA_LOG_WARN("rampool: %s: RAM copies freed after an upload, by uploader: worker %llu, JIT %llu, prompt chain %llu, read ahead %llu\n", when,
@@ -17263,7 +17281,7 @@ static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32
 static void cs_unmap(moe_cache * mc, size_t lx, int32_t b) {
     layer_state & sh = csl(mc, lx);
     const int32_t e = sh.slot_expert[b];
-    if (e >= 0) { sh.expert_slot[e] = -1; sh.slot_expert[b] = -1; ((int32_t *) sh.pub.host_table->data)[e] = sh.pub.n_slots; }
+    if (e >= 0) { card_exit(sh, e, CX_SHADOW_UNMAP); sh.expert_slot[e] = -1; sh.slot_expert[b] = -1; ((int32_t *) sh.pub.host_table->data)[e] = sh.pub.n_slots; }
 }
 static void cs_evict(moe_cache * mc, size_t lx, int32_t b) {   // the expert entry lx (layer or shadow) holds in block b out
     if (lx < mc->layers.size()) { evict_slot(mc, mc->layers[lx], b); } else { cs_unmap(mc, lx, b); }
@@ -17314,6 +17332,7 @@ static void cs_shadow_drop(moe_cache * mc, bool all) {
     for (size_t k = 0; k < mc->shadows.size(); ++k) {
         if (kept(k)) { continue; }
         auto & sh = mc->shadows[k];
+        for (int32_t x : sh.slot_expert) { card_exit(sh, x, CX_SHADOW_DROP); }
         std::fill(sh.slot_expert.begin(), sh.slot_expert.end(), -1);
         std::fill(sh.expert_slot.begin(), sh.expert_slot.end(), -1);
         std::fill(sh.slot_in_flight.begin(), sh.slot_in_flight.end(), false);
@@ -20613,6 +20632,7 @@ bool llama_moe_cache_swap_layers_fork(int il_a, int il_b) {
         }
         for (const auto & p : c) {   // the layer leaves this card: its experts there are gone, its blocks free
             const int32_t e = L.slot_expert[p.second];
+            card_exit(L, e, CX_LAYER_LEAVES);
             L.expert_slot[e] = -1;
             L.slot_expert[p.second] = -1;
             L.cached_since[e] = 0;
@@ -21408,6 +21428,7 @@ void llama_moe_cache_step_fork() {
             }
             const int32_t v = ls.slot_expert[s_vic];
             if (v >= 0) {
+                card_exit(ls, v, CX_STREAM_PROMOTE);
                 ls.expert_slot[v]     = -1;
                 ls.slot_expert[s_vic] = -1;
                 g_evr_other[4].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)
@@ -21487,6 +21508,7 @@ void llama_moe_cache_step_fork() {
                 }
                 const int32_t victim = ls.slot_expert[slot];
                 if (victim >= 0) {
+                    card_exit(ls, victim, CX_BATCH);
                     ls.expert_slot[victim] = -1;
                     ls.slot_expert[slot]   = -1;
                     g_evr_other[5].fetch_add(1, std::memory_order_relaxed);   // a card eviction that does not go through evict_to_ram (diag)

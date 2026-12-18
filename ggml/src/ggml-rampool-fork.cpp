@@ -79,6 +79,7 @@ struct rp_rec {
     bool     claimed = false;   // a reader has it (the queue can hold a second job for it)
     bool     prob    = false;   // on probation: it came in without passing the admission rule (rp_take_block), asked again in a later graph it stays (rp_promote)
     bool     ahead   = false;   // read ahead for a predicted later layer (ggml_rampool_ahead_fork), not asked for yet
+    uint8_t  exit    = 0;       // diag: the card path that dropped it last (ggml_rampool_card_exit_fork), for a lost revisit's count
     uint8_t  left    = 0;       // why it last left RAM (RP_LEFT_*): a drive read after that is a revisit of bytes this run had (rp_revisit)
     uint16_t rd_ep   = 0;       // the epoch of its last drive read (ggml_rampool_epoch_fork): read again in the same epoch = evicted and revisited (churn)
 };
@@ -161,7 +162,8 @@ struct rp_pool {
     bool                    evict = false;   // ggml_rampool_evict_fork: blocks change owner during the run; off: the fill's set stays, a slice out of it is read the old way
 
     std::atomic<uint64_t> st_rev_n[RP_LEFT_N] = {}, st_rev_b[RP_LEFT_N] = {};   // drive re-reads by why the element left (RP_LEFT_*); [RP_LEFT_HERE] unused
-    uint8_t               drop_why = RP_LEFT_EVICTED;                          // what rp_drop_owner records (the caller sets it around the call, lock held)
+    uint8_t               drop_why = RP_LEFT_EVICTED;
+    std::atomic<uint64_t> st_exit[16] = {};                                     // lost revisits (a card took them, none holds them) by the card exit that dropped them                          // what rp_drop_owner records (the caller sets it around the call, lock held)
     std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0}, st_shrink_moved{0}, st_shrink_drop{0}, st_heap_b{0}, st_churn_b{0};
     std::atomic<uint32_t> ep{1};   // read epoch (ggml_rampool_epoch_fork; 0 in a record: never read)
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
@@ -597,6 +599,7 @@ void rp_reader(rp_pool * p) {
                     // a card took it: is it still on a card (the CPU read it beside the card's copy) or gone (lost on the card)? [RP_LEFT_HERE] holds the first
                     const bool on_card = r.left == RP_LEFT_CARD && p->heat && p->heat(t.key, jj.e, p->ud) == HUGE_VAL;
                     const int k = on_card ? RP_LEFT_HERE : r.left;
+                    if (k == RP_LEFT_CARD) { p->st_exit[r.exit & 15]++; }
                     p->st_rev_n[k]++; p->st_rev_b[k] += t.esz;
                 }
                 r.left = RP_LEFT_HERE;
@@ -1112,6 +1115,17 @@ void ggml_rampool_free_fork(const void * key, int64_t e) {
 }
 // a card gives an element back (its VRAM block goes to another expert): the bytes move into a RAM block, never dropped (one tier per expert, user 2026-12-04).
 // begin: a block for it (a free one, else the coldest evictable), NULL when it is in already or no block can be had; the caller copies esz bytes in, then end.
+// diag: a card dropped element e (site: the moe-cache path); a later drive read of it is counted by this site when no card holds it then
+GGML_FORK_API void ggml_rampool_card_exit_fork(const void * key, int64_t e, int site) {
+    rp_tensor * t = rp_find(key);
+    if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return; }
+    std::lock_guard<std::mutex> lk(g_rp->mu);
+    t->rec[e].exit = (uint8_t) (site & 15);
+}
+GGML_FORK_API void ggml_rampool_exit_stats_fork(uint64_t * out16, bool reset) {
+    if (g_rp == nullptr) { return; }
+    for (int i = 0; i < 16; ++i) { out16[i] = reset ? g_rp->st_exit[i].exchange(0) : g_rp->st_exit[i].load(); }
+}
 // diag: an element's pool state (0 out, 1 reading, 2 in, -1 unknown), for the card -> RAM moves' refusal reasons (2026-12-18)
 GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e) {
     rp_tensor * t = rp_find(key);
