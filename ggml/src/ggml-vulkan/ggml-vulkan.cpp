@@ -7381,6 +7381,10 @@ vk_subbuffer ggml_vk_tensor_subbuffer(
     GGML_ASSERT(allow_misalign || misalign_bytes == 0);
     offset = descriptor_offset;
     size += misalign_bytes;
+    // fork: a view may describe more than its buffer holds (the KV cache's set_rows dst over the pool's kv-tail zone: 2^20 cells of 32 KiB,
+    // 32 GiB, on a 6 GB pool buffer); a descriptor range past the buffer end is invalid (VUID-VkDescriptorBufferInfo-range-00342) and crashed
+    // NVIDIA's Windows driver (nvoglv64.dll, W10 RTX 4060). The shader touches only the rows it writes, all inside the buffer
+    size = std::min<size_t>(size, ggml_vk_get_max_buffer_range(ctx, buffer, offset));
 
     return vk_subbuffer{buffer, offset, size};
 }
