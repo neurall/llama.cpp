@@ -1679,6 +1679,8 @@ void common_spec_auto_pick_fork(common_params & params) {
         types.push_back({ d.dflash ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(d.bytes);
     }
     if (tgt.mtp) { names.push_back("mtp"); paths.push_back(""); types.push_back({ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(0); }   // the target's own MTP layers
+    // lookup drafts (ngram, suffix) never join the candidates (user 2026-12-18: they lost to no draft on most answers); they run only when the user
+    // asks, behind the trigram gate (common/spec-trigram-fork.h)
     if (names.size() == 1) { return; }   // only none: no draft, as before
     const std::string gpus = common_spec_state_key(params).second.substr(6);   // "depth.<GPUs>"
     const std::string sect = "spec-auto " + tp.filename().string();
