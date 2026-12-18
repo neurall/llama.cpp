@@ -548,6 +548,9 @@ int main(int argc, char ** argv) {
     // repack pays: free room, a hot copy against cold experts, a cold copy against hot experts, equal
     ok &= lut_repack_pays(1.0, 100.0, 0.0, 0.0) && lut_repack_pays(50.0, 90e3, 2.0, 1e6) && !lut_repack_pays(1.0, 90e3, 2.0, 1e6) && !lut_repack_pays(10.0, 1e3, 1.0, 1e4)
        && !lut_repack_pays(0.0, 90e3, 0.0, 0.0);
+    // rows a call: Zen 2 (32 KiB L1d) takes 2 batches of a three-part and of a two-part codebook kernel, a 16 KiB cache 1, a 48 KiB cache 4; never above the limit
+    ok &= lut_pick_nt(32768, 12288, 4288, 4) == 2 && lut_pick_nt(32768, 8192, 4672, 4) == 2 && lut_pick_nt(16384, 12288, 4288, 4) == 1
+       && lut_pick_nt(49152, 12288, 4288, 4) == 4 && lut_pick_nt(49152, 12288, 4288, 2) == 2 && lut_pick_nt(32768, 2560, 2496, 1) == 1;
     // the perf case of test-backend-ops, the gate/up shape of a 2560-wide model's expert (640 rows of 2560), and a row count that is not a multiple of 32
     for (int shape = quick ? 3 : 0; shape < 3; ++shape) {
         const int M = shape == 0 ? 4096 : shape == 1 ? 640 : 75, NB = shape == 0 ? 56 : shape == 1 ? 10 : 3;

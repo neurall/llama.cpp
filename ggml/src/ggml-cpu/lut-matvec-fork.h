@@ -32,6 +32,15 @@
 
 static inline int lut_batches(int rows) { return (rows + 31) / 32; }
 
+// Batches of 32 rows a table kernel takes per call (1, 2, 4 up to nt_max): as many as keep a block's tables (tab_block bytes) and the batches' codes
+// (w_block bytes each) within 3/4 of the L1 data cache; the rest is for the activations, the scales and the stack. Zen 2 (32 KiB) timings: the
+// codebook kernels (12 KiB of tables, 4.3 KiB of codes) are fastest at 2 and lose 10-25% at 4.
+static inline int lut_pick_nt(size_t l1d_bytes, size_t tab_block, size_t w_block, int nt_max) {
+    int nt = 1;
+    while (2 * nt <= nt_max && tab_block + 2 * nt * w_block <= l1d_bytes / 4 * 3) { nt *= 2; }
+    return nt;
+}
+
 // Whether one more repacked copy pays for the RAM it takes from plain experts. The copy saves saved_ns per use and is used uses_per_s times a second;
 // to make room, plain experts of displaced_bytes leave the pool, which were hit displaced_hits_per_s times a second and cost displaced_reload_ns to bring
 // back per hit. With free room (nothing displaced) any use pays.
