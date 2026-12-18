@@ -3136,6 +3136,15 @@ static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) 
         ggml_rampool_put_end_fork(src, e, true);
     }
 }
+// a swap's victim rides its upload job (swap_out_victim on the worker, right before the upload overwrites the slot). A job that never uploads (skipped as
+// stale, dropped by a KV-zone take) left the victim with no copy anywhere: W10 Inkling sim-ram 12000 (2026-12-18), 102 slices read from the drive again after a
+// card took them. Every path that discards a job copies its victim out first (the slot still holds its bytes: nothing was written into it)
+static std::atomic<uint64_t> g_vsave[4];   // victims saved by: 0 a skipped job's publish, 1 pool-v2 zone drop, 2 KV zone drop, 3 KV zone drop (lend)
+static void job_victim_save(moe_cache * mc, const upload_job & j, int site) {
+    if (j.victim_e < 0 || j.victim_li < 0) { return; }
+    g_vsave[site].fetch_add(1, std::memory_order_relaxed);
+    swap_out_victim(mc, (size_t) j.victim_li, j.victim_e, j.slot);
+}
 void evict_slot(moe_cache * mc, layer_state & lo, int32_t b) {
     const int32_t v = lo.slot_expert[b];
     if (v < 0) {
@@ -3324,6 +3333,7 @@ bool pv2_take_range(moe_cache * mc, size_t a, size_t b, size_t * n_evict = nullp
         return s < b && s + lo.v2n > a;
     };
     auto drop = [&](const upload_job & j) {
+        job_victim_save(mc, j, 1);
         layer_state & lo = mc->layers[j.layer_idx];
         lo.slot_in_flight[j.slot] = false;
         if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
@@ -4914,6 +4924,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
 void publish_job(moe_cache * mc, const upload_job & j) {
     auto & ls = mc->layers[j.layer_idx];
     if (j.skipped) {
+        job_victim_save(mc, j, 0);
         ls.slot_in_flight[j.slot] = false;
         ls.queued[j.expert]       = 0;
         if (ls.v2u && ls.expert_slot[j.expert] < 0) { pv2_out(mc, ls, j.expert); }   // pool-v2: it never landed, its place goes back to the heap
@@ -7483,6 +7494,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
             return j.layer_idx < mc->layers.size() && mc->layers[j.layer_idx].pcls == want_pcls && !mc->layers[j.layer_idx].v2u && std::binary_search(take.begin(), take.end(), j.slot);
         };
         auto drop_job = [&](const upload_job & j) {
+            job_victim_save(mc, j, 2);
             layer_state & lo = mc->layers[j.layer_idx];
             lo.slot_in_flight[j.slot] = false;
             if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
@@ -10133,6 +10145,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 return j.layer_idx < mc->layers.size() && mc->layers[j.layer_idx].pcls == want_pcls && !mc->layers[j.layer_idx].v2u && j.slot >= blocked && j.slot < need;
             };
             auto drop_job = [&](const upload_job & j) {
+                job_victim_save(mc, j, 3);
                 layer_state & lo = mc->layers[j.layer_idx];
                 lo.slot_in_flight[j.slot] = false;
                 if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
@@ -12429,6 +12442,10 @@ static void rp_log(const char * when) {
                 (unsigned long long) o[1], (unsigned long long) o[2], (unsigned long long) o[3], (unsigned long long) o[4], (unsigned long long) o[5]);
         uint64_t f[4];
         for (int i = 0; i < 4; ++i) { f[i] = g_rpfree_site[i].exchange(0); }
+        uint64_t vs[4];
+        for (int i = 0; i < 4; ++i) { vs[i] = g_vsave[i].exchange(0); }
+        LLAMA_LOG_WARN("rampool: %s: swap victims of jobs that never uploaded, copied out on discard: skipped %llu, pool-v2 zone %llu, KV zone %llu, KV zone (lend) %llu\n", when,
+                (unsigned long long) vs[0], (unsigned long long) vs[1], (unsigned long long) vs[2], (unsigned long long) vs[3]);
         LLAMA_LOG_WARN("rampool: %s: RAM copies freed after an upload, by uploader: worker %llu, JIT %llu, prompt chain %llu, read ahead %llu\n", when,
                 (unsigned long long) f[0], (unsigned long long) f[1], (unsigned long long) f[2], (unsigned long long) f[3]);
         tier_audit(g_cache, when);
@@ -15847,7 +15864,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 const int  gate       = upload_gate_for((int) knobs().gate, j.refill || j.boot, refill_gated);
                 ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
                 const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
-                if (j.victim_e >= 0) { swap_out_victim(mc, (size_t) j.victim_li, j.victim_e, j.slot); }   // the replaced expert card -> RAM, before this upload overwrites it
+                if (j.victim_e >= 0) { swap_out_victim(mc, (size_t) j.victim_li, j.victim_e, j.slot); j.victim_e = -1; }   // the replaced expert card -> RAM, before this upload overwrites it (done: a later skip does not copy again)
                 int64_t t_read = 0;
                 bool nosync_used = false;   // some tensor of this job was queued without a sync: wait for all of them once, after the loop
                 auto rholds = std::make_shared<rp_job_holds>();   // the RAM pool blocks this job's copies read: held until the job's sync (finish)
