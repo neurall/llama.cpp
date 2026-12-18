@@ -5987,7 +5987,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
     { void llama_moe_rows_fork(const llama_model &); llama_moe_rows_fork(model); }   // a row table left in the no-access space: rows from the file (once)
-    { void llama_cpu_rows_hook_fork(void); llama_cpu_rows_hook_fork(); }   // lookup-table rows in the CPU backend's own multiplies (llama-moecache-fork.cpp)
+    { void llama_cpu_rows_hook_fork(const llama_model *, ggml_backend_t, int, bool); llama_cpu_rows_hook_fork(&model, backend_cpu, (int) cparams.n_threads, !cparams.moe_cache); }   // lookup-table rows in the CPU backend's own multiplies (llama-moecache-fork.cpp)
     if (!cparams.moe_cache) { void llama_moe_cpu_pool_fork(const llama_model &); llama_moe_cpu_pool_fork(model); }   // no card: RAM pool + streamed dense (once; llama-moecache-fork.cpp)
     llama_moe_uniq_start(model);   // --moe uniqdump=PATH: the full expert set of every request (llama-moecache-fork.cpp)
     llama_moe_uniq_step((int) batch_inp.tokens.size());

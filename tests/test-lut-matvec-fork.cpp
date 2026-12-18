@@ -514,13 +514,17 @@ CTYPES(DECL)
 // `cpurows VARIANT`: the CPU backend's own MUL_MAT_ID (two experts of one token, each its own input) and MUL_MAT against one column, IQ1_S, 4 threads:
 // first the backend's dots, then with libllama's rows hook (LLAMA_BELL_LUT_VAR=VARIANT). A copy variant keeps the dots until the background copies
 // are made: passes repeat until one took every row from tables; that pass must match the dots.
-void llama_cpu_rows_hook_fork(void);
+void llama_cpu_rows_hook_fork(const struct llama_model *, ggml_backend_t, int, bool);
+int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
 uint64_t llama_cpu_rows_count_fork(void);
 static int cpurows(const char * var) {
+    const bool pick = !strcmp(var, "pick");   // no forced variant: the measured pick (whatever it is, the products must be the dots')
+    // pick: without a state file unless one is named (LLAMA_MOE_STATE=FILE twice: the second run must log "measured (stored)")
+    const bool stateless = pick && !getenv("LLAMA_MOE_STATE");
 #ifdef _WIN32
-    _putenv_s("LLAMA_BELL_LUT_VAR", var);
+    if (!pick) { _putenv_s("LLAMA_BELL_LUT_VAR", var); } else if (stateless) { _putenv_s("LLAMA_MOE_STATE", "0"); }
 #else
-    setenv("LLAMA_BELL_LUT_VAR", var, 1);
+    if (!pick) { setenv("LLAMA_BELL_LUT_VAR", var, 1); } else if (stateless) { setenv("LLAMA_MOE_STATE", "0", 1); }
 #endif
     const int N = 512, M = 128, E = 4;
     ggml_init_params ip = { (size_t) 64 << 20, nullptr, false };
@@ -542,8 +546,18 @@ static int cpurows(const char * var) {
     const int n_out = 3 * M;
     std::vector<float> ref(n_out), got(n_out);
     memcpy(ref.data(), y->data, 2 * M * sizeof(float)); memcpy(ref.data() + 2 * M, yd->data, M * sizeof(float));
-    llama_cpu_rows_hook_fork();
+    llama_cpu_rows_hook_fork(nullptr, nullptr, 0, true);
     bool all = false;
+    if (pick) {   // both shapes' ops measured through a CPU backend of 4 threads; then a pass with the picks (tables or dots)
+        ggml_backend_t be = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+        ggml_tensor * ts[2] = { w, wd };
+        const int n = llama_cpu_rows_measure_fork(be, 4, ts, 2, 2);
+        ggml_backend_free(be);
+        if (stateless && n != 2) { printf("cpu backend rows hook pick: FAILED (%d of 2 shapes measured)\n", n); return 1; }
+        if (llama_cpu_rows_count_fork() != 0) { printf("cpu backend rows hook pick: FAILED (the measurement's rows counted as decode's)\n"); return 1; }
+        for (int pass = 0; pass < 3; ++pass) { ggml_graph_compute_with_ctx(ctx, gf, 4); }
+        all = true;
+    }
     for (int pass = 0; pass < 400 && !all; ++pass) {
         const uint64_t c0 = llama_cpu_rows_count_fork();
         ggml_graph_compute_with_ctx(ctx, gf, 4);
