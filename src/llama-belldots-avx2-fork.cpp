@@ -38,6 +38,8 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
 
 #if defined(__AVX2__) && (defined(__GNUC__) || defined(__clang__))
 #include <cpuid.h>
+#include <cstdlib>
+#include <initializer_list>
 
 // cpuid itself: __builtin_cpu_supports needs compiler-rt's __cpu_model, which the Windows release link (clang, -nostdlib) does not bring
 static bool bell_cpu_avx2_fma_f16c() {
@@ -87,22 +89,45 @@ static void lut1m_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut1
 // 32 rows a call with prefetch (640 x 2560, one thread: 38.1 us against 103.6 for the pool dot, 43.4 for 64 rows a call)
 static void lut1m_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut1m_dot<1, true>((const lut1m_block *) w, nb, (const block_q8_K *) q, tab, out); }
 
-// a codebook type: config C, NT batches of 32 rows a call and PF (prefetch of the next block's codes) as timed (kernel-gains.md)
-#define BELL_LUTC(name, BLK, NT, PF, rp, ...) \
+// L1 data cache of this core in bytes: cpuid leaf 4 (Intel) or 0x8000001D (AMD), sub-leaf 0; 32 KiB when neither answers
+static size_t bell_l1d_bytes() {
+    for (unsigned leaf : { 4u, 0x8000001Du }) {
+        unsigned a, b, c, d;
+        if (__get_cpuid_count(leaf, 0, &a, &b, &c, &d) && (a & 31) == 1) {   // type 1: a data cache
+            return (size_t) ((b >> 22) + 1) * (((b >> 12) & 0x3FF) + 1) * ((b & 0xFFF) + 1) * ((size_t) c + 1);
+        }
+    }
+    return 32768;
+}
+// batches of 32 rows a call for a codebook kernel on this CPU (lut_pick_nt); LLAMA_BELL_LUT_NT=1|2|4 fixes it for a sweep
+static int bell_lut_nt(size_t tab_block, size_t w_block) {
+    static const size_t l1d = bell_l1d_bytes();
+    const char * e = getenv("LLAMA_BELL_LUT_NT");
+    const int f = e ? atoi(e) : 0;
+    return f == 1 || f == 2 || f == 4 ? f : lut_pick_nt(l1d, tab_block, w_block, 4);
+}
+
+// a codebook type: config C and PF (prefetch of the next block's codes) as timed (kernel-gains.md); the rows a call come from the L1 data cache size
+#define BELL_LUTC(name, BLK, PF, rp, ...) \
     static void name##_repack(const void * rows, int row_blocks, void * out) { rp<__VA_ARGS__>((const BLK *) rows, row_blocks, (lutc_block<__VA_ARGS__> *) out); } \
     static void name##_tables(const void * q, int b0, int b1, uint8_t * tab) { lutc_tables<__VA_ARGS__>((const block_q8_K *) q, b0, b1, tab); } \
-    static void name##_dot(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, NT, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
-    static const llama_bell_lut name = { name##_repack, name##_tables, name##_dot, lutc_tab_bytes<__VA_ARGS__>, sizeof(lutc_block<__VA_ARGS__>), 32 * NT };
+    static void name##_dot1(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, 1, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
+    static void name##_dot2(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, 2, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
+    static void name##_dot4(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lutc_dot<__VA_ARGS__, 4, PF>((const lutc_block<__VA_ARGS__> *) w, nb, (const block_q8_K *) q, tab, out); } \
+    static llama_bell_lut name() { \
+        const int nt = bell_lut_nt(lutc_tab_bytes<__VA_ARGS__>, sizeof(lutc_block<__VA_ARGS__>)); \
+        return { name##_repack, name##_tables, nt == 4 ? name##_dot4 : nt == 2 ? name##_dot2 : name##_dot1, lutc_tab_bytes<__VA_ARGS__>, sizeof(lutc_block<__VA_ARGS__>), 32 * nt }; \
+    }
 // Q3_K: two-part products, 64 rows a call (640 x 2560, one thread: 52.3 us against 62.4 for the pool dot, 53.9 for 32 rows a call)
-BELL_LUTC(lutc_pick_q3_K, block_q3_K, 2, false, lutc_repack_q3_K, lutc_q3k<5, 2, 8, 8, false>)
+BELL_LUTC(lutc_pick_q3_K, block_q3_K, false, lutc_repack_q3_K, lutc_q3k<5, 2, 8, 8, false>)
 // IQ3_XXS: three 4-bit parts, 64 rows a call, prefetch (640 x 2560, one thread: 65.9 us against 145.5 for the pool dot)
-BELL_LUTC(lutc_pick_iq3_xxs, block_iq3_xxs, 2, true, lutc_repack_iq3_xxs, lutc_iq3xxs<4, 3, 16, 8, false>)
+BELL_LUTC(lutc_pick_iq3_xxs, block_iq3_xxs, true, lutc_repack_iq3_xxs, lutc_iq3xxs<4, 3, 16, 8, false>)
 // IQ2_XXS: 5-bit parts, 64 rows a call, prefetch (640 x 2560, one thread: 71.3 us against 91.6 for the pool dot)
-BELL_LUTC(lutc_pick_iq2_xxs, block_iq2_xxs, 2, true, lutc_repack_iq2_xxs, lutc_iq2<8, 5, 3, 8, 16, false>)
+BELL_LUTC(lutc_pick_iq2_xxs, block_iq2_xxs, true, lutc_repack_iq2_xxs, lutc_iq2<8, 5, 3, 8, 16, false>)
 // IQ2_XS: 5-bit parts, 32 rows a call (640 x 2560, one thread: 72.5 us against 99.4 for the pool dot)
-BELL_LUTC(lutc_pick_iq2_xs, block_iq2_xs, 1, false, lutc_repack_iq2_xs, lutc_iq2<16, 5, 3, 8, 16, false>)
+BELL_LUTC(lutc_pick_iq2_xs, block_iq2_xs, false, lutc_repack_iq2_xs, lutc_iq2<16, 5, 3, 8, 16, false>)
 // IQ2_S: 5-bit parts, 32 rows a call (640 x 2560, one thread: 73.7 us against 100.2 for the pool dot)
-BELL_LUTC(lutc_pick_iq2_s, block_iq2_s, 1, false, lutc_repack_iq2_s, lutc_iq2<16, 5, 3, 8, 16, false>)
+BELL_LUTC(lutc_pick_iq2_s, block_iq2_s, false, lutc_repack_iq2_s, lutc_iq2<16, 5, 3, 8, 16, false>)
 //LUTC_PICKS
 
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
@@ -113,11 +138,11 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
     switch (type) {
         case GGML_TYPE_IQ1_S: *lut = { lut1_repack_v, lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block), 32 }; return true;
         case GGML_TYPE_IQ3_S: *lut = { lut3_repack_v, lut3_tables_v, lut3_dot64_v, 48 * 256, sizeof(lut3_block), 64 }; return true;
-        case GGML_TYPE_Q3_K:  *lut = lutc_pick_q3_K; return true;
-        case GGML_TYPE_IQ3_XXS: *lut = lutc_pick_iq3_xxs; return true;
-        case GGML_TYPE_IQ2_XXS: *lut = lutc_pick_iq2_xxs; return true;
-        case GGML_TYPE_IQ2_XS: *lut = lutc_pick_iq2_xs; return true;
-        case GGML_TYPE_IQ2_S: *lut = lutc_pick_iq2_s; return true;
+        case GGML_TYPE_Q3_K:  *lut = lutc_pick_q3_K(); return true;
+        case GGML_TYPE_IQ3_XXS: *lut = lutc_pick_iq3_xxs(); return true;
+        case GGML_TYPE_IQ2_XXS: *lut = lutc_pick_iq2_xxs(); return true;
+        case GGML_TYPE_IQ2_XS: *lut = lutc_pick_iq2_xs(); return true;
+        case GGML_TYPE_IQ2_S: *lut = lutc_pick_iq2_s(); return true;
         case GGML_TYPE_IQ1_M: *lut = { lut1m_repack_v, lut1m_tables_v, lut1m_dot32_v, lut1m_tab_bytes, sizeof(lut1m_block), 32 }; return true;
         default:              return false;
     }
