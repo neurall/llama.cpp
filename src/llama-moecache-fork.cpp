@@ -25269,8 +25269,8 @@ static bool bell_dots_on() {
     static const bool on = !getenv("LLAMA_BELL_DOTS") || atoi(getenv("LLAMA_BELL_DOTS")) != 0;
     return on;
 }
-// LLAMA_BELL_LUT=1 (off by default until model runs confirm it): the bell pool's IQ1_S up / gate rows from lookup tables (llama-belldots-avx2-fork.cpp,
-// ggml/src/ggml-cpu/lut-matvec-fork.h): one thread, 640 rows of 2560, 26.6 us against 128 us for the dot of each row. A matrix is repacked at its first
+// LLAMA_BELL_LUT=1 (off by default until model runs confirm it): the bell pool's IQ1_S and IQ3_S up / gate rows from lookup tables (llama-belldots-avx2-fork.cpp,
+// ggml/src/ggml-cpu/lut-matvec-fork.h): one thread, 640 rows of 2560, IQ1_S 26.6 us and IQ3_S 70.7 us against 128 us for the dot of each row. A matrix is repacked at its first
 // use here and the copy is kept, up to LLAMA_BELL_LUT_MB (default 512) in all.
 // shortcut: copies live on the heap, are made on the calling thread and never leave; upgrade to a repack area of the RAM pool with its own eviction.
 struct llama_bell_lut {

@@ -67,6 +67,82 @@ static void quant_q8_K(const float * x, void * vy, int64_t n) {
 }
 static void lut1_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut1_tables((const block_q8_K *) q, b0, b1, tab); }
 static void lut1_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut1_dot32((const lut1_block *) w, nb, (const block_q8_K *) q, tab, out); }
+// IQ3_S: ggml's reference dot
+static void dot_iq3_s_ref(int n, float * s, size_t, const void * vx, size_t, const void * vy, size_t, int) {
+    const block_iq3_s * x = (const block_iq3_s *) vx;
+    const block_q8_K * y = (const block_q8_K *) vy;
+    float sumf = 0;
+    for (int i = 0; i < n / QK_K; ++i) {
+        int bsum = 0;
+        for (int ib = 0; ib < 8; ++ib) {
+            const int ls = 2 * ((x[i].scales[ib / 2] >> (4 * (ib % 2))) & 15) + 1;
+            int sumi = 0;
+            for (int k = 32 * ib; k < 32 * ib + 32; ++k) {
+                const int gi = x[i].qs[k / 4] | (((x[i].qh[k / 32] >> ((k / 4) % 8)) & 1) << 8);
+                const int mag = (iq3s_grid[gi] >> (8 * (k % 4))) & 255;
+                sumi += mag * y[i].qs[k] * ((x[i].signs[k / 8] >> (k % 8)) & 1 ? -1 : 1);
+            }
+            bsum += sumi * ls;
+        }
+        sumf += _cvtsh_ss(x[i].d) * y[i].d * bsum;
+    }
+    *s = sumf;
+}
+static void lut3_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut3_tables((const block_q8_K *) q, b0, b1, tab); }
+static void lut3_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut3_dot32((const lut3_block *) w, nb, (const block_q8_K *) q, tab, out); }
+
+// 3 picks over 2 tokens, 64 rows of 512, up and gate of block type B: the layer with dots is the reference. Tables for up and gate, for up only, and
+// one pick without a repacked copy of up (the layer keeps its up dots)
+template <typename B, typename P>
+static void lut_layer_case(bellpool_dot_t ref_dot, void (*repack)(const B *, int, P *), const bellpool_lut & lut) {
+    const int n_embd = 512, n_ff = 64, n = 3, nb = n_embd / QK_K;
+    std::mt19937 rng(7);
+    std::vector<float> x((size_t) 2 * n_embd), wd((size_t) n_embd * n_ff);
+    for (float & v : x) { v = (float) ((int) (rng() % 2001) - 1000) * 1e-3f; }
+    for (float & v : wd) { v = (float) ((int) (rng() % 2001) - 1000) * 1e-4f; }
+    std::vector<std::vector<B>> wu(n), wg(n);
+    std::vector<std::vector<P>> pu(n), pg(n);
+    for (int e = 0; e < n; ++e) {
+        for (auto * w : { &wu[e], &wg[e] }) {
+            w->resize((size_t) n_ff * nb);
+            for (size_t i = 0; i < w->size() * sizeof(B); ++i) { ((uint8_t *) w->data())[i] = (uint8_t) rng(); }
+            for (auto & b : *w) { b.d = _cvtss_sh(0.01f + 1e-4f * (float) (rng() % 100), 0); }
+        }
+        pu[e].resize((size_t) (n_ff / 32) * nb); pg[e].resize((size_t) (n_ff / 32) * nb);
+        for (int b = 0; b < n_ff / 32; ++b) {
+            repack(&wu[e][(size_t) b * 32 * nb], nb, &pu[e][(size_t) b * nb]);
+            repack(&wg[e][(size_t) b * 32 * nb], nb, &pg[e][(size_t) b * nb]);
+        }
+    }
+    for (int workers : { 1, 4 }) {
+        bellpool pool(workers);
+        std::vector<std::vector<float>> o_ref(n, std::vector<float>(n_embd)), o(n, std::vector<float>(n_embd));
+        bellpool_layer L; L.n_embd = n_embd; L.n_ff = n_ff; L.n = n; L.x = x.data(); L.n_x = 2;
+        L.up = L.gate = { ref_dot, quant_q8_K, (size_t) nb * sizeof(block_q8_K), (size_t) nb * sizeof(B) };
+        L.down = { dot_f32, nullptr, (size_t) n_ff * 4, (size_t) n_ff * 4 };
+        for (int e = 0; e < n; ++e) {
+            L.w_up[e] = (const char *) wu[e].data(); L.w_gate[e] = (const char *) wg[e].data(); L.w_down[e] = (const char *) wd.data();
+            L.out[e] = o_ref[e].data(); L.xi[e] = (uint8_t) (e % 2);
+        }
+        pool.run(L);   // dots
+        float mag = 0;
+        for (int e = 0; e < n; ++e) { for (float v : o_ref[e]) { mag = std::max(mag, std::fabs(v)); } }
+        assert(mag > 0);
+        for (int mode = 0; mode < 3; ++mode) {
+            L.lut_up = lut; L.lut_gate = mode == 1 ? bellpool_lut() : lut;
+            for (int e = 0; e < n; ++e) {
+                L.p_up[e] = mode == 2 && e == 1 ? nullptr : (const char *) pu[e].data();
+                L.p_gate[e] = mode == 1 ? nullptr : (const char *) pg[e].data();
+                L.out[e] = o[e].data();
+                std::fill(o[e].begin(), o[e].end(), -7.0f);
+            }
+            pool.run(L);
+            float worst = 0;
+            for (int e = 0; e < n; ++e) { for (int r = 0; r < n_embd; ++r) { worst = std::max(worst, std::fabs(o[e][r] - o_ref[e][r])); } }
+            assert(worst <= 2e-5f * mag);   // the same integers, another order of the float sums over blocks
+        }
+    }
+}
 #endif
 
 int main() {
@@ -346,58 +422,9 @@ int main() {
         for (int e = 0; e < n; ++e) { for (float v : o[e]) { assert(std::fabs(v - (float) (n_ff * 0.01 * (0.01 * n_embd * 0.1) / (1.0 + std::exp(-(0.01 * n_embd * 0.1))) * (0.01 * n_embd * 0.1))) < 1e-4f); } }
     }
 #if defined(__AVX2__)
-    {   // lookup-table rows: IQ1_S up and gate of 3 picks over 2 tokens, 64 rows of 512; the same layer with dots is the reference. A layer where one
-        // pick has no repacked copy keeps its dots, and so does one whose gate has none while up has them all (mixed batch)
-        const int n_embd = 512, n_ff = 64, n = 3, nb = n_embd / QK_K;
-        std::mt19937 rng(7);
-        std::vector<float> x((size_t) 2 * n_embd), wd((size_t) n_embd * n_ff);
-        for (float & v : x) { v = (float) ((int) (rng() % 2001) - 1000) * 1e-3f; }
-        for (float & v : wd) { v = (float) ((int) (rng() % 2001) - 1000) * 1e-4f; }
-        std::vector<std::vector<block_iq1_s>> wu(n), wg(n);
-        std::vector<std::vector<lut1_block>> pu(n), pg(n);
-        for (int e = 0; e < n; ++e) {
-            for (auto * w : { &wu[e], &wg[e] }) {
-                w->resize((size_t) n_ff * nb);
-                for (size_t i = 0; i < w->size() * sizeof(block_iq1_s); ++i) { ((uint8_t *) w->data())[i] = (uint8_t) rng(); }
-                for (auto & b : *w) { b.d = _cvtss_sh(0.01f + 1e-4f * (float) (rng() % 100), 0); }
-            }
-            pu[e].resize((size_t) (n_ff / 32) * nb); pg[e].resize((size_t) (n_ff / 32) * nb);
-            for (int b = 0; b < n_ff / 32; ++b) {
-                lut1_repack(&wu[e][(size_t) b * 32 * nb], nb, &pu[e][(size_t) b * nb]);
-                lut1_repack(&wg[e][(size_t) b * 32 * nb], nb, &pg[e][(size_t) b * nb]);
-            }
-        }
-        for (int workers : { 1, 4 }) {
-            bellpool pool(workers);
-            std::vector<std::vector<float>> o_ref(n, std::vector<float>(n_embd)), o(n, std::vector<float>(n_embd));
-            bellpool_layer L; L.n_embd = n_embd; L.n_ff = n_ff; L.n = n; L.x = x.data(); L.n_x = 2;
-            L.up = L.gate = { dot_iq1_s_ref, quant_q8_K, (size_t) nb * sizeof(block_q8_K), (size_t) nb * sizeof(block_iq1_s) };
-            L.down = { dot_f32, nullptr, (size_t) n_ff * 4, (size_t) n_ff * 4 };
-            for (int e = 0; e < n; ++e) {
-                L.w_up[e] = (const char *) wu[e].data(); L.w_gate[e] = (const char *) wg[e].data(); L.w_down[e] = (const char *) wd.data();
-                L.out[e] = o_ref[e].data(); L.xi[e] = (uint8_t) (e % 2);
-            }
-            pool.run(L);   // dots
-            float mag = 0;
-            for (int e = 0; e < n; ++e) { for (float v : o_ref[e]) { mag = std::max(mag, std::fabs(v)); } }
-            assert(mag > 0);
-            const bellpool_lut lut = { lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block) };
-            for (int mode = 0; mode < 3; ++mode) {   // 0: up and gate from tables; 1: only up; 2: pick 1 has no copy of up
-                L.lut_up = lut; L.lut_gate = mode == 1 ? bellpool_lut() : lut;
-                for (int e = 0; e < n; ++e) {
-                    L.p_up[e] = mode == 2 && e == 1 ? nullptr : (const char *) pu[e].data();
-                    L.p_gate[e] = mode == 1 ? nullptr : (const char *) pg[e].data();
-                    L.out[e] = o[e].data();
-                    std::fill(o[e].begin(), o[e].end(), -7.0f);
-                }
-                pool.run(L);
-                float worst = 0;
-                for (int e = 0; e < n; ++e) { for (int r = 0; r < n_embd; ++r) { worst = std::max(worst, std::fabs(o[e][r] - o_ref[e][r])); } }
-                assert(worst <= 2e-5f * mag);   // the same integers, another order of the float sums over blocks
-            }
-        }
-    }
+    lut_layer_case<block_iq1_s, lut1_block>(dot_iq1_s_ref, lut1_repack, { lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block) });
+    lut_layer_case<block_iq3_s, lut3_block>(dot_iq3_s_ref, lut3_repack, { lut3_tables_v, lut3_dot32_v, 48 * 256, sizeof(lut3_block) });
 #endif
-    printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU, per-expert scales, several tokens an exchange, IQ1_S rows from lookup tables\n");
+    printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU, per-expert scales, several tokens an exchange, IQ1_S and IQ3_S rows from lookup tables\n");
     return 0;
 }
