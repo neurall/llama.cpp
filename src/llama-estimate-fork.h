@@ -450,8 +450,9 @@ struct kernel_ab {
     bool dots() const { return verdict < 0 || (sampling() && ts.now() == 1); }   // the next token's arm: true = the dots whatever the pick says
     void abort() { if (verdict == 0) { started = false; } }                      // the samples are void (the thread count changed under them)
     void resume() { if (sampling()) { ts.resume(); } }                           // a prompt call passed: an answer's first tokens are no samples
-    // t: the time of the token that ran on dots()'s arm; table_rows: the rows it computed from tables. True when the verdict fell now (ts.last_* for the log)
-    bool feed(double t, uint64_t table_rows) {
+    // t: the time of the token that ran on dots()'s arm; table_rows: the rows it computed from tables; x, u: its CPU and upload MiB (the expert cache's
+    // counters, as the thread search's). True when the verdict fell now (ts.last_* for the log)
+    bool feed(double t, uint64_t table_rows, double x = 0.0, double u = 0.0) {
         if (verdict != 0) { return false; }
         if (!started) {
             if (table_rows == 0) { return false; }
@@ -462,7 +463,7 @@ struct kernel_ab {
             return false;
         }
         if (ts.warm == 0 && ts.now() == 2 && table_rows == 0) { started = false; return false; }
-        if (!ts.feed(t)) { return false; }
+        if (!ts.feed(t, x, u)) { return false; }
         verdict = ts.won ? 1 : std::fabs(ts.last_d) > ts.z * ts.last_se ? -1 : -2;
         return true;
     }

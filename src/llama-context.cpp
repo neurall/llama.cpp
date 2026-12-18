@@ -250,7 +250,7 @@ void llama_moe_cache_threads_searching_fork(bool on);
 void llama_moe_cache_decode_team_fork(int n_threads);   // src/llama-moecache-fork.cpp: a decode team that spins beside the bell pool (src/llama-bellsize-fork.h)
 int  llama_cpu_allowed_count_fork();                          // src/llama-moecache-fork.cpp: the CPUs this process may run on
 static int64_t g_thr_cpu_bytes = -1, g_thr_up_bytes = -1;   // the decode thread search's byte baseline; a prompt call resets it (thread_tune_feed_batch)
-bool llama_kernel_ab_feed_fork(int64_t dt_us);        // a decode token's time: the lookup tables' A/B against the dots (llama-moecache-fork.cpp); -1 voids its samples, -2: a prompt call passed
+bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib = 0.0, double u_mib = 0.0);        // a decode token's time: the lookup tables' A/B against the dots (llama-moecache-fork.cpp); -1 voids its samples, -2: a prompt call passed
 void llama_moe_cache_split_feed_fork(int64_t dt_us);   // a decode token's time: the CPU/GPU split's A/B (llama-moecache-fork.cpp); < 0 voids its samples   // a refused pass: its path's ceiling, the retry size
 extern "C" void ggml_backend_sched_upload_add_fork(ggml_backend_dev_t dev, uint64_t n);   // ggml-backend.cpp: bytes a card received from host memory (pass statistics)
 extern "C" void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
@@ -3883,6 +3883,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
                     ts.won ? "take it" : decided ? "keep (it is slower)" : "keep (undecided)");
             thread_walk_note(g_thr_walk, ts.last_nb, ts.last_nc, ts.won ? '+' : decided ? '-' : '=');
             tp.step(ts.won);
+            if (ts.won) { llama_kernel_ab_feed_fork(-1); }   // its pairs ran on the old count
         }
         if (ts.settled()) {
             const std::string why = tp.settled() ? "settled (from the computed start or the stored count: the half, the count between, then above; at most 12 tokens an answer, decided at the same CPU and upload work)"
@@ -3898,7 +3899,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
     }
     {   // settled: stay, and watch. Windows of 64 tokens; one 10% slower than the best at comparable CPU and upload work, twice in a row, means the box changed (other load):
         // search again from the default. A new request starts its own baseline (its context and expert mix are its own)
-        if (refilling || !llama_kernel_ab_feed_fork(dt_us)) { llama_moe_cache_split_feed_fork(dt_us); }   // the lookup tables' A/B first; the CPU/GPU split's A/B runs on settled thread counts only: two searches at once confound each other
+        if (refilling || !llama_kernel_ab_feed_fork(dt_us, x_mib, u_mib)) { llama_moe_cache_split_feed_fork(dt_us); }   // the lookup tables' A/B first; the CPU/GPU split's A/B runs on settled thread counts only: two searches at once confound each other
         if (fresh) { dw.reset(); return; }
         if (dw.feed((double) dt_us, x_mib + u_mib, tune_drift_held(refilling, llama_moe_cache_tuning_fork()))) {
             LLAMA_LOG_WARN("%s: thread search again: 64 tokens at %.2f ms/token against %.2f settled, at comparable CPU and upload work\n", __func__, dw.last_m/1000.0, dw.last_best/1000.0);

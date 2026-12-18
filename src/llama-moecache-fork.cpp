@@ -26043,25 +26043,28 @@ uint64_t llama_cpu_rows_count_fork(void) { return g_cpu_rows_tab.load(); }
 // called from llama_context::thread_tune_feed once the thread count is settled. dt_us -1: the samples are void (the thread search starts again), -2: a prompt
 // call passed. True while it samples (the CPU/GPU split's A/B waits: two comparisons at once confound each other). LLAMA_BELL_AB=0: no A/B, the pick stays;
 // a forced variant (LLAMA_BELL_LUT_VAR) is never compared.
-bool llama_kernel_ab_feed_fork(int64_t dt_us);
-bool llama_kernel_ab_feed_fork(int64_t dt_us) {
+// x_mib, u_mib: the token's CPU and upload work (the cache's byte counters), 0 without them.
+bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
+bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib) {
     static const bool on = !getenv("LLAMA_BELL_AB") || atoi(getenv("LLAMA_BELL_AB")) != 0;
     if (!on || bell_pick_forced() != -2) { return false; }
     static kernel_ab ab;
-    static uint64_t rows_seen = 0, repacks0 = 0;
+    static uint64_t rows_seen = 0, repacks0 = 0, waits0 = 0;
     uint64_t rows = g_cpu_rows_tab.load(std::memory_order_relaxed);
     for (int t = 0; t < GGML_TYPE_COUNT; ++t) { rows += g_bell_rows[t][0].load(std::memory_order_relaxed); }
     const bool was = ab.sampling();
     if (dt_us == -1) { ab.abort(); } else if (dt_us == -2) { ab.resume(); }
-    else if (ab.feed((double) dt_us, rows - rows_seen)) {
+    else if (ab.feed((double) dt_us, rows - rows_seen, x_mib, u_mib)) {
+        llama_moe_cache_split_feed_fork(-1);   // the split's open comparison ran before this one: void
         const thread_search & ts = ab.ts;
         LLAMA_LOG_WARN("moe-cache: kernel A/B in decode: lookup tables %.2f ms/token vs dots %.2f ms/token; at the same trend the tables %+.2f +- %.2f ms/token over %d pairs "
-                "(%llu table copies made meanwhile) -> %s (LLAMA_BELL_AB=0: no A/B, LLAMA_BELL_LUT_VAR forces a variant)\n",
+                "(meanwhile %llu table copies made, %llu matrix uses kept their dots for want of a copy) -> %s (LLAMA_BELL_AB=0: no A/B, LLAMA_BELL_LUT_VAR forces a variant)\n",
                 ts.last_c / 1e3, ts.last_b / 1e3, ts.last_d / 1e3, ts.last_se / 1e3, ts.last_pairs, (unsigned long long) (g_bell_lut_n_repack.load() - repacks0),
-                ab.verdict == 1 ? "the tables stay" : ab.verdict == -1 ? "the dots for this process: the tables lost" : "the dots for this process: undecided, the tables did not prove quicker");
+                (unsigned long long) (g_bell_lut_n_wait.load() - waits0), ab.verdict == 1 ? "the tables stay" : ab.verdict == -1 ? "the dots for this process: the tables lost" : "the dots for this process: undecided, the tables did not prove quicker");
     }
     if (!was && ab.sampling()) {
-        repacks0 = g_bell_lut_n_repack.load();
+        repacks0 = g_bell_lut_n_repack.load(); waits0 = g_bell_lut_n_wait.load();
+        llama_moe_cache_split_feed_fork(-1);
         LLAMA_LOG_WARN("moe-cache: kernel A/B in decode: decode tokens alternate the picked lookup tables with the dots from here\n");
     }
     rows_seen = rows;

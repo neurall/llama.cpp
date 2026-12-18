@@ -517,7 +517,7 @@ CTYPES(DECL)
 void llama_cpu_rows_hook_fork(const struct llama_model *, ggml_backend_t, int, bool);
 int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
 uint64_t llama_cpu_rows_count_fork(void);
-bool llama_kernel_ab_feed_fork(int64_t dt_us);
+bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
 static int cpurows(const char * var) {
     const bool ab = !strcmp(var, "ab");       // the pick, then the in-decode A/B fed with made-up token times: tables twice the dots' must end on the dots
     const bool pick = ab || !strcmp(var, "pick");   // no forced variant: the measured pick (whatever it is, the products must be the dots')
@@ -561,13 +561,13 @@ static int cpurows(const char * var) {
         all = true;
         if (ab) {   // a pass is a token: its time is made up from the arm it ran on (rows from tables or not)
             uint64_t c0 = llama_cpu_rows_count_fork();
-            if (c0 == 0) { printf("cpu backend rows hook ab: NOT EXERCISED (the measured pick is the dots for both shapes)\n"); return 0; }
+            if (c0 == 0) { printf("cpu backend rows hook ab: NOT EXERCISED (the measured pick is the dots for both shapes: run again)\n"); return 2; }
             int tab = 0, dots = 0;
             for (int tok = 0; tok < 40; ++tok) {
                 ggml_graph_compute_with_ctx(ctx, gf, 4);
                 const uint64_t c = llama_cpu_rows_count_fork();
                 (c != c0 ? tab : dots)++;
-                llama_kernel_ab_feed_fork(c != c0 ? 20000 + tok : 10000 + tok);
+                llama_kernel_ab_feed_fork(c != c0 ? 20000 + tok : 10000 + tok, 0.0, 0.0);
                 c0 = c;
             }
             for (int tok = 0; tok < 3; ++tok) { ggml_graph_compute_with_ctx(ctx, gf, 4); }
