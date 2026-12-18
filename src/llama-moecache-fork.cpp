@@ -25314,6 +25314,7 @@ struct llama_bell_lut {
     int rows;
 };
 extern "C" bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
+extern "C" bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut);
 // A matrix's copy is made by one background thread (bell_lut_worker) from a snapshot of its rows, never on the calling thread: a first-use repack in a
 // token's time cost OLMoE iq1_s with 99.9% card hits 37% of its decode speed (each rare miss was a new expert: 525 -> 326 o/s). Until the copy is
 // ready a matrix keeps its dots. When a copy is due: lut_repack_due, with the repack time and the time a use saves measured per type and shape on the
@@ -25322,7 +25323,7 @@ struct bell_lut_copy { std::vector<char> bytes; char head[64] = {}; uint64_t use
 struct bell_lut_meas { int state = 0; double saved_ns = 0, repack_ns = 0; };   // state: 0 nothing, 1 the measuring job is queued, 2 measured
 struct bell_lut_job {
     std::pair<const ggml_tensor *, int> key; std::vector<char> src; int type = 0, n_rows = 0, n_in = 0; size_t w_row = 0, need = 0;
-    llama_bell_lut lut = {}; bellpool_type ty; bool measure = false;
+    llama_bell_lut lut = {}; bellpool_type ty; bool measure = false, keep = false;   // keep: the kernel pick measured the tables quicker, whatever this thread's timing says
 };
 struct bell_lut_state {
     std::mutex mtx; std::condition_variable cv;
@@ -25370,23 +25371,25 @@ static void bell_lut_worker() {
         bell_lut_meas & m = S.meas[std::make_tuple(j.type, j.n_in, j.n_rows)];
         if (j.measure) {
             m.state = 2; m.repack_ns = repack_ns; m.saved_ns = dot_ns < 1e30 ? dot_ns - lut_ns : 0.0;
-            LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s %d rows of %d: lookup tables %.1f us a matrix, dots %.1f us, repack %.2f ms (background thread): %s\n",
+            LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s %d rows of %d: lookup tables %.1f us a matrix, dots %.1f us, repack %.2f ms (background thread, one thread): %s\n",
                     ggml_type_name((ggml_type) j.type), j.n_rows, j.n_in, lut_ns / 1e3, dot_ns / 1e3, repack_ns / 1e6,
-                    m.saved_ns > 0 ? "a matrix gets its tables once its uses paid the repack" : "the dots stay");
+                    m.saved_ns > 0 ? "one thread: tables quicker" : "one thread: dots quicker");
         }
         auto it = S.copies.find(j.key);
         if (it == S.copies.end()) { S.total -= j.need; continue; }
         it->second.pending = false;
-        if (m.saved_ns > 0) { it->second.bytes = std::move(out); memcpy(it->second.head, j.src.data(), 64); } else { S.total -= j.need; }
+        if (m.saved_ns > 0 || j.keep) { it->second.bytes = std::move(out); memcpy(it->second.head, j.src.data(), 64); } else { S.total -= j.need; }
     }
 }
 // the repacked copy of expert `expert` of tensor t (n_rows rows of n_in weights at `rows`, w_row bytes a row), or nullptr (the dots); `out`: its kernels.
 // ty: the type's dot and input quantizer (for the worker's timing)
-static const char * bell_lut_get(const ggml_tensor * t, int expert, const char * rows, int n_rows, int n_in, size_t w_row, const bellpool_type & ty, bellpool_lut & out) {
+// var / pick_saved_ns: the kernel pick for this layer call (bell_pick_get): LUT_PICK_DOTS = the dots, no copy; a variant = its dot32 and rows, the copy due
+// by the time the pick measured a use saves (all pool threads); -2: no pick (LLAMA_BELL_PICK=0), the starting value and the worker's one-thread timing decide
+static const char * bell_lut_get(const ggml_tensor * t, int expert, const char * rows, int n_rows, int n_in, size_t w_row, const bellpool_type & ty, bellpool_lut & out, int var, double pick_saved_ns) {
     static const bool on = !getenv("LLAMA_BELL_LUT") || atoi(getenv("LLAMA_BELL_LUT")) != 0;   // on by default, LLAMA_BELL_LUT=0 turns it off
     out = bellpool_lut();
     llama_bell_lut lut;
-    if (!on || !rows || n_rows % 32 != 0 || n_in % 256 != 0 || w_row < 64 || !llama_bell_lut_fork((int) t->type, &lut) || n_rows % lut.rows != 0) { return nullptr; }
+    if (!on || var == LUT_PICK_DOTS || !rows || n_rows % 32 != 0 || n_in % 256 != 0 || w_row < 64 || !llama_bell_lut_var_fork((int) t->type, var, &lut) || n_rows % lut.rows != 0) { return nullptr; }
     static const size_t cap = (size_t) (getenv("LLAMA_BELL_LUT_MB") ? std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) : 512) << 20;
     static bool said = false, full = false;
     const int nb = n_in / 256;
@@ -25403,7 +25406,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     if (!c.bytes.empty()) { S.total -= c.bytes.size(); c.bytes = std::vector<char>(); c.uses = 0; }   // another model's tensor at this address
     c.uses++;
     bell_lut_meas & m = S.meas[std::make_tuple((int) t->type, n_in, n_rows)];
-    if (m.state == 1 || !lut_repack_due(c.uses, m.state == 2, m.saved_ns, m.repack_ns, (int) S.jobs.size() + S.busy)) { return nullptr; }
+    if (m.state == 1 || !lut_repack_due(c.uses, m.state == 2, var >= 0 ? pick_saved_ns : m.saved_ns, m.repack_ns, (int) S.jobs.size() + S.busy)) { return nullptr; }
     if (S.total + need > cap) {
         if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies reached LLAMA_BELL_LUT_MB = %zu MiB, further experts keep their dots\n", cap >> 20); }
         return nullptr;
@@ -25412,7 +25415,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     S.total += need; c.pending = true;
     bell_lut_job j;
     j.key = { t, expert }; j.src.assign(rows, rows + (size_t) n_rows * w_row); j.type = (int) t->type; j.n_rows = n_rows; j.n_in = n_in; j.w_row = w_row; j.need = need;
-    j.lut = lut; j.ty = ty; j.measure = m.state == 0;
+    j.lut = lut; j.ty = ty; j.measure = m.state == 0; j.keep = var >= 0;
     if (m.state == 0) { m.state = 1; }
     S.jobs.push_back(std::move(j));
     if (!S.worker) { S.worker = true; std::thread(bell_lut_worker).detach(); }
@@ -25683,6 +25686,247 @@ static void bell_pool_obs(bell_chain & c) {
 }
 static bool bell_obs_first() { static const bool on = [] { const char * e = moe_opt("bell-obs-first"); return e && atoi(e) != 0; }(); return on; }
 
+// ---- kernel pick, measured per machine + types + shape (user 2026-12-18: "pick measured per machine is must") ----
+// Which kernel computes a layer call's up / gate rows: one of the six table variants (32 / 64 / 128 rows a call x prefetch) or a dot per row. Measured
+// through the pool itself (bellpool::run on a layer of real expert matrices, every pool thread at work, the table build and the wake in the time), for
+// 1, 2, 4 .. top-k picks a call, other experts in every run so the weights come from RAM as in decode (one matrix timed again and again stays in cache
+// and hides the copy's extra bytes). At the chain's first call: the warm-up decode every tool runs before its first request. Stored in the state
+// file's [machine] section per CPU, types, shape, pool threads and build; a later start reads it. Before the measurement the estimate
+// (lut_pick_estimated) names its pick and the log says how far off it was.
+// LLAMA_BELL_PICK=0: none (the starting variant, tables wherever the repack thread's one-thread timing says); =est: the estimate decides; =measure: measured again.
+// The estimate's inputs, all of this machine and start: compute ns of the dots and of each variant (this thread, an expert in cache), the table build ns,
+// the copy's and the weights' bytes (block sizes of the kernels), pool threads (the pool), one thread's RAM rate (the experts' rows read once), the
+// all-thread RAM rate (g_ram_read_gbs: ram_read_probe_fork at every start). The estimate ranks variants by their in-cache compute only: from RAM
+// their order is the measurement's.
+#include "llama-version.h"   // LLAMA_BUILD_NUM
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+#include <cpuid.h>
+#endif
+struct bell_pick { int nn = 0; int n[8] = {}; int var[8] = {}; double saved_ns[8] = {}; };   // per picks a call: the variant, and the ns a matrix's use saves against its dots
+static std::mutex g_bell_pick_mtx;
+static std::map<std::tuple<int, int, int, int>, bell_pick> g_bell_picks;   // by up type, gate type, row length, rows
+static const char * bell_pick_mode() { static const char * e = getenv("LLAMA_BELL_PICK"); return e ? e : ""; }
+// the pick for a call of n picks: that of the nearest measured count; -2: nothing for this shape
+static int bell_pick_get(int tu, int tg, int n_in, int n_rows, int n, double * saved_ns) {
+    std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
+    const auto it = g_bell_picks.find(std::make_tuple(tu, tg, n_in, n_rows));
+    if (it == g_bell_picks.end() || it->second.nn == 0) { return -2; }
+    const bell_pick & p = it->second;
+    int b = 0;
+    for (int i = 1; i < p.nn; ++i) { if (std::abs(p.n[i] - n) < std::abs(p.n[b] - n)) { b = i; } }
+    *saved_ns = p.saved_ns[b];
+    return p.var[b];
+}
+static std::string bell_cpu_brand() {
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+    unsigned r[12] = {};
+    for (unsigned i = 0; i < 3; ++i) { __get_cpuid(0x80000002u + i, &r[i * 4], &r[i * 4 + 1], &r[i * 4 + 2], &r[i * 4 + 3]); }
+    std::string b((const char *) r, strnlen((const char *) r, sizeof(r)));
+    for (char & ch : b) { if (ch == ' ' || ch == '=' || ch == '[' || ch == ']') { ch = '_'; } }
+    return b.empty() ? "cpu" : b;
+#else
+    return "cpu";
+#endif
+}
+static std::string bell_pick_encode(const bell_pick & p) {
+    std::string v;
+    for (int i = 0; i < p.nn; ++i) { v += format("%s%d:%d:%.0f", i ? "," : "", p.n[i], p.var[i], p.saved_ns[i]); }
+    return v;
+}
+static bool bell_pick_decode(const std::string & v, bell_pick & p) {
+    p = bell_pick();
+    for (const char * s = v.c_str(); *s && p.nn < 8; ) {
+        int n = 0, var = 0, used = 0; double sv = 0;
+        if (sscanf(s, "%d:%d:%lf%n", &n, &var, &sv, &used) != 3 || n < 1 || var < LUT_PICK_DOTS || var >= LUT_N_VAR) { return false; }
+        p.n[p.nn] = n; p.var[p.nn] = var; p.saved_ns[p.nn] = sv; p.nn++;
+        s += used; if (*s == ',') { ++s; }
+    }
+    return p.nn > 0;
+}
+static void bell_pick_measure(bell_chain & c, bellpool * pool) {
+    const ggml_tensor * wu = c.up->src[0], * wg = c.gate->src[0], * wd = c.down->src[0];
+    const ggml_type tu = wu->type, tg = wg->type, td = wd->type;
+    const int n_embd = (int) wu->ne[0], n_ff = (int) wu->ne[1], n_exp = (int) wu->ne[2];
+    const auto key = std::make_tuple((int) tu, (int) tg, n_embd, n_ff);
+    {
+        std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
+        if (g_bell_picks.count(key)) { return; }
+        g_bell_picks[key] = bell_pick();   // nn 0: nothing yet (and nothing for a shape without tables)
+    }
+    const char * mode = bell_pick_mode();
+    llama_bell_lut lu, lg;
+    const bool has_u = llama_bell_lut_fork((int) tu, &lu), has_g = c.act != 2 && llama_bell_lut_fork((int) tg, &lg);
+    const bool lut_on = !getenv("LLAMA_BELL_LUT") || atoi(getenv("LLAMA_BELL_LUT")) != 0;
+    if (!lut_on || !strcmp(mode, "0") || !has_u || n_ff % 32 != 0 || n_embd % 256 != 0 || n_exp < 1) { return; }
+    const std::string name = format("%s%s%s %dx%d", ggml_type_name(tu), tg != tu ? "+" : "", tg != tu ? ggml_type_name(tg) : "", n_ff, n_embd);
+    const std::string skey = format("kernel_pick.%s.%s.%s.%dx%d.w%d_b%d", bell_cpu_brand().c_str(), ggml_type_name(tu), ggml_type_name(tg), n_ff, n_embd, pool->n_workers, LLAMA_BUILD_NUM);
+    std::string sv;
+    bell_pick P;
+    if (strcmp(mode, "measure") && strcmp(mode, "est") && moe_state_enabled() && moe_state_get("machine", skey, sv) && bell_pick_decode(sv, P)) {
+        std::string l;
+        for (int i = 0; i < P.nn; ++i) { l += format("%s%d picks %s", i ? ", " : "", P.n[i], lut_var_name(P.var[i])); }
+        LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d threads: measured (stored): %s (LLAMA_BELL_PICK=measure: again)\n", name.c_str(), pool->n_workers, l.c_str());
+        std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
+        g_bell_picks[key] = P;
+        return;
+    }
+    const int64_t t_start = bellpool::now_ns();
+    bellpool_layer L;
+    L.n_embd = n_embd; L.n_ff = n_ff;
+    if (!bell_pool_type(wu, n_embd, L.up) || !bell_pool_type(wg, n_embd, L.gate) || !bell_pool_type(wd, n_ff, L.down) || !L.up.quant) { return; }
+    L.limit = c.limit; L.act = c.act; L.situ_u = c.situ_u;
+    for (int k = 0; k < 4; ++k) { L.situ[k] = c.situ[k]; }
+    L.scaled = false;
+    const int n_top = std::max(1, std::min({ (int) c.b->n_used, n_exp, BELLPOOL_MAX_PICKS }));
+    int ns[8], nn = 0;
+    for (int n = 1; n < n_top && nn < 7; n *= 2) { ns[nn++] = n; }
+    ns[nn++] = n_top;
+    const int nb = n_embd / 256;
+    const size_t need_u = (size_t) (n_ff / 32) * nb * lu.w_block, need_g = has_g ? (size_t) (n_ff / 32) * nb * lg.w_block : 0;
+    const size_t w_bytes = (size_t) n_ff * (L.up.w_row + (c.act != 2 ? L.gate.w_row : 0));
+    // the experts walked: enough that a run's set returns only after 7 other runs, within the copies' RAM (LLAMA_BELL_LUT_MB, as the pool's own copies)
+    int reps = 7;
+    const size_t cap = (size_t) (getenv("LLAMA_BELL_LUT_MB") ? std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) : 512) << 20;
+    const int E = (int) std::max<size_t>(n_top, std::min<size_t>({ (size_t) n_exp, (size_t) n_top * 8, cap / std::max<size_t>(1, need_u + need_g) }));
+    if (E > n_exp) { return; }
+    std::vector<std::vector<uint8_t>> own;
+    std::vector<const char *> pu(E), pg(E);
+    std::vector<std::vector<char>> cu(E), cg(E);
+    std::vector<int> ex;   // experts whose bytes are in RAM first: a file read at the start only where there are too few
+    for (int pass = 0; pass < 2 && (int) ex.size() < E; ++pass) {
+        for (int e = 0; e < n_exp && (int) ex.size() < E; ++e) {
+            const bool in_ram = g_cache && g_cache->rp_on ? ggml_rampool_get_fork(wu, e) != nullptr && ggml_rampool_get_fork(wg, e) != nullptr : !src_no_host(wu) && !src_no_host(wg);
+            if (in_ram == (pass == 0)) { ex.push_back(e); }
+        }
+    }
+    const int64_t cpu_bytes0 = g_cache ? g_cache->cpu_bytes.load() : 0;
+    int64_t t0 = bellpool::now_ns();
+    for (int i = 0; i < E; ++i) {
+        pu[i] = bell_pool_expert(wu, ex[i], own); pg[i] = bell_pool_expert(wg, ex[i], own);
+        if (!pu[i] || !pg[i]) { return; }
+    }
+    const char * pd = bell_pool_expert(wd, ex[0], own);
+    if (!pd) { return; }
+    if (g_cache) { const_cast<moe_cache *>(g_cache)->cpu_bytes.store(cpu_bytes0); }   // not decode traffic
+    bell_dot1_pick(tu, L.up, n_embd, pu[0], n_ff);
+    if (tg != tu) { bell_dot1_pick(tg, L.gate, n_embd, pg[0], n_ff); } else { L.gate.dot = L.up.dot; }
+    bell_dot1_pick(td, L.down, n_ff, pd, n_embd);
+    if (tu == tg) { L.upgate2 = bell_dot2_pick(tu, L.up, n_embd, pu[0], n_ff); }
+    L.down2 = bell_dot2_pick(td, L.down, n_ff, pd, n_embd);
+    // one thread's RAM read rate: the experts' up rows summed once (they were not read since the load, or come from the pool's cold blocks)
+    double bw1 = 0.0;
+    {
+        uint64_t sum = 0; t0 = bellpool::now_ns();
+        for (int i = 0; i < E; ++i) { const uint64_t * q = (const uint64_t *) pu[i]; for (size_t k = 0; k < (size_t) n_ff * L.up.w_row / 8; ++k) { sum += q[k]; } }
+        const double dt = (double) (bellpool::now_ns() - t0);
+        bw1 = dt > 0 ? (double) E * n_ff * L.up.w_row / dt : 0.0;   // bytes a ns = GB/s
+        if (sum == 1) { bw1 += 0.0; }
+    }
+    t0 = bellpool::now_ns();
+    for (int i = 0; i < E; ++i) {
+        cu[i].resize(need_u + 64);
+        for (int b = 0; b < n_ff / 32; ++b) { lu.repack(pu[i] + (size_t) b * 32 * L.up.w_row, nb, cu[i].data() + (size_t) b * nb * lu.w_block); }
+        if (has_g) {
+            cg[i].resize(need_g + 64);
+            for (int b = 0; b < n_ff / 32; ++b) { lg.repack(pg[i] + (size_t) b * 32 * L.gate.w_row, nb, cg[i].data() + (size_t) b * nb * lg.w_block); }
+        }
+    }
+    const double repack_ns = (double) (bellpool::now_ns() - t0) / (E * (has_g ? 2 : 1));   // a matrix, this thread
+    std::vector<float> x((size_t) n_embd), outs((size_t) n_top * n_embd);
+    { uint32_t r = 2463534242u; for (auto & v : x) { r ^= r << 13; r ^= r >> 17; r ^= r << 5; v = (float) (int) (r % 2001u) / 1000.0f - 1.0f; } }
+    L.x = x.data(); L.n_x = 1;
+    for (int i = 0; i < n_top; ++i) { L.out[i] = outs.data() + (size_t) i * n_embd; L.w_down[i] = pd; }
+    // the estimate's compute terms: this thread, expert 0 (in cache after the first pass), the best of 3; the table build apart
+    double comp[LUT_N_VAR] = {}, comp_dots = 1e30, serial = 1e30;
+    {
+        std::vector<char> q(L.up.q_row + 64);
+        std::vector<uint8_t> tab(lu.tab_block * nb + 64);
+        std::vector<float> o((size_t) n_ff + 128);
+        L.up.quant(x.data(), q.data(), n_embd);
+        for (int rep = 0; rep < 3; ++rep) {
+            int64_t a = bellpool::now_ns();
+            for (int i = 0; i < n_ff; ++i) { L.up.dot(n_embd, &o[i], 0, pu[0] + (size_t) i * L.up.w_row, 0, q.data(), 0, 1); }
+            comp_dots = std::min(comp_dots, (double) (bellpool::now_ns() - a));
+            a = bellpool::now_ns();
+            lu.tables(q.data(), 0, nb, tab.data());
+            serial = std::min(serial, (double) (bellpool::now_ns() - a));
+            for (int v = 0; v < LUT_N_VAR; ++v) {
+                llama_bell_lut k;
+                if (!llama_bell_lut_var_fork((int) tu, v, &k) || n_ff % k.rows != 0) { continue; }
+                a = bellpool::now_ns();
+                for (int i = 0; i < n_ff; i += k.rows) { k.dot32(cu[0].data() + (size_t) (i / 32) * nb * k.w_block, nb, q.data(), tab.data(), &o[i]); }
+                const double dt = (double) (bellpool::now_ns() - a);
+                comp[v] = rep == 0 ? dt : std::min(comp[v], dt);
+            }
+        }
+    }
+    const int mats = c.act != 2 ? 2 : 1;
+    if (g_ram_read_gbs <= 0) {   // not measured in this process yet (llama_moe_early_bench_fork did not run): measured here, never assumed
+        unsigned nt = 0;
+        g_ram_read_gbs = ram_read_probe_fork(&nt);
+        LLAMA_LOG_WARN("moe-cache: machine: RAM read %.2f GB/s with %u threads (measured for the kernel pick)\n", g_ram_read_gbs, nt);
+    }
+    const double bw_all = g_ram_read_gbs;
+    // the measurement: per picks a call, the dots and each variant in turn, a new set of experts every run
+    pool->time_upg = true;
+    uint64_t turn = 0;
+    double first_ns = 0.0;
+    std::string lines;
+    for (int bi = 0; bi < nn; ++bi) {
+        const int n = ns[bi], sets = E / n;
+        L.n = n;
+        std::vector<double> t[LUT_N_VAR + 1];
+        for (int rep = -1; rep < reps; ++rep, ++turn) {   // rep -1: not counted (first touch, sleeping workers)
+            for (int v = LUT_PICK_DOTS; v < LUT_N_VAR; ++v, ++turn) {
+                llama_bell_lut ku, kg;
+                if (v >= 0 && (!llama_bell_lut_var_fork((int) tu, v, &ku) || n_ff % ku.rows != 0)) { continue; }
+                const bool gv = v >= 0 && has_g && llama_bell_lut_var_fork((int) tg, v, &kg);
+                L.lut_up = bellpool_lut(); L.lut_gate = bellpool_lut();
+                if (v >= 0) { L.lut_up.tables = ku.tables; L.lut_up.dot32 = ku.dot32; L.lut_up.tab_block = ku.tab_block; L.lut_up.w_block = ku.w_block; L.lut_up.rows = ku.rows; }
+                if (gv)     { L.lut_gate.tables = kg.tables; L.lut_gate.dot32 = kg.dot32; L.lut_gate.tab_block = kg.tab_block; L.lut_gate.w_block = kg.w_block; L.lut_gate.rows = kg.rows; }
+                for (int i = 0; i < n; ++i) {
+                    const int e = (int) ((turn % (uint64_t) sets) * n + i);
+                    L.w_up[i] = pu[e]; L.w_gate[i] = pg[e];
+                    L.p_up[i] = v >= 0 ? cu[e].data() : nullptr; L.p_gate[i] = gv ? cg[e].data() : nullptr;
+                }
+                pool->run(L);
+                if (rep >= 0) { t[v + 1].push_back((double) pool->upg_ns); }
+                if (bi == 0 && rep == 0) { first_ns += (double) pool->upg_ns; }
+            }
+            if (bi == 0 && rep == 0) {   // the cost of the runs, from the first counted round (a call of n picks takes about n times one pick's)
+                double picks = 0; for (int k = 0; k < nn; ++k) { picks += ns[k]; }
+                const double cost_ms = first_ns * picks * (reps + 1) / 1e6;
+                LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: timing %d variants and the dots at %d pick counts, %d runs each: about %.0f ms, plus %.0f ms for %d experts' table copies (once a machine and build)\n",
+                        name.c_str(), LUT_N_VAR, nn, reps, cost_ms, repack_ns * E * (has_g ? 2 : 1) / 1e6, E);
+            }
+        }
+        double med[LUT_N_VAR] = {}, tc[LUT_N_VAR], est[LUT_N_VAR + 1];
+        auto median = [](std::vector<double> & a) { if (a.empty()) { return 0.0; } std::sort(a.begin(), a.end()); return a[a.size() / 2]; };
+        const double dots = median(t[0]);
+        for (int v = 0; v < LUT_N_VAR; ++v) { med[v] = median(t[v + 1]); tc[v] = comp[v] * n * mats; }
+        const int got = lut_pick_measured(med, dots);
+        const int est_v = lut_pick_estimated(tc, comp_dots * n * mats, serial * (has_g && lg.tables != lu.tables ? 2 : 1), (double) n * (need_u + need_g), (double) n * w_bytes,
+                                             pool->n_workers, bw1, bw_all, 0.0, 0.0, est);
+        const int use = !strcmp(mode, "est") ? est_v : got;
+        P.n[P.nn] = n; P.var[P.nn] = use; P.saved_ns[P.nn] = use >= 0 ? (dots - med[use]) / (n * mats) : 0.0; P.nn++;
+        std::string ms;
+        for (int v = 0; v < LUT_N_VAR; ++v) { if (med[v] > 0) { ms += format("%s %.1f, ", lut_var_name(v), med[v] / 1e3); } }
+        const double t_est = est_v >= 0 ? med[est_v] : dots, t_got = got >= 0 ? med[got] : dots;
+        const std::string verdict = est_v == got ? "estimate right" : est_v >= 0 && got >= 0 ? format("estimate right on tables; it cannot rank variants from RAM: measured, its %s takes %.1f us", lut_var_name(est_v), med[est_v] / 1e3) : format("estimate off by %.0f%%: its pick takes %.1f us", t_got > 0 ? 100.0 * (t_est - t_got) / t_got : 0.0, t_est / 1e3);
+        LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: estimated %s (%s %.1f us, dots %.1f; RAM %.1f GB/s a thread, %.1f all)\n",
+                name.c_str(), n, pool->n_workers, lut_var_name(est_v), est_v >= 0 ? lut_var_name(est_v) : "best tables", (est_v >= 0 ? est[est_v] : [&] { double b = 0; for (int v = 0; v < LUT_N_VAR; ++v) { if (est[v] > 0 && (b == 0 || est[v] < b)) { b = est[v]; } } return b; }()) / 1e3,
+                est[LUT_N_VAR] / 1e3, bw1, bw_all);
+        LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: measured us a call (up + gate phase, median of %d): %sdots %.1f -> %s (%s)%s\n",
+                name.c_str(), n, pool->n_workers, reps, ms.c_str(), dots / 1e3, lut_var_name(got), verdict.c_str(), use != got ? "; LLAMA_BELL_PICK=est: the estimate is used" : "");
+    }
+    pool->time_upg = false;
+    LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: took %.0f ms (one thread, in cache: dots %.1f us a matrix, tables %.1f us + %.1f us table build; repack %.2f ms a matrix)\n",
+            name.c_str(), (bellpool::now_ns() - t_start) / 1e6, comp_dots / 1e3, comp[lut_pick_measured(comp, 1e30) < 0 ? 0 : lut_pick_measured(comp, 1e30)] / 1e3, serial / 1e3, repack_ns / 1e6);
+    if (strcmp(mode, "est") && moe_state_enabled()) { moe_state_set("machine", {{ skey, bell_pick_encode(P) }}); }
+    std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
+    g_bell_picks[key] = P;
+}
+
 #include "llama-bellfetch-fork.h"
 static thread_local int64_t t_bell_fetch_us = 0;   // the misses' fetch of this thread's last bell_pool_serve call, for the bell time line
 static std::atomic<int64_t> g_bell_fetch_oom{0};   // fetch threads that ran out of heap (bell_pool_serve); the bell time line reports it
@@ -25702,6 +25946,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
         }
     }
     if (!c.pool_ok) { return false; }
+    bell_pick_measure(c, pool);   // once per types and shape, at the chain's first call: the warm-up decode, before the first request
     if (bell_obs_first()) { bell_pool_obs(c); }
     if (n <= 0) { return true; }
     bellpool_layer L;
@@ -25794,10 +26039,12 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             if (tu == tg) { L.upgate2 = bell_dot2_pick(tu, L.up, L.n_embd, L.w_up[0], L.n_ff); }
             L.down2 = bell_dot2_pick(td, L.down, L.n_ff, L.w_down[0], L.n_embd);
         }
+        double pick_saved = 0.0;
+        const int pick_var = bell_pick_get((int) tu, (int) tg, L.n_embd, L.n_ff, L.n, &pick_saved);   // measured at the chain's first call (bell_pick_measure)
         for (int e = 0; e < L.n; ++e) {   // after the picks: the copies' worker times the dot the pool runs
             const int ex = miss[todo[g0 + e]];
-            L.p_up[e]   = bell_lut_get(c.up->src[0],   ex, L.w_up[e],   L.n_ff, L.n_embd, L.up.w_row,   L.up,   L.lut_up);     // nullptr: dots
-            L.p_gate[e] = bell_lut_get(c.gate->src[0], ex, L.w_gate[e], L.n_ff, L.n_embd, L.gate.w_row, L.gate, L.lut_gate);
+            L.p_up[e]   = bell_lut_get(c.up->src[0],   ex, L.w_up[e],   L.n_ff, L.n_embd, L.up.w_row,   L.up,   L.lut_up,   pick_var, pick_saved);     // nullptr: dots
+            L.p_gate[e] = bell_lut_get(c.gate->src[0], ex, L.w_gate[e], L.n_ff, L.n_embd, L.gate.w_row, L.gate, L.lut_gate, pick_var, pick_saved);
         }
         pool->run(L);
         {   // which kernel computed this group's rows: counted for the decode lines, and a type's and shape's first use of a path is logged once

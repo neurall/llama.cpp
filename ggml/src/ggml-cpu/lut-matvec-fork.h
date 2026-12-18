@@ -43,7 +43,7 @@ static inline int lut_pick_measured(const double * tab_ns, double dots_ns) {
     return best;
 }
 // The estimate, for one layer call (or one matrix on one thread), ns. Memory rate of `workers` threads: each streams bw1 bytes/ns alone, all together
-// at most bw_all (both measured on this machine at start: PC1 reads 110 GB/s with 32 threads, a dual-channel desktop or laptop about 50).
+// at most bw_all (both measured on this machine at start: PC1 reads 110 GB/s with 32 threads, W10 (dual channel) 47.5 with 8).
 static inline double lut_est_bw(int workers, double bw1, double bw_all) {
     const double b = (double) (workers > 1 ? workers : 1) * bw1;
     return b < bw_all ? b : bw_all;
