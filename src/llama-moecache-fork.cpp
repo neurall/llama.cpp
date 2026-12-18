@@ -3122,16 +3122,18 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
     }
 }
 // the worker's half of a swap: the replaced expert's slices card -> RAM block, before the upload overwrites its slot
+GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e);   // diag: 0 out, 1 reading, 2 in
+static std::atomic<uint64_t> g_swref[4];   // diag: swap copies refused by the element's state: 0 out (no block), 1 being read (a demand read began first), 2 in RAM already; 3 bytes not ready
 static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) {
     if (li >= mc->layers.size() || e < 0) { return; }
     layer_state & lo = mc->layers[li];
-    if (!copy_out_ready(mc, lo, slot, nullptr)) { return; }   // blocking copies below: an upload still landing in the slot is synchronized first (bug-log 41)
+    if (!copy_out_ready(mc, lo, slot, nullptr)) { g_swref[3].fetch_add(1, std::memory_order_relaxed); return; }   // blocking copies below: an upload still landing in the slot is synchronized first (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
         ggml_tensor * c = lo.pub.c[k];
         if (!src || !c || !c->buffer) { continue; }
         char * dst = ggml_rampool_put_begin_fork(src, e);
-        if (!dst) { g_evr_other[0].fetch_add(1, std::memory_order_relaxed); continue; }   // slot 0: the swap's refused slices
+        if (!dst) { g_evr_other[0].fetch_add(1, std::memory_order_relaxed); const int st = ggml_rampool_state_fork(src, e); if (st >= 0) { g_swref[st].fetch_add(1, std::memory_order_relaxed); } continue; }   // slot 0: the swap's refused slices
         ggml_backend_tensor_get(c, dst, slot_off(c, lo, slot), src->nb[2]);
         ggml_rampool_put_end_fork(src, e, true);
     }
@@ -12444,6 +12446,10 @@ static void rp_log(const char * when) {
         for (int i = 0; i < 4; ++i) { f[i] = g_rpfree_site[i].exchange(0); }
         uint64_t vs[4];
         for (int i = 0; i < 4; ++i) { vs[i] = g_vsave[i].exchange(0); }
+        uint64_t sr[4];
+        for (int i = 0; i < 4; ++i) { sr[i] = g_swref[i].exchange(0); }
+        LLAMA_LOG_WARN("rampool: %s: swap copies card -> RAM refused: no block %llu, a drive read of it began first %llu, in RAM already %llu; victims whose bytes were not ready %llu\n", when,
+                (unsigned long long) sr[0], (unsigned long long) sr[1], (unsigned long long) sr[2], (unsigned long long) sr[3]);
         LLAMA_LOG_WARN("rampool: %s: swap victims of jobs that never uploaded, copied out on discard: skipped %llu, pool-v2 zone %llu, KV zone %llu, KV zone (lend) %llu\n", when,
                 (unsigned long long) vs[0], (unsigned long long) vs[1], (unsigned long long) vs[2], (unsigned long long) vs[3]);
         LLAMA_LOG_WARN("rampool: %s: RAM copies freed after an upload, by uploader: worker %llu, JIT %llu, prompt chain %llu, read ahead %llu\n", when,

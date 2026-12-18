@@ -1107,6 +1107,14 @@ void ggml_rampool_free_fork(const void * key, int64_t e) {
 }
 // a card gives an element back (its VRAM block goes to another expert): the bytes move into a RAM block, never dropped (one tier per expert, user 2026-12-04).
 // begin: a block for it (a free one, else the coldest evictable), NULL when it is in already or no block can be had; the caller copies esz bytes in, then end.
+// diag: an element's pool state (0 out, 1 reading, 2 in, -1 unknown), for the card -> RAM moves' refusal reasons (2026-12-18)
+GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e) {
+    rp_tensor * t = rp_find(key);
+    if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return -1; }
+    std::lock_guard<std::mutex> lk(g_rp->mu);
+    const rp_rec & r = t->rec[e];
+    return r.state == RP_OUT ? 0 : r.state == RP_IN ? 2 : 1;
+}
 char * ggml_rampool_put_begin_fork(const void * key, int64_t e) {
     rp_tensor * t = rp_find(key);
     if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return nullptr; }
