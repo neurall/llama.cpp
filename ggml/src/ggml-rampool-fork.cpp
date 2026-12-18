@@ -82,7 +82,12 @@ struct rp_rec {
     uint8_t  exit    = 0;       // diag: the card path that dropped it last (ggml_rampool_card_exit_fork), for a lost revisit's count
     uint8_t  left    = 0;       // why it last left RAM (RP_LEFT_*): a drive read after that is a revisit of bytes this run had (rp_revisit)
     uint16_t rd_ep   = 0;       // the epoch of its last drive read (ggml_rampool_epoch_fork): read again in the same epoch = evicted and revisited (churn)
+    uint32_t hist    = 0;       // diag: its last 8 events (RH_*, 4 bits each, newest lowest), printed at a lost revisit (2026-12-18: 3 slices lost in Inkling request 2)
 };
+enum { RH_FREE_ASK = 1, RH_FREE_DONE, RH_PUT_IN, RH_PUT_READING, RH_PUT_TOOK, RH_PUT_OK, RH_PUT_FAIL, RH_READ, RH_EVICT, RH_REHOT, RH_CARD_EXIT, RH_FILL, RH_PUT_NOBLOCK };
+static inline void rp_hist(rp_rec & r, int ev) { r.hist = (r.hist << 4) | (uint32_t) (ev & 15); }
+static const char * const RH_NAME[16] = { "-", "free asked", "free done", "give-back: in RAM", "give-back: being read", "give-back: block taken", "give-back copied",
+                                          "give-back failed", "drive read", "pool evicted", "reheat swap", "card dropped", "boot fill", "give-back: no block", "?", "?" };
 
 struct rp_tensor {
     const void * key  = nullptr;
@@ -329,6 +334,7 @@ void rp_drop_owner(rp_pool * p, rp_class & c, uint32_t s) {
     t.rec[o.e].slot  = -1;
     t.rec[o.e].state = RP_OUT;
     t.rec[o.e].ahead = false;   // read ahead and never asked for: a wasted read
+    rp_hist(t.rec[o.e], p->drop_why == RP_LEFT_CARD ? RH_FREE_DONE : p->drop_why == RP_LEFT_REHOT ? RH_REHOT : RH_EVICT);
     if (t.rec[o.e].left == RP_LEFT_HERE) { t.rec[o.e].left = p->drop_why; }   // a free_fork already marked it RP_LEFT_CARD: keep that
     c.owner[s] = rp_owner();
     if (s < c.left.size()) { c.left[s] = 1; }
@@ -599,10 +605,20 @@ void rp_reader(rp_pool * p) {
                     // a card took it: is it still on a card (the CPU read it beside the card's copy) or gone (lost on the card)? [RP_LEFT_HERE] holds the first
                     const bool on_card = r.left == RP_LEFT_CARD && p->heat && p->heat(t.key, jj.e, p->ud) == HUGE_VAL;
                     const int k = on_card ? RP_LEFT_HERE : r.left;
-                    if (k == RP_LEFT_CARD) { p->st_exit[r.exit & 15]++; }
+                    if (k == RP_LEFT_CARD) {
+                        p->st_exit[r.exit & 15]++;
+                        static int n_said = 0;
+                        if (n_said < 24) {   // diag: the lost slice's story, oldest event first
+                            n_said++;
+                            std::string h;
+                            for (int i = 7; i >= 0; --i) { const int ev = (r.hist >> (4 * i)) & 15; if (ev) { h += " > "; h += RH_NAME[ev]; } }
+                            GGML_LOG_WARN("rampool: lost slice: tensor %d element %lld, card path %d; its events:%s\n", t.idx, (long long) jj.e, r.exit, h.c_str());
+                        }
+                    }
                     p->st_rev_n[k]++; p->st_rev_b[k] += t.esz;
                 }
                 r.left = RP_LEFT_HERE;
+                rp_hist(r, RH_READ);
                 (pfd.on ? p->bw_ahead_b : p->bw_dem_b) += t.esz;   // the decode ledger (ahead_ok)
                 p->st_cold_b += t.esz;
                 p->rd_cold_b += t.esz;
@@ -956,6 +972,7 @@ void ggml_rampool_fill_fork(void) {
             }
             r.state = RP_IN;
             r.left = RP_LEFT_HERE;
+            rp_hist(r, RH_FILL);
             t.ptr[e].store(c.at((uint32_t) r.slot), std::memory_order_release);
         }
     }
@@ -1109,6 +1126,7 @@ void ggml_rampool_free_fork(const void * key, int64_t e) {
     rp_tensor * t = rp_find(key);
     if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return; }
     std::lock_guard<std::mutex> lk(g_rp->mu);
+    rp_hist(t->rec[e], RH_FREE_ASK);
     t->rec[e].left = RP_LEFT_CARD;   // a card holds it now: its eviction must bring it back (evict_to_ram), a drive read of it later is a lost copy
     g_rp->on_card.emplace_back(t, e);
     rp_free_on_card(g_rp);
@@ -1121,6 +1139,7 @@ GGML_FORK_API void ggml_rampool_card_exit_fork(const void * key, int64_t e, int 
     if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return; }
     std::lock_guard<std::mutex> lk(g_rp->mu);
     t->rec[e].exit = (uint8_t) (site & 15);
+    rp_hist(t->rec[e], RH_CARD_EXIT);
 }
 GGML_FORK_API void ggml_rampool_exit_stats_fork(uint64_t * out16, bool reset) {
     if (g_rp == nullptr) { return; }
@@ -1145,12 +1164,14 @@ char * ggml_rampool_put_begin_fork(const void * key, int64_t e) {
         auto & v = g_rp->on_card;
         v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<rp_tensor *, int64_t> & x) { return x.first == t && x.second == e; }), v.end());
         if (r.state == RP_IN) { r.left = RP_LEFT_HERE; }
+        rp_hist(r, r.state == RP_IN ? RH_PUT_IN : RH_PUT_READING);
         return nullptr;
     }
     rp_class & c = g_rp->cls[t->cls];
     bool prob = false;
     const int32_t s = rp_take_block(g_rp, c, true, false, *t, e, prob);
-    if (s < 0) { return nullptr; }
+    if (s < 0) { rp_hist(r, RH_PUT_NOBLOCK); return nullptr; }
+    rp_hist(r, RH_PUT_TOOK);
     r.slot = s; r.state = RP_READING; r.claimed = true; r.prob = false; r.ahead = false;
     c.owner[s] = { t->idx, (int32_t) e };
     rp_tin(c, s);
@@ -1168,6 +1189,7 @@ void ggml_rampool_put_end_fork(const void * key, int64_t e, bool ok) {
     if (ok) {
         t->ptr[e].store(c.at((uint32_t) r.slot), std::memory_order_release);
         r.state = RP_IN; r.claimed = false; r.left = RP_LEFT_HERE;
+        rp_hist(r, RH_PUT_OK);
         r.graph = g_rp->graph.load(std::memory_order_relaxed);
         g_rp->st_from_card++;
         g_rp->done_cv.notify_all();   // a reader may wait for it (rp_need)
@@ -1175,6 +1197,7 @@ void ggml_rampool_put_end_fork(const void * key, int64_t e, bool ok) {
         const uint32_t s = (uint32_t) r.slot;
         c.owner[s] = rp_owner(); c.free.push_back(s);
         r.slot = -1; r.state = RP_OUT; r.claimed = false;
+        rp_hist(r, RH_PUT_FAIL);
     }
 }
 uint64_t ggml_rampool_from_card_fork(bool reset) { return !g_rp ? 0 : reset ? g_rp->st_from_card.exchange(0) : g_rp->st_from_card.load(); }
