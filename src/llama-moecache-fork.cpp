@@ -16643,7 +16643,9 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
                 pool_set(be, dsts[k], rp ? rp : dr ? dr : src_expert_async(srcs[k], (int32_t) id, be), (size_t) ps*dsts[k]->nb[2], sz);
                 src_settle(be);
                 if (dr) { jit_direct_done(mc, be); }
-                if (rp) { ggml_rampool_free_fork(srcs[k], id); }   // one tier per expert: the card holds it now, its RAM block goes free once no graph reads it
+                // the RAM copy stays: the JIT pool is scratch (its slot goes to the next miss with no copy back), not a tier. Was freed as for a cache block:
+                // the replaced expert then had no copy anywhere and came back from the SSD (W10 Inkling sim-ram 12000 request 1: 5.4 GiB read, 4.5 s waited,
+                // RAM pool at 3.5 of 8.4 GiB, 2026-12-18)
             }   // the pool blocks read above stay held until these copies land (the scheduler's flush after this graph puts one event behind them)
             ls.pool_expert[ps] = id;
             ls.pool_slot[id]   = ps;
