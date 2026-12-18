@@ -1139,7 +1139,14 @@ char * ggml_rampool_put_begin_fork(const void * key, int64_t e) {
     if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return nullptr; }
     std::lock_guard<std::mutex> lk(g_rp->mu);
     rp_rec & r = t->rec[e];
-    if (r.state != RP_OUT) { return nullptr; }
+    if (r.state != RP_OUT) {
+        // in RAM still because its free after the upload waits for the graphs reading it (ggml_rampool_free_fork, on_card): the card gives it back now, so the
+        // free is cancelled and RAM keeps it. Kept pending, it went free after this eviction and the expert was nowhere (W10 Inkling 2026-12-18: 84 slices in request 2)
+        auto & v = g_rp->on_card;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<rp_tensor *, int64_t> & x) { return x.first == t && x.second == e; }), v.end());
+        if (r.state == RP_IN) { r.left = RP_LEFT_HERE; }
+        return nullptr;
+    }
     rp_class & c = g_rp->cls[t->cls];
     bool prob = false;
     const int32_t s = rp_take_block(g_rp, c, true, false, *t, e, prob);

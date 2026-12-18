@@ -534,6 +534,19 @@ int main() {
         ggml_rampool_free_fork(K(0), TN);
     }
 
+    // the card gives an element back while its free still waits for the graphs reading it: the free is cancelled, RAM keeps it (W10 Inkling 2026-12-18: the
+    // give-back saw "in RAM already", the deferred free ran after it, and the element was nowhere: 84 slices read from the drive again in request 2)
+    {
+        const int64_t x = out[4];
+        CHECK(holds_own_bytes(x));
+        need(x, x + 1);                                        // a graph reads it
+        ggml_rampool_free_fork(K(x), E(x));                    // the card took it: the free waits
+        CHECK(tab(x) != nullptr);
+        CHECK(ggml_rampool_put_begin_fork(K(x), E(x)) == nullptr);   // the card gives it back: in RAM already, nothing to copy
+        next_graphs(); next_graphs();
+        CHECK(tab(x) != nullptr && holds_own_bytes(x));        // old rule: freed here, the element lost
+    }
+
     // the door (bug-log class "uncoordinated access to pool memory", G2): an upload queued from a RAM block reads it after the call returns. The old rule
     // (a use stamps, nothing holds) lets the block go two graphs later, a lend or a card's give-back with it, while the copy may still be queued: the card
     // gets another element's bytes. Through the door (async_src) the block is held until the event behind the copy passed: graphs, a lend and the give-back
