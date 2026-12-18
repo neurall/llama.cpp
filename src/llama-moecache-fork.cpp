@@ -25330,6 +25330,7 @@ struct bell_lut_state {
     std::map<std::tuple<int, int, int>, bell_lut_meas> meas;   // by type, row length, rows
     std::deque<bell_lut_job> jobs;
     size_t total = 0;
+    int busy = 0;   // the worker has a job in work
     bool worker = false;
 };
 static bell_lut_state & bell_lut_st() { static bell_lut_state * s = new bell_lut_state; return *s; }   // never freed: the worker thread outlives main's statics
@@ -25337,7 +25338,7 @@ static void bell_lut_worker() {
     bell_lut_state & S = bell_lut_st();
     for (;;) {
         bell_lut_job j;
-        { std::unique_lock<std::mutex> lk(S.mtx); S.cv.wait(lk, [&] { return !S.jobs.empty(); }); j = std::move(S.jobs.front()); S.jobs.pop_front(); }
+        { std::unique_lock<std::mutex> lk(S.mtx); S.cv.wait(lk, [&] { return !S.jobs.empty(); }); j = std::move(S.jobs.front()); S.jobs.pop_front(); S.busy = 1; }
         const int nb = j.n_in / 256, n32 = j.n_rows / 32;
         std::vector<char> out(j.need);
         const auto now = [] { return std::chrono::steady_clock::now(); };
@@ -25365,6 +25366,7 @@ static void bell_lut_worker() {
         }
         g_bell_lut_n_repack.fetch_add(1); g_bell_lut_repack_us.fetch_add((uint64_t) (repack_ns / 1e3));
         std::lock_guard<std::mutex> lk(S.mtx);
+        S.busy = 0;
         bell_lut_meas & m = S.meas[std::make_tuple(j.type, j.n_in, j.n_rows)];
         if (j.measure) {
             m.state = 2; m.repack_ns = repack_ns; m.saved_ns = dot_ns < 1e30 ? dot_ns - lut_ns : 0.0;
@@ -25401,7 +25403,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     if (!c.bytes.empty()) { S.total -= c.bytes.size(); c.bytes = std::vector<char>(); c.uses = 0; }   // another model's tensor at this address
     c.uses++;
     bell_lut_meas & m = S.meas[std::make_tuple((int) t->type, n_in, n_rows)];
-    if (m.state == 1 || !lut_repack_due(c.uses, m.state == 2, m.saved_ns, m.repack_ns)) { return nullptr; }
+    if (m.state == 1 || !lut_repack_due(c.uses, m.state == 2, m.saved_ns, m.repack_ns, (int) S.jobs.size() + S.busy)) { return nullptr; }
     if (S.total + need > cap) {
         if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies reached LLAMA_BELL_LUT_MB = %zu MiB, further experts keep their dots\n", cap >> 20); }
         return nullptr;

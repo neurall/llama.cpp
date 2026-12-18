@@ -16,12 +16,13 @@
 #include <cstdint>
 
 // Whether a matrix gets its repacked copy now. The copy is made in the background and the calls until it is ready keep their dots, so a repack never
-// sits in a token's time. Rent or buy: the copy is due once the uses so far would have paid for it (uses * saved_ns >= repack_ns), so a matrix used
-// once never costs a repack and a busy one runs on dots for about one repack's worth of time. Nothing measured yet for this type and shape: the first
-// use is due (its repack and a timed pass of both kernels are the measurement). Tables not quicker than the dots on this CPU (saved_ns <= 0): never.
-static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns, double repack_ns) {
+// sits in a token's time. The repack thread's time is free while it has nothing to do: with no job waiting or in work, the first use is due. Behind
+// `waiting` jobs (the one in work counts) a matrix must have earned the thread's time ahead of it: uses * saved_ns >= repack_ns * waiting. (Before:
+// uses * saved_ns >= repack_ns with an idle thread too: OLMoE iq1_s, 2000 tokens, 0.13% of the rows came from tables, none for 1400 tokens.)
+// Nothing measured yet for this type and shape: the first use is due (its repack and timing are the measurement). Tables not quicker (saved_ns <= 0): never.
+static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns, double repack_ns, int waiting) {
     if (!measured) { return uses >= 1; }
-    return saved_ns > 0 && (double) uses * saved_ns >= repack_ns;
+    return saved_ns > 0 && uses >= 1 && (double) uses * saved_ns >= repack_ns * (double) waiting;
 }
 
 // ---- kernel pick per machine + type + shape: measured where a measurement exists, estimated until then ----

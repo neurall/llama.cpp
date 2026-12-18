@@ -558,9 +558,11 @@ int main(int argc, char ** argv) {
     // repack pays: free room, a hot copy against cold experts, a cold copy against hot experts, equal
     ok &= lut_repack_pays(1.0, 100.0, 0.0, 0.0) && lut_repack_pays(50.0, 90e3, 2.0, 1e6) && !lut_repack_pays(1.0, 90e3, 2.0, 1e6) && !lut_repack_pays(10.0, 1e3, 1.0, 1e4)
        && !lut_repack_pays(0.0, 90e3, 0.0, 0.0);
-    // background repack: unmeasured = the first use; measured = once the uses paid it (10 ms repack, 100 us saved a use: the 100th use); never for tables that save nothing
-    ok &= lut_repack_due(1, false, 0, 0) && !lut_repack_due(0, false, 0, 0) && !lut_repack_due(99, true, 100e3, 10e6) && lut_repack_due(100, true, 100e3, 10e6)
-       && !lut_repack_due(1000000, true, 0.0, 10e6) && !lut_repack_due(1000000, true, -5e3, 10e6) && lut_repack_due(1, true, 100e3, 50e3);
+    // background repack: unmeasured = the first use; an idle repack thread = the first use; behind one job = once the uses paid a repack (10 ms, 100 us
+    // saved a use: the 100th use), behind 3 jobs the 300th; never for tables that save nothing
+    ok &= lut_repack_due(1, false, 0, 0, 0) && !lut_repack_due(0, false, 0, 0, 0) && lut_repack_due(1, true, 100e3, 10e6, 0) && !lut_repack_due(0, true, 100e3, 10e6, 0)
+       && !lut_repack_due(99, true, 100e3, 10e6, 1) && lut_repack_due(100, true, 100e3, 10e6, 1) && !lut_repack_due(299, true, 100e3, 10e6, 3) && lut_repack_due(300, true, 100e3, 10e6, 3)
+       && !lut_repack_due(1000000, true, 0.0, 10e6, 0) && !lut_repack_due(1000000, true, -5e3, 10e6, 1);
     {   // kernel pick: the estimate must pick the measured winner (tables against dots) in every recorded case; the variant it names must lie inside
         // the measured best's p10-p90 where the matrix is in cache (the estimate's compute terms are one-thread in-cache times)
         struct pick_case {
