@@ -2986,6 +2986,11 @@ int common_speculative_last_match_fork(llama_seq_id seq_id) {
 static bool (*g_spec_keep_fork)(void * ud, llama_seq_id seq_id, int n_prop, int match) = nullptr;
 static void * g_spec_keep_ud = nullptr;
 void common_speculative_set_keep_fork(bool (*f)(void *, llama_seq_id, int, int), void * ud) { g_spec_keep_fork = f; g_spec_keep_ud = ud; }
+// fork: the lookup gate (common/spec-trigram-fork.h): a lookup proposal is dropped while the slot's monitor says the lookup would not pay; the next
+// source (the model draft) drafts instead. nullptr: every lookup proposal goes on
+static bool (*g_spec_lookup_gate_fork)(void * ud, llama_seq_id seq_id) = nullptr;
+static void * g_spec_lookup_gate_ud = nullptr;
+void common_speculative_set_lookup_gate_fork(bool (*f)(void *, llama_seq_id), void * ud) { g_spec_lookup_gate_fork = f; g_spec_lookup_gate_ud = ud; }
 static bool common_speculative_is_lookup_fork(common_speculative_type t) {
     return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
            t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
@@ -3358,6 +3363,14 @@ struct common_speculative {
 
     std::vector<double> synth_probs;
 };
+
+// fork: 0 no lookup drafter, 1 only lookup drafters, 2 lookup and model drafters (the server's lookup gate: with lookups only, a closed gate skips the round's drafting)
+int common_speculative_lookup_kind_fork(const common_speculative * spec) {
+    if (!spec) { return 0; }
+    int n_look = 0;
+    for (const auto & impl : spec->impls) { n_look += common_speculative_is_lookup_fork(impl->type); }
+    return n_look == 0 ? 0 : n_look == (int) spec->impls.size() ? 1 : 2;
+}
 
 static common_ngram_map get_common_ngram_map(
         common_speculative_type type,
@@ -4132,6 +4145,13 @@ void common_speculative_draft(common_speculative * spec) {
             }
 
             auto & result = *dp.result;
+
+            // fork: a lookup proposal while the slot's lookup gate is off is dropped; the sequence stays drafting and the next source drafts
+            if (dp.drafting && !result.empty() && g_spec_lookup_gate_fork && common_speculative_is_lookup_fork(impl->type) &&
+                !g_spec_lookup_gate_fork(g_spec_lookup_gate_ud, seq_id)) {
+                result.clear();
+                if (dp.result_q) { dp.result_q->clear(); }
+            }
 
             // fork: a lookup proposal with a model drafter after it is kept only when its window is expected to pay at least as well as the model's;
             // dropped, the sequence stays drafting and the next source drafts

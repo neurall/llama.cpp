@@ -30,6 +30,7 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "sampling.h"
 #include "speculative.h"
 #include "spec-depth-fork.h"
+#include "spec-trigram-fork.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "base64.hpp"
@@ -437,6 +438,24 @@ struct server_slot {
     mutable spec_window_fork spec_win;       // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
     mutable spec_window_fork spec_win_mtp;   // fork: the same for a model draft (MTP head, draft model): its own round costs, each of its drafts is a step of its own
     mutable int spec_arb[2] = {};            // fork: lookup proposals dropped for the model draft / kept, this request (--moe spec-arbiter=1)
+    // fork: the lookup gate (common/spec-trigram-fork.h): lookup drafts run only while the trigram guesses of this request's generated tokens pay the
+    // spec path's cost. shortcut: the cost is Inkling's measured 0.17 (12.3 vs 10.5 ms a 1-row round), not this model's; measure it per model when the
+    // gate shows wrong picks
+    mutable spec_trigram_fork spec_tri{0.17};
+    mutable size_t spec_tri_fed = 0;
+    mutable bool spec_tri_was = false;
+    // feeds the tokens added since the last call (generated ones are scored) and returns the gate; logs each change
+    bool lookup_live() const {
+        if (spec_tri_fed > prompt.tokens.size()) { spec_tri_fed = prompt.tokens.size(); }   // the text was cut (a context shift): score from its end
+        for (; spec_tri_fed < prompt.tokens.size(); ++spec_tri_fed) { spec_tri.gen(prompt.tokens[spec_tri_fed]); }
+        const bool on = spec_tri.on();
+        if (on != spec_tri_was) {
+            SLT_INF(*this, "lookup draft %s: the lookup would have guessed %.0f%% of the last 100 generated tokens (on from %.0f%%, off under %.0f%%)\n",
+                    on ? "on" : "off", 100.0 * spec_tri.rate(), 300.0 * 0.17, 100.0 * 0.17);
+            spec_tri_was = on;
+        }
+        return on;
+    }
     bool spec_window_on() const {
         static const bool park = [] { const char * e = getenv("LLAMA_TGT_PARK"); const char * m = llama_moe_get_opt("tgt-park"); return !(e && atoi(e) == 0) && !(m && atoi(m) == 0); }();
         return park && spec;
@@ -764,6 +783,9 @@ struct server_slot {
         if (!can_speculate() || !draft_req) {   // fork: this request runs without drafts (spec_req_decide: the last 10 with and without)
             return 0;
         }
+        // fork: only lookup drafters and their gate is closed: a plain decode round, the spec path's own cost is not paid
+        { int common_speculative_lookup_kind_fork(const common_speculative * spec);
+          if (common_speculative_lookup_kind_fork(spec) == 1 && !lookup_live()) { return 0; } }
 
         // determine the max draft that fits the current slot state
         // note: slot.prompt is not yet expanded with the `id` token sampled above
@@ -1804,7 +1826,15 @@ private:
         if (ctx_tgt_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_NO) {
             try {
                 spec.reset(common_speculative_init(params_base.speculative, params_base.n_parallel));
-                llama_moe_set_opt("spec-on", spec ? "1" : "0");   // fork: the target park runs only beside a speculative decoder (llama-park-fork.h, bug-log 24/32)
+                llama_moe_set_opt("spec-on", spec ? "1" : "0");
+                // fork: lookup drafts with a model draft beside them: a lookup proposal goes on only while its slot's gate is open
+                if (spec) {
+                    void common_speculative_set_lookup_gate_fork(bool (*f)(void *, llama_seq_id), void * ud);
+                    common_speculative_set_lookup_gate_fork([](void * ud, llama_seq_id seq) -> bool {
+                        auto * self = (server_context_impl *) ud;
+                        return seq < 0 || (size_t) seq >= self->slots.size() || self->slots[seq].lookup_live();
+                    }, this);
+                }   // fork: the target park runs only beside a speculative decoder (llama-park-fork.h, bug-log 24/32)
                 // fork: --moe spec-arbiter=1: a lookup proposal is kept only when its window is expected to give at least the model draft's tokens per
                 // time (spec_keep_lookup_fork); else the model drafts this round. Off: the first source with a proposal ends the round's drafting
                 if (spec && [] { const char * o = llama_moe_get_opt("spec-arbiter"); return o && atoi(o) > 0; }()) {
@@ -5396,6 +5426,11 @@ private:
 
                 if (slot.can_speculate()) {
                     common_speculative_begin(spec.get(), slot.id, slot.prompt.tokens.get_text_tokens());
+                    // fork: the lookup gate starts closed; the prompt is its history, the reply's tokens are scored
+                    slot.spec_tri = spec_trigram_fork(0.17);
+                    for (size_t i = 0; i < slot.prompt.tokens.size(); ++i) { slot.spec_tri.history(slot.prompt.tokens[i]); }
+                    slot.spec_tri_fed = slot.prompt.tokens.size();
+                    slot.spec_tri_was = false;
                 }
             } else if (slot.state != SLOT_STATE_GENERATING) {
                 return;
