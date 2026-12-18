@@ -2,6 +2,7 @@
 #include "ggml-backend-impl.h"
 #include "ggml-cpu.h"
 #include "ggml-evlog-fork.h"
+#include "ggml-cpu-fork.h"   // fork API (ggml_cpu_tune_vec_dot through get_proc_address)
 #include "repack.h"
 #include "traits.h"
 #include "ggml-impl.h"
@@ -782,6 +783,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (strcmp(name, "ggml_backend_cpu_set_weight_stream_hook") == 0) {
         return (void *) ggml_backend_cpu_set_weight_stream_hook;
+    }
+    if (strcmp(name, "ggml_cpu_tune_vec_dot") == 0) {   // fork: libllama tunes the experts' types before the server is ready (llama_moe_boot_wait_fork)
+        return (void *) ggml_cpu_tune_vec_dot;
     }
     if (strcmp(name, "ggml_backend_cpu_get_type_traits") == 0) {   // fork: the bell's expert pool (src/llama-bellpool-fork.h) dots and quantizes with these
         return (void *) ggml_get_type_traits_cpu;

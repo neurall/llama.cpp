@@ -26224,6 +26224,26 @@ LLAMA_API void llama_moe_boot_wait_fork() {
     if (g_rp_ready.load()) { g_rp_avail_filled.store(ram_avail_bytes()); }
     LLAMA_LOG_WARN("moe-cache: ready after all is loaded: weights read %.1f ms, RAM pool grow %.1f ms, boot fill %.1f ms (%zu experts were still queued)\n",
         (t1 - t0) / 1e3, (t2 - t1) / 1e3, (ggml_time_us() - t2) / 1e3, n);
+    {   // the CPU's dot-product form per quant type is picked by timing on first use (ggml_cpu_tune_vec_dot), and that first use quantizes a 48x4096 sample: for the IQ
+        // types a grid build and a search, 2.4 s inside request 1's first CPU splits (W10 Inkling sim-ram 12000, 2026-12-18: 24 tokens 3.3 s, 0.26 s in request 2).
+        // Done here for the experts' types, before the server is ready (load time does not count, the first request's speed does)
+        ggml_backend_reg_t cpu = ggml_backend_reg_by_name("CPU");
+        auto tune = cpu ? (void (*)(enum ggml_type)) ggml_backend_reg_get_proc_address(cpu, "ggml_cpu_tune_vec_dot") : nullptr;
+        if (tune) {
+            const int64_t t3 = ggml_time_us();
+            bool seen[GGML_TYPE_COUNT] = {};
+            int n_types = 0;
+            for (auto & ls : mc->layers) {
+                for (int k = 0; k < ls.pub.n_sl; ++k) {
+                    const ggml_tensor * s = ls.pub.src[k];
+                    if (!s || s->type >= GGML_TYPE_COUNT || seen[s->type] || !ggml_is_quantized(s->type)) { continue; }
+                    seen[s->type] = true; ++n_types;
+                    tune(s->type);
+                }
+            }
+            LLAMA_LOG_WARN("moe-cache: ready: CPU dot forms of %d expert types tuned in %.1f ms (was inside request 1's first CPU splits)\n", n_types, (ggml_time_us() - t3) / 1e3);
+        }
+    }
     tier_audit(mc, "ready");
 }
 
