@@ -1861,6 +1861,37 @@ int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, lo
             pv[c.backend_id] = c.t1;
         }
     }
+    // GGML_SCHED_LAYER_TIME=1 (dev): each big pass's (5 s or more) expert kernel time per layer and card, from the layer number its splits' first op names carry
+    // ("ffn_moe_gate-40"): which layers grow between two arms (2026-12-18: Qwen4 14k with the MTP draft spent 8.3 s in expert kernels against 6.55 s without)
+    static const bool lt_on = getenv("GGML_SCHED_LAYER_TIME") != NULL;
+    static long lt_gen = -1;
+    if (lt_on && g_card_gen != lt_gen) {
+        int64_t f0 = 0, f1 = 0;
+        for (int b = 0; b < GGML_SCHED_CARD_MAX_BE; b++) { if (acc[b].n_moe) { f0 = f0 ? std::min(f0, acc[b].first_us) : acc[b].first_us; f1 = std::max(f1, acc[b].last_us); } }
+        if (f1 - f0 > 5000000) {
+            lt_gen = g_card_gen;
+            for (int b = 0; b < GGML_SCHED_CARD_MAX_BE; b++) {
+                if (!acc[b].n_moe) { continue; }
+                double ms[160] = {};
+                int top = -1;
+                for (int i = 0; i < g_card_n[g_card_done]; i++) {
+                    const struct ggml_sched_card_stamp & c = g_card_buf[g_card_done][i];
+                    if (c.backend_id != b || !c.moe || c.t0 == 0 || c.t1 < c.t0) { continue; }
+                    const char * d = strrchr(c.nf, '-');
+                    const int l = d ? atoi(d + 1) : -1;
+                    if (l < 0 || l >= 160) { continue; }
+                    const int64_t tw = c.tw >= c.t0 && c.tw <= c.t1 ? c.tw : c.t0;
+                    ms[l] += (c.t1 - tw) / 1e3;
+                    top = std::max(top, l);
+                }
+                std::string line;
+                char buf[32];
+                for (int l = 0; l <= top; l++) { snprintf(buf, sizeof buf, " %d:%.0f", l, ms[l]); line += buf; }
+                ggml_backend_dev_t dv = g_card_be[g_card_done][b] ? ggml_backend_get_device(g_card_be[g_card_done][b]) : NULL;
+                GGML_LOG_WARN("layer time %s: expert kernels per layer, ms (pass of %.1f s):%s\n", dv ? ggml_backend_dev_name(dv) : "?", (f1 - f0) / 1e6, line.c_str());
+            }
+        }
+    }
     int n = 0;
     for (int b = 0; b < GGML_SCHED_CARD_MAX_BE && n < cap; b++) {
         if (acc[b].n_dense + acc[b].n_moe == 0) { continue; }
