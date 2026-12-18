@@ -12,7 +12,9 @@
 //    tree), clang marks them with an L (_ZL10name, ns L10name): both dropped, with the nesting marks N and E and the substitution after an N
 //    (NS0_name: the namespace named again); every other substitution S<n>_ is S_ (the dropped namespace shifts their numbers);
 //  - nvcc's anonymous namespace (_GLOBAL__N__<hash>...) is clang's _GLOBAL__N_1; CUB's versioned namespace keeps its CCCL version, not the
-//    architecture list (_V_300403_SM_750_860 in a host build, SM_860 in an sm86 file).
+//    architecture list (_V_300403_SM_750_860 in a host build, SM_860 in an sm86 file);
+//  - libcu++'s __hidden namespace (_LIBCUDACXX_BEGIN_HIDDEN_FRIEND_NAMESPACE: reverse_iterator and other CPO friends) exists for some host
+//    compilers only (W10's nvcc with MSVC has it, the Linux kernel files do not): dropped.
 // Two kernels of one source with one form would be ambiguous: none in the release index (fork/xwin, 12-17: 11656 clang names, 0 missing)
 static inline std::string ggml_kf_neutral(const std::string & n) {
     if (n.compare(0, 2, "_Z") != 0) {
@@ -40,7 +42,7 @@ static inline std::string ggml_kf_neutral(const std::string & n) {
             const size_t len = strtoul(n.c_str() + i, nullptr, 10);
             std::string  id  = n.substr(j, len);
             i                = j + len;
-            if (id.compare(0, 10, "_INTERNAL_") == 0) continue;
+            if (id.compare(0, 10, "_INTERNAL_") == 0 || id == "__hidden") continue;
             if (id.compare(0, 11, "_GLOBAL__N_") == 0) id = "_GLOBAL__N_";
             if (id.compare(0, 3, "_V_") == 0) {
                 const size_t sm = id.find("_SM_");
