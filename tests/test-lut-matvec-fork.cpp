@@ -12,6 +12,7 @@
 #include "../src/llama-iq2s-avx2-fork.h"
 #include "../src/llama-iq4-avx2-fork.h"
 #include "../src/llama-iq1-avx2-fork.h"
+#include "../src/llama-kq-avx2-fork.h"
 
 #include <algorithm>
 #include <chrono>
@@ -39,6 +40,7 @@ static inline void set_d(block_iq1_m & b, float d) {   // the fp16 scale sits in
     for (int i = 0; i < 4; ++i) { sc[i] = (uint16_t) ((sc[i] & 0x0fff) | ((f >> 4 * i) & 15) << 12); }
     memcpy(b.scales, sc, 8);
 }
+static inline void set_d(block_q2_K & b, float d) { b.data.data.d = _cvtss_sh(d, 0); b.data.data.dmin = _cvtss_sh(0.7f * d, 0); }
 static uint64_t rng = 88172645463325252ull;
 static inline uint64_t xs() { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
 
@@ -342,8 +344,8 @@ static bool checkc(const char * name, dot_t ref_dot, void (*repack)(const BLK *,
         std::vector<BLK> X((size_t) 32 * MB * NB);
         std::vector<block_q8_K> Y(NB);
         for (size_t i = 0; i < (size_t) M * NB * sizeof(BLK); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
-        for (size_t i = 0; i < (size_t) M * NB; ++i) { X[i].d = _cvtss_sh(0.01f + 1e-4f * (float) (xs() % 1000), 0); }
-        for (auto & b : Y) { b.d = 0.001f * (float) (1 + xs() % 1000); for (int k = 0; k < QK_K; ++k) { b.qs[k] = (int8_t) ((int) (xs() % 255) - 127); } }
+        for (size_t i = 0; i < (size_t) M * NB; ++i) { set_d(X[i], 0.01f + 1e-4f * (float) (xs() % 1000)); }
+        for (auto & b : Y) { fill_y(b); }
         std::vector<lutc_block<C>> W((size_t) MB * NB);
         for (int r = 0; r < 32 * MB; r += 32) { repack(&X[(size_t) r * NB], NB, &W[(size_t) (r / 32) * NB]); }
         std::vector<uint8_t> tab(lutc_tab_bytes<C> * NB + 64);
@@ -363,6 +365,7 @@ static bool checkc(const char * name, dot_t ref_dot, void (*repack)(const BLK *,
     for (int code : { cmax, cmin }) {
         for (int sv : { 0, 1 }) {
             for (int act = 0; act < 4; ++act) {
+                if (C::YMIN > -128 && act >= 2) { continue; }   // this config is for activations from -127
                 std::vector<lutc_block<C>> W(4 * NB);
                 std::vector<block_q8_K> Y(NB);
                 const int scale = C::SCB == 4 ? 31 : sv ? 31 : -32;
@@ -454,13 +457,19 @@ static bool sat1m() {
 #define CFG_IQ2XXS(X) CFG_IQ2(8, X) X("h5", (lutc_iq2<16, 5, 3, 8, 16, false>))
 #define CFG_IQ2XS(X)  CFG_IQ2(16, X)
 #define CFG_IQ4XS(X)  X("b5", (lutc_iq4xs<5, 3, 8, 8, false>)) X("b5d", (lutc_iq4xs<5, 3, 8, 8, true>)) X("p4", (lutc_iq4xs<4, 4, 16, 16, false>)) X("p4d", (lutc_iq4xs<4, 4, 16, 16, true>))
+#define CFG_KQ(CF, X)  X("b4", (CF<4, 3, 16, 16, false>)) X("b4d", (CF<4, 3, 16, 16, true>)) X("b5", (CF<5, 3, 8, 16, false>)) X("b5d", (CF<5, 3, 8, 16, true>)) \
+                      X("q5", (CF<5, 2, 8, 8, false>)) X("q5d", (CF<5, 2, 8, 8, true>))
+#define CFG_Q3K(X)    CFG_KQ(lutc_q3k, X)
+#define CFG_Q2K(X)    CFG_KQ(lutc_q2k, X)
 #define UNPAREN(...) __VA_ARGS__
 #define CTYPES(T) \
     T("IQ3_XXS", block_iq3_xxs, CFG_IQ3XXS, lutc_repack_iq3_xxs, ggml_vec_dot_iq3_xxs_q8_K, llama_dot_iq3_xxs_q8_K_avx2, llama_dot2_iq3_xxs_q8_K_avx2) \
     T("IQ2_XXS", block_iq2_xxs, CFG_IQ2XXS, lutc_repack_iq2_xxs, ggml_vec_dot_iq2_xxs_q8_K, llama_dot_iq2_xxs_q8_K_avx2, llama_dot2_iq2_xxs_q8_K_avx2) \
     T("IQ2_XS",  block_iq2_xs,  CFG_IQ2XS,  lutc_repack_iq2_xs,  ggml_vec_dot_iq2_xs_q8_K,  llama_dot_iq2_xs_q8_K_avx2, llama_dot2_iq2_xs_q8_K_avx2) \
     T("IQ2_S",   block_iq2_s,   CFG_IQ2XS,  lutc_repack_iq2_s,   ggml_vec_dot_iq2_s_q8_K,   llama_dot_iq2_s_q8_K_avx2, llama_dot2_iq2_s_q8_K_avx2) \
-    T("IQ4_XS",  block_iq4_xs,  CFG_IQ4XS,  lutc_repack_iq4_xs,  ggml_vec_dot_iq4_xs_q8_K,  llama_dot_iq4_xs_q8_K_avx2, llama_dot2_iq4_xs_q8_K_avx2)
+    T("IQ4_XS",  block_iq4_xs,  CFG_IQ4XS,  lutc_repack_iq4_xs,  ggml_vec_dot_iq4_xs_q8_K,  llama_dot_iq4_xs_q8_K_avx2, llama_dot2_iq4_xs_q8_K_avx2) \
+    T("Q3_K",    block_q3_K,    CFG_Q3K,    lutc_repack_q3_K,    ggml_vec_dot_q3_K_q8_K,    llama_dot_q3_K_q8_K_avx2, llama_dot2_q3_K_q8_K_avx2) \
+    T("Q2_K",    block_q2_K,    CFG_Q2K,    lutc_repack_q2_K,    ggml_vec_dot_q2_K_q8_K,    llama_dot_q2_K_q8_K_avx2, llama_dot2_q2_K_q8_K_avx2)
 #define DECL(tn, BLK, CFGS, rp, dot, bell, bell2) extern "C" void dot(int, float *, size_t, const void *, size_t, const void *, size_t, int); \
     extern "C" void dot##_generic(int, float *, size_t, const void *, size_t, const void *, size_t, int);
 CTYPES(DECL)
@@ -480,6 +489,8 @@ int main(int argc, char ** argv) {
 #define ONE_CFG_lutc_repack_iq2_xs(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq2_xs<cfg_t>,  v.substr(strlen(cn))); }
 #define ONE_CFG_lutc_repack_iq2_s(cn, C)   if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq2_s<cfg_t>,   v.substr(strlen(cn))); }
 #define ONE_CFG_lutc_repack_iq4_xs(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq4_xs<cfg_t>,  v.substr(strlen(cn))); }
+#define ONE_CFG_lutc_repack_q3_K(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_q3_K<cfg_t>,  v.substr(strlen(cn))); }
+#define ONE_CFG_lutc_repack_q2_K(cn, C)  if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_q2_K<cfg_t>,  v.substr(strlen(cn))); }
         if (ty == "IQ4_XS" && v == "pair") { return one<block_iq4_xs, lutp_rows>(M, NB, 1, passes, ggml_vec_dot_iq4_xs_q8_K, lutp_repack, lutp_tables, lutp_dot32, 65536); }
         CTYPES(ONE_TYPE)
         if (ty == "IQ4_NL") {   // NB: blocks of 32 (80 for a row of 2560)
@@ -550,6 +561,8 @@ int main(int argc, char ** argv) {
 #define CHK_lutc_repack_iq2_xs(cn, C)  CHK_BODY(lutc_repack_iq2_xs, cn, C)
 #define CHK_lutc_repack_iq2_s(cn, C)   CHK_BODY(lutc_repack_iq2_s, cn, C)
 #define CHK_lutc_repack_iq4_xs(cn, C)  CHK_BODY(lutc_repack_iq4_xs, cn, C)
+#define CHK_lutc_repack_q3_K(cn, C)  CHK_BODY(lutc_repack_q3_K, cn, C)
+#define CHK_lutc_repack_q2_K(cn, C)  CHK_BODY(lutc_repack_q2_K, cn, C)
     CTYPES(CHK_TYPE)
     ok &= sat1m();
 #define WIRED(tn, BLK, CFGS, rp, dot, bell, bell2) ok &= wired<BLK>(tn, GGML_TYPE_##BLK, dot##_generic);
@@ -558,6 +571,8 @@ int main(int argc, char ** argv) {
 #define GGML_TYPE_block_iq2_xs  17
 #define GGML_TYPE_block_iq2_s   22
 #define GGML_TYPE_block_iq4_xs  23
+#define GGML_TYPE_block_q3_K    11
+#define GGML_TYPE_block_q2_K    10
     CTYPES(WIRED)
     ok &= wired<block_iq1_s>("IQ1_S", 19, ggml_vec_dot_iq1_s_q8_K_generic) && wired<block_iq3_s>("IQ3_S", 21, ggml_vec_dot_iq3_s_q8_K_generic)
        && wired<block_iq1_m>("IQ1_M", 29, ggml_vec_dot_iq1_m_q8_K_generic);

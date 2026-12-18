@@ -470,33 +470,52 @@ static inline void lut3q_dot(const lut3_block * w, int nb, const block_q8_K * y,
 //   C::cb[16] codebook, C::mult factor on d, C::NS scales per block (8: per 32 weights, 16: per 16), C::SCB 4: scale code s is a nibble, scale 2s+1;
 //   8: the scale itself as int8 (-32..31), C::DUP: the tables are stored twice (32 bytes) so that vpshufb reads them from memory.
 template <typename C> constexpr bool lutc_fits() {
-    int m = 0;
-    for (int c = 0; c < 16; ++c) { const int a = C::cb[c] < 0 ? -C::cb[c] : C::cb[c]; m = a > m ? a : m; }
-    const int vmax = 128 * m, low = C::B * (C::P - 1), pmax = (1 << C::B) - 1;
-    const int himax = vmax >> low, himin = -((vmax + (1 << low) - 1) >> low);
-    return (C::P == 3 || C::P == 4) && (C::S01 == 8 || C::S01 == 16) && (C::SH == 8 || C::SH == 16) && (C::NS == 8 || C::NS == 16)
+    int cmax = 0, cmin = 0;
+    for (int c = 0; c < 16; ++c) { cmax = C::cb[c] > cmax ? C::cb[c] : cmax; cmin = C::cb[c] < cmin ? C::cb[c] : cmin; }
+    // products with activations in C::YMIN..127 (-128, or -127: quantize_row_q8_K never gives -128)
+    const int vmax = 127 * cmax > C::YMIN * cmin ? 127 * cmax : C::YMIN * cmin, vmin = C::YMIN * cmax < 127 * cmin ? C::YMIN * cmax : 127 * cmin;
+    const int low = C::B * (C::P - 1), pmax = (1 << C::B) - 1, lb = C::P == 2 ? C::B : 2 * C::B;   // lb: the bits of L
+    const int himax = vmax >> low, himin = -((-vmin + (1 << low) - 1) >> low);
+    return (C::P == 2 || C::P == 3 || C::P == 4) && (C::S01 == 8 || C::S01 == 16) && (C::SH == 8 || C::SH == 16) && (C::NS == 8 || C::NS == 16)
         && pmax * C::S01 <= 255 && himax * C::SH <= 127 && himin * C::SH >= -128
-        && (256 / C::NS) * ((1 << 2 * C::B) - 1) <= 32767     // L over the weights of one scale
-        && (256 / C::NS) * ((vmax >> 2 * C::B) + 1) <= 32767   // H
-        && (32 << 2 * C::B) <= 32768;                          // s << 2B, |s| <= 32 (only -32 reaches it)
+        && (256 / C::NS) * ((1 << lb) - 1) <= 32767                                   // L over the weights of one scale
+        && (256 / C::NS) * (((vmax > -vmin ? vmax : -vmin) >> lb) + 1) <= 32767       // H
+        && (32 << lb) <= 32768;                                                       // s << lb, |s| <= 32 (only -32 reaches it)
 }
 #define LUTC_SIGNED(a, b, c, d, e, f, g, h) { a, b, c, d, e, f, g, h, -(a), -(b), -(c), -(d), -(e), -(f), -(g), -(h) }
 // IQ3_XXS: magnitudes 4, 12, .., 52, 62 (code = magnitude >> 3), here halved
 template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_iq3xxs {
-    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 8, SCB = 4; static constexpr bool DUP = DUP_; static constexpr float mult = 0.5f;
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 8, SCB = 4; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = -128; static constexpr float mult = 0.5f;
     static constexpr int16_t cb[16] = LUTC_SIGNED(2, 6, 10, 14, 18, 22, 26, 31);
 };
 // IQ2_XXS (NS 8), IQ2_XS and IQ2_S (NS 16): magnitudes 8, 25, 43
 template <int NS_, int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_iq2 {
-    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = NS_, SCB = 4; static constexpr bool DUP = DUP_; static constexpr float mult = 0.125f;
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = NS_, SCB = 4; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = -128; static constexpr float mult = 0.125f;
     static constexpr int16_t cb[16] = LUTC_SIGNED(8, 25, 43, 0, 0, 0, 0, 0);
 };
 template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_iq4xs {
-    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 8, SCB = 8; static constexpr bool DUP = DUP_; static constexpr float mult = 1.0f;
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 8, SCB = 8; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = -128; static constexpr float mult = 1.0f;
     static constexpr int16_t cb[16] = { -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 };   // kvalues_iq4nl
 };
+// Q3_K: q - 4 or q (q in 0..3) times a 6-bit scale - 32 per 16 weights; code = q | high bit << 2. Two parts (P 2) hold the products only for
+// activations from -127, which is what quantize_row_q8_K gives (an activation of -128 would overflow the high byte sum).
+template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_q3k {
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 16, SCB = 8; static constexpr bool DUP = DUP_, MIN = false; static constexpr int YMIN = P_ == 2 ? -127 : -128; static constexpr float mult = 1.0f;
+    static constexpr int16_t cb[16] = { -4, -3, -2, -1, 0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0 };
+};
+// Q2_K: d * scale * q - dmin * min, q in 0..3, a 4-bit scale and a 4-bit min per 16 weights. C::MIN: the block also holds the mins and dmin, and a
+// row's min term is the sum of min * (the 16 activations' sum, bsums of Q8_K) over the 16 halves.
+template <int B_, int P_, int S01_, int SH_, bool DUP_> struct lutc_q2k {
+    static constexpr int B = B_, P = P_, S01 = S01_, SH = SH_, NS = 16, SCB = 8; static constexpr bool DUP = DUP_, MIN = true; static constexpr int YMIN = -128; static constexpr float mult = 1.0f;
+    static constexpr int16_t cb[16] = { 0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+};
 
-template <typename C> struct lutc_block {
+template <bool MIN> struct lutc_min_part {};
+template <> struct lutc_min_part<true> {
+    uint8_t  mn[16][32];                            // min of row r for each 16 weights
+    uint16_t dmin[32];                              // as d
+};
+template <typename C> struct lutc_block : lutc_min_part<C::MIN> {
     uint8_t  idx[128][32];                          // weights 2p and 2p+1 of row r: code of 2p in the low nibble
     uint8_t  sc[C::NS][C::SCB == 4 ? 16 : 32];      // scale of row r: nibble r%2 of byte r/2, or byte r
     uint16_t d[32];
@@ -521,6 +540,8 @@ template <typename C> static void lutc_tables(const block_q8_K * y, int b0, int 
 }
 
 // dec(block, code[256], sc[NS]): the 4-bit codes and the scale codes of one ggml block
+template <typename BLK> static inline uint16_t lutc_d(const BLK & xb) { return xb.d; }
+static inline uint16_t lutc_d(const block_q2_K & xb) { return xb.data.data.d; }
 template <typename C, typename BLK, typename DEC> static inline void lutc_repack_with(const BLK * x, int row_blocks, lutc_block<C> * out, DEC dec) {
     for (int b = 0; b < row_blocks; ++b) {
         lutc_block<C> & o = out[b];
@@ -534,7 +555,7 @@ template <typename C, typename BLK, typename DEC> static inline void lutc_repack
                 if (C::SCB == 4) { o.sc[i][r / 2] |= (uint8_t) (sc[i] << (4 * (r % 2))); } else { o.sc[i][r] = (uint8_t) sc[i]; }
             }
         }
-        for (int l = 0; l < 32; ++l) { o.d[l] = x[(size_t) lane_row[l] * row_blocks + b].d; }
+        for (int l = 0; l < 32; ++l) { o.d[l] = lutc_d(x[(size_t) lane_row[l] * row_blocks + b]); }
     }
 }
 // a grid entry's 8 (or 4) magnitudes with their sign bits -> codes; MAGC: magnitude -> code
@@ -597,6 +618,32 @@ template <typename C> static void lutc_repack_iq4_xs(const block_iq4_xs * x, int
         for (int ib = 0; ib < 8; ++ib) { sc[ib] = (int8_t) ((((xb.scales_l[ib / 2] >> (4 * (ib % 2))) & 15) | (((xb.scales_h >> (2 * ib)) & 3) << 4)) - 32); }
     });
 }
+template <typename C> static void lutc_repack_q3_K(const block_q3_K * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_q3_K & xb, uint8_t * code, int8_t * sc) {
+        for (int k = 0; k < QK_K; ++k) {   // as dequantize_row_q3_K: 2 bits of qs byte 32 * (k / 128) + k % 32, the high bit is bit k / 32 of hmask byte k % 32
+            const int q = (xb.qs[32 * (k / 128) + k % 32] >> (2 * ((k / 32) % 4))) & 3, h = (xb.hmask[k % 32] >> (k / 32)) & 1;
+            code[k] = (uint8_t) (q | h << 2);
+        }
+        uint32_t aux[4];
+        memcpy(aux, xb.scales, 12);
+        const uint32_t tmp = aux[2], kmask1 = 0x03030303, kmask2 = 0x0f0f0f0f;
+        aux[2] = ((aux[0] >> 4) & kmask2) | (((tmp >> 4) & kmask1) << 4);
+        aux[3] = ((aux[1] >> 4) & kmask2) | (((tmp >> 6) & kmask1) << 4);
+        aux[0] = (aux[0] & kmask2) | (((tmp >> 0) & kmask1) << 4);
+        aux[1] = (aux[1] & kmask2) | (((tmp >> 2) & kmask1) << 4);
+        for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (((const uint8_t *) aux)[i] - 32); }
+    });
+}
+template <typename C> static void lutc_repack_q2_K(const block_q2_K * x, int row_blocks, lutc_block<C> * out) {
+    lutc_repack_with<C>(x, row_blocks, out, [](const block_q2_K & xb, uint8_t * code, int8_t * sc) {
+        for (int k = 0; k < QK_K; ++k) { code[k] = (uint8_t) ((xb.qs[32 * (k / 128) + k % 32] >> (2 * ((k / 32) % 4))) & 3); }
+        for (int i = 0; i < 16; ++i) { sc[i] = (int8_t) (xb.scales[i] & 15); }
+    });
+    for (int b = 0; b < row_blocks; ++b) {
+        for (int r = 0; r < 32; ++r) { for (int i = 0; i < 16; ++i) { out[b].mn[i][r] = (uint8_t) (x[(size_t) r * row_blocks + b].scales[i] >> 4); } }
+        for (int l = 0; l < 32; ++l) { out[b].dmin[l] = x[(size_t) lane_row[l] * row_blocks + b].data.data.dmin; }
+    }
+}
 
 // NT batches of 32 rows at once (batch k at w + k * nb); PF: the index rows of the next block are prefetched
 template <typename C, int NT, bool PF>
@@ -654,8 +701,8 @@ static inline void lutc_dot(const lutc_block<C> * w, int nb, const block_q8_K * 
                             }
                             u[j] = v;
                         }
-                        const __m256i l = _mm256_add_epi16(u[0], _mm256_slli_epi16(u[1], B));
-                        const __m256i hh = P == 3 ? u[2] : _mm256_add_epi16(u[2], _mm256_slli_epi16(u[P - 1], B));
+                        const __m256i l = P == 2 ? u[0] : _mm256_add_epi16(u[0], _mm256_slli_epi16(u[1], B));
+                        const __m256i hh = P == 2 ? u[1] : P == 3 ? u[2] : _mm256_add_epi16(u[2], _mm256_slli_epi16(u[P - 1], B));
                         if (!HSC && h == 1) { L[k][hl] = _mm256_add_epi16(L[k][hl], l); H[k][hl] = _mm256_add_epi16(H[k][hl], hh); }
                         else                { L[k][hl] = l; H[k][hl] = hh; }
                     }
@@ -672,11 +719,29 @@ static inline void lutc_dot(const lutc_block<C> * w, int nb, const block_q8_K * 
                             s[0] = _mm256_srai_epi16(_mm256_unpacklo_epi8(z, s8), 8); s[1] = _mm256_srai_epi16(_mm256_unpackhi_epi8(z, s8), 8);
                         }
                         for (int hl = 0; hl < 2; ++hl) {
-                            const __m256i sH = _mm256_slli_epi16(s[hl], 2 * B);
+                            const __m256i sH = _mm256_slli_epi16(s[hl], P == 2 ? B : 2 * B);
                             acc[k][2 * hl]     = _mm256_add_epi32(acc[k][2 * hl],     _mm256_madd_epi16(_mm256_unpacklo_epi16(L[k][hl], H[k][hl]), _mm256_unpacklo_epi16(s[hl], sH)));
                             acc[k][2 * hl + 1] = _mm256_add_epi32(acc[k][2 * hl + 1], _mm256_madd_epi16(_mm256_unpackhi_epi16(L[k][hl], H[k][hl]), _mm256_unpackhi_epi16(s[hl], sH)));
                         }
                     }
+                }
+            }
+        }
+        if constexpr (C::MIN) {
+            for (int k = 0; k < NT; ++k) {
+                const lutc_block<C> & wb = w[(size_t) k * nb + b];
+                __m256i am[4] = { z, z, z, z };
+                for (int i = 0; i < 16; ++i) {
+                    const __m256i mb = _mm256_loadu_si256((const __m256i *) wb.mn[i]), bs = _mm256_set1_epi16(y[b].bsums[i]);
+                    const __m256i m0 = _mm256_unpacklo_epi8(mb, z), m1 = _mm256_unpackhi_epi8(mb, z);
+                    am[0] = _mm256_add_epi32(am[0], _mm256_madd_epi16(_mm256_unpacklo_epi16(m0, z), bs));
+                    am[1] = _mm256_add_epi32(am[1], _mm256_madd_epi16(_mm256_unpackhi_epi16(m0, z), bs));
+                    am[2] = _mm256_add_epi32(am[2], _mm256_madd_epi16(_mm256_unpacklo_epi16(m1, z), bs));
+                    am[3] = _mm256_add_epi32(am[3], _mm256_madd_epi16(_mm256_unpackhi_epi16(m1, z), bs));
+                }
+                for (int j = 0; j < 4; ++j) {
+                    const __m256 dm = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *) (wb.dmin + 8 * j)));
+                    accf[k][j] = _mm256_fnmadd_ps(_mm256_mul_ps(dm, _mm256_set1_ps(y[b].d)), _mm256_cvtepi32_ps(am[j]), accf[k][j]);
                 }
             }
         }
