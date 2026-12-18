@@ -2,8 +2,8 @@
 // The kernels and their description: ggml/src/ggml-cpu/lut-matvec-fork.h.
 //
 // Build and run (CPU build of this tree in build-cpu):
-//   g++ -std=c++17 -O3 -march=native -fopenmp -I ggml/include -I ggml/src tests/test-lut-matvec-fork.cpp -o /tmp/test-lut-matvec-fork \
-//       -L build-cpu/bin -Wl,--no-as-needed -lggml -lggml-cpu -lggml-base -Wl,-rpath,$PWD/build-cpu/bin && /tmp/test-lut-matvec-fork
+//   g++ -std=c++17 -O3 -march=native -fopenmp -I ggml/include -I ggml/src -I src tests/test-lut-matvec-fork.cpp -o /tmp/test-lut-matvec-fork \
+//       -L build-cpu/bin -Wl,--no-as-needed -lllama -lggml -lggml-cpu -lggml-base -Wl,-rpath,$PWD/build-cpu/bin && /tmp/test-lut-matvec-fork
 #include "ggml-cpu/lut-matvec-fork.h"
 #include "gguf.h"
 // the bell pool's own dots (reference "bell" of the one-kernel mode)
@@ -235,6 +235,8 @@ static bool load_rows(void * dst, size_t bytes, int n_per_row) {
     fclose(f); gguf_free(g);
     return ok;
 }
+// "bell2": the pool's two-row kernel (two weight rows against one input), rows in pairs
+static void (*g_dot2)(int, float *, float *, const void *, const void *, const void *) = nullptr;
 static inline void fill_y(block_q8_K & b) {
     b.d = 0.001f * (float) (1 + xs() % 1000);
     for (int k = 0; k < QK_K; ++k) { b.qs[k] = (int8_t) ((int) (xs() % 255) - 127); }
@@ -267,6 +269,7 @@ static int one(int M, int NB, int tile, int passes, dot_t cur_dot, void (*repack
     const int iters = std::max(1, (int) (2000000 / ((int64_t) M * NB)));
     for (int p = 0; p < passes; ++p) {
         t.push_back(use_lut ? best_us(5, iters, [&]() { tables(Y.data(), 0, NB, tab.data()); for (int r = 0; r < M; r += 32 * tile) { dotn(&W[(size_t) (r / 32) * NB], NB, Y.data(), tab.data(), &out[r]); } })
+                            : g_dot2 ? best_us(5, iters, [&]() { for (int r = 0; r < M; r += 2) { g_dot2(N, &out[r], &out[r + 1], &X[(size_t) r * NB], &X[(size_t) (r + 1) * NB], Y.data()); } })
                             : best_us(5, iters, [&]() { for (int r = 0; r < M; ++r) { cur_dot(N, &out[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); } }));
     }
     double mag = 0, err = 0, e2 = 0, r2 = 0;
@@ -388,6 +391,61 @@ static bool checkc(const char * name, dot_t ref_dot, void (*repack)(const BLK *,
     if (worst >= 1e-4) { printf("%s: largest difference %.3g FAILED\n", name, worst); }
     return worst < 1e-4;
 }
+// what the bell pool gets for a type (llama_bell_lut_fork, src/llama-belldots-avx2-fork.cpp) against the _generic dot, with guard bytes behind the
+// repacked rows and the tables: a wrong block size or row count there would write past the pool's buffers
+extern "C" {
+struct llama_bell_lut {
+    void (*repack)(const void * rows, int row_blocks, void * out);
+    void (*tables)(const void * q, int b0, int b1, uint8_t * tab);
+    void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out);
+    size_t tab_block, w_block;
+    int rows;
+};
+bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
+}
+template <typename BLK> static bool wired(const char * name, int type, dot_t gen) {
+    llama_bell_lut lut;
+    if (!llama_bell_lut_fork(type, &lut)) { printf("%s: no lookup-table rows in the bell pool\n", name); return true; }
+    const int M = 128, NB = 3, N = NB * QK_K;
+    std::vector<BLK> X((size_t) M * NB);
+    std::vector<block_q8_K> Y(NB);
+    for (size_t i = 0; i < X.size() * sizeof(BLK); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
+    for (auto & b : X) { set_d(b, 0.01f + 1e-4f * (float) (xs() % 1000)); }
+    for (auto & b : Y) { fill_y(b); }
+    const size_t wb = (size_t) (M / 32) * NB * lut.w_block, tb = lut.tab_block * NB;
+    std::vector<uint8_t> W(wb + 64, 0xA5), tab(tb + 64, 0xA5);
+    for (int r = 0; r < M; r += 32) { lut.repack(&X[(size_t) r * NB], NB, W.data() + (size_t) (r / 32) * NB * lut.w_block); }
+    lut.tables(Y.data(), 0, NB, tab.data());
+    std::vector<float> out(M), ref(M);
+    for (int r = 0; r < M; r += lut.rows) { lut.dot32(W.data() + (size_t) (r / 32) * NB * lut.w_block, NB, Y.data(), tab.data(), &out[r]); }
+    double mag = 0, err = 0;
+    for (int r = 0; r < M; ++r) { gen(N, &ref[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); mag += std::fabs(ref[r]); }
+    for (int r = 0; r < M; ++r) { err = std::max(err, std::fabs((double) out[r] - ref[r]) / (mag / M)); }
+    bool guard = true;
+    for (int i = 0; i < 64; ++i) { guard &= W[wb + i] == 0xA5 && tab[tb + i] == 0xA5; }
+    const bool ok = err < 1e-4 && guard && M % lut.rows == 0;
+    printf("%s in the bell pool: %d rows a call, %zu bytes per 32 rows x 256 weights, tables %zu bytes per 256: %s\n", name, lut.rows, lut.w_block, lut.tab_block, ok ? "ok" : "FAILED");
+    return ok;
+}
+// IQ1_M at its limits: every weight +1 or -1, every shift sign equal, the largest scale, activations of all 127, -127 or -128
+static bool sat1m() {
+    bool ok = true;
+    for (int neg = 0; neg < 2; ++neg) { for (int dneg = 0; dneg < 2; ++dneg) { for (int act : { 127, -127, -128 }) {
+        const int NB = 2;
+        std::vector<lut1m_block> W(NB);
+        std::vector<block_q8_K> Y(NB);
+        for (auto & o : W) { memset(o.idx, neg ? 0xF0 : 0x0F, sizeof(o.idx)); memset(o.sc, 0x77, sizeof(o.sc)); memset(o.dl, dneg ? 0xFF : 0, sizeof(o.dl)); for (auto & d : o.d) { d = 0x3C00; } }
+        for (auto & b : Y) { b.d = 1.0f; memset(b.qs, act, sizeof(b.qs)); }
+        const double want = NB * 256.0 * act * 15.0 * ((neg ? -1 : 1) + 0.125 * (dneg ? -1 : 1));
+        std::vector<uint8_t> tab(lut1m_tab_bytes * NB + 64);
+        lut1m_tables(Y.data(), 0, NB, tab.data());
+        float out[32];
+        lut1m_dot<1, false>(W.data(), NB, Y.data(), tab.data(), out);
+        for (int r = 0; r < 32; ++r) { ok &= std::fabs(out[r] - want) <= 1e-5 * std::fabs(want); }
+    } } }
+    if (!ok) { printf("IQ1_M at its limits: FAILED\n"); }
+    return ok;
+}
 // the configs of each codebook type: name, config
 #define CFG_IQ3XXS(X) X("b4", (lutc_iq3xxs<4, 3, 16, 8, false>)) X("b4d", (lutc_iq3xxs<4, 3, 16, 8, true>)) X("b5", (lutc_iq3xxs<5, 3, 8, 16, false>)) \
                       X("b5d", (lutc_iq3xxs<5, 3, 8, 16, true>)) X("p4", (lutc_iq3xxs<4, 4, 16, 16, false>)) X("p4d", (lutc_iq3xxs<4, 4, 16, 16, true>))
@@ -398,12 +456,12 @@ static bool checkc(const char * name, dot_t ref_dot, void (*repack)(const BLK *,
 #define CFG_IQ4XS(X)  X("b5", (lutc_iq4xs<5, 3, 8, 8, false>)) X("b5d", (lutc_iq4xs<5, 3, 8, 8, true>)) X("p4", (lutc_iq4xs<4, 4, 16, 16, false>)) X("p4d", (lutc_iq4xs<4, 4, 16, 16, true>))
 #define UNPAREN(...) __VA_ARGS__
 #define CTYPES(T) \
-    T("IQ3_XXS", block_iq3_xxs, CFG_IQ3XXS, lutc_repack_iq3_xxs, ggml_vec_dot_iq3_xxs_q8_K, llama_dot_iq3_xxs_q8_K_avx2) \
-    T("IQ2_XXS", block_iq2_xxs, CFG_IQ2XXS, lutc_repack_iq2_xxs, ggml_vec_dot_iq2_xxs_q8_K, llama_dot_iq2_xxs_q8_K_avx2) \
-    T("IQ2_XS",  block_iq2_xs,  CFG_IQ2XS,  lutc_repack_iq2_xs,  ggml_vec_dot_iq2_xs_q8_K,  llama_dot_iq2_xs_q8_K_avx2) \
-    T("IQ2_S",   block_iq2_s,   CFG_IQ2XS,  lutc_repack_iq2_s,   ggml_vec_dot_iq2_s_q8_K,   llama_dot_iq2_s_q8_K_avx2) \
-    T("IQ4_XS",  block_iq4_xs,  CFG_IQ4XS,  lutc_repack_iq4_xs,  ggml_vec_dot_iq4_xs_q8_K,  llama_dot_iq4_xs_q8_K_avx2)
-#define DECL(tn, BLK, CFGS, rp, dot, bell) extern "C" void dot(int, float *, size_t, const void *, size_t, const void *, size_t, int); \
+    T("IQ3_XXS", block_iq3_xxs, CFG_IQ3XXS, lutc_repack_iq3_xxs, ggml_vec_dot_iq3_xxs_q8_K, llama_dot_iq3_xxs_q8_K_avx2, llama_dot2_iq3_xxs_q8_K_avx2) \
+    T("IQ2_XXS", block_iq2_xxs, CFG_IQ2XXS, lutc_repack_iq2_xxs, ggml_vec_dot_iq2_xxs_q8_K, llama_dot_iq2_xxs_q8_K_avx2, llama_dot2_iq2_xxs_q8_K_avx2) \
+    T("IQ2_XS",  block_iq2_xs,  CFG_IQ2XS,  lutc_repack_iq2_xs,  ggml_vec_dot_iq2_xs_q8_K,  llama_dot_iq2_xs_q8_K_avx2, llama_dot2_iq2_xs_q8_K_avx2) \
+    T("IQ2_S",   block_iq2_s,   CFG_IQ2XS,  lutc_repack_iq2_s,   ggml_vec_dot_iq2_s_q8_K,   llama_dot_iq2_s_q8_K_avx2, llama_dot2_iq2_s_q8_K_avx2) \
+    T("IQ4_XS",  block_iq4_xs,  CFG_IQ4XS,  lutc_repack_iq4_xs,  ggml_vec_dot_iq4_xs_q8_K,  llama_dot_iq4_xs_q8_K_avx2, llama_dot2_iq4_xs_q8_K_avx2)
+#define DECL(tn, BLK, CFGS, rp, dot, bell, bell2) extern "C" void dot(int, float *, size_t, const void *, size_t, const void *, size_t, int); \
     extern "C" void dot##_generic(int, float *, size_t, const void *, size_t, const void *, size_t, int);
 CTYPES(DECL)
 
@@ -412,9 +470,10 @@ int main(int argc, char ** argv) {
     if (argc == 7 && !strcmp(argv[1], "one")) {
         const int M = atoi(argv[3]), NB = atoi(argv[4]), passes = atoi(argv[6]);
         const std::string ty = argv[2], v = argv[5];
-#define ONE_TYPE(tn, BLK, CFGS, rp, dot, bell) if (ty == tn) { typedef BLK blk_t; const dot_t cur = dot; \
+#define ONE_TYPE(tn, BLK, CFGS, rp, dot, bell, bell2) if (ty == tn) { typedef BLK blk_t; const dot_t cur = dot; \
             if (v == "ggml") { return one<BLK, lut1_block, block_q8_K>(M, NB, 1, passes, dot, nullptr, nullptr, nullptr, 0); } \
             if (v == "bell") { return one<BLK, lut1_block, block_q8_K>(M, NB, 1, passes, bell, nullptr, nullptr, nullptr, 0); } \
+            if (v == "bell2") { g_dot2 = bell2; return one<BLK, lut1_block, block_q8_K>(M, NB, 1, passes, dot, nullptr, nullptr, nullptr, 0); } \
             CFGS(ONE_CFG_##rp) return 2; }
 #define ONE_CFG_lutc_repack_iq3_xxs(cn, C) if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq3_xxs<cfg_t>, v.substr(strlen(cn))); }
 #define ONE_CFG_lutc_repack_iq2_xxs(cn, C) if (v.rfind(cn "t", 0) == 0) { typedef UNPAREN C cfg_t; return onec<blk_t, cfg_t>(M, NB, passes, cur, lutc_repack_iq2_xxs<cfg_t>, v.substr(strlen(cn))); }
@@ -440,6 +499,7 @@ int main(int argc, char ** argv) {
                 { "t1pf", 1, lut1m_dot<1, true> }, { "t2pf", 2, lut1m_dot<2, true> }, { "t4pf", 4, lut1m_dot<4, true> },
             };
             if (v == "bell") { return one<block_iq1_m, lut1m_block, block_q8_K>(M, NB, 1, passes, llama_dot_iq1_m_q8_K_avx2, nullptr, nullptr, nullptr, 0); }
+            if (v == "bell2") { g_dot2 = llama_dot2_iq1_m_q8_K_avx2; return one<block_iq1_m, lut1m_block, block_q8_K>(M, NB, 1, passes, ggml_vec_dot_iq1_m_q8_K_avx2, nullptr, nullptr, nullptr, 0); }
             if (v == "ggml") { return one<block_iq1_m, lut1m_block, block_q8_K>(M, NB, 1, passes, ggml_vec_dot_iq1_m_q8_K_avx2, nullptr, nullptr, nullptr, 0); }
             for (const auto & x : vs) { if (v == x.name) { return one<block_iq1_m, lut1m_block>(M, NB, x.tile, passes, ggml_vec_dot_iq1_m_q8_K_avx2, lut1m_repack, lut1m_tables, x.f, lut1m_tab_bytes); } }
         }
@@ -483,7 +543,7 @@ int main(int argc, char ** argv) {
         ok &= run<block_iq1_s, lut1_block>("IQ1_S", M, NB, ggml_vec_dot_iq1_s_q8_K_generic, ggml_vec_dot_iq1_s_q8_K_avx2, lut1_repack, lut1_tables, lut1_dot32, 32 * 64);
         ok &= run<block_iq3_s, lut3_block>("IQ3_S", M, NB, ggml_vec_dot_iq3_s_q8_K_generic, ggml_vec_dot_iq3_s_q8_K,      lut3_repack, lut3_tables, lut3_dot32, 48 * QK_K);
     }
-#define CHK_TYPE(tn, BLK, CFGS, rp, dot, bell) { typedef BLK blk_t; const dot_t gen = dot##_generic; const char * tname = tn; CFGS(CHK_##rp) }
+#define CHK_TYPE(tn, BLK, CFGS, rp, dot, bell, bell2) { typedef BLK blk_t; const dot_t gen = dot##_generic; const char * tname = tn; CFGS(CHK_##rp) }
 #define CHK_BODY(rp, cn, C) { typedef UNPAREN C cfg_t; ok &= checkc<blk_t, cfg_t>((std::string(tname) + " " + cn).c_str(), gen, rp<cfg_t>); }
 #define CHK_lutc_repack_iq3_xxs(cn, C) CHK_BODY(lutc_repack_iq3_xxs, cn, C)
 #define CHK_lutc_repack_iq2_xxs(cn, C) CHK_BODY(lutc_repack_iq2_xxs, cn, C)
@@ -491,6 +551,16 @@ int main(int argc, char ** argv) {
 #define CHK_lutc_repack_iq2_s(cn, C)   CHK_BODY(lutc_repack_iq2_s, cn, C)
 #define CHK_lutc_repack_iq4_xs(cn, C)  CHK_BODY(lutc_repack_iq4_xs, cn, C)
     CTYPES(CHK_TYPE)
+    ok &= sat1m();
+#define WIRED(tn, BLK, CFGS, rp, dot, bell, bell2) ok &= wired<BLK>(tn, GGML_TYPE_##BLK, dot##_generic);
+#define GGML_TYPE_block_iq3_xxs 18
+#define GGML_TYPE_block_iq2_xxs 16
+#define GGML_TYPE_block_iq2_xs  17
+#define GGML_TYPE_block_iq2_s   22
+#define GGML_TYPE_block_iq4_xs  23
+    CTYPES(WIRED)
+    ok &= wired<block_iq1_s>("IQ1_S", 19, ggml_vec_dot_iq1_s_q8_K_generic) && wired<block_iq3_s>("IQ3_S", 21, ggml_vec_dot_iq3_s_q8_K_generic)
+       && wired<block_iq1_m>("IQ1_M", 29, ggml_vec_dot_iq1_m_q8_K_generic);
     for (int shape = 1; shape < 3; ++shape) {
         if (quick) { fclose(stdout); stdout = fopen("/dev/null", "w"); }   // run() prints its timing lines
         ok &= run<block_iq1_m, lut1m_block>("IQ1_M", shape == 1 ? 640 : 75, shape == 1 ? 10 : 3, ggml_vec_dot_iq1_m_q8_K_generic, ggml_vec_dot_iq1_m_q8_K, lut1m_repack, lut1m_tables, lut1m_dot<1, false>, lut1m_tab_bytes);
