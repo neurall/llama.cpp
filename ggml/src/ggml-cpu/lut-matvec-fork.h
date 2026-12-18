@@ -12,6 +12,8 @@
 // (their d is 0), and the caller drops their outputs.
 // Needs AVX2 + FMA + F16C at run time. Test and timing: tests/test-lut-matvec-fork.cpp.
 #pragma once
+#include <vector>
+#include <cstdint>
 
 #include <cstdint>
 
@@ -364,9 +366,11 @@ static inline void lut1_dot(const lut1_block * w, int nb, const block_q8_K * y, 
 struct lut1_raw { block_iq1_s b[32]; };   // w[k * nb .. k * nb + nb - 1]: the 32 rows of batch k, row by row, nb blocks each
 template <int NT>
 static void lut1_tile_dot(const lut1_raw * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    // a 64-byte aligned scratch of this thread (std::vector + alignment: aligned_alloc is missing from the Windows C runtime)
+    static thread_local std::vector<char> raw;
     static thread_local lut1_block * s = nullptr;
     static thread_local int cap = 0;
-    if (cap < NT * nb) { free(s); cap = NT * nb; s = (lut1_block *) malloc((size_t) cap * sizeof(lut1_block)); }   // malloc: no aligned_alloc in the Windows CRT, and no aligned load reads it
+    if (cap < NT * nb) { cap = NT * nb; raw.resize((size_t) cap * sizeof(lut1_block) + 64); s = (lut1_block *) (((uintptr_t) raw.data() + 63) & ~(uintptr_t) 63); }
     for (int k = 0; k < NT; ++k) { lut1_repack_fast((const block_iq1_s *) (w + (size_t) k * nb), nb, s + (size_t) k * nb); }
     lut1_dot<NT, false, false>(s, nb, y, tab, out);
 }
