@@ -69,6 +69,31 @@ static int check(const fs::path & lib, const fs::path & dir) {
     int bad = 0;
     auto say = [&](const std::string & m) { if (bad++ < 12) fprintf(stderr, "  %s\n", m.c_str()); };
     if (rev.empty() || b.find(rev) == std::string::npos) say("the library is not of the kernels' device code (kernels.idx rev " + rev + ")");
+    // CUB's host dispatch refuses a device code version missing from the host's __CUDA_ARCH_LIST__ (invalid device function): the list, in
+    // CUB's namespace name (_V_300403_SM_750_800_..._), must hold every folder from its lowest entry up (a W10 build of 75-virtual had 750
+    // alone, every sm89 kernel file failed, 2026-12-18; sm70 lies below the list on purpose: its CUB kernels are CUDA 12's)
+    std::set<int> cub;
+    for (size_t p = b.find("_V_"); p != std::string::npos; p = b.find("_V_", p + 3)) {   // <len>_V_<version>_SM_<arch>_<arch>... in a mangled name
+        size_t d = p;
+        while (d > 0 && isdigit((unsigned char) b[d - 1])) d--;
+        const size_t len = d < p ? strtoul(b.c_str() + d, nullptr, 10) : 0;
+        const std::string id = len ? b.substr(p, len) : "";
+        const size_t sm = id.find("_SM_");
+        if (sm == std::string::npos) continue;
+        std::set<int> l;
+        for (size_t q = sm + 4; q < id.size();) {
+            l.insert(atoi(id.c_str() + q));
+            const size_t u = id.find('_', q);
+            q = u == std::string::npos ? id.size() : u + 1;
+        }
+        if (l.size() > cub.size()) cub = l;
+    }
+    if (!cub.empty() && dir.filename() == "nv") {
+        for (const fs::path & a : archs) {
+            const int v = atoi(a.filename().string().c_str() + 2) * 10;   // sm120a -> 1200
+            if (v >= *cub.begin() && !cub.count(v)) say("the library's CUB architecture list lacks " + a.filename().string() + ": CUB refuses its kernels (build the host code with every kernel-file architecture)");
+        }
+    }
     size_t matched = 0;
     for (auto h_it = host.begin(); h_it != host.end(); ++h_it) {
         const std::string & h = *h_it;
