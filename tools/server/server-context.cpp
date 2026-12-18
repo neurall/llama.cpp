@@ -722,7 +722,7 @@ struct server_slot {
 
     bool     draft_req = true;   // fork: this request drafts (decided at its start from the last 10 requests with and without the draft)
     uint32_t draft_req_in = 0, draft_req_out = 0;   // its prompt tokens and the answer length asked (the decision's bracket)
-    int32_t  mtp_hole = -1;   // fork: the first cached token a request without the draft processed (the folded MTP layer was not built: no MTP cells from there)
+    int32_t  dft_hole = -1;   // fork: the first cached token a request without the draft processed: no draft cells from there (no folded MTP layer, no draft context call)
     bool can_speculate() const {
         return !!spec;
     }
@@ -4576,11 +4576,11 @@ private:
                                     n_past = std::min(n_past, n_decision_first);
                                 }
 
-                                // fork: a drafting request reads the folded MTP layer's cells; a request without the draft left none from mtp_hole on, so the
-                                // prompt is evaluated again from there (the target's hidden rows those cells come from are not kept)
-                                if (slot.draft_req && slot.mtp_hole >= 0 && n_past > slot.mtp_hole) {
-                                    SLT_WRN(slot, "the MTP layer has no cells from token %d (a request without the draft): the prompt is evaluated from there, not from %d\n", slot.mtp_hole, n_past);
-                                    n_past = slot.mtp_hole;
+                                // fork: a drafting request reads the draft's cells (the folded MTP layer's or the draft context's); a request without the draft
+                                // left none from dft_hole on, so the prompt is evaluated again from there (the target's hidden rows those cells come from are not kept)
+                                if (slot.draft_req && slot.dft_hole >= 0 && n_past > slot.dft_hole) {
+                                    SLT_WRN(slot, "the draft has no cells from token %d (a request without the draft): the prompt is evaluated from there, not from %d\n", slot.dft_hole, n_past);
+                                    n_past = slot.dft_hole;
                                 }
 
                                 // if there is an alora invoked, don't cache after the invocation start
@@ -4771,11 +4771,19 @@ private:
 
                         slot.prompt.tokens.keep_first(n_past);
 
-                        if (slot.can_speculate() && llama_mtp_fold_on_fork(model_tgt)) {   // fork: where the folded MTP layer's cells end (see mtp_hole)
+                        if (slot.can_speculate() && (slot.ctx_dft != nullptr || llama_mtp_fold_on_fork(model_tgt))) {   // fork: where the draft's cells end (dft_hole)
                             if (!slot.draft_req) {
-                                slot.mtp_hole = slot.mtp_hole >= 0 ? std::min(slot.mtp_hole, n_past) : n_past;
-                            } else if (slot.mtp_hole >= n_past) {
-                                slot.mtp_hole = -1;   // this request evaluates from n_past with the layer built: the cells come back
+                                slot.dft_hole = slot.dft_hole >= 0 ? std::min(slot.dft_hole, n_past) : n_past;
+                            } else if (slot.dft_hole >= n_past) {
+                                // this request evaluates from n_past with the draft on: the cells come back. The draft context drops what it holds from
+                                // there (a recurrent draft that cannot cut keeps nothing: it starts again from the next batch)
+                                if (slot.ctx_dft != nullptr) {
+                                    const llama_pos p0 = slot.prompt.tokens.pos_next(n_past);
+                                    if (!llama_memory_seq_rm(llama_get_memory(slot.ctx_dft), slot.id, p0, -1)) {
+                                        llama_memory_seq_rm(llama_get_memory(slot.ctx_dft), slot.id, -1, -1);
+                                    }
+                                }
+                                slot.dft_hole = -1;
                             }
                         }
 
@@ -5278,7 +5286,9 @@ private:
         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
         //       for now, always re-evaluate for simplicity
         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
-        if (spec) {
+        // fork: a request without the draft (--moe draft-req=0, set at its start) runs no draft context call; its tokens become the slot's dft_hole, which a
+        // later drafting request evaluates again. shortcut: one flag for all slots (common_spec_req_start_fork), per slot when -np > 1 drafts per request
+        if (spec && [] { const char * o = llama_moe_get_opt("draft-req"); return !o || atoi(o) > 0; }()) {
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
                 GGML_EV_SCOPE(GGML_EV_SERVER, "spec process");   // dev
