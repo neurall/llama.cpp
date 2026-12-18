@@ -561,6 +561,75 @@ int main(int argc, char ** argv) {
     // background repack: unmeasured = the first use; measured = once the uses paid it (10 ms repack, 100 us saved a use: the 100th use); never for tables that save nothing
     ok &= lut_repack_due(1, false, 0, 0) && !lut_repack_due(0, false, 0, 0) && !lut_repack_due(99, true, 100e3, 10e6) && lut_repack_due(100, true, 100e3, 10e6)
        && !lut_repack_due(1000000, true, 0.0, 10e6) && !lut_repack_due(1000000, true, -5e3, 10e6) && lut_repack_due(1, true, 100e3, 50e3);
+    {   // kernel pick: the estimate must pick the measured winner (tables against dots) in every recorded case; the variant it names must lie inside
+        // the measured best's p10-p90 where the matrix is in cache (the estimate's compute terms are one-thread in-cache times)
+        struct pick_case {
+            const char * name; double tab[LUT_N_VAR], dots;          // measured us (t1 t1pf t2 t2pf t4 t4pf; 0: not built), the dots
+            double tab_c[LUT_N_VAR], dots_c;                         // compute terms us: one thread, in cache
+            double copy_b, w_b; int workers; double bw1, bw_all;     // bytes from RAM (0: in cache), GB/s
+            double best_p90;                                         // the measured best's p90 (0: variant not checked, only tables against dots)
+        };
+        const double K = 448.0 * 16 / (20.0 * 10);   // 14336 x 4096 against 640 x 2560: batches x blocks
+        const pick_case cs[] = {
+            // W10 Zen 4 8945HS, one pinned core, 640 x 2560 in cache (kernel-w10-sweep-zen4-2026-12-18.txt)
+            { "zen4 iq1_s 640x2560",   { 15.63, 16.88, 16.26, 17.48, 23.06, 24.95 }, 91.01,  { 15.63, 16.88, 16.26, 17.48, 23.06, 24.95 }, 91.01, 0, 0, 1, 16, 50, 18.12 },
+            { "zen4 iq1_m 640x2560",   { 27.59, 29.14, 28.59, 28.93, 31.50, 31.93 }, 81.81,  { 27.59, 29.14, 28.59, 28.93, 31.50, 31.93 }, 81.81, 0, 0, 1, 16, 50, 30.99 },
+            { "zen4 iq3_s 640x2560",   { 34.96, 40.64, 34.50, 36.89, 35.52, 40.70 }, 111.70, { 34.96, 40.64, 34.50, 36.89, 35.52, 40.70 }, 111.70, 0, 0, 1, 16, 50, 40.86 },
+            { "zen4 iq3_xxs 640x2560", { 45.33, 43.67, 47.12, 46.08, 53.30, 53.72 }, 98.25,  { 45.33, 43.67, 47.12, 46.08, 53.30, 53.72 }, 98.25, 0, 0, 1, 16, 50, 48.06 },
+            { "zen4 iq2_xxs 640x2560", { 45.17, 43.50, 51.21, 49.69, 57.43, 58.26 }, 77.18,  { 45.17, 43.50, 51.21, 49.69, 57.43, 58.26 }, 77.18, 0, 0, 1, 16, 50, 50.93 },
+            { "zen4 iq2_xs 640x2560",  { 48.43, 50.91, 50.40, 55.13, 51.13, 53.29 }, 85.22,  { 48.43, 50.91, 50.40, 55.13, 51.13, 53.29 }, 85.22, 0, 0, 1, 16, 50, 51.38 },
+            { "zen4 iq2_s 640x2560",   { 48.94, 50.85, 53.70, 54.68, 52.67, 53.08 }, 91.17,  { 48.94, 50.85, 53.70, 54.68, 52.67, 53.08 }, 91.17, 0, 0, 1, 16, 50, 62.45 },
+            { "zen4 q3_K 640x2560",    { 37.53, 38.03, 36.56, 37.35, 40.68, 42.81 }, 45.49,  { 37.53, 38.03, 36.56, 37.35, 40.68, 42.81 }, 45.49, 0, 0, 1, 16, 50, 39.55 },
+            { "zen4 iq4_xs 640x2560",  { 42.56, 0, 52.39, 53.87, 63.11, 0 }, 44.57,          { 42.56, 0, 52.39, 53.87, 63.11, 0 }, 44.57, 0, 0, 1, 16, 50, 46.15 },
+            { "zen4 q2_K 640x2560",    { 38.00, 38.52, 37.37, 38.78, 42.07, 0 }, 28.46,      { 38.00, 38.52, 37.37, 38.78, 42.07, 0 }, 28.46, 0, 0, 1, 16, 50, 0 },
+            // the same core, 14336 x 4096 from RAM: compute terms = the in-cache times scaled by K, bytes = the copy against the weights
+            { "zen4 iq1_s 14336x4096", { 1795.99, 1575.11, 1617.84, 1440.76, 1412.67, 1487.33 }, 3760.61, { 15.63 * K, 16.88 * K, 16.26 * K, 17.48 * K, 23.06 * K, 24.95 * K }, 91.01 * K,
+              448.0 * 16 * 2240, 14336.0 * 16 * 50, 1, 16, 50, 0 },
+            { "zen4 iq3_s 14336x4096", { 3391.11, 2879.24, 3232.38, 3263.97, 3344.07, 3383.38 }, 4453.18, { 34.96 * K, 40.64 * K, 34.50 * K, 36.89 * K, 35.52 * K, 40.70 * K }, 111.70 * K,
+              448.0 * 16 * 4288, 14336.0 * 16 * 110, 1, 16, 50, 0 },
+            { "zen4 q3_K 14336x4096",  { 3658.64, 3063.01, 3666.43, 3352.76, 3357.35, 0 }, 1650.45, { 37.53 * K, 38.03 * K, 36.56 * K, 37.35 * K, 40.68 * K, 0 }, 45.49 * K,
+              448.0 * 16 * 4672, 14336.0 * 16 * 110, 1, 16, 50, 0 },
+            { "zen4 iq4_xs 14336x4096", { 4224.18, 0, 3677.84, 2921.81, 3404.51, 0 }, 2193.16, { 42.56 * K, 0, 52.39 * K, 53.87 * K, 63.11 * K, 0 }, 44.57 * K,
+              448.0 * 16 * 4288, 14336.0 * 16 * 136, 1, 16, 50, 0 },
+            { "zen4 q2_K 14336x4096",  { 4956.06, 3774.11, 4409.54, 3840.56, 3620.47, 0 }, 1141.09, { 38.00 * K, 38.52 * K, 37.37 * K, 38.78 * K, 42.07 * K, 0 }, 28.46 * K,
+              448.0 * 16 * 4672, 14336.0 * 16 * 84, 1, 16, 50, 0 },
+            // PC1 Zen 2, one thread, 640 x 2560 in cache (kernel-gains.md: the wired variant and the pool dot)
+            { "zen2 iq1_s 640x2560",   { 29.3, 0, 0, 0, 0, 0 }, 130.5, { 29.3, 0, 0, 0, 0, 0 }, 130.5, 0, 0, 1, 10, 110, 0 },
+            { "zen2 iq3_s 640x2560",   { 62.9, 0, 55.0, 0, 0, 0 }, 129.8, { 62.9, 0, 55.0, 0, 0, 0 }, 129.8, 0, 0, 1, 10, 110, 0 },
+            { "zen2 q3_K 640x2560",    { 53.9, 0, 52.3, 0, 69.1, 0 }, 62.4, { 53.9, 0, 52.3, 0, 69.1, 0 }, 62.4, 0, 0, 1, 10, 110, 53.6 },
+            { "zen2 iq3_xxs 640x2560", { 0, 71.1, 0, 65.9, 0, 77.8 }, 145.5, { 0, 71.1, 0, 65.9, 0, 77.8 }, 145.5, 0, 0, 1, 10, 110, 67.6 },
+            { "zen2 iq2_xxs 640x2560", { 0, 73.3, 0, 71.3, 0, 88.0 }, 91.6, { 0, 73.3, 0, 71.3, 0, 88.0 }, 91.6, 0, 0, 1, 10, 110, 73.8 },
+            { "zen2 iq2_xs 640x2560",  { 72.5, 0, 73.6, 0, 90.0, 0 }, 99.4, { 72.5, 0, 73.6, 0, 90.0, 0 }, 99.4, 0, 0, 1, 10, 110, 74.6 },
+            { "zen2 iq2_s 640x2560",   { 73.7, 0, 74.3, 0, 91.4, 0 }, 100.2, { 73.7, 0, 74.3, 0, 91.4, 0 }, 100.2, 0, 0, 1, 10, 110, 74.7 },
+            { "zen2 iq1_m 640x2560",   { 0, 38.1, 0, 43.4, 0, 44.5 }, 103.6, { 0, 38.1, 0, 43.4, 0, 44.5 }, 103.6, 0, 0, 1, 10, 110, 38.5 },
+            { "zen2 q2_K 640x2560",    { 61.2, 0, 0, 0, 0, 0 }, 39.8, { 61.2, 0, 0, 0, 0, 0 }, 39.8, 0, 0, 1, 10, 110, 0 },
+            { "zen2 iq4_xs 640x2560",  { 74.7, 0, 0, 0, 0, 0 }, 68.6, { 74.7, 0, 0, 0, 0, 0 }, 68.6, 0, 0, 1, 10, 110, 0 },
+            // PC1, OLMoE --cpu-moe, 32 pool threads, a layer = 8 experts x (up, gate) of 1024 x 2048 from RAM at 110 GB/s (measured, 32 threads): the model runs measured the tables
+            // 10-15% slower in o/s (measured columns: o/s turned into relative time, dots = 1). Compute terms: the Zen 2 in-cache times x 16 matrices x 256 / 200
+            { "zen2 olmoe iq2_xs all threads",  { 250.0 / 215, 0, 0, 0, 0, 0 }, 1.0, { 72.5 * 20.48, 0, 0, 0, 0, 0 }, 99.4 * 20.48,  16.0 * 256 * 4416, 16.0 * 1024 * 8 * 74,  32, 10, 110, 0 },
+            { "zen2 olmoe iq2_s all threads",   { 258.0 / 208, 0, 0, 0, 0, 0 }, 1.0, { 73.7 * 20.48, 0, 0, 0, 0, 0 }, 100.2 * 20.48, 16.0 * 256 * 4416, 16.0 * 1024 * 8 * 82,  32, 10, 110, 0 },
+            { "zen2 olmoe iq3_xxs all threads", { 0, 0, 0, 236.0 / 198, 0, 0 }, 1.0, { 0, 0, 0, 65.9 * 20.48, 0, 0 }, 145.5 * 20.48, 16.0 * 256 * 4288, 16.0 * 1024 * 8 * 98,  32, 10, 110, 0 },
+            { "zen2 olmoe iq3_s all threads",   { 0, 0, 234.0 / 206, 0, 0, 0 }, 1.0, { 0, 0, 55.0 * 20.48, 0, 0, 0 }, 129.8 * 20.48, 16.0 * 256 * 4288, 16.0 * 1024 * 8 * 110, 32, 10, 110, 0 },
+            // the same layer on a dual-channel machine (8 threads, 50 GB/s: the user's figure for W10): the bigger copy costs more there, the dots stay
+            { "consumer olmoe iq3_s 8 threads", { 0, 0, 2.0, 0, 0, 0 }, 1.0, { 0, 0, 55.0 * 20.48, 0, 0, 0 }, 129.8 * 20.48, 16.0 * 256 * 4288, 16.0 * 1024 * 8 * 110, 8, 16, 50, 0 },
+        };
+        for (const pick_case & c : cs) {
+            double tc[LUT_N_VAR], est[LUT_N_VAR + 1];
+            for (int v = 0; v < LUT_N_VAR; ++v) { tc[v] = c.tab_c[v] * 1e3; }
+            const int want = lut_pick_measured(c.tab, c.dots);
+            const int got  = lut_pick_estimated(tc, c.dots_c * 1e3, 0.0, c.copy_b, c.w_b, c.workers, c.bw1, c.bw_all, 0.0, 0.0, est);
+            const bool side = (want == LUT_PICK_DOTS) == (got == LUT_PICK_DOTS);
+            const bool var  = !side || got == LUT_PICK_DOTS || c.best_p90 <= 0 || c.tab[got] <= c.best_p90;
+            if (!side || !var) { printf("kernel pick estimate FAILED: %s: measured %s, estimated %s\n", c.name, lut_var_name(want), lut_var_name(got)); }
+            ok &= side && var;
+        }
+        const double none[LUT_N_VAR] = {}, one[LUT_N_VAR] = { 0, 0, 5.0, 0, 4.0, 0 };
+        ok &= lut_pick_measured(none, 10.0) == LUT_PICK_DOTS && lut_pick_measured(one, 10.0) == 4 && lut_pick_measured(one, 4.0) == LUT_PICK_DOTS
+           && lut_var_rows(0) == 32 && lut_var_rows(3) == 64 && lut_var_rows(5) == 128 && lut_var_pf(3) && !lut_var_pf(4);
+        // a repack that must be earned: 2 ms over 10 uses adds 200 us to a 50 us table call, the 100 us dots win; over 1000 uses the tables win
+        const double c1[LUT_N_VAR] = { 50e3 };
+        ok &= lut_pick_estimated(c1, 100e3, 0, 0, 0, 1, 10, 110, 2e6, 10, nullptr) == LUT_PICK_DOTS && lut_pick_estimated(c1, 100e3, 0, 0, 0, 1, 10, 144, 2e6, 1000, nullptr) == 0;
+    }
     {   // the kernel counters' text: the differences since the last call, by type and path, then nothing
         static uint64_t cur[GGML_TYPE_COUNT * 2], base[GGML_TYPE_COUNT * 2];
         const char * const names[2] = { "A", "B" };

@@ -24,6 +24,54 @@ static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns,
     return saved_ns > 0 && (double) uses * saved_ns >= repack_ns;
 }
 
+// ---- kernel pick per machine + type + shape: measured where a measurement exists, estimated until then ----
+// Variants of a table kernel: index = 2 * (0: 32, 1: 64, 2: 128 rows a call) + (1: prefetch of the next block's codes). LUT_PICK_DOTS: a dot per row.
+#define LUT_N_VAR 6
+#define LUT_PICK_DOTS (-1)
+static inline int lut_var_rows(int v) { return 32 << (v / 2); }
+static inline bool lut_var_pf(int v) { return (v & 1) != 0; }
+static inline const char * lut_var_name(int v) {
+    static const char * const n[LUT_N_VAR] = { "t1", "t1pf", "t2", "t2pf", "t4", "t4pf" };
+    return v >= 0 && v < LUT_N_VAR ? n[v] : "dots";
+}
+// The measured pick: the quickest table variant when it is quicker than the dots, else the dots. tab_ns[v] <= 0: variant not measured.
+static inline int lut_pick_measured(const double * tab_ns, double dots_ns) {
+    int best = LUT_PICK_DOTS;
+    double t = dots_ns;
+    for (int v = 0; v < LUT_N_VAR; ++v) { if (tab_ns[v] > 0 && tab_ns[v] < t) { t = tab_ns[v]; best = v; } }
+    return best;
+}
+// The estimate, for one layer call (or one matrix on one thread), ns. Memory rate of `workers` threads: each streams bw1 bytes/ns alone, all together
+// at most bw_all (both measured on this machine at start: PC1 reads 110 GB/s with 32 threads, a dual-channel desktop or laptop about 50).
+static inline double lut_est_bw(int workers, double bw1, double bw_all) {
+    const double b = (double) (workers > 1 ? workers : 1) * bw1;
+    return b < bw_all ? b : bw_all;
+}
+// Dots: rows are read in order, the hardware prefetcher overlaps the stream with the arithmetic: the slower of the two decides.
+// compute_ns: one thread, weights in cache; bytes: weight bytes that come from RAM (0: in cache).
+static inline double lut_est_dots_ns(double compute_ns, double bytes, int workers, double bw1, double bw_all) {
+    const double c = compute_ns / (double) (workers > 1 ? workers : 1), m = bytes / lut_est_bw(workers, bw1, bw_all);
+    return c > m ? c : m;
+}
+// Tables: the copy's bytes are read behind the lookup chain and add to it (Zen 4, 14336 x 4096, one thread, 16 GB/s: IQ1_S predicted 1564 us, measured
+// 1413-1796 over the variants; Q3_K 3406 against 3063-3658; IQ3_S 3155 against 2879-3391), the tables are built on the calling thread before the
+// workers start (serial_ns), and a copy's repack is shared by its expected uses.
+static inline double lut_est_tables_ns(double compute_ns, double serial_ns, double bytes, int workers, double bw1, double bw_all, double repack_ns, double uses) {
+    return serial_ns + compute_ns / (double) (workers > 1 ? workers : 1) + bytes / lut_est_bw(workers, bw1, bw_all) + (uses > 0 ? repack_ns / uses : 0.0);
+}
+// The estimated pick: tab_compute_ns[v] <= 0: no such variant.
+static inline int lut_pick_estimated(const double * tab_compute_ns, double dots_compute_ns, double serial_ns, double copy_bytes, double weight_bytes,
+                                     int workers, double bw1, double bw_all, double repack_ns, double uses, double * est_ns /* [LUT_N_VAR + 1], last: dots; may be null */) {
+    double t[LUT_N_VAR];
+    for (int v = 0; v < LUT_N_VAR; ++v) {
+        t[v] = tab_compute_ns[v] > 0 ? lut_est_tables_ns(tab_compute_ns[v], serial_ns, copy_bytes, workers, bw1, bw_all, repack_ns, uses) : 0.0;
+        if (est_ns) { est_ns[v] = t[v]; }
+    }
+    const double d = lut_est_dots_ns(dots_compute_ns, weight_bytes, workers, bw1, bw_all);
+    if (est_ns) { est_ns[LUT_N_VAR] = d; }
+    return lut_pick_measured(t, d);
+}
+
 #if defined(__AVX2__) && !defined(LUT_MATVEC_RULES_ONLY)   // RULES_ONLY: only the pure rules above (src/llama-moecache-fork.cpp)
 
 #include <immintrin.h>
