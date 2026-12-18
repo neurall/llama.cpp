@@ -189,6 +189,13 @@ struct kfiles {
         nv = std::filesystem::path(dir) / "kernels" / KF_KIND;
         std::error_code ec;
         if (!std::filesystem::is_directory(nv, ec)) {
+#ifdef GGML_KF_SHARED   // a kernel-file build embeds only compute_75 PTX at -O1: without its folder it ran slow and aborted later on a pool assert (W10, 2026-12-18)
+            if (!(off && strcmp(off, "debug") == 0)) {
+                fprintf(stderr, KF_LOG ": no kernel folder %s: this build keeps its kernels in files there; copy the kernels folder of its release beside the module "
+                        "(GGML_CUDA_KERNEL_FILES=0 runs the slow embedded fallback)\n", nv.string().c_str());
+                abort();
+            }
+#endif
             if (std::filesystem::is_directory(std::filesystem::path(dir) / "kernels", ec) || (off && strcmp(off, "debug") == 0)) {
                 fprintf(stderr, KF_LOG ": no kernel folder %s: the embedded images\n", nv.string().c_str());
             }

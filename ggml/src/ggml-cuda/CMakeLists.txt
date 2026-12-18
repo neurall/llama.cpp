@@ -155,6 +155,7 @@ if (CUDAToolkit_FOUND)
     endforeach()
     if (GGML_SHARED_KERNELS)
         set_target_properties(ggml-cuda PROPERTIES GGML_KF_ARCHS "${GGML_CUDA_KF_ARCHS}")   # fork: read by ggml-cuda-kernel-files (ggml/src/CMakeLists.txt)
+        set_source_files_properties(kfile-fork.cpp PROPERTIES COMPILE_DEFINITIONS GGML_KF_SHARED)   # fork: the module's own code is the slow fallback only (kfile-fork.cpp)
     endif()
     include(kf-stamp.cmake)   # fork: GGML_KF_REV on kfile-fork.cpp, kf-stamp.txt
     # fork: ccache keys on the preprocessed .cu, which does not contain the generated stub, so objects cached before the renames would come back without them.
