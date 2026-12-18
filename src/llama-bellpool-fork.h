@@ -63,9 +63,10 @@ struct bellpool_type {   // one weight type: its dot with the quantized input, a
 // from tables of the token's quantized input instead of one dot per row
 struct bellpool_lut {
     void (*tables)(const void * q, int b0, int b1, uint8_t * tab) = nullptr;                              // the tables of blocks [b0, b1) of a quantized input
-    void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out) = nullptr;   // 32 repacked rows of nb blocks -> 32 products
+    void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out) = nullptr;   // `rows` repacked rows of nb blocks -> their products
     size_t tab_block = 0;   // table bytes per 256 inputs
     size_t w_block   = 0;   // bytes of 32 repacked rows per 256 inputs
+    int    rows      = 32;  // rows per call: 32 or 64 (the batches of 32 are contiguous)
 };
 
 #define BELLPOOL_MAX_PICKS 64   // the picks of one bell exchange (ggml-bell-fork.h, GGML_BELL_MAX_PICKS)
@@ -139,6 +140,7 @@ struct bellpool {
     std::vector<uint8_t> qx_up, qx_gate;       // quantized inputs
     std::vector<uint8_t> tab_up, tab_gate;     // lookup tables of the quantized inputs, token by token
     bool lut_u = false, lut_g = false, tab_g_shared = false;   // this layer: up / gate rows from lookup tables; gate reads tab_up
+    int  lut_rows = 32;                        // this layer: rows per claim of the lookup-table path
     bool same_q = false;                       // gate reads qx_up
     std::vector<std::vector<uint8_t>> qh;      // per worker: quantized hidden vectors
     std::vector<float> hu;                     // swiglu outputs, n * n_ff
@@ -185,23 +187,23 @@ struct bellpool {
         const int64_t lo = next_row[0].fetch_add(chunk[0], std::memory_order_relaxed);
         if (lo >= total) { break; }
         const int64_t hi = std::min(total, lo + chunk[0]);
-        if (lut_u || lut_g) {   // a claim is one batch of 32 rows of one pick (chunk[0] is 32, n_ff a multiple of 32)
+        if (lut_u || lut_g) {   // a claim is one call's rows of one pick (chunk[0] is lut_rows, n_ff a multiple of it)
             const int e = (int) (lo / L.n_ff), r = (int) (lo % L.n_ff), nb = L.n_embd / 256;
             const size_t xo = L.xi[e];
             const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
             const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
-            float u[32], g[32] = {};
+            float u[64], g[64] = {};
             if (lut_u) {
                 L.lut_up.dot32(L.p_up[e] + (size_t) (r / 32) * nb * L.lut_up.w_block, nb, qu, tab_up.data() + xo * nb * L.lut_up.tab_block, u);
             } else {
-                for (int i = 0; i < 32; ++i) { L.up.dot(L.n_embd, &u[i], 0, L.w_up[e] + (size_t) (r + i) * L.up.w_row, 0, qu, 0, 1); }
+                for (int i = 0; i < lut_rows; ++i) { L.up.dot(L.n_embd, &u[i], 0, L.w_up[e] + (size_t) (r + i) * L.up.w_row, 0, qu, 0, 1); }
             }
             if (lut_g) {
                 L.lut_gate.dot32(L.p_gate[e] + (size_t) (r / 32) * nb * L.lut_gate.w_block, nb, qg, (tab_g_shared ? tab_up.data() : tab_gate.data()) + xo * nb * L.lut_gate.tab_block, g);
             } else if (L.act != 2) {
-                for (int i = 0; i < 32; ++i) { L.gate.dot(L.n_embd, &g[i], 0, L.w_gate[e] + (size_t) (r + i) * L.gate.w_row, 0, qg, 0, 1); }
+                for (int i = 0; i < lut_rows; ++i) { L.gate.dot(L.n_embd, &g[i], 0, L.w_gate[e] + (size_t) (r + i) * L.gate.w_row, 0, qg, 0, 1); }
             }
-            for (int i = 0; i < 32; ++i) { hu[(size_t) (lo + i)] = act(L, e, u[i], g[i]); }
+            for (int i = 0; i < lut_rows; ++i) { hu[(size_t) (lo + i)] = act(L, e, u[i], g[i]); }
             continue;
         }
         for (int64_t t = lo; t < hi; ++t) {
@@ -321,6 +323,9 @@ struct bellpool {
             for (int e = 0; e < L.n; ++e) { all_u = all_u && L.p_up[e] != nullptr; all_g = all_g && L.p_gate[e] != nullptr; }
             lut_u = dims && all_u && L.up.quant && L.lut_up.dot32 && L.lut_up.tables;
             lut_g = dims && all_g && L.act != 2 && L.gate.quant && L.lut_gate.dot32 && L.lut_gate.tables;
+            lut_rows = lut_u ? L.lut_up.rows : L.lut_gate.rows;
+            if (lut_u && lut_g && L.lut_gate.rows != lut_rows) { lut_g = false; }   // one claim size a layer: the gate keeps its dots
+            if ((lut_u || lut_g) && (L.n_ff % lut_rows != 0 || lut_rows > 64)) { lut_u = lut_g = false; }
             tab_g_shared = lut_g && lut_u && same_q && L.lut_gate.tables == L.lut_up.tables;
             const int nb = L.n_embd / 256;
             if (lut_u) {
@@ -338,7 +343,7 @@ struct bellpool {
         qh_gen.resize(n_workers);
         for (auto & q : qh_gen) { if (q.empty()) { q.assign(BELLPOOL_MAX_PICKS, 0); } }   // stamps are layer gens: never stale
         for (auto & p : phase_done) { p.store(0, std::memory_order_relaxed); }
-        chunk[0] = lut_u || lut_g ? 32 : bellpool_chunk((int64_t) L.n * L.n_ff, n_workers);
+        chunk[0] = lut_u || lut_g ? lut_rows : bellpool_chunk((int64_t) L.n * L.n_ff, n_workers);
         chunk[2] = bellpool_chunk((int64_t) L.n * L.n_embd, n_workers);
         for (auto & p : next_row) { p.store(0, std::memory_order_relaxed); }
         {

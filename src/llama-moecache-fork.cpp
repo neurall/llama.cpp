@@ -25270,7 +25270,7 @@ static bool bell_dots_on() {
     return on;
 }
 // LLAMA_BELL_LUT=1 (off by default until model runs confirm it): the bell pool's IQ1_S and IQ3_S up / gate rows from lookup tables (llama-belldots-avx2-fork.cpp,
-// ggml/src/ggml-cpu/lut-matvec-fork.h): one thread, 640 rows of 2560, IQ1_S 26.6 us and IQ3_S 70.7 us against 128 us for the dot of each row. A matrix is repacked at its first
+// ggml/src/ggml-cpu/lut-matvec-fork.h): one thread, 640 rows of 2560, IQ1_S 29.3 us and IQ3_S 55.0 us against 130 us for the dot of each row (all 32 cores busy). A matrix is repacked at its first
 // use here and the copy is kept, up to LLAMA_BELL_LUT_MB (default 512) in all.
 // shortcut: copies live on the heap, are made on the calling thread and never leave; upgrade to a repack area of the RAM pool with its own eviction.
 struct llama_bell_lut {
@@ -25278,6 +25278,7 @@ struct llama_bell_lut {
     void (*tables)(const void * q, int b0, int b1, uint8_t * tab);
     void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out);
     size_t tab_block, w_block;
+    int rows;
 };
 extern "C" bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
 // the repacked copy of expert `expert` of tensor t (n_rows rows of n_in weights at `rows`, w_row bytes a row), or nullptr; `out`: its kernels
@@ -25285,7 +25286,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     static const bool on = getenv("LLAMA_BELL_LUT") && atoi(getenv("LLAMA_BELL_LUT")) != 0;
     out = bellpool_lut();
     llama_bell_lut lut;
-    if (!on || !rows || n_rows % 32 != 0 || n_in % 256 != 0 || w_row < 64 || !llama_bell_lut_fork((int) t->type, &lut)) { return nullptr; }
+    if (!on || !rows || n_rows % 32 != 0 || n_in % 256 != 0 || w_row < 64 || !llama_bell_lut_fork((int) t->type, &lut) || n_rows % lut.rows != 0) { return nullptr; }
     struct copy { std::vector<char> bytes; char head[64]; };
     static std::mutex mtx;
     static std::map<std::pair<const ggml_tensor *, int>, copy> copies;
@@ -25312,7 +25313,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
                     ggml_type_name(t->type), n_in, need, n_rows, cap >> 20);
         }
     }
-    out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block;
+    out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
     return c.bytes.data();
 }
 // this library's kernel sets, in the order they are timed (each against what was picked before it)

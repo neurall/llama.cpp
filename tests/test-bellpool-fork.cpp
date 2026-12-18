@@ -89,7 +89,7 @@ static void dot_iq3_s_ref(int n, float * s, size_t, const void * vx, size_t, con
     *s = sumf;
 }
 static void lut3_tables_v(const void * q, int b0, int b1, uint8_t * tab) { lut3_tables((const block_q8_K *) q, b0, b1, tab); }
-static void lut3_dot32_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut3_dot32((const lut3_block *) w, nb, (const block_q8_K *) q, tab, out); }
+static void lut3_dot64_v(const void * w, int nb, const void * q, const uint8_t * tab, float * out) { lut3_dot<2, false>((const lut3_block *) w, nb, (const block_q8_K *) q, tab, out); }
 
 // 3 picks over 2 tokens, 64 rows of 512, up and gate of block type B: the layer with dots is the reference. Tables for up and gate, for up only, and
 // one pick without a repacked copy of up (the layer keeps its up dots)
@@ -422,8 +422,8 @@ int main() {
         for (int e = 0; e < n; ++e) { for (float v : o[e]) { assert(std::fabs(v - (float) (n_ff * 0.01 * (0.01 * n_embd * 0.1) / (1.0 + std::exp(-(0.01 * n_embd * 0.1))) * (0.01 * n_embd * 0.1))) < 1e-4f); } }
     }
 #if defined(__AVX2__)
-    lut_layer_case<block_iq1_s, lut1_block>(dot_iq1_s_ref, lut1_repack, { lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block) });
-    lut_layer_case<block_iq3_s, lut3_block>(dot_iq3_s_ref, lut3_repack, { lut3_tables_v, lut3_dot32_v, 48 * 256, sizeof(lut3_block) });
+    lut_layer_case<block_iq1_s, lut1_block>(dot_iq1_s_ref, lut1_repack, { lut1_tables_v, lut1_dot32_v, 32 * 64, sizeof(lut1_block), 32 });
+    lut_layer_case<block_iq3_s, lut3_block>(dot_iq3_s_ref, lut3_repack, { lut3_tables_v, lut3_dot64_v, 48 * 256, sizeof(lut3_block), 64 });
 #endif
     printf("ok: bell pool, 1/3/8 workers, 50 layers each, float and quantized input, wake after sleep, up and gate in one pass, down rows in pairs, clamped SwiGLU, SITU, per-expert scales, several tokens an exchange, IQ1_S and IQ3_S rows from lookup tables\n");
     return 0;
