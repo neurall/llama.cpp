@@ -1,5 +1,6 @@
 #include "../../ggml/src/ggml-evlog-fork.h"
 #include "llama-fork.h"   // fork API
+bool llama_mtp_fold_on_fork(const llama_model * model);   // fork: src/models/qwen4exp.cpp (the MTP layer folded into the target graph)
 // ggml-backend.cpp: host memory asks the RAM pool first (bug-log 30); declared here, no header edit
 extern "C" bool ggml_backend_host_ask_fork(size_t size);
 extern "C" void ggml_pheap_lent_fork(bool on);
@@ -721,6 +722,7 @@ struct server_slot {
 
     bool     draft_req = true;   // fork: this request drafts (decided at its start from the last 10 requests with and without the draft)
     uint32_t draft_req_in = 0, draft_req_out = 0;   // its prompt tokens and the answer length asked (the decision's bracket)
+    int32_t  mtp_hole = -1;   // fork: the first cached token a request without the draft processed (the folded MTP layer was not built: no MTP cells from there)
     bool can_speculate() const {
         return !!spec;
     }
@@ -4574,6 +4576,13 @@ private:
                                     n_past = std::min(n_past, n_decision_first);
                                 }
 
+                                // fork: a drafting request reads the folded MTP layer's cells; a request without the draft left none from mtp_hole on, so the
+                                // prompt is evaluated again from there (the target's hidden rows those cells come from are not kept)
+                                if (slot.draft_req && slot.mtp_hole >= 0 && n_past > slot.mtp_hole) {
+                                    SLT_WRN(slot, "the MTP layer has no cells from token %d (a request without the draft): the prompt is evaluated from there, not from %d\n", slot.mtp_hole, n_past);
+                                    n_past = slot.mtp_hole;
+                                }
+
                                 // if there is an alora invoked, don't cache after the invocation start
                                 if (slot.alora_invocation_start > 0) {
                                     SLT_DBG(slot, "only caching to alora invocation start (n_past = %d, alora_invocation_start = %d)\n", n_past, slot.alora_invocation_start);
@@ -4761,6 +4770,14 @@ private:
                         metrics.add_prompt_cached(n_past);
 
                         slot.prompt.tokens.keep_first(n_past);
+
+                        if (slot.can_speculate() && llama_mtp_fold_on_fork(model_tgt)) {   // fork: where the folded MTP layer's cells end (see mtp_hole)
+                            if (!slot.draft_req) {
+                                slot.mtp_hole = slot.mtp_hole >= 0 ? std::min(slot.mtp_hole, n_past) : n_past;
+                            } else if (slot.mtp_hole >= n_past) {
+                                slot.mtp_hole = -1;   // this request evaluates from n_past with the layer built: the cells come back
+                            }
+                        }
 
                         // this is to signal the client that the request has started processing
                         if (slot.task->params.stream) {
