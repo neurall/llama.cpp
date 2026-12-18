@@ -6,7 +6,6 @@
 // 0.61-0.72 right guesses, losses at 0.35 and under) (user 2026-12-18: "monitor recurrence of token triplets, if frequent planner enable"; "enable only when
 // the estimator test is cheap and we are super sure it gains"). Pure rules, no model or GPU: tests/test-spec-trigram-fork.cpp.
 #include <cstdint>
-#include <unordered_map>
 #include <vector>
 
 struct spec_trigram_fork {
@@ -39,14 +38,19 @@ private:
     int n_seen = 0, n_hit = 0;
     size_t head = 0;
     std::vector<uint8_t> hits;   // ring of the last `window` scores
-    std::unordered_map<uint64_t, int32_t> next;   // trigram -> the token that followed it last time
+    // trigram -> the token that followed it last time: a fixed direct-mapped table, 65536 slots of 8 bytes (512 KiB), no allocation per token;
+    // a collision overwrites, so a guess can be lost but never invented (the estimate errs low: the lookup stays off)
+    struct slot { uint32_t check = 0; int32_t tok = -1; };
+    std::vector<slot> next = std::vector<slot>(1u << 16);
 
     void push(int32_t tok, bool scored) {
         if (n_seen >= 3) {
             const uint64_t k = ((uint64_t) (uint32_t) t0 * 0x9E3779B97F4A7C15ull) ^ ((uint64_t) (uint32_t) t1 << 21) ^ (uint32_t) t2;
-            auto it = next.find(k);
-            const bool hit = it != next.end() && it->second == tok;
-            if (it == next.end()) { next.emplace(k, tok); } else { it->second = tok; }
+            const uint64_t h = k * 0xD6E8FEB86659FD93ull;
+            slot & e = next[h >> 48];
+            const uint32_t check = (uint32_t) h | 1u;   // never 0: an empty slot matches no trigram
+            const bool hit = e.check == check && e.tok == tok;
+            e.check = check; e.tok = tok;
             if (scored) {
                 if ((int) hits.size() < window) { hits.push_back(hit); n_hit += hit; }
                 else { n_hit += (int) hit - (int) hits[head]; hits[head] = hit; head = (head + 1) % window; }
