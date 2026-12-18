@@ -533,6 +533,19 @@ int main(int argc, char ** argv) {
                 { "t1pf", 1, lut1_dot<1, true, false> }, { "t2pf", 2, lut1_dot<2, true, false> }, { "t4pf", 4, lut1_dot<4, true, false> },
                 { "t1one", 1, lut1_dot<1, false, true> }, { "t2one", 2, lut1_dot<2, false, true> }, { "t4one", 4, lut1_dot<4, false, true> },
             };
+            {   // tile: rows repacked per call from the weights (no copy); rp / rpf: one matrix's repack alone, the old one and the table one
+                typedef void (*g_t)(const lut1_raw *, int, const block_q8_K *, const uint8_t *, float *);
+                const struct { const char * name; int tile; g_t f; } ts[] = { { "tile1", 1, lut1_tile_dot<1> }, { "tile2", 2, lut1_tile_dot<2> }, { "tile4", 4, lut1_tile_dot<4> } };
+                for (const auto & x : ts) { if (v == x.name) { return one<block_iq1_s, lut1_raw>(M, NB, x.tile, passes, cur, [](const block_iq1_s * r, int nb, lut1_raw * o) { memcpy((void *) o, r, (size_t) 32 * nb * sizeof(block_iq1_s)); }, lut1_tables, x.f, 32 * 64); } }
+                if (v == "rp" || v == "rpf") {
+                    std::vector<block_iq1_s> X((size_t) M * NB);
+                    for (size_t i = 0; i < X.size() * sizeof(block_iq1_s); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
+                    std::vector<lut1_block> W((size_t) (M / 32) * NB);
+                    const double us = best_us(5, 20, [&]() { for (int r = 0; r < M; r += 32) { (v == "rp" ? lut1_repack : lut1_repack_fast)(&X[(size_t) r * NB], NB, &W[(size_t) (r / 32) * NB]); } });
+                    printf("%.2f\n", us);
+                    return 0;
+                }
+            }
             if (v == "tl2") { return one<block_iq1_s, lutm_block>(M, NB, 1, passes, cur, lutm_repack, lutm_tables, lutm_dot32, 32 * 88); }
             for (const auto & x : vs) { if (v == x.name) { return one<block_iq1_s, lut1_block>(M, NB, x.tile, passes, cur, lut1_repack, lut1_tables, x.f, 32 * 64); } }
             const struct { const char * name; int tile; f_t f; } qs[] = { { "i8t1", 1, lut1q_dot<1> }, { "i8t2", 2, lut1q_dot<2> }, { "i8t4", 4, lut1q_dot<4> } };
@@ -565,6 +578,16 @@ int main(int argc, char ** argv) {
     ok &= lut_repack_due(1, false, 0, 0, 0) && !lut_repack_due(0, false, 0, 0, 0) && lut_repack_due(1, true, 100e3, 10e6, 0) && !lut_repack_due(0, true, 100e3, 10e6, 0)
        && !lut_repack_due(99, true, 100e3, 10e6, 1) && lut_repack_due(100, true, 100e3, 10e6, 1) && !lut_repack_due(299, true, 100e3, 10e6, 3) && lut_repack_due(300, true, 100e3, 10e6, 3)
        && !lut_repack_due(1000000, true, 0.0, 10e6, 0) && !lut_repack_due(1000000, true, -5e3, 10e6, 1);
+    {   // the table repack of IQ1_S writes the same bytes as the compare one
+        std::vector<block_iq1_s> X(32 * 3);
+        for (size_t i = 0; i < X.size() * sizeof(block_iq1_s); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
+        std::vector<lut1_block> A(3), B(3);
+        memset((void *) A.data(), 0xA5, 3 * sizeof(lut1_block)); memset((void *) B.data(), 0x5A, 3 * sizeof(lut1_block));
+        lut1_repack(X.data(), 3, A.data()); lut1_repack_fast(X.data(), 3, B.data());
+        const bool same = memcmp(A.data(), B.data(), 3 * sizeof(lut1_block)) == 0;
+        if (!same) { printf("IQ1_S table repack FAILED\n"); }
+        ok &= same;
+    }
     {   // kernel pick: the estimate must pick the measured winner (tables against dots) in every recorded case; the variant it names must lie inside
         // the measured best's p10-p90 where the matrix is in cache (the estimate's compute terms are one-thread in-cache times)
         struct pick_case {

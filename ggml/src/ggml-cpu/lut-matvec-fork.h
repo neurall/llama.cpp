@@ -177,6 +177,40 @@ static void lut1_repack(const block_iq1_s * x, int row_blocks, lut1_block * out)
     }
 }
 
+// The same repack by table: a grid index's two code bytes (planes of its weights 0-3 and 4-7) come from one 4 KiB table instead of 16 compares.
+static const uint16_t * lut1_code_tab() {
+    static const uint16_t * const tab = [] {
+        static uint16_t t[2048];
+        for (int i = 0; i < 2048; ++i) {
+            const int8_t * grid = (const int8_t *) (iq1s_grid + i);
+            int c = 0;
+            for (int h = 0; h < 2; ++h) { for (int j = 0; j < 4; ++j) { c |= (grid[4 * h + j] == 1) << (8 * h + j); c |= (grid[4 * h + j] == -1) << (8 * h + 4 + j); } }
+            t[i] = (uint16_t) c;
+        }
+        return t;
+    }();
+    return tab;
+}
+static void lut1_repack_fast(const block_iq1_s * x, int row_blocks, lut1_block * out) {
+    const uint16_t * T = lut1_code_tab();
+    for (int b = 0; b < row_blocks; ++b) {
+        lut1_block & o = out[b];
+        for (int r = 0; r < 32; r += 2) {   // two rows: their scale nibbles share a byte
+            const block_iq1_s & x0 = x[(size_t) r * row_blocks + b], & x1 = x[(size_t) (r + 1) * row_blocks + b];
+            for (int ib = 0; ib < 8; ++ib) {
+                const uint32_t q0 = x0.qh[ib], q1 = x1.qh[ib];
+                o.sc[ib][r / 2] = (uint8_t) ((q0 >> 12) | (q1 >> 12) << 4);
+                for (int l = 0; l < 4; ++l) {
+                    const uint16_t c0 = T[x0.qs[4 * ib + l] | (((q0 >> 3 * l) & 7) << 8)], c1 = T[x1.qs[4 * ib + l] | (((q1 >> 3 * l) & 7) << 8)];
+                    uint8_t * p = o.idx[8 * ib + 2 * l];
+                    p[r] = (uint8_t) c0; p[r + 1] = (uint8_t) c1; p[32 + r] = (uint8_t) (c0 >> 8); p[32 + r + 1] = (uint8_t) (c1 >> 8);
+                }
+            }
+        }
+        for (int l = 0; l < 32; ++l) { o.d[l] = x[(size_t) lane_row[l] * row_blocks + b].d; }
+    }
+}
+
 // NT batches of 32 rows at once (batch k at w + k * nb): out[32k..32k+31] = its rows . y. A group's tables are loaded once for the NT batches.
 // PF: the index rows of the next block are prefetched. ONE: a group's two tables come from one 32-byte load.
 template <int NT, bool PF, bool ONE>
@@ -249,6 +283,17 @@ static inline void lut1_dot(const lut1_block * w, int nb, const block_q8_K * y, 
     for (int k = 0; k < NT; ++k) { lut_out32(accf[k], out + 32 * k); }
 }
 // out[0..31] = the 32 rows of w (nb blocks) . y
+// Tile: no copy in RAM. The 32 * NT rows of a call are repacked from the weights themselves into a scratch of this thread that stays in cache
+// (2240 bytes a block and batch), then the table kernel runs on it: the bytes read from RAM are the weights' own (1600 a block and batch).
+struct lut1_raw { block_iq1_s b[32]; };   // w[k * nb .. k * nb + nb - 1]: the 32 rows of batch k, row by row, nb blocks each
+template <int NT>
+static void lut1_tile_dot(const lut1_raw * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) {
+    static thread_local lut1_block * s = nullptr;
+    static thread_local int cap = 0;
+    if (cap < NT * nb) { free(s); cap = NT * nb; s = (lut1_block *) aligned_alloc(64, (size_t) cap * sizeof(lut1_block)); }
+    for (int k = 0; k < NT; ++k) { lut1_repack_fast((const block_iq1_s *) (w + (size_t) k * nb), nb, s + (size_t) k * nb); }
+    lut1_dot<NT, false, false>(s, nb, y, tab, out);
+}
 static void lut1_dot32(const lut1_block * w, int nb, const block_q8_K * y, const uint8_t * tab, float * out) { lut1_dot<1, false, false>(w, nb, y, tab, out); }
 
 // ================= IQ3_S: weights are +-(1, 3, .., 15) times a per-32 scale (2s+1): a 4-bit code per weight (magnitude index | sign << 3) and, per
