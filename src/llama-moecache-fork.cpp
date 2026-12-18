@@ -11798,7 +11798,11 @@ static const void * rp_cpu_ptr(const ggml_tensor * src0, int64_t e) {
         for (const auto & l : mc->layers) {
             if (l.pub.slice_of(src0) >= 0) {
                 const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(l.pub.src, l.pub.src + llama_moe_cache_layer_fork::MAX_SL, keys);
+                const int64_t td = ggml_time_us();
                 ggml_rampool_demand_fork(keys, rp_n_keys(keys), &id, 1);
+                if (const int64_t w = ggml_time_us() - td; w > 100000) {   // a CPU kernel waits for its expert (W10 Inkling first prompt: 28 s, 2026-12-18)
+                    LLAMA_LOG_WARN("moe-cache: CPU kernel: %s expert %d waited %.0f ms for its RAM pool read\n", src0->name, id, w / 1e3);
+                }
                 if (const char * p = ggml_rampool_get_fork(src0, e)) { return p; }
                 return src_no_host(src0) ? src_expert_ptr(src0, id) : nullptr;   // the pool full: the file read, never the mapping
             }
