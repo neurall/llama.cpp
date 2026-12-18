@@ -5025,7 +5025,11 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     int llama_lm_window_key_fork();
     static int lm_key_built = INT32_MIN;   // fork (layer-major): a graph of another layer window is no reuse
     const int lm_key = llama_lm_window_key_fork();
-    bool reuse = [&] { st_piece sp(4); return !graph_reuse_disable && lm_key == lm_key_built && gf_res_prev_active == res && res->can_reuse(gparams) && llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache) && !ds_changed && !ctl_changed; }();
+    bool llama_mtp_fold_on_fork(const llama_model *);
+    bool llama_mtp_fold_req_fork();   // src/models/qwen4exp.cpp: the request drafts, so the folded MTP layer is in the graph
+    static int fold_req_built = -1;
+    const int fold_req = llama_mtp_fold_on_fork(&model) ? (int) llama_mtp_fold_req_fork() : -1;
+    bool reuse = [&] { st_piece sp(4); return !graph_reuse_disable && lm_key == lm_key_built && fold_req == fold_req_built && gf_res_prev_active == res && res->can_reuse(gparams) && llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache) && !ds_changed && !ctl_changed; }();
     // fork (--moe dynhot): the pass that ends a prompt (its last token has the output) copies the key rows out; a reused graph without the copies is built again
     const bool want_key = cparams.moe_cache_started && !cparams.ctx_other && ubatch.output != nullptr && ubatch.output[ubatch.n_tokens - 1] &&
                           llama_moe_topic_key_wanted_fork();
@@ -5199,6 +5203,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         gf_res_prev_active = res;
         graph_rebuilt = true;
         lm_key_built = lm_key;
+        fold_req_built = fold_req;
     }
     if (graph_rebuilt && ubatch.n_tokens >= 32) {
         // what a rebuild costs a pass (the share controller pays it every time it moves a count): LLAMA_SPLIT_CTL_DEBUG=1 prints it

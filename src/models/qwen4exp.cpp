@@ -44,6 +44,15 @@ LLAMA_API bool llama_mtp_fold_on_fork(const llama_model * model) {
     static const bool on = [] { const char * o = llama_moe_get_opt("mtp-fold"); return o && atoi(o) != 0; }();
     return on && model->arch == LLM_ARCH_QWEN4EXP && model->hparams.n_layer_nextn == 1;
 }
+// this request drafts (--moe draft-req, set by the server at the request's start; unset: every request does). A request that runs without the draft builds
+// no MTP layer: folded, it ran in every call anyway, its 256 experts on the CPU (W10 4060, Qwen4 35B IQ4_XS llama-cli: 9 t/s against 32-43 with spec-auto=0,
+// 2026-12-18). llama_context builds the graph again when this changes (a reused graph keeps the old choice).
+// shortcut: the MTP cells of an answer without the draft stay unwritten; a later drafting request whose prompt comes from the cache drafts worse over them.
+bool llama_mtp_fold_req_fork();
+LLAMA_API bool llama_mtp_fold_req_fork() {
+    const char * o = llama_moe_get_opt("draft-req");
+    return !o || atoi(o) > 0;
+}
 // the PLE depthwise causal conv as im2col + batched mul_mat (upstream #33380): padded is [hist + n, hc_dim, n_seqs] (tokens on ne[0]), w is
 // [kern, 1, hc_dim]; returns [hc_dim, n, n_seqs]. The earlier sum of kern shifted copies lost record 19 of the Qwen4 recall check (58-59/60) on
 // stock and ours alike whenever the prompt ran in more than one pass; this form holds 60/60 (stock 11-27 + this change)
@@ -722,7 +731,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     // fork (--moe mtp-fold=1): this call also runs the MTP layer. Only a token call of one sequence whose outputs are every row (a verify call) or the last
     // row alone (a prompt call), or none (a prompt call before the last)
     const int64_t fold_no = n_outputs;
-    const bool fold = llama_mtp_fold_on_fork(&model) && lm_phase == 0 && lm_lo == 0 && lm_hi == n_layer && ubatch.token && ubatch.n_seqs_unq == 1 &&
+    const bool fold = llama_mtp_fold_on_fork(&model) && llama_mtp_fold_req_fork() && lm_phase == 0 && lm_lo == 0 && lm_hi == n_layer && ubatch.token && ubatch.n_seqs_unq == 1 &&
             cparams.ctx_type != LLAMA_CONTEXT_TYPE_MTP && model.layers[n_layer].nextn.eh_proj &&
             (fold_no == 0 || fold_no == n_tokens || (fold_no == 1 && ubatch.output && ubatch.output[n_tokens - 1]));
     // fork: a prompt call's next-token rows are gathered here, in the graph's first CPU split beside the input embedding, and uploaded to the first layer's card
