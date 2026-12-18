@@ -580,7 +580,13 @@ int main(int argc, char ** argv) {
     ok &= wired<block_iq1_s>("IQ1_S", 19, ggml_vec_dot_iq1_s_q8_K_generic) && wired<block_iq3_s>("IQ3_S", 21, ggml_vec_dot_iq3_s_q8_K_generic)
        && wired<block_iq1_m>("IQ1_M", 29, ggml_vec_dot_iq1_m_q8_K_generic);
     for (int shape = 1; shape < 3; ++shape) {
-        if (quick) { fclose(stdout); stdout = fopen("/dev/null", "w"); }   // run() prints its timing lines
+        if (quick) {
+#ifdef _WIN32
+            (void) freopen("NUL", "w", stdout);   // the Windows CRT's stdout is not assignable
+#else
+            (void) freopen("/dev/null", "w", stdout);
+#endif
+        }   // run() prints its timing lines
         ok &= run<block_iq1_m, lut1m_block>("IQ1_M", shape == 1 ? 640 : 75, shape == 1 ? 10 : 3, ggml_vec_dot_iq1_m_q8_K_generic, ggml_vec_dot_iq1_m_q8_K, lut1m_repack, lut1m_tables, lut1m_dot<1, false>, lut1m_tab_bytes);
     }
     if (quick) { fprintf(stderr, "%s\n", ok ? "OK" : "FAILED"); }
