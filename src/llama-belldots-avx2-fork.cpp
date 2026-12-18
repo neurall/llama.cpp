@@ -94,6 +94,8 @@ BELL_LUTC(lutc_pick_q3_K, block_q3_K, 2, false, lutc_repack_q3_K, lutc_q3k<5, 2,
 BELL_LUTC(lutc_pick_iq3_xxs, block_iq3_xxs, 2, true, lutc_repack_iq3_xxs, lutc_iq3xxs<4, 3, 16, 8, false>)
 // IQ2_XXS: 5-bit parts, 64 rows a call, prefetch (640 x 2560, one thread: 71.3 us against 91.6 for the pool dot)
 BELL_LUTC(lutc_pick_iq2_xxs, block_iq2_xxs, 2, true, lutc_repack_iq2_xxs, lutc_iq2<8, 5, 3, 8, 16, false>)
+// IQ2_XS: 5-bit parts, 32 rows a call (640 x 2560, one thread: 72.5 us against 99.4 for the pool dot)
+BELL_LUTC(lutc_pick_iq2_xs, block_iq2_xs, 1, false, lutc_repack_iq2_xs, lutc_iq2<16, 5, 3, 8, 16, false>)
 //LUTC_PICKS
 
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
@@ -107,6 +109,7 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
         case GGML_TYPE_Q3_K:  *lut = lutc_pick_q3_K; return true;
         case GGML_TYPE_IQ3_XXS: *lut = lutc_pick_iq3_xxs; return true;
         case GGML_TYPE_IQ2_XXS: *lut = lutc_pick_iq2_xxs; return true;
+        case GGML_TYPE_IQ2_XS: *lut = lutc_pick_iq2_xs; return true;
         default:              return false;
     }
 }
