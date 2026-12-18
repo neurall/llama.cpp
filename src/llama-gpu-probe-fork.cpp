@@ -35,6 +35,7 @@
 #include "llama-gpu-probe-fork.h"
 #include "llama-moestate-fork.h"
 #include "llama.h"
+#include "llama-impl.h"
 
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -306,6 +307,28 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
             char b1[40], b2[40], b3[40];
             snprintf(b1, sizeof b1, "%.6g", out[i].compute); snprintf(b2, sizeof b2, "%.6g", out[i].compute_sust); snprintf(b3, sizeof b3, "%.1f", out[i].res_us);
             moe_state_set(sec, { { "probe", "2" }, { "compute", b1 }, { "compute_sust", b2 }, { "res_us", b3 } });
+        }
+    }
+    // a card measured under 1/4 of the fastest is left out of the dense split (dsplit_card): contention or a card still at its idle clock only lowers a
+    // probe, so such a card is measured again (3 times, the fastest counts) before it is believed. One contended probe cost GLM 3.5 its split, 12k prompt
+    // 226 -> 170 t/s (relgate1k 2026-12-19, CUDA0 0.91 vs CUDA1 8.48 TFLOP/s), as it cost Ergo on 2026-12-05
+    {
+        double top = 0.0;
+        for (const auto & r : out) { top = std::max(top, r.compute); }
+        for (size_t i = 0; i < gpus.size(); ++i) {
+            if (!(out[i].compute > 0.0 && out[i].compute < 0.25 * top)) { continue; }
+            const double was = out[i].compute;
+            for (int k = 0; k < 3; ++k) {
+                double res = 0.0, sust = 0.0;
+                const double c = graph_compute(gpus[i], &res, &sust);
+                if (c > out[i].compute) { out[i].compute = c; out[i].compute_sust = sust; out[i].res_us = res; }
+            }
+            LLAMA_LOG_WARN("%s: %s probe compute %.4g under 1/4 of the fastest (%.4g): measured again, %.4g counts\n", __func__, out[i].name.c_str(), was, top, out[i].compute);
+            if (moe_state_enabled() && out[i].compute_sust > 0.0) {
+                char b1[40], b2[40], b3[40];
+                snprintf(b1, sizeof b1, "%.6g", out[i].compute); snprintf(b2, sizeof b2, "%.6g", out[i].compute_sust); snprintf(b3, sizeof b3, "%.1f", out[i].res_us);
+                moe_state_set(probe_section(gpus[i]), { { "probe", "2" }, { "compute", b1 }, { "compute_sust", b2 }, { "res_us", b3 } });
+            }
         }
     }
     // every subset of cards uploading at once (and the singles alone): each member's rate = its bytes over its own time after a common start. Cards behind one
