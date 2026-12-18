@@ -1,6 +1,7 @@
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"
 #include "ggml-cpu.h"
+#include "../ggml-kernel-counts-fork.h"
 #include "repack.h"
 #include "traits.h"
 #include "ggml-impl.h"
@@ -12,6 +13,7 @@ extern "C" void ggml_cpu_set_vec_dot(enum ggml_type type, ggml_vec_dot_t f);   /
 
 #include <cctype>
 #include <string>
+#include <mutex>
 #include <vector>
 
 #ifdef GGML_USE_CPU_HBM
@@ -768,6 +770,18 @@ const void * (*ggml_cpu_row_ptr_hook)(const struct ggml_tensor * t, size_t off, 
 static void ggml_backend_cpu_set_row_ptr_hook(const void * (*hook)(const struct ggml_tensor *, size_t, size_t)) { ggml_cpu_row_ptr_hook = hook; }
 static void ggml_backend_cpu_set_weight_stream_hook(const void * (*hook)(const struct ggml_tensor *, int)) { ggml_cpu_weight_stream_hook = hook; }
 
+// fork: the rows the graph's MUL_MAT / MUL_MAT_ID computed per weight type since the slot's last call (ggml-kernel-counts-fork.h)
+extern "C" uint64_t g_fork_cpu_mm_rows[GGML_TYPE_COUNT][2];
+static size_t ggml_backend_cpu_kernel_counts_fork(char * buf, size_t len, int slot) {
+    static const char * const names[2] = { "MUL_MAT rows", "MUL_MAT_ID rows" };
+    static std::mutex mtx;
+    static uint64_t base[2][GGML_TYPE_COUNT * 2];
+    uint64_t cur[GGML_TYPE_COUNT * 2];
+    memcpy(cur, g_fork_cpu_mm_rows, sizeof(cur));
+    std::lock_guard<std::mutex> lk(mtx);
+    return ggml_kernel_counts_text(cur, base[slot != 0], 2, names, buf, len);
+}
+
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_cpu_set_expert_ptr_hook") == 0) {
         return (void *) ggml_backend_cpu_set_expert_ptr_hook;
@@ -794,6 +808,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (strcmp(name, "ggml_backend_set_abort_callback") == 0) {
         return (void *)ggml_backend_cpu_set_abort_callback;
+    }
+    if (strcmp(name, "ggml_backend_kernel_counts_fork") == 0) {   // fork: size_t (char * buf, size_t len, int slot), ggml-kernel-counts-fork.h
+        return (void *) ggml_backend_cpu_kernel_counts_fork;
     }
     if (strcmp(name, "ggml_backend_cpu_numa_init") == 0) {
         return (void *)ggml_numa_init;

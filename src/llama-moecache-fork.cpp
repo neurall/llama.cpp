@@ -75,6 +75,7 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include <string>
 #include <chrono>
 #include <thread>
+#include "../ggml/src/ggml-kernel-counts-fork.h"
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -12514,6 +12515,23 @@ static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock he
     }
 }
 static dec_snap g_ds_w;   // the last 100-token window's start
+// which kernel computed how much, with the decode window and decode stats lines: the bell pool's rows per weight type ([0] from lookup tables, [1] a dot
+// per row) and every backend's own counts (ggml_backend_kernel_counts_fork: the card's matmul calls per type and kernel, the CPU graph's rows).
+// slot 0: since the last window, slot 1: since the decode began; log false: only the slot's base moves (the decode's start)
+static std::atomic<uint64_t> g_bell_rows[GGML_TYPE_COUNT][2];
+static void kernel_counts_log(const char * line, int slot, bool log) {
+    static const char * const names[2] = { "lookup-table rows", "dot rows" };
+    static uint64_t base[2][GGML_TYPE_COUNT * 2];
+    uint64_t cur[GGML_TYPE_COUNT * 2];
+    for (int t = 0; t < GGML_TYPE_COUNT; ++t) { for (int k = 0; k < 2; ++k) { cur[2 * t + k] = g_bell_rows[t][k].load(std::memory_order_relaxed); } }
+    char buf[1024];
+    if (ggml_kernel_counts_text(cur, base[slot], 2, names, log ? buf : nullptr, sizeof(buf)) && log) { LLAMA_LOG_WARN("moe-cache: %s: kernels: bell pool: %s\n", line, buf); }
+    for (size_t i = 0; i < ggml_backend_reg_count(); ++i) {
+        ggml_backend_reg_t reg = ggml_backend_reg_get(i);
+        auto f = (size_t (*)(char *, size_t, int)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_kernel_counts_fork");
+        if (f && f(log ? buf : nullptr, sizeof(buf), slot) && log) { LLAMA_LOG_WARN("moe-cache: %s: kernels: %s backend, calls it dispatched (a replayed CUDA graph adds none): %s\n", line, ggml_backend_reg_name(reg), buf); }
+    }
+}
 static std::atomic<uint64_t> g_bell_lut_n_repack{0}, g_bell_lut_repack_us{0}, g_bell_lut_n_wait{0};   // background repacks done, their time; uses that kept their dots (bell_lut_get)
 static void dec_window_log(const dec_snap & e) {
     const dec_snap & s = g_ds_w;
@@ -12537,6 +12555,7 @@ static void dec_window_log(const dec_snap & e) {
         }
         pn = n; pu = u; pw = w;
     }
+    kernel_counts_log("decode window", 0, true);
 }
 static void dec_stats_log(moe_cache * mc) {
     if (!mc || !g_ds.on) { return; }
@@ -12568,6 +12587,7 @@ static void dec_stats_log(moe_cache * mc) {
     uint64_t tk[8]; ggml_rampool_take_stats_fork(tk, false);
     LLAMA_LOG_WARN("moe-cache: decode pool blocks taken: demand free %llu, resident %llu, probation %llu, refused %llu; ahead free %llu, resident %llu, probation %llu, refused %llu\n",
             (unsigned long long) tk[0], (unsigned long long) tk[1], (unsigned long long) tk[2], (unsigned long long) tk[3], (unsigned long long) tk[4], (unsigned long long) tk[5], (unsigned long long) tk[6], (unsigned long long) tk[7]);
+    kernel_counts_log("decode stats", 1, true);
     g_ds.on = false;
 }
 
@@ -21488,7 +21508,7 @@ void llama_moe_cache_step_fork() {
     }   // the pool's reads ahead are capped during decode only
     g_dec_phase.store(decode_graph, std::memory_order_relaxed);   // and the links' background uploads (bg_link_ok)
     static bool ds_due = false;   // a prompt graph ran: the next decode step takes the decode stats' snapshot (dec_stats_log)
-    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); g_ds_w = g_ds; for (auto & x : g_ra_src) { x = 0; } { uint64_t u6[6]; ggml_backend_upload_stats_fork(u6, true); }   /* the dense line counts the same tokens as the traffic line */ uint64_t tk[8]; ggml_rampool_take_stats_fork(tk, true); }
+    if (!decode_graph) { ds_due = true; } else if (ds_due) { ds_due = false; dec_snap_take(mc, g_ds); g_ds_w = g_ds; kernel_counts_log("", 0, false); kernel_counts_log("", 1, false); for (auto & x : g_ra_src) { x = 0; } { uint64_t u6[6]; ggml_backend_upload_stats_fork(u6, true); }   /* the dense line counts the same tokens as the traffic line */ uint64_t tk[8]; ggml_rampool_take_stats_fork(tk, true); }
     else if (g_ds.on && mc->n_steps - g_ds_w.steps >= 100) { dec_snap e; dec_snap_take(mc, e); dec_window_log(e); g_ds_w = e; }   // decode diagnostic: traffic per 100 tokens
     size_t n_drop = 0;
     if (g_topic.after_prompt && decode_graph && !g_rp.active) {
@@ -25778,6 +25798,24 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             L.p_gate[e] = bell_lut_get(c.gate->src[0], ex, L.w_gate[e], L.n_ff, L.n_embd, L.gate.w_row, L.gate, L.lut_gate);
         }
         pool->run(L);
+        {   // which kernel computed this group's rows: counted for the decode lines, and a type's and shape's first use of a path is logged once
+            const uint64_t n = (uint64_t) L.n * L.n_ff;
+            g_bell_rows[tu][pool->lut_u ? 0 : 1].fetch_add(n, std::memory_order_relaxed);
+            if (L.act != 2) { g_bell_rows[tg][pool->lut_g ? 0 : 1].fetch_add(n, std::memory_order_relaxed); }
+            g_bell_rows[td][1].fetch_add((uint64_t) L.n * L.n_embd, std::memory_order_relaxed);
+            static std::mutex fm;
+            static std::set<std::tuple<int, int, int, bool>> first;
+            std::lock_guard<std::mutex> lk(fm);
+            for (int m = 0; m < (L.act != 2 ? 2 : 1); ++m) {
+                const ggml_type ty = m ? tg : tu; const bool lut = m ? pool->lut_g : pool->lut_u;
+                if (!first.insert(std::make_tuple((int) ty, L.n_ff, L.n_embd, lut)).second) { continue; }
+                llama_bell_lut k;
+                char why[160];
+                if (lut) { snprintf(why, sizeof(why), "lookup tables, %d rows a call", (m ? L.lut_gate : L.lut_up).rows); }
+                else     { snprintf(why, sizeof(why), "a dot per row (%s)", llama_bell_lut_fork((int) ty, &k) ? "not every pick has its table copy: copies are made in the background once their uses pay" : "no table kernel for this type or CPU"); }
+                LLAMA_LOG_WARN("moe-cache: bell pool: kernel choice: %s %d rows of %d: %s\n", ggml_type_name(ty), L.n_ff, L.n_embd, why);
+            }
+        }
         g0 = g1;
     } while (g0 < todo.size());
     return true;

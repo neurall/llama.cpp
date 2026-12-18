@@ -6,6 +6,7 @@
 //       -L build-cpu/bin -Wl,--no-as-needed -lllama -lggml -lggml-cpu -lggml-base -Wl,-rpath,$PWD/build-cpu/bin && /tmp/test-lut-matvec-fork
 #include "ggml-cpu/lut-matvec-fork.h"
 #include "gguf.h"
+#include "ggml-kernel-counts-fork.h"
 // the bell pool's own dots (reference "bell" of the one-kernel mode)
 #include "../src/llama-iq3-avx2-fork.h"
 #include "../src/llama-iq2x-avx2-fork.h"
@@ -560,6 +561,18 @@ int main(int argc, char ** argv) {
     // background repack: unmeasured = the first use; measured = once the uses paid it (10 ms repack, 100 us saved a use: the 100th use); never for tables that save nothing
     ok &= lut_repack_due(1, false, 0, 0) && !lut_repack_due(0, false, 0, 0) && !lut_repack_due(99, true, 100e3, 10e6) && lut_repack_due(100, true, 100e3, 10e6)
        && !lut_repack_due(1000000, true, 0.0, 10e6) && !lut_repack_due(1000000, true, -5e3, 10e6) && lut_repack_due(1, true, 100e3, 50e3);
+    {   // the kernel counters' text: the differences since the last call, by type and path, then nothing
+        static uint64_t cur[GGML_TYPE_COUNT * 2], base[GGML_TYPE_COUNT * 2];
+        const char * const names[2] = { "A", "B" };
+        cur[2 * GGML_TYPE_Q4_K] = 5; base[2 * GGML_TYPE_Q4_K] = 2; cur[2 * GGML_TYPE_IQ1_S] = 7; cur[2 * GGML_TYPE_IQ1_S + 1] = 9;
+        char buf[128], small[8];
+        const bool a = ggml_kernel_counts_text(cur, base, 2, names, buf, sizeof(buf)) > 0 && std::string(buf) == "q4_K: A 3; iq1_s: A 7, B 9";
+        const bool b = ggml_kernel_counts_text(cur, base, 2, names, buf, sizeof(buf)) == 0 && buf[0] == 0;
+        cur[0] = 123456789;
+        const bool c = ggml_kernel_counts_text(cur, base, 2, names, small, sizeof(small)) == 7 && small[7] == 0;   // cut to the buffer
+        if (!(a && b && c)) { printf("kernel counts text FAILED: %d %d %d '%s'\n", a, b, c, buf); }
+        ok &= a && b && c;
+    }
     // rows a call: Zen 2 (32 KiB L1d) takes 2 batches of a three-part and of a two-part codebook kernel, a 16 KiB cache 1, a 48 KiB cache 4; never above the limit
     ok &= lut_pick_nt(32768, 12288, 4288, 4) == 2 && lut_pick_nt(32768, 8192, 4672, 4) == 2 && lut_pick_nt(16384, 12288, 4288, 4) == 1
        && lut_pick_nt(49152, 12288, 4288, 4) == 4 && lut_pick_nt(49152, 12288, 4288, 2) == 2 && lut_pick_nt(32768, 2560, 2496, 1) == 1;

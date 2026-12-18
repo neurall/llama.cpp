@@ -124,6 +124,7 @@ static bool ggml_cuda_q8_reuse_on() { static const bool on = !getenv("GGML_CUDA_
 #include <tuple>
 #include <memory>
 #include <mutex>
+#include "../ggml-kernel-counts-fork.h"
 #include <unordered_map>
 #include <cstdarg>
 #include <cstdio>
@@ -3997,6 +3998,41 @@ static bool ggml_cuda_mul_mat_vec_f_chunked_ok(const ggml_tensor * src0, const g
 
 // returns true if a scaled matmul applied its weight scale in-kernel (mmvq/mmq epilogue or cuBLASLt fp8 fold),
 // so the caller can skip the separate ggml_cuda_op_mul_mat_scale pass
+// fork: which kernel a MUL_MAT / MUL_MAT_ID ran. Counted per weight type and path (ggml_backend_kernel_counts_fork: the decode window's kernel line),
+// and the first use of a path for a type, a row class (up to 1024, up to 8192, more) and a column class (1 .. 8, up to 16, 64, 256, more) is logged
+// once with the few-row minimum in force, so a model run shows which kernel served which shape and where the paths cross.
+enum { GGML_CUDA_KP_MMVF, GGML_CUDA_KP_MMF, GGML_CUDA_KP_MMVQ, GGML_CUDA_KP_FEW, GGML_CUDA_KP_MMQ, GGML_CUDA_KP_OTHER, GGML_CUDA_KP_N };
+static const char * const g_cuda_kp_names[2 * GGML_CUDA_KP_N] = {
+    "MMVF", "MMF", "MMVQ", "few-row MMQ", "MMQ", "cuBLAS or other",
+    "MMVF (ids)", "MMF (ids)", "MMVQ (ids)", "few-row MMQ (ids)", "MMQ (ids)", "other (ids)",
+};
+static std::atomic<uint64_t> g_cuda_kp_calls[GGML_TYPE_COUNT][2 * GGML_CUDA_KP_N];
+static std::atomic<uint64_t> g_cuda_kp_seen[GGML_TYPE_COUNT][2 * GGML_CUDA_KP_N];   // bit: row class * 12 + column class
+static void ggml_cuda_kernel_note(const int op, const ggml_tensor * src0, const int64_t n, const int path, const int cc) {
+    const int p = op * GGML_CUDA_KP_N + path;
+    g_cuda_kp_calls[src0->type][p].fetch_add(1, std::memory_order_relaxed);
+    const int nc = n <= 1 ? 0 : n <= 8 ? (int) n - 1 : n <= 16 ? 8 : n <= 64 ? 9 : n <= 256 ? 10 : 11;
+    const int rc = src0->ne[1] <= 1024 ? 0 : src0->ne[1] <= 8192 ? 1 : 2;
+    const uint64_t bit = 1ull << (rc * 12 + nc);
+    if (g_cuda_kp_seen[src0->type][p].load(std::memory_order_relaxed) & bit) { return; }
+    if (g_cuda_kp_seen[src0->type][p].fetch_or(bit) & bit) { return; }
+    bool wmma = false;
+    const int few_min = ggml_is_quantized(src0->type) || src0->type == GGML_TYPE_F8_E4M3 ? ggml_cuda_mmq_few_min_ncols_fork(src0, op == 1, cc, &wmma) : 0;
+    char few[96];
+    if (few_min > 0) { snprintf(few, sizeof(few), "few-row MMQ%s is on from %d columns for this type, row length and GPU", wmma ? " (WMMA)" : "", few_min); }
+    else             { snprintf(few, sizeof(few), "few-row MMQ is off for this type, row length and GPU"); }
+    GGML_LOG_WARN("%s: kernel choice: %s %s, %lld rows of %lld, %lld column%s: %s (%s)\n", __func__, op ? "MUL_MAT_ID" : "MUL_MAT", ggml_type_name(src0->type),
+            (long long) src0->ne[1], (long long) src0->ne[0], (long long) n, n == 1 ? "" : "s", g_cuda_kp_names[p], few);
+}
+static size_t ggml_backend_cuda_kernel_counts_fork(char * buf, size_t len, int slot) {
+    static std::mutex mtx;
+    static uint64_t base[2][GGML_TYPE_COUNT * 2 * GGML_CUDA_KP_N];
+    uint64_t cur[GGML_TYPE_COUNT * 2 * GGML_CUDA_KP_N];
+    for (int t = 0; t < GGML_TYPE_COUNT; ++t) { for (int p = 0; p < 2 * GGML_CUDA_KP_N; ++p) { cur[t * 2 * GGML_CUDA_KP_N + p] = g_cuda_kp_calls[t][p].load(std::memory_order_relaxed); } }
+    std::lock_guard<std::mutex> lk(mtx);
+    return ggml_kernel_counts_text(cur, base[slot != 0], 2 * GGML_CUDA_KP_N, g_cuda_kp_names, buf, len);
+}
+
 static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     GGML_TENSOR_BINARY_OP_LOCALS
 
@@ -4033,6 +4069,7 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
     if (!use_mmq_few && ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne11, /*mul_mat_id =*/ false)) {
         // The custom vector kernel can be used over batched cuBLAS GEMM.
         // But this is only faster for GPUs without tensor cores or with a thin src0 matrix (particularly KQV in attention)
+        ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_MMVF, cc);
         ggml_cuda_mul_mat_vec_f(ctx, src0, src1, nullptr, dst);
         return false;
     }
@@ -4051,22 +4088,27 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         return false;
     }
     if (src1->type == GGML_TYPE_F32 && ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, ne11, /*mul_mat_id =*/ false)) {
+        ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_MMF, cc);
         ggml_cuda_mul_mat_f(ctx, src0, src1, nullptr, dst);
         return false;
     }
     if (!use_mmq_few && ggml_cuda_should_use_mmvq(src0->type, cc, ne11)) {
         const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
+        ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_MMVQ, cc);
         ggml_cuda_mul_mat_vec_q(ctx, src0, src1, nullptr, dst, fold ? &fusion : nullptr);
         return fold;
     }
     if (use_mmq_few) {
+        ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_FEW, cc);
         ggml_cuda_mul_mat_q_few(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
+        ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_MMQ, cc);
         ggml_cuda_mul_mat_q(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
     }
+    ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_OTHER, cc);
     if (src0->type == GGML_TYPE_F8_E4M3 && ggml_prec_get_acc(dst) != GGML_PREC_F32) {
         const ggml_tensor * w_scale      = ggml_get_src_scale(dst, 0);
         const ggml_tensor * weight_scale = w_scale && ggml_nelements(w_scale) == 1 ? w_scale : nullptr;
@@ -4479,31 +4521,37 @@ static bool ggml_cuda_mul_mat_id(ggml_backend_cuda_context & ctx, ggml_tensor * 
                 const int mmvq_mmid_max = get_mmvq_mmid_max_batch(src0->type, cc);
                 if (ne2 <= mmvq_mmid_max) {
                     const bool fold = scale_fold && ggml_cuda_should_fuse_mul_mat_vec_q(dst);
+                    ggml_cuda_kernel_note(1, src0, ne2, GGML_CUDA_KP_MMVQ, cc);
                     ggml_cuda_mul_mat_vec_q(ctx, src0, src1, ids, dst, fold ? &fusion : nullptr);
                     return fold;
                 }
             } else if (ggml_cuda_should_use_mmvf(src0, src1->type, cc, warp_size, ne2, /*mul_mat_id =*/ true)) {
+                ggml_cuda_kernel_note(1, src0, ne2, GGML_CUDA_KP_MMVF, cc);
                 ggml_cuda_mul_mat_vec_f(ctx, src0, src1, ids, dst);
                 return false;
             }
         }
 
         if (use_mmq_few) {
+            ggml_cuda_kernel_note(1, src0, ne2, GGML_CUDA_KP_FEW, cc);
             ggml_cuda_mul_mat_q_few(ctx, src0, src1, ids, dst);
             return false;
         }
 
         if (ggml_cuda_should_use_mmq(src0->type, cc, ne12, /*n_experts=*/ne02)) {
+            ggml_cuda_kernel_note(1, src0, ne2, GGML_CUDA_KP_MMQ, cc);
             // fork: GGML_FORK_MMID_SRC_TABLE the expert ids, GGML_FORK_MMID_SRC_AUX the table id -> block of an expert cache (graph: the cache chain); ids (src[2]) are the blocks, for the kernels that read them directly
             ggml_cuda_mul_mat_q(ctx, src0, src1, dst->src[GGML_FORK_MMID_SRC_AUX] ? dst->src[GGML_FORK_MMID_SRC_TABLE] : ids, dst, scale_fold ? &fusion : nullptr, dst->src[GGML_FORK_MMID_SRC_AUX]);
             return scale_fold;
         }
 
         if (src1->type == GGML_TYPE_F32 && ggml_cuda_should_use_mmf(src0->type, cc, warp_size, src0->ne, src0->nb, src1->ne[2], /*mul_mat_id=*/true)) {
+            ggml_cuda_kernel_note(1, src0, ne2, GGML_CUDA_KP_MMF, cc);
             ggml_cuda_mul_mat_f(ctx, src0, src1, ids, dst);
             return false;
         }
     }
+    ggml_cuda_kernel_note(1, src0, ne2, GGML_CUDA_KP_OTHER, cc);
 
     // note: this path should not be reached when recording CUDA graphs, because it requires stream synchronization
     GGML_ASSERT(ggml_cuda_mul_mat_id_needs_sync(dst, cc));
@@ -9343,6 +9391,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_h2d_bytes") == 0) {
         return (void *)ggml_backend_cuda_h2d_bytes;
+    }
+    if (strcmp(name, "ggml_backend_kernel_counts_fork") == 0) {   // fork: size_t (char * buf, size_t len, int slot), ggml-kernel-counts-fork.h
+        return (void *) ggml_backend_cuda_kernel_counts_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_warm_cublas_fork") == 0) {
         return (void *)ggml_backend_cuda_warm_cublas_fork;

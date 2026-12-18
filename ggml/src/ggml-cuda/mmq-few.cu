@@ -1736,3 +1736,8 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * 
 }
 
 #endif // !defined(GGML_USE_MUSA)
+
+int ggml_cuda_mmq_few_min_ncols_fork(const ggml_tensor * src0, const bool has_ids, const int cc, bool * wmma) {
+    if (wmma) { *wmma = mmq_few_use_wmma(cc); }
+    return ggml_cuda_mmq_few_min_ncols(src0->type, cc, src0->ne[0], has_ids, false);
+}

@@ -1369,12 +1369,17 @@ static void ggml_compute_forward_mul_mat_scale(
     }
 }
 
+// fork: weight rows x columns the graph's MUL_MAT [0] and MUL_MAT_ID without an expert cache [1] computed, per weight type (ggml-cpu.cpp hands them
+// out as ggml_backend_kernel_counts_fork). Plain adds on thread 0: two graphs computing at once can lose a count, the numbers are a diagnostic.
+uint64_t g_fork_cpu_mm_rows[GGML_TYPE_COUNT][2];
+
 void ggml_compute_forward_mul_mat(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
 
     const struct ggml_tensor * src0 = dst->src[0];
     const struct ggml_tensor * src1 = dst->src[1];
+    if (params->ith == 0) { g_fork_cpu_mm_rows[src0->type][0] += (uint64_t) (src0->ne[1] * src1->ne[1] * src1->ne[2] * src1->ne[3]); }
 
     const int32_t hint = ggml_get_op_params_i32(dst, 1);
     if (hint == GGML_HINT_SRC0_IS_HADAMARD && !params->use_ref) {
@@ -1756,6 +1761,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
 
     const int ith = params->ith;
     const int nth = params->nth;
+    if (ith == 0) { g_fork_cpu_mm_rows[src0->type][1] += (uint64_t) (ne01 * ids->ne[0] * ids->ne[1]); }
 
     const enum ggml_type type = src0->type;
 
