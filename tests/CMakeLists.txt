@@ -188,6 +188,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-spec-types-fork.cpp)   # draft auto-pick: an mmproj beside the model has no block_count (common/speculative.cpp)
     llama_build_and_test(test-kfile-neutral-fork.cpp)   # kernel names: a Windows host library matches the Linux kernel files (ggml-cuda/kfile-neutral-fork.h)
     llama_build_and_test(test-draft-arch-fork.cpp)   # a draft model given with -m: one clear error, not out of memory (common/draft-arch-fork.h)
+    llama_build_and_test(test-spec-mtp-fork.cpp)     # an asked MTP draft on a model without MTP layers leaves the types before the target context (common/spec-mtp-fork.h)
     llama_build_and_test(test-splithead-fork.cpp)   # a split named by its cut node, not by its first node after a reorder (2026-12-17 NaN class)
     llama_build_and_test(test-poolv2-fork.cpp)    # pool v2: one byte heap in heat order, no size classes (src/llama-poolv2-fork.h); --sim replays recorded heat
     llama_build_and_test(test-mapsync-fork.cpp)   # pool v2: expert-table entries to the card through a mapped ring (src/llama-mapsync-fork.h)

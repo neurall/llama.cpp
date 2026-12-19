@@ -30,6 +30,7 @@
 #include "spec-depth-fork.h"
 #include "spec-auto-fork.h"
 #include "draft-ubatch-fork.h"
+#include "spec-mtp-fork.h"
 #include "unicode.h"
 
 #include <algorithm>
@@ -1772,6 +1773,25 @@ void common_spec_auto_record_fork(double ms_tok, bool drafted) {
 
 void common_spec_auto(common_params & params) {
     auto & dft = params.speculative.draft;
+    {   // fork: an MTP draft on a model without MTP layers leaves the types here, before the target context (common/spec-mtp-fork.h)
+        auto & ts = params.speculative.types;
+        const bool mtp_asked = std::find(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != ts.end();
+        int64_t nextn = -1;
+        if (mtp_asked && !params.model.path.empty()) {
+            gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+            if (gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp)) {
+                const int64_t ka = gguf_find_key(g, "general.architecture");
+                const int64_t kn = ka >= 0 ? gguf_find_key(g, (std::string(gguf_get_val_str(g, ka)) + ".nextn_predict_layers").c_str()) : -1;
+                nextn = kn < 0 ? 0 : gguf_get_kv_type(g, kn) == GGUF_TYPE_UINT32 ? (int64_t) gguf_get_val_u32(g, kn) : gguf_get_kv_type(g, kn) == GGUF_TYPE_INT32 ? gguf_get_val_i32(g, kn) : -1;   // another type: left to the loader
+                gguf_free(g);
+            }
+        }
+        if (nextn >= 0 && common_spec_mtp_drop_fork(mtp_asked, params.speculative.has_dft(), nextn)) {
+            LOG_WRN("%s: --spec-type draft-mtp: '%s' has no MTP layers and no draft model is given: serving without the MTP draft\n", __func__, params.model.path.c_str());
+            ts.erase(std::remove(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), ts.end());
+            if (ts.empty()) { ts = { COMMON_SPECULATIVE_TYPE_NONE }; }
+        }
+    }
     if (std::none_of(params.speculative.types.begin(), params.speculative.types.end(),
                      [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; })) {
         return;
