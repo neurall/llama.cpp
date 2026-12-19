@@ -1052,12 +1052,12 @@ static __global__ void flash_attn_tile(
     constexpr bool skip_quant_arch = false;
 #endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 750)
 
-#ifndef GCN
+#if !defined(GCN) && !defined(CDNA) && !defined(RDNA2) && !defined(RDNA3) && !defined(RDNA4)
     if constexpr (use_sparse) {
         NO_DEVICE_CODE;
         return;
     }
-#endif // GCN
+#endif // !defined(GCN) && !defined(CDNA) && !defined(RDNA2) && !defined(RDNA3) && !defined(RDNA4)
 
     static_assert(!use_sparse || (ncols1 == 1 && !bias_indexed && !use_kv_rows), "bad sparse configuration");
 

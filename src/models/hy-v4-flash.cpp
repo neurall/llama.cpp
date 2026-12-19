@@ -457,6 +457,56 @@ bool llm_graph_input_hy_v4_flash::can_reuse(const llm_graph_params & params) {
     return res;
 }
 
+llama_memory_i * llama_model_hy_v4_flash::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+    GGML_ASSERT(hparams.swa_type != LLAMA_SWA_TYPE_NONE);
+
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && hparams.n_layer_nextn > 0) {
+        // MTP draft context: plain attention KV cache holding only the nextn layer
+        llama_kv_cache::layer_filter_cb filter =
+            [&](uint32_t il) { return il >= hparams.n_layer(); };
+
+        return new llama_kv_cache(
+                *this,
+                params.no_alloc,
+                hparams,
+                params.type_k,
+                params.type_v,
+                !cparams.flash_attn,
+                cparams.offload_kqv,
+                cparams.kv_unified,
+                cparams.n_ctx_seq,
+                cparams.n_seq_max,
+                hparams.n_swa,
+                hparams.swa_type,
+                nullptr,
+                filter,
+                nullptr,
+                nullptr);
+    }
+
+    // the sliding-window and sparse layers in an iSWA cache, the pooled indexer of the sparse layers in the shared k-pool cache
+    // (fork: as glm5-next and qwen4exp, so the pooled keys persist across passes and only new pools are pooled)
+    llama_memory_idx_iswa::layer_filter_cb filter     = [&](uint32_t il) { return il < hparams.n_layer(); };
+    llama_memory_idx_iswa::layer_filter_cb filter_idx = [&](uint32_t il) {
+        return il < hparams.n_layer() && !hparams.is_swa(il) && hparams.is_indexer_full(il);
+    };
+
+    return new llama_memory_idx_iswa(
+            *this,
+            params.no_alloc,
+            params.type_k,
+            params.type_v,
+            !cparams.flash_attn,
+            cparams.offload_kqv,
+            params.swa_full,
+            cparams.kv_unified,
+            cparams.n_ctx_seq,
+            cparams.n_seq_max,
+            cparams.n_ubatch,
+            std::move(filter),
+            std::move(filter_idx));
+}
+
 std::unique_ptr<llm_graph_context> llama_model_hy_v4_flash::build_arch_graph(const llm_graph_params & params) const {
     if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
         throw std::runtime_error("hy_v4_flash: the MTP block is not supported yet");

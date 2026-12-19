@@ -363,6 +363,11 @@ static void ggml_dyn_tallocr_free_bytes(struct ggml_dyn_tallocr * alloc, struct 
         return;
     }
 
+    // a zero-size alloc takes no space; an empty block inserted inside a free block would stop it from merging with its neighbours
+    if (size == 0) {
+        return;
+    }
+
     struct tallocr_chunk * chunk = alloc->chunks[addr.chunk];
 
     // see if we can merge with an existing block

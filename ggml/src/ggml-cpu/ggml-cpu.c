@@ -1896,7 +1896,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
             for (int id = 0; id < n_ids; ++id) {
                 const int32_t i02 = *(const int32_t *) ((const char *) ids->data + iid1*ids->nb[1] + id*ids->nb[0]);
 
-                assert(i02 < n_as);
+                GGML_ASSERT(i02 < n_as);   // fork: any negative id is a skipped expert (below)
 
                 // negative id: skipped expert (2-GPU prefill split, MoE cache), zero output row
                 if (i02 < 0 || (moe_tbl && moe_tbl[i02] != moe_dummy)) {
@@ -3433,6 +3433,11 @@ struct ggml_cplan ggml_graph_plan(
     // thread scheduling for the different operations + work buffer size estimation
     for (int i = 0; i < cgraph->n_nodes; i++) {
         struct ggml_tensor * node = cgraph->nodes[i];
+
+        // skipped nodes should not wake threads or grow the work buffer
+        if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+            continue;
+        }
 
         const int n_tasks = ggml_get_n_tasks(node, n_threads);
 

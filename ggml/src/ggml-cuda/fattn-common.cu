@@ -435,7 +435,8 @@ void launch_fattn_impl(
                            bias_indexed ? (const int32_t *) bias_idxs->data : nullptr,
                            bias_indexed ? bias->ne[0] : 0,
                            bias_indexed ? bias_idxs->ne[0] : 0,
-                           bias_indexed ? bias->ne[0]*bias->ne[1] : 0}
+                           bias_indexed ? bias->ne[0]*bias->ne[1] : 0,
+                           bias_indexed ? init_fastdiv_values(gqa_ratio) : make_uint3(0, 0, 0)}
     );
     CUDA_CHECK(cudaGetLastError());
 
