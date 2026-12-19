@@ -657,7 +657,9 @@ llama_context::llama_context(
         }
 
         // draft reads the concatenated target layer features
-        if (params.ctx_other) {
+        // fork: only a draft that reads target layers (target_layer_ids); a model's own MTP context (Qwen4 --spec-type draft-mtp) reads none,
+        // and the check failed it with "encoder width mismatch: draft 2048 != target 0" (upstream 59 merge, CP3)
+        if (params.ctx_other && !model.target_layer_ids.empty()) {
             const auto & hparams_tgt = llama_get_model(params.ctx_other)->hparams;
 
             for (const auto id : model.target_layer_ids) {
