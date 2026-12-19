@@ -75,6 +75,9 @@ void launch_fattn_impl(
         }
     }
 
+    // fork: allocated before KV_max (scan) and dst_tmp/dst_tmp_meta, so declared before them: the pool frees in reverse declaration order and the VMM pool
+    // is LIFO (declared after them, it aborted "ptr == pool_addr + pool_used" when the stream-k fixup took dst_tmp_meta; test-backend-ops FA n_kv_max cases)
+    ggml_cuda_pool_alloc<int32_t> lists_counts(pool);   // held to the end like the other buffers, so the scratch plan's sum is the real peak (test-scratch-fork)
     ggml_cuda_pool_alloc<int>    KV_max(pool);
     ggml_cuda_pool_alloc<float>  dst_tmp(pool);
     ggml_cuda_pool_alloc<float2> dst_tmp_meta(pool);
@@ -129,7 +132,6 @@ void launch_fattn_impl(
 
     // fork: a prompt pass of a model whose attention selects cells, on the masked path: the lengths of the 8-query lists a gather would build, for the planner's
     // measured overlap (llama-dsplit-fork.cpp sparse_gate_pick); one read of the mask, about 1% of the attention it goes with
-    ggml_cuda_pool_alloc<int32_t> lists_counts(pool);   // held to the end like the other buffers, so the scratch plan's sum is the real peak (test-scratch-fork)
     if (!use_sparse && mask && !kv_rows && mask->ne[2] == 1 && Q->ne[1] >= 64 && ggml_get_op_params_i32(KQV, 4) > 0) {
         const int32_t n_kv_list = std::min<int64_t>(K->ne[1], 8*int64_t(ggml_get_op_params_i32(KQV, 4)));
         const int     n_lists   = int((Q->ne[1] + 7)/8 * mask->ne[3]);
