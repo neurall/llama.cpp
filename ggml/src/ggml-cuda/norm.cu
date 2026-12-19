@@ -280,11 +280,11 @@ static __global__ void rms_norm_f32(const T *     x,
                         float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
                         amax = warp_reduce_max<8>(amax);
 
-                        const float d = amax / 127.0f;
-                        const int8_t q0 = amax == 0.0f ? 0 : roundf(v.x / d);
-                        const int8_t q1 = amax == 0.0f ? 0 : roundf(v.y / d);
-                        const int8_t q2 = amax == 0.0f ? 0 : roundf(v.z / d);
-                        const int8_t q3 = amax == 0.0f ? 0 : roundf(v.w / d);
+                        const float d = __fdiv_rn(amax, 127.0f);   // fork: the IEEE division of quantize_q8_1 (30e6fc8981): fast-math's amax*(1/127) is 1 ulp off, and these rows must be the bits the unfused quantizer writes
+                        const int8_t q0 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.x, d));
+                        const int8_t q1 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.y, d));
+                        const int8_t q2 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.z, d));
+                        const int8_t q3 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.w, d));
 
                         const int sum = warp_reduce_sum<8>((int) q0 + q1 + q2 + q3);
 
