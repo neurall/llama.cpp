@@ -375,8 +375,8 @@ static __global__ void __launch_bounds__(32 * NWB, 1024 / (32 * NWB)) hcf2_up_q6
             float amax = fabsf(x), sum = x;
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) { amax = fmaxf(amax, ggml_cuda_shfl_xor(amax, o, 32)); sum += ggml_cuda_shfl_xor(sum, o, 32); }
-            const float d = amax / 127.0f;
-            loq[t][b].qs[lane] = amax == 0.0f ? 0 : (int8_t) roundf(x / d);
+            const float d = __fdiv_rn(amax, 127.0f);   // the IEEE division of quantize_q8_1 (30e6fc8981)
+            loq[t][b].qs[lane] = amax == 0.0f ? 0 : (int8_t) roundf(__fdiv_rn(x, d));
             if (lane == 0) { loq[t][b].ds = make_half2(d, sum); }
         }
         __syncthreads();

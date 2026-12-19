@@ -1032,7 +1032,7 @@ static __global__ void rms_norm_mul_rope(
                         s_row[ix1] = x1;
                         continue;
                     }
-                    const float theta_base  = pos[channel]*powf(theta_scale, i0/2.0f);
+                    const float theta_base  = pos[channel]*ggml_det_powf(theta_scale, i0/2.0f);
                     const float freq_factor = has_ff ? freq_factors[i0/2] : 1.0f;
                     float cos_theta;
                     float sin_theta;
@@ -1077,7 +1077,7 @@ static __global__ void rms_norm_mul_rope(
 
                 const int pos_idx = supports_mrope && is_mrope ? rope_mrope_pos_idx(i0, channel, nchannels, sections, is_imrope) : channel;
 
-                const float theta_base  = pos[pos_idx]*powf(theta_scale, i0/2.0f);
+                const float theta_base  = pos[pos_idx]*ggml_det_powf(theta_scale, i0/2.0f);
                 const float freq_factor = has_ff ? freq_factors[i0/2] : 1.0f;
 
                 float cos_theta;

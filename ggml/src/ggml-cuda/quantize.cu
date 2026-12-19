@@ -241,8 +241,8 @@ static __global__ void quantize_q8_1_ptq1_0_pt(
 
     amax = warp_reduce_max<QK8_1>(amax);
 
-    const float  d = amax / 127.0f;
-    const int8_t q = amax == 0.0f ? 0 : roundf(xi / d);
+    const float  d = __fdiv_rn(amax, 127.0f);   // the IEEE division of quantize_q8_1 (30e6fc8981): the same bits in every q8_1 writer
+    const int8_t q = amax == 0.0f ? 0 : roundf(__fdiv_rn(xi, d));
 
     const int isum = warp_reduce_sum<QK8_1, true>((int) q);
 
