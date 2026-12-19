@@ -21,6 +21,7 @@ int main(int argc, char ** argv) {
     // files that take pool memory with their mirror elsewhere, or none by design
     const std::map<std::string, std::string> allow = {
         { "common.cuh",             "defines ggml_cuda_pool_alloc" },
+{ "common-context.cuh",     "defines ggml_cuda_pool_alloc (upstream 140 split common.cuh)" },
         { "ggml-cuda.cu",           "holds the mirrors (ggml_backend_cuda_nodes_scratch_fork)" },
         { "mmvq.cu",                "mirror: ggml_cuda_mm_scratch_fork / ggml_cuda_mmvq_q8_take_fork in ggml-cuda.cu" },
         { "mmf.cu",                 "mirror: ggml_cuda_mm_scratch_fork in ggml-cuda.cu" },
@@ -33,7 +34,8 @@ int main(int argc, char ** argv) {
         { "out-prod.cu",            "training op: no lend" },
         { "fp8.cu",                 "KNOWN GAP (bug-log 53): FP8 weights, no model in a gate list" },
     };
-    const std::string main_src = read_file(dir + "/ggml-cuda.cu");
+    // the lend calls the mirrors from ggml-cuda.cu, and through ggml_cuda_mm_scratch_fork from mm.cu (upstream 140 moved the matmul dispatch there)
+    const std::string main_src = read_file(dir + "/ggml-cuda.cu") + read_file(dir + "/mm.cu");
     if (main_src.empty()) { fprintf(stderr, "cannot read %s/ggml-cuda.cu\n", dir.c_str()); return 1; }
     DIR * d = opendir(dir.c_str());
     if (!d) { fprintf(stderr, "cannot open %s\n", dir.c_str()); return 1; }
