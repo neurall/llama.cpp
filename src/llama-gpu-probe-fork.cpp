@@ -37,6 +37,8 @@
 #include "llama.h"
 #include "llama-impl.h"
 
+void llama_moe_kernel_probe_wait_fork();   // llama-moestate-fork.cpp
+
 #include "ggml.h"
 #include "ggml-alloc.h"
 
@@ -177,6 +179,7 @@ double latency_us(ggml_tensor * t, const void * src) {
 // res_us (optional): the result latency of the card, see llama_gpu_probe_fork_result::res_us: the same weights against ONE token, the activations set
 // from the host and the result read back, every time (64 samples after 4 warm-ups, the median).
 double graph_compute(ggml_backend_dev_t dev, double * res_us = nullptr, double * sust = nullptr) {
+    llama_moe_kernel_probe_wait_fork();   // not timed beside the kernel-memory probe processes (they load every kernel on the cards)
     ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
     if (!be) { return 0.0; }
     double result = 0.0;
