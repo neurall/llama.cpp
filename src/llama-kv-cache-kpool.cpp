@@ -171,9 +171,16 @@ struct llama_kv_cache_kpool_context::kpool_state {
     uint32_t n_pool_ub   = 0; // pools of the ubatch's sequences, the only ones the indexer scores
     uint32_t n_new       = 0;
     uint32_t n_new_g     = 1; // graph size of the new pool list, stable across decode steps
+    uint32_t n_seq_max   = 1; // reserve only: the sequences a pass may hold
+    bool     reserve     = false;   // fork: the state of a graph reservation (llama_kv_cache_kpool_context(mem))
 };
 
 namespace {
+
+// fork: the new-pool list of a reserved pass of u tokens: at most u / kpool + one per sequence (apply's bound), never above every pool, never below 1
+uint32_t kpool_new_reserve(uint32_t n_all, uint32_t u, uint32_t kpool, uint32_t n_seq) {
+    return std::max(1u, std::min(n_all, u / std::max(1u, kpool) + n_seq));
+}
 
 // The last padded pool is always unused.
 uint32_t kpool_pad(uint32_t n_pool) {
@@ -326,6 +333,8 @@ llama_kv_cache_kpool_context::llama_kv_cache_kpool_context(llama_kv_cache_kpool 
         st.n_pool_ub   = st.n_pool_real;
         st.n_new   = st.n_pool_real;
         st.n_new_g = std::max(st.n_new, 1u);
+        st.n_seq_max = idx->get_n_seq_max();
+        st.reserve = true;
         kpool_st = std::make_unique<kpool_state>(std::move(st));
         i_kpool  = 0;
     }
@@ -633,8 +642,14 @@ uint32_t llama_kv_cache_kpool_context::get_n_kpool() const {
     return kpool_pad(kpool_cur().n_pool_ub);
 }
 
+uint32_t llama_graph_reserve_tokens_fork();   // llama-context.cpp (no header edit)
+
 uint32_t llama_kv_cache_kpool_context::get_n_kpool_new() const {
-    return kpool_cur().n_new_g;
+    const auto & st = kpool_cur();
+    // fork: a reserve sizes the list for the pools a pass of its size can touch (apply's bound), not for every pool of the cache: the whole cache's pools
+    // re-pooled cost 678 B a cell of compute buffer no pass uses (test-llama-archs --graph-size, 2026-12-19)
+    const uint32_t u = st.reserve ? llama_graph_reserve_tokens_fork() : 0;
+    return u ? kpool_new_reserve(st.n_new_g, u, mem->get_kpool(), st.n_seq_max) : st.n_new_g;
 }
 
 void llama_kv_cache_kpool_context::set_input_kpool(ggml_tensor * pool_cells, ggml_tensor * pool_idxs, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,

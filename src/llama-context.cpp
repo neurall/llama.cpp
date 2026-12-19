@@ -8608,6 +8608,11 @@ static void ubatch_prepare_reserve(
     }
 }
 
+// fork: the pass size of the graph being reserved (0 outside graph_reserve): the kpool reserve sizes its new-pool list for a pass of this size
+// (llama-kv-cache-kpool.cpp, no header edit)
+thread_local uint32_t g_reserve_tokens_fork = 0;
+uint32_t llama_graph_reserve_tokens_fork() { return g_reserve_tokens_fork; }
+
 ggml_cgraph * llama_context::graph_reserve(
         uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx, bool split_only, size_t * sizes) {
     LLAMA_LOG_DEBUG("%s: reserving a graph for ubatch with n_tokens = %4u, n_seqs = %2u, n_outputs = %4u\n", __func__, n_tokens, n_seqs, n_outputs);
@@ -8619,6 +8624,7 @@ ggml_cgraph * llama_context::graph_reserve(
     }
 
     ggml_backend_sched_reset(sched.get());
+    struct reserve_tokens_scope { reserve_tokens_scope(uint32_t n) { g_reserve_tokens_fork = n; } ~reserve_tokens_scope() { g_reserve_tokens_fork = 0; } } rts(n_tokens);
 
     // when the scheduler is reset, we cannot reuse old graphs, so we reset the previous graph results
     draft_park_drop(this, false); tgt_park_drop(this, false, true);
