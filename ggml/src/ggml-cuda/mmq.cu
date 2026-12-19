@@ -277,6 +277,10 @@ void ggml_cuda_mul_mat_q(
             // Each expert only sees ne12*n_expert_used/n_grid tokens on average. fork: n_grid, not ne02: a pool's block count would give a far narrower tile than the same
             // matmul on a whole expert tensor.
             ncols_opt = (ne12*n_expert_used + n_grid - 1) / n_grid;
+            if (cc == GGML_CUDA_CC_BLACKWELL && !fallback && ncols_opt <= 16 &&
+                    (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K)) {
+                ncols_opt = ncols_opt <= 8 ? 16 : 32;
+            }
         }
 
         J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
@@ -630,6 +634,10 @@ size_t ggml_cuda_mmq_scratch_fork(const int id, const ggml_tensor * src0, const 
     int64_t ncols_opt = ne11;
     if (ids) {
         ncols_opt = (ne12*n_expert_used + n_grid - 1) / n_grid;   // on every vendor, as the op
+        if (cc == GGML_CUDA_CC_BLACKWELL && !fallback && ncols_opt <= 16 &&   // as the op (upstream #34769: wider MoE tiles on Blackwell)
+                (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K)) {
+            ncols_opt = ncols_opt <= 8 ? 16 : 32;
+        }
     }
     int nthreads_best = 0;
     const int J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best);
