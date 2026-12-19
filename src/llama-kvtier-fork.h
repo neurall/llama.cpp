@@ -273,6 +273,27 @@ static inline size_t kvx_host_cells(size_t budget, size_t n_seg, size_t r_all, s
     const size_t slack = (n_seg + 1) * 256;
     return r_all && budget > slack ? std::min(cmax, (budget - slack) / r_all) : 0;
 }
+// the cells the host buffer is sized for when n cells are needed: the next power of two (a later longer request regrows it, each regrow at least doubles), at least
+// 4096. Never the record's whole context: a 10M-cell model pinned 67.5 GB of RAM for a 1085-cell request (Llama 4 Scout, 2026-12-19)
+static inline size_t kvx_host_grow(size_t n) {
+    size_t c = 4096;
+    while (c < n) { c *= 2; }
+    return c;
+}
+// an allocation is unreasonable when it asks more than the place it lands on holds, or more than 4x what its work needs plus 64 MiB (a growth step's headroom
+// is 2x): the size alarm logs it (SIZE ALARM, run.py fails the row)
+// the start-up estimates of a scheduler layout that was given up (the pipeline's 4 copies) are dropped before the new layout is measured: the estimate
+// rule keeps the largest value seen per size, so the old graphs (64.5 GB at 16384 tokens on Llama 4) stayed and the KV room came out 0 tokens
+template <class TokMap, class CellMap, class EstSet>
+static inline size_t need_drop_estimates(TokMap & tok, CellMap & cells, EstSet & est) {
+    size_t n = 0;
+    for (auto e : est) { n += tok.erase(e); cells.erase(e); }
+    est.clear();
+    return n;
+}
+static inline bool size_unreasonable(size_t asked, size_t need, size_t cap) {
+    return (cap > 0 && asked > cap) || asked > 4 * need + ((size_t) 64 << 20);
+}
 // its size, and the place of each layer array in it: every array holds host_cells rows of its stride, padded to 256 bytes; returns the bytes used by all of them
 static inline size_t kvx_host_size(size_t host_cells, size_t r_all, size_t n_seg) { return host_cells * r_all + (n_seg + 1) * 256; }
 static inline size_t kvx_host_used(size_t host_cells, const std::vector<size_t> & strides) {

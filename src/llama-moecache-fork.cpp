@@ -9067,22 +9067,46 @@ bool llama_moe_cache_kv_ram_fork(ggml_backend_sched_t sched, size_t n_cells, cha
         const char * dn = ggml_backend_dev_name(ap.dev);
         const size_t r_all = kv_row_all(ap);
         if (r_all == 0) { say("kv-ram: %s: no layer can move", dn); rollback(); return false; }
-        if (!ap.hbuf) {   // once: the host buffer, a share of the free RAM
+        if (!ap.hbuf || n_cells > ap.host_cells) {   // the host buffer, sized by the cells needed (kvx_host_grow), regrown when a longer request needs more
             size_t cmax = 0;
             for (auto & r : ap.kvt) { if (!r.fixed) { cmax = std::max(cmax, r.cells_max); } }
-            const size_t budget = avail / n_cards;
+            const size_t budget = avail / n_cards + ap.hsize;   // a regrow gives the old buffer back
             size_t n_seg = 0;
             for (auto & r : ap.kvt) { if (!r.fixed && r.convertible) { std::vector<llama_kv_tail_fork::seg> sg; r.layout(r.tk, r.tv, nullptr, &sg); n_seg += sg.size(); } }
-            const size_t hc = kvx_host_cells(budget, n_seg, r_all, cmax);
+            const size_t hc = kvx_host_cells(budget, n_seg, r_all, std::min(cmax, kvx_host_grow(n_cells)));
             if (hc < n_cells) { say("kv-ram: %s: free RAM holds %zu cells of all layers' KV, %zu needed", dn, hc, n_cells); rollback(); return false; }
             const size_t sz = kvx_host_size(hc, r_all, n_seg);
+            if (size_unreasonable(sz, kvx_host_size(n_cells, r_all, n_seg), budget)) {
+                LLAMA_LOG_ERROR("SIZE ALARM: kv-ram %s: host buffer %.1f MiB for %zu cells, %zu needed (%.1f MiB)\n", dn, sz / 1048576.0, hc, n_cells,
+                        kvx_host_size(n_cells, r_all, n_seg) / 1048576.0);
+            }
             const int64_t ta = ggml_time_us();
-            ap.hbuf = ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(ap.dev), sz);
-            if (!ap.hbuf) { say("kv-ram: %s: could not allocate %.1f MiB of host memory", dn, sz / 1048576.0); rollback(); return false; }
-            ggml_backend_buffer_clear(ap.hbuf, 0);   // rows past the cells in use are read (masked) by the attention: finite
-            ap.hsize = sz; ap.hused = 0; ap.host_cells = hc;
-            avail = avail > sz ? avail - sz : 0;
-            LLAMA_LOG_WARN("kv-ram: %s: host buffer %.1f MiB for %zu cells (allocated once, %.0f ms)\n", dn, sz / 1048576.0, hc, (ggml_time_us() - ta) / 1000.0);
+            ggml_backend_buffer_t nb = ggml_backend_buft_alloc_buffer(ggml_backend_dev_host_buffer_type(ap.dev), sz);
+            if (!nb) { say("kv-ram: %s: could not allocate %.1f MiB of host memory", dn, sz / 1048576.0); rollback(); return false; }
+            ggml_backend_buffer_clear(nb, 0);   // rows past the cells in use are read (masked) by the attention: finite
+            size_t used = 0;
+            if (ap.hbuf) {   // regrow: every host layer array moves to the new buffer with its cells, and its tensors point there
+                ggml_backend_sched_synchronize(sched);
+                uint8_t * ob = (uint8_t *) ggml_backend_buffer_get_base(ap.hbuf), * nbase = (uint8_t *) ggml_backend_buffer_get_base(nb);
+                static const bool cpu_attn = [] { const char * e = moe_opt("kv-ram-attn"); return e && strcmp(e, "cpu") == 0; }();
+                for (auto & r : ap.kvt) {
+                    bool any = false;
+                    for (auto & h : r.host) {
+                        if (h.first < ob || h.first >= ob + ap.hsize) { continue; }   // a layer still in the pool (no place, or the placeholder)
+                        memcpy(nbase + used, h.first, ap.host_cells * h.second);
+                        h.first = nbase + used;
+                        used += (hc * h.second + 255) / 256 * 256;
+                        any = true;
+                    }
+                    if (any && r.retype) { r.retype(r.tk, r.tv, &r.out, &r.host, cpu_attn ? nb : ap.buf); }
+                }
+                GGML_ASSERT(used <= sz);
+                ggml_backend_buffer_free(ap.hbuf);
+                g_kv_epoch.fetch_add(1);   // graphs built before read the old places
+            }
+            avail = avail + ap.hsize > sz ? avail + ap.hsize - sz : 0;
+            LLAMA_LOG_WARN("kv-ram: %s: host buffer %.1f MiB for %zu cells (%s, %.0f ms)\n", dn, sz / 1048576.0, hc, ap.hbuf ? "regrown" : "first", (ggml_time_us() - ta) / 1000.0);
+            ap.hbuf = nb; ap.hsize = sz; ap.hused = used; ap.host_cells = hc;
         }
         if (n_cells > ap.host_cells) { say("kv-ram: %s: the host buffer holds %zu cells, %zu needed", dn, ap.host_cells, n_cells); rollback(); return false; }
         undo.push_back({ &ap, ap.hused });
@@ -25185,6 +25209,14 @@ bool llama_moe_cache_pred_train_now_fork() {
 // blocks. It measured a call outside a prompt: the plain expert path, whose host weights the scheduler counts as inputs of the graph (a layer's experts, 1.1 to 1.7 GiB
 // on Qwen3.8): 3426 MiB for 4704 tokens where the pass lends 1.9 GiB. Those sizes capped the micro-batch and, kept as the largest seen per size, every pass of the
 // session: a 13.7k prompt on 2 x 8 GiB ran 4 passes where the pools hold 2 (2026-11-12). on: before the measure-only reserves; off: after them, the graph flags reset.
+// the micro-batch pipeline was dropped after its reserve: its start-up graph sizes (measured with the pipeline's copies) are forgotten before the reserve without it
+void llama_moe_cache_drop_estimates_fork() {
+    if (!g_cache) { return; }
+    for (auto & ap : g_cache->alias) {
+        const size_t n = need_drop_estimates(ap.need_tok, ap.need_cells, ap.need_est);
+        if (n) { LLAMA_LOG_WARN("moe-cache: %s: %zu start-up graph size(s) of the pipeline's layout dropped\n", ggml_backend_dev_name(ap.dev), n); }
+    }
+}
 void llama_moe_cache_measure_stream_fork(bool on) {
     if (!g_cache || !pp_no_staging()) {
         static int n_log = 0;   // diagnostic (probe leak, 2026-11-14)

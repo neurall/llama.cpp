@@ -226,6 +226,7 @@ bool     llama_moe_cache_pp_check_pass_fork(uint32_t n_ub);   // --moe pp-check:
 void     llama_moe_cache_pp_repass_fork(uint32_t n_tokens, uint32_t ub);   // the pass size decided after the path: the path's features follow it
 void     llama_moe_cache_note_graph_fork(ggml_backend_dev_t dev, uint32_t n_tokens, size_t graph_bytes);   // src/llama-moecache-fork.cpp: a load-time measure-only reserve is a measured graph size for the pass planner
 void     llama_moe_cache_measure_stream_fork(bool on);   // src/llama-moecache-fork.cpp: --moe staging=0, the measure-only reserves of fit_ub build the stream into the cache's blocks
+void     llama_moe_cache_drop_estimates_fork();   // src/llama-moecache-fork.cpp: the retry without the pipeline forgets the pipeline layout's start-up graph sizes
 size_t   llama_moe_cache_graph_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp: the computed CUDA scratch of the graph the scheduler split last, on dev's pool
 uint32_t llama_dsplit_pass_size_fork(uint32_t cap);   // the full pass of the split: the fastest card takes the limit
 uint32_t llama_moe_cache_pass_fit_fork(uint32_t cells, uint32_t ub);
@@ -2830,6 +2831,15 @@ void llama_context::sched_reserve() {
                             if (n_jump == 1) { list_top(mg, u, true); }   // what this probe holds at its peak (the first list was the first reserve's)
                         }
                     }
+                    {   // a graph bigger than its whole card is never a plan (the pipeline's 4 input copies of every card hand-off: 28 GB at 512 tokens on 24 GB, 2026-12-19)
+                        size_t fr = 0, tot = 0;
+                        ggml_backend_dev_memory(d, &fr, &tot);
+                        static int n_alarm = 0;
+                        if (size_unreasonable(s[i], s[i], tot) && n_alarm++ < 4) {
+                            LLAMA_LOG_ERROR("%s: SIZE ALARM: the %u-token probe's graph asks %.0f MiB on %s, the card holds %.0f MiB (scheduler copies %d)\n",
+                                    __func__, u, s[i] / 1048576.0, ggml_backend_dev_name(d), tot / 1048576.0, ggml_backend_sched_get_n_copies(sched.get()));
+                        }
+                    }
                     s[i] += scr;
                 }
                 LLAMA_LOG_WARN("%s: probe %u tokens: %s\n", __func__, u, parts.c_str());
@@ -2857,7 +2867,7 @@ void llama_context::sched_reserve() {
             }
             LLAMA_LOG_WARN("%s: micro-batch from the pools: %u tokens (%s, %d measure-only reserves)%s\n", __func__, u, how, probes, line.c_str());
             llama_moe_decision_fork("stage", "micro-batch size chosen", "");
-            if (u >= 512 && cparams.n_ctx > u) {   // the same pass at the context's end: a pass at more cells than the reserve's takes at least the line between the two
+            if (u >= 512 && memory && cparams.n_ctx > u) {   // the same pass at the context's end: a pass at more cells than the reserve's takes at least the line between the two (none without memory: Clef-2)
                 const std::vector<size_t> s0 = s;
                 std::fill(s.begin(), s.end(), 0);
                 llama_kv_reserve_override_fork(cparams.n_ctx);
@@ -2974,6 +2984,16 @@ void llama_context::sched_reserve() {
                     /*.op_offload =*/ cparams.op_offload,
                 });
                 apply_moe_alias();
+                // the micro-batch fit measured the pipeline's graphs (4 input copies of every card hand-off): measure again without it. Kept, those
+                // sizes starved the KV of every cell (Llama 4 Scout two-card dense split, 2026-12-19: 28 GB fixed on CUDA0 at 512 tokens, the request failed)
+                if (ub_fitted == this) {
+                    llama_moe_cache_measure_stream_fork(false);
+                    llama_moe_cache_drop_estimates_fork();
+                    ub_fitted = nullptr;
+                    sched_need_reserve = true;
+                    sched_reserve();
+                    return;
+                }
                 gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get());
             }
             llama_moe_cache_measure_stream_fork(false);
