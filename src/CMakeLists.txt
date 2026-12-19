@@ -7,7 +7,6 @@ llama_add_compile_flags()
 # llama
 
 file(GLOB LLAMA_MODELS_SOURCES "models/*.cpp")
-list(REMOVE_ITEM LLAMA_MODELS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/models/clef2.cpp") # fork: clef-2 not supported yet, see llama-model.cpp
 
 set(LLAMA_CORE_SOURCES
     llama.cpp

@@ -414,9 +414,7 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
         case LLM_ARCH_CLEF_OMNI:
             return new llama_model_clef_omni(params);
         case LLM_ARCH_CLEF2:
-            // fork: clef-2 runs the Qwen4 trunk without memory through upstream's QSA row lists, which the fork's
-            // Qwen4 QSA path does not have (src/models/clef2.cpp is left out of the build, see src/CMakeLists.txt)
-            throw std::runtime_error("clef2: not supported in this fork yet");
+            return new llama_model_clef2(params);
         case LLM_ARCH_VLLM_DECISION2:
             return new llama_model_vllm_decision2(params);
         case LLM_ARCH_CLOVER_MOE:
