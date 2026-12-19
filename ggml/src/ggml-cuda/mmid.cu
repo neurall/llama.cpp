@@ -1,4 +1,6 @@
-#include "common.cuh"
+#include "common-context.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
 #include "mmid.cuh"
 
 // To reduce shared memory use, store "it" and "iex_used" with 22/10 bits each.

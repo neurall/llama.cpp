@@ -1,6 +1,6 @@
 #pragma once
 
-#include "common.cuh"
+#include "common-context.cuh"
 
 struct ggml_cuda_ew_epi;   // fork: ew-epi-fork.cuh (only its users need the layout)
 

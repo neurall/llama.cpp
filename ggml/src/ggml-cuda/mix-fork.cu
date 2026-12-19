@@ -9,6 +9,8 @@
 // not by graph order, and every node between the first and the last must belong to the mix (views aside).
 // GGML_CUDA_MIX_FUSE=0 turns it off.
 #include "common.cuh"
+#include "common-context.cuh"
+#include "common-reduce.cuh"
 #include "ggml-impl.h"
 #include "mix-match-fork.h"
 #include "fuse-apart-fork.h"

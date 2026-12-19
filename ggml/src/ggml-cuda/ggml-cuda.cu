@@ -21,7 +21,9 @@
 #include "ggml-backend-impl.h"
 
 #include "ggml-cuda/allreduce.cuh"
-#include "ggml-cuda/common.cuh"
+#include "ggml-cuda/common-arch.cuh"
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-launch.cuh"
 #include "ggml-streams-fork.h"
 #include "ggml-op-slots-fork.h"
 #include "ggml-cuda/q8reuse-fork.h"

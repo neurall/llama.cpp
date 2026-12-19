@@ -1,3 +1,5 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
 #include "../ggml-det-math.h"
 #include "unary.cuh"
 #include "convert.cuh"

@@ -1,3 +1,9 @@
+#include "common-arch.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
+#include "common-math.cuh"
 #include "mmvq-impl-fork.cuh"
 #include "mmvq-ptq1_0.cuh"
 #include "convert.cuh"
@@ -6,6 +12,7 @@
 #include "unary.cuh"
 #include "vecdotq.cuh"
 
+#include <algorithm>
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_M);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_S);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ2_S);

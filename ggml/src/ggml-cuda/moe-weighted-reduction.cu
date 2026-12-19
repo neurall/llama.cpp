@@ -1,3 +1,4 @@
+#include "common-context.cuh"
 #include "moe-weighted-reduction.cuh"
 
 static __global__ void moe_weighted_reduction_f32(const float * __restrict__ experts,

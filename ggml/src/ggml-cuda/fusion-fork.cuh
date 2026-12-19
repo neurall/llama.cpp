@@ -2,6 +2,7 @@
 // fork: what the fork's fusion code (fusion.cu) and ggml-cuda.cu share beside upstream's fusion.cuh
 
 #include "common.cuh"
+#include "common-context.cuh"
 #include "q8reuse-fork.h"
 #include "mix-match-fork.h"
 #include "ctrl-match-fork.h"

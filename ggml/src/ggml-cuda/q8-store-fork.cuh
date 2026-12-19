@@ -3,6 +3,7 @@
 #pragma once
 
 #include "common.cuh"
+#include "common-reduce.cuh"
 
 // one full warp holds the 32 values of one q8_1 block (lane i: value i), writes block b
 static __device__ __forceinline__ void q8_store_warp_fork(const float y, block_q8_1 * b, const int lane) {

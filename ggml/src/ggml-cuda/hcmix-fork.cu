@@ -10,6 +10,8 @@
 // The input stays f32 (no q8_1 quantize): the dot reads Q8_0 weights against f32 activations.
 // Matched in ggml_cuda_try_fuse on the MUL_MAT of W_down (on by default, GGML_CUDA_HC_FUSE=0 turns it off; decode perplexity against unquantized HC weights -0.16 +- 0.03%, the unfused graph -0.51 +- 0.08%: f32 activations stay closer than q8_1 ones; 9 us a layer less, 2026-11-19); any other shape or type runs the graph as before.
 #include "common.cuh"
+#include "common-context.cuh"
+#include "common-reduce.cuh"
 #include "q8-store-fork.cuh"
 #include "cp-async.cuh"
 #include "hcmix-pick-fork.h"

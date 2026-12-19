@@ -1,4 +1,8 @@
-#include "common.cuh"
+#include "common-arch.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
 #include "ggml-fork.h"   // fork API
 #include "fattn-common.cuh"
 #include "fattn-mma-f16.cuh"

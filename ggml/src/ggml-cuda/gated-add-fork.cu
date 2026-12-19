@@ -4,6 +4,9 @@
 // the routed experts' sum) ran as 4 kernels: mmvf [1, nt], sigmoid, mul, add (fuse-why, Qwen4 MTP decode 2026-12-12: 21 such runs a card a graph).
 // Matched at the MUL_MAT; any other shape keeps the graph's kernels. GGML_CUDA_GATED_ADD=0 turns it off.
 #include "common.cuh"
+#include "common-context.cuh"
+#include "common-math.cuh"
+#include "common-reduce.cuh"
 #include "convert.cuh"   // ggml_cuda_cast (f16 / bf16 gate weights)
 #include "ggml-impl.h"
 #include "vecdotq.cuh"   // get_int_b2 / get_int_b4, ggml_cuda_dp4a (the folded down matvec)

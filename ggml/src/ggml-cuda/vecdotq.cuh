@@ -1,6 +1,7 @@
 #pragma once
 
-#include "common.cuh"
+#include "common-float.cuh"
+#include "common-math.cuh"
 #include "quantize-types.cuh"   // fork: ptq1_0_trits_to_signed (the PTQ1_0 dot)
 
 #include <cstdint>

@@ -1,7 +1,15 @@
+#pragma once
+
 #include "../ggml-tbq-fork.h"
 #include "common.cuh"
+#include "common-float.cuh"
 #include "quantize-types.cuh"   // fork: ptq1_0_trit (the PTQ1_0 dequantize)
 #include "convert.cuh"
+
+typedef void (*dequantize_kernel_t)(const void * vx, const int64_t ib, const int iqs, float2 & v);
+
+template<typename dst_t>
+using dequantize_kq_t = void (*)(const void * vx, const int64_t ib, dst_t * y, const int tid);
 
 static __device__ __forceinline__ void dequantize_q1_0(const void * vx, const int64_t ib, const int iqs, float2 & v){
     const block_q1_0 * x = (const block_q1_0 *) vx;

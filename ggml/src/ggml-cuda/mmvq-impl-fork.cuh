@@ -8,6 +8,10 @@
 #include "vecdotq.cuh"
 #include "ew-epi-fork.cuh"
 #include "q8-store-fork.cuh"
+#include "common-arch.cuh"
+#include "common-fastdiv.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
 
 #include <cstdint>
 #include <type_traits>

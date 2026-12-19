@@ -1,4 +1,4 @@
-#include "common.cuh"
+#include "common-context.cuh"
 #include "fattn-tile.cuh"
 
 #define FATTN_TILE_QUANT_CASE(D, type_K_case, type_V_case)                                                                         \
