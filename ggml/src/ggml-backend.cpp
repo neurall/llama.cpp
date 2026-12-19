@@ -6860,7 +6860,17 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
         static std::atomic<int64_t> last{-1};
         static std::atomic<int> n_changes{0};
         // Pairs (ggml-rotpair-fork.h): each write, key read and value read against how the cache stores its rows; a mismatch would answer garbage
-        const ggml_rot_pairs rp = ggml_rot_pairs_check(graph);
+        ggml_rot_copies cps;   // each split input's copies -> the input: the scheduler swapped them into the nodes' sources
+        for (int i = 0; i < sched->n_splits; ++i) {
+            const struct ggml_backend_sched_split * sp = &sched->splits[i];
+            for (int j = 0; j < sp->n_inputs; ++j) {
+                for (int c = 0; c < sched->n_copies; ++c) {
+                    const ggml_tensor * cp = tensor_copy(sp->inputs[j], sp->backend_id, c);
+                    if (cp && cp != sp->inputs[j]) { cps[cp] = sp->inputs[j]; }
+                }
+            }
+        }
+        const ggml_rot_pairs rp = ggml_rot_pairs_check(graph, &cps);
         const int64_t n_rot = rp.n_rot;
         static std::atomic<int> n_bad{0};
         if (!rp.ok() && n_bad.fetch_add(1) < 4) {   // logged, not fatal: run.py fails the row on this line (ENGINE_CHECK) and the answer and perplexity judge

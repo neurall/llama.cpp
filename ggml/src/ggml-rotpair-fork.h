@@ -44,9 +44,14 @@ static inline bool ggml_rot_is_shape(const ggml_tensor * t) {
            t->op == GGML_OP_CONT || t->op == GGML_OP_CPY;
 }
 
-// back through shape ops; with n_mm, also through plain matmuls (via src[1], counted)
-static inline const ggml_tensor * ggml_rot_back(const ggml_tensor * t, int * n_mm) {
+// a scheduler's input copy -> the tensor it copies (the scheduler puts its copies into the nodes' sources: a row rotated on one card and copied to the
+// card of its cache write is a leaf there; MiMo after kv-fit's conversion, 2026-12-19)
+typedef std::unordered_map<const ggml_tensor *, const ggml_tensor *> ggml_rot_copies;
+
+// back through shape ops and scheduler copies; with n_mm, also through plain matmuls (via src[1], counted)
+static inline const ggml_tensor * ggml_rot_back(const ggml_tensor * t, int * n_mm, const ggml_rot_copies * cp = nullptr) {
     for (int k = 0; t && k < 64; ++k) {
+        if (cp) { const auto it = cp->find(t); if (it != cp->end()) { t = it->second; continue; } }
         if (ggml_rot_is_shape(t)) { t = t->src[0]; continue; }
         if (n_mm && t->op == GGML_OP_MUL_MAT && !ggml_rot_is_rot(t)) { ++*n_mm; t = t->src[1]; continue; }
         return t;
@@ -55,8 +60,9 @@ static inline const ggml_tensor * ggml_rot_back(const ggml_tensor * t, int * n_m
 }
 
 // the cache layer tensor behind a node's views (kv-tail: the layer tensor is itself a VIEW of its record), or null
-static inline const ggml_tensor * ggml_rot_leaf(const ggml_tensor * x) {
+static inline const ggml_tensor * ggml_rot_leaf(const ggml_tensor * x, const ggml_rot_copies * cp = nullptr) {
     for (int k = 0; x && k < 64; ++k) {
+        if (cp) { const auto it = cp->find(x); if (it != cp->end()) { x = it->second; continue; } }
         if ((x->op == GGML_OP_NONE || x->op == GGML_OP_VIEW) && x->op_params[GGML_FORK_SLOT_KV_ROT]) { return x; }   // op-slot: NONE / VIEW
         if (x->op == GGML_OP_NONE || !ggml_rot_is_shape(x)) { return nullptr; }
         x = x->src[0];
@@ -66,12 +72,12 @@ static inline const ggml_tensor * ggml_rot_leaf(const ggml_tensor * x) {
 
 static inline int ggml_rot_tag(const ggml_tensor * x) { return x ? x->op_params[GGML_FORK_SLOT_KV_ROT] : 0; }   // op-slot: NONE / VIEW
 
-static inline ggml_rot_pairs ggml_rot_pairs_check(ggml_cgraph * g) {
+static inline ggml_rot_pairs ggml_rot_pairs_check(ggml_cgraph * g, const ggml_rot_copies * cp = nullptr) {
     ggml_rot_pairs r;
     int n_err = 0;
     auto say = [&](const std::string & s) { if (n_err++ < 8) { r.err += s + "\n"; } };
     auto nm  = [](const ggml_tensor * t) { return std::string(t ? t->name : "?"); };
-    auto rotated_in = [](const ggml_tensor * x) { const ggml_tensor * b = ggml_rot_back(x, nullptr); return b && ggml_rot_is_rot(b); };
+    auto rotated_in = [cp](const ggml_tensor * x) { const ggml_tensor * b = ggml_rot_back(x, nullptr, cp); return b && ggml_rot_is_rot(b); };
 
     const int n = ggml_graph_n_nodes(g);
     std::unordered_map<const ggml_tensor *, int> out_rot;   // attention -> 1 turned back directly, 2 turned back after a matmul
@@ -84,7 +90,7 @@ static inline ggml_rot_pairs ggml_rot_pairs_check(ggml_cgraph * g) {
         std::vector<std::pair<const ggml_tensor *, int>> st = { { h->src[1], 0 } };
         for (int k = 0; !st.empty() && k < 4096; ++k) {
             int n_mm = st.back().second;
-            const ggml_tensor * a = ggml_rot_back(st.back().first, &n_mm);
+            const ggml_tensor * a = ggml_rot_back(st.back().first, &n_mm, cp);
             st.pop_back();
             if (a && a->op == GGML_OP_FLASH_ATTN_EXT) { out_rot[a] = n_mm ? 2 : 1; }
             else if (a && a->op == GGML_OP_CONCAT && a->op_params[0] != 0) { st.push_back({ a->src[0], n_mm }); st.push_back({ a->src[1], n_mm }); }
@@ -94,10 +100,10 @@ static inline ggml_rot_pairs ggml_rot_pairs_check(ggml_cgraph * g) {
         const ggml_tensor * t = ggml_graph_node(g, i);
         if (t->op == GGML_OP_SET_ROWS) {
             ++r.n_set_rows;
-            const int tg = ggml_rot_tag(ggml_rot_leaf(t->src[2]));
+            const int tg = ggml_rot_tag(ggml_rot_leaf(t->src[2], cp));
             if (!tg) { continue; }
             ++r.n_writes;
-            const ggml_tensor * b = ggml_rot_back(t->src[0], nullptr);
+            const ggml_tensor * b = ggml_rot_back(t->src[0], nullptr, cp);
             const bool rot_in = b && ggml_rot_is_rot(b);
             const bool want = tg == 2 || tg == 4;
             if (rot_in != want && (rot_in || b == nullptr || b->op != GGML_OP_CONCAT)) {   // plain parts joined by a concat may hold rotated ones: unknown
@@ -108,10 +114,10 @@ static inline ggml_rot_pairs ggml_rot_pairs_check(ggml_cgraph * g) {
         }
         if ((t->op == GGML_OP_MUL_MAT && !ggml_rot_is_rot(t)) || t->op == GGML_OP_LIGHTNING_INDEXER) {   // a score against cached keys
             const bool li = t->op == GGML_OP_LIGHTNING_INDEXER;   // its q in src[0], keys in src[1]; a matmul has the keys in src[0]
-            const int tg = ggml_rot_tag(ggml_rot_leaf(t->src[li ? 1 : 0]));
+            const int tg = ggml_rot_tag(ggml_rot_leaf(t->src[li ? 1 : 0], cp));
             if (tg != 1 && tg != 2) { continue; }
             if (!li) {   // attention without flash attention over a K-only cache reads V (a view of the K rows) by the softmax: not a key score
-                const ggml_tensor * b1 = ggml_rot_back(t->src[1], nullptr);
+                const ggml_tensor * b1 = ggml_rot_back(t->src[1], nullptr, cp);
                 if (b1 && b1->op == GGML_OP_SOFT_MAX) { continue; }
             }
             ++r.n_reads;
@@ -122,8 +128,8 @@ static inline ggml_rot_pairs ggml_rot_pairs_check(ggml_cgraph * g) {
             continue;
         }
         if (t->op != GGML_OP_FLASH_ATTN_EXT) { continue; }
-        const ggml_tensor * lk = ggml_rot_leaf(t->src[1]);
-        const ggml_tensor * lv = ggml_rot_leaf(t->src[2]);
+        const ggml_tensor * lk = ggml_rot_leaf(t->src[1], cp);
+        const ggml_tensor * lv = ggml_rot_leaf(t->src[2], cp);
         const int tk = ggml_rot_tag(lk), tv = ggml_rot_tag(lv);
         const auto it = out_rot.find(t);
         const bool q_rot = rotated_in(t->src[0]);

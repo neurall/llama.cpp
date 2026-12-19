@@ -158,6 +158,24 @@ static void separate_v_rotated_blocks() {
     CHECK(!r.ok()); CHECK(r.n_bad_read == 2);
 }
 
+// a row rotated on one card and written into the cache on another: the scheduler swaps its input copy (a leaf) into the write's source
+static void write_through_sched_copy() {
+    fixture f;
+    ggml_tensor * c   = f.cache(2, "cache_k_l0");
+    ggml_tensor * idx = ggml_new_tensor_1d(f.ctx, GGML_TYPE_I64, NT);
+    ggml_tensor * rot = f.rotate(ggml_new_tensor_2d(f.ctx, GGML_TYPE_F32, D, NT));
+    ggml_tensor * cpy = ggml_new_tensor_2d(f.ctx, GGML_TYPE_F32, D, NT);   // CUDA0#...#0: no op, no source
+    ggml_tensor * w   = ggml_set_rows(f.ctx, c, cpy, idx);
+    ggml_cgraph * g = ggml_new_graph(f.ctx);
+    ggml_build_forward_expand(g, w);
+    ggml_build_forward_expand(g, rot);
+    const ggml_rot_copies cps = { { cpy, rot } };
+    auto r = ggml_rot_pairs_check(g, &cps);
+    CHECK(r.ok()); CHECK(r.n_writes == 1);
+    r = ggml_rot_pairs_check(g);   // without the map the copy reads as plain rows
+    CHECK(!r.ok()); CHECK(r.n_bad_write == 1);
+}
+
 // writes: rotated rows into a rotated cache pass, plain ones fail; a concat of parts is not judged; an untagged destination is not judged
 static void writes() {
     fixture f;
@@ -226,6 +244,7 @@ static void kv_tail_layer_view() {
 int main() {
     konly_right_order();
     separate_v_rotated_blocks();
+    write_through_sched_copy();
     konly_v_mla_before_turn_back();
     konly_unpaired();
     konly_rotated_rows_plain_graph();
