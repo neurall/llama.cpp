@@ -631,8 +631,10 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const int cc, const ggml_
     // Edge cases like no mask, ALiBi, unpadded K/V, or misaligned addresses for large data transfers
     //     are put into the template specialization without GQA optimizations.
     // a mask with a head dimension is not shared by the Q heads of a K/V head, an indexed bias is read per Q head (grouping it is slower on RDNA3)
+    // a mask with a head dimension is not shared by the Q heads of a K/V head, neither is an indexed bias
+    // (fork: the mma kernel's bias variant is built without head grouping, upstream 7b6f97fc53; d2413cefa0's grouping is not ported)
     bool use_gqa_opt = mask && mask->ne[2] == 1 && max_bias == 0.0f && n_kv % FATTN_KQ_STRIDE == 0 &&
-        !(ggml_flash_attn_ext_bias_is_indexed(dst) && GGML_CUDA_CC_IS_RDNA3(cc));
+        !ggml_flash_attn_ext_bias_is_indexed(dst);
     for (const ggml_tensor * t : {Q, K, V, mask}) {
         if (t == nullptr || ggml_is_quantized(t->type)) {
             continue;
@@ -1193,7 +1195,14 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_impl(const int device, 
                 ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type)) {
             return BEST_FATTN_KERNEL_VEC;
         }
-        // fork: the fork's mma kernel (int8 Q·K) does not read the indexed bias; upstream's mma bias path (d2413cefa0, 7b6f97fc53) is not ported
+        // before Turing and on AMD the mma kernel does not read K/V through kv_rows
+        if (kv_rows && !turing_mma_available(cc)) {
+            return BEST_FATTN_KERNEL_TILE;
+        }
+        // without Q head grouping tensor cores are only faster for sufficiently large matrices (fork: the bias variant runs f16 Q·K)
+        if (volta_mma_available(cc) || turing_mma_available(cc)) {
+            return Q->ne[1] >= 64 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_TILE;
+        }
         return BEST_FATTN_KERNEL_TILE;
     }
 
