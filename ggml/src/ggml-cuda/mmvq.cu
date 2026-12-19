@@ -1,5 +1,10 @@
 #include "mmvq-impl-fork.cuh"
 #include "mmvq-ptq1_0.cuh"
+#include "mmvq.cuh"
+#include "quantize.cuh"
+#include "fusion.cuh"
+#include "unary.cuh"
+#include "vecdotq.cuh"
 
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_M);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_S);
@@ -518,8 +523,9 @@ static void ggml_cuda_mul_mat_vec_q_impl(
 
     const size_t q8_bytes = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1;
     ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool());
-    char * src1_q8 = nullptr;
-    {
+    // [TAG_CONVERT_SCRATCH] upstream: the producer of src1 (RMS_NORM*w) may have written the q8_1 rows already; else the fork's reuse or a quantize
+    char * src1_q8 = (char *) ggml_cuda_convert_lookup(ctx, src1, GGML_TYPE_Q8_1);
+    if (src1_q8 == nullptr) {
         const int64_t s11 = src1->nb[1] / ts_src1;
         const int64_t s12 = src1->nb[2] / ts_src1;
         const int64_t s13 = src1->nb[3] / ts_src1;
