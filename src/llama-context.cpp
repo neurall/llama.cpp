@@ -6278,7 +6278,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         bool pipe_room_check = false;
         if (g_pipe_wait_ctx.erase(this) > 0) {
             llama_pipe_in pi;
-            pi.stock_ok = true; pi.opt = pipe_stock_opt_fork();
+            pi.stock_ok = true; pi.opt = pipe_stock_opt_fork(); pi.shared_bufs = !ctx_children.empty() || sched_child;
             llama_moe_cache_pipe_inputs_fork(0, 0, &pi.experts, &pi.at_home, &pi.cards_short, nullptr);
             pi.cards_short = 0;   // checked behind the reserve
             const std::string off = llama_pipe_why_off(pi);

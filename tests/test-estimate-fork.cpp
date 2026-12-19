@@ -804,6 +804,10 @@ int main() {
         check("--moe draft-pipe=0: off", !llama_pipe_ctx_on(true, true, 0));
         q = p; q.opt = 0;
         check("--moe pipe-stock=0: off", !llama_pipe_on(q));
+        q = p; q.shared_bufs = true;
+        check("a draft shares the compute buffers: off (the scheduler may not be replaced)", !llama_pipe_on(q));
+        q.opt = 1;
+        check("a draft shares the compute buffers: off even with --moe pipe-stock=1", !llama_pipe_on(q));
         q = p; q.opt = 1; q.at_home = 0; q.cards_short = 1;
         check("--moe pipe-stock=1: on whatever the cache holds", llama_pipe_on(q));
         q = p; q.stock_ok = false; q.opt = 1;

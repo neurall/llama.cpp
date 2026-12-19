@@ -15,11 +15,15 @@ struct llama_pipe_in {
     int64_t experts     = 0;       // experts of the cached layers
     int64_t at_home     = 0;       // of them held on their layer's own card
     int     cards_short = 0;       // cards whose pool cannot hold the KV of the whole context and a full pass's lend beside the experts it holds (-1: not known yet)
+    bool    shared_bufs = false;   // a draft shares this context's compute buffers (LLAMA_SHARE_COMPUTE_BUFFERS=1, child schedulers)
 };
 
 // "" = on; otherwise why it is off (for the decision line)
 static inline std::string llama_pipe_why_off(const llama_pipe_in & p) {
     if (!p.stock_ok) { return "the stock conditions do not hold (one card, a layer off the GPUs, row split, KV in RAM or no async events)"; }
+    // the pipeline needs a scheduler with more copies, and one whose compute buffers a draft shares may not be replaced (GGML_ASSERT in sched_new:
+    // Qwen4 + MTP draft with LLAMA_SHARE_COMPUTE_BUFFERS=1 aborted at its first decode, 2026-12-19); this holds for --moe pipe-stock=1 as well
+    if (p.shared_bufs) { return "a draft shares the compute buffers (LLAMA_SHARE_COMPUTE_BUFFERS=1): the scheduler cannot take the pipeline's copies"; }
     if (p.opt == 0)  { return "--moe pipe-stock=0"; }
     if (p.opt > 0)   { return ""; }
     if (p.experts <= 0) { return "no expert layer in the cache"; }
