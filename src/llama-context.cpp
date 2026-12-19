@@ -6,6 +6,7 @@
 #include "../ggml/src/ggml-evlog-fork.h"
 #include "llama-context.h"
 #include "llama-park-fork.h"
+#include "llama-schedreuse-fork.h"
 #include "llama-layermajor-fork.h"
 #include "llama-lmdense-fork.h"
 #include "llama-model.h"
@@ -2083,6 +2084,12 @@ void llama_context::moe_mirror_fill() {
 
 void llama_context::sched_new(const sched_params & params) {
     draft_park_drop(this, false); tgt_park_drop(this, false);   // the graphs parked beside it were placed for the old one
+    // fork: the same shape keeps the scheduler and its compute buffers (src/llama-schedreuse-fork.h): a new one freed and pinned the host buffer again
+    if (sched_reusable(sched != nullptr, sched_params_cur.parallel, params.parallel, sched_params_cur.op_offload, params.op_offload,
+                       sched_params_cur.max_nodes, params.max_nodes)) {
+        ggml_backend_sched_reset(sched.get());
+        return;
+    }
     // a draft context becomes a child of its parent when its first scheduler is created
     llama_context * parent = sched == nullptr ? sched_shared_parent() : nullptr;
 
