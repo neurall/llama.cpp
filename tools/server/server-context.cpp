@@ -31,6 +31,7 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "speculative.h"
 #include "spec-depth-fork.h"
 #include "spec-trigram-fork.h"
+#include "spec-auto-fork.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "base64.hpp"
@@ -453,6 +454,7 @@ struct server_slot {
     mutable spec_trigram_fork spec_tri{0.17};
     mutable size_t spec_tri_fed = 0;
     mutable bool spec_tri_was = false;
+    mutable spec_src_track spec_src;   // fork: the drafting source by generated token position (common/spec-auto-fork.h), logged at changes and at the end
     // feeds the tokens added since the last call (generated ones are scored) and returns the gate; logs each change
     bool lookup_live() const {
         if (spec_tri_fed > prompt.tokens.size()) { spec_tri_fed = prompt.tokens.size(); }   // the text was cut (a context shift): score from its end
@@ -622,6 +624,7 @@ struct server_slot {
         spec_win.begin();
         spec_win_mtp.begin();
         spec_arb[0] = spec_arb[1] = 0;
+        spec_src = {};
 
         last_nl_pos    = 0;
         generated      = {};
@@ -1022,6 +1025,11 @@ struct server_slot {
         // fork: the request's totals in the decisions, so stats.log (--moe stats) tells requests apart and a drop reads against the picks around it
         llama_moe_decision_fork("request", string_format("prompt %d tokens %.1f s %.1f t/s, decode %d tokens %.1f s %.1f t/s", (int) stats.n_prompt_processed, stats.t_prompt_ms() / 1e3, stats.n_prompt_tps(),
                 (int) stats.n_gen, stats.t_gen_ms() / 1e3, stats.n_gen_tps()).c_str(), "the request's totals");
+        {   // fork: the drafting source of every generated token, as runs of positions ("off" also when no draft is loaded or the request runs without it)
+            std::string runs = spec_src.done((int) stats.n_gen - 1);
+            if (runs.empty() && stats.n_gen > 0) { runs = string_format("off 0-%d", (int) stats.n_gen - 1); }
+            if (!runs.empty()) { SLT_INF(*this, "draft sources by generated token: %s%s\n", runs.c_str(), can_speculate() ? "" : " (no draft loaded)"); }
+        }
         const double t_prompt_total = stats.t_prompt_ms();
         const double t_gen_total    = stats.t_gen_ms();
 
@@ -4638,6 +4646,14 @@ private:
             }
 
             slot.stats.n_draft_tokens += draft.size();
+
+            {   // fork: which source drafted this round, from which generated token on (logged once per change)
+                const int by = common_speculative_get_draft_params(spec.get(), slot.id).drafted_by;
+                const std::string src = draft.empty() || by < 0 ? "off" : common_speculative_type_to_str((common_speculative_type) by);
+                if (slot.spec_src.step(src, (int) slot.stats.n_gen)) {
+                    SLT_INF(slot, "draft source from generated token %d: %s\n", (int) slot.stats.n_gen, src.c_str());
+                }
+            }
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
             const bool use_ckpt_dft = ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;

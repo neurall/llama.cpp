@@ -101,6 +101,19 @@ int main() {
         std::string why; spec_req_decide(g, 12000, 1000, &why);
         CHECK(why.find("median without the draft 28.000") != std::string::npos && why.find("won") != std::string::npos);
     }
+    {   // drafting source runs by token position: a change is reported once, runs close at the token before the change, the end closes the last
+        spec_src_track t;
+        CHECK(t.step("off", 0));
+        CHECK(!t.step("off", 5));
+        CHECK(t.step("ngram", 120));
+        CHECK(!t.step("ngram", 124));
+        CHECK(t.step("mtp", 302));
+        CHECK(t.done(1023) == "off 0-119, ngram 120-301, mtp 302-1023");
+        CHECK(t.done(10).empty());                       // a new request starts empty
+        CHECK(t.step("off", 0) && t.done(0) == "off 0-0");
+        spec_src_track u;                                // a request with no generated token: nothing
+        CHECK(u.done(-1).empty());
+    }
     if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
 }

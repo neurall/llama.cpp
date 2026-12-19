@@ -1680,9 +1680,14 @@ void common_spec_auto_pick_fork(common_params & params) {
         types.push_back({ d.dflash ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(d.bytes);
     }
     if (tgt.mtp) { names.push_back("mtp"); paths.push_back(""); types.push_back({ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(0); }   // the target's own MTP layers
-    // lookup drafts (ngram, suffix) never join the candidates (user 2026-12-18: they lost to no draft on most answers); they run only when the user
-    // asks, behind the trigram gate (common/spec-trigram-fork.h)
-    if (names.size() == 1) { return; }   // only none: no draft, as before
+    // the lookup draft (ngram-mod) is no candidate: it goes in front of whatever is picked, none included, and drafts only while the trigram gate
+    // (common/spec-trigram-fork.h) says it pays, per window of generated tokens; before the gate it lost to no draft on most answers (2026-12-18).
+    // User 2026-12-20: ngram and MTP are picked by the planner when they pay, no forced cells; the server logs the source per token position.
+    if (names.size() == 1) {   // only none: the lookup alone
+        params.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_MOD };
+        LOG_WRN("DECISION spec_auto: none, with the lookup draft behind its gate (no draft file or MTP layers beside the model; --moe spec-auto=0: off)\n");
+        return;
+    }
     const std::string gpus = common_spec_state_key(params).second.substr(6);   // "depth.<GPUs>"
     const std::string sect = "spec-auto " + tp.filename().string();
     std::vector<spec_auto_rec> recs;
@@ -1723,9 +1728,10 @@ void common_spec_auto_pick_fork(common_params & params) {
     g_spec_auto_key = { sect, names[k] + "." + gpus };
     g_spec_auto_picked = names[k] != "none";
     g_spec_auto_none = free[k] ? "none." + gpus : std::string();
-    params.speculative.types = types[k];
+    params.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_MOD };   // the lookup first, behind its gate; the picked model draft drafts when it does not
+    if (types[k][0] != COMMON_SPECULATIVE_TYPE_NONE) { params.speculative.types.push_back(types[k][0]); }
     if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
-    LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
+    LOG_WRN("DECISION spec_auto: %s, with the lookup draft behind its gate (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
             recs[k].n == 0 ? "never measured on these GPUs: this start measures it" : "the fastest measured", said.c_str(), room.c_str());
 }
 

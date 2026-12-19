@@ -199,3 +199,30 @@ static inline bool spec_req_decide(const spec_req_ring & g, uint32_t n_in, uint3
     }
     return on;
 }
+
+// the drafting source of each generated token of a request (lookup, MTP head, draft model, or off), as runs of token positions; the server logs
+// each change and the runs at the request's end (user 2026-12-20: "log if ngram or mtp or draft or all off was used and in what token pos")
+struct spec_src_track {
+    std::string cur;    // the source of the open run ("" before the first token)
+    int from = 0;       // its first token position
+    std::string runs;   // the closed runs, "off 0-119, ngram 120-301"
+    // the source of the round that starts at token pos; true when it differs from the open run's (the run before is closed at pos - 1)
+    bool step(const std::string & src, int pos) {
+        if (src == cur) { return false; }
+        if (!cur.empty() && pos > from) { close(pos - 1); }
+        cur = src; from = pos;
+        return true;
+    }
+    // all runs up to token last (the request's last generated position)
+    std::string done(int last) {
+        if (!cur.empty() && last >= from) { close(last); }
+        cur.clear();
+        std::string r; r.swap(runs);
+        return r;
+    }
+private:
+    void close(int to) {
+        char b[96]; snprintf(b, sizeof b, "%s%s %d-%d", runs.empty() ? "" : ", ", cur.c_str(), from, to);
+        runs += b;
+    }
+};
