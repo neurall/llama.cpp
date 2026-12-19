@@ -7,17 +7,18 @@
 
 int main() {
     // the Glimmer case: same shape at the first request's reserve: kept (the old rule always made a new one)
-    CHECK(sched_reusable(true, true, true, true, true, 65536, 65536));
-    CHECK(sched_reusable(true, false, false, true, true, 65536, 32768));
+    CHECK(sched_reusable(true, true, true, true, true));
+    CHECK(sched_reusable(true, false, false, true, true));
     // no scheduler yet: a new one
-    CHECK(!sched_reusable(false, true, true, true, true, 0, 65536));
+    CHECK(!sched_reusable(false, true, true, true, true));
     // pipeline parallelism switched (copies change): a new one
-    CHECK(!sched_reusable(true, true, false, true, true, 65536, 65536));
-    CHECK(!sched_reusable(true, false, true, true, true, 65536, 65536));
+    CHECK(!sched_reusable(true, true, false, true, true));
+    CHECK(!sched_reusable(true, false, true, true, true));
     // op offload switched: a new one
-    CHECK(!sched_reusable(true, true, true, true, false, 65536, 65536));
-    // a larger graph than the hash set holds: a new one
-    CHECK(!sched_reusable(true, true, true, true, true, 65536, 65537));
+    CHECK(!sched_reusable(true, true, true, true, false));
+    // a larger graph is not part of the rule (the scheduler grows itself): a re-reserve of a context whose compute buffers are shared with a draft
+    // asked for more nodes and got a new scheduler, which aborted (Qwen3.8 DSpark, Qwen4 MTP with LLAMA_SHARE_COMPUTE_BUFFERS=1); the old rule took the
+    // node counts and failed this case by its signature
     printf("test-sched-reuse-fork: ok\n");
     return 0;
 }
