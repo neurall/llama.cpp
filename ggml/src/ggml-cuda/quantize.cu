@@ -11,6 +11,13 @@
 #include <cstdint>
 #include <type_traits>
 
+// The CUDA type of the values of a tensor of type `type` (upstream keeps it in convert.cuh; local here so that header stays unchanged).
+template <ggml_type type> struct ggml_cuda_float_type;
+template <> struct ggml_cuda_float_type<GGML_TYPE_F32>  { typedef float       type; };
+template <> struct ggml_cuda_float_type<GGML_TYPE_BF16> { typedef nv_bfloat16 type; };
+template <ggml_type type> using ggml_cuda_float_type_t = typename ggml_cuda_float_type<type>::type;
+
+
 // HIP char4 can contain unsigned plain char. Q8_1 codes must be signed.
 struct alignas(4) mmq_i8x4 { int8_t x, y, z, w; };
 static_assert(sizeof(mmq_i8x4) == 4);
@@ -1477,12 +1484,12 @@ static void quantize_mmq_few_id_q8_1_cuda(
         const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(num_blocks, block_size, nbytes_shared, stream);
         switch (ds_layout) {
             case MMQ_Q8_1_DS_LAYOUT_D4:
-                ggml_cuda_kernel_launch(quantize_mmq_few_id_q8_1_hash<src_t, MMQ_Q8_1_DS_LAYOUT_D4, type_dst>, launch_params,
+                ggml_cuda_kernel_launch(quantize_mmq_few_id_q8_1_hash<src_t, MMQ_Q8_1_DS_LAYOUT_D4, GGML_TYPE_F32>, launch_params,
                     x, ids, vy, pairs, ne00, s11, s12, (int) ne11, (int) n_experts, n_expert_used_fd, si1, (int) npairs_max, table_bits,
                     dst, (int) nrows_dst, stride_channel_dst, stride_col_dst);
                 break;
             case MMQ_Q8_1_DS_LAYOUT_DS4:
-                ggml_cuda_kernel_launch(quantize_mmq_few_id_q8_1_hash<src_t, MMQ_Q8_1_DS_LAYOUT_DS4, type_dst>, launch_params,
+                ggml_cuda_kernel_launch(quantize_mmq_few_id_q8_1_hash<src_t, MMQ_Q8_1_DS_LAYOUT_DS4, GGML_TYPE_F32>, launch_params,
                     x, ids, vy, pairs, ne00, s11, s12, (int) ne11, (int) n_experts, n_expert_used_fd, si1, (int) npairs_max, table_bits,
                     dst, (int) nrows_dst, stride_channel_dst, stride_col_dst);
                 break;
