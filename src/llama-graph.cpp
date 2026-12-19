@@ -5994,7 +5994,7 @@ static ggml_tensor * build_attn_iswa_impl(
         // can reach (llama_kv_block_cells_fork) with that part of the mask; the block size from the measured attention costs
         // (llama_dsplit_att_block_fork). The cut cells are masked for every query of the block: the scores are unchanged.
         std::function<ggml_tensor * (int64_t, int64_t, ggml_tensor *, int64_t &)> swa_block;
-        // an indexed bias (Inkling 2 with --moe ink-fa-bias=1) goes with its block: the queries' tables, the cells' part of the indices
+        // an indexed bias (Inkling 2 with flash attention) goes with its block: the queries' tables, the cells' part of the indices
         const bool bias_ok = (!bias && !bias_idxs) || (bias && bias_idxs && bias_idxs->type == GGML_TYPE_I32 && bias->ne[2] == n_q && bias->ne[3] == 1 &&
                 bias_idxs->ne[0] == k->ne[2] && bias_idxs->ne[1] == n_q && bias_idxs->ne[2] == 1 && bias_idxs->ne[3] == 1);
         ggml_tensor * idxs_all = nullptr;
@@ -6787,17 +6787,11 @@ llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa()
     return (llm_graph_input_mem_hybrid_iswa *) res->add_input(std::move(inp));
 }
 
-// fork: --moe ink-fa-bias=1: the relative bias of one stream as flash attention's indexed bias (upstream's build_attn: the kernel adds table[bin] per query,
-// key and head from the dense distances) instead of the fork's [n_kv, n_tokens, n_head] mask (ggml_rel_bias_mask); several streams take the distances always
-// fork: --moe ink-fa-bias (default 1, upstream's path; 0: the fork's mask), read here and by llama_kv_cache::kq_mask_k0 (a mask from k0 keeps the bias only on this path).
-// Default on since 2026-12-20: Inkling 2 Mini 12k on PC1, cp4_mma_bias, 338-340 i/s and 15.9 o/s against the mask's 338-340 i/s and 15.7 o/s, PPL equal
-bool llama_rel_fa_bias_opt_fork() {
-    static const bool on = [] { const char * e = llama_moe_get_opt("ink-fa-bias"); return !e || atoi(e) != 0; }();
-    return on;
-}
-
+// fork: the relative bias of one stream as flash attention's indexed bias (upstream's build_attn: the kernel adds table[bin] per query, key and head from
+// the dense distances); without flash attention the fork's [n_kv, n_tokens, n_head] mask (ggml_rel_bias_mask). Several streams take the distances always.
+// No switch since 2026-12-20: Inkling 2 Mini 12k on PC1 tied the mask (338-346 i/s, 15.6-15.9 o/s both), PPL equal, and the MMA kernel takes it for prompts.
 static bool llm_rel_fa_bias_fork(const llama_cparams & cparams) {
-    return llama_rel_fa_bias_opt_fork() && cparams.flash_attn;
+    return cparams.flash_attn;
 }
 
 llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_iswa_rel(
