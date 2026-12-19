@@ -534,8 +534,9 @@ llama_model_dflash::graph_dspark::graph_dspark(const llm_graph_params & params) 
 
     // fork: only the output rows reach the lm head and the Markov head (build_logits): a draft block outputs every row, the worst-case reserve
     // (n_ubatch tokens) does not; the head reads tokens, hidden and rnn state per row, so they are selected with the same ids
+    // with no output rows (greedy Markov drafts read their drawn tokens from h_nextn, upstream 159) the head needs every row, as upstream
     ggml_tensor * ids = nullptr;
-    if (n_outputs < n_tokens) {
+    if (n_outputs > 0 && n_outputs < n_tokens) {
         ids         = build_inp_out_ids();
         cur         = ggml_get_rows(ctx0, cur, ids);
         res->t_embd = cur;
