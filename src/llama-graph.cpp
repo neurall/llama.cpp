@@ -6789,9 +6789,10 @@ llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa()
 
 // fork: --moe ink-fa-bias=1: the relative bias of one stream as flash attention's indexed bias (upstream's build_attn: the kernel adds table[bin] per query,
 // key and head from the dense distances) instead of the fork's [n_kv, n_tokens, n_head] mask (ggml_rel_bias_mask); several streams take the distances always
-// fork: --moe ink-fa-bias=1, read here and by llama_kv_cache::kq_mask_k0 (a mask from k0 keeps the bias only on this path)
+// fork: --moe ink-fa-bias (default 1, upstream's path; 0: the fork's mask), read here and by llama_kv_cache::kq_mask_k0 (a mask from k0 keeps the bias only on this path).
+// Default on since 2026-12-20: Inkling 2 Mini 12k on PC1, cp4_mma_bias, 338-340 i/s and 15.9 o/s against the mask's 338-340 i/s and 15.7 o/s, PPL equal
 bool llama_rel_fa_bias_opt_fork() {
-    static const bool on = [] { const char * e = llama_moe_get_opt("ink-fa-bias"); return e && atoi(e) != 0; }();
+    static const bool on = [] { const char * e = llama_moe_get_opt("ink-fa-bias"); return !e || atoi(e) != 0; }();
     return on;
 }
 
