@@ -610,7 +610,11 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
             }
         } else if (tensor_name.substr(0, 6) == "cache_") {
             const size_t layer_index_start = tensor_name.find("_l", 6);
-            GGML_ASSERT(layer_index_start != std::string::npos);
+            if (layer_index_start == std::string::npos) {
+                // fork: a cache tensor of no layer (the KV rotation matrix shared by a device's layers, cache_rot_N): the same full copy on every device
+                // (deepseek4 split across the cards asserted here, test-llama-archs -s)
+                return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, tensor, 0, 0};
+            }
             il = std::stoull(tensor_name.substr(layer_index_start + 2));
             // a looped model's cache slot uses the weights of its physical block (layers[il] aliases it): that block's prefix and rotation
             size_t il_w = il;
@@ -2605,6 +2609,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 if (!ml_keep->load_all_data(ctx, bufs, nullptr, params.progress_callback, params.progress_callback_user_data)) { load_ok = false; break; }
             }
             if (pd) { pd(0); }   // before anything copies from the host weights
+            // fork: read here, not after load_tensors returns: there the bytes were not read yet and the scale came out 0 (qwen4exp on one CUDA card: the
+            // per-layer embedding was all zeros, test-llama-archs NMSE 6.9e-3 and a roundtrip mismatch). Decode waits for this thread (wait_loaded).
+            if (load_ok && per_layer_tok_embd_s) {
+                ggml_backend_tensor_get(per_layer_tok_embd_s, &per_layer_tok_embd_scale, 0, sizeof(per_layer_tok_embd_scale));
+            }
             if (load_ok) { for (const void * b : pend) { llama_moe_host_pending_fork(b, false); } }   // a failed read keeps them closed (wait_loaded aborts)
             // the mappings go to the model only now: this thread reads lazy tensors through them (Qwen3.8-Flash-Next IQ4_XS segfaulted in llama_mmap::addr() when the main thread moved them first)
             for (size_t idx = 0; idx < ml_keep->mappings.size(); idx++) {   // the paths beside them, as the synchronous load (the mapping list reads both)
@@ -2674,7 +2683,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     }
 
     llama_dsplit_mirror_build_fork(*this);   // fork: --moe dense-split=1 copies the dense weights to the other GPUs once (llama-dsplit-fork.cpp)
-    if (per_layer_tok_embd_s) {
+    if (per_layer_tok_embd_s && !async_load) {   // fork: an asynchronous load reads it at the end of its thread, once the bytes are there
         ggml_backend_tensor_get(per_layer_tok_embd_s, &per_layer_tok_embd_scale, 0, sizeof(per_layer_tok_embd_scale));
     }
 

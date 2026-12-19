@@ -345,6 +345,12 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         n_head  = 8;
         n_ff    = 1024;
         n_layer = 4;
+    } else if (arch == LLM_ARCH_ERNIE5_5) {
+        // fork: dense lead layer, then HCA (ratio 128) and MLA (ratio 0) layers, latent MoE
+        n_embd  = 512;
+        n_head  = 8;
+        n_ff    = 1024;
+        n_layer = 4;
     } else if (arch == LLM_ARCH_DEEPSEEK41) {
         // window-only, Engram, ratio-2 and ratio-1 sources, top-k reuse and a candidate-masked index layer
         n_embd  = 512;
@@ -491,11 +497,20 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, n_head_kv_per_layer);
     } else {
         ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT, n_head);
-        ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41) ? uint32_t(1) : n_head_kv);
+        ms.add_kv(LLM_KV_ATTENTION_HEAD_COUNT_KV, (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 || arch == LLM_ARCH_ERNIE5_5) ? uint32_t(1) : n_head_kv);
     }
 
     ms.add_kv(LLM_KV_ATTENTION_MAX_ALIBI_BIAS, 8.0f);
-    if (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41) {
+    if (arch == LLM_ARCH_ERNIE5_5) {
+        // fork: the full (MLA) layers' cache row is [kv latent | rope], the HCA layers have their own head size (llama-gguf-compat-fork.h's layout)
+        ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,       uint32_t(576));
+        ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH,     uint32_t(512));
+        ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,   uint32_t(128));
+        ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA, uint32_t(128));
+        ms.add_kv(LLM_KV_ROPE_DIMENSION_COUNT,       uint32_t(64));
+        ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_MLA,   uint32_t(192));
+        ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_MLA, uint32_t(128));
+    } else if (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41) {
         ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,   n_embd_head);
         ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH, n_embd_head);
         ms.add_kv(LLM_KV_ROPE_DIMENSION_COUNT,   n_embd_head/2);
@@ -556,7 +571,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     ms.add_kv(LLM_KV_ATTENTION_LATENT_NORM_RMS_EPS,    1e-6f);
     ms.add_kv(LLM_KV_ATTENTION_GROUPNORM_EPS,          1e-5f);
     ms.add_kv(LLM_KV_ATTENTION_GROUPNORM_GROUPS,       uint32_t(8));
-    ms.add_kv(LLM_KV_ATTENTION_Q_LORA_RANK,            (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41) ? uint32_t(64) : uint32_t(512));
+    ms.add_kv(LLM_KV_ATTENTION_Q_LORA_RANK,            (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 || arch == LLM_ARCH_ERNIE5_5) ? uint32_t(64) : uint32_t(512));
     ms.add_kv(LLM_KV_ATTENTION_KV_LORA_RANK,           uint32_t(512));
     ms.add_kv(LLM_KV_ATTENTION_RELATIVE_BUCKETS_COUNT, uint32_t(8));
     ms.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW,         n_ctx/8);
@@ -775,6 +790,19 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         ms.add_kv(LLM_KV_SWIGLU_CLAMP_EXP,                      10.0f);
         ms.add_kv(LLM_KV_EXPERT_WEIGHTS_SCALE,                  1.0f);
         ms.add_kv(LLM_KV_EXPERT_WEIGHTS_NORM,                   true);
+    }
+
+    if (arch == LLM_ARCH_ERNIE5_5) {
+        ms.add_kv(LLM_KV_ATTENTION_OUTPUT_GROUP_COUNT,          uint32_t(8));
+        ms.add_kv(LLM_KV_ATTENTION_OUTPUT_LORA_RANK,            uint32_t(32));
+        ms.add_kv(LLM_KV_ATTENTION_COMPRESS_RATIOS,             std::vector<uint32_t>({128, 0, 128, 0}));
+        ms.add_kv(LLM_KV_ATTENTION_COMPRESS_ROPE_FREQ_BASE,     160000.0f);
+        ms.add_kv(LLM_KV_HYPER_CONNECTION_COUNT,                uint32_t(4));
+        ms.add_kv(LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS,  uint32_t(2));
+        ms.add_kv(LLM_KV_HYPER_CONNECTION_EPSILON,              1.0e-6f);
+        ms.add_kv(LLM_KV_EXPERT_WEIGHTS_NORM,                   true);
+        ms.add_kv(LLM_KV_ACTIVATION_SITU_BETA,                  4.0f);
+        ms.add_kv(LLM_KV_ACTIVATION_SITU_LINEAR_BETA,           25.0f);
     }
 
     if (arch == LLM_ARCH_DEEPSEEK41) {
@@ -1276,6 +1304,7 @@ static bool moe_mandatory(const llm_arch arch) {
         case LLM_ARCH_DOTS3NOTE:
         case LLM_ARCH_DEEPSEEK4:
         case LLM_ARCH_DEEPSEEK41:
+        case LLM_ARCH_ERNIE5_5:
         case LLM_ARCH_XING4_0:
         case LLM_ARCH_GLM4_MOE:
         case LLM_ARCH_GLM_DSA:
@@ -1560,9 +1589,8 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                 // room for all the experts that are used, so after the first tokens every lookup is a hit
                 dev_configs.emplace_back(std::vector<ggml_backend_dev_t>{devices_meta[0]}, "MoE cache, no eviction", LLAMA_SPLIT_MODE_LAYER, host_experts_overrides, 4096*1024);
                 max_device_label_length = std::max(max_device_label_length, dev_configs.back().label.length());
-                // the cache reads the experts with ggml_backend_tensor_get
-                dev_configs.emplace_back(std::vector<ggml_backend_dev_t>{devices_meta[0]}, "MoE cache, non-host", LLAMA_SPLIT_MODE_LAYER, non_host_experts_overrides, 1536*1024);
-                max_device_label_length = std::max(max_device_label_length, dev_configs.back().label.length());
+                // fork: no "MoE cache, non-host" config: upstream's cache is off in the fork (build_moe_cache_slots), a context with such experts is refused
+                GGML_UNUSED(non_host_experts_overrides);
                 // each GPU caches the layers assigned to it, the budget is split between the GPUs
                 if (devices_meta.size() > 1) {
                     dev_configs.emplace_back(devices_meta, "MoE cache, layer split", LLAMA_SPLIT_MODE_LAYER, host_experts_overrides, 1536*1024*devices_meta.size());
@@ -2156,7 +2184,8 @@ static int test_graph_size(const std::string & arch_filter, const size_t seed, c
                 made = false;
             }
             const char * kind = moe ? "MoE" : "dense";
-            if (!made) { n_skip++; LOG_INF("%s: %s (%s): no context, skipped\n", __func__, llama_arch_name(arch), kind); continue; }
+            // fork: a supported arch whose test model does not load is a failure, not a skip (ernie5_5 had no fixture and passed unseen, 2026-12-19)
+            if (!made) { n_fail++; LOG_ERR("%s: %s (%s): no context (fixture keys missing?)  FAIL\n", __func__, llama_arch_name(arch), kind); continue; }
             const double a = (g[1] - g[0]) / (t_hi - t_lo), c = g[0] - t_lo * a;
             // a quarter of a hidden-state row per cell: the smallest context-wide tensor (f32 [n_embd, n_ctx]) is 4 * n_embd bytes a cell
             // known per-cell parts of an architecture's own graph (measured 2026-12-19 on these test models, rounded up by 5%): a value above its record fails

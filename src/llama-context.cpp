@@ -1126,10 +1126,13 @@ llama_context::llama_context(
             llama_moe_cache_prefill_decide_fork(gpus);
         }
 
+        // fork: upstream's cache never serves the graph here (build_moe_cache_slots gives no slots), so only the fork's own expert cache (--moe) can read
+        // experts outside host memory; without it the scheduler aborted on them (test-llama-archs "MoE cache, non-host")
+        if (!cparams.moe_cache && llama_moe_cache::required(model)) {
+            throw std::runtime_error("the experts that are not in host memory need the expert cache (--moe); upstream's MoE cache is off in this fork");
+        }
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
-        } else if (!cparams.moe_cache && llama_moe_cache::required(model)) {   // fork: the fork's own expert cache (--moe) serves such experts
-            throw std::runtime_error("the experts that are not in host memory need a MoE cache (moe_cache_size > 0)");
         }
 
         { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("before the context's first reserve"); }
@@ -2799,15 +2802,12 @@ void llama_context::sched_reserve() {
         std::vector<size_t> s(backend_ptrs.size(), 0);
         if (ub_gap_ctx != this || ub_gap.size() != backend_ptrs.size()) { ub_gap.assign(backend_ptrs.size(), 0); ub_gap_ctx = this; }
         int probes = 0;
-        auto fits = [&](uint32_t u) {
-            std::fill(s.begin(), s.end(), 0);
-            llama_moe_cache_measure_stream_fork(true);    // --moe staging=0: the graph of a prompt pass, not a plain call's (whose host experts count as graph inputs)
         // fork: the probes so far (tokens, each card's bytes): a size whose line through the two smallest predicts more than its whole card is never reserved
         // (Llama 4 under the pipeline: the 16384-token probe asked 64.5 GB of a 24 GB card, SIZE ALARM, 2026-12-19)
         std::vector<std::pair<uint32_t, std::vector<size_t>>> pts;
         std::vector<size_t> card_tot(backend_ptrs.size(), 0);
         for (const auto & [i, d] : gi) { size_t fr = 0; ggml_backend_dev_memory(d, &fr, &card_tot[i]); }
-            ggml_cgraph * mg = graph_reserve(u, n_seqs, n_seqs, mctx.get(), true, s.data());
+        auto fits = [&](uint32_t u) {
             if (pts.size() >= 2) {
                 const auto & p0 = pts[0], & p1 = pts[1];
                 for (const auto & [i, d] : gi) {
@@ -2819,6 +2819,9 @@ void llama_context::sched_reserve() {
                     }
                 }
             }
+            std::fill(s.begin(), s.end(), 0);
+            llama_moe_cache_measure_stream_fork(true);    // --moe staging=0: the graph of a prompt pass, not a plain call's (whose host experts count as graph inputs)
+            ggml_cgraph * mg = graph_reserve(u, n_seqs, n_seqs, mctx.get(), true, s.data());
             probes++;
             list_top(mg, u);
             if (mg && backend_cpu) {   // which ops of this pass size the scheduler put on the CPU (k31 2026-11-11: at 6560 tokens 4.4 GiB of CPU buffer, the prompt 7x slower)
@@ -2861,13 +2864,13 @@ void llama_context::sched_reserve() {
                 LLAMA_LOG_WARN("%s: probe %u tokens: %s\n", __func__, u, parts.c_str());
             }
             llama_moe_cache_measure_stream_fork(false);   // behind the scratch: it is computed from the reserve's splits
-            for (const auto & [i, d] : gi) { llama_moe_cache_note_graph_fork(d, u, s[i]); }
-            for (const auto & [i, d] : gi) { if (s[i] + ub_gap[i] > llama_moe_cache_alias_room_fork(d, u)) { return false; } }
-            return true;
             if (mg) {
                 pts.push_back({ u, s });
                 std::sort(pts.begin(), pts.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
             }
+            for (const auto & [i, d] : gi) { llama_moe_cache_note_graph_fork(d, u, s[i]); }
+            for (const auto & [i, d] : gi) { if (s[i] + ub_gap[i] > llama_moe_cache_alias_room_fork(d, u)) { return false; } }
+            return true;
         };
         if (refused > 0) {   // the probe at the refused size against the real reserve's shortfall: what the probes missed on each card
             ub_asked_ctx = nullptr;   // a refused size: the fit steps down only, no back-up to the free-VRAM cut's size
@@ -2904,11 +2907,11 @@ void llama_context::sched_reserve() {
         // the largest pass without token pieces first: when it fits, pieces cannot cut the pass count (they only cost); else they go on and raise the cap
         void llama_graph_cs_pieces_set_fork(bool on);   // llama-graph.cpp (no header edit)
         llama_graph_cs_pieces_set_fork(false);
+        // under the pipeline the scheduler's copies make the graph grow fast with the pass: two small probes first, so the line can rule out sizes no card holds
+        if (cparams.pipeline_parallel && hi > 1024) { fits(512); fits(1024); }
         const bool hi_plain = fits(hi);
         if (!hi_plain) { llama_graph_cs_pieces_set_fork(true); }
         LLAMA_LOG_WARN("%s: token pieces %s (a %u-token pass %s without them)\n", __func__, hi_plain ? "off" : "on", hi, hi_plain ? "fits" : "does not fit");
-        // under the pipeline the scheduler's copies make the graph grow fast with the pass: two small probes first, so the line can rule out sizes no card holds
-        if (cparams.pipeline_parallel && hi > 1024) { fits(512); fits(1024); }
         if (hi_plain || fits(hi)) {
             // The free-VRAM cut of the first reserve is made before the pools lend anything and can sit well below what they hold (two cards, GLM 3.0: 10144 tokens where 13024 fit, so a
             // 12k prompt took two passes, each with the whole fixed cost of a pass). Back up along the line through the origin per card, at most to the size asked; a probe that does not fit steps down 1/32.
@@ -2966,9 +2969,6 @@ void llama_context::sched_reserve() {
     if (!moe_alias_bufs.empty() && !model.no_alloc() && ub_fitted != this && n_tokens > 512) {
         ub_fitted = this;
         const uint32_t u = fit_ub(n_tokens, 0);
-        if (u >= 512 && u != n_tokens) {
-            cparams.n_ubatch = u;
-            sched_need_reserve = true;
         // the pipeline's input copies (one set per card) leave room for a smaller pass than the configured one: its overlap then costs more than it gains
         // (Llama 4 Scout two-card dense split: 6624-token passes with it, 16384 without; 91 against 176 prompt t/s, 2026-12-19). Off, and measured again
         if (cparams.pipeline_parallel && u < n_tokens) {
@@ -2987,6 +2987,9 @@ void llama_context::sched_reserve() {
             sched_reserve();
             return;
         }
+        if (u >= 512 && u != n_tokens) {
+            cparams.n_ubatch = u;
+            sched_need_reserve = true;
             sched_reserve();
             return;
         }

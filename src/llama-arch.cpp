@@ -1631,6 +1631,7 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
         case LLM_ARCH_DEEPSEEK32:
         case LLM_ARCH_HY_V4:
         case LLM_ARCH_HY_V4_FLASH:
+        case LLM_ARCH_ERNIE5_5: // fork: no split rule for its latent experts and head mix (test-llama-archs -s asserted in the split state)
         case LLM_ARCH_DOTS3NOTE:
         case LLM_ARCH_XING4_0:
         case LLM_ARCH_GLM_DSA:

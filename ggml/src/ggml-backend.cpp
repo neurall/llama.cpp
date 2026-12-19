@@ -799,7 +799,9 @@ GGML_FORK_API int64_t ggml_backend_host_map_peak_fork(void) { return (int64_t) g
 struct ggml_hz_op {
     ggml_backend_t be = NULL; uintptr_t lo = 0, hi = 0; bool w = false; uint64_t sum = 0;
     ggml_hz_op(ggml_backend_t be_, const void * p, size_t len, bool w_) {
-        if (be_ == NULL || p == NULL || len == 0) { return; }
+        // a split (meta) backend queues nothing itself: its parts enter the map through these same doors, and an entry of its own over the same bytes, still
+        // marked as being queued, made each part wait on it forever (test-llama-archs -s hung in hazard_map::begin)
+        if (be_ == NULL || p == NULL || len == 0 || ggml_backend_is_meta(be_)) { return; }
         be = be_; lo = (uintptr_t) p; hi = lo + len; w = w_;
         std::vector<hazard_map::need> nd;
         g_hz.begin(be, lo, hi, w, nd);
