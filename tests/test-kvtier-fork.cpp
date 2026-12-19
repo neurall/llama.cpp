@@ -4,6 +4,7 @@
 //
 // build: cmake --build <dir> --target test-kvtier-fork;  run: ctest -R test-kvtier-fork   or   test-kvtier-fork [iterations] [seed]
 #include "../src/llama-kvtier-fork.h"
+#include "../src/llama-kpool-side-fork.h"
 
 #include <cmath>
 #include <cstdarg>
@@ -218,6 +219,19 @@ static void test_capacity_and_host() {
     report("size alarm: the old 67.5 GB buffer for 1085 cells rings", size_unreasonable(kvx_host_size(old_hc, r_all, n_seg), kvx_host_size(need, r_all, n_seg), budget));
     report("size alarm: the new buffer does not ring", !size_unreasonable(kvx_host_size(new_hc, r_all, n_seg), kvx_host_size(need, r_all, n_seg), budget));
     report("size alarm: a graph bigger than its card rings", size_unreasonable((size_t) 28 << 30, (size_t) 28 << 30, (size_t) 24 << 30));
+    {   // hy_v4_flash pooled keys in the cache: a decode step that completes no pool pools nothing; one that completes a pool pools that one; a layout change pools all
+        const std::vector<uint8_t> none = { 0, 0, 0 }, last = { 0, 0, 1 };
+        report("kpool new list: no pool completed, none pooled", kpool_new_list(none, false).empty());
+        report("kpool new list: the completed pool only", kpool_new_list(last, false) == std::vector<int32_t>{ 2 });
+        report("kpool new list: a layout change pools every pool", kpool_new_list(none, true).size() == 3);
+    }
+    {   // Llama 4 under the pipeline: the line through the 512- and 1024-token probes rules out the 16384-token probe before it is asked for
+        const size_t MiB = (size_t) 1 << 20, card = 24118 * MiB;
+        const double p16k = probe_predict_fork(512, 14000 * MiB, 1024, 15900 * MiB, 16384);
+        report("probe line: 16384 tokens predicted above a 24 GB card (skipped, no SIZE ALARM)", p16k > (double) card);
+        report("probe line: 1536 tokens predicted inside the card (probed)", probe_predict_fork(512, 14000 * MiB, 1024, 15900 * MiB, 1536) < (double) card);
+        report("probe line: a falling line stays flat", probe_predict_fork(512, 9000 * MiB, 1024, 8000 * MiB, 16384) == (double) (8000 * MiB));
+    }
     {   // Llama 4: the pipeline's start-up estimate of 64.5 GB at 16384 tokens must not survive the retry without it; a graph that ran stays
         std::map<int32_t, size_t> tok { { 512, (size_t) 28 << 30 }, { 16384, (size_t) 64 << 30 }, { 2048, (size_t) 300 << 20 } };
         std::map<int32_t, size_t> cells { { 512, 2048 }, { 16384, 2048 }, { 2048, 1024 } };

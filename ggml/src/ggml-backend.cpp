@@ -6301,7 +6301,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
     sched->debug_realloc = GGML_SCHED_DEBUG_REALLOC ? atoi(GGML_SCHED_DEBUG_REALLOC) : sched->debug_realloc;
 
     sched->n_backends = n_backends;
-    sched->n_copies = parallel ? GGML_SCHED_MAX_COPIES : 1;
+    // fork: one copy of the split inputs per pipeline stage (the GPU backends), not always GGML_SCHED_MAX_COPIES: a micro-batch reuses the copy of the one
+    // n stages before it, which has left every card by then. Four copies on two cards held twice the inputs (Llama 4 dense split: 64.5 GB at 16384 tokens)
+    int n_gpu = 0;
+    for (int i = 0; i < n_backends; ++i) {
+        const enum ggml_backend_dev_type t = ggml_backend_dev_type(ggml_backend_get_device(backends[i]));
+        n_gpu += t == GGML_BACKEND_DEVICE_TYPE_GPU || t == GGML_BACKEND_DEVICE_TYPE_IGPU;
+    }
+    sched->n_copies = parallel ? std::min(GGML_SCHED_MAX_COPIES, std::max(2, n_gpu)) : 1;
 
     ggml_backend_sched_set_graph_size(sched, graph_size);
 

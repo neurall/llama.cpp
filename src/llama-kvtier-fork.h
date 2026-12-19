@@ -291,6 +291,12 @@ static inline size_t need_drop_estimates(TokMap & tok, CellMap & cells, EstSet &
     est.clear();
     return n;
 }
+// the graph bytes at u tokens on the line through two probes (u0, s0) and (u1, s1), u0 < u1; a falling line is held flat at s1
+static inline double probe_predict_fork(uint32_t u0, size_t s0, uint32_t u1, size_t s1, uint32_t u) {
+    if (u1 <= u0) { return (double) s1; }
+    const double b = s1 > s0 ? (double) (s1 - s0) / (double) (u1 - u0) : 0.0;
+    return (double) s1 + b * ((double) u - (double) u1);
+}
 static inline bool size_unreasonable(size_t asked, size_t need, size_t cap) {
     return (cap > 0 && asked > cap) || asked > 4 * need + ((size_t) 64 << 20);
 }

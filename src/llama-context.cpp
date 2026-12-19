@@ -2802,7 +2802,23 @@ void llama_context::sched_reserve() {
         auto fits = [&](uint32_t u) {
             std::fill(s.begin(), s.end(), 0);
             llama_moe_cache_measure_stream_fork(true);    // --moe staging=0: the graph of a prompt pass, not a plain call's (whose host experts count as graph inputs)
+        // fork: the probes so far (tokens, each card's bytes): a size whose line through the two smallest predicts more than its whole card is never reserved
+        // (Llama 4 under the pipeline: the 16384-token probe asked 64.5 GB of a 24 GB card, SIZE ALARM, 2026-12-19)
+        std::vector<std::pair<uint32_t, std::vector<size_t>>> pts;
+        std::vector<size_t> card_tot(backend_ptrs.size(), 0);
+        for (const auto & [i, d] : gi) { size_t fr = 0; ggml_backend_dev_memory(d, &fr, &card_tot[i]); }
             ggml_cgraph * mg = graph_reserve(u, n_seqs, n_seqs, mctx.get(), true, s.data());
+            if (pts.size() >= 2) {
+                const auto & p0 = pts[0], & p1 = pts[1];
+                for (const auto & [i, d] : gi) {
+                    const double pred = probe_predict_fork(p0.first, p0.second[i], p1.first, p1.second[i], u);
+                    if (card_tot[i] > 0 && pred > (double) card_tot[i]) {
+                        LLAMA_LOG_WARN("%s: probe %u tokens skipped: %s predicted at %.0f MiB (line through %u and %u tokens), the card holds %.0f MiB\n", __func__, u,
+                                ggml_backend_dev_name(d), pred / 1048576.0, p0.first, p1.first, card_tot[i] / 1048576.0);
+                        return false;
+                    }
+                }
+            }
             probes++;
             list_top(mg, u);
             if (mg && backend_cpu) {   // which ops of this pass size the scheduler put on the CPU (k31 2026-11-11: at 6560 tokens 4.4 GiB of CPU buffer, the prompt 7x slower)
@@ -2848,6 +2864,10 @@ void llama_context::sched_reserve() {
             for (const auto & [i, d] : gi) { llama_moe_cache_note_graph_fork(d, u, s[i]); }
             for (const auto & [i, d] : gi) { if (s[i] + ub_gap[i] > llama_moe_cache_alias_room_fork(d, u)) { return false; } }
             return true;
+            if (mg) {
+                pts.push_back({ u, s });
+                std::sort(pts.begin(), pts.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
+            }
         };
         if (refused > 0) {   // the probe at the refused size against the real reserve's shortfall: what the probes missed on each card
             ub_asked_ctx = nullptr;   // a refused size: the fit steps down only, no back-up to the free-VRAM cut's size
@@ -2887,6 +2907,8 @@ void llama_context::sched_reserve() {
         const bool hi_plain = fits(hi);
         if (!hi_plain) { llama_graph_cs_pieces_set_fork(true); }
         LLAMA_LOG_WARN("%s: token pieces %s (a %u-token pass %s without them)\n", __func__, hi_plain ? "off" : "on", hi, hi_plain ? "fits" : "does not fit");
+        // under the pipeline the scheduler's copies make the graph grow fast with the pass: two small probes first, so the line can rule out sizes no card holds
+        if (cparams.pipeline_parallel && hi > 1024) { fits(512); fits(1024); }
         if (hi_plain || fits(hi)) {
             // The free-VRAM cut of the first reserve is made before the pools lend anything and can sit well below what they hold (two cards, GLM 3.0: 10144 tokens where 13024 fit, so a
             // 12k prompt took two passes, each with the whole fixed cost of a pass). Back up along the line through the origin per card, at most to the size asked; a probe that does not fit steps down 1/32.
@@ -2947,6 +2969,24 @@ void llama_context::sched_reserve() {
         if (u >= 512 && u != n_tokens) {
             cparams.n_ubatch = u;
             sched_need_reserve = true;
+        // the pipeline's input copies (one set per card) leave room for a smaller pass than the configured one: its overlap then costs more than it gains
+        // (Llama 4 Scout two-card dense split: 6624-token passes with it, 16384 without; 91 against 176 prompt t/s, 2026-12-19). Off, and measured again
+        if (cparams.pipeline_parallel && u < n_tokens) {
+            llama_moe_decision_fork("pipeline", "off", format("its input copies leave room for %u-token passes, %u without them", u, n_tokens).c_str());
+            cparams.pipeline_parallel = false;
+            if (cparams.moe_cache) { llama_dsplit_resident_fork(model, false); llama_moe_cache_pipe_set_fork(false); }
+            sched_new({
+                /*.max_nodes  =*/ max_nodes,
+                /*.parallel   =*/ false,
+                /*.op_offload =*/ cparams.op_offload,
+            });
+            apply_moe_alias();
+            llama_moe_cache_drop_estimates_fork();
+            ub_fitted = nullptr;
+            sched_need_reserve = true;
+            sched_reserve();
+            return;
+        }
             sched_reserve();
             return;
         }
