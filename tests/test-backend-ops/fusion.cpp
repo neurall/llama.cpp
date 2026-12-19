@@ -5542,6 +5542,58 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 32,   8, 1));
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,   1, 1, false, 4));
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,  64, 1, false, 4));
+
+    // fork cases (moved from the file their hunk landed in)
+    // a classless expert pool (no size classes): can the expert kernels read a view whose nb[2] is one unit of about 4 KiB, smaller than an expert, with unit offsets as ids (and the table)
+    for (ggml_type type_a : {GGML_TYPE_IQ3_S, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, GGML_TYPE_F16,
+                              GGML_TYPE_Q6_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_Q2_0}) {   // the second row: the other types of OLMoE and Qwen3.8 IQ3_S experts
+        for (bool b : {true, false}) {
+            for (int64_t n : {1, 8, 512}) {
+                for (bool with_table : {false, true}) {
+                    if (with_table && n == 1) {
+                        continue;
+                    }
+                    test_cases.emplace_back(new test_mul_mat_id_unit(type_a, 8, 2, b, 256, 512, n, with_table, 4096/(int64_t) ggml_type_size(type_a)));
+                }
+            }
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048, 1));
+    for (int64_t nt : { 1, 2, 3, 8 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
+    for (int64_t nt : { 1, 2, 3, 4, 5 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt)); }
+    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
+    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, false, true)); }
+    test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true));
+    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true, false, true)); }
+    test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true, true));
+    for (int64_t S : { 4096, 524288 }) { test_cases.emplace_back(new test_multimove_fork(S, 4)); }
+    test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 0));   // fork: shared-expert down folded into the gated add (Qwen4: 512 -> 2048)
+    test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 8));
+    test_cases.emplace_back(new test_gated_add_down_fork(2048, 1024, 512, 0));
+    test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 256, 0));   // 8 blocks a row: not folded, the unfused path
+    for (int64_t T : { 2, 3, 4, 5 }) {   // a draft's verify call (5: not folded)
+        test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 0, T));
+        test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 8, T));
+    }
+    for (int nt : {1, 2, 5}) {   // fork: weighted sum deferred into the gated add (Qwen4: 8 experts of 2048)
+        test_cases.emplace_back(new test_wr_gated_add_fork(2048, 2048, 8, nt));
+    }
+    for (int64_t n_new : {1, 3}) {   // fork: indexer pool mean (Qwen4: 128 x 4)
+        test_cases.emplace_back(new test_pool_mean_fork(128, 4, n_new, 512, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_pool_mean_fork(128, 4, n_new, 512, GGML_TYPE_F32));
+    }
+    for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
+    test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
+    for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_GELU, GGML_UNARY_OP_TANH, GGML_UNARY_OP_RELU, GGML_UNARY_OP_SOFTPLUS }) {
+        test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 1, op, true));
+    }
+    test_cases.emplace_back(new test_gated_add_fork(512, 1024, 3, 4, GGML_UNARY_OP_SIGMOID, true));
+    test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 8, GGML_UNARY_OP_SILU, false));
+    test_cases.emplace_back(new test_gated_add_fork(512, 1000, 1, 1, GGML_UNARY_OP_SIGMOID, false));
+    for (ggml_type tw : { GGML_TYPE_F16, GGML_TYPE_BF16 }) {
+        for (int64_t nt : { 1, 2 }) { test_cases.emplace_back(new test_gated_add_fork(2560, 2560, nt, 1, GGML_UNARY_OP_SIGMOID, true, tw)); }
+    }
+    test_cases.emplace_back(new test_hc_mix_inject_fork(128, 4, 2));
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)

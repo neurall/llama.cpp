@@ -4607,42 +4607,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     for (int64_t n_tokens : {1, 256, 336, 512, 513, 1024, 2048}) {
         test_cases.emplace_back(new test_dsv4_hc_comb(n_tokens, 20));
     }
-
-    for (int64_t nt : { 1, 2, 3, 8 }) { test_cases.emplace_back(new test_hc_mix_fork(640, 4, nt)); }
-    for (int64_t nt : { 1, 2, 3, 4, 5 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt)); }
-    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true)); }
-    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, false, true)); }
-    test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true));
-    for (int64_t nt : { 1, 2, 4 }) { test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, nt, true, false, true)); }
-    test_cases.emplace_back(new test_hc_mix_inject_fork(2048, 4, 2, true, true, true));
-    for (int64_t S : { 4096, 524288 }) { test_cases.emplace_back(new test_multimove_fork(S, 4)); }
-    test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 0));   // fork: shared-expert down folded into the gated add (Qwen4: 512 -> 2048)
-    test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 8));
-    test_cases.emplace_back(new test_gated_add_down_fork(2048, 1024, 512, 0));
-    test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 256, 0));   // 8 blocks a row: not folded, the unfused path
-    for (int64_t T : { 2, 3, 4, 5 }) {   // a draft's verify call (5: not folded)
-        test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 0, T));
-        test_cases.emplace_back(new test_gated_add_down_fork(2048, 2048, 512, 8, T));
-    }
-    for (int nt : {1, 2, 5}) {   // fork: weighted sum deferred into the gated add (Qwen4: 8 experts of 2048)
-        test_cases.emplace_back(new test_wr_gated_add_fork(2048, 2048, 8, nt));
-    }
-    for (int64_t n_new : {1, 3}) {   // fork: indexer pool mean (Qwen4: 128 x 4)
-        test_cases.emplace_back(new test_pool_mean_fork(128, 4, n_new, 512, GGML_TYPE_F16));
-        test_cases.emplace_back(new test_pool_mean_fork(128, 4, n_new, 512, GGML_TYPE_F32));
-    }
-    for (int64_t nt : { 1, 2, 3, 4, 8 }) { test_cases.emplace_back(new test_gated_add_fork(2048, 2048, nt)); }
-    test_cases.emplace_back(new test_gated_add_fork(100, 300, 2));
-    for (ggml_unary_op op : { GGML_UNARY_OP_SILU, GGML_UNARY_OP_GELU, GGML_UNARY_OP_TANH, GGML_UNARY_OP_RELU, GGML_UNARY_OP_SOFTPLUS }) {
-        test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 1, op, true));
-    }
-    test_cases.emplace_back(new test_gated_add_fork(512, 1024, 3, 4, GGML_UNARY_OP_SIGMOID, true));
-    test_cases.emplace_back(new test_gated_add_fork(512, 1024, 2, 8, GGML_UNARY_OP_SILU, false));
-    test_cases.emplace_back(new test_gated_add_fork(512, 1000, 1, 1, GGML_UNARY_OP_SIGMOID, false));
-    for (ggml_type tw : { GGML_TYPE_F16, GGML_TYPE_BF16 }) {
-        for (int64_t nt : { 1, 2 }) { test_cases.emplace_back(new test_gated_add_fork(2560, 2560, nt, 1, GGML_UNARY_OP_SIGMOID, true, tw)); }
-    }
-    test_cases.emplace_back(new test_hc_mix_inject_fork(128, 4, 2));
     test_cases.emplace_back(new test_dsv4_hc_pre(1, 4, 1));
     test_cases.emplace_back(new test_dsv4_hc_pre(31, 4, 17));
     test_cases.emplace_back(new test_dsv4_hc_pre(128, 4, 257));
@@ -5766,6 +5730,55 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_falcon(1));
     test_cases.emplace_back(new test_falcon(2));
 #endif
+
+    // fork cases (moved from the file their hunk landed in)
+    // GLU feeding a batched matmul (the MMQ activation quantization fusion)
+    for (ggml_glu_op glu_op : { GGML_GLU_OP_SWIGLU, GGML_GLU_OP_GEGLU }) {
+        for (ggml_type type : { GGML_TYPE_Q4_0, GGML_TYPE_Q2_K, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ1_S, GGML_TYPE_IQ2_S, GGML_TYPE_IQ4_NL }) {
+            for (auto layout : {
+                test_glu_mul_mat::LAYOUT_PACKED,
+                test_glu_mul_mat::LAYOUT_PACKED_SWAPPED,
+                test_glu_mul_mat::LAYOUT_SPLIT,
+                test_glu_mul_mat::LAYOUT_SPLIT_STRIDED_UP,
+                test_glu_mul_mat::LAYOUT_NONADJACENT}) {
+                for (int64_t n : { 1, 4, 65 }) {
+                    test_cases.emplace_back(new test_glu_mul_mat(glu_op, type, 768, 128, n, layout));
+                }
+            }
+            test_cases.emplace_back(new test_glu_mul_mat(glu_op, type, 768, 128, 4,  test_glu_mul_mat::LAYOUT_SPLIT, true));
+            test_cases.emplace_back(new test_glu_mul_mat(glu_op, type, 768, 128, 65, test_glu_mul_mat::LAYOUT_SPLIT, true));
+        }
+    }
+    // GLU feeding a MUL_MAT_ID down projection (the routed MoE path)
+    for (ggml_type type : { GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL }) {
+        for (int64_t n_tokens : { 1, 4, 65, 2048 }) {
+            test_cases.emplace_back(new test_swiglu_mul_mat_id(type, 640, 128, 8, 4, n_tokens));
+        }
+    }
+    for (ggml_type type : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ2_S }) {
+        for (int64_t n_tokens : { 4, 65 }) {
+            test_cases.emplace_back(new test_swiglu_mul_mat_id(type, 2560, 64, 8, 4, n_tokens));
+        }
+    }
+    for (int64_t n_tokens : { 65, 128, 512 }) {
+        test_cases.emplace_back(new test_swiglu_mul_mat_id_reuse(n_tokens));
+    }
+    // Broadcast activations and inputs produced after the GLU.
+    test_cases.emplace_back(new test_glu_mul_mat(GGML_GLU_OP_SWIGLU, GGML_TYPE_Q4_0, 640, 0, 65, test_glu_mul_mat::LAYOUT_SPLIT));
+    test_cases.emplace_back(new test_swiglu_mul_mat_id(GGML_TYPE_Q4_0, 640, 0, 8, 4, 65));
+    for (ggml_type type : { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL }) {
+        for (int64_t broadcast : { 2, 4 }) {
+            test_cases.emplace_back(new test_swiglu_mul_mat_id(type, 640, 128, 8, 4, 65, broadcast));
+        }
+        for (auto order : { test_swiglu_mul_mat_id::LATE_IDS, test_swiglu_mul_mat_id::LATE_IDS_VIEW,
+                            test_swiglu_mul_mat_id::LATE_WEIGHT, test_swiglu_mul_mat_id::LATE_WEIGHT_VIEW,
+                            test_swiglu_mul_mat_id::READY_IDS_VIEW, test_swiglu_mul_mat_id::READY_WEIGHT_VIEW,
+                            test_swiglu_mul_mat_id::OVERWRITE_IDS, test_swiglu_mul_mat_id::OVERWRITE_IDS_VIEW,
+                            test_swiglu_mul_mat_id::OVERWRITE_WEIGHT, test_swiglu_mul_mat_id::OVERWRITE_WEIGHT_VIEW,
+                            test_swiglu_mul_mat_id::WRITE_OTHER_IDS }) {
+            test_cases.emplace_back(new test_swiglu_mul_mat_id(type, 640, 128, 8, 4, 65, 1, order));
+        }
+    }
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)

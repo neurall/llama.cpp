@@ -1708,20 +1708,6 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
             test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 8, 2, false, 64, n, 256, 96, false, false, 0, false, 4*(int64_t) ggml_type_size(type_a)));
         }
     }
-    // a classless expert pool (no size classes): can the expert kernels read a view whose nb[2] is one unit of about 4 KiB, smaller than an expert, with unit offsets as ids (and the table)
-    for (ggml_type type_a : {GGML_TYPE_IQ3_S, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, GGML_TYPE_F16,
-                              GGML_TYPE_Q6_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_Q2_0}) {   // the second row: the other types of OLMoE and Qwen3.8 IQ3_S experts
-        for (bool b : {true, false}) {
-            for (int64_t n : {1, 8, 512}) {
-                for (bool with_table : {false, true}) {
-                    if (with_table && n == 1) {
-                        continue;
-                    }
-                    test_cases.emplace_back(new test_mul_mat_id_unit(type_a, 8, 2, b, 256, 512, n, with_table, 4096/(int64_t) ggml_type_size(type_a)));
-                }
-            }
-        }
-    }
 
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_0, GGML_TYPE_F32, 576, 512, 576, {1,1}, {1,1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_0, GGML_TYPE_F32, 1, 2048, 8192, {1,  1}, {1, 1}));
@@ -1916,7 +1902,6 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         }
     }
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048));
-    test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048, 1));
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
 
     // skipped slots (negative ids)
