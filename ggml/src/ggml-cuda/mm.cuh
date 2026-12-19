@@ -5,7 +5,7 @@
 struct ggml_cuda_ew_epi;   // fork: ew-epi-fork.cuh (only its users need the layout)
 
 struct ggml_cuda_mm_fusion_args_host {
-    const ggml_tensor * x_bias = nullptr;
+    const ggml_tensor * x_bias = nullptr; // F32, or BF16 for a BF16 result in MMVQ and MMVF without ids (e.g. the residual)
     const ggml_tensor * gate = nullptr;
     const ggml_tensor * gate_bias = nullptr;
     const ggml_tensor * x_scale = nullptr;
@@ -35,6 +35,7 @@ struct ggml_cuda_mm_fusion_args_device {
     uint32_t shared_stride_col_dst = 0;
     void * q8_out = nullptr;       // fork: see the host struct
     unsigned * q8_cnt = nullptr;
+    ggml_type x_bias_type = GGML_TYPE_F32;
 };
 void ggml_cuda_op_mul_mat(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 bool ggml_cuda_mul_mat_id_needs_sync(const ggml_tensor * dst, int cc);
