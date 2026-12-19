@@ -1,3 +1,6 @@
+#include "llama-kpool-side-fork.h"
+uint32_t llama_graph_reserve_tokens_fork();   // llama-context.cpp (no header edit)
+#include "ggml-fork.h"
 #include "models.h"
 #include "lm-half-fork.h"
 #include "../llama-dsplit-fork.h"
@@ -647,6 +650,33 @@ public:
 
     void set_input(const llama_ubatch * ubatch) override {
         mctx->set_input_kpool(pool_idxs, pool_pos, pool_mask, tail_idxs, ubatch, kpool);
+        // fork: the pooled keys live in the cache rows; only the pools this ubatch completes (or every pool after a layout change) are pooled again
+        const auto & sd = llama_kv_kpool_side_fork();
+        const int64_t n_pool = pool_idxs->ne[1];
+        const uint32_t planes = (uint32_t) (pool_pos->ne[0] / n_pool);
+        std::vector<int32_t> first_data(n_pool, 0);
+        std::copy(sd.first.begin(), sd.first.end(), first_data.begin());
+        const std::vector<int32_t> nl = kpool_new_list(sd.touched, all);
+        GGML_ASSERT((int64_t) nl.size() <= n_new && "more pools to pool than the graph has room for");
+        std::vector<int32_t> ni(kpool*n_new), np(planes*n_new, 0);
+        std::vector<int64_t> nr(n_new);
+        for (int64_t j = 0; j < n_new; ++j) {
+            if (j < (int64_t) nl.size() || !nl.empty()) {   // padding repeats the first new pool: the same value into the same row
+                const int32_t k = nl[j < (int64_t) nl.size() ? j : 0];
+                for (uint32_t m = 0; m < kpool; ++m) { ni[j*kpool + m] = sd.idxs[k*kpool + m]; }
+                nr[j] = sd.first[k];
+                for (uint32_t pl = 0; pl < planes; ++pl) { np[pl*n_new + j] = sd.pos[pl*n_pool + k]; }
+            } else {   // no pool completes: a cell of this ubatch takes the write (its slot is pooled again when its pool completes)
+                for (uint32_t m = 0; m < kpool; ++m) { ni[j*kpool + m] = sd.tok_cell; }
+                nr[j] = sd.tok_cell;
+            }
+        }
+        auto put = [](ggml_tensor * t, const void * d) { if (t->buffer) { ggml_backend_tensor_set(t, d, 0, ggml_nbytes(t)); } };   // a graph that does not read it has no buffer for it
+        put(pool_first, first_data.data());
+        put(new_idxs, ni.data());
+        put(new_rep,  nr.data());
+        put(new_pos,  np.data());
+        if (all) { epoch_seen = epoch; }
     }
 
     bool can_reuse(const llm_graph_params & params) override {
@@ -655,6 +685,9 @@ public:
         bool res = true;
         res &= pool_idxs->ne[1] == n_pool(mctx, params.cparams.n_seq_max, kpool);
         res &= tail_idxs->ne[1] == params.ubatch.n_tokens;
+        const bool want_all = llama_kv_kpool_epoch_fork().load() != epoch_seen;
+        res &= want_all == all && n_new == n_new_of(want_all, pool_idxs->ne[1], params.ubatch.n_tokens, params.cparams.n_seq_max, kpool);
+        if (res) { epoch = llama_kv_kpool_epoch_fork().load(); }
         return res;
     }
 
@@ -662,11 +695,24 @@ public:
     static int64_t n_pool(const llama_kv_cache_context * mctx, uint32_t n_seq_max, uint32_t kpool) {
         return mctx->get_n_kv()/kpool + n_seq_max;
     }
+    // the new-pool list: every pool after a layout change, else the most a ubatch can complete (n_tokens / kpool + one per sequence)
+    static int64_t n_new_of(bool all, int64_t n_pool, uint32_t n_tokens, uint32_t n_seq_max, uint32_t kpool) {
+        return all ? n_pool : std::min<int64_t>(n_pool, n_tokens/kpool + n_seq_max);
+    }
 
-    ggml_tensor * pool_idxs = nullptr; // I32 [kpool, n_pool]
-    ggml_tensor * pool_pos  = nullptr; // I32 [n_pool*n_pos_per_embd]
-    ggml_tensor * pool_mask = nullptr; // F16 [n_pool, n_tokens]
-    ggml_tensor * tail_idxs = nullptr; // I32 [kpool, n_tokens]
+    ggml_tensor * pool_idxs  = nullptr; // I32 [kpool, n_pool]
+    ggml_tensor * pool_pos   = nullptr; // I32 [n_pool*n_pos_per_embd]
+    ggml_tensor * pool_mask  = nullptr; // F16 [n_pool, n_tokens]
+    ggml_tensor * tail_idxs  = nullptr; // I32 [kpool, n_tokens]
+    ggml_tensor * pool_first = nullptr; // I32 [n_pool]           the cell whose row holds each pool's pooled key
+    ggml_tensor * new_idxs   = nullptr; // I32 [kpool, n_new]     members of the pools to pool this ubatch
+    ggml_tensor * new_rep    = nullptr; // I64 [n_new]            the row each new pooled key goes to
+    ggml_tensor * new_pos    = nullptr; // I32 [n_new*n_pos_per_embd]
+
+    int64_t  n_new      = 1;
+    bool     all        = false;   // this graph pools every pool (a layout change since the last such graph)
+    uint32_t epoch      = 0;       // the layout epoch this graph was built or reused at
+    static inline uint32_t epoch_seen = 0;   // the epoch the last all-pools graph covered
 
     const llama_kv_cache_context * mctx;
     const uint32_t kpool;
@@ -680,16 +726,28 @@ llama_model_hy_v4_flash::llm_graph_input_pool * llama_model_hy_v4_flash::graph::
     const int64_t  n_pool = llm_graph_input_pool::n_pool(mctx_lid, cparams.n_seq_max, kpool);
 
     auto inp = std::make_unique<llm_graph_input_pool>(mctx_lid, kpool);
+    inp->epoch = llama_kv_kpool_epoch_fork().load();
+    // a reservation sizes the steady pass (the pools a pass of its size completes): an all-pools graph follows a layout change only, and grows the buffer then
+    inp->all   = inp->epoch != llm_graph_input_pool::epoch_seen && llama_graph_reserve_tokens_fork() == 0;
+    inp->n_new = llm_graph_input_pool::n_new_of(inp->all, n_pool, n_tokens, cparams.n_seq_max, kpool);
 
-    inp->pool_idxs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, n_pool);
-    inp->pool_pos  = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_pool*hparams.n_pos_per_embd());
-    inp->pool_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_pool, n_tokens);
-    inp->tail_idxs = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, n_tokens);
+    inp->pool_idxs  = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, n_pool);
+    inp->pool_pos   = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_pool*hparams.n_pos_per_embd());
+    inp->pool_mask  = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_pool, n_tokens);
+    inp->tail_idxs  = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, n_tokens);
+    inp->pool_first = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_pool);
+    inp->new_idxs   = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, inp->n_new);
+    inp->new_rep    = ggml_new_tensor_1d(ctx0, GGML_TYPE_I64, inp->n_new);
+    inp->new_pos    = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, inp->n_new*hparams.n_pos_per_embd());
 
     ggml_set_input(inp->pool_idxs);
     ggml_set_input(inp->pool_pos);
     ggml_set_input(inp->pool_mask);
     ggml_set_input(inp->tail_idxs);
+    ggml_set_input(inp->pool_first);
+    ggml_set_input(inp->new_idxs);
+    ggml_set_input(inp->new_rep);
+    ggml_set_input(inp->new_pos);
 
     return (llm_graph_input_pool *) res->add_input(std::move(inp));
 }
@@ -752,42 +810,50 @@ ggml_tensor * llama_model_hy_v4_flash::graph::build_pool_select(
     ggml_tensor * ig = build_lora_mm(layer.indexer_kpool_gate, ik);
     cb(ig, "indexer_gate", il);
 
-    ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, iv, ig, 0), 2*n_idx, 1, n_tokens);
+    // the row: value | gate | the pooled key of the pool this cell starts (zero until that pool is complete and pooled)
+    ggml_tensor * pz = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_idx, n_tokens), 0.0f);
+    ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, ggml_concat(ctx0, iv, ig, 0), pz, 0), 3*n_idx, 1, n_tokens);
     ggml_build_forward_expand(gf, mctx_lid->cpy_k(ctx0, packed, inp_dsa->get_k_idxs_lid(), il));
 
-    // the members of every pool, from the cache this ubatch just wrote to
     ggml_tensor * k_lid = mctx_lid->get_k(ctx0, il);
-    GGML_ASSERT(k_lid->ne[0] == 2*n_idx && k_lid->ne[1] == 1 && k_lid->ne[2] == n_kv && k_lid->ne[3] == 1);
-    k_lid = ggml_view_2d(ctx0, k_lid, 2*n_idx, n_kv, k_lid->nb[2], 0);
+    GGML_ASSERT(k_lid->ne[0] == 3*n_idx && k_lid->ne[1] == 1 && k_lid->ne[2] == n_kv && k_lid->ne[3] == 1);
+    ggml_tensor * k_vg   = ggml_view_2d(ctx0, k_lid, 2*n_idx, n_kv, k_lid->nb[2], 0);
+    ggml_tensor * k_pool = ggml_view_2d(ctx0, k_lid, n_idx, n_kv, k_lid->nb[2], ggml_row_size(k_lid->type, 2*n_idx));
 
-    ggml_tensor * rows = ggml_get_rows(ctx0, k_lid, ggml_reshape_1d(ctx0, inp_pool->pool_idxs, kpool*n_pool));
-    rows = ggml_reshape_3d(ctx0, rows, 2*n_idx, kpool, n_pool);
+    // fork: only the pools this ubatch completes are pooled (or every pool after a layout change), from the cache this ubatch just wrote to; their
+    // pooled keys go to the row of each pool's first member, and the indexer reads every pool's key from those rows in place
+    const int64_t n_new = inp_pool->n_new;
+    ggml_tensor * rows = ggml_get_rows(ctx0, k_vg, ggml_reshape_1d(ctx0, inp_pool->new_idxs, kpool*n_new));
+    rows = ggml_reshape_3d(ctx0, rows, 2*n_idx, kpool, n_new);
 
-    ggml_tensor * pv = ggml_view_3d(ctx0, rows, n_idx, kpool, n_pool, rows->nb[1], rows->nb[2], 0);
-    ggml_tensor * pg = ggml_view_3d(ctx0, rows, n_idx, kpool, n_pool, rows->nb[1], rows->nb[2],
+    ggml_tensor * pv = ggml_view_3d(ctx0, rows, n_idx, kpool, n_new, rows->nb[1], rows->nb[2], 0);
+    ggml_tensor * pg = ggml_view_3d(ctx0, rows, n_idx, kpool, n_new, rows->nb[1], rows->nb[2],
             ggml_row_size(rows->type, n_idx));
 
     // per channel softmax over the members of the gate plus the member's position bias, then the weighted sum of the values
     ggml_tensor * logits = ggml_add(ctx0, pg, layer.indexer_kpool_ape);
-    logits = ggml_cont(ctx0, ggml_permute(ctx0, logits, 1, 0, 2, 3)); // [kpool, n_idx, n_pool]
+    logits = ggml_cont(ctx0, ggml_permute(ctx0, logits, 1, 0, 2, 3)); // [kpool, n_idx, n_new]
     // fold the pool axis into rows: soft_max maps ne[2] to a CUDA gridDim.y that caps at 65535
-    ggml_tensor * probs = ggml_soft_max(ctx0, ggml_reshape_2d(ctx0, logits, kpool, n_idx*n_pool));
-    probs = ggml_reshape_3d(ctx0, probs, kpool, n_idx, n_pool);
+    ggml_tensor * probs = ggml_soft_max(ctx0, ggml_reshape_2d(ctx0, logits, kpool, n_idx*n_new));
+    probs = ggml_reshape_3d(ctx0, probs, kpool, n_idx, n_new);
 
     pv = ggml_cont(ctx0, ggml_permute(ctx0, pv, 1, 0, 2, 3));
-    ggml_tensor * pooled = ggml_sum_rows(ctx0, ggml_mul(ctx0, probs, pv)); // [1, n_idx, n_pool]
-    pooled = ggml_reshape_2d(ctx0, pooled, n_idx, n_pool);
+    ggml_tensor * pooled = ggml_sum_rows(ctx0, ggml_mul(ctx0, probs, pv)); // [1, n_idx, n_new]
+    pooled = ggml_reshape_2d(ctx0, pooled, n_idx, n_new);
 
     // the pooled key is normed, then rotated at the position of its first member
     pooled = build_norm(pooled, layer.indexer_comp_norm, nullptr, LLM_NORM_RMS, il);
-    pooled = build_indexer_rope(ggml_reshape_3d(ctx0, pooled, n_idx, 1, n_pool), inp_pool->pool_pos, n_idx, freq_base, il);
+    pooled = build_indexer_rope(ggml_reshape_3d(ctx0, pooled, n_idx, 1, n_new), inp_pool->new_pos, n_idx, freq_base, il);
+    pooled = ggml_reshape_2d(ctx0, pooled, n_idx, n_new);
     cb(pooled, "indexer_pool_k", il);
+    ggml_tensor * written = ggml_set_rows(ctx0, k_pool, pooled, inp_pool->new_rep);
+    ggml_build_forward_expand(gf, written);
 
     ggml_tensor * weights = build_lora_mm(layer.indexer_proj, cur);
     weights = ggml_scale(ctx0, weights, 1.0f / sqrtf(float(n_idx * n_idx_head)));
     cb(weights, "indexer_weights", il);
 
-    ggml_tensor * score = ggml_lightning_indexer(ctx0, iq, pooled, weights, inp_pool->pool_mask);
+    ggml_tensor * score = ggml_lightning_indexer_rows(ctx0, iq, written, weights, inp_pool->pool_mask, inp_pool->pool_first);
     cb(score, "indexer_score", il);
 
     // the token's own pool is always kept, so it does not take a pick

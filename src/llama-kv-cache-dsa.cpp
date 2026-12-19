@@ -1,3 +1,4 @@
+#include "llama-kpool-side-fork.h"
 #include "llama-kv-cache-dsa.h"
 
 #include "llama-impl.h"
@@ -47,8 +48,9 @@ llama_kv_cache_dsa::llama_kv_cache_dsa(
 
     // a pooled indexer (hy_v4_flash) caches the value and the gate of each token, the pooled key is built from them in the graph
     // the cached rows carry no position, the pooled key is rotated in the graph, so a K-shift must leave them alone
+    // fork: a third part per row holds the pooled key of the pool this cell starts (written once the pool is complete), so a pass pools only new pools
     if (model.hparams.indexer_kpool > 0) {
-        hparams_lid.n_embd_head_k_full *= 2;
+        hparams_lid.n_embd_head_k_full *= 3;
         std::fill(hparams_lid.rope_pattern.begin(), hparams_lid.rope_pattern.end(), 0);
     }
 
@@ -64,12 +66,15 @@ llama_kv_cache_dsa::llama_kv_cache_dsa(
 }
 
 void llama_kv_cache_dsa::clear(bool data) {
+    llama_kv_kpool_epoch_fork()++;
     kv_mla->clear(data);
     kv_lid->clear(data);
 }
 
 bool llama_kv_cache_dsa::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
     bool res = true;
+    // fork: a removal that leaves cells behind it regroups the later pools (a tail removal only drops pools); pooled keys cached in the rows are then stale
+    if (p1 >= 0 && (seq_id < 0 || p1 <= kv_lid->seq_pos_max(seq_id))) { llama_kv_kpool_epoch_fork()++; }
 
     res = res & kv_mla->seq_rm(seq_id, p0, p1);
     res = res & kv_lid->seq_rm(seq_id, p0, p1);
@@ -78,6 +83,7 @@ bool llama_kv_cache_dsa::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1)
 }
 
 void llama_kv_cache_dsa::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) {
+    llama_kv_kpool_epoch_fork()++;   // fork: the destination's pools may group cells differently
     kv_mla->seq_cp(seq_id_src, seq_id_dst, p0, p1);
     kv_lid->seq_cp(seq_id_src, seq_id_dst, p0, p1);
 }
@@ -88,11 +94,13 @@ void llama_kv_cache_dsa::seq_keep(llama_seq_id seq_id) {
 }
 
 void llama_kv_cache_dsa::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
+    llama_kv_kpool_epoch_fork()++;   // fork: pooled keys are rotated at their first member's position
     kv_mla->seq_add(seq_id, p0, p1, shift);
     kv_lid->seq_add(seq_id, p0, p1, shift);
 }
 
 void llama_kv_cache_dsa::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, int d) {
+    llama_kv_kpool_epoch_fork()++;
     kv_mla->seq_div(seq_id, p0, p1, d);
     kv_lid->seq_div(seq_id, p0, p1, d);
 }
@@ -177,6 +185,7 @@ void llama_kv_cache_dsa::state_write(llama_io_write_i & io, llama_seq_id seq_id,
 }
 
 void llama_kv_cache_dsa::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    llama_kv_kpool_epoch_fork()++;
     kv_mla->state_read(io, seq_id, flags);
 
     try {

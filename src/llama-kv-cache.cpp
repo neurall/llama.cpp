@@ -1,3 +1,4 @@
+#include "llama-kpool-side-fork.h"
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "llama-kv-cache.h"
 #include "llama-fork.h"   // fork API
@@ -2877,10 +2878,36 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
         }
     }
 
-    ggml_backend_tensor_set(pool_idxs, pool_idxs_data.data(), 0, ggml_nbytes(pool_idxs));
-    ggml_backend_tensor_set(pool_pos,  pool_pos_data.data(),  0, ggml_nbytes(pool_pos));
-    ggml_backend_tensor_set(pool_mask, pool_mask_data.data(), 0, ggml_nbytes(pool_mask));
-    ggml_backend_tensor_set(tail_idxs, tail_idxs_data.data(), 0, ggml_nbytes(tail_idxs));
+    // fork: a graph that reads pooled keys from the cache (hy_v4_flash) leaves some of these inputs unused, without a buffer
+    auto put = [](ggml_tensor * t, const void * d) { if (t->buffer) { ggml_backend_tensor_set(t, d, 0, ggml_nbytes(t)); } };
+    put(pool_idxs, pool_idxs_data.data());
+    put(pool_pos,  pool_pos_data.data());
+    put(pool_mask, pool_mask_data.data());
+    put(tail_idxs, tail_idxs_data.data());
+
+    // fork: what a model that keeps its pooled keys in the cache needs to pool only the new pools (hy_v4_flash): each pool's members, first cell and
+    // positions, whether it holds a token of this ubatch (a pool is complete once its last member is written, so it is pooled in that ubatch), and a
+    // cell of this ubatch whose pooled slot a padding entry may write
+    auto & sd = llama_kv_kpool_side_fork();
+    sd.idxs = idxs; sd.first = first; sd.pos = pool_pos_data; sd.n_pool = n_pool; sd.kpool = kpool;
+    sd.touched.assign(first.size(), 0);
+    {
+        std::vector<uint8_t> in_ub(n_kv, 0);
+        for (uint32_t c : sinfo.idxs[0]) { if (c < n_kv) { in_ub[c] = 1; } }
+        for (size_t k = 0; k < first.size(); ++k) {
+            for (uint32_t m = 0; m < kpool; ++m) { if (in_ub[idxs[k*kpool + m]]) { sd.touched[k] = 1; break; } }
+        }
+    }
+    sd.tok_cell = sinfo.idxs[0].empty() ? 0 : (int32_t) sinfo.idxs[0][0];
+}
+
+llama_kv_kpool_side & llama_kv_kpool_side_fork() {
+    static thread_local llama_kv_kpool_side sd;
+    return sd;
+}
+std::atomic<uint32_t> & llama_kv_kpool_epoch_fork() {
+    static std::atomic<uint32_t> e { 1 };
+    return e;
 }
 
 bool llama_kv_cache::has_cell_ext() const {

@@ -2162,7 +2162,6 @@ static int test_graph_size(const std::string & arch_filter, const size_t seed, c
             // known per-cell parts of an architecture's own graph (measured 2026-12-19 on these test models, rounded up by 5%): a value above its record fails
             // too, so a regression in a known architecture is caught as well as a new one
             static const std::map<llm_arch, std::pair<double, const char *>> known = {
-                { LLM_ARCH_HY_V4_FLASH, { 1620, "the compressor pools every cell's K/V on every pass" } },
                 { LLM_ARCH_T5,          {  468, "without flash attention: the V cache copied transposed and the position bias over every cell" } },
             };
             const auto kn = known.find(arch);
