@@ -1480,6 +1480,7 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
 
     int kq_mode = 0;  // 0: f16 Q·K, 1: int8, 2: int4 emulated on int8, 3: s4, 4: e4m3 (ggml_cuda_flash_attn_ext_mma_f16_case)
     int path    = 0;   // 0: native (K/V read as they are), 1: K/V converted to f16 first, 2: CPU
+    bool by_size = false;   // path 1 chosen because it is the faster one at this batch, not for want of a kernel
     const char * family = "cpu";
     switch (kernel) {
         case BEST_FATTN_KERNEL_NONE:
@@ -1491,6 +1492,9 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
                 kq_mode = Q->ne[0] % 32 == 0 ? ggml_cuda_fattn_kq_mode_fork(K->type, cc) : 0;
             } else if (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) {
                 path = 1;
+                // the kernel could read these blocks, but past one column tile a single f16 conversion is faster (ggml_cuda_flash_attn_ext_mma_quant_ok_fork)
+                by_size = ggml_cuda_fattn_mma_quant_fork && turing_mma_available(cc) && ggml_cuda_fattn_mma_quant_heads_fork(K->ne[0], V->ne[0]) &&
+                    ggml_cuda_fattn_mma_quant_pair_fork(K->type, V->type);
             }
             break;
         case BEST_FATTN_KERNEL_VEC:
@@ -1523,7 +1527,7 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
     if (path == 2) {
         how = "no CUDA kernel, the op runs on the CPU";
     } else if (path == 1) {
-        how = "K/V converted to f16 first";
+        how = by_size ? "K/V converted to f16 once, faster than block reads at this batch" : "K/V converted to f16 first";
     } else if (!quant_kv) {
         how = "f16 K/V";
     } else if (kernel != BEST_FATTN_KERNEL_MMA_F16) {
@@ -1534,7 +1538,7 @@ static void ggml_cuda_fattn_log_kernel_fork(const int device, const ggml_tensor 
               kq_mode == 2 ? "quantized blocks read in the kernel, int8 QK on, int4 emulated" :
               kq_mode == 1 ? "quantized blocks read in the kernel, int8 QK on" : "quantized blocks read in the kernel, int8 QK off";
     }
-    if (quant_kv && path != 0) {
+    if (quant_kv && path != 0 && !by_size) {
         GGML_LOG_WARN("fattn kernel: K=%s V=%s hs=%lld/%lld gqa=%lld tokens=%s -> %s (%s) - SLOW path for quantized K/V\n", ggml_type_name(K->type), ggml_type_name(V->type),
             (long long) K->ne[0], (long long) V->ne[0], (long long) gqa, tokname[tokcls], family, how);
     } else {
