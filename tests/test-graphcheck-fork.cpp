@@ -113,6 +113,9 @@ int main() {
     CHECK(!llama_graph_jump_fork(8201 * MiB, 16384,  2100 * MiB, 3776),  "a clean pass of 3776 tokens");
     CHECK(!llama_graph_jump_fork(8201 * MiB, 16384,   600 * MiB, 512),   "a small pass with its fixed part");
     CHECK(!llama_graph_jump_fork(0, 0, 58347 * MiB, 16384),              "no first reserve: no verdict");
+    // Llama 4 dense split, CUDA0, 2026-12-19: a 13 GB fixed part plus 1.25 MB a token, one straight line, no tensor living too long
+    CHECK(!llama_graph_jump_fork(33831 * MiB, 16384, 14048 * MiB, 512),  "Llama 4's 512-token probe on its fixed part");
+    CHECK(!llama_graph_jump_fork(33831 * MiB, 16384, 14686 * MiB, 1024), "Llama 4's 1024-token probe");
 
     if (g_fails) {
         fprintf(stderr, "test-graphcheck-fork: %d failed\n", g_fails);
