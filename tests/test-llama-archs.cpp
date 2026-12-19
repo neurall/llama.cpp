@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <random>
 #include <regex>
@@ -2103,6 +2104,105 @@ static int test_kv_shift(const std::string & arch_filter, const size_t seed, con
 
 // LLAMA4 reads the per-layer RoPE pattern from the GGUF: all-RoPE layouts (BOOL array as written by the converter,
 // scalar UINT32 as written by llama-model-saver) must differ from the default "every 4th layer is NoPE", and the two encodings must agree
+// fork: no architecture may size its compute graph by the context. Llama 4 reserved 64.5 GB for a 16384-token pass and a 67.5 GB host KV buffer at its
+// 10M-token context, Clef-2 asked 27 GB for 324 tokens (2026-12-19): each new architecture found a new place. The same 8-token graph is reserved at a small
+// and a large context; the compute buffers may grow only by what attention needs per cell (the mask and, without flash attention, KQ), never by a tensor
+// as wide as the hidden state per cell.
+static size_t graph_compute_bytes(llama_context * lctx) {
+    size_t b = 0;
+    for (const auto & [buft, mb] : llama_get_memory_breakdown(lctx)) { b += mb.compute; }
+    return b;
+}
+
+static int test_graph_size(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; };
+    user_data_t ud { nullptr, nullptr, verbosity };
+    llama_log_get(&ud.cb, &ud.ud);
+    llama_log_set([](ggml_log_level level, const char * text, void * p) {
+        const user_data_t * u = (const user_data_t *) p;
+        if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
+    }, &ud);
+
+    // growth per cell g(t) at two pass sizes: g = c + t * a, where a is attention's per-token-per-cell work (mask, KQ, a sparse indexer's scores: legit)
+    // and c a part sized by the cells alone (a tensor as wide as the context): c must stay near 0
+    const uint32_t t_lo = 8, t_hi = 32, c_small = 256, c_big = 8192;
+    int n_fail = 0, n_ok = 0, n_skip = 0;
+    for (const llm_arch & arch : llama_arch_all()) {
+        if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        for (bool moe : {false, true}) {
+            if ((moe && !moe_implemented(arch)) || (!moe && moe_mandatory(arch))) { continue; }
+            double g[2] = { 0, 0 };   // growth per cell at t_lo, t_hi
+            bool made = true;
+            int32_t n_embd = 1;
+            try {
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe);
+                llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, {});
+                n_embd = std::max<int32_t>(1, llama_model_n_embd(model.get()));
+                const uint32_t toks[2] = { t_lo, t_hi }, cells[2] = { c_small, c_big };
+                for (int ti = 0; ti < 2 && made; ++ti) {
+                    size_t b[2] = { 0, 0 };
+                    for (int k = 0; k < 2 && made; ++k) {
+                        llama_context_params cp = llama_context_default_params();
+                        cp.n_ctx = cells[k]; cp.n_batch = toks[ti]; cp.n_ubatch = toks[ti]; cp.n_seq_max = 1;
+                        cp.n_threads = 4; cp.n_threads_batch = 4;
+                        llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                        if (!lctx) { made = false; break; }
+                        b[k] = graph_compute_bytes(lctx.get());
+                    }
+                    g[ti] = ((double) b[1] - (double) b[0]) / (c_big - c_small);
+                }
+            } catch (const std::exception &) {
+                made = false;
+            }
+            const char * kind = moe ? "MoE" : "dense";
+            if (!made) { n_skip++; LOG_INF("%s: %s (%s): no context, skipped\n", __func__, llama_arch_name(arch), kind); continue; }
+            const double a = (g[1] - g[0]) / (t_hi - t_lo), c = g[0] - t_lo * a;
+            // a quarter of a hidden-state row per cell: the smallest context-wide tensor (f32 [n_embd, n_ctx]) is 4 * n_embd bytes a cell
+            // known per-cell parts of an architecture's own graph (measured 2026-12-19 on these test models, rounded up by 5%): a value above its record fails
+            // too, so a regression in a known architecture is caught as well as a new one
+            static const std::map<llm_arch, std::pair<double, const char *>> known = {
+                { LLM_ARCH_QWEN4EXP,    {  712, "the sparse indexer gathers and pools every cell's key on every pass" } },
+                { LLM_ARCH_GLM5_NEXT,   { 2102, "the compressor pools every cell's K/V on every pass" } },
+                { LLM_ARCH_HY_V4_FLASH, { 1620, "the compressor pools every cell's K/V on every pass" } },
+                { LLM_ARCH_T5,          {  468, "without flash attention: the V cache copied transposed and the position bias over every cell" } },
+            };
+            const auto kn = known.find(arch);
+            const double limit = kn != known.end() ? kn->second.first : (double) n_embd;
+            if (kn != known.end() && c > (double) n_embd && c <= limit && verbosity >= LOG_LEVEL_INFO) {
+                fprintf(stderr, "%s: %s (%s): %.0f B a cell alone, recorded: %s\n", __func__, llama_arch_name(arch), kind, c, kn->second.second);
+            }
+            const bool ok = c <= limit;
+            (ok ? n_ok : n_fail)++;
+            if (!ok) {   // name the nodes with a dimension as wide as the context (at c_big cells, >= c_big / 4: pooled cells too), largest first
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe);
+                llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, {});
+                llama_context_params cp = llama_context_default_params();
+                cp.n_ctx = c_big; cp.n_batch = t_lo; cp.n_ubatch = t_lo; cp.n_seq_max = 1; cp.n_threads = 4; cp.n_threads_batch = 4;
+                llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                ggml_cgraph * gf = lctx ? llama_graph_reserve(lctx.get(), t_lo, 1, t_lo) : nullptr;
+                std::vector<std::pair<size_t, std::string>> wide;
+                for (int k = 0; gf && k < ggml_graph_n_nodes(gf); ++k) {
+                    ggml_tensor * t = ggml_graph_node(gf, k);
+                    if (t->view_src != nullptr) { continue; }
+                    bool w = false;
+                    for (int d = 0; d < GGML_MAX_DIMS; ++d) { w = w || t->ne[d] >= (int64_t) c_big / 4; }
+                    if (w) { wide.push_back({ ggml_nbytes(t), string_format("%s %s [%lld,%lld,%lld,%lld]", t->name, ggml_op_desc(t), (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3]) }); }
+                }
+                std::sort(wide.rbegin(), wide.rend());
+                for (size_t k = 0; k < std::min<size_t>(6, wide.size()); ++k) { fprintf(stderr, "%s:     %s %.1f KiB\n", __func__, wide[k].second.c_str(), wide[k].first / 1024.0); }
+            }
+            if (!ok || verbosity >= LOG_LEVEL_INFO) {
+                fprintf(stderr, "%s: %-20s %-5s grows %.0f / %.0f B a cell at %u / %u tokens: %.1f B a token a cell, %.0f B a cell alone (limit %.0f)  %s\n", __func__,
+                        llama_arch_name(arch), kind, g[0], g[1], t_lo, t_hi, a, c, limit, ok ? "OK" : "FAIL: a graph tensor is sized by the context");
+            }
+        }
+    }
+    llama_log_set(ud.cb, ud.ud);
+    fprintf(stderr, "%s: %d ok, %d failed, %d skipped\n", __func__, n_ok, n_fail, n_skip);
+    return n_fail == 0 ? 0 : 1;
+}
+
 static int test_llama4_rope_pattern(const size_t seed, const float stdev, const int verbosity) {
     struct user_data_t {
         struct {
@@ -2216,6 +2316,7 @@ int main(int argc, char ** argv) {
     std::string out;
     const char * target_backend = nullptr;
     bool kv_shift = false;
+    bool graph_size = false;
 
     int verbosity = LOG_LEVEL_ERROR;
 
@@ -2295,6 +2396,8 @@ int main(int argc, char ** argv) {
             }
         } else if (strcmp(argv[i], "--kv-shift") == 0) {
             kv_shift = true;
+        } else if (strcmp(argv[i], "--graph-size") == 0) {
+            graph_size = true;
         } else {
             LOG_ERR("%s: unknown argument: %s\n", __func__, argv[i]);
             usage(argv);
@@ -2315,6 +2418,9 @@ int main(int argc, char ** argv) {
         }
         if (kv_shift) {
             return test_kv_shift(arch_filter, seed, stdev, verbosity);
+        }
+        if (graph_size) {
+            return test_graph_size(arch_filter, seed, stdev, verbosity);
         }
         const int ret = test_backends(arch_filter, seed, stdev, verbosity, target_backend);
         if (ret == 0 && arch_matches(arch_filter, LLM_ARCH_LLAMA4) && target_backend == nullptr) {
