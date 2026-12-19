@@ -703,7 +703,7 @@ static __global__ void mul_mat_vec_q(
     // a negative expert id selects no matrix (e.g. an expert the MoE cache doesn't hold): no weight reads, zero output
     if (ncols_dst == 1 && ids && (int32_t) channel_x < 0) {
         if (threadIdx.y == 0 && threadIdx.x < rows_per_cuda_block &&
-            (rows_per_cuda_block == 1 || uint32_t(row0 + threadIdx.x) < stride_col_dst)) {
+            (rows_per_cuda_block == 1 || uint32_t(row0 + threadIdx.x) < nrows_dst)) {
             dst[sample_dst*stride_sample_dst + channel_dst*stride_channel_dst + row0 + threadIdx.x] = 0.0f;
         }
         return;
