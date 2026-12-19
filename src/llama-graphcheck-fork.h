@@ -12,11 +12,13 @@ inline bool llama_graph_jump_fork(size_t base_bytes, uint32_t base_tokens, size_
     if (base_bytes == 0 || base_tokens == 0 || probe_tokens == 0) {
         return false;   // no first reserve to hold it against
     }
-    // a pass no larger than the first reserve's never needs more than it did: through the origin would flag a graph with a big fixed part (Llama 4 dense
-    // split, CUDA0: 14048 MiB at 512 tokens against 33831 MiB at 16384, a straight line, 2026-12-19); a larger pass keeps the per-token rule
-    if (probe_tokens <= base_tokens) {
-        return (double) probe_bytes > (double) base_bytes + 512.0 * 1048576.0;
-    }
+    // a pass no larger than the first reserve's may hold all of its bytes as a fixed part (through the origin would flag a graph with a big fixed part:
+    // Llama 4 dense split, CUDA0, 14048 MiB at 512 tokens against 33831 MiB at 16384, 2026-12-19), plus its own tokens' share once more: the first
+    // reserve runs before the expert cache starts, and a probe after it also holds the cache's expert-split shadow (GLM-5.3 3.5-bit, CUDA0: 7011 MiB
+    // against 6336 MiB at 16384 tokens, the same in every build since 12-18). At the reserve's own size both rules give twice its bytes.
     const double at = (double) base_bytes * probe_tokens / base_tokens;
+    if (probe_tokens <= base_tokens) {
+        return (double) probe_bytes > (double) base_bytes + at + 512.0 * 1048576.0;
+    }
     return (double) probe_bytes > 2.0 * at + 512.0 * 1048576.0;
 }

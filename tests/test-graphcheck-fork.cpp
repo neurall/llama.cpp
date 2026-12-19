@@ -116,6 +116,8 @@ int main() {
     // Llama 4 dense split, CUDA0, 2026-12-19: a 13 GB fixed part plus 1.25 MB a token, one straight line, no tensor living too long
     CHECK(!llama_graph_jump_fork(33831 * MiB, 16384, 14048 * MiB, 512),  "Llama 4's 512-token probe on its fixed part");
     CHECK(!llama_graph_jump_fork(33831 * MiB, 16384, 14686 * MiB, 1024), "Llama 4's 1024-token probe");
+    // GLM-5.3 3.5-bit, CUDA0, 2026-12-19: the first reserve before the expert cache starts, the probe at the same size with the cache's expert-split shadow
+    CHECK(!llama_graph_jump_fork(6336 * MiB, 16384, 7011 * MiB, 16384),  "GLM-5.3 3.5-bit's 16384-token probe after the cache starts");
 
     if (g_fails) {
         fprintf(stderr, "test-graphcheck-fork: %d failed\n", g_fails);
