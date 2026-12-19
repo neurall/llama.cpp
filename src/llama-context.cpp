@@ -2116,6 +2116,10 @@ void llama_context::sched_new(const sched_params & params) {
         sched_params_cur.max_nodes = std::max(sched_params_cur.max_nodes, params.max_nodes);
         return;
     }
+    if (sched) {   // fork: why a scheduler is built again (its compute buffers go and come back): tells whether growing it in place would pay
+        LLAMA_LOG_WARN("%s: new scheduler: pipeline copies %d -> %d, op offload %d -> %d, graph nodes %zu -> %zu\n", __func__, (int) sched_params_cur.parallel,
+                (int) params.parallel, (int) sched_params_cur.op_offload, (int) params.op_offload, (size_t) sched_params_cur.max_nodes, (size_t) params.max_nodes);
+    }
     // a draft context becomes a child of its parent when its first scheduler is created
     llama_context * parent = sched == nullptr ? sched_shared_parent() : nullptr;
 
