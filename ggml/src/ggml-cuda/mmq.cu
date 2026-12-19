@@ -1,8 +1,9 @@
 #include "common.cuh"
-#include "mmq.cuh"
+#include "mmq-config.cuh"
 #include "quantize.cuh"
 #include "mmid.cuh"
 
+#include <climits>
 #include <cstdint>
 #include "ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 extern "C" void ggml_backend_fork_pool_access(const struct ggml_tensor * t, const void * ptr, size_t len, const char * op);   // ggml-backend.cpp: the pool guard (no header edit)

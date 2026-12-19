@@ -1,5 +1,6 @@
 #include "../ggml-tbq-fork.h"
 #include "common.cuh"
+#include "quantize-types.cuh"   // fork: ptq1_0_trit (the PTQ1_0 dequantize)
 #include "convert.cuh"
 
 static __device__ __forceinline__ void dequantize_q1_0(const void * vx, const int64_t ib, const int iqs, float2 & v){

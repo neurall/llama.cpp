@@ -1,5 +1,6 @@
 #include "mmvq-impl-fork.cuh"
 #include "mmvq-ptq1_0.cuh"
+#include "convert.cuh"
 #include "quantize.cuh"
 #include "fusion.cuh"
 #include "unary.cuh"

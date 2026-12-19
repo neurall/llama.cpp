@@ -271,7 +271,7 @@ void launch_fattn_impl(
 
         KV_max.alloc(ne_KV_max);
         ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks_num_KV_max, block_dim_KV_max, 0, main_stream);
-        ggml_cuda_kernel_launch(lk.mask_to_KV_max, launch_params,
+        lk.mask_to_KV_max(launch_params,
             (const half2 *) mask->data, KV_max.ptr, iter_k, s31, init_fastdiv_values(mask->ne[3]), s33, int(n_kv_cols - mask->ne[0]), int(mask->ne[1]));   // upstream 499cfcc9db: a mask shared by every sequence   // fork: k0 (0 with kv_rows: the mask has a column per row)
         CUDA_CHECK(cudaGetLastError());
     }
@@ -479,7 +479,7 @@ void launch_fattn_impl(
         const size_t nbytes_shared_combine = parallel_blocks*sizeof(float2);
 
         const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(blocks_num_combine, block_dim_combine, nbytes_shared_combine, main_stream);
-        ggml_cuda_kernel_launch(lk.combine, launch_params,
+        lk.combine(launch_params,
             dst_tmp.ptr, dst_tmp_meta.ptr, (float *) KQV->data, parallel_blocks);
     }
     CUDA_CHECK(cudaGetLastError());
