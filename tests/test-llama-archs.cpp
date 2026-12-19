@@ -194,6 +194,9 @@ static void usage(char ** argv) {
     LOG("  --rpc <endpoints>        Add RPC servers (comma-separated host:port), must precede -b\n");
     LOG("  --kv-shift               Check K-shift against a decode at the shifted positions (CPU only)\n");
     LOG("  --quant-k                Check a q8_0 K cache (rotated and not) against f32 K (CPU only)\n");
+    LOG("  --rot-decode             The same over single-token decodes after a prompt\n");
+    LOG("  --rot-blocks             The same over a prompt of several query blocks\n");
+    LOG("  --rot-draft              The same over decode steps with rejected drafts\n");
     LOG("  -h, --help               Show this help message\n\n");
     LOG("Examples:\n");
     LOG("  %s\n", argv[0]);
@@ -2154,27 +2157,77 @@ static size_t graph_compute_bytes(llama_context * lctx) {
 // multiple of 64) and without it (LLAMA_ATTN_ROT_DISABLE). The rotation only spreads each row's values before rounding, so done right its error stays near
 // the unrotated one; a step in the wrong order (v_mla multiplied into the still rotated output, Hy4 window layers 2026-12-19) is an O(1) error. The bound
 // is the unrotated error of the same model times kq_rot_ratio, plus the f32 run-to-run floor.
-static int test_quant_k(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
-    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; };
-    user_data_t ud { nullptr, nullptr, verbosity };
+// The same rule over the paths where a cache stores its rows rotated (each a gate test of its own, so a failure names its path):
+//   quant-k     one prompt pass
+//   rot-decode  a prompt, then single-token decodes (the decode graph, built once and reused)
+//   rot-blocks  a prompt of several query blocks in one ubatch (Inkling 2's relative-bias blocks; sliding-window layers in blocks of 64, --moe swa-block):
+//               the blocks' outputs are joined before the one turn back (an Inkling 8 GB run aborted on the pair check here, 2026-12-19)
+//   rot-draft   decode steps with 0 to 2 drafts that are rejected after each step (the draft rollback), compared on the token's logits
+// A cache converted mid-request (kv-fit, the CUDA pool's kv-tail) is read by the same graphs as one built quantized (get_k_rot / get_v_rot, the same tag);
+// its row conversion is test-kvrot-fork's and the kv-convert-check run list's. Every mode also fails an arch on a "rotation trace: graph N:" error line:
+// the scheduler's pair check of each computed graph (ggml-rotpair-fork.h) logs it and goes on.
+enum quant_k_mode { QK_PROMPT, QK_DECODE, QK_BLOCKS, QK_DRAFT };
+
+static std::vector<float> quant_k_logits(quant_k_mode mode, llama_model * model, llama_context * lctx, const std::vector<llama_token> & tokens, bool encode) {
+    if (mode == QK_PROMPT || mode == QK_BLOCKS || encode) {
+        return get_logits(model, lctx, tokens, encode);
+    }
+    const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
+    const uint32_t n_tokens = tokens.size(), n_prompt = n_tokens / 2, n_draft_max = 2;
+    common_batch batch(lctx);
+    for (uint32_t pos = 0; pos < n_prompt; pos++) {
+        batch.add(tokens[pos], pos, 0, pos + 1 == n_prompt);
+    }
+    if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+        throw std::runtime_error("failed to decode the prompt");
+    }
+    std::vector<float> ret;
+    for (uint32_t pos = n_prompt; pos < n_tokens; pos++) {
+        batch.clear();
+        batch.add(tokens[pos], pos, 0, true);
+        const uint32_t n_draft = mode == QK_DRAFT ? pos % (n_draft_max + 1) : 0;
+        for (uint32_t i = 1; i <= n_draft; i++) {
+            batch.add((tokens[pos] + i) % n_vocab, pos + i, 0, true);
+        }
+        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+            throw std::runtime_error("failed to decode a step");
+        }
+        const float * l = llama_get_logits_ith(lctx, 0);
+        ret.insert(ret.end(), l, l + n_vocab);
+        if (n_draft && !llama_memory_seq_rm(llama_get_memory(lctx), 0, pos + 1, -1)) {
+            throw std::runtime_error("failed to reject the drafts");
+        }
+    }
+    return ret;
+}
+
+extern "C" void llama_moe_set_opt(const char * key, const char * value);   // fork: --moe settings (llama-moestate-fork.cpp, exported)
+
+static int test_quant_k(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity, quant_k_mode mode = QK_PROMPT) {
+    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; int n_rot_err; };
+    user_data_t ud { nullptr, nullptr, verbosity, 0 };
     llama_log_get(&ud.cb, &ud.ud);
     llama_log_set([](ggml_log_level level, const char * text, void * p) {
-        const user_data_t * u = (const user_data_t *) p;
+        user_data_t * u = (user_data_t *) p;
+        if (level == GGML_LOG_LEVEL_ERROR && strncmp(text, "rotation trace: graph ", 22) == 0) { u->n_rot_err++; }
         if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
     }, &ud);
+    const char * mode_name = mode == QK_PROMPT ? "quant-k" : mode == QK_DECODE ? "rot-decode" : mode == QK_BLOCKS ? "rot-blocks" : "rot-draft";
+    if (mode == QK_BLOCKS) { llama_moe_set_opt("swa-block", "64"); }   // read once per process: this mode runs alone
 
     // q8_0 rounds each value to 1/127 of its block's largest: a rotation that is undone right moves the error by about the ratio of block maxima.
     // Measured rotated / unrotated on the 147 archs with a q8_0 context (2026-12-19): 0.25 (mistral-large4) to 2.04 (cohere_asr_v2), and 5.27 for olmo
     // (its clamped Q/K/V, the same before the rotation fixes): the bound is 1.5 times the largest measured. A rotation that is not undone is caught
-    // by the scheduler's rotation pair check (it aborts) before this ratio.
+    // by the scheduler's rotation pair check (its error line, counted below) before this ratio.
     const double kq_rot_ratio = 8.0;
-    const std::vector<llama_token> tokens = get_tokens(64, 128, seed);
+    const std::vector<llama_token> tokens = get_tokens(mode == QK_BLOCKS ? 200 : mode == QK_PROMPT ? 64 : 48, 128, seed);
     int n_fail = 0, n_ok = 0;
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) { continue; }
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
         const bool moe = moe_mandatory(arch);
-        if (verbosity >= LOG_LEVEL_INFO) { LOG_INF("test_quant_k: %s ...\n", llm_arch_name(arch)); }   // names the arch before an abort inside it
+        if (verbosity >= LOG_LEVEL_INFO) { LOG_INF("test_quant_k %s: %s ...\n", mode_name, llm_arch_name(arch)); }   // names the arch before an abort inside it
+        ud.n_rot_err = 0;
         std::vector<float> l[3];   // f32 K, q8_0 K rotated, q8_0 K unrotated
         bool made = true;
         try {
@@ -2183,7 +2236,9 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
             for (int k = 0; k < 3 && made; ++k) {
                 llama_context_params cp = llama_context_default_params();
                 cp.n_ctx = 0; cp.n_threads = 4; cp.n_threads_batch = 4;
-                if (!arch_encodes(arch)) { cp.n_ubatch = 64; }
+                if (!arch_encodes(arch)) { cp.n_ubatch = mode == QK_BLOCKS ? 256 : 64; }
+                if (mode == QK_BLOCKS) { cp.n_batch = 256; }
+                if (mode == QK_DRAFT) { cp.n_rs_seq = 2; }
                 cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;   // an MLA cache reads V from the (quantized) K rows
                 cp.type_k = k == 0 ? GGML_TYPE_F32 : GGML_TYPE_Q8_0;
                 cp.type_v = cp.type_k;   // an MLA cache refuses a V type other than its K type (it reads V from the K rows)
@@ -2193,7 +2248,7 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
                 ud.verbosity = verbosity;
                 if (k == 2) { unsetenv("LLAMA_ATTN_ROT_DISABLE"); }
                 if (!lctx) { made = false; break; }
-                l[k] = get_logits(model.get(), lctx.get(), tokens, arch_encodes(arch));
+                l[k] = quant_k_logits(mode, model.get(), lctx.get(), tokens, arch_encodes(arch));
             }
         } catch (const std::exception &) {
             made = false;
@@ -2203,18 +2258,24 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
             continue;
         }
         const double e_rot = nmse(l[0], l[1]), e_raw = nmse(l[0], l[2]);
+        int n_nan[3] = { 0, 0, 0 };   // which run went non-finite, when one did (a NaN in the f32 run is not the rotation's)
+        for (int k = 0; k < 3; ++k) { for (float x : l[k]) { n_nan[k] += !std::isfinite(x); } }
+        if (n_nan[0] || n_nan[1] || n_nan[2]) {
+            fprintf(stderr, "%s %s: %-16s non-finite logits: f32 %d, q8_0 rotated %d, q8_0 unrotated %d of %zu\n", __func__, mode_name, llama_arch_name(arch), n_nan[0], n_nan[1], n_nan[2], l[0].size());
+        }
         if (e_rot == 0.0 && e_raw == 0.0) {   // both q8_0 contexts equal the f32 one: the cache kept its own type (ERNIE 5.5 stays f16), nothing quantized
             if (verbosity >= LOG_LEVEL_INFO) { fprintf(stderr, "%s: %-16s cache not quantized (kept its type), not tested\n", __func__, llama_arch_name(arch)); }
             continue;
         }
         const double limit = kq_rot_ratio * e_raw + 1e-6;
-        const bool ok = std::isfinite(e_rot) && e_rot <= limit;
+        const bool ok = std::isfinite(e_rot) && e_rot <= limit && ud.n_rot_err == 0;
         (ok ? n_ok : n_fail)++;
         if (!ok || verbosity >= LOG_LEVEL_INFO) {
-            fprintf(stderr, "%s: %-16s q8_0 K: nmse rotated %.2e, unrotated %.2e (bound %.2e)  %s\n", __func__, llama_arch_name(arch), e_rot, e_raw, limit, ok ? "ok" : "FAIL");
+            fprintf(stderr, "%s %s: %-16s q8_0 K: nmse rotated %.2e, unrotated %.2e (bound %.2e), rotation pair errors %d  %s\n", __func__, mode_name, llama_arch_name(arch),
+                    e_rot, e_raw, limit, ud.n_rot_err, ok ? "ok" : "FAIL");
         }
     }
-    fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    fprintf(stderr, "%s %s: %d ok, %d failed\n", __func__, mode_name, n_ok, n_fail);
     return n_fail == 0 ? 0 : 1;
 }
 
@@ -2420,6 +2481,7 @@ int main(int argc, char ** argv) {
     bool kv_shift = false;
     bool graph_size = false;
     bool quant_k    = false;   // fork: quantized K cache vs f32 K (test_quant_k)
+    quant_k_mode qk_mode = QK_PROMPT;
 
     int verbosity = LOG_LEVEL_ERROR;
 
@@ -2503,6 +2565,9 @@ int main(int argc, char ** argv) {
             graph_size = true;
         } else if (strcmp(argv[i], "--quant-k") == 0) {
             quant_k = true;
+        } else if (strcmp(argv[i], "--rot-decode") == 0 || strcmp(argv[i], "--rot-blocks") == 0 || strcmp(argv[i], "--rot-draft") == 0) {
+            quant_k = true;
+            qk_mode = strcmp(argv[i], "--rot-decode") == 0 ? QK_DECODE : strcmp(argv[i], "--rot-blocks") == 0 ? QK_BLOCKS : QK_DRAFT;
         } else {
             LOG_ERR("%s: unknown argument: %s\n", __func__, argv[i]);
             usage(argv);
@@ -2528,7 +2593,7 @@ int main(int argc, char ** argv) {
             return test_graph_size(arch_filter, seed, stdev, verbosity);
         }
         if (quant_k) {
-            return test_quant_k(arch_filter, seed, stdev, verbosity);
+            return test_quant_k(arch_filter, seed, stdev, verbosity, qk_mode);
         }
         const int ret = test_backends(arch_filter, seed, stdev, verbosity, target_backend);
         if (ret == 0 && arch_matches(arch_filter, LLM_ARCH_LLAMA4) && target_backend == nullptr) {

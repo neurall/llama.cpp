@@ -220,6 +220,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-park-fork.cpp)            # target park start rule: no call of a run without a draft starts it (src/llama-park-fork.h), no GPU
     llama_build_and_test(test-sched-reuse-fork.cpp)     # a re-reserve keeps the scheduler and its pinned buffers when its shape holds (src/llama-schedreuse-fork.h), no GPU
     llama_build_and_test(test-sched-grow-fork.cpp)      # the scheduler table grows in place with its entries (ggml-backend.cpp set_graph_size), CPU only
+    llama_build_and_test(test-fa-tiled-quant-fork.cpp)  # CPU flash attention over a quantized cache: tiled path against the vec path (ggml-cpu/ops.cpp), CPU only
     llama_build_and_test(test-kvrot-fork.cpp)           # KV conversion round trip over every cache kind (src/llama-kvrot-fork.h), no GPU
     llama_build_and_test(test-run2d-fork.cpp)           # 2D copy runs: pitch at least the width (bug-log 28, class strided-copy), no GPU
     llama_build_and_test(test-xstage-piece-fork.cpp)    # cross-card staging piece within the RAM over the floor (bug-log #470), no GPU
