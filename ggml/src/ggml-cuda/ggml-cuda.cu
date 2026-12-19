@@ -230,6 +230,8 @@ static bool ggml_cuda_pinned_memory_disabled() {
     return disabled;
 }
 
+static void * ggml_cuda_host_malloc(size_t size);   // fork: defined below with the fork's pinning rules; HIP's staged copies call it first
+
 static bool ggml_cuda_register_host_enabled() {
 #if defined(_WIN32) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     const int def = 1;
@@ -1488,12 +1490,94 @@ struct ggml_backend_cuda_buffer_context {
     size_t vmm_size = 0, vmm_gran = 0, room_max = 0, room = 0;
     std::vector<uint8_t> room_mapped;
 
+#ifdef GGML_USE_HIP
+    // hipMemcpyAsync() from pageable memory keeps the source range mapped for DMA.
+    // For mmap() models this can exceed the resident memory limit and hang (ggml-org/llama.cpp#19482).
+    // Stage large uploads through a 2x1 MiB pinned buffer on two streams.
+    // Stream ordering synchronizes each host memcpy with its H2D DMA.
+
+    static constexpr size_t staged_memcpy_min_bytes  = 128 * 1024 * 1024;
+    static constexpr size_t staged_memcpy_chunk_size =   1 * 1024 * 1024;
+
+    struct upload_chunk {
+        void       * dst;
+        const void * src;
+        size_t       n;
+    };
+
+    static void upload_memcpy(void * user_data) {
+        auto * c = (upload_chunk *) user_data;
+        memcpy(c->dst, c->src, c->n);
+    }
+
+    std::mutex   staged_mutex;
+    cudaStream_t staged_stream   = nullptr;
+    char *       staged_host_buf = nullptr;
+
+    bool memcpy_host_to_device_staged(
+            char * dst, size_t stride_dst,
+            const char * src, size_t stride_src,
+            size_t row_size, size_t n_rows, cudaStream_t stream) {
+        if (row_size == 0 || n_rows == 0) {
+            return true;
+        }
+
+        std::lock_guard<std::mutex> lock(staged_mutex);
+
+        if (staged_host_buf == nullptr) {
+            staged_host_buf = (char *) ggml_cuda_host_malloc(2 * staged_memcpy_chunk_size);
+            if (staged_host_buf == nullptr) {
+                return false;
+            }
+        }
+
+        if (staged_stream == nullptr) {
+            if (cudaStreamCreateWithFlags(&staged_stream, cudaStreamNonBlocking) != cudaSuccess) {
+                (void) cudaGetLastError();
+                return false;
+            }
+        }
+
+        const size_t chunk_size     = std::min(row_size, staged_memcpy_chunk_size);
+        const size_t chunks_per_row = (row_size + chunk_size - 1) / chunk_size;
+        std::vector<upload_chunk> chunks;
+        chunks.reserve(n_rows * chunks_per_row);
+
+        cudaStream_t strm[2] = { stream, staged_stream };
+
+        for (size_t r = 0; r < n_rows; r++) {
+            for (size_t c = 0; c < chunks_per_row; c++) {
+                const size_t nbytes = std::min(chunk_size, row_size - c*chunk_size);
+                const int s = (r*chunks_per_row + c) % 2;
+                char *    h = staged_host_buf + s*chunk_size;
+
+                chunks.push_back({ h, src + r*stride_src + c*chunk_size, nbytes });
+                CUDA_CHECK(cudaLaunchHostFunc(strm[s], upload_memcpy, &chunks.back()));
+                CUDA_CHECK(cudaMemcpyAsync(dst + r*stride_dst + c*chunk_size, h, nbytes, cudaMemcpyHostToDevice, strm[s]));
+            }
+        }
+
+        CUDA_CHECK(cudaStreamSynchronize(strm[0]));
+        CUDA_CHECK(cudaStreamSynchronize(strm[1]));
+
+        return true;
+    }
+#endif // GGML_USE_HIP
+
     ggml_backend_cuda_buffer_context(int device, void * dev_ptr) :
         device(device), dev_ptr(dev_ptr),
         name(GGML_CUDA_NAME + std::to_string(device)) {
     }
 
     ~ggml_backend_cuda_buffer_context() {
+#ifdef GGML_USE_HIP
+        if (staged_host_buf != nullptr) {
+            CUDA_CHECK(cudaFreeHost(staged_host_buf));
+        }
+        if (staged_stream != nullptr) {
+            CUDA_CHECK(cudaStreamDestroy(staged_stream));
+        }
+#endif // GGML_USE_HIP
         if (vmm_size > 0) {
             ggml_cuda_room_free(*this);
             return;
@@ -1723,6 +1807,15 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+#ifdef GGML_USE_HIP
+    if (size >= ggml_backend_cuda_buffer_context::staged_memcpy_min_bytes &&
+            ctx->memcpy_host_to_device_staged(
+                (char *) tensor->data + offset, size,
+                (const char *) data, size, size, 1, cudaStreamPerThread)) {
+        return;
+    }
+#endif // GGML_USE_HIP
+    CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
     ggml_cuda_link_use * lu = ggml_cuda_h2d_pace(cudaStreamPerThread, ctx->device, size);
     ggml_cuda_dma(cudaStreamPerThread, ctx->device, (char *) tensor->data + offset, size, tensor->name, [&] {
         CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
@@ -1744,6 +1837,14 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
+#ifdef GGML_USE_HIP
+    if (size*n_copies >= ggml_backend_cuda_buffer_context::staged_memcpy_min_bytes &&
+            ctx->memcpy_host_to_device_staged(
+                (char *) tensor->data + offset, stride_tensor,
+                (const char *) data, stride_data, size, n_copies, cudaStreamPerThread)) {
+        return;
+    }
+#endif // GGML_USE_HIP
     ggml_cuda_link_use * lu = ggml_cuda_h2d_pace(cudaStreamPerThread, ctx->device, size * n_copies);
     CUDA_CHECK(cudaMemcpy2DAsync(
         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
