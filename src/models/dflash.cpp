@@ -630,7 +630,9 @@ ggml_tensor * llama_model_dflash::graph_base::build_layers(ggml_tensor * inp_tok
 ggml_tensor * llama_model_dflash::graph_base::build_logits(ggml_tensor * cur) {
     // fork: the lm head runs on the output rows only. A draft block outputs every row (same graph as before); the worst-case reserve (n_ubatch
     // tokens, n_outputs_max outputs) sized vocab-wide rows for all of them: Inkling 2 Mini DSpark, ubatch 256, 394 MiB outside the pool at load
-    if (n_outputs > 0 && cur->ne[1] > n_outputs) {   // DSpark selects its rows (and the head's inputs) before this; 0 outputs: a greedy Markov draft draws from every row
+    // DFlash2's selector reads the logits of every block position (it asserts n_tokens rows), so it keeps the upstream full head: a probe
+    // decode with one output row (common_context_can_seq_rm at load) aborted the server
+    if (!model.dflash_selector_hidden && n_outputs > 0 && cur->ne[1] > n_outputs) {   // DSpark selects its rows (and the head's inputs) before this; 0 outputs: a greedy Markov draft draws from every row
         cur = ggml_get_rows(ctx0, cur, build_inp_out_ids());
     }
     auto * output = get_lm_head(*this, model);
