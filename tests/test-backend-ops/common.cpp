@@ -1279,7 +1279,22 @@ test_status_t test_case::eval(ggml_backend_t backend1,
     }
 
     // allocate
-    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), backend1));
+    ggml_backend_buffer_ptr buf;
+    ggml_gallocr_ptr graph_alloc;
+    const bool use_graph_alloc = use_graph_allocator();
+    if (use_graph_alloc) {
+        GGML_ASSERT(run_whole_graph());
+        std::vector<ggml_tensor *> inputs;
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != nullptr; t = ggml_get_next_tensor(ctx.get(), t)) {
+            if (t->op == GGML_OP_NONE) {
+                inputs.push_back(t);
+            }
+        }
+        const auto buft = ggml_backend_get_default_buffer_type(backend1);
+        buf.reset(ggml_backend_buft_alloc_buffer_n(buft, inputs.data(), (int) inputs.size()));
+    } else {
+        buf.reset(ggml_backend_alloc_ctx_tensors(ctx.get(), backend1));
+    }
 
     if (buf == NULL) {
         printf("failed to allocate tensors [%s] ", ggml_backend_name(backend1));
@@ -1293,6 +1308,15 @@ test_status_t test_case::eval(ggml_backend_t backend1,
     for (ggml_tensor * sentinel : sentinels) {
         ggml_graph_add_node(gf, sentinel);
     }
+
+    if (use_graph_alloc) {
+        graph_alloc.reset(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend1)));
+        if (!ggml_gallocr_alloc_graph(graph_alloc.get(), gf)) {
+            printf("failed to allocate graph [%s] ", ggml_backend_name(backend1));
+            return test_status_t::FAIL;
+        }
+    }
+
 
     // randomize tensors
     initialize_tensors(ctx.get());

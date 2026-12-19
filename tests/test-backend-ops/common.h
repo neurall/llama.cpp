@@ -3,6 +3,8 @@
 // This file declares common test helpers.
 
 #include "ggml.h"
+#include "ggml-fork.h"   // fork API
+#include "../../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 #include "ggml-backend.h"
 
 #include <array>
@@ -11,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 extern const std::array<ggml_type, 30> all_types;
@@ -384,6 +387,7 @@ struct test_case {
     virtual bool same_output(ggml_tensor * t1, ggml_tensor * t2);
     virtual std::vector<ggml_tensor *> fusion_test_nodes() { return {}; }
     virtual bool use_weight_context() { return false; }
+    virtual bool use_graph_allocator() { return false; }
 
     ggml_cgraph * gf = nullptr;
     ggml_cgraph * gb = nullptr;
@@ -509,3 +513,8 @@ struct test_top_k : public test_case {
 
     void initialize_tensors(ggml_context * ctx) override;
 };
+
+// fork: a tbq3_0 row (K/V head) holds whole blocks of QK_TBQ3_0 values (64; 128 in a -DQK_TBQ3_FORK=128 build): other shapes are left out for it
+static inline bool tbq3_rows_ok_fork(ggml_type t, int64_t ne0) {
+    return t != GGML_TYPE_TBQ3_0 || ne0 % ggml_blck_size(GGML_TYPE_TBQ3_0) == 0;
+}

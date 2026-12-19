@@ -474,9 +474,10 @@ struct test_mul_mat_id : public test_case {
     const bool skip; // set some ids to a negative value
     const int scale_gran; // weight scale granularity: 0=default, 1=per-expert scalar, 2=per-channel-per-expert, 3=per-tensor scalar
     const bool scale_view;
+    const int64_t pad; // bytes after the m_v rows of each expert, and the same offset of the view: nb[2] is not a multiple of nb[1], like an expert of the shared MoE block pool
 
     std::string vars() override {
-        return VARS_TO_STR13(type_a, type_b, n_mats, n_used, b, m, n, k, m_v, ids_offset, skip, scale_gran, scale_view);
+        return VARS_TO_STR13(type_a, type_b, n_mats, n_used, b, m, n, k, m_v, ids_offset, skip, scale_gran, scale_view) + (pad > 0 ? ",pad=" + std::to_string(pad) : "");
     }
 
     double max_nmse_err() override {
@@ -505,18 +506,19 @@ struct test_mul_mat_id : public test_case {
     test_mul_mat_id(ggml_type type_a = GGML_TYPE_F32, ggml_type type_b = GGML_TYPE_F32,
             int n_mats = 8, int n_used = 2, bool b = false,
             int64_t m = 32, int64_t n = 32, int64_t k = 32,
-            int64_t m_v = 0, bool ids_offset = false, bool skip = false, int scale_gran = 0, bool scale_view = false)
+            int64_t m_v = 0, bool ids_offset = false, bool skip = false, int scale_gran = 0, bool scale_view = false, int64_t pad = 0)
         : type_a(type_a), type_b(type_b), n_mats(n_mats), n_used(n_used), b(b),
-            m(m), n(n), k(k), m_v(m_v), ids_offset(ids_offset), skip(skip), scale_gran(scale_gran), scale_view(scale_view) {
+            m(m), n(n), k(k), m_v(m_v), ids_offset(ids_offset), skip(skip), scale_gran(scale_gran), scale_view(scale_view), pad(pad) {
+            GGML_ASSERT(pad == 0 || m_v > m);
             GGML_ASSERT(n_used <= n_mats);
             GGML_ASSERT(m_v == 0 || m_v > m);
         }
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
         // C^T = A * B^T: (k, m) * (k, n) => (m, n)
-        ggml_tensor * as = ggml_new_tensor_3d(ctx, type_a, k, m_v == 0 ? m : m_v, n_mats);
+        ggml_tensor * as = ggml_new_tensor_3d(ctx, type_a, k, m_v == 0 ? m : m_v + (pad != 0), n_mats);
         if (m_v != 0) {
-            as = ggml_view_3d(ctx, as, k, m, n_mats, as->nb[1], as->nb[2], 0);
+            as = ggml_view_3d(ctx, as, k, m, n_mats, as->nb[1], m_v*as->nb[1] + pad, pad);
         }
         ggml_set_name(as, "as");
 
@@ -1270,6 +1272,19 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 16, 4, true,   72, 13, 2048));
         test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32,  4, 2, false, 202, 24,  512));
     }
+    // PTQ1_0 dedicated mat-vec (CUDA): 1-8 columns, K below and above the 512 row padding, a partial last
+    // row group, BF16 activations, and MUL_MAT_ID, which must keep the generic path.
+    for (int64_t k : {128, 640, 2560}) {
+        for (int64_t m : {1, 17, 300}) {
+            for (int64_t n = 1; n <= 8; ++n) {
+                test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_0, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
+            }
+        }
+    }
+    for (int64_t n : {1, 4}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_0, GGML_TYPE_BF16, 300, n, 640, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_PTQ1_0, GGML_TYPE_F32, 4, 2, false, 16, 4, 256));
     // MXFP4 3 column groups (17-24 columns) and BF16 src1 with few-row MMQ (on Blackwell W4A8 exercises ncg=3)
     test_cases.emplace_back(new test_mul_mat_w4a8(GGML_TYPE_MXFP4, GGML_TYPE_F32,  1000, 21, 4608));
     test_cases.emplace_back(new test_mul_mat_w4a8(GGML_TYPE_MXFP4, GGML_TYPE_BF16, 1000, 13, 2304));
@@ -1687,6 +1702,26 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     // as is a view whose experts are strided by more rows than it uses
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, false, 8,  1, 64, 64));
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F16, GGML_TYPE_F32, 4, 2, false, 8, 16, 64, 64));
+    // the experts sit in a shared pool: the view starts after other data and nb[2] is a multiple of the type size only (MMVQ, MMQ and the f16 path take s02 = nb[2] / type size)
+    for (ggml_type type_a : {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_MXFP4, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ3_S}) {
+        for (int n : {1, 8, 64}) {
+            test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 8, 2, false, 64, n, 256, 96, false, false, 0, false, 4*(int64_t) ggml_type_size(type_a)));
+        }
+    }
+    // a classless expert pool (no size classes): can the expert kernels read a view whose nb[2] is one unit of about 4 KiB, smaller than an expert, with unit offsets as ids (and the table)
+    for (ggml_type type_a : {GGML_TYPE_IQ3_S, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q8_0, GGML_TYPE_F16,
+                              GGML_TYPE_Q6_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_Q2_0}) {   // the second row: the other types of OLMoE and Qwen3.8 IQ3_S experts
+        for (bool b : {true, false}) {
+            for (int64_t n : {1, 8, 512}) {
+                for (bool with_table : {false, true}) {
+                    if (with_table && n == 1) {
+                        continue;
+                    }
+                    test_cases.emplace_back(new test_mul_mat_id_unit(type_a, 8, 2, b, 256, 512, n, with_table, 4096/(int64_t) ggml_type_size(type_a)));
+                }
+            }
+        }
+    }
 
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_0, GGML_TYPE_F32, 576, 512, 576, {1,1}, {1,1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_0, GGML_TYPE_F32, 1, 2048, 8192, {1,  1}, {1, 1}));
@@ -1866,6 +1901,23 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
             }
         }
     }
+
+    // qwen4-35b-a3b decode shapes (one token, few K blocks per row): the matvec's rows per block and warps follow K
+    for (auto [type_a, m, k] : std::vector<std::tuple<ggml_type, int64_t, int64_t>>{
+            {GGML_TYPE_Q5_K, 12288, 2048}, {GGML_TYPE_Q6_K, 8192, 256}, {GGML_TYPE_Q8_0, 8192, 2048}, {GGML_TYPE_Q8_0, 260, 8192},
+            {GGML_TYPE_Q8_0, 2048, 512}, {GGML_TYPE_Q4_K, 1000, 512}, {GGML_TYPE_IQ4_XS, 1000, 2048}}) {
+        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, 1, k, {1, 1}, {1, 1}));
+    }
+    // the same shapes at 2 to 4 columns (a draft's verify call): the small-K block of a few columns, and a row count that is no whole block
+    for (auto [type_a, m, k] : std::vector<std::tuple<ggml_type, int64_t, int64_t>>{
+            {GGML_TYPE_Q6_K, 8192, 256}, {GGML_TYPE_Q6_K, 8190, 256}, {GGML_TYPE_Q8_0, 2048, 512}, {GGML_TYPE_Q8_0, 260, 8192}, {GGML_TYPE_Q4_K, 1000, 512}}) {
+        for (int n : {2, 3, 4}) {
+            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
+        }
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048));
+    test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048, 1));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
 
     // skipped slots (negative ids)
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q4_0, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0, GGML_TYPE_MXFP4}) {
@@ -2054,6 +2106,19 @@ void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
             }
         }
     }
+
+    // the hc mix matmuls of the same pass: down (260 rows, K 8192) and up (8192 rows, K 256)
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 260, 16380, 8192, {1, 1}, {1, 1}));
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32, 8192, 16380, 256, {1, 1}, {1, 1}));
+    // qwen4-35b-a3b decode (one token): the matvec shapes of its layers, {type, m (rows), k}
+    for (auto [type_a, m, k] : std::vector<std::tuple<ggml_type, int64_t, int64_t>>{
+            {GGML_TYPE_Q5_K, 12288, 2048}, {GGML_TYPE_Q6_K, 8192, 256}, {GGML_TYPE_Q8_0, 8192, 2048}, {GGML_TYPE_Q8_0, 2048, 4096},
+            {GGML_TYPE_Q8_0, 260, 8192}, {GGML_TYPE_Q8_0, 512, 2048}, {GGML_TYPE_Q8_0, 2048, 512}}) {
+        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, 1, k, {1, 1}, {1, 1}));
+    }
+    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q6_K, GGML_TYPE_F32, 8192, 2, 256, {1, 1}, {1, 1}));   // hc_up at a 2-token verify call
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512, 1, 2048));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256, 8, false, 2048, 1, 512));
 
     // gpt-oss-20b
     for (int bs : {1, 4, 8, 512}) {
