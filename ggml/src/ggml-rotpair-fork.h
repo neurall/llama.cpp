@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 struct ggml_rot_pairs {
     int64_t n_rot       = 0;   // rotations in the graph
@@ -78,9 +79,16 @@ static inline ggml_rot_pairs ggml_rot_pairs_check(ggml_cgraph * g) {
         const ggml_tensor * h = ggml_graph_node(g, i);
         if (!ggml_rot_is_rot(h)) { continue; }
         ++r.n_rot;
-        int n_mm = 0;
-        const ggml_tensor * a = ggml_rot_back(h->src[1], &n_mm);
-        if (a && a->op == GGML_OP_FLASH_ATTN_EXT) { out_rot[a] = n_mm ? 2 : 1; }
+        // the attentions behind it; a query-block loop joins its blocks' outputs by concats along the tokens before the one turn back (Inkling 2,
+        // build_attn_iswa_impl), so both parts of such a concat are followed. A concat along the rows (dim 0) mixes the rotated head rows: not followed
+        std::vector<std::pair<const ggml_tensor *, int>> st = { { h->src[1], 0 } };
+        for (int k = 0; !st.empty() && k < 4096; ++k) {
+            int n_mm = st.back().second;
+            const ggml_tensor * a = ggml_rot_back(st.back().first, &n_mm);
+            st.pop_back();
+            if (a && a->op == GGML_OP_FLASH_ATTN_EXT) { out_rot[a] = n_mm ? 2 : 1; }
+            else if (a && a->op == GGML_OP_CONCAT && a->op_params[0] != 0) { st.push_back({ a->src[0], n_mm }); st.push_back({ a->src[1], n_mm }); }
+        }
     }
     for (int i = 0; i < n; ++i) {
         const ggml_tensor * t = ggml_graph_node(g, i);

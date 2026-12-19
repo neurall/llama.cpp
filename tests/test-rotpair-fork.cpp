@@ -128,6 +128,36 @@ static void separate_v_rotated() {
     CHECK(!r.ok()); CHECK(r.n_bad_read == 1);
 }
 
+// query blocks (Inkling 2): each block's attention reads the rotated V, the outputs are joined by concats along the tokens, then turned back once
+static void separate_v_rotated_blocks() {
+    fixture f;
+    ggml_tensor * k = f.cache(2, "cache_k_l0");
+    ggml_tensor * v = f.cache(4, "cache_v_l0");
+    ggml_tensor * q = f.rotate(f.q());
+    ggml_tensor * o[3];
+    for (auto & x : o) { x = f.fa(q, f.keys(k), f.keys(v)); }
+    auto r = f.check(f.rotate(ggml_concat(f.ctx, ggml_concat(f.ctx, o[0], o[1], 2), o[2], 2)));
+    CHECK(r.ok()); CHECK(r.n_out_rot == 3);
+
+    fixture g;   // the same blocks without the turn back
+    k = g.cache(2, "cache_k_l0");
+    v = g.cache(4, "cache_v_l0");
+    q = g.rotate(g.q());
+    for (auto & x : o) { x = g.fa(q, g.keys(k), g.keys(v)); }
+    r = g.check(ggml_concat(g.ctx, ggml_concat(g.ctx, o[0], o[1], 2), o[2], 2));
+    CHECK(!r.ok()); CHECK(r.n_bad_read == 3);
+
+    fixture d;   // joined along the rows: the turn back would mix head rows, so it does not count
+    k = d.cache(2, "cache_k_l0");
+    v = d.cache(4, "cache_v_l0");
+    q = d.rotate(d.q());
+    ggml_tensor * a = d.fa(q, d.keys(k), d.keys(v));
+    ggml_tensor * b = d.fa(q, d.keys(k), d.keys(v));
+    ggml_tensor * j = ggml_concat(d.ctx, a, b, 0);
+    r = d.check(d.rotate(ggml_view_4d(d.ctx, j, D, j->ne[1], j->ne[2], j->ne[3], j->nb[1], j->nb[2], j->nb[3], 0)));
+    CHECK(!r.ok()); CHECK(r.n_bad_read == 2);
+}
+
 // writes: rotated rows into a rotated cache pass, plain ones fail; a concat of parts is not judged; an untagged destination is not judged
 static void writes() {
     fixture f;
@@ -195,6 +225,7 @@ static void kv_tail_layer_view() {
 
 int main() {
     konly_right_order();
+    separate_v_rotated_blocks();
     konly_v_mla_before_turn_back();
     konly_unpaired();
     konly_rotated_rows_plain_graph();
