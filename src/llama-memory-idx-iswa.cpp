@@ -252,6 +252,10 @@ bool llama_memory_idx_iswa_context::apply() {
     return kpool.apply(res);
 }
 
+bool llama_memory_idx_iswa_context::replay_fork(uint32_t i) {
+    return llama_kv_cache_iswa_context::replay_fork(i) && kpool.replay_fork(i);
+}
+
 llama_memory_status llama_memory_idx_iswa_context::get_status() const {
     return status;
 }

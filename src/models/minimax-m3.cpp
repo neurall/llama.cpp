@@ -467,6 +467,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
                 const auto * mctx_msa_l = static_cast<const llama_kv_cache_msa_context *>(mctx);
                 const auto * mctx_cur = mctx_msa_l->get_base();
                 const auto * mctx_idx = mctx_msa_l->get_idx();
+                build_attn_k_rotate(mctx_idx, &iq, &ik, il);   // fork: a quantized indexer cache stores rotated rows (both were plain, rotation trace 2026-12-19)
                 ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ik, inp_attn->get_k_idxs_idx(), il));
                 ggml_tensor * ik_kv = mctx_idx->get_k(ctx0, il);
 

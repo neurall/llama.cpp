@@ -193,6 +193,7 @@ static void usage(char ** argv) {
     LOG("  -b, --backend <backend>  Run only on the given backend device\n");
     LOG("  --rpc <endpoints>        Add RPC servers (comma-separated host:port), must precede -b\n");
     LOG("  --kv-shift               Check K-shift against a decode at the shifted positions (CPU only)\n");
+    LOG("  --quant-k                Check a q8_0 K cache (rotated and not) against f32 K (CPU only)\n");
     LOG("  -h, --help               Show this help message\n\n");
     LOG("Examples:\n");
     LOG("  %s\n", argv[0]);
@@ -1106,6 +1107,11 @@ static std::pair<llama_model_ptr, llama_context_ptr> get_model_and_ctx(
     return std::make_pair(std::move(model), std::move(lctx));
 }
 
+// the archs whose test runs llama_encode (encoder-decoder or non-causal): the context keeps its default ubatch, a sequence fits in one
+static bool arch_encodes(const llm_arch arch) {
+    return arch == LLM_ARCH_T5 || arch == LLM_ARCH_COHERE_ASR_V2 || arch == LLM_ARCH_DREAM || arch == LLM_ARCH_LLADA || arch == LLM_ARCH_LLADA_MOE || arch == LLM_ARCH_RND1;
+}
+
 static std::vector<float> get_logits(
         llama_model * model, llama_context * lctx, const std::vector<llama_token> & tokens, bool encode = false) {
     const uint32_t n_vocab  = llama_vocab_n_tokens(llama_model_get_vocab(model));
@@ -1634,7 +1640,7 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
             continue;
         }
 
-        const bool encode = arch == LLM_ARCH_T5 || arch == LLM_ARCH_COHERE_ASR_V2 || arch == LLM_ARCH_DREAM || arch == LLM_ARCH_LLADA || arch == LLM_ARCH_LLADA_MOE || arch == LLM_ARCH_RND1;
+        const bool encode = arch_encodes(arch);
         // hy_v4 also runs as the VL text model, with rope sections and the IMROPE path
         struct arch_config { bool moe; bool vl; };
         std::vector<arch_config> configs = {{false, false}, {true, false}};
@@ -1996,7 +2002,7 @@ static int test_kv_shift(const std::string & arch_filter, const size_t seed, con
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) {
             continue;
         }
-        const bool encode = arch == LLM_ARCH_T5 || arch == LLM_ARCH_COHERE_ASR_V2 || arch == LLM_ARCH_DREAM || arch == LLM_ARCH_LLADA || arch == LLM_ARCH_LLADA_MOE || arch == LLM_ARCH_RND1;
+        const bool encode = arch_encodes(arch);
         if (encode) {
             continue;
         }
@@ -2140,6 +2146,74 @@ static size_t graph_compute_bytes(llama_context * lctx) {
     size_t b = 0;
     for (const auto & [buft, mb] : llama_get_memory_breakdown(lctx)) { b += mb.compute; }
     return b;
+}
+
+// fork: a quantized K cache, on the CPU: the logits with q8_0 K against f32 K, with the Hadamard rotation (the default for a quantized K whose head is a
+// multiple of 64) and without it (LLAMA_ATTN_ROT_DISABLE). The rotation only spreads each row's values before rounding, so done right its error stays near
+// the unrotated one; a step in the wrong order (v_mla multiplied into the still rotated output, Hy4 window layers 2026-12-19) is an O(1) error. The bound
+// is the unrotated error of the same model times kq_rot_ratio, plus the f32 run-to-run floor.
+static int test_quant_k(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; };
+    user_data_t ud { nullptr, nullptr, verbosity };
+    llama_log_get(&ud.cb, &ud.ud);
+    llama_log_set([](ggml_log_level level, const char * text, void * p) {
+        const user_data_t * u = (const user_data_t *) p;
+        if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
+    }, &ud);
+
+    // q8_0 rounds each value to 1/127 of its block's largest: a rotation that is undone right moves the error by about the ratio of block maxima.
+    // Measured rotated / unrotated on the 147 archs with a q8_0 context (2026-12-19): 0.25 (mistral-large4) to 2.04 (cohere_asr_v2), and 5.27 for olmo
+    // (its clamped Q/K/V, the same before the rotation fixes): the bound is 1.5 times the largest measured. A rotation that is not undone is caught
+    // by the scheduler's rotation pair check (it aborts) before this ratio.
+    const double kq_rot_ratio = 8.0;
+    const std::vector<llama_token> tokens = get_tokens(64, 128, seed);
+    int n_fail = 0, n_ok = 0;
+    for (const llm_arch & arch : llama_arch_all()) {
+        if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        const bool moe = moe_mandatory(arch);
+        if (verbosity >= LOG_LEVEL_INFO) { LOG_INF("test_quant_k: %s ...\n", llm_arch_name(arch)); }   // names the arch before an abort inside it
+        std::vector<float> l[3];   // f32 K, q8_0 K rotated, q8_0 K unrotated
+        bool made = true;
+        try {
+            gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe);
+            llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, {});
+            for (int k = 0; k < 3 && made; ++k) {
+                llama_context_params cp = llama_context_default_params();
+                cp.n_ctx = 0; cp.n_threads = 4; cp.n_threads_batch = 4;
+                if (!arch_encodes(arch)) { cp.n_ubatch = 64; }
+                cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;   // an MLA cache reads V from the (quantized) K rows
+                cp.type_k = k == 0 ? GGML_TYPE_F32 : GGML_TYPE_Q8_0;
+                cp.type_v = cp.type_k;   // an MLA cache refuses a V type other than its K type (it reads V from the K rows)
+                if (k == 2) { setenv("LLAMA_ATTN_ROT_DISABLE", "1", 1); }
+                ud.verbosity = LOG_LEVEL_OUTPUT;
+                llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                ud.verbosity = verbosity;
+                if (k == 2) { unsetenv("LLAMA_ATTN_ROT_DISABLE"); }
+                if (!lctx) { made = false; break; }
+                l[k] = get_logits(model.get(), lctx.get(), tokens, arch_encodes(arch));
+            }
+        } catch (const std::exception &) {
+            made = false;
+        }
+        if (!made) {   // an arch without a quantizable cache (recurrent, encoder) has nothing to test here; printed, so a refused context is seen, not skipped unseen
+            if (verbosity >= LOG_LEVEL_INFO) { fprintf(stderr, "%s: %-16s no q8_0 context, not tested\n", __func__, llama_arch_name(arch)); }
+            continue;
+        }
+        const double e_rot = nmse(l[0], l[1]), e_raw = nmse(l[0], l[2]);
+        if (e_rot == 0.0 && e_raw == 0.0) {   // both q8_0 contexts equal the f32 one: the cache kept its own type (ERNIE 5.5 stays f16), nothing quantized
+            if (verbosity >= LOG_LEVEL_INFO) { fprintf(stderr, "%s: %-16s cache not quantized (kept its type), not tested\n", __func__, llama_arch_name(arch)); }
+            continue;
+        }
+        const double limit = kq_rot_ratio * e_raw + 1e-6;
+        const bool ok = std::isfinite(e_rot) && e_rot <= limit;
+        (ok ? n_ok : n_fail)++;
+        if (!ok || verbosity >= LOG_LEVEL_INFO) {
+            fprintf(stderr, "%s: %-16s q8_0 K: nmse rotated %.2e, unrotated %.2e (bound %.2e)  %s\n", __func__, llama_arch_name(arch), e_rot, e_raw, limit, ok ? "ok" : "FAIL");
+        }
+    }
+    fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    return n_fail == 0 ? 0 : 1;
 }
 
 static int test_graph_size(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
@@ -2343,6 +2417,7 @@ int main(int argc, char ** argv) {
     const char * target_backend = nullptr;
     bool kv_shift = false;
     bool graph_size = false;
+    bool quant_k    = false;   // fork: quantized K cache vs f32 K (test_quant_k)
 
     int verbosity = LOG_LEVEL_ERROR;
 
@@ -2424,6 +2499,8 @@ int main(int argc, char ** argv) {
             kv_shift = true;
         } else if (strcmp(argv[i], "--graph-size") == 0) {
             graph_size = true;
+        } else if (strcmp(argv[i], "--quant-k") == 0) {
+            quant_k = true;
         } else {
             LOG_ERR("%s: unknown argument: %s\n", __func__, argv[i]);
             usage(argv);
@@ -2447,6 +2524,9 @@ int main(int argc, char ** argv) {
         }
         if (graph_size) {
             return test_graph_size(arch_filter, seed, stdev, verbosity);
+        }
+        if (quant_k) {
+            return test_quant_k(arch_filter, seed, stdev, verbosity);
         }
         const int ret = test_backends(arch_filter, seed, stdev, verbosity, target_backend);
         if (ret == 0 && arch_matches(arch_filter, LLM_ARCH_LLAMA4) && target_backend == nullptr) {

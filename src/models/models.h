@@ -2589,13 +2589,13 @@ struct llama_model_hy_v4_flash : public llama_model_base {
 
         ggml_tensor * build_attention(
                 const llama_model & model,
-                llm_graph_input_attn_k_dsa_iswa * inp_attn,
+                llm_graph_input_attn_k_iswa * inp_attn,
                 llm_graph_input_pool * inp_pool,
                 ggml_tensor * cur,
                 ggml_tensor * inp_pos,
                 int il);
 
-        llm_graph_input_pool * build_inp_pool(llm_graph_input_attn_k_dsa_iswa * inp_attn);
+        llm_graph_input_pool * build_inp_pool(llm_graph_input_attn_k_iswa * inp_attn);
 
         // rotate only the trailing n_rot of each indexer head
         ggml_tensor * build_indexer_rope(ggml_tensor * x, ggml_tensor * pos, int64_t n_idx,
@@ -2608,7 +2608,7 @@ struct llama_model_hy_v4_flash : public llama_model_base {
                 ggml_tensor * inp_pos,
                 float freq_base,
                 const llama_layer & layer,
-                llm_graph_input_attn_k_dsa_iswa * inp_attn,
+                llm_graph_input_attn_k_iswa * inp_attn,
                 llm_graph_input_pool * inp_pool,
                 ggml_tensor * kq_mask,
                 int il);

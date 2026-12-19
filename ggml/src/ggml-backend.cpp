@@ -31,6 +31,7 @@
 #include "ggml-hazard-fork.h"
 #include "ggml-impl.h"
 #include "ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
+#include "ggml-rotpair-fork.h"     // the rotation pair check of every computed graph
 
 #include <assert.h>
 #include <limits.h>
@@ -6852,6 +6853,31 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
         }
     }
 
+    {   // fork: rotation trace. Counts the Hadamard rotations (matmuls hinted GGML_HINT_SRC0_IS_HADAMARD) each computed graph runs, reused graphs too.
+        // Logged at warning level (the server log keeps warnings, with timestamps) at graph 1, 2, 4, 8, ... and whenever the count changes (first 64 changes),
+        // so a run shows whether and from when its K/V rows are read rotated, and how many rotations ran in total.
+        static std::atomic<uint64_t> n_graphs{0}, n_rot_total{0};
+        static std::atomic<int64_t> last{-1};
+        static std::atomic<int> n_changes{0};
+        // Pairs (ggml-rotpair-fork.h): each write, key read and value read against how the cache stores its rows; a mismatch would answer garbage
+        const ggml_rot_pairs rp = ggml_rot_pairs_check(graph);
+        const int64_t n_rot = rp.n_rot;
+        if (!rp.ok()) {   // the output would be wrong: stop rather than answer garbage
+            GGML_LOG_ERROR("rotation trace: graph %llu: %lld K-only attentions (%lld unpaired, %lld turned back after a matmul), %lld of %lld cache writes and "
+                    "%lld of %lld cache reads disagree with how the cache stores its rows:\n%s", (unsigned long long) (n_graphs.load() + 1), (long long) rp.n_konly,
+                    (long long) rp.n_unpaired, (long long) rp.n_mm_between, (long long) rp.n_bad_write, (long long) rp.n_writes, (long long) rp.n_bad_read,
+                    (long long) rp.n_reads, rp.err.c_str());
+            GGML_ABORT("rotation trace: a rotation is unpaired or wrongly ordered (see the errors above)");
+        }
+        const uint64_t g = n_graphs.fetch_add(1) + 1;
+        const uint64_t tot = n_rot_total.fetch_add((uint64_t) n_rot) + (uint64_t) n_rot;
+        const bool changed = last.exchange(n_rot) != n_rot;
+        if ((g & (g - 1)) == 0 || (changed && n_changes.fetch_add(1) < 64)) {
+            GGML_LOG_WARN("rotation trace: graph %llu runs %lld Hadamard rotations (%s), %llu rotations run in total; %lld attentions over a K-only cache, %lld with q rotated, %lld rotated back, %lld cache writes (of %lld row writes) and %lld reads checked\n",
+                    (unsigned long long) g, (long long) n_rot, changed ? "count changed" : "same count", (unsigned long long) tot, (long long) rp.n_konly,
+                    (long long) rp.n_q_rot, (long long) rp.n_out_rot, (long long) rp.n_writes, (long long) rp.n_set_rows, (long long) rp.n_reads);
+        }
+    }
     ggml_backend_sched_fence_claim(sched);   // before the graph's first write into its placement: another scheduler's last graph there ends first
     const enum ggml_status st = ggml_backend_sched_compute_splits(sched);
     ggml_backend_sched_fence_record(sched);  // every return of the split loop: what it queued is behind this fence

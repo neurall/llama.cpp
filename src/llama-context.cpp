@@ -6917,7 +6917,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
         return true;
     }();
-    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: DSA + SWA memory; both replay_fork)
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: iSWA + k-pool memory; both replay_fork)
     const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_MINIMAX_M3 || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_QWEN3MOE || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     // builders with whole-layer groups only (no FFN halves): Inkling 2 (its FFN output runs through a short conv over the token sequence, which a super-chunk
     // without the memory cannot run); the loop variant in one-visit groups (lm_visit_phys_fork)
@@ -10458,7 +10458,8 @@ llama_context * llama_init_from_model(
 
     // fork: a quantized KV type (-ctk/-ctv q8_0, or the pool switching tier) needs flash attention; where it cannot work (no flash attention, head size not a multiple of the block) the cache falls back to f16
     if (ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v)) {
-        bool fits = params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        // ERNIE 5.5's MLA layers read their K rows unquantized (build_mla_out asserts it): its cache stays f16 rather than aborting in the graph
+        bool fits = params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED && model->arch != LLM_ARCH_ERNIE5_5;
         for (uint32_t il = 0; fits && il < model->hparams.n_layer(); ++il) {
             if ((ggml_is_quantized(params.type_k) && model->hparams.n_embd_head_k(il) % ggml_blck_size(params.type_k) != 0) ||
                 (ggml_is_quantized(params.type_v) && model->hparams.n_embd_head_v(il) % ggml_blck_size(params.type_v) != 0)) {

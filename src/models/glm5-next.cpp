@@ -1041,6 +1041,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                 const bool    full_idx            = hparams.is_indexer_full(il);
                 ggml_tensor * kq_mask   = inp_attn->self_attn_mask.raw;
                 std::vector<ggml_tensor *> qa(NR), iq(NR), iw(NR);
+                ggml_tensor * k_rot_lm = nullptr;
                 // 1. per range on its card: projections; the cache writes run where the caches are (both ranges, before anything reads them)
                 for (size_t r = 0; r < NR; ++r) {
                     const int64_t nr = R[r].t1 - R[r].t0;
@@ -1051,6 +1052,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                     ggml_tensor * kv = build_norm(ggml_mul_mat(ctx0, Lr.wkv_a_mqa, cr[r]), Lr.attn_kv_a_norm, nullptr, LLM_NORM_RMS, il);
                     kv = ggml_reshape_3d(ctx0, kv, kv_lora_rank, 1, nr);
                     ggml_tensor * qp = ggml_permute(ctx0, ggml_mul_mat(ctx0, Lr.wk_b, ggml_permute(ctx0, q, 0, 2, 1, 3)), 0, 2, 1, 3);
+                    k_rot_lm = build_attn_k_rotate(mctx_mla, &qp, &kv, il);   // fork: a rotated (quantized) MLA cache: q and the written rows in its space
                     qa[r] = qp;
                     ggml_tensor * packed = nullptr;
                     if (full_idx) {
@@ -1132,8 +1134,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                     }
                     ggml_tensor * mask = ggml_reshape_4d(ctx0, sel, n_kv, nr, 1, 1);
                     ggml_tensor * k = mctx_mla->get_k(ctx0, il);
-                    ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
-                    ggml_tensor * o = build_attn_mha(qa[r], k, v, mask, nullptr, nullptr, nullptr, nullptr, Lr.wv_b, inp_kpool->n_sel, kq_scale, il);
+                    ggml_tensor * o = build_attn_k_out(k, qa[r], k_rot_lm, mask, nullptr, nullptr, nullptr, Lr.wv_b, kv_lora_rank, inp_kpool->n_sel, kq_scale, il);
                     cr[r] = ggml_mul_mat(ctx0, Lr.wo, o);
                     pin(R[r].b);
                 }
@@ -1606,7 +1607,6 @@ llama_model_glm5_next::graph::build_dsa_layer(
     cb(q_absorbed, "q_absorbed", il);
 
     ggml_tensor * k = mctx_mla->get_k(ctx0, il);
-    ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
 
     ggml_tensor * sel = prev_sel;
     const bool full = il >= (int) hparams.n_layer() || hparams.is_indexer_full(il);
@@ -1621,14 +1621,14 @@ llama_model_glm5_next::graph::build_dsa_layer(
         GGML_ASSERT(sel != nullptr && "shared indexer layer must follow a full indexer layer");
     }
 
+    ggml_tensor * k_rot = build_attn_k_rotate(mctx_mla, &q_absorbed, &kv_cmpr, il);   // fork: a rotated (quantized) MLA cache: q and the written rows in its space
     ggml_build_forward_expand(gf, q_absorbed);
     ggml_build_forward_expand(gf, kv_cmpr);
     ggml_build_forward_expand(gf, mctx_mla->cpy_k(ctx0, kv_cmpr, inp_attn->get_k_idxs(), il));
 
     cb(sel, "kq_mask_dsa", il);
 
-    ggml_tensor * out = build_attn_mha(q_absorbed, k, v, sel, nullptr, nullptr, nullptr, nullptr, layer.wv_b, inp_kpool->n_sel, kq_scale, il);
-    cb(out, "kqv_out", il);
+    ggml_tensor * out = build_attn_k_out(k, q_absorbed, k_rot, sel, nullptr, nullptr, nullptr, layer.wv_b, kv_lora_rank, inp_kpool->n_sel, kq_scale, il);
 
     out = build_lora_mm(layer.wo, out);
     cb(out, "attn_out", il);

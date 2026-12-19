@@ -8632,6 +8632,7 @@ static bool kv_convert_run(ggml_backend_t be, moe_cache::alias_pool & ap, size_t
         }
     }
     if (n_seg == 0) { return true; }
+    LLAMA_LOG_WARN("kv-fit: converting %zu segments, %zu of them rotated while quantized\n", n_seg, n_rot);   // fork: trace, rotated rows need graphs that rotate q
     const size_t slack = (n_seg + n_rot + 2) * 256;
     if (stg_b <= slack) { return false; }
     const size_t chunk = std::min(n_rows, (stg_b - slack) / (ds + f32_row));

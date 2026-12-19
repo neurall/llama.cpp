@@ -5709,14 +5709,18 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * v_mla,
             float     kq_scale,
             int       il) const {
+    const auto * mctx_cur = inp->mctx;
+
+    // fork: a cache that stores rotated rows (quantized from the start, or converted in place by kv-fit) needs q and the new rows in its space
+    // (this path ignored the rotation: after an in-place conversion DeepSeek V2/V3 read rotated keys with plain queries, 2026-12-19)
+    ggml_tensor * k_rot = build_attn_k_rotate(mctx_cur, &q_cur, &k_cur, il);
+
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     // expand k later to enable rope fusion which directly writes into k-v cache
     ggml_build_forward_expand(gf, q_cur);
     ggml_build_forward_expand(gf, v_cur);
     ggml_build_forward_expand(gf, k_cur);
-
-    const auto * mctx_cur = inp->mctx;
 
     // store to KV cache
     {
@@ -5728,12 +5732,7 @@ ggml_tensor * llm_graph_context::build_attn(
     const auto & kq_mask = inp->self_attn_mask.raw;
     const auto & kv_rows = inp->self_attn_mask.rows;
 
-    ggml_tensor * q = q_cur;
-    ggml_tensor * k = mctx_cur->get_k(ctx0, il);
-    ggml_tensor * v = ggml_view_4d(ctx0, k, v_cur->ne[0], k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
-
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il);
-    cb(cur, "kqv_out", il);
+    ggml_tensor * cur = build_attn_k_out(mctx_cur->get_k(ctx0, il), q_cur, k_rot, kq_mask, kv_rows, kq_b, sinks, v_mla, v_cur->ne[0], 0, kq_scale, il);
 
     if (wo) {
         cur = build_lora_mm(wo, cur);
@@ -5806,6 +5805,11 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * top_k,
             float     kq_scale,
             int       il) const {
+    const auto * mctx_cur = inp->mctx->get_mla();
+
+    // fork: a cache that stores rotated rows (quantized, or converted in place by kv-fit) needs q and the new rows in its space (this path ignored it, 2026-12-19)
+    ggml_tensor * k_rot = build_attn_k_rotate(mctx_cur, &q_cur, &k_cur, il);
+
     // these nodes are added to the graph together so that they are not reordered
     // by doing so, the number of splits in the graph is reduced
     // expand k later to enable rope fusion which directly writes into k-v cache
@@ -5818,8 +5822,6 @@ ggml_tensor * llm_graph_context::build_attn(
     if (k_cur) {
         ggml_build_forward_expand(gf, k_cur);
     }
-
-    const auto * mctx_cur = inp->mctx->get_mla();
 
     // store to KV cache
     // note: k_cur is null for layers that reuse the KV cache of another layer
@@ -5838,15 +5840,9 @@ ggml_tensor * llm_graph_context::build_attn(
 
     ggml_tensor * kq_mask_top_k = build_top_k_mask(kq_mask, top_k, il);
 
-    ggml_tensor * q = q_cur;
-    ggml_tensor * k = mctx_cur->get_k(ctx0, il);
-
     // MLA: V is a view of the first n_embd_v elements of K
     const int64_t n_embd_v = v_cur ? v_cur->ne[0] : v_mla->ne[0];
-    ggml_tensor * v = ggml_view_4d(ctx0, k, n_embd_v, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
-
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask_top_k, nullptr, kq_b, nullptr, sinks, v_mla, top_k->ne[0], kq_scale, il);
-    cb(cur, "kqv_out", il);
+    ggml_tensor * cur = build_attn_k_out(mctx_cur->get_k(ctx0, il), q_cur, k_rot, kq_mask_top_k, nullptr, kq_b, sinks, v_mla, n_embd_v, top_k->ne[0], kq_scale, il);
 
     if (wo) {
         cur = build_lora_mm(wo, cur);
@@ -6080,6 +6076,46 @@ ggml_tensor * llm_graph_context::build_attn(
     return build_attn_iswa_impl(*this, inp, wo, wo_b, q_cur, k_cur, v_cur, kq_mask, kv_rows, sinks, v_mla, kq_scale, il, kq_b, nullptr);
 }
 
+// fork: attention over a K-only (MLA) cache, V a view of the first n_v of each K row. With a rotated K cache (k_rot: the cache's get_k_rot(), a quantized
+// type built so or converted in place) q and the stored rows are in the rotated space, so the output is turned back before v_mla: inside build_attn_mha
+// v_mla multiplied the still rotated latent (Hy4 window layers, glm5-next and kimi-k31 MLA layers on a quantized K cache, 2026-12-19). q must already be
+// rotated by the caller (llm_graph_context::build_attn_k_rotate), as must the K it wrote.
+ggml_tensor * llm_graph_context::build_attn_k_out(ggml_tensor * k, ggml_tensor * q, ggml_tensor * k_rot, ggml_tensor * kq_mask, ggml_tensor * kv_rows,
+        ggml_tensor * kq_b, ggml_tensor * sinks, ggml_tensor * v_mla, int64_t n_v, int64_t n_sel, float kq_scale, int il) const {
+    ggml_tensor * v = ggml_view_4d(ctx0, k, n_v, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
+    ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, k_rot ? nullptr : v_mla, n_sel, kq_scale, il);
+    cb(cur, "kqv_out", il);
+    static std::atomic<int> traced{0};   // fork: one trace per process per kind (0 plain, 1 rotated), so a run shows which path its K-only layers took
+    if (!(traced.fetch_or(k_rot ? 2 : 1) & (k_rot ? 2 : 1))) {
+        LLAMA_LOG_WARN("%s: layer %d: K-only cache read %s (K %s), v_mla %s\n", __func__, il, k_rot ? "rotated, output de-rotated" : "plain",
+                ggml_type_name(k->type), v_mla ? (k_rot ? "after the de-rotation" : "inside attention") : "none");
+    }
+    if (k_rot) {
+        cur = llama_mul_mat_hadamard(ctx0, cur, k_rot);
+        if (v_mla) {
+            const int64_t n_head = q->ne[1];
+            const int64_t n_tok  = q->ne[2];
+            cur = ggml_permute(ctx0, ggml_reshape_3d(ctx0, cur, v_mla->ne[0], n_head, n_tok), 0, 2, 1, 3);
+            cur = ggml_mul_mat(ctx0, v_mla, cur);   // [n_embd_v, n_tokens, n_head]
+            cur = ggml_cont(ctx0, ggml_permute(ctx0, cur, 0, 2, 1, 3));
+            cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], n_tok);
+        }
+    }
+    return cur;
+}
+
+// fork: the layer's rotation of a K-only cache (null unless the stored rows are rotated), and q and k turned into its space before the write
+ggml_tensor * llm_graph_context::build_attn_k_rotate(const llama_kv_cache_context * mctx, ggml_tensor ** q, ggml_tensor ** k, int il) const {
+    ggml_tensor * k_rot = mctx->get_k_rot()[il];
+    if (k_rot) {
+        *q = llama_mul_mat_hadamard(ctx0, *q, k_rot);
+        if (*k) {   // null for a layer that reads another layer's rows
+            *k = llama_mul_mat_hadamard(ctx0, *k, k_rot);
+        }
+    }
+    return k_rot;
+}
+
 ggml_tensor * llm_graph_context::build_attn(
         llm_graph_input_attn_k_iswa * inp,
         ggml_tensor * wo,
@@ -6091,7 +6127,9 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * sinks,
         ggml_tensor * v_mla,
             float     kq_scale,
-            int       il) const {
+            int       il,
+        ggml_tensor * kq_sel,
+            int64_t   n_sel) const {
     const bool is_swa = hparams.is_swa(il);
 
     auto * k_rot = is_swa ? inp->self_k_rot_swa[il] : inp->self_k_rot[il];
@@ -6121,20 +6159,11 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
     }
 
-    const auto & kq_mask = is_swa ? inp->self_attn_mask_swa.raw : inp->self_attn_mask.raw;
-    const auto & kv_rows = is_swa ? inp->self_attn_mask_swa.rows : inp->self_attn_mask.rows;
+    ggml_tensor * kq_mask = kq_sel ? kq_sel  : (is_swa ? inp->self_attn_mask_swa.raw  : inp->self_attn_mask.raw);
+    ggml_tensor * kv_rows = kq_sel ? nullptr : (is_swa ? inp->self_attn_mask_swa.rows : inp->self_attn_mask.rows);
 
     // MLA-style attention: the cached K is used as V
-    ggml_tensor * q = q_cur;
-    ggml_tensor * k = mctx_cur->get_k(ctx0, il);
-    ggml_tensor * v = ggml_view_4d(ctx0, k, v_cur->ne[0], k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
-
-    ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il);
-    cb(cur, "kqv_out", il);
-
-    if (k_rot) {
-        cur = llama_mul_mat_hadamard(ctx0, cur, k_rot);
-    }
+    ggml_tensor * cur = build_attn_k_out(mctx_cur->get_k(ctx0, il), q_cur, k_rot, kq_mask, kv_rows, kq_b, sinks, v_mla, v_cur->ne[0], n_sel, kq_scale, il);
 
     if (wo) {
         cur = build_lora_mm(wo, cur);

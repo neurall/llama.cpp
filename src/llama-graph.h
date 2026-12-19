@@ -1601,7 +1601,14 @@ struct llm_graph_context {
             ggml_tensor * sinks, // [n_head_q]
             ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
                   float   kq_scale,
-                    int   il) const;
+                    int   il,
+            ggml_tensor * kq_sel = nullptr,   // fork: a sparse layer's selection mask in place of the kq_mask (hy_v4_flash pools)
+                int64_t   n_sel  = 0) const;  // fork: the cells kq_sel keeps per token
+
+    // fork: attention over a K-only (MLA) cache with its rotation handled (see llama-graph.cpp); build_attn_k_rotate before the cache write
+    ggml_tensor * build_attn_k_rotate(const llama_kv_cache_context * mctx, ggml_tensor ** q, ggml_tensor ** k, int il) const;
+    ggml_tensor * build_attn_k_out(ggml_tensor * k, ggml_tensor * q, ggml_tensor * k_rot, ggml_tensor * kq_mask, ggml_tensor * kv_rows,
+            ggml_tensor * kq_b, ggml_tensor * sinks, ggml_tensor * v_mla, int64_t n_v, int64_t n_sel, float kq_scale, int il) const;
 
     llm_graph_input_attn_cross * build_attn_inp_cross() const;
 

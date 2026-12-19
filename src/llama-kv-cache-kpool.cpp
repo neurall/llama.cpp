@@ -48,10 +48,16 @@ llama_kv_cache_kpool::llama_kv_cache_kpool(
 
         LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
 
-        return new llama_kv_cache(
+        // fork: the rows (key | gate | pooled) stay plain in every type: the gates go through per-dimension ops (add, softmax, product with the keys)
+        // that a rotation does not commute with, and the graphs read them plain (a quantized cache claimed rotated rows: rotation trace, 2026-12-19)
+        extern thread_local bool g_kv_no_tier_rot_fork;
+        g_kv_no_tier_rot_fork = true;
+        auto * c = new llama_kv_cache(
             model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
             kv_size, n_seq_max, n_swa, swa_type,
             nullptr, filter, nullptr, nullptr, "idx_");
+        g_kv_no_tier_rot_fork = false;
+        return c;
     }()) {}
 
 void llama_kv_cache_kpool::clear(bool data) {

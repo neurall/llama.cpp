@@ -928,6 +928,9 @@ llama_model_kimi_k31::graph::build_dsa_layer(
         ik = ggml_reshape_3d(ctx0, ik, n_idx_dim, 1, n_tokens);
         cb(ik, "indexer_k", il);
 
+        // fork: a quantized indexer cache stores rotated rows: q and the new keys in its space (both were plain, rotation trace 2026-12-19)
+        build_attn_k_rotate(mctx_idx, &iq, &ik, il);
+
         // the indexer keys go to the cells of the matching attention layer
         ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ik, inp_attn->get_k_idxs(), il));
 
@@ -962,22 +965,19 @@ llama_model_kimi_k31::graph::build_dsa_layer(
         GGML_ASSERT(sel != nullptr && "shared indexer layer must follow a full indexer layer");
     }
 
+    ggml_tensor * k_rot = build_attn_k_rotate(mctx_mla, &Q, &K, il);   // fork: a rotated (quantized) MLA cache: q and the written rows in its space
     ggml_build_forward_expand(gf, Q);
     ggml_build_forward_expand(gf, K);
     ggml_build_forward_expand(gf, mctx_mla->cpy_k(ctx0, K, inp_attn->get_k_idxs(), il));
 
     ggml_tensor * k = mctx_mla->get_k(ctx0, il);
-    ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3],
-        k->nb[1], k->nb[2], k->nb[3], 0);
 
     // the selection is applied as an additive mask, so attention only gets cheaper when the backend
     // can skip masked columns: cuda flash attention gathers the visible cells when n_kv_max > 0 and
     // the cache holds at least 4096 cells. on the dense fallbacks the mask keeps the result correct
     // but the kq and kqv products still run over the whole cache, and the indexer is pure overhead
     const int64_t n_sel = std::min<int64_t>(mctx_mla->get_n_kv(), hparams.indexer_top_k);
-    ggml_tensor * out = build_attn_mha(Q, k, v, sel, nullptr, nullptr, nullptr, nullptr, layer.wv_b,
-                                       n_sel, kq_scale, il);
-    cb(out, "kqv_out", il);
+    ggml_tensor * out = build_attn_k_out(k, Q, k_rot, sel, nullptr, nullptr, nullptr, layer.wv_b, kv_lora_rank, n_sel, kq_scale, il);
 
     // K3.1: attn_output *= sigmoid(g_proj(x)), then o_proj
     if (layer.wqkv_gate) {

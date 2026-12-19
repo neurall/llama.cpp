@@ -382,10 +382,10 @@ ggml_tensor * llama_model_hy_v4::graph::build_indexer_top_k(
     ik = build_rope_indexer(ik, inp_pos, il);
     cb(ik, "indexer_k", il);
 
-    // the reference applies a Hadamard rotation here, but it only helps its FP8 kernels.
-    // it is orthogonal, so it does not change q.k and we can skip it.
-
+    // the reference applies a Hadamard rotation here (for its FP8 kernels); q.k is unchanged when both sides turn. fork: follow the indexer cache's own
+    // rotation (on for a quantized cache): it stored rotated rows while this graph wrote and read plain ones (rotation trace, 2026-12-19)
     const auto * mctx_lid   = inp_attn_dsa->mctx->get_lid();
+    build_attn_k_rotate(mctx_lid, &iq, &ik, il);
     const auto & k_idxs_lid = inp_attn_dsa->get_k_idxs_lid();
     ggml_build_forward_expand(gf, mctx_lid->cpy_k(ctx0, ik, k_idxs_lid, il));
 

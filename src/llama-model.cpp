@@ -3821,8 +3821,33 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                             nullptr);
                 }
             } break;
-        case LLM_ARCH_DOTS3NOTE:
         case LLM_ARCH_HY_V4_FLASH:
+            {
+                GGML_ASSERT(hparams.swa_type != LLAMA_SWA_TYPE_NONE);
+
+                // the sliding-window and sparse layers in an iSWA cache, the pooled indexer of the sparse layers in the shared k-pool cache
+                // (fork: as glm5-next and qwen4exp, so the pooled keys persist across passes and only new pools are pooled)
+                llama_memory_idx_iswa::layer_filter_cb filter     = [&](uint32_t il) { return il < hparams.n_layer(); };
+                llama_memory_idx_iswa::layer_filter_cb filter_idx = [&](uint32_t il) {
+                    return il < hparams.n_layer() && !hparams.is_swa(il) && hparams.is_indexer_full(il);
+                };
+
+                res = new llama_memory_idx_iswa(
+                        *this,
+                        params.no_alloc,
+                        params.type_k,
+                        params.type_v,
+                        !cparams.flash_attn,
+                        cparams.offload_kqv,
+                        params.swa_full,
+                        cparams.kv_unified,
+                        cparams.n_ctx_seq,
+                        cparams.n_seq_max,
+                        cparams.n_ubatch,
+                        std::move(filter),
+                        std::move(filter_idx));
+            } break;
+        case LLM_ARCH_DOTS3NOTE:
             {
                 GGML_ASSERT(hparams.swa_type != LLAMA_SWA_TYPE_NONE);
 

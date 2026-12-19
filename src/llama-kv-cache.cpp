@@ -1,9 +1,9 @@
-#include "llama-kpool-side-fork.h"
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "llama-kv-cache.h"
 #include "llama-fork.h"   // fork API
 #include "ggml-backend-fork.h"   // fork API
 #include "llama-moecache-fork.h"
+#include "../ggml/src/ggml-op-slots-fork.h"   // fork: the cache tags its layer tensors (GGML_FORK_SLOT_KV_ROT)
 #include "llama-kvrot-fork.h"   // fork: who rotates a KV row and who turns it back (tests/test-kvrot-fork.cpp)
 #include <algorithm>
 #include <cstdint>
@@ -603,7 +603,7 @@ llama_kv_cache::llama_kv_cache(
             // (DSA lightning indexer: one head of indexer_head_size; k-pool indexers: the "idx_" cache): its reads are the indexer's own kernels, not the attention.
             reg.type_k      = type_k;
             reg.type_v      = type_v;
-            reg.convertible = !idx_cache;
+            reg.convertible = !idx_cache && model.arch != LLM_ARCH_ERNIE5_5;   // ERNIE 5.5's MLA layers read their K rows unquantized (build_mla_out asserts it)
             reg.gather      = hparams.indexer_top_k > 0;
             reg.rot = [this, ents = r.ents](int32_t lay, bool is_v) -> ggml_tensor * {   // (made by init_rotation, after this)
                 if (!(is_v ? n_rot_v_tier : n_rot_k_tier)) { return nullptr; }
@@ -722,6 +722,7 @@ llama_kv_cache::llama_kv_cache(
 
         bool attn_rot_k =
             !attn_rot_disable &&
+            !g_kv_no_tier_rot_fork &&   // fork: rows its graph keeps plain in every type (DSV4.1 compressed rows) are stored plain: no base rotation either
             n_embd_head_k_all > 0 &&
             ggml_is_quantized(type_k) &&
             hparams.n_embd_head_k() % 64 == 0;
@@ -776,6 +777,9 @@ llama_kv_cache::llama_kv_cache(
 
     LLAMA_LOG_INFO("%s: n_rot_k = %u, n_embd_head_k_all = %d\n", __func__, n_rot_k, n_embd_head_k_all);
     LLAMA_LOG_INFO("%s: n_rot_v = %u, n_embd_head_k_all = %d\n", __func__, n_rot_v, n_embd_head_v_all);
+    // fork: trace at warning level (the server log keeps warnings only), so a run shows whether its K/V rows are stored rotated
+    LLAMA_LOG_WARN("%s: kv rotation: K %s head %u rotation %u tier %u, V %s head %u rotation %u tier %u\n", __func__,
+            ggml_type_name(type_k), hparams.n_embd_head_k(), n_rot_k, n_rot_k_tier, ggml_type_name(type_v), hparams.n_embd_head_v(), n_rot_v, n_rot_v_tier);
 
     // fork: a tbq3_0 block (64 values, ggml-tbq-fork.h) must not span two heads, and its codebook assumes rotated rows (attn_rot needs head % 64 too)
     for (const auto & [tq, head, rot] : { std::tuple<ggml_type, uint32_t, uint32_t>{ type_k, hparams.n_embd_head_k(), n_rot_k },
@@ -1938,10 +1942,17 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
     return std::min(std::max(n_pad_cur, GGML_PAD(n_max, n_pad_cur)), get_size());
 }
 
+// fork: tag a layer tensor with how its rows are stored (the scheduler's rotation trace checks every read and write against it)
+static void kv_tag_rot_fork(ggml_tensor * t, bool base, bool tier, bool is_v) {
+    if (t) { t->op_params[GGML_FORK_SLOT_KV_ROT] = (is_v ? 2 : 0) + (kvrot_stored_rotated(base, tier, ggml_is_quantized(t->type)) ? 2 : 1); }   // op-slot: NONE (a layer tensor; kv-tail: VIEW)
+}
+
 ggml_tensor * llama_kv_cache::get_k(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo, uint32_t part) const {
     const int32_t ikv = entry_of(il, part);
 
     auto * k = layers[ikv].k;
+
+    kv_tag_rot_fork(k, n_rot_k != 0, n_rot_k_tier != 0, false);
 
     const uint64_t kv_size      = get_size();
     const uint64_t n_embd_k_gqa = k->ne[0];
@@ -1962,6 +1973,8 @@ ggml_tensor * llama_kv_cache::get_v(ggml_context * ctx, int32_t il, uint32_t n_k
     const int32_t ikv = entry_of(il, part);
 
     auto * v = layers[ikv].v;
+
+    kv_tag_rot_fork(v, n_rot_v != 0, n_rot_v_tier != 0, true);
 
     const uint64_t kv_size      = get_size();
     const uint64_t n_embd_v_gqa = v->ne[0];
@@ -2017,6 +2030,8 @@ ggml_tensor * llama_kv_cache::cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggm
 
     ggml_tensor * k = layers[ikv].k;
 
+    kv_tag_rot_fork(k, n_rot_k != 0, n_rot_k_tier != 0, false);
+
     const int64_t n_embd_head = k_cur->ne[0];
     const int64_t n_head      = k_cur->ne[1];
     const int64_t n_tokens    = k_cur->ne[2];
@@ -2051,6 +2066,8 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
     const int32_t ikv = entry_of(il, part);
 
     auto * v = layers[ikv].v;
+
+    kv_tag_rot_fork(v, n_rot_v != 0, n_rot_v_tier != 0, true);
 
     const int64_t n_embd_head = v_cur->ne[0];
     const int64_t n_head      = v_cur->ne[1];
@@ -2878,36 +2895,10 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
         }
     }
 
-    // fork: a graph that reads pooled keys from the cache (hy_v4_flash) leaves some of these inputs unused, without a buffer
-    auto put = [](ggml_tensor * t, const void * d) { if (t->buffer) { ggml_backend_tensor_set(t, d, 0, ggml_nbytes(t)); } };
-    put(pool_idxs, pool_idxs_data.data());
-    put(pool_pos,  pool_pos_data.data());
-    put(pool_mask, pool_mask_data.data());
-    put(tail_idxs, tail_idxs_data.data());
-
-    // fork: what a model that keeps its pooled keys in the cache needs to pool only the new pools (hy_v4_flash): each pool's members, first cell and
-    // positions, whether it holds a token of this ubatch (a pool is complete once its last member is written, so it is pooled in that ubatch), and a
-    // cell of this ubatch whose pooled slot a padding entry may write
-    auto & sd = llama_kv_kpool_side_fork();
-    sd.idxs = idxs; sd.first = first; sd.pos = pool_pos_data; sd.n_pool = n_pool; sd.kpool = kpool;
-    sd.touched.assign(first.size(), 0);
-    {
-        std::vector<uint8_t> in_ub(n_kv, 0);
-        for (uint32_t c : sinfo.idxs[0]) { if (c < n_kv) { in_ub[c] = 1; } }
-        for (size_t k = 0; k < first.size(); ++k) {
-            for (uint32_t m = 0; m < kpool; ++m) { if (in_ub[idxs[k*kpool + m]]) { sd.touched[k] = 1; break; } }
-        }
-    }
-    sd.tok_cell = sinfo.idxs[0].empty() ? 0 : (int32_t) sinfo.idxs[0][0];
-}
-
-llama_kv_kpool_side & llama_kv_kpool_side_fork() {
-    static thread_local llama_kv_kpool_side sd;
-    return sd;
-}
-std::atomic<uint32_t> & llama_kv_kpool_epoch_fork() {
-    static std::atomic<uint32_t> e { 1 };
-    return e;
+    ggml_backend_tensor_set(pool_idxs, pool_idxs_data.data(), 0, ggml_nbytes(pool_idxs));
+    ggml_backend_tensor_set(pool_pos,  pool_pos_data.data(),  0, ggml_nbytes(pool_pos));
+    ggml_backend_tensor_set(pool_mask, pool_mask_data.data(), 0, ggml_nbytes(pool_mask));
+    ggml_backend_tensor_set(tail_idxs, tail_idxs_data.data(), 0, ggml_nbytes(tail_idxs));
 }
 
 bool llama_kv_cache::has_cell_ext() const {
