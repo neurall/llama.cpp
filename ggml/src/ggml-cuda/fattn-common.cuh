@@ -1019,7 +1019,7 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
 template <int ncols1>
 __launch_bounds__(FATTN_KQ_STRIDE/2, 1)
 static __global__ void flash_attn_mask_to_KV_max(
-        const half2 * mask_ptr, int * KV_max_ptr, const int ne30, const int64_t s31, const int64_t s33, const int k0_mask, const int n_rows) {
+        const half2 * mask_ptr, int * KV_max_ptr, const int ne30, const int64_t s31, const uint3 ne33, const int64_t s33, const int k0_mask, const int n_rows) {
     const half2 * GGML_CUDA_RESTRICT mask   = mask_ptr;
     int         * GGML_CUDA_RESTRICT KV_max = KV_max_ptr;
 
@@ -1028,7 +1028,7 @@ static __global__ void flash_attn_mask_to_KV_max(
     const int sequence = blockIdx.y;
     const int jt       = blockIdx.x;
 
-    mask += sequence*s33 + jt*ncols1*s31;
+    mask += fastmodulo(sequence, ne33)*s33 + jt*ncols1*s31;
 
     __shared__ int buf_iw[WARP_SIZE];
     if (tid < WARP_SIZE) {
@@ -1345,7 +1345,7 @@ extern bool ggml_cuda_fattn_rows_fork;   // fattn.cu: --moe fattn-rows (see laun
 
 // fork: the template kernels launch_fattn_impl launches, and the template values it reads; filled in by launch_fattn where it is instantiated
 struct fattn_launch_kernels {
-    void (*mask_to_KV_max)(const half2 *, int *, int, int64_t, int64_t, int, int);
+    void (*mask_to_KV_max)(const half2 *, int *, int, int64_t, uint3, int64_t, int, int);
     void (*fixup_uniform)(float *, const float2 *, int, int, int, int, int, int, uint3, uint3, uint3);
     void (*fixup_general)(float *, const float2 *, int, int, int, int, uint3, uint3, uint3, uint3);
     void (*combine)(const float *, const float2 *, float *, int);

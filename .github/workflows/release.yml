@@ -127,7 +127,7 @@ jobs:
           path: ui/apps/chat/dist
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-${{ matrix.os }}-${{ matrix.arch }}
           evict-old-files: 1d
@@ -207,7 +207,7 @@ jobs:
 
       - name: ccache
         if: ${{ !contains(matrix.os, 's390x') }}
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-${{ matrix.os }}-cpu
           evict-old-files: 1d
@@ -286,7 +286,7 @@ jobs:
           fi
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-${{ matrix.os }}-vulkan
           evict-old-files: 1d
@@ -393,7 +393,7 @@ jobs:
           fi
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-ubuntu-${{ matrix.os }}-cuda-${{ matrix.label }}-${{ matrix.build }}
           evict-old-files: 1d
@@ -498,7 +498,7 @@ jobs:
       #   cache on:  https://github.com/ggerganov/tmp2/actions/runs/26534713799/job/78224189394
       #
       #- name: ccache
-      #  uses: ggml-org/ccache-action@v1.2.24
+      #  uses: ggml-org/ccache-action@v1.2.28
       #  with:
       #    key: release-android-arm64
       #    evict-old-files: 1d
@@ -676,7 +676,7 @@ jobs:
           path: ui/apps/chat/dist
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-ubuntu-24.04-openvino-release-no-preset-v1
           evict-old-files: 1d
@@ -789,7 +789,7 @@ jobs:
           path: tools/ui/dist
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-windows-2022-openvino
           variant: ccache
@@ -915,7 +915,7 @@ jobs:
           echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-windows-2025-vs2026-${{ matrix.arch }}-cpu
           evict-old-files: 1d
@@ -978,7 +978,7 @@ jobs:
           choco install ninja
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: windows-rocm-${{ matrix.ROCM_VERSION }}-${{ matrix.build }}
           evict-old-files: 1d
@@ -1167,7 +1167,7 @@ jobs:
 
       # TODO: these jobs need to use llvm toolchain in order to utilize the ccache
       #- name: ccache
-      #  uses: ggml-org/ccache-action@v1.2.24
+      #  uses: ggml-org/ccache-action@v1.2.28
       #  with:
       #    key: release-windows-2025-${{ matrix.arch }}-${{ matrix.backend }}
       #    evict-old-files: 1d
@@ -1254,7 +1254,7 @@ jobs:
           choco install ninja
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-windows-2022-${{ matrix.arch }}-cuda-${{ matrix.cuda }}
           evict-old-files: 1d
@@ -1355,7 +1355,7 @@ jobs:
           "LEVEL_ZERO_V1_SDK_PATH=C:/level-zero-sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-windows-2022-x64-sycl
           evict-old-files: 1d
@@ -1488,7 +1488,7 @@ jobs:
           sudo apt-get install -y libssl-dev
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-ubuntu-24.04-sycl-${{ matrix.build }}
           evict-old-files: 1d
@@ -1559,7 +1559,7 @@ jobs:
           tool-cache: true
 
       - name: ccache
-        uses: ggml-org/ccache-action@v1.2.24
+        uses: ggml-org/ccache-action@v1.2.28
         with:
           key: release-ubuntu-24.04-rocm-${{ matrix.ROCM_VERSION }}-${{ matrix.build }}
           evict-old-files: 1d
