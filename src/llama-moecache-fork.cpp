@@ -25757,6 +25757,9 @@ static bellpool_dot2_t bell_dot2_pick(ggml_type type, const bellpool_type & ty, 
     return p.fn;
 }
 static bool bell_pool_type(const ggml_tensor * w, int64_t n_in, bellpool_type & ty) {
+    // the backend's own pick of its dot forms first (once a type): read before it, the pool and its kernel pick got the default form, 3071 ns a row of
+    // 2048 for IQ1_S where the backend picks AVX2 at 42 ns per 256 weights (PC1 CPU only, no expert cache to tune it at boot, 2026-12-20)
+    if (ggml_is_quantized(w->type)) { if (auto tune = (void (*)(ggml_type)) cpu_proc_fork("ggml_cpu_tune_vec_dot")) { tune(w->type); } }
     const ggml_type_traits_cpu * tr = bell_traits(w->type);
     if (!tr || !tr->vec_dot || tr->nrows != 1) { return false; }
     ty.dot   = (bellpool_dot_t) tr->vec_dot;
