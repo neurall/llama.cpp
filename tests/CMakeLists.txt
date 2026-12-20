@@ -241,6 +241,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-moetopic-fork.cpp)
     llama_build_and_test(test-pass-fork.cpp)
     llama_build_and_test(test-nextnrows-fork.cpp)
+    llama_build_and_test(test-spec-cum-fork.cpp)   # the cumulative draft-length rule (common/spec-cum-fork.h), no GPU
     llama_build_and_test(test-layermajor-fork.cpp)   # the layer-major prompt plan: groups, chunks, time against the passes (src/llama-layermajor-fork.h), no GPU
     llama_build_and_test(test-lmhalf-fork.cpp)   # layer-major half dense: which matrices split in row halves, the slots (src/llama-lmhalf-fork.h), no GPU
     llama_build_and_test(test-read-fork.cpp)   # the read wrapper's several drives (--multissd): holders, issue order as a schedule, no I/O

@@ -2,6 +2,7 @@
 #include "llama-fork.h"   // fork API
 #include "spec-depth-fork.h"
 #include "spec-nprev-fork.h"
+#include "spec-cum-fork.h"
 
 #include "common.h"
 #include "ggml.h"
@@ -2484,6 +2485,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     std::vector<std::vector<kept_row>> kept_rows;
     std::vector<char>      mtp_answering;   // the answer of seq has started (begin), its steps go into the draft at once
     std::vector<llama_pos> mtp_answer_pos0;
+    spec_cum_fork cum;                              // fork: the drafts a round offers follow their chance and the round's measured time (spec-cum-fork.h)
+    std::vector<std::vector<float>> cum_probs;      // [n_seq] the probabilities of the drafts offered this round
+    int64_t cum_t_us = 0;                           // the last draft() call (a round = one call to the next), 0: none in this answer
+    int     cum_k    = 0;                           // drafts that call offered
+    bool fuse_catchup = false;   // fork: an answer step keeps its rows too; draft() decodes them in the call of its first step
     int64_t kept_passes = 0, kept_rows_seen = 0;
     // fork (--moe mtp-fold=1): the target's own graph runs the MTP layer and picks the draft; the draft context is not called
     bool fold = false;
@@ -2656,6 +2662,15 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         if (N <= 0) {
             return;
         }
+        if (cum_t_us > 0) {
+            std::string ts, rs;
+            for (int k = 0; k < spec_cum_fork::N_T; ++k) {
+                if (cum.t[k] > 0.0) { ts += string_format(" %d: %.1f", k, cum.t[k]); }
+            }
+            for (int b = 0; b < spec_cum_fork::N_BIN; ++b) { rs += string_format(" %.2f", (double) (cum.acc[b] / cum.n[b])); }
+            LOG_INF("%s: MTP draft length rule: ms of a round by drafts offered:%s; acceptance by probability bin:%s\n", __func__, ts.c_str(), rs.c_str());
+        }
+        cum_t_us = 0;   // the prompt is not a round
 
         if (fold) { return; }
         auto * ctx_dft = this->params.ctx_dft;
@@ -2920,6 +2935,17 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
         batch.clear();
 
+        // fork: the round that ends here, timed by the drafts it offered (one sequence: rounds of several overlap)
+        if (n_seq == 1) {
+            const int64_t now = ggml_time_us();
+            if (cum_t_us > 0) {
+                cum.observe_round(cum_k, (now - cum_t_us) / 1000.0);
+            }
+            cum_t_us = now;
+            cum_k    = 0;
+        }
+        cum_probs.resize(n_seq);
+
         // keep track of which sequences are still drafting
         int n_drafting = 0;
         std::vector<bool> drafting(n_seq);
@@ -2934,6 +2960,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             n_drafting++;
             drafting[seq_id] = true;
             round_p[seq_id].clear();
+            cum_probs[seq_id].clear();
             // greedy drafting leaves no candidates behind, so the verifier falls back to sample-and-match
             if (!params.probabilistic) {
                 dp.result_q = nullptr;
@@ -3017,6 +3044,24 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
                     continue;
                 }
+                // fork: and only a draft that raises the expected tokens per ms of the round (the first too: a weak one costs the verify call a row).
+                // LLAMA_SPEC_CUM=0 (A/B of mtp_cum_window): every draft above p_min is offered up to the depth, as before
+                static const bool cum_on = [] { const char * e = getenv("LLAMA_SPEC_CUM"); return !e || atoi(e) != 0; }();
+                if (cum_on) {
+                    auto & pr = cum_probs[seq_id];
+                    double E = 1.0, ch = 1.0;
+                    for (float q : pr) {
+                        ch *= cum.rate(q);
+                        E  += ch;
+                    }
+                    if (!cum.offer((int) pr.size(), E, ch * cum.rate(cur_p->data[0].p))) {
+                        drafting[seq_id] = false;
+                        n_drafting--;
+                        continue;
+                    }
+                    pr.push_back(cur_p->data[0].p);
+                    cum_k = (int) pr.size();
+                }
 
                 common_sampler_accept(smpl, id, true);
 
@@ -3087,7 +3132,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         }
     }
 
-    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool /*is_other*/) override {
+    void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
             return;
         }
@@ -3096,6 +3141,13 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             for (float v : round_p[seq_id]) { ps += string_format(" %.3f", v); }
             LOG_INF("mtp round: accepted %d of %zu:%s\n", (int) n_accepted, round_p[seq_id].size(), ps.c_str());
             round_p[seq_id].clear();
+        }
+        if (seq_id < (llama_seq_id) cum_probs.size()) {
+            auto & pr = cum_probs[seq_id];
+            if (!is_other && !pr.empty()) {
+                cum.observe(pr.data(), pr.size(), n_accepted);
+            }
+            pr.clear();
         }
 
         const int32_t n_rows = verify_h_rows[seq_id];
