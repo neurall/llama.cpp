@@ -313,6 +313,12 @@ static int dsv41_ubatch_keep_rows_fork(const llama_hparams & hparams, int prune_
     if (!ubatch.pos || output_pos.empty() || mctx->get_raw()->get_n_write() != ubatch.n_tokens) {
         return (int) ubatch.n_tokens;
     }
+    // a pass the planner splits over the cards keeps every row: the stream planner prices each layer as a split of the whole pass, and an upper half
+    // trimmed or left out kept those layers' home entries off the pass order while their blocks stayed held (cstream abort "layer 0 finds too few
+    // blocks", DeepSeek 12k 2026-12-20; shortcut: one-card passes only, until the split planner prices a pruned pass)
+    if (llama_dsplit_cur_fork() != 0) {
+        return (int) ubatch.n_tokens;
+    }
     for (uint32_t t = 0; t < ubatch.n_tokens; ++t) {   // one sequence: one stream, its rows in position order
         if (ubatch.n_seq_id[t] != 1 || ubatch.seq_id[t][0] != ubatch.seq_id[0][0]) {
             return (int) ubatch.n_tokens;
