@@ -1,0 +1,34 @@
+#include "../src/llama-dsv41-prune-fork.h"
+#include <cstdio>
+#include <cstdlib>
+#define assert(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)   // runs in release builds too (NDEBUG drops <cassert>)
+#include <climits>
+
+
+int main() {
+    // DeepSeek-V4.1-Flash: kv sources 2, 8, 14, 20 of 40 layers, candidate source 20, Engram layers 1 and 14
+    int32_t kv_src[40];
+    for (int il = 0; il < 40; ++il) { kv_src[il] = il < 2 ? il : il < 8 ? 2 : il < 14 ? 8 : il < 20 ? 14 : 20; }
+    assert(dsv41_prune_layer_fork(kv_src, 40) == 20);
+    std::vector<bool> ple(40, false); ple[1] = ple[14] = true;
+    assert(dsv41_prune_allowed_fork(20, 40, 20, ple));
+    assert(!dsv41_prune_allowed_fork(20, 40, 21, ple));       // candidate source after the prune layer
+    ple[30] = true;
+    assert(!dsv41_prune_allowed_fork(20, 40, 20, ple));       // an Engram layer after it
+    assert(!dsv41_prune_allowed_fork(39, 40, 20, std::vector<bool>(40, false)));   // nothing after it
+    assert(!dsv41_prune_allowed_fork(-1, 40, -1, std::vector<bool>(40, false)));
+
+    // pass of 4 tokens at 0..3, output at 1000, window 128: skipped; output at 130: token 3 within 127, kept
+    int32_t pos[4] = {0, 1, 2, 3};
+    int32_t out[4] = {1000, 1000, 1000, 1000};
+    assert(dsv41_pass_skips_upper_fork(pos, out, 4, 128));
+    int32_t near[4] = {130, 130, 130, 130};
+    assert(!dsv41_pass_skips_upper_fork(pos, near, 4, 128));
+    int32_t edge[4] = {131, 131, 131, 131};                   // 131 - 3 = 128: outside the window
+    assert(dsv41_pass_skips_upper_fork(pos, edge, 4, 128));
+    int32_t none[4] = {1000, INT32_MAX, 1000, 1000};          // a token with no output position is kept
+    assert(!dsv41_pass_skips_upper_fork(pos, none, 4, 128));
+    assert(!dsv41_pass_skips_upper_fork(pos, out, 0, 128));   // empty pass
+    printf("test-dsv41-prune-fork: all passed\n");
+    return 0;
+}

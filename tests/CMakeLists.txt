@@ -217,6 +217,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-msa-gather-fork.cpp)       # the MSA decode gather reads cells by their own stride (src/llama-msa-gather-fork.h), CPU only
     endif()
     llama_build_and_test(test-spec-auto-fork.cpp)       # the draft a start uses: draft files beside the target and the measured pick (common/spec-auto-fork.h), no GPU
+    llama_build_and_test(test-dsv41-prune-fork.cpp)     # DeepSeek 4.1 prompt pruning: which passes stop after the last KV-source layer (src/llama-dsv41-prune-fork.h), no GPU
     llama_build_and_test(test-park-fork.cpp)            # target park start rule: no call of a run without a draft starts it (src/llama-park-fork.h), no GPU
     llama_build_and_test(test-sched-reuse-fork.cpp)     # a re-reserve keeps the scheduler and its pinned buffers when its shape holds (src/llama-schedreuse-fork.h), no GPU
     llama_build_and_test(test-sched-grow-fork.cpp)      # the scheduler table grows in place with its entries (ggml-backend.cpp set_graph_size), CPU only

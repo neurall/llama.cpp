@@ -1,0 +1,42 @@
+#pragma once
+// fork: DeepSeek 4.1 prompt pruning (port of upstream efa8709c54, the whole-pass case). The layers after the last one that writes its own KV
+// (prune_layer) write nothing later tokens read, so a prompt pass needs them only for tokens within keep_window positions of the sequence's
+// output position. A pass with no such token stops after prune_layer.
+
+#include <cstdint>
+#include <vector>
+
+// the last layer that is its own KV source, or -1
+static inline int dsv41_prune_layer_fork(const int32_t * kv_src, int n_layer) {
+    int p = -1;
+    for (int il = 0; il < n_layer; ++il) {
+        if (kv_src[il] == il) {
+            p = il;
+        }
+    }
+    return p;
+}
+
+// pruning is allowed when the candidate source and every Engram (PLE) layer come at or before prune_layer and a layer follows it
+static inline bool dsv41_prune_allowed_fork(int prune_layer, int n_layer, int cand_src, const std::vector<bool> & ple) {
+    if (prune_layer < 0 || prune_layer + 1 >= n_layer || cand_src > prune_layer) {
+        return false;
+    }
+    for (int il = prune_layer + 1; il < n_layer; ++il) {
+        if (il < (int) ple.size() && ple[il]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// true when no token of the pass lies within keep_window of its output position (out_pos[t]: the nearest output position over the token's
+// sequences, INT32_MAX for a sequence without one; a token without a known output position is kept)
+static inline bool dsv41_pass_skips_upper_fork(const int32_t * pos, const int32_t * out_pos, int n_tokens, int64_t keep_window) {
+    for (int t = 0; t < n_tokens; ++t) {
+        if (out_pos[t] == INT32_MAX || (int64_t) out_pos[t] - (int64_t) pos[t] < keep_window) {
+            return false;
+        }
+    }
+    return n_tokens > 0;
+}
