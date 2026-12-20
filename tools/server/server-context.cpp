@@ -451,7 +451,7 @@ struct server_slot {
     mutable spec_depth_fork spec_tune;
     mutable spec_window_fork spec_win;       // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
     mutable spec_window_fork spec_win_mtp;   // fork: the same for a model draft (MTP head, draft model): its own round costs, each of its drafts is a step of its own
-    size_t spec_fence_pos = 0; int spec_fence_n = 0;   // fork: "```" fences in the answer so far (scanned up to spec_fence_pos): odd = inside code
+    mutable size_t spec_fence_pos = 0; mutable int spec_fence_n = 0;   // fork: "```" fences in the answer so far (scanned up to spec_fence_pos): odd = inside code
     mutable int spec_arb[2] = {};            // fork: lookup proposals dropped for the model draft / kept, this request (--moe spec-arbiter=1)
     // fork: the lookup gate (common/spec-trigram-fork.h): lookup drafts run only while the trigram guesses of this request's generated tokens pay the
     // spec path's cost. shortcut: the cost is Inkling's measured 0.17 (12.3 vs 10.5 ms a 1-row round), not this model's; measure it per model when the
