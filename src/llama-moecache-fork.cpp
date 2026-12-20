@@ -25531,6 +25531,14 @@ struct bell_lut_state {
     bool worker = false;
 };
 static bell_lut_state & bell_lut_st() { static bell_lut_state * s = new bell_lut_state; return *s; }   // never freed: the worker thread outlives main's statics
+// the copies' RAM: LLAMA_BELL_LUT_MB, else half the RAM free at the first use (after load, so the pool's own copies are already out of it). A fixed
+// 512 MiB held 464 of olmoe iq1_s's 3072 expert matrices (1.7 GB of tables): decode kept the dots for the rest (W10 and PC1 CPU only, 2026-12-20).
+// shortcut: half of free RAM leaves the other half to the KV and the requests; upgrade to the model's own table bytes once the bell knows them up front
+static size_t bell_lut_cap_bytes() {
+    static const size_t cap = getenv("LLAMA_BELL_LUT_MB") ? (size_t) std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) << 20 : ram_avail_bytes() / 2;
+    return cap;
+}
+static std::atomic<bool> g_bell_lut_full{false};   // the copies reached the cap: a miss returns the dots without S.mtx (cleared when a copy's bytes are freed)
 static void bell_lut_worker() {
     bell_lut_state & S = bell_lut_st();
     for (;;) {
@@ -25572,9 +25580,9 @@ static void bell_lut_worker() {
                     m.saved_ns > 0 ? "one thread: tables quicker" : "one thread: dots quicker");
         }
         auto it = S.copies.find(j.key);
-        if (it == S.copies.end()) { S.total -= j.need; continue; }
+        if (it == S.copies.end()) { S.total -= j.need; g_bell_lut_full.store(false, std::memory_order_release); continue; }
         it->second.pending = false;
-        if (m.saved_ns > 0 || j.keep) { it->second.bytes = std::move(out); memcpy(it->second.head, j.src.data(), 64); } else { S.total -= j.need; }
+        if (m.saved_ns > 0 || j.keep) { it->second.bytes = std::move(out); memcpy(it->second.head, j.src.data(), 64); } else { S.total -= j.need; g_bell_lut_full.store(false, std::memory_order_release); }
     }
 }
 // the repacked copy of expert `expert` of tensor t (n_rows rows of n_in weights at `rows`, w_row bytes a row), or nullptr (the dots); `out`: its kernels.
@@ -25591,7 +25599,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
         out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
         return rows;
     }
-    static const size_t cap = (size_t) (getenv("LLAMA_BELL_LUT_MB") ? std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) : 512) << 20;
+    static const size_t cap = bell_lut_cap_bytes();
     static bool said = false, full = false;
     const int nb = n_in / 256;
     const size_t need = (size_t) (n_rows / 32) * nb * lut.w_block;
@@ -25609,6 +25617,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
             return h->second.copy;
         }
     }
+    if (g_bell_lut_full.load(std::memory_order_acquire)) { return nullptr; }   // full: every thread x matrix x op took S.mtx only to hear "dots" (PC1 iq1_s 100 -> 26 o/s)
     bell_lut_state & S = bell_lut_st();
     std::lock_guard<std::mutex> lk(S.mtx);
     bell_lut_copy & c = S.copies[{ t, expert }];
@@ -25620,12 +25629,13 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     }
     g_bell_lut_n_wait.fetch_add(1, std::memory_order_relaxed);
     if (c.pending) { return nullptr; }
-    if (!c.bytes.empty()) { g_bell_lut_gen.fetch_add(1, std::memory_order_release); S.total -= c.bytes.size(); c.bytes = std::vector<char>(); c.uses = 0; }   // another model's tensor at this address
+    if (!c.bytes.empty()) { g_bell_lut_gen.fetch_add(1, std::memory_order_release); g_bell_lut_full.store(false, std::memory_order_release); S.total -= c.bytes.size(); c.bytes = std::vector<char>(); c.uses = 0; }   // another model's tensor at this address
     if (count) { c.uses++; }   // count false: another thread of the same op counts this use (the CPU backend's rows hook)
     bell_lut_meas & m = S.meas[std::make_tuple((int) t->type, n_in, n_rows)];
     if (m.state == 1 || !lut_repack_due(c.uses, m.state == 2, var >= 0 ? pick_saved_ns : m.saved_ns, m.repack_ns, (int) S.jobs.size() + S.busy)) { return nullptr; }
     if (S.total + need > cap) {
-        if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies reached LLAMA_BELL_LUT_MB = %zu MiB, further experts keep their dots\n", cap >> 20); }
+        if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies reached their cap of %zu MiB (LLAMA_BELL_LUT_MB, else half the free RAM), further experts keep their dots\n", cap >> 20); }
+        g_bell_lut_full.store(true, std::memory_order_release);
         return nullptr;
     }
     if (S.jobs.size() >= 4) { return nullptr; }   // shortcut: at most 4 row snapshots wait (a later use queues it); upgrade to a byte bound if matrices get large
@@ -26033,7 +26043,7 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
     const size_t need_u = (size_t) (n_ff / 32) * nb * lu.w_block, need_g = has_g ? (size_t) (n_ff / 32) * nb * lg.w_block : 0;
     const size_t w_bytes = (size_t) n_ff * (L.up.w_row + (c.act != 2 ? L.gate.w_row : 0));
     // the experts walked: enough that a run's set returns only after 7 other runs, within the copies' RAM (LLAMA_BELL_LUT_MB, as the pool's own copies)
-    const size_t cap = (size_t) (getenv("LLAMA_BELL_LUT_MB") ? std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) : 512) << 20;
+    const size_t cap = bell_lut_cap_bytes();
     const int E = (int) std::max<size_t>(n_top, std::min<size_t>({ (size_t) n_exp, (size_t) n_top * 8, cap / std::max<size_t>(1, need_u + need_g) }));
     if (E > n_exp) { return; }
     std::vector<std::vector<uint8_t>> own;
@@ -26351,7 +26361,7 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
         LLAMA_LOG_WARN("moe-cache: cpu backend: kernel pick: %s %dx%d %s: not timed (its %d tensors are on a card or outside RAM, in the RAM pool's space): the dots\n",
                 ggml_type_name((ggml_type) std::get<0>(k.first)), std::get<2>(k.first), std::get<1>(k.first), std::get<3>(k.first) ? "MUL_MAT_ID" : "MUL_MAT", k.second);
     }
-    static const size_t cap = (size_t) (getenv("LLAMA_BELL_LUT_MB") ? std::max(0, atoi(getenv("LLAMA_BELL_LUT_MB"))) : 512) << 20;
+    static const size_t cap = bell_lut_cap_bytes();
     int n_done = 0;
     const int64_t t_all = bellpool::now_ns();
     if (auto set = (void (*)(ggml_backend_t, int)) cpu_proc_fork("ggml_backend_set_n_threads")) { set(cpu, n_threads); }   // by name: the backend may be a loaded library
@@ -26479,7 +26489,7 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
             for (auto it = S.copies.begin(); it != S.copies.end(); ) {
                 if (std::find(g.second.begin(), g.second.end(), it->first.first) == g.second.end()) { ++it; continue; }
                 if (!it->second.pending) { S.total -= it->second.bytes.size(); }   // a pending one: the worker gives its bytes back when it finds no entry
-                g_bell_lut_gen.fetch_add(1, std::memory_order_release);   // threads' cached copies (bell_lut_get) are stale
+                g_bell_lut_gen.fetch_add(1, std::memory_order_release); g_bell_lut_full.store(false, std::memory_order_release);   // threads' cached copies (bell_lut_get) are stale
                 it = S.copies.erase(it);
             }
         }
