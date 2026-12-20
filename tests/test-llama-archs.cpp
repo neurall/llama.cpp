@@ -28,6 +28,16 @@
 #include <utility>
 #include <vector>
 
+
+// set (value) or remove (nullptr) an environment variable: POSIX setenv / unsetenv, _putenv_s on Windows ("" removes)
+static void test_setenv(const char * name, const char * value) {
+#if defined(_WIN32)
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) { setenv(name, value, 1); } else { unsetenv(name); }
+#endif
+}
+
 static bool arch_matches(const std::string & filter, llm_arch arch) {
     if (filter.empty()) {
         return true;
@@ -2298,11 +2308,11 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
                 cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;   // an MLA cache reads V from the (quantized) K rows
                 cp.type_k = k == 0 ? GGML_TYPE_F32 : GGML_TYPE_Q8_0;
                 cp.type_v = cp.type_k;   // an MLA cache refuses a V type other than its K type (it reads V from the K rows)
-                if (k == 2) { setenv("LLAMA_ATTN_ROT_DISABLE", "1", 1); }
+                if (k == 2) { test_setenv("LLAMA_ATTN_ROT_DISABLE", "1"); }
                 ud.verbosity = LOG_LEVEL_OUTPUT;
                 llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
                 ud.verbosity = verbosity;
-                if (k == 2) { unsetenv("LLAMA_ATTN_ROT_DISABLE"); }
+                if (k == 2) { test_setenv("LLAMA_ATTN_ROT_DISABLE", nullptr); }
                 if (!lctx) { made = false; break; }
                 l[k] = quant_k_logits(mode, model.get(), lctx.get(), tokens, arch_encodes(arch));
             }
