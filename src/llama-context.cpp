@@ -5505,14 +5505,16 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const int lm_key = llama_lm_window_key_fork();
     bool llama_mtp_fold_on_fork(const llama_model *);
     bool llama_mtp_fold_req_fork();   // src/models/qwen4exp.cpp: the request drafts, so the folded MTP layer is in the graph
-    static int fold_req_built = -1;
+    // per context: the target and its draft context build their graphs in turn, and only a model with the MTP layer folds it (Qwen3.8 MTP: the shared
+    // value differed between the two, so every call built its graph again: 1 graph reused a request, 65 against 86 o/s, 2026-12-20)
+    static std::map<const llama_context *, int> fold_req_built;
     const int fold_req = llama_mtp_fold_on_fork(&model) ? (int) llama_mtp_fold_req_fork() : -1;
     // ggml_backend_sched_can_reuse (upstream): the graph is no longer allocated if its compute buffers were reallocated since
     const char * rebuild_why = nullptr;   // fork: LLAMA_GRAPH_WHY=1 logs each graph built again, its cause and its cost (the first condition that failed)
     bool reuse = [&] { st_piece sp(4);
         if (graph_reuse_disable)          { rebuild_why = "reuse off"; return false; }
         if (lm_key != lm_key_built)       { rebuild_why = "layer window"; return false; }
-        if (fold_req != fold_req_built)   { rebuild_why = "MTP fold request"; return false; }
+        if (auto it = fold_req_built.find(this); it == fold_req_built.end() || it->second != fold_req) { rebuild_why = "MTP fold request"; return false; }
         if (gf_res_prev_active != res)    { rebuild_why = "no graph"; return false; }
         if (lip_read && lip_built[this] != lip_target_gen + 1) { rebuild_why = "target pass graph"; return false; }
         if (lip_read && (lip_set_built[this].first != lip->src[0] || lip_set_built[this].second != g_layer_inp_leaf_epoch_fork)) { rebuild_why = "target pass shape"; return false; }
@@ -5711,7 +5713,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         gf_res_prev_active = res;
         graph_rebuilt = true;
         lm_key_built = lm_key;
-        fold_req_built = fold_req;
+        fold_req_built[this] = fold_req;
         if (lip_read) { lip_built[this] = lip_target_gen + 1; lip_set_built[this] = { lip->src[0], g_layer_inp_leaf_epoch_fork }; }
         if (this == g_layer_inp_pass_fork.ctx) { lip_target_gen++; }
     }
