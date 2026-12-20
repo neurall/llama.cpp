@@ -466,9 +466,73 @@ template <typename BLK> static bool wired(const char * name, int type, dot_t gen
     for (int r = 0; r < M; ++r) { err = std::max(err, std::fabs((double) out[r] - ref[r]) / (mag / M)); }
     bool guard = true;
     for (int i = 0; i < 64; ++i) { guard &= W[wb + i] == 0xA5 && tab[tb + i] == 0xA5; }
-    const bool ok = err < 1e-4 && guard && M % lut.rows == 0 && (var < 0 || lut.rows == lut_var_rows(var));
+    bool ok = err < 1e-4 && guard && M % lut.rows == 0 && (var < 0 || lut.rows == lut_var_rows(var));
+    if (var >= 0 && lut_var_z(var)) {   // an AVX-512 variant: the same floats as the AVX2 tables, bit for bit; absent variants print nothing, so this line says it ran
+        llama_bell_lut base;
+        bool same = llama_bell_lut_fork(type, &base) && M % base.rows == 0;
+        std::vector<uint8_t> W0(same ? (size_t) (M / 32) * NB * base.w_block + 64 : 0), tab0(same ? base.tab_block * NB + 64 : 0);
+        for (int r = 0; same && r < M; r += base.unit > 0 ? base.unit : 32) { base.repack(&X[(size_t) r * NB], NB, W0.data() + (size_t) (r / 32) * NB * base.w_block); }
+        const int fills = type == GGML_TYPE_IQ1_S ? 2 : 3;   // IQ1_S's kernel takes activations from -127 (what quantize_row_q8_K gives)
+        for (int f = 0; same && f < fills; ++f) {
+            if (f > 0) { for (auto & b : Y) { memset(b.qs, f == 1 ? 127 : -128, sizeof(b.qs)); for (auto & s : b.bsums) { s = (int16_t) (16 * (f == 1 ? 127 : -128)); } } }
+            std::vector<float> o0(M), o1(M);
+            base.tables(Y.data(), 0, NB, tab0.data()); lut.tables(Y.data(), 0, NB, tab.data());
+            for (int r = 0; r < M; r += base.rows) { base.dot32(W0.data() + (size_t) (r / 32) * NB * base.w_block, NB, Y.data(), tab0.data(), &o0[r]); }
+            for (int r = 0; r < M; r += lut.rows)  { lut.dot32(W.data() + (size_t) (r / 32) * NB * lut.w_block, NB, Y.data(), tab.data(), &o1[r]); }
+            same = memcmp(o0.data(), o1.data(), (size_t) M * sizeof(float)) == 0;
+        }
+        ok = ok && same;
+        printf("%s (AVX-512): %d rows a call, %.1f bytes per 256 weights (AVX2 tables %.1f), tables %zu bytes per 256, bit for bit as the AVX2 tables: %s: %s\n",
+               name, lut.rows, (double) lut.w_block / 32, (double) base.w_block / 32, lut.tab_block, same ? "yes" : "NO", ok ? "ok" : "FAILED");
+        return ok;
+    }
     if (var < 0 || !ok) printf("%s in the bell pool: %d rows a call, %zu bytes per 32 rows x 256 weights, tables %zu bytes per 256: %s\n", name, lut.rows, lut.w_block, lut.tab_block, ok ? "ok" : "FAILED");
     return ok;
+}
+// `var TYPE ROWS BLOCKS VARIANT PASSES`: one pick variant of a type as the bell pool gets it (llama_bell_lut_var_fork): ns per 256 weights with and without
+// the tables' build, against the generic dot and, bit for bit, against the type's AVX2 tables. VARIANT: a name of lut_var_name, or base.
+template <typename BLK> static int varone(const char * tn, int type, dot_t gen, const std::string & vname, int M, int NB, int passes) {
+    int var = vname == "base" ? -1 : -2;
+    for (int v = 0; v < LUT_N_VAR; ++v) { if (vname == lut_var_name(v)) { var = v; } }
+    llama_bell_lut lut, base;
+    if (var == -2 || !llama_bell_lut_var_fork(type, var, &lut) || !llama_bell_lut_fork(type, &base)) { printf("%s %s: not on this CPU or not for this type\n", tn, vname.c_str()); return 2; }
+    M = std::max(1, M / 512) * 512;   // every variant's rows a call divide it
+    const int N = NB * QK_K;
+    std::vector<BLK> X((size_t) M * NB);
+    std::vector<block_q8_K> Y(NB);
+    for (size_t i = 0; i < X.size() * sizeof(BLK); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
+    for (auto & b : X) { set_d(b, 0.01f + 1e-4f * (float) (xs() % 1000)); }
+    for (auto & b : Y) { fill_y(b); }
+    const auto al = [](size_t n) { return (uint8_t *) ::operator new(n, std::align_val_t(64)); };
+    const auto fr = [](uint8_t * p_) { ::operator delete(p_, std::align_val_t(64)); };
+    uint8_t * W = al((size_t) (M / 32) * NB * lut.w_block + 64), * W0 = al((size_t) (M / 32) * NB * base.w_block + 64), * tab = al(lut.tab_block * NB + 64), * tab0 = al(base.tab_block * NB + 64);
+    double rp = 1e30;
+    for (int p = 0; p < 3; ++p) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int r = 0; r < M; r += lut.unit > 0 ? lut.unit : 32) { lut.repack(&X[(size_t) r * NB], NB, W + (size_t) (r / 32) * NB * lut.w_block); }
+        rp = std::min(rp, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
+    }
+    for (int r = 0; r < M; r += base.unit > 0 ? base.unit : 32) { base.repack(&X[(size_t) r * NB], NB, W0 + (size_t) (r / 32) * NB * base.w_block); }
+    std::vector<float> out(M), o0(M), ref(M);
+    const int iters = std::max(1, (int) (2000000 / ((int64_t) M * NB)));
+    std::vector<double> ta, tt;
+    for (int p = 0; p < passes; ++p) {
+        ta.push_back(best_us(5, iters, [&]() { lut.tables(Y.data(), 0, NB, tab); for (int r = 0; r < M; r += lut.rows) { lut.dot32(W + (size_t) (r / 32) * NB * lut.w_block, NB, Y.data(), tab, &out[r]); } }));
+        tt.push_back(best_us(5, iters * 8, [&]() { lut.tables(Y.data(), 0, NB, tab); }));
+    }
+    base.tables(Y.data(), 0, NB, tab0);
+    for (int r = 0; r < M; r += base.rows) { base.dot32(W0 + (size_t) (r / 32) * NB * base.w_block, NB, Y.data(), tab0, &o0[r]); }
+    double mag = 0, err = 0;
+    for (int r = 0; r < M; ++r) { gen(N, &ref[r], 0, &X[(size_t) r * NB], 0, Y.data(), 0, 1); mag += std::fabs(ref[r]); }
+    for (int r = 0; r < M; ++r) { err = std::max(err, std::fabs((double) out[r] - ref[r]) / (mag / M)); }
+    const bool same = memcmp(out.data(), o0.data(), (size_t) M * sizeof(float)) == 0;
+    std::sort(ta.begin(), ta.end()); std::sort(tt.begin(), tt.end());
+    const double blocks = (double) M * NB;
+    printf("%-8s %-6s %6.2f ns per 256 weights with its tables (%6.2f the rows alone, tables %4.0f ns a block), %5.1f bytes per 256 weights, repack %.2f ms for %d rows, "
+           "largest difference to the generic dot %.1e, bit for bit as the AVX2 tables: %s\n", tn, vname.c_str(), ta[ta.size() / 2] * 1e3 / blocks,
+           (ta[ta.size() / 2] - tt[tt.size() / 2]) * 1e3 / blocks, tt[tt.size() / 2] * 1e3 / NB, (double) lut.w_block / 32, rp / 1e3, M, err, same ? "yes" : "NO");
+    fr(W); fr(W0); fr(tab); fr(tab0);
+    return err < 1e-4 && same ? 0 : 1;
 }
 // IQ1_M at its limits: every weight +1 or -1, every shift sign equal, the largest scale, activations of all 127, -127 or -128
 static bool sat1m() {
@@ -570,7 +634,7 @@ static int cpurows(const char * var) {
 #else
     if (!pick) { setenv("LLAMA_BELL_LUT_VAR", var, 1); } else if (stateless) { setenv("LLAMA_MOE_STATE", "0", 1); }
 #endif
-    const int N = 512, M = 128, E = 4;
+    const int N = 512, M = 512, E = 4;   // 512 rows: every variant's rows a call divide them (with 128, z4 and z8 never served a row)
     ggml_init_params ip = { (size_t) (ab ? 256 : 64) << 20, nullptr, false };   // every pass takes its work buffer from the context
     ggml_context * ctx = ggml_init(ip);
     ggml_tensor * w = ggml_new_tensor_3d(ctx, GGML_TYPE_IQ1_S, N, M, E), * wd = ggml_new_tensor_2d(ctx, GGML_TYPE_IQ1_S, N, M);
@@ -636,6 +700,15 @@ static int cpurows(const char * var) {
 int main(int argc, char ** argv) {
     lut_cpu_init();
     if (argc == 3 && !strcmp(argv[1], "cpurows")) { return cpurows(argv[2]); }
+    if (argc == 7 && !strcmp(argv[1], "var")) {
+        const std::string ty = argv[2], v = argv[5];
+        const int M = atoi(argv[3]), NB = atoi(argv[4]), passes = atoi(argv[6]);
+        if (ty == "IQ1_S")   { return varone<block_iq1_s>("IQ1_S", GGML_TYPE_IQ1_S, ggml_vec_dot_iq1_s_q8_K_generic, v, M, NB, passes); }
+        if (ty == "IQ2_XXS") { return varone<block_iq2_xxs>("IQ2_XXS", GGML_TYPE_IQ2_XXS, ggml_vec_dot_iq2_xxs_q8_K_generic, v, M, NB, passes); }
+        if (ty == "IQ2_XS")  { return varone<block_iq2_xs>("IQ2_XS", GGML_TYPE_IQ2_XS, ggml_vec_dot_iq2_xs_q8_K_generic, v, M, NB, passes); }
+        if (ty == "IQ2_S")   { return varone<block_iq2_s>("IQ2_S", GGML_TYPE_IQ2_S, ggml_vec_dot_iq2_s_q8_K_generic, v, M, NB, passes); }
+        return 2;
+    }
     if (argc == 7 && !strcmp(argv[1], "one")) {
         const int M = atoi(argv[3]), NB = atoi(argv[4]), passes = atoi(argv[6]);
         const std::string ty = argv[2], v = argv[5];
