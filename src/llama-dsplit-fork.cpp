@@ -3529,7 +3529,20 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
             // output, a split pass keeps every row: the one-card time is the full pass's compute times the work share, never below its upload.
             // shortcut: assumes one sequence whose output is the request's last cell, add the slot count when -np > 1 prompts are planned together
             int pl = -1, nl = 0; int64_t kw = 0;
-            if (q.mu1 > 0.0 && llama_dsv41_prune_get_fork(&pl, &nl, &kw)) {
+            const bool graph_said = llama_dsv41_prune_get_fork(&pl, &nl, &kw) || nl > 0;   // nl 0: no whole-model graph built yet
+            if (!graph_said && model.arch == LLM_ARCH_DEEPSEEK41) {
+                // the first prompt is planned before any whole-model graph set the pruning (DeepSeek 12k 2026-12-20: never priced, split 900 against one card
+                // 1217 t/s): the model's own layers decide; a graph built later (a draft reading the upper layers: no pruning) overrides it
+                nl = (int) model.hparams.n_layer();
+                const int p = dsv41_prune_layer_fork(model.hparams.dsv41_kv_src.data(), nl);
+                std::vector<bool> ple(nl);
+                for (int il = 0; il < nl; ++il) { ple[il] = model.hparams.is_ple(il); }
+                if (dsv41_prune_allowed_fork(p, nl, model.hparams.dsv41_cand_src, ple)) { pl = p; kw = dsv41_keep_window_fork(p, nl, model.hparams.n_swa, 0); }
+            }
+            if (c == pos0 && model.arch == LLM_ARCH_DEEPSEEK41) {
+                LLAMA_LOG_WARN("split planner: prompt pruning %s (prune layer %d of %d, keep window %lld)\n", graph_said ? "as the graph set it" : "from the model's layers", pl, nl, (long long) kw);
+            }
+            if (q.mu1 > 0.0 && pl >= 0) {
                 const double f = dsv41_pass_work_share_fork(pl, nl, c, T, end - 1, kw);
                 if (f < 1.0) {
                     const double m = std::max(q.U, q.mu1 * f);
