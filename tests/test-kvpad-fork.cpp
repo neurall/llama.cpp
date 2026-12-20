@@ -69,6 +69,37 @@ int main() {
     CHECK(llama_kv_decode_k0_fork(768, 1024, 1024) == 0);
     CHECK(llama_kv_decode_k0_fork(12288, 12544, 256) == 12288);             // pad 256: the old start
     CHECK(llama_kv_decode_k0_fork(12032, 13312, 1024) == 12032);            // a tie moved the first cell back: never past it
+    // decode-sized calls: one token and a draft window's verify call; a prompt pass is not
+    CHECK(llama_kv_decode_sized_fork(1) && llama_kv_decode_sized_fork(2) && llama_kv_decode_sized_fork(9) && llama_kv_decode_sized_fork(32));
+    CHECK(!llama_kv_decode_sized_fork(0) && !llama_kv_decode_sized_fork(33) && !llama_kv_decode_sized_fork(512));
+    // a walk of verify calls (a window of 2 to 9 tokens, some of its cells given back when the draft's tokens are refused) over 6000 cells, every row backed:
+    // the graph's cells and its mask start change together and once per pad, whatever side of a step a call's first cell lies on. `sized`: the rule under
+    // test; false = the rule until 2026-11-29 (a call of several tokens reads the cells in use rounded up to 256, its mask starts at its first cell's step)
+    const auto walk = [&](uint32_t P, bool sized) {
+        std::set<std::pair<uint32_t, uint32_t>> seen;
+        uint32_t used = 12301, rnd = 12345;
+        const auto next = [&rnd] { rnd = rnd * 1664525u + 1013904223u; return rnd >> 16; };
+        while (used <= 18300) {
+            const uint32_t T = 2 + next() % 8, first = used, after = used + T;
+            const bool dec = sized && llama_kv_decode_sized_fork(T);
+            const uint32_t n  = dec ? llama_kv_n_kv_decode_fork(pad256(after), 65536, P, all) : pad256(after);
+            const uint32_t k0 = dec ? llama_kv_decode_k0_n_fork(first / 256 * 256, n, P, T) : first / 256 * 256;
+            CHECK(n >= after && n % 256 == 0 && k0 % 256 == 0 && k0 <= first);   // every cell of the call is read, the cells before the mask are before the call
+            if (dec) { CHECK(n - k0 == P + 256); }
+            seen.insert({ n, k0 });
+            used = first + 1 + next() % T;   // the token sampled after the accepted ones stays, the refused ones leave
+        }
+        return seen.size();
+    };
+    for (uint32_t P : { 512u, 1024u, 2048u }) {
+        CHECK(walk(P, true) <= 6000 / P + 2);
+        CHECK(walk(P, false) > 6000 / 256);   // the old rule: a graph per 256 cells at least, more where a call lay on both sides of a step
+    }
+    CHECK(llama_kv_decode_k0_n_fork(13568, 14336, 1024, 1) == 13312);   // one token: as before
+    CHECK(llama_kv_decode_k0_n_fork(13568, 14336, 1024, 2) == 13056);   // cells 13823 and 13824: the cells read grew to 14336, the mask start stays for the call after
+    CHECK(llama_kv_decode_k0_n_fork(13824, 14336, 1024, 2) == 13056);
+    CHECK(llama_kv_decode_k0_n_fork(13568, 13824, 256, 2) == 13568);    // pad 256 (switched off): the old start
+    CHECK(llama_kv_decode_k0_n_fork(256, 1024, 1024, 4) == 0);          // a short cache: from the first cell
     // a relative bias in the scores: the mask starts at k0 only when the attention kernel adds the bias itself (the folded per-head mask would lose it)
     CHECK(llama_kq_mask_trim_ok_fork(false, false));    // Qwen, GLM, DeepSeek: as before
     CHECK(llama_kq_mask_trim_ok_fork(false, true));

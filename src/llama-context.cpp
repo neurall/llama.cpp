@@ -126,6 +126,7 @@ static bool decode_in_progress_fork(const llama_context * ctx) {
 static uint32_t g_decode_n_tokens = 0;   // tokens of the decode call in progress, for the stats of llama_process
 static bool     g_decode_pass = false;   // that call runs prompt passes (call_is_pass, src/llama-estimate-fork.h); false: a token, or a decode call of a few tokens
 static constexpr uint32_t k_pass_granule = 32;    // prompt passes are sized in steps of this many tokens: the smallest pass, the one that cannot shrink any more
+static_assert(k_pass_granule == k_kv_decode_call_max, "a call up to the smallest prompt pass reads the decode pad (llama-kvpad-fork.h)");
 // fork: --moe cut=S (user 2026-12-05 "bake cut to binary so it exits itself"): a cut run's server ends itself S seconds into a prompt, after one log line with the
 // token time seen by then (a cut that only disconnects left the call running on for a minute and the next request queued behind it). The clock starts at the
 // request's start (the server's slot launch; a request's prompt can be several calls); the token time is the last mark's (a ubatch, or a layer-major layer)

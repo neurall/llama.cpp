@@ -2589,7 +2589,8 @@ uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) cons
     // with several positions per token (M-RoPE) the tokens of one image share a position, and the mask of a tie depends on the token: the mask starts before them
     while (first > 0 && cells.pos_get(first - 1) >= p_min) { --first; }
     uint32_t k0 = first / 256 * 256;
-    if (sinfo.idxs[0].size() == 1) { k0 = llama_kv_decode_k0_fork(k0, n_kv, llama_kv_decode_pad_get_fork()); }   // one start for as long as the decode graph keeps its cells
+    // one start for as long as the decode graph keeps its cells (a one-token pass, and the few tokens of a draft window's verify call)
+    if (llama_kv_decode_sized_fork((uint32_t) sinfo.idxs[0].size())) { k0 = llama_kv_decode_k0_n_fork(k0, n_kv, llama_kv_decode_pad_get_fork(), (uint32_t) sinfo.idxs[0].size()); }
     if (k0 == 0 || k0 >= n_kv) {
         return 0;
     }
@@ -4080,7 +4081,8 @@ const llama_ubatch & llama_kv_cache_context::get_ubatch() const {
 uint32_t llama_kv_cache_context::get_n_kv() const {
     // fork: a one-token pass reads further cells while the cache backs them, so its graph lasts for more tokens (llama-kvpad-fork.h). Worked out at every
     // use, not kept from apply(): the pass's lend may move the zone before its graph is built, and the graph must read what the zone backs then.
-    if (i_cur >= ubatches.size() || ubatches[i_cur].n_tokens != 1) { return n_kv; }
+    // (a decode-sized call: one token, or the few of a draft window's verify call, llama_kv_decode_sized_fork)
+    if (i_cur >= ubatches.size() || !llama_kv_decode_sized_fork(ubatches[i_cur].n_tokens)) { return n_kv; }
     return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv));
 }
 
