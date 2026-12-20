@@ -1,12 +1,14 @@
 // GPU test: a fused gate/up/GLU MMQ (MUL_MAT_ID) gives its gate and up no memory of their own. ggml_cuda_fusion_add_alloc_deps makes them views of the GLU
 // where the compute will run the fused kernel (it writes the GLU only). Through the scheduler, as llama.cpp runs it: the result against the CPU, the compute
 // buffer against the same graph with gate and up kept apart (marked as outputs: no fusion, no alias, the size the allocator gave before), and a small
-// batch that does not fuse (no alias, still correct). Also the expert cache chain's form (src[3] the expert ids, src[4] the table expert -> block).
+// batch that does not fuse (no alias, still correct). Also the expert cache chain's form (GGML_FORK_MMID_SRC_TABLE the expert ids, _AUX the table expert -> block,
+// as llama-graph mc_mm sets them; src[3]/src[4] are upstream's weight scales since the 12-19 upmerge).
 // build: cmake --build <dir> --target test-fuse-alias-cuda-fork;  run: test-fuse-alias-cuda-fork [n_tokens] [n_expert]   (no CUDA card: skipped, exit 0)
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
+#include "../ggml/src/ggml-op-slots-fork.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,7 +39,7 @@ static graph_t build(ggml_tensor * wg, ggml_tensor * wu, int64_t n_expert, int64
     if (chain) {   // llama-graph mc_mm: the identity table, so the blocks are the experts
         g.table = ggml_new_tensor_2d(g.ctx, GGML_TYPE_I32, 1, n_expert);
         ggml_set_input(g.table);
-        for (ggml_tensor * t : { g.gate, g.up }) { t->src[3] = g.ids; t->src[4] = g.table; }
+        for (ggml_tensor * t : { g.gate, g.up }) { ggml_fork_mmid_set_src(t, GGML_FORK_MMID_SRC_TABLE, g.ids); ggml_fork_mmid_set_src(t, GGML_FORK_MMID_SRC_AUX, g.table); }
     }
     if (keep_apart) { ggml_set_output(g.gate); ggml_set_output(g.up); }
     g.glu = ggml_swiglu_split(g.ctx, g.gate, g.up);
