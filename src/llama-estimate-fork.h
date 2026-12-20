@@ -435,6 +435,40 @@ struct thread_search {
     }
 };
 
+// The lookup-table kernels' A/B inside decode: the start's pick times single calls and misses what a token pays around them (the copies beside the weights in RAM
+// and cache, the copies' worker running beside decode: PC1 OLMoE iq1_s, tables picked by 6-25% a call, the model 7% slower). Decode tokens alternate the dots and
+// the picked tables (thread_search's rule: pairs, the difference at the same trend against its standard error); the tables stay only when decidedly quicker a
+// token, as at the start's pick (the stock path needs no proof). Nothing starts before a token computed rows from tables, and a tables token without such rows
+// voids the comparison (it would compare the dots with themselves).
+// shortcut: one verdict for every type and shape of the process, and it holds for the process (a loss while the copies were still made is not judged again);
+// upgrade to a comparison per shape, repeated like ab_tune's, when a model mixes winning and losing shapes.
+struct kernel_ab {
+    thread_search ts;
+    int  verdict = 0;       // 0 open, 1 the tables stay, -1 the dots: the tables lost, -2 the dots: undecided after max_pairs
+    bool started = false;
+    bool sampling() const { return started && verdict == 0; }
+    bool dots() const { return verdict < 0 || (sampling() && ts.now() == 1); }   // the next token's arm: true = the dots whatever the pick says
+    void abort() { if (verdict == 0) { started = false; } }                      // the samples are void (the thread count changed under them)
+    void resume() { if (sampling()) { ts.resume(); } }                           // a prompt call passed: an answer's first tokens are no samples
+    // t: the time of the token that ran on dots()'s arm; table_rows: the rows it computed from tables; x, u: its CPU and upload MiB (the expert cache's
+    // counters, as the thread search's). True when the verdict fell now (ts.last_* for the log)
+    bool feed(double t, uint64_t table_rows, double x = 0.0, double u = 0.0) {
+        if (verdict != 0) { return false; }
+        if (!started) {
+            if (table_rows == 0) { return false; }
+            started = true;
+            ts = thread_search();
+            ts.per_request = ts.max_pairs;   // both arms are sound kernels: a whole answer may sample
+            ts.start(1, 2);                  // 1: the dots (kept unless beaten), 2: the tables
+            return false;
+        }
+        if (ts.warm == 0 && ts.now() == 2 && table_rows == 0) { started = false; return false; }
+        if (!ts.feed(t, x, u)) { return false; }
+        verdict = ts.won ? 1 : std::fabs(ts.last_d) > ts.z * ts.last_se ? -1 : -2;
+        return true;
+    }
+};
+
 // The watch beside a settled thread search: windows of 64 decode tokens; the box changed (other load) when a window runs 10% above the best window at comparable work, twice
 // in a row. Work = CPU + upload MiB a token (the expert cache's byte counters); a window with over 25% more work than the best is no evidence either way (2026-11-15: MiMo's
 // uploads come and go in ~320-token phases at +12% token time and restarted the search from 64 threads once a cell). reset() at a new request: its context and expert mix

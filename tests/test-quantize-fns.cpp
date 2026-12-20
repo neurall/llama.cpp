@@ -303,6 +303,55 @@ static int test_f8_e4m3(bool verbose) {
     return num_failed;
 }
 
+// IQ3_S x Q8_K vec_dot on random blocks against the dequantized weights in double. The cos data of test_vec_dot_q reaches few of the 512 grid entries;
+// random bytes reach every grid index, qh bit, sign bit and scale. Row lengths with 1, 2, 3, 4, 5, 9 and 56 blocks cover the kernel's chunk tails.
+// The type's vec_dot has no nrc = 2 path (nrows is 1), so there is none to test.
+static int test_vec_dot_iq3_s_random(bool verbose) {
+    const auto * qfns     = ggml_get_type_traits(GGML_TYPE_IQ3_S);
+    const auto * qfns_cpu = ggml_get_type_traits_cpu(GGML_TYPE_IQ3_S);
+    const size_t bx = ggml_type_size(GGML_TYPE_IQ3_S);   // d (fp16), then the packed grid indices, signs and scales
+    const size_t by = sizeof(float) + 256 + 16 * sizeof(int16_t);   // block_q8_K: d, qs[256], bsums[16]
+    uint64_t rng = 88172645463325252ull;
+    auto next = [&rng]() { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; };
+    int num_failed = 0;
+    double worst = 0;
+    for (int nb : { 1, 2, 3, 4, 5, 9, 56 }) {
+        for (int rep = 0; rep < 16; ++rep) {
+            const int n = 256 * nb;
+            std::vector<uint8_t> x(bx * nb), y(by * nb);
+            std::vector<float> w(n);
+            for (auto & b : x) { b = (uint8_t) next(); }
+            for (int i = 0; i < nb; ++i) {
+                const uint16_t d16 = (uint16_t) (0x2C00 + next() % 0x1000);   // fp16 0.0625 .. 1
+                memcpy(x.data() + bx * i, &d16, 2);
+                const float dy = 0.001f * (float) (1 + next() % 1000) * ((next() & 1) ? -1.0f : 1.0f);
+                memcpy(y.data() + by * i, &dy, sizeof(float));
+                for (int k = 0; k < 256; ++k) { y[by * i + sizeof(float) + k] = (uint8_t) (int8_t) ((int) (next() % 255) - 127); }   // -127 .. 127 as quantize_row_q8_K gives
+            }
+            qfns->to_float(x.data(), w.data(), n);
+            double ref = 0, mag = 0;
+            for (int i = 0; i < nb; ++i) {
+                float dy;
+                memcpy(&dy, y.data() + by * i, sizeof(float));
+                for (int k = 0; k < 256; ++k) {
+                    const double t = (double) w[256 * i + k] * (double) (int8_t) y[by * i + sizeof(float) + k] * (double) dy;
+                    ref += t;
+                    mag += std::fabs(t);
+                }
+            }
+            float got = 0;
+            qfns_cpu->vec_dot(n, &got, 0, x.data(), 0, y.data(), 0, 1);
+            const double err = std::fabs((double) got - ref) / mag;
+            worst = std::max(worst, err);
+            num_failed += !(err < 1e-5);
+        }
+    }
+    if (verbose || num_failed) {
+        printf("iq3_s random-block dot product:     %s (%d failures, worst error %g of the summed magnitudes)\n", RESULT_STR[num_failed != 0], num_failed, worst);
+    }
+    return num_failed;
+}
+
 static int test_vec_dot_q(bool verbose) {
     int num_failed = 0;
 
@@ -511,6 +560,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_vec_dot_f32(verbose);
     num_failed += test_f8_e4m3(verbose);
     num_failed += test_vec_dot_q(verbose);
+    num_failed += test_vec_dot_iq3_s_random(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
     num_failed += test_ptq1_0_roundtrip(verbose);
 

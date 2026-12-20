@@ -1223,6 +1223,18 @@ static inline void ggml_deinterleave_f32(
     }
 }
 
+// fork: a weight type's whole-rows kernel from outside this library (libllama's lookup-table rows, src/llama-belldots-avx2-fork.cpp), for a multiply
+// against ONE input column (a decode step). Backend-generic as ggml_cpu_set_vec_dot: the hook's owner picks the kernel and keeps its copies of the weights.
+// rows(): the rows a call takes (they must divide n_rows), 0: none for this op, the dots run. dot(): the `rows` products of weight rows r0.. of the
+// matrix at w (expert -1: a plain MUL_MAT) against the quantized column q; false: not now (the owner's copy of the matrix is not made yet), the dots run
+// for these rows. epoch: differs between two ops on a thread (the owner keeps a kernel's per-input tables per thread).
+struct ggml_cpu_rows_hook {
+    int  (*rows)(const struct ggml_tensor * src0, int vec_dot_type, int64_t n_rows, int64_t n_in, int64_t n_cols);
+    bool (*dot)(const struct ggml_tensor * src0, int64_t expert, const void * w, int64_t n_rows, int64_t n_in, int64_t r0, int rows, const void * q, uint64_t epoch, float * out);
+};
+extern const struct ggml_cpu_rows_hook * ggml_cpu_rows_hook_p;   // ggml-cpu.cpp
+static atomic_int g_cpu_rows_epoch;   // stepped by thread 0 before an op's barrier, read by every thread after it
+
 // ggml_compute_forward_mul_mat
 
 static void ggml_compute_forward_mul_mat_one_chunk(
@@ -1384,12 +1396,17 @@ static void ggml_compute_forward_mul_mat_scale(
     }
 }
 
+// fork: weight rows x columns the graph's MUL_MAT [0] and MUL_MAT_ID without an expert cache [1] computed, per weight type (ggml-cpu.cpp hands them
+// out as ggml_backend_kernel_counts_fork). Plain adds on thread 0: two graphs computing at once can lose a count, the numbers are a diagnostic.
+uint64_t g_fork_cpu_mm_rows[GGML_TYPE_COUNT][2];
+
 void ggml_compute_forward_mul_mat(
         const struct ggml_compute_params * params,
               struct ggml_tensor * dst) {
 
     const struct ggml_tensor * src0 = dst->src[0];
     const struct ggml_tensor * src1 = dst->src[1];
+    if (params->ith == 0) { g_fork_cpu_mm_rows[src0->type][0] += (uint64_t) (src0->ne[1] * src1->ne[1] * src1->ne[2] * src1->ne[3]); }
 
     // the FWHT writes F32 only, a BF16 dst takes the general path
     const int32_t hint = ggml_get_op_params_i32(dst, 1);
@@ -1513,9 +1530,11 @@ UseGgmlGemm1:;
     if (ith == 0) {
         // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
         atomic_store_explicit(&params->threadpool->current_chunk, nth, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_cpu_rows_epoch, 1, memory_order_relaxed);
     }
 
     ggml_barrier(params->threadpool);
+    const uint64_t rows_epoch = (uint64_t) atomic_load_explicit(&g_cpu_rows_epoch, memory_order_relaxed);
 
 #if GGML_USE_LLAMAFILE
     if (!params->use_ref && src1->type != vec_dot_type) {
@@ -1575,6 +1594,12 @@ UseGgmlGemm2:;
         nchunk1 = nr0 > nr1 ? 1 : nth; // parallelize by src1 rows
     }
 
+    // fork: a rows kernel from outside (ggml_cpu_rows_hook) for one column against a plain matrix: a chunk is one call's rows
+    const struct ggml_cpu_rows_hook * const rh = ggml_cpu_rows_hook_p;
+    const int hr = rh && !params->use_ref && nr1 == 1 && ne02 == 1 && ne03 == 1 ? rh->rows(src0, (int) vec_dot_type, nr0, ne00, 1) : 0;
+    const bool rows_k = hr > 0 && nr0 % hr == 0;
+    if (rows_k) { nchunk0 = nr0 / hr; nchunk1 = 1; }
+
     // The number of elements in each chunk
     const int64_t dr0 = GGML_PAD((nr0 + nchunk0 - 1) / nchunk0, vec_dot_num_rows);
     const int64_t dr1 = GGML_PAD((nr1 + nchunk1 - 1) / nchunk1, vec_dot_num_rows);
@@ -1604,7 +1629,10 @@ UseGgmlGemm2:;
         if (dst->type != GGML_TYPE_F32) {
             num_rows_per_vec_dot = 1;
         }
-        ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
+        // the lookup-table rows write F32 results: a BF16 dst keeps the dots
+        if (!rows_k || dst->type != GGML_TYPE_F32 || !rh->dot(src0, -1, src0->data, nr0, ne00, ir0_start, hr, src1->type == vec_dot_type ? src1->data : params->wdata, rows_epoch, (float *) dst->data + ir0_start)) {
+            ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, num_rows_per_vec_dot, ir0_start, ir0_end, ir1_start, ir1_end);
+        }
 
         if (nth >= nchunk0 * nchunk1) {
             break;
@@ -1791,6 +1819,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
 
     const int ith = params->ith;
     const int nth = params->nth;
+    if (ith == 0) { g_fork_cpu_mm_rows[src0->type][1] += (uint64_t) (ne01 * ids->ne[0] * ids->ne[1]); }
 
     const enum ggml_type type = src0->type;
 
@@ -1877,6 +1906,7 @@ static void ggml_compute_forward_mul_mat_id_impl(
     }
 
     if (ith == 0) {
+        atomic_fetch_add_explicit(&g_cpu_rows_epoch, 1, memory_order_relaxed);
         // initialize matrix_row_counts
         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
 
@@ -1962,6 +1992,8 @@ static void ggml_compute_forward_mul_mat_id_impl(
     }
 
     ggml_barrier(params->threadpool);
+    const uint64_t rows_epoch = (uint64_t) atomic_load_explicit(&g_cpu_rows_epoch, memory_order_relaxed);
+    const struct ggml_cpu_rows_hook * const rh = ggml_cpu_rows_hook_p;
 
     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
         const int64_t cne1 = matrix_row_counts[cur_a];
@@ -1998,6 +2030,11 @@ static void ggml_compute_forward_mul_mat_id_impl(
             nchunk0 = nr0 > nr1 ? nth : 1;
             nchunk1 = nr0 > nr1 ? 1 : nth;
         }
+
+        // fork: a rows kernel from outside (ggml_cpu_rows_hook) for an expert picked by one token: a chunk is one call's rows
+        const int hr = rh && !params->use_ref && nr1 == 1 ? rh->rows(src0, (int) vec_dot_type, nr0, ne00, 1) : 0;
+        const bool rows_k = hr > 0 && nr0 % hr == 0;
+        if (rows_k) { nchunk0 = nr0 / hr; nchunk1 = 1; }
 
         const int64_t dr0 = (nr0 + nchunk0 - 1) / nchunk0;
         const int64_t dr1 = (nr1 + nchunk1 - 1) / nchunk1;
@@ -2043,11 +2080,20 @@ static void ggml_compute_forward_mul_mat_id_impl(
             const int64_t ir1_start = dr1 * ith1;
             const int64_t ir1_end = MIN(ir1_start + dr1, nr1);
 
+            bool rows_done = false;
+            if (rows_k) {   // the one column and its result row, as ggml_compute_forward_mul_mat_id_one_chunk finds them
+                const struct mmid_row_mapping rm = MMID_MATRIX_ROW(cur_a, 0);
+                const int64_t i11 = rm.i1 % ne11, i12 = rm.i2;
+                const char * q = (const char *) wdata + (src1_cont || src1->type != vec_dot_type ? (i11 + i12*ne11)*row_size : (i11*nb11 + i12*nb12));
+                rows_done = rh->dot(src0, cur_a, src0_cur, nr0, ne00, ir0_start, hr, q, rows_epoch, (float *) ((char *) dst->data + (rm.i1*nb1 + rm.i2*nb2)) + ir0_start);
+            }
+            if (!rows_done) {
             ggml_compute_forward_mul_mat_id_one_chunk(
                 dst, src0, src1, ids, cur_a,
                 ir0_start, ir0_end, ir1_start, ir1_end,
                 src0_cur, matrix_rows, row_size, src1_cont, wdata
             );
+            }
 
             if (nth >= nchunk0 * nchunk1) {
                 break;

@@ -59,6 +59,16 @@ struct bellpool_type {   // one weight type: its dot with the quantized input, a
     size_t           w_row = 0;         // bytes of one weight row
 };
 
+// lookup-table rows (ggml/src/ggml-cpu/lut-matvec-fork.h): where every pick of a layer has a repacked copy of a matrix, its rows are computed 32 at a time
+// from tables of the token's quantized input instead of one dot per row
+struct bellpool_lut {
+    void (*tables)(const void * q, int b0, int b1, uint8_t * tab) = nullptr;                              // the tables of blocks [b0, b1) of a quantized input
+    void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out) = nullptr;   // `rows` repacked rows of nb blocks -> their products
+    size_t tab_block = 0;   // table bytes per 256 inputs
+    size_t w_block   = 0;   // bytes of 32 repacked rows per 256 inputs
+    int    rows      = 32;  // rows per call: 32, 64 or 128 (the batches of 32 are contiguous)
+};
+
 #define BELLPOOL_MAX_PICKS 64   // the picks of one bell exchange (ggml-bell-fork.h, GGML_BELL_MAX_PICKS)
 
 // one layer's missing picks of one bell exchange: a decode token's, or those of the few tokens of a verify call (an MTP draft's). A pick is an expert
@@ -70,6 +80,8 @@ struct bellpool_layer {
     bellpool_dot2_t down2   = nullptr;            // two neighbouring down rows of an expert against its hidden vector in one pass
     int n = 0;                                    // missing picks
     const char * w_up[BELLPOOL_MAX_PICKS], * w_gate[BELLPOOL_MAX_PICKS], * w_down[BELLPOOL_MAX_PICKS];   // expert matrices: row r at w + r * w_row
+    bellpool_lut lut_up, lut_gate;                // lookup-table rows for up / gate (dot32 nullptr: none)
+    const char * p_up[BELLPOOL_MAX_PICKS] = {}, * p_gate[BELLPOOL_MAX_PICKS] = {};   // the picks' repacked copies: batch b (rows 32b..32b+31) at p + b * (n_embd / 256) * w_block; nullptr: none
     float * out[BELLPOOL_MAX_PICKS];              // n_embd floats each
     const float * x = nullptr;                    // n_x inputs of n_embd, token by token
     int n_x = 1;                                  // tokens of the exchange
@@ -126,6 +138,9 @@ struct bellpool {
     std::atomic<int> sleeping{0};
     const bellpool_layer * job = nullptr;
     std::vector<uint8_t> qx_up, qx_gate;       // quantized inputs
+    std::vector<uint8_t> tab_up, tab_gate;     // lookup tables of the quantized inputs, token by token
+    bool lut_u = false, lut_g = false, tab_g_shared = false;   // this layer: up / gate rows from lookup tables; gate reads tab_up
+    int  lut_rows = 32;                        // this layer: rows per claim of the lookup-table path
     bool same_q = false;                       // gate reads qx_up
     std::vector<std::vector<uint8_t>> qh;      // per worker: quantized hidden vectors
     std::vector<float> hu;                     // swiglu outputs, n * n_ff
@@ -145,6 +160,24 @@ struct bellpool {
         for (auto & t : th) { t.join(); }
     }
 
+    // the hidden value of a row from its up and gate products
+    static float act(const bellpool_layer & L, int e, float u, float g) {
+        if (L.act == 2) {   // no gate (Ergo): up, ReLU, square, as the CPU graph's RELU then SQR
+            if (L.scaled) { u *= L.s_up[e]; }
+            const float a = u > 0.0f ? u : 0.0f;
+            return a * a;
+        }
+        if (L.scaled) { u *= L.s_up[e]; g *= L.s_gate[e]; }   // as build_lora_mm_id: the products scaled, then the activation
+        if (L.act == 1) {   // SITU op by op as the CPU graph: scale, tanh, scale; sigmoid; mul; (up: scale, tanh, scale); mul
+            const float a  = std::tanh(g * L.situ[0]) * L.situ[1];
+            const float sg = 1.0f / (1.0f + std::exp(-g));
+            const float uu = L.situ_u ? std::tanh(u * L.situ[2]) * L.situ[3] : u;
+            return (a * sg) * uu;
+        }
+        if (L.limit > 0.0f) { g = std::min(g, L.limit); u = std::clamp(u, -L.limit, L.limit); }   // as ggml_compute_forward_swiglu_clamp_f32
+        return g / (1.0f + std::exp(-g)) * u;
+    }
+
     // two phases; worker w does its share. Up and gate of a row by the same worker, swiglu inline: no single-thread step between the phases
     void up_gate(int w) {
         const bellpool_layer & L = *job;
@@ -154,37 +187,40 @@ struct bellpool {
         const int64_t lo = next_row[0].fetch_add(chunk[0], std::memory_order_relaxed);
         if (lo >= total) { break; }
         const int64_t hi = std::min(total, lo + chunk[0]);
+        if (lut_u || lut_g) {   // a claim is one call's rows of one pick (chunk[0] is lut_rows, n_ff a multiple of it)
+            const int e = (int) (lo / L.n_ff), r = (int) (lo % L.n_ff), nb = L.n_embd / 256;
+            const size_t xo = L.xi[e];
+            const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
+            const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
+            float u[128], g[128] = {};
+            if (lut_u) {
+                L.lut_up.dot32(L.p_up[e] + (size_t) (r / 32) * nb * L.lut_up.w_block, nb, qu, tab_up.data() + xo * nb * L.lut_up.tab_block, u);
+            } else {
+                for (int i = 0; i < lut_rows; ++i) { L.up.dot(L.n_embd, &u[i], 0, L.w_up[e] + (size_t) (r + i) * L.up.w_row, 0, qu, 0, 1); }
+            }
+            if (lut_g) {
+                L.lut_gate.dot32(L.p_gate[e] + (size_t) (r / 32) * nb * L.lut_gate.w_block, nb, qg, (tab_g_shared ? tab_up.data() : tab_gate.data()) + xo * nb * L.lut_gate.tab_block, g);
+            } else if (L.act != 2) {
+                for (int i = 0; i < lut_rows; ++i) { L.gate.dot(L.n_embd, &g[i], 0, L.w_gate[e] + (size_t) (r + i) * L.gate.w_row, 0, qg, 0, 1); }
+            }
+            for (int i = 0; i < lut_rows; ++i) { hu[(size_t) (lo + i)] = act(L, e, u[i], g[i]); }
+            continue;
+        }
         for (int64_t t = lo; t < hi; ++t) {
             const int e = (int) (t / L.n_ff), r = (int) (t % L.n_ff);
             const size_t xo = L.xi[e];   // the pick's token
             const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
             const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
-            if (L.act == 2) {   // no gate (Ergo): up, ReLU, square, as the CPU graph's RELU then SQR
-                float u = 0.0f;
-                L.up.dot(L.n_embd, &u, 0, L.w_up[e] + (size_t) r * L.up.w_row, 0, qu, 0, 1);
-                if (L.scaled) { u *= L.s_up[e]; }
-                const float a = u > 0.0f ? u : 0.0f;
-                hu[(size_t) t] = a * a;
-                continue;
-            }
-            const bool two = L.upgate2 != nullptr && qu == qg;
             float u = 0.0f, g = 0.0f;
-            if (two) {
+            if (L.act == 2) {   // no gate (Ergo)
+                L.up.dot(L.n_embd, &u, 0, L.w_up[e] + (size_t) r * L.up.w_row, 0, qu, 0, 1);
+            } else if (L.upgate2 != nullptr && qu == qg) {
                 L.upgate2(L.n_embd, &u, &g, L.w_up[e] + (size_t) r * L.up.w_row, L.w_gate[e] + (size_t) r * L.gate.w_row, qu);
             } else {
                 L.up.dot(L.n_embd, &u, 0, L.w_up[e] + (size_t) r * L.up.w_row, 0, qu, 0, 1);
                 L.gate.dot(L.n_embd, &g, 0, L.w_gate[e] + (size_t) r * L.gate.w_row, 0, qg, 0, 1);
             }
-            if (L.scaled) { u *= L.s_up[e]; g *= L.s_gate[e]; }   // as build_lora_mm_id: the products scaled, then the activation
-            if (L.act == 1) {   // SITU op by op as the CPU graph: scale, tanh, scale; sigmoid; mul; (up: scale, tanh, scale); mul
-                const float a  = std::tanh(g * L.situ[0]) * L.situ[1];
-                const float sg = 1.0f / (1.0f + std::exp(-g));
-                const float uu = L.situ_u ? std::tanh(u * L.situ[2]) * L.situ[3] : u;
-                hu[(size_t) t] = (a * sg) * uu;
-                continue;
-            }
-            if (L.limit > 0.0f) { g = std::min(g, L.limit); u = std::clamp(u, -L.limit, L.limit); }   // as ggml_compute_forward_swiglu_clamp_f32
-            hu[(size_t) t] = g / (1.0f + std::exp(-g)) * u;
+            hu[(size_t) t] = act(L, e, u, g);
         }
         }
     }
@@ -263,6 +299,8 @@ struct bellpool {
     struct phase_time { int64_t quant = 0, upg = 0, wait0 = 0, dn = 0, wait2 = 0; int64_t n = 0, experts = 0; } pt;
     static int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
+    bool    time_upg = false;   // the kernel pick's measurement: upg_ns = this layer's time from its start to the end of the up / gate phase
+    int64_t upg_ns   = 0;      // (quantize, table build, wake, rows, the wait for the slowest worker)
     // one layer: returns when every out row is written
     void run(const bellpool_layer & L) {
         if (L.n <= 0) { return; }
@@ -270,6 +308,7 @@ struct bellpool {
         if (!cpus.empty()) { static thread_local bool pinned = false; if (!pinned) { pinned = true; bellpool_pin_self(cpus[0]); } }
         static const bool timed = [] { const char * e = getenv("LLAMA_BELL_TIME"); return e && atoi(e) != 0; }();
         int64_t t0 = timed ? now_ns() : 0, t1 = 0;
+        const int64_t tm0 = time_upg ? now_ns() : 0;
         job = &L;
         // each token's input quantized once (a token whose picks are all on the card costs its quantize here: ~1 us)
         if (L.up.quant) {
@@ -281,12 +320,33 @@ struct bellpool {
             qx_gate.resize((size_t) L.n_x * L.gate.q_row);
             for (int t = 0; t < L.n_x; ++t) { L.gate.quant(L.x + (size_t) t * L.n_embd, qx_gate.data() + (size_t) t * L.gate.q_row, L.n_embd); }
         }
+        {   // lookup-table rows: every pick repacked, whole 256-input blocks, rows in 32s
+            const bool dims = L.n_ff % 32 == 0 && L.n_embd % 256 == 0;
+            bool all_u = true, all_g = true;
+            for (int e = 0; e < L.n; ++e) { all_u = all_u && L.p_up[e] != nullptr; all_g = all_g && L.p_gate[e] != nullptr; }
+            lut_u = dims && all_u && L.up.quant && L.lut_up.dot32 && L.lut_up.tables;
+            lut_g = dims && all_g && L.act != 2 && L.gate.quant && L.lut_gate.dot32 && L.lut_gate.tables;
+            lut_rows = lut_u ? L.lut_up.rows : L.lut_gate.rows;
+            if (lut_u && lut_g && L.lut_gate.rows != lut_rows) { lut_g = false; }   // one claim size a layer: the gate keeps its dots
+            if ((lut_u || lut_g) && (L.n_ff % lut_rows != 0 || lut_rows > 128)) { lut_u = lut_g = false; }
+            tab_g_shared = lut_g && lut_u && same_q && L.lut_gate.tables == L.lut_up.tables;
+            const int nb = L.n_embd / 256;
+            if (lut_u) {
+                tab_up.resize((size_t) L.n_x * nb * L.lut_up.tab_block);
+                for (int t = 0; t < L.n_x; ++t) { L.lut_up.tables(qx_up.data() + (size_t) t * L.up.q_row, 0, nb, tab_up.data() + (size_t) t * nb * L.lut_up.tab_block); }
+            }
+            if (lut_g && !tab_g_shared) {
+                tab_gate.resize((size_t) L.n_x * nb * L.lut_gate.tab_block);
+                const uint8_t * q = same_q ? qx_up.data() : qx_gate.data();
+                for (int t = 0; t < L.n_x; ++t) { L.lut_gate.tables(q + (size_t) t * L.gate.q_row, 0, nb, tab_gate.data() + (size_t) t * nb * L.lut_gate.tab_block); }
+            }
+        }
         hu.resize((size_t) L.n * L.n_ff);
         if (L.down.quant) { qh.resize(n_workers); for (auto & b : qh) { if (b.size() < (size_t) L.n * L.down.q_row) { b.resize((size_t) L.n * L.down.q_row); } } }
         qh_gen.resize(n_workers);
         for (auto & q : qh_gen) { if (q.empty()) { q.assign(BELLPOOL_MAX_PICKS, 0); } }   // stamps are layer gens: never stale
         for (auto & p : phase_done) { p.store(0, std::memory_order_relaxed); }
-        chunk[0] = bellpool_chunk((int64_t) L.n * L.n_ff, n_workers);
+        chunk[0] = lut_u || lut_g ? lut_rows : bellpool_chunk((int64_t) L.n * L.n_ff, n_workers);
         chunk[2] = bellpool_chunk((int64_t) L.n * L.n_embd, n_workers);
         for (auto & p : next_row) { p.store(0, std::memory_order_relaxed); }
         {
@@ -299,6 +359,7 @@ struct bellpool {
         if (timed) { t1 = now_ns(); pt.upg += t1 - t0; t0 = t1; }
         phase_done[0].fetch_add(1, std::memory_order_acq_rel);
         wait_phase(0, n_workers);
+        if (time_upg) { upg_ns = now_ns() - tm0; }
         if (timed) { t1 = now_ns(); pt.wait0 += t1 - t0; t0 = t1; }
         down(0);
         if (timed) { t1 = now_ns(); pt.dn += t1 - t0; t0 = t1; }

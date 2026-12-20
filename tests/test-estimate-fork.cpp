@@ -844,6 +844,32 @@ int main() {
         check("eviction: no reuse measured, no cost", estimate_eviction_cost(100.0, 0.0, 0.0, 2.0) == 0.0);
         check("eviction: a reuse above 1 counts as 1", estimate_eviction_cost(10.0, 0.0, 3.0, 1.0) == 10.0);
     }
+    {   // the lookup tables' A/B inside decode (kernel_ab): tokens of 10 ms rising with the context, +-1% noise; tables 7% slower a token (the OLMoE iq1_s
+        // finding) end on the dots as lost, 7% quicker stay, no difference ends on the dots as undecided (not as lost), no table rows: nothing starts
+        auto run = [](double tables, bool rows, int n, int * used) {
+            kernel_ab ab; uint32_t r = 2463534242u; int i = 0;
+            for (; i < n && (ab.verdict == 0); ++i) {
+                if (i % 100 == 0) { ab.resume(); }   // answers of 100 tokens
+                const bool d = ab.dots();
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                const double t = 10000.0 * (1.0 + 0.0005 * i) * (d ? 1.0 : tables) * (1.0 + 0.01 * ((double) (r % 2001u) / 1000.0 - 1.0));
+                ab.feed(t, d || !rows ? 0 : 4096);
+            }
+            *used = i;
+            return ab;
+        };
+        int n = 0;
+        kernel_ab a = run(1.07, true, 400, &n);
+        check("kernel A/B: tables 7% slower a token: the dots, as lost, within 20 tokens", a.verdict == -1 && a.dots() && n <= 20);
+        a = run(0.93, true, 400, &n);
+        check("kernel A/B: tables 7% quicker a token: they stay, within 20 tokens", a.verdict == 1 && !a.dots() && n <= 20);
+        a = run(1.0, true, 400, &n);
+        check("kernel A/B: no difference: the dots as undecided, not as lost", a.verdict == -2 && a.dots());
+        a = run(1.07, false, 400, &n);
+        check("kernel A/B: no rows from tables: nothing starts, the pick stays", a.verdict == 0 && !a.dots() && !a.sampling());
+        kernel_ab v; v.feed(1.0, 1); v.abort();
+        check("kernel A/B: voided samples: the pick's arm until tables run again", !v.dots() && !v.sampling());
+    }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

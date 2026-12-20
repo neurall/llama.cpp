@@ -20,3 +20,6 @@ size_t ggml_cuda_mmid_scratch_fork(int device, const ggml_tensor * dst);
 
 // mm.cu: whether a float matvec takes the chunked MMVF path
 bool ggml_cuda_mul_mat_vec_f_chunked_ok(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc, int warp_size);
+
+// mm.cu: which kernel each MUL_MAT / MUL_MAT_ID ran, per weight type (ggml_backend_kernel_counts_fork, read through get_proc_address in ggml-cuda.cu)
+size_t ggml_backend_cuda_kernel_counts_fork(char * buf, size_t len, int slot);

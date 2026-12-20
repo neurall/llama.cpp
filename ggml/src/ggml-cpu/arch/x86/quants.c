@@ -3971,74 +3971,74 @@ static void ggml_vec_dot_iq3_s_q8_K_fast(int n, float * GGML_RESTRICT s, size_t 
 
 #if defined(__AVX2__)
 
-   static const uint8_t k_mask1[32] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-                                       0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03
-   };
+    // The cost of this dot product on Zen 2 is its 64 grid loads per block (3975WX, one thread, ns per 256 weights: 29.8 before, 18.8 now; the 64 lookups
+    // with ready indices and nothing else take 13.4, vpgatherdd 32), so the work around them is cut down:
+    //  - the 9-bit grid indices of a 32-index half are built in one register (qs bytes interleaved with the qh bit of each index) instead of a shift, a mask
+    //    and an or per index, for IQ3S_CHUNK blocks ahead, and stored: the lookups then start from 8-byte loads that wait for nothing (chunk 1: 20-22 ns);
+    //  - a sign byte becomes the sign operand of one vpsignb ((byte & bit) +sat 0x7F is negative iff the bit is set and never 0, so -128 stays -128 as with
+    //    (q ^ m) - m) instead of a compare, an xor and a subtract;
+    //  - the 2s+1 factor of vpmaddwd is a table row.
+    // Same int32 lane sums and the same float order as before: bit-identical results.
+#define IQ3S_S16(s) { 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1, 2*(s)+1 }
+    static const int16_t k_scale[16][16] = { IQ3S_S16(0), IQ3S_S16(1), IQ3S_S16(2),  IQ3S_S16(3),  IQ3S_S16(4),  IQ3S_S16(5),  IQ3S_S16(6),  IQ3S_S16(7),
+                                             IQ3S_S16(8), IQ3S_S16(9), IQ3S_S16(10), IQ3S_S16(11), IQ3S_S16(12), IQ3S_S16(13), IQ3S_S16(14), IQ3S_S16(15) };
+#undef IQ3S_S16
+    enum { IQ3S_CHUNK = 4 };
 
-    static const uint8_t k_mask2[32] = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
-                                        0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
-    };
+    // byte k of a 32-byte vector <- byte k/8 (spread0) or 4 + k/8 (spread1) of each 128-bit lane; sel = the bit of index k%8
+    const __m256i spread0 = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+    const __m256i spread1 = _mm256_setr_epi8(4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7);
+    const __m256i sel     = _mm256_set1_epi64x(0x8040201008040201ll);
+    const __m256i bias    = _mm256_set1_epi8(0x7F);
+    const __m256i one     = _mm256_set1_epi8(1);
 
-    const __m256i mask1 = _mm256_loadu_si256((const __m256i*)k_mask1);
-    const __m256i mask2 = _mm256_loadu_si256((const __m256i*)k_mask2);
+    uint64_t ixb[IQ3S_CHUNK][16];   // per block 64 indices as u16: [8h + 0..3] indices 0-7 and 16-23 of half h, [8h + 4..7] indices 8-15 and 24-31
 
     __m256 accumf = _mm256_setzero_ps();
-    for (int i = 0; i < nb; ++i) {
-        const float d = GGML_CPU_FP16_TO_FP32(x[i].d) * y[i].d;
-        const uint8_t * GGML_RESTRICT qs = x[i].qs;
-        const uint8_t * GGML_RESTRICT qh = x[i].qh;
-        const uint16_t * GGML_RESTRICT signs = (const uint16_t *)x[i].signs;
-        const int8_t  * GGML_RESTRICT q8 = y[i].qs;
-        __m256i sumi1 = _mm256_setzero_si256();
-        __m256i sumi2 = _mm256_setzero_si256();
-#if defined(__GNUC__)
-        #pragma GCC unroll 4
-#endif
-        for (int ib32 = 0; ib32 < QK_K/32; ib32 += 2) {
-            const __m256i q8_1 = _mm256_loadu_si256((const __m256i *)q8); q8 += 32;
-            const __m256i q8_2 = _mm256_loadu_si256((const __m256i *)q8); q8 += 32;
-            const __m256i q2_1 = _mm256_set_epi32(
-                    iq3s_grid[qs[ 7] | ((qh[ib32+0] << 1) & 256)],
-                    iq3s_grid[qs[ 6] | ((qh[ib32+0] << 2) & 256)],
-                    iq3s_grid[qs[ 5] | ((qh[ib32+0] << 3) & 256)],
-                    iq3s_grid[qs[ 4] | ((qh[ib32+0] << 4) & 256)],
-                    iq3s_grid[qs[ 3] | ((qh[ib32+0] << 5) & 256)],
-                    iq3s_grid[qs[ 2] | ((qh[ib32+0] << 6) & 256)],
-                    iq3s_grid[qs[ 1] | ((qh[ib32+0] << 7) & 256)],
-                    iq3s_grid[qs[ 0] | ((qh[ib32+0] << 8) & 256)]);
-            const __m256i q2_2 = _mm256_set_epi32(
-                    iq3s_grid[qs[15] | ((qh[ib32+1] << 1) & 256)],
-                    iq3s_grid[qs[14] | ((qh[ib32+1] << 2) & 256)],
-                    iq3s_grid[qs[13] | ((qh[ib32+1] << 3) & 256)],
-                    iq3s_grid[qs[12] | ((qh[ib32+1] << 4) & 256)],
-                    iq3s_grid[qs[11] | ((qh[ib32+1] << 5) & 256)],
-                    iq3s_grid[qs[10] | ((qh[ib32+1] << 6) & 256)],
-                    iq3s_grid[qs[ 9] | ((qh[ib32+1] << 7) & 256)],
-                    iq3s_grid[qs[ 8] | ((qh[ib32+1] << 8) & 256)]);
-            qs += 16;
-
-            __m256i aux256 = _mm256_set1_epi32(signs[0] | ((uint32_t) signs[1] << 16));
-            aux256 = _mm256_and_si256(_mm256_shuffle_epi8(aux256,mask1), mask2);
-            const __m256i s2_1 = _mm256_cmpeq_epi8(aux256, mask2);
-            const __m256i q8s_1 = _mm256_sub_epi8(_mm256_xor_si256(s2_1, q8_1), s2_1);
-
-            aux256 = _mm256_set1_epi32(signs[2] | ((uint32_t) signs[3] << 16));
-            aux256 = _mm256_and_si256(_mm256_shuffle_epi8(aux256,mask1), mask2);
-            const __m256i s2_2 = _mm256_cmpeq_epi8(aux256, mask2);
-            const __m256i q8s_2 = _mm256_sub_epi8(_mm256_xor_si256(s2_2, q8_2), s2_2);
-
-            signs += 4;
-
-            const __m256i dot1  = _mm256_maddubs_epi16(q2_1, q8s_1);
-            const __m256i dot2  = _mm256_maddubs_epi16(q2_2, q8s_2);
-            const uint16_t ls1 = x[i].scales[ib32/2] & 0xf;
-            const uint16_t ls2 = x[i].scales[ib32/2] >>  4;
-            sumi1 = GGML_MADD_ADD_EPI16(sumi1, dot1, _mm256_set1_epi16(2*ls1+1));
-            sumi2 = GGML_MADD_ADD_EPI16(sumi2, dot2, _mm256_set1_epi16(2*ls2+1));
+    for (int i0 = 0; i0 < nb; i0 += IQ3S_CHUNK) {
+        const int i1 = i0 + IQ3S_CHUNK < nb ? i0 + IQ3S_CHUNK : nb;
+        for (int i = i0; i < i1; ++i) {
+            uint64_t qh64;
+            memcpy(&qh64, x[i].qh, 8);
+            const __m256i hv = _mm256_set1_epi64x((long long) qh64);
+            for (int h = 0; h < 2; ++h) {
+                const __m256i lo = _mm256_loadu_si256((const __m256i *) (x[i].qs + 32*h));
+                const __m256i hi = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(hv, h ? spread1 : spread0), sel), sel), one);
+                _mm256_storeu_si256((__m256i *) (ixb[i - i0] + 8*h),     _mm256_unpacklo_epi8(lo, hi));
+                _mm256_storeu_si256((__m256i *) (ixb[i - i0] + 8*h + 4), _mm256_unpackhi_epi8(lo, hi));
+            }
         }
+        for (int i = i0; i < i1; ++i) {
+            const uint64_t * GGML_RESTRICT ix = ixb[i - i0];
+            const int8_t   * GGML_RESTRICT q8 = y[i].qs;
+            __m256i sumi1 = _mm256_setzero_si256();
+            __m256i sumi2 = _mm256_setzero_si256();
+            for (int j = 0; j < QK_K/64; ++j) {   // 64 values: the 32-value groups 2j and 2j+1
+                const uint64_t a1 = ix[8*(j/2) + 2*(j%2)],     b1 = ix[8*(j/2) + 2*(j%2) + 1];
+                const uint64_t a2 = ix[8*(j/2) + 2*(j%2) + 4], b2 = ix[8*(j/2) + 2*(j%2) + 5];
+                const __m256i q2_1 = _mm256_set_epi32(
+                        iq3s_grid[b1 >> 48], iq3s_grid[(uint16_t) (b1 >> 32)], iq3s_grid[(uint16_t) (b1 >> 16)], iq3s_grid[(uint16_t) b1],
+                        iq3s_grid[a1 >> 48], iq3s_grid[(uint16_t) (a1 >> 32)], iq3s_grid[(uint16_t) (a1 >> 16)], iq3s_grid[(uint16_t) a1]);
+                const __m256i q2_2 = _mm256_set_epi32(
+                        iq3s_grid[b2 >> 48], iq3s_grid[(uint16_t) (b2 >> 32)], iq3s_grid[(uint16_t) (b2 >> 16)], iq3s_grid[(uint16_t) b2],
+                        iq3s_grid[a2 >> 48], iq3s_grid[(uint16_t) (a2 >> 32)], iq3s_grid[(uint16_t) (a2 >> 16)], iq3s_grid[(uint16_t) a2]);
 
-        accumf = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(_mm256_add_epi32(sumi1, sumi2)), accumf);
+                uint64_t sb;
+                memcpy(&sb, x[i].signs + 8*j, 8);
+                const __m256i sv = _mm256_set1_epi64x((long long) sb);
+                const __m256i q8s_1 = _mm256_sign_epi8(_mm256_loadu_si256((const __m256i *) (q8 + 64*j)),
+                                                       _mm256_adds_epu8(_mm256_and_si256(_mm256_shuffle_epi8(sv, spread0), sel), bias));
+                const __m256i q8s_2 = _mm256_sign_epi8(_mm256_loadu_si256((const __m256i *) (q8 + 64*j + 32)),
+                                                       _mm256_adds_epu8(_mm256_and_si256(_mm256_shuffle_epi8(sv, spread1), sel), bias));
 
+                const __m256i dot1 = _mm256_maddubs_epi16(q2_1, q8s_1);
+                const __m256i dot2 = _mm256_maddubs_epi16(q2_2, q8s_2);
+                sumi1 = GGML_MADD_ADD_EPI16(sumi1, dot1, _mm256_loadu_si256((const __m256i *) k_scale[x[i].scales[j] & 0xf]));
+                sumi2 = GGML_MADD_ADD_EPI16(sumi2, dot2, _mm256_loadu_si256((const __m256i *) k_scale[x[i].scales[j] >>  4]));
+            }
+            const float d = GGML_CPU_FP16_TO_FP32(x[i].d) * y[i].d;
+            accumf = _mm256_fmadd_ps(_mm256_set1_ps(d), _mm256_cvtepi32_ps(_mm256_add_epi32(sumi1, sumi2)), accumf);
+        }
     }
 
     *s = hsum_float_8(accumf);

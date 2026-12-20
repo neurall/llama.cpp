@@ -252,6 +252,7 @@ void llama_moe_cache_threads_searching_fork(bool on);
 void llama_moe_cache_decode_team_fork(int n_threads);   // src/llama-moecache-fork.cpp: a decode team that spins beside the bell pool (src/llama-bellsize-fork.h)
 int  llama_cpu_allowed_count_fork();                          // src/llama-moecache-fork.cpp: the CPUs this process may run on
 static int64_t g_thr_cpu_bytes = -1, g_thr_up_bytes = -1;   // the decode thread search's byte baseline; a prompt call resets it (thread_tune_feed_batch)
+bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib = 0.0, double u_mib = 0.0);        // a decode token's time: the lookup tables' A/B against the dots (llama-moecache-fork.cpp); -1 voids its samples, -2: a prompt call passed
 void llama_moe_cache_split_feed_fork(int64_t dt_us);   // a decode token's time: the CPU/GPU split's A/B (llama-moecache-fork.cpp); < 0 voids its samples   // a refused pass: its path's ceiling, the retry size
 extern "C" void ggml_backend_sched_upload_add_fork(ggml_backend_dev_t dev, uint64_t n);   // ggml-backend.cpp: bytes a card received from host memory (pass statistics)
 extern "C" void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
@@ -3376,6 +3377,7 @@ void llama_context::synchronize() {
         }
         n_eval += n_queued_tokens;
     } else if (n_queued_tokens > 1) {
+        llama_kernel_ab_feed_fork(-2);
         g_thr_cpu_bytes = -1;   // a prompt call's bytes are no decode token's work: the next token starts the thread search's byte counts afresh
         if (!cparams.no_perf) {
             t_p_eval_us += ggml_time_us() - t_compute_start_us;
@@ -4185,7 +4187,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
         }
     }
     if (!thr.on || cparams.n_threads < 2) {
-        llama_moe_cache_split_feed_fork(dt_us);   // the CPU/GPU split's A/B: no thread search to wait for
+        if (refilling || !llama_kernel_ab_feed_fork(dt_us)) { llama_moe_cache_split_feed_fork(dt_us); }   // the lookup tables' A/B, then the CPU/GPU split's: no thread search to wait for
         return;
     }
     // First tokens: find the decode thread count by ALTERNATING between the best count so far (b) and one candidate (c) on consecutive tokens (user 2026-10-26).
@@ -4226,6 +4228,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
                     ts.won ? "take it" : decided ? "keep (it is slower)" : "keep (undecided)");
             thread_walk_note(g_thr_walk, ts.last_nb, ts.last_nc, ts.won ? '+' : decided ? '-' : '=');
             tp.step(ts.won);
+            if (ts.won) { llama_kernel_ab_feed_fork(-1); }   // its pairs ran on the old count
         }
         if (ts.settled()) {
             const std::string why = tp.settled() ? "settled (from the computed start or the stored count: the half, the count between, then above; at most 12 tokens an answer, decided at the same CPU and upload work)"
@@ -4241,7 +4244,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
     }
     {   // settled: stay, and watch. Windows of 64 tokens; one 10% slower than the best at comparable CPU and upload work, twice in a row, means the box changed (other load):
         // search again from the default. A new request starts its own baseline (its context and expert mix are its own)
-        llama_moe_cache_split_feed_fork(dt_us);   // the CPU/GPU split's A/B runs on settled thread counts only: two searches at once confound each other
+        if (refilling || !llama_kernel_ab_feed_fork(dt_us, x_mib, u_mib)) { llama_moe_cache_split_feed_fork(dt_us); }   // the lookup tables' A/B first; the CPU/GPU split's A/B runs on settled thread counts only: two searches at once confound each other
         if (fresh) { dw.reset(); return; }
         if (dw.feed((double) dt_us, x_mib + u_mib, tune_drift_held(refilling, llama_moe_cache_tuning_fork()))) {
             LLAMA_LOG_WARN("%s: thread search again: 64 tokens at %.2f ms/token against %.2f settled, at comparable CPU and upload work\n", __func__, dw.last_m/1000.0, dw.last_best/1000.0);
@@ -4249,6 +4252,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
             ts = thread_search();
             g_thr_walk.st = 'w';   // walk again from the computed start (not stored: the box changed for now)
             llama_moe_cache_split_feed_fork(-1);   // its samples ran on the old count
+            llama_kernel_ab_feed_fork(-1);
         }
         return;
     }
@@ -6372,6 +6376,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
     { void llama_moe_rows_fork(const llama_model &); llama_moe_rows_fork(model); }   // a row table left in the no-access space: rows from the file (once)
+    { void llama_kernel_pick_warmup_fork(bool); llama_kernel_pick_warmup_fork(moe_cache_defer); }   // the kernel picks' log lines say whether they ran in the warm-up decode
+    { void llama_cpu_rows_hook_fork(const llama_model *, ggml_backend_t, int, bool); llama_cpu_rows_hook_fork(&model, backend_cpu, (int) cparams.n_threads, !cparams.moe_cache); }   // lookup-table rows in the CPU backend's own multiplies (llama-moecache-fork.cpp)
     if (!cparams.moe_cache) { void llama_moe_cpu_pool_fork(const llama_model &); llama_moe_cpu_pool_fork(model); }   // no card: RAM pool + streamed dense (once; llama-moecache-fork.cpp)
     llama_moe_uniq_start(model);   // --moe uniqdump=PATH: the full expert set of every request (llama-moecache-fork.cpp)
     llama_moe_uniq_step((int) batch_inp.tokens.size());

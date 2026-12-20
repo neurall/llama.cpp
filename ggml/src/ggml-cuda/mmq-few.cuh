@@ -7,6 +7,9 @@
 // ids != nullptr: MUL_MAT_ID. dst is the MUL_MAT or MUL_MAT_ID node, it holds the src1 precision requested by the graph.
 bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, int cc);
 
+// fork: the few-row MMQ's minimum of src1 columns in force for src0 on this GPU (0: off), *wmma: its WMMA form (the kernel choice log)
+int ggml_cuda_mmq_few_min_ncols_fork(const ggml_tensor * src0, bool has_ids, int cc, bool * wmma);
+
 // fork: the pool scratch the few-row MMQ takes (the expert-cache pool's per-node scratch estimate)
 size_t ggml_cuda_mmq_few_scratch_fork(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, size_t top);
 

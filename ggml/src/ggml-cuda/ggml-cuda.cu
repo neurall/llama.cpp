@@ -118,6 +118,7 @@ extern "C" { GGML_API void ggml_gallocr_set_spread_fork(int n_nodes, size_t max_
 #include <tuple>
 #include <memory>
 #include <mutex>
+#include "../ggml-kernel-counts-fork.h"
 #include <unordered_map>
 #include <cstdarg>
 #include <cstdio>
@@ -8399,6 +8400,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_h2d_bytes") == 0) {
         return (void *)ggml_backend_cuda_h2d_bytes;
+    }
+    if (strcmp(name, "ggml_backend_kernel_counts_fork") == 0) {   // fork: size_t (char * buf, size_t len, int slot), ggml-kernel-counts-fork.h
+        return (void *) ggml_backend_cuda_kernel_counts_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_warm_cublas_fork") == 0) {
         return (void *)ggml_backend_cuda_warm_cublas_fork;
