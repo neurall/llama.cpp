@@ -2292,7 +2292,7 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) { continue; }
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
         const bool moe = moe_mandatory(arch);
-        if (verbosity >= LOG_LEVEL_INFO) { LOG_INF("test_quant_k %s: %s ...\n", mode_name, llm_arch_name(arch)); }   // names the arch before an abort inside it
+        if (verbosity >= LOG_LEVEL_INFO) { LOG_INF("test_quant_k %s: arch %d ...\n", mode_name, (int) arch); }   // names the arch before an abort inside it
         ud.n_rot_err = 0;
         std::vector<float> l[3];   // f32 K, q8_0 K rotated, q8_0 K unrotated
         bool made = true;
