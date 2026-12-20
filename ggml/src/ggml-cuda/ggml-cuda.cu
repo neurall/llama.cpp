@@ -118,6 +118,7 @@ extern "C" { GGML_API void ggml_gallocr_set_spread_fork(int n_nodes, size_t max_
 #include <tuple>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include "../ggml-kernel-counts-fork.h"
 #include <unordered_map>
 #include <cstdarg>
@@ -276,11 +277,14 @@ static bool ggml_cuda_sim_full(int device, size_t size) {
     return size > free;
 }
 
+static std::shared_mutex g_kmeasure_mu;   // fork: held by the kernels' measure (ggml_cuda_kmeasure_fork); device allocations and free-memory reads wait for it
+
 static cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device) {
     ggml_cuda_set_device(device);
     if (ggml_cuda_sim_full(device, size)) {
         return cudaErrorMemoryAllocation;
     }
+    std::shared_lock<std::shared_mutex> kmeasure_wait(g_kmeasure_mu);   // after the simulated card's check: it reads free memory, which takes the lock too
     cudaError_t err;
     if (ggml_cuda_unified_memory_enabled()) {
         err = cudaMallocManaged(ptr, size);
@@ -380,113 +384,6 @@ static bool ggml_cuda_hip_blas_has_arch(const char * gcn_arch) {
 }
 #endif // defined(GGML_USE_HIP)
 
-// fork: a throwaway probe process (GGML_FORK_CUDA_PROBE, started by ggml_backend_cuda_kernels_bytes_fork): a context on every card; on stdout the card's free
-// bytes and this process's own VRAM by NVML (-1: not known: no NVML, Windows, a container's pid namespace), then exit before anything else of the program
-// runs. Its own VRAM does not move when the parent loads beside it (the probe runs during the load), the free bytes do.
-#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-// the host stubs of this library's flash-attention kernels in the set (fa_set_has_fork), from its ELF symbol table: a kernel's stub carries its mangled name,
-// and cudaFuncGetAttributes on it loads that kernel under lazy loading. Empty when the library has no symbol table (stripped): the caller keeps every kernel.
-static const std::vector<void *> & ggml_cuda_fa_stubs_fork(const char * spec) {
-    static std::vector<void *> out;
-    static bool done = false;
-    if (done) { return out; }
-    done = true;
-    Dl_info di = {};
-    if (!dladdr((void *) &ggml_cuda_fa_stubs_fork, &di) || !di.dli_fname || !di.dli_fbase) { return out; }
-    const int fd = open(di.dli_fname, O_RDONLY);
-    if (fd < 0) { return out; }
-    struct stat st = {};
-    const char * m = fstat(fd, &st) == 0 ? (const char *) mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : (const char *) MAP_FAILED;
-    close(fd);
-    if (m == (const char *) MAP_FAILED) { return out; }
-    const Elf64_Ehdr * eh = (const Elf64_Ehdr *) m;
-    if ((size_t) st.st_size >= sizeof(Elf64_Ehdr) && memcmp(eh->e_ident, ELFMAG, SELFMAG) == 0 && eh->e_ident[EI_CLASS] == ELFCLASS64 &&
-        eh->e_shoff + (size_t) eh->e_shnum * sizeof(Elf64_Shdr) <= (size_t) st.st_size) {
-        const Elf64_Shdr * sh = (const Elf64_Shdr *) (m + eh->e_shoff);
-        for (int i = 0; i < eh->e_shnum; ++i) {
-            if (sh[i].sh_type != SHT_SYMTAB || sh[i].sh_link >= eh->e_shnum) { continue; }
-            const Elf64_Sym * sy  = (const Elf64_Sym *) (m + sh[i].sh_offset);
-            const char *      str = m + sh[sh[i].sh_link].sh_offset;
-            for (size_t k = 0; k < sh[i].sh_size / sizeof(Elf64_Sym); ++k) {
-                int dk, dv, tk, tv;
-                if (ELF64_ST_TYPE(sy[k].st_info) != STT_FUNC || sy[k].st_value == 0 || !fa_kernel_key_fork(str + sy[k].st_name, dk, dv, tk, tv)) { continue; }
-                if (fa_set_has_fork(spec, dk, dv, tk, tv)) { out.push_back((char *) di.dli_fbase + sy[k].st_value); }
-            }
-        }
-    }
-    munmap((void *) m, st.st_size);
-    return out;
-}
-#endif
-
-// a lazy probe with a flash-attention set and no symbol table to find its instances by (Windows, a stripped library; GGML_FORK_CUDA_PROBE_WALK=1 forces
-// it): the probe plans the set's calls once the device info exists (ggml_cuda_probe_walk_fork, run from ggml_cuda_info)
-static bool g_probe_walk_fork = false;
-
-static void ggml_cuda_probe_child() {
-    if (getenv("GGML_FORK_CUDA_PROBE") == nullptr) {
-        return;
-    }
-    if (const char * fa = getenv("GGML_FORK_CUDA_PROBE_FA")) {
-#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-        g_probe_walk_fork = getenv("GGML_FORK_CUDA_PROBE_WALK") != nullptr || ggml_cuda_fa_stubs_fork(fa).empty();
-#elif !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-        (void) fa;
-        g_probe_walk_fork = true;
-#else
-        (void) fa;
-#endif
-        if (g_probe_walk_fork) { return; }
-    }
-    int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess) {
-        std::_Exit(1);
-    }
-#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    void * nv = dlopen("libnvidia-ml.so.1", RTLD_NOW);
-    auto nv_init = nv ? (int (*)()) dlsym(nv, "nvmlInit_v2") : nullptr;
-    auto nv_bus  = nv ? (int (*)(const char *, void **)) dlsym(nv, "nvmlDeviceGetHandleByPciBusId_v2") : nullptr;
-    auto nv_proc = nv ? (int (*)(void *, unsigned *, void *)) dlsym(nv, "nvmlDeviceGetComputeRunningProcesses_v3") : nullptr;
-    const bool nvml = nv_init && nv_bus && nv_proc && nv_init() == 0;
-#endif
-    for (int d = 0; d < n; ++d) {
-        size_t f = 0, t = 0;
-        if (cudaSetDevice(d) != cudaSuccess || cudaFree(0) != cudaSuccess || cudaMemGetInfo(&f, &t) != cudaSuccess) {
-            continue;
-        }
-        long long own = -1;
-#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-        char bus[32];
-        void * h = nullptr;
-        struct { unsigned pid; unsigned long long used; unsigned gi, ci; } p[64];   // nvmlProcessInfo_t
-        unsigned np = 64;
-        if (nvml && cudaDeviceGetPCIBusId(bus, sizeof(bus), d) == cudaSuccess && nv_bus(bus, &h) == 0 && nv_proc(h, &np, p) == 0) {
-            for (unsigned i = 0; i < np && i < 64; ++i) {
-                if (p[i].pid == (unsigned) getpid() && p[i].used != ~0ull) { own = (long long) p[i].used; }
-            }
-        }
-#endif
-        printf("ggml-fork-cuda-probe %d %zu %lld\n", d, f, own);
-#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-        // GGML_FORK_CUDA_PROBE_FA (a lazy probe): the flash-attention instances of the set loaded on this card (fa_set_has_fork: "all" or "dk:dv:tk:tv;..."),
-        // then this process's own VRAM again: what those instances take (ggml_backend_cuda_kernels_bytes_set_fork)
-        const char * fa = getenv("GGML_FORK_CUDA_PROBE_FA");
-        if (fa && nvml && own >= 0) {
-            const std::vector<void *> & ks = ggml_cuda_fa_stubs_fork(fa);
-            for (void * k : ks) { cudaFuncAttributes a; if (cudaFuncGetAttributes(&a, k) != cudaSuccess) { (void) cudaGetLastError(); } }
-            long long own2 = -1;
-            np = 64;
-            if (nv_proc(h, &np, p) == 0) {
-                for (unsigned i = 0; i < np && i < 64; ++i) { if (p[i].pid == (unsigned) getpid() && p[i].used != ~0ull) { own2 = (long long) p[i].used; } }
-            }
-            printf("ggml-fork-cuda-probe-fa %d %zu %lld\n", d, ks.size(), own2);
-        }
-#endif
-    }
-    fflush(stdout);
-    std::_Exit(0);
-}
-
 #if !defined(GGML_USE_MUSA)
 extern "C" void ggml_kf_flush_fork();   // kfile-fork.cpp: registers the .cu files' kernels from the kernel folders of the cards present
 #endif
@@ -510,7 +407,6 @@ static ggml_cuda_device_info ggml_cuda_init() {
 #endif
     }
 #endif
-    ggml_cuda_probe_child();
     ggml_cuda_device_info info = {};
 
     cudaError_t err = cudaGetDeviceCount(&info.physical_device_count);
@@ -775,11 +671,8 @@ static ggml_cuda_device_info ggml_cuda_init() {
     return info;
 }
 
-static void ggml_cuda_probe_walk_fork();
-
 const ggml_cuda_device_info & ggml_cuda_info() {
     static ggml_cuda_device_info info = ggml_cuda_init();
-    if (g_probe_walk_fork) { g_probe_walk_fork = false; ggml_cuda_probe_walk_fork(); }   // a probe process only: never returns
     return info;
 }
 
@@ -1045,7 +938,9 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
             prop.location.id = physical_device;
             CUmemGenericAllocationHandle handle;
             {
-                const CUresult cr = ggml_cuda_sim_full(device, reserve_size) ? CUDA_ERROR_OUT_OF_MEMORY : cuMemCreate(&handle, reserve_size, &prop, 0);
+                const bool sim_full = ggml_cuda_sim_full(device, reserve_size);
+                std::shared_lock<std::shared_mutex> kmeasure_wait(g_kmeasure_mu);   // fork: not during the kernels' measure (ggml_cuda_kmeasure_fork)
+                const CUresult cr = sim_full ? CUDA_ERROR_OUT_OF_MEMORY : cuMemCreate(&handle, reserve_size, &prop, 0);
                 if (cr == CUDA_ERROR_OUT_OF_MEMORY) {   // fork: caught by ggml_backend_cuda_graph_compute (ggml_cuda_oom); the pool is unchanged
                     throw ggml_cuda_oom{device, reserve_size, "memory pool", ggml_cuda_oom_fit(device, pool_size, reserve_size)};
                 }
@@ -2127,7 +2022,9 @@ static bool ggml_cuda_room_map(int device, CUdeviceptr at, size_t size) {   // f
     prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
     prop.location.id   = ggml_cuda_get_physical_device(device);
     CUmemGenericAllocationHandle h;
-    if (ggml_cuda_sim_full(device, size) || cuMemCreate(&h, size, &prop, 0) != CUDA_SUCCESS) {
+    const bool sim_full = ggml_cuda_sim_full(device, size);
+    std::shared_lock<std::shared_mutex> kmeasure_wait(g_kmeasure_mu);   // fork: not during the kernels' measure (ggml_cuda_kmeasure_fork)
+    if (sim_full || cuMemCreate(&h, size, &prop, 0) != CUDA_SUCCESS) {
         return false;
     }
     const bool mapped = cuMemMap(at, size, 0, h, 0) == CUDA_SUCCESS;
@@ -2244,43 +2141,20 @@ extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameA(void
 #include <unistd.h>
 #endif
 // fork: CUDA's own memory if every kernel of this build were loaded on a card (user 2026-11-16: "calc max len of this volatile area at start ... alloc/free",
-// "dont store calc. new cuda will need different kind of mem"). Two throwaway processes of this program each create a context on every card, one loading
-// the modules lazily (none yet) and one eagerly (all of them): the difference of their own VRAM (NVML) is what the kernels take with this CUDA, driver and
-// build. Measured at every start, never stored. libllama starts it at the placement decision, seconds before the pool is sized: under the loader's pins it
-// took 12.7 s (each pin holds the driver), 1.8 s alone. Without NVML the free bytes are compared instead, which the load beside them moves. 0: not measured.
-// a probe process of this program (mode: CUDA_MODULE_LOADING; fa: GGML_FORK_CUDA_PROBE_FA, nullptr: none): each card's free bytes, own VRAM (-1: no NVML) and,
-// with fa, own VRAM after the flash-attention instances of that set loaded (-1: none loaded or not measured). false: no line came back
-static std::atomic<int> g_probe_running_fork{0};   // probe processes of this program running now (ggml_cuda_probe_held_fork)
+// "dont store calc. new cuda will need different kind of mem"). Measured inside this process (user 2026-12-20: "i never authorized that", of the two probe
+// processes of this program that measured it until then; on W10's embedded kernels they took 64 s of the start): on each card a context of its own loads
+// every image the runtime got (kfile-fork.cpp keeps them) and then their kernels, reading the card between the steps; destroying it gives everything back.
+// Measured at every start, never stored. While it runs, this program's device allocations and free-memory reads wait (g_kmeasure_mu): the context holds
+// every kernel for a moment, which the loader's split by free memory must not see, and an allocation beside it would count as kernels. Another program's
+// allocation: Linux reads this process's own VRAM (NVML), which it does not move; without NVML (Windows) the card's used memory, so a measure there counts
+// only when the next one agrees with it (kmeasure_agree_fork). libllama starts it at the placement decision, before the loader pins. 0: not measured.
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+extern "C" const void * ggml_kf_image_fork(size_t i, size_t * n_names, const char * const ** names);
 
-#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-// is pid a descendant of this process (popen: sh, then the probe; env execs it)
-static bool ggml_cuda_is_descendant_fork(unsigned pid) {
-    const int self = (int) getpid();
-    for (int depth = 0; depth < 4 && pid > 1; ++depth) {
-        char path[64];
-        snprintf(path, sizeof(path), "/proc/%u/stat", pid);
-        FILE * f = fopen(path, "r");
-        if (!f) { return false; }
-        char buf[512] = {};
-        const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-        fclose(f);
-        buf[n] = 0;
-        const char * rp = strrchr(buf, ')');   // comm may hold blanks: the fields after its closing parenthesis are "state ppid ..."
-        int ppid = 0;
-        if (!rp || sscanf(rp + 1, " %*c %d", &ppid) != 1) { return false; }
-        if (ppid == self) { return true; }
-        pid = (unsigned) ppid;
-    }
-    return false;
-}
-#endif
-
-// VRAM the probe processes of this program hold on the card now (NVML, their own use): free memory read while they run counts it as free (vram_free_seen_fork).
-// The lazy probe loads every flash-attention instance (2.2 GiB on a 3090) while the loader splits the layers by free memory: the card it had reached read 1.3
-// GiB less free and took 22 of 49 layers instead of 25 (Qwen3.8 14k, merge build, 2026-12-11: prompt 188 against 217 i/s). 0 without NVML or on Windows.
-static size_t ggml_cuda_probe_held_fork(int device) {
-#if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    if (g_probe_running_fork.load() == 0) { return 0; }
+// this process's own VRAM on the card (NVML, *own true), else the card's used memory (*own false); -1: neither readable
+static long long ggml_cuda_used_fork(CUdevice dev, bool * own) {
+    *own = false;
+#if defined(__linux__)
     static int (*nv_bus)(const char *, void **) = nullptr;
     static int (*nv_proc)(void *, unsigned *, void *) = nullptr;
     static std::once_flag once;
@@ -2296,60 +2170,79 @@ static size_t ggml_cuda_probe_held_fork(int device) {
     void * h = nullptr;
     struct { unsigned pid; unsigned long long used; unsigned gi, ci; } p[64];   // nvmlProcessInfo_t
     unsigned np = 64;
-    if (!nv_bus || !nv_proc || cudaDeviceGetPCIBusId(bus, sizeof(bus), device) != cudaSuccess || nv_bus(bus, &h) != 0 || nv_proc(h, &np, p) != 0) {
-        (void) cudaGetLastError();
-        return 0;
+    if (nv_bus && nv_proc && cuDeviceGetPCIBusId(bus, sizeof(bus), dev) == CUDA_SUCCESS && nv_bus(bus, &h) == 0 && nv_proc(h, &np, p) == 0) {
+        for (unsigned i = 0; i < np && i < 64; ++i) {
+            if (p[i].pid == (unsigned) getpid() && p[i].used != ~0ull) { *own = true; return (long long) p[i].used; }
+        }
     }
-    size_t held = 0;
-    for (unsigned i = 0; i < np && i < 64; ++i) {
-        if (p[i].used != ~0ull && ggml_cuda_is_descendant_fork(p[i].pid)) { held += (size_t) p[i].used; }
-    }
-    return held;
-#else
-    (void) device;
-    return 0;
 #endif
+    size_t f = 0, t = 0;
+    return cuMemGetInfo(&f, &t) == CUDA_SUCCESS ? (long long) (t - f) : -1;
 }
 
-static bool ggml_cuda_probe_run_fork(const char * mode, const char * fa, size_t * out, long long * own, long long * own_fa) {
-    for (int d = 0; d < GGML_CUDA_MAX_DEVICES; ++d) { own[d] = -1; if (own_fa) { own_fa[d] = -1; } }
-    struct running { running() { g_probe_running_fork++; } ~running() { g_probe_running_fork--; } } run_guard;
-    char exe[4096] = {};
-#if defined(_WIN32)
-    if (GetModuleFileNameA(nullptr, exe, sizeof(exe) - 1) == 0) { return false; }
-    char cmd[4600];
-    // the set's instances: the probe plans their calls (ggml_cuda_probe_walk_fork: no symbol table to find them by)
-    char fa_set[512] = {};
-    if (fa && strlen(fa) < sizeof(fa_set) - 40) { snprintf(fa_set, sizeof(fa_set), "set \"GGML_FORK_CUDA_PROBE_FA=%s\"&& ", fa); }
-    snprintf(cmd, sizeof(cmd), "set GGML_FORK_CUDA_PROBE=1&& set CUDA_MODULE_LOADING=%s&& %s\"%s\" <NUL 2>NUL", mode, fa_set, exe);
-    FILE * f = _popen(cmd, "r");
-#else
-    const ssize_t k = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    if (k <= 0) { return false; }
-    exe[k] = 0;
-    std::string cmd = std::string("env GGML_FORK_CUDA_PROBE=1 CUDA_MODULE_LOADING=") + mode;
-    if (fa) { cmd += std::string(" 'GGML_FORK_CUDA_PROBE_FA=") + fa + "'"; }
-    cmd += std::string(" '") + exe + "' </dev/null 2>/dev/null";
-    FILE * f = popen(cmd.c_str(), "r");
-#endif
-    if (!f) {
+// one measure on a card, in a context of its own: u[0] the context alone, u[1] every image loaded (lazily: no kernel yet), u[2] the flash-attention
+// instances of spec loaded too (fa_set_has_fork; nullptr: none), u[3] every kernel. false: a step failed
+static bool ggml_cuda_kmeasure_once_fork(int device, const char * spec, long long u[4], bool * own) {
+    CUdevice  dev;
+    CUcontext ctx = nullptr;
+    if (cuDeviceGet(&dev, device) != CUDA_SUCCESS || cuCtxCreate(&ctx, nullptr, 0, dev) != CUDA_SUCCESS) {
         return false;
     }
-    char line[256];
-    int got = 0;
-    while (fgets(line, sizeof(line), f)) {
-        int d = -1;
-        size_t v = 0;
-        long long o = -1;
-        if (sscanf(line, "ggml-fork-cuda-probe %d %zu %lld", &d, &v, &o) >= 2 && d >= 0 && d < GGML_CUDA_MAX_DEVICES) { out[d] = v; own[d] = o; got++; }
-        else if (own_fa && sscanf(line, "ggml-fork-cuda-probe-fa %d %zu %lld", &d, &v, &o) == 3 && d >= 0 && d < GGML_CUDA_MAX_DEVICES && v > 0) { own_fa[d] = o; }
+    struct img { CUmodule m; size_t n; const char * const * names; };
+    std::vector<img> ms;
+    bool ok = (u[0] = ggml_cuda_used_fork(dev, own)) >= 0;
+    size_t n = 0;
+    const char * const * names = nullptr;
+    for (size_t i = 0; ok; ++i) {
+        const void * im = ggml_kf_image_fork(i, &n, &names);
+        if (!im) { break; }
+        CUmodule m;
+        if (cuModuleLoadFatBinary(&m, im) == CUDA_SUCCESS) { ms.push_back({ m, n, names }); }   // no code for this card: none of its kernels runs here
     }
-#if defined(_WIN32)
-    _pclose(f);
-#else
-    pclose(f);
+    auto load = [&](bool in_set) {   // under lazy loading cuFuncLoad loads one kernel
+        for (const img & x : ms) {
+            for (size_t k = 0; k < x.n; ++k) {
+                int dk, dv, tk, tv;
+                if ((spec && fa_kernel_key_fork(x.names[k], dk, dv, tk, tv) && fa_set_has_fork(spec, dk, dv, tk, tv)) != in_set) { continue; }
+                CUfunction f;
+                if (cuModuleGetFunction(&f, x.m, x.names[k]) == CUDA_SUCCESS) { (void) cuFuncLoad(f); }
+            }
+        }
+    };
+    ok = ok && (u[1] = ggml_cuda_used_fork(dev, own)) >= 0;
+    if (ok) { load(true);  ok = (u[2] = ggml_cuda_used_fork(dev, own)) >= 0; }
+    if (ok) { load(false); ok = (u[3] = ggml_cuda_used_fork(dev, own)) >= 0; }
+    cuCtxDestroy(ctx);
+    return ok && !ms.empty();
+}
 #endif
-    return got > 0;
+
+// what the kernels take on a card: *all every kernel, *fa the flash-attention instances of spec; false: not measured (HIP, MUSA: not yet). Runs on a
+// thread of its own (the context stack of the caller's thread stays as it was), with this program's allocations and free-memory reads held off
+static bool ggml_cuda_kmeasure_fork(int device, const char * spec, size_t * all, size_t * fa, double * ms) {
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    bool ok = false;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::thread([&] {
+        std::unique_lock<std::shared_mutex> lk(g_kmeasure_mu);
+        size_t pa = 0, pf = 0;
+        for (int i = 0; i < 6 && !ok; ++i) {   // without NVML until two in a row agree
+            long long u[4];
+            bool own = false;
+            if (!ggml_cuda_kmeasure_once_fork(device, spec, u, &own)) { return; }
+            const size_t a = (size_t) std::max(0LL, u[3] - u[0]), f = (size_t) std::max(0LL, u[2] - u[1]);
+            ok = own || (i > 0 && kmeasure_agree_fork(a, pa) && kmeasure_agree_fork(f, pf));
+            *all = own ? a : std::max(a, pa);
+            *fa  = own ? f : std::max(f, pf);
+            pa = a; pf = f;
+        }
+    }).join();
+    *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return ok;
+#else
+    (void) device; (void) spec; (void) all; (void) fa; *ms = 0.0;
+    return false;
+#endif
 }
 
 static size_t g_fa_all_fork[GGML_CUDA_MAX_DEVICES] = {};   // every flash-attention instance loaded lazily on the card (ggml_backend_cuda_kernels_bytes_fork), 0: not measured
@@ -2358,25 +2251,16 @@ static size_t ggml_backend_cuda_kernels_bytes_fork(int device) {
     static std::once_flag once;
     static size_t bytes[GGML_CUDA_MAX_DEVICES] = {};
     std::call_once(once, [] {
-        size_t lazy[GGML_CUDA_MAX_DEVICES] = {}, eager[GGML_CUDA_MAX_DEVICES] = {};
-        long long own_l[GGML_CUDA_MAX_DEVICES], own_e[GGML_CUDA_MAX_DEVICES], own_fa[GGML_CUDA_MAX_DEVICES];
-        const auto t0 = std::chrono::steady_clock::now();
-        // the lazy probe also loads every flash-attention instance, so a run that can call only some of them (ggml_backend_cuda_kernels_bytes_set_fork) counts those
-        if (ggml_cuda_probe_run_fork("LAZY", "all", lazy, own_l, own_fa) && ggml_cuda_probe_run_fork("EAGER", nullptr, eager, own_e, nullptr)) {
-            for (int d = 0; d < GGML_CUDA_MAX_DEVICES; ++d) {
-                bytes[d] = own_l[d] >= 0 && own_e[d] >= 0 ? (size_t) std::max(0LL, own_e[d] - own_l[d]) : lazy[d] > eager[d] ? lazy[d] - eager[d] : 0;
-                g_fa_all_fork[d] = own_l[d] >= 0 && own_fa[d] > own_l[d] ? (size_t) (own_fa[d] - own_l[d]) : 0;
-            }
-        }
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         for (int d = 0; d < ggml_cuda_info().device_count; ++d) {
             const int q = ggml_cuda_get_physical_device(d);
-            if (own_l[q] >= 0 && own_e[q] >= 0) {
-                GGML_LOG_WARN("ggml_cuda: every kernel of this build loaded on CUDA%d takes %.0f MiB (two probe processes, their own VRAM lazy %.0f / eager %.0f MiB, %.0f ms)\n",
-                        d, bytes[q] / 1048576.0, own_l[q] / 1048576.0, own_e[q] / 1048576.0, ms);
+            double ms = 0.0;
+            // the flash-attention instances measured apart, so a run that can call only some of them (ggml_backend_cuda_kernels_bytes_set_fork) counts those
+            if (ggml_cuda_kmeasure_fork(q, "all", &bytes[q], &g_fa_all_fork[q], &ms)) {
+                GGML_LOG_WARN("ggml_cuda: every kernel of this build loaded on CUDA%d takes %.0f MiB, flash attention %.0f MiB of it (measured in a context of its own, %.0f ms)\n",
+                        d, bytes[q] / 1048576.0, g_fa_all_fork[q] / 1048576.0, ms);
             } else {
-                GGML_LOG_WARN("ggml_cuda: every kernel of this build loaded on CUDA%d takes %.0f MiB (two probe processes, no NVML: free lazy %.0f / eager %.0f MiB, "
-                        "moved by whatever ran beside them, %.0f ms)\n", d, bytes[q] / 1048576.0, lazy[q] / 1048576.0, eager[q] / 1048576.0, ms);
+                bytes[q] = 0; g_fa_all_fork[q] = 0;
+                GGML_LOG_WARN("ggml_cuda: what the kernels take on CUDA%d is not measured (%.0f ms): no tail area for them\n", d, ms);
             }
         }
     });
@@ -2387,9 +2271,9 @@ static size_t ggml_backend_cuda_kernels_bytes_fork(int device) {
 }
 
 // fork: CUDA's own memory with the kernels this run can call: every kernel but the flash-attention instances outside spec (fa_set_has_fork, the K/V type
-// pairs and head sizes of the run's caches; the caller passes "all" when another model can run beside it). A third, lazy probe process loads the set's
-// instances and measures them (by their stubs in the symbol table, else by planned calls: ggml_cuda_probe_walk_fork); fa_kernels_bytes_fork takes them in place of all instances. Without the measures:
-// every kernel (ggml_backend_cuda_kernels_bytes_fork). The first call's spec stands for the process.
+// pairs and head sizes of the run's caches; the caller passes "all" when another model can run beside it). A second measure loads only the set's
+// instances; fa_kernels_bytes_fork takes them in place of all instances. Without the measures: every kernel (ggml_backend_cuda_kernels_bytes_fork).
+// The first call's spec stands for the process.
 static size_t ggml_backend_cuda_kernels_bytes_set_fork(int device, const char * spec) {
     const size_t all = ggml_backend_cuda_kernels_bytes_fork(device);
     static std::once_flag once;
@@ -2399,16 +2283,12 @@ static size_t ggml_backend_cuda_kernels_bytes_set_fork(int device, const char * 
     std::call_once(once, [spec] {
         spec0 = spec ? spec : "all";
         if (spec0 == "all") { return; }
-        size_t fr[GGML_CUDA_MAX_DEVICES] = {};
-        long long own[GGML_CUDA_MAX_DEVICES], own_fa[GGML_CUDA_MAX_DEVICES];
-        const auto t0 = std::chrono::steady_clock::now();
-        if (!ggml_cuda_probe_run_fork("LAZY", spec0.c_str(), fr, own, own_fa)) { return; }
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         for (int d = 0; d < ggml_cuda_info().device_count; ++d) {
             const int q = ggml_cuda_get_physical_device(d);
-            if (g_fa_all_fork[q] == 0 || own[q] < 0 || own_fa[q] < own[q]) { continue; }
-            ok[q]    = true;
-            set_b[q] = (size_t) (own_fa[q] - own[q]);
+            size_t a = 0;
+            double ms = 0.0;
+            if (g_fa_all_fork[q] == 0 || !ggml_cuda_kmeasure_fork(q, spec0.c_str(), &a, &set_b[q], &ms)) { continue; }
+            ok[q] = true;
             GGML_LOG_WARN("ggml_cuda: the kernels this run can call on CUDA%d take %.0f MiB: flash attention %.0f of %.0f MiB (instances %s), the rest %.0f MiB (%.0f ms)\n", d,
                     fa_kernels_bytes_fork(ggml_backend_cuda_kernels_bytes_fork(d), g_fa_all_fork[q], set_b[q]) / 1048576.0, set_b[q] / 1048576.0, g_fa_all_fork[q] / 1048576.0,
                     spec0.c_str(), (ggml_backend_cuda_kernels_bytes_fork(d) - std::min(ggml_backend_cuda_kernels_bytes_fork(d), g_fa_all_fork[q])) / 1048576.0, ms);
@@ -4046,64 +3926,6 @@ static size_t ggml_cuda_fattn_scratch_fork(int device, const ggml_tensor * dst) 
     ggml_cuda_flash_attn_ext(*plan_ctx[device], const_cast<ggml_tensor *>(dst));
     ggml_cuda_fattn_plan_fork = nullptr;
     return top;
-}
-
-// fork: the probe's walk (g_probe_walk_fork): on every card its free bytes and its used VRAM, then each call of the set planned (fa_walk_fork: the kernel
-// choice and the occupancy query run, which loads the kernel under lazy loading), then the used VRAM again. Used VRAM is this process's own by NVML, else
-// the card's (Windows: no process's own under WDDM). Same lines as ggml_cuda_probe_child; exits.
-// shortcut: without NVML the card's used VRAM also moves with the parent's load beside the walk, upgrade to a per-process measure when Windows has one
-static void ggml_cuda_probe_walk_fork() {
-    const char * fa = getenv("GGML_FORK_CUDA_PROBE_FA");
-    std::vector<fa_walk_case_fork> cs((size_t) fa_walk_fork(fa, nullptr, 0));
-    fa_walk_fork(fa, cs.data(), (int) cs.size());
-    auto used = [](int d, size_t f, size_t t) -> long long {
-#if defined(__linux__)
-        void * nv = dlopen("libnvidia-ml.so.1", RTLD_NOW);
-        auto nv_init = nv ? (int (*)()) dlsym(nv, "nvmlInit_v2") : nullptr;
-        auto nv_bus  = nv ? (int (*)(const char *, void **)) dlsym(nv, "nvmlDeviceGetHandleByPciBusId_v2") : nullptr;
-        auto nv_proc = nv ? (int (*)(void *, unsigned *, void *)) dlsym(nv, "nvmlDeviceGetComputeRunningProcesses_v3") : nullptr;
-        char bus[32];
-        void * h = nullptr;
-        struct { unsigned pid; unsigned long long used; unsigned gi, ci; } p[64];   // nvmlProcessInfo_t
-        unsigned np = 64;
-        if (nv_init && nv_bus && nv_proc && nv_init() == 0 && cudaDeviceGetPCIBusId(bus, sizeof(bus), d) == cudaSuccess && nv_bus(bus, &h) == 0 && nv_proc(h, &np, p) == 0) {
-            for (unsigned i = 0; i < np && i < 64; ++i) { if (p[i].pid == (unsigned) getpid() && p[i].used != ~0ull) { return (long long) p[i].used; } }
-        }
-#else
-        (void) d;
-#endif
-        return (long long) (t - f);
-    };
-    const int n = ggml_cuda_info().device_count;
-    for (int d = 0; d < n; ++d) {
-        const int q = ggml_cuda_get_physical_device(d);
-        size_t f = 0, t = 0;
-        ggml_cuda_set_device(d);
-        if (cudaFree(0) != cudaSuccess || cudaMemGetInfo(&f, &t) != cudaSuccess) { continue; }
-        printf("ggml-fork-cuda-probe %d %zu %lld\n", q, f, used(q, f, t));
-        fflush(stdout);
-        for (const fa_walk_case_fork & c : cs) {
-            const ggml_type tk = (ggml_type) c.tk, tv = (ggml_type) c.tv;
-            if (c.dk % ggml_blck_size(tk) != 0 || c.dv % ggml_blck_size(tv) != 0) { continue; }
-            ggml_init_params ip = { ggml_tensor_overhead() * 8, nullptr, true };
-            ggml_context * ctx = ggml_init(ip);
-            const int64_t nkv = 4096, hkv = 2;
-            ggml_tensor * Q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, c.dk, c.nq, hkv * c.gqa, 1);
-            ggml_tensor * K = ggml_new_tensor_4d(ctx, tk, c.dk, nkv, hkv, 1);
-            ggml_tensor * V = ggml_new_tensor_4d(ctx, tv, c.dv, nkv, hkv, 1);
-            ggml_tensor * M = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, nkv, c.nq, 1, 1);
-            ggml_tensor * O = ggml_flash_attn_ext(ctx, Q, K, V, M, 1.0f / sqrtf((float) c.dk), 0.0f, 0.0f);
-            ggml_prec_set_acc(O, GGML_PREC_F32);
-            for (ggml_tensor * x : { Q, K, V, M, O }) { x->data = (void *) (uintptr_t) 4096; }   // a plan reads no data
-            (void) ggml_cuda_fattn_scratch_fork(d, O);
-            (void) cudaGetLastError();
-            ggml_free(ctx);
-        }
-        cudaMemGetInfo(&f, &t);
-        printf("ggml-fork-cuda-probe-fa %d %zu %lld\n", q, cs.size(), used(q, f, t));
-        fflush(stdout);
-    }
-    std::_Exit(0);
 }
 
 // the most scratch any of the n nodes takes when they run on `device`; 0 for the ops that take none (and for any op without a mirror: GGML_CUDA_SCRATCH_CHECK=1
@@ -7353,6 +7175,7 @@ static bool ggml_hip_win_igpu_memory(int physical_id, size_t * free, size_t * to
 static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t * free, size_t * total) {
     ggml_backend_cuda_device_context * ctx = (ggml_backend_cuda_device_context *)dev->context;
     ggml_cuda_set_device(ctx->device);
+    std::shared_lock<std::shared_mutex> kmeasure_wait(g_kmeasure_mu);   // fork: not while the kernels' measure holds them for a moment (ggml_cuda_kmeasure_fork)
     cudaError_t err = cudaMemGetInfo(free, total);
     if (err != cudaSuccess) {
         (void)cudaGetLastError();
@@ -7361,8 +7184,6 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
         *total = 0;
         return;
     }
-
-    *free = vram_free_seen_fork(*free, *total, ggml_cuda_probe_held_fork(ctx->device));   // fork: not what this program's own probe processes hold for a moment
 
 // ref: https://github.com/ggml-org/llama.cpp/pull/17368
 #if defined(__linux__) && !defined(GGML_USE_HIP)

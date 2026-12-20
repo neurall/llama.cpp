@@ -393,6 +393,18 @@ std::vector<tu *> & pending() {   // .cu files registered at static initializati
 
 void finish(tu * t);
 
+// every image registered with the runtime and its kernels' names in it, for the in-process measure of what the kernels take on a card
+// (ggml_backend_cuda_kernels_bytes_fork, which loads them in a context of its own): the image pointers and names live as long as the process
+struct kimg { const void * image; std::vector<const char *> names; };
+std::vector<kimg> & images() {
+    static std::vector<kimg> v;
+    return v;
+}
+std::unordered_map<void **, size_t> & image_of() {   // a runtime handle -> its images() entry, for the registrations without kernel files
+    static std::unordered_map<void **, size_t> m;
+    return m;
+}
+
 // the architecture (860, 1200) of the kernel folder each card capability is served from, filled by ggml_kf_flush_fork when the files serve every card
 std::vector<std::pair<int, int>> & file_archs() {
     static std::vector<std::pair<int, int>> v;
@@ -415,7 +427,10 @@ extern "C" {
 
 void ** KF_ENTRY(ggml_kf_register_fatbin, __hipRegisterFatBinary)(void * fat_cubin) {
     if (!files().on) {
-        return KF_REAL(RegisterFatBinary)(fat_cubin);
+        void ** h = KF_REAL(RegisterFatBinary)(fat_cubin);
+        image_of()[h] = images().size();
+        images().push_back({ ((fatbin_wrapper *) fat_cubin)->data, {} });
+        return h;
     }
     tu * t     = new tu;
     t->wrapper = fat_cubin;
@@ -429,6 +444,8 @@ void KF_ENTRY(ggml_kf_register_function, __hipRegisterFunction)(void ** h, const
                                void * bdim, void * gdim, int * wsize) {
     if (!files().on) {
         KF_REAL(RegisterFunction)(h, host_fun, device_fun, device_name, thread_limit, tid, bid, bdim, gdim, wsize);
+        const auto it = image_of().find(h);
+        if (it != image_of().end()) { images()[it->second].names.push_back(device_name); }
         return;
     }
     ((tu *) h)->fns.push_back({ host_fun, device_fun, device_name, thread_limit, tid, bid, bdim, gdim, wsize });
@@ -507,6 +524,16 @@ void ggml_kf_flush_fork() {
 
 // the compiled architecture the host code tunes kernel launches for (common.cuh, GGML_KF_HOST_ARCH): the kernel folder's of a card of
 // capability cc served by files, 0 for the embedded code's
+// the i-th image registered with the runtime (nullptr past the last) and its kernels' names in it (ggml_backend_cuda_kernels_bytes_fork)
+const void * ggml_kf_image_fork(size_t i, size_t * n_names, const char * const ** names) {
+    if (i >= images().size()) {
+        return nullptr;
+    }
+    *n_names = images()[i].names.size();
+    *names   = images()[i].names.data();
+    return images()[i].image;
+}
+
 int ggml_kf_file_arch_fork(int cc) {
     for (const auto & [c, a] : file_archs()) {
         if (c == cc) return a;
@@ -549,9 +576,11 @@ void finish(tu * t) {
         const auto it = std::find(e->srcs.begin(), e->srcs.end(), src);
         return it != e->srcs.end() ? e->names[it - e->srcs.begin()].c_str() : n;
     };
+    images().push_back({ ((fatbin_wrapper *) w)->data, {} });
     for (const fn_reg & f : t->fns) {
         const char * n = name_in(f.device_name);
         KF_REAL(RegisterFunction)(t->real, f.host_fun, (char *) n, n, f.thread_limit, f.tid, f.bid, f.bdim, f.gdim, f.wsize);
+        images().back().names.push_back(n);
     }
     for (const var_reg & v : t->vars) {
         const char * n = name_in(v.device_name);
