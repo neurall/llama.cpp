@@ -26030,7 +26030,11 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
     std::string sv;
     bell_pick P;
     const int forced = bell_pick_forced();
-    if (forced == -2 && strcmp(mode, "measure") && strcmp(mode, "est") && moe_state_enabled() && moe_state_get("machine", skey, sv) && bell_pick_decode(sv, P)) {
+    const auto here = [&](const bell_pick & q) {   // every stored variant exists in this run (LLAMA_BELL_LUT_Z=0 takes the AVX-512 ones away): else timed again
+        for (int i = 0; i < q.nn; ++i) { llama_bell_lut k; if (q.var[i] >= 0 && (!llama_bell_lut_var_fork((int) tu, q.var[i], &k) || n_ff % k.rows != 0)) { return false; } }
+        return true;
+    };
+    if (forced == -2 && strcmp(mode, "measure") && strcmp(mode, "est") && moe_state_enabled() && moe_state_get("machine", skey, sv) && bell_pick_decode(sv, P) && here(P)) {
         std::string l;
         for (int i = 0; i < P.nn; ++i) { l += format("%s%d picks %s", i ? ", " : "", P.n[i], lut_var_name(P.var[i])) + (P.thr[i] > 0 ? format(" on %d threads", P.thr[i]) : ""); }
         LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d threads: measured (stored): %s (LLAMA_BELL_PICK=measure: again)\n", name.c_str(), pool->n_workers, l.c_str());
@@ -26364,9 +26368,24 @@ bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib) {
 // builds in the time), another set of matrices every run (from RAM as in decode), rounds until settled (lut_runs). Stored in the state file's [machine]
 // section per CPU, type, shape, op, threads and build. Returns the shapes measured now. n_used: experts a token picks (a MUL_MAT_ID run's matrices).
 LLAMA_API int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
+// a pick variant exists in this run for the type and its rows a call divide the matrix (the dots always do)
+static bool cpu_rows_var_here(int type, int var, int n_rows) {
+    llama_bell_lut k;
+    return var < 0 || (llama_bell_lut_var_fork(type, var, &k) && n_rows % k.rows == 0);
+}
 int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used) {
     const char * mode = bell_pick_mode();
     const bool lut_on = !getenv("LLAMA_BELL_LUT") || atoi(getenv("LLAMA_BELL_LUT")) != 0;
+    // This library's one-row dots for the backend's own multiplies: only the bell pool asked for them (bell_dot1_pick), so a run without a pool (CPU
+    // only, --fork off, --cpu-moe) kept the backend's dots. W10, one thread, ns per 256 weights, backend against this library: IQ2_XXS 15.3 / 11.5,
+    // IQ1_M 19.7 / 12.6, IQ3_XXS 17.7 / 15.3, IQ2_XS 14.0 / 12.5, IQ4_XS 7.8 / 6.9. Timed once a type on a matrix in RAM, taken when 3% quicker with
+    // the same sums; LLAMA_BELL_DOTS=0: none. Before the table pick below, so its dots arm is the dot decode will run.
+    for (int i = 0; i < n_ts; ++i) {
+        ggml_tensor * t = ts[i];
+        bellpool_type ty;
+        if (!t || !t->data || t->ne[3] != 1 || t->ne[1] < 1 || (t->buffer && !ggml_backend_buffer_is_host(t->buffer)) || llama_loader_noaccess_fork(t->data)) { continue; }
+        if (bell_pool_type(t, t->ne[0], ty)) { bell_dot1_pick(t->type, ty, (int) t->ne[0], (const char *) t->data, (int) t->ne[1]); }
+    }
     if (!cpu || !lut_on || !strcmp(mode, "0") || bell_pick_forced() != -2) { return 0; }
     std::map<std::tuple<int, int, int, int>, std::vector<ggml_tensor *>> groups;   // type, row length, rows, op
     std::map<std::tuple<int, int, int, int>, int> skipped;
@@ -26396,7 +26415,8 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
         const std::string skey = format("cpu_rows_pick.%s.%s.%s.%dx%d.t%d_b%d", bell_cpu_brand().c_str(), ggml_type_name((ggml_type) type), id ? "id" : "mat", n_rows, n_in, n_threads, LLAMA_BUILD_NUM);
         cpu_rows_pick P = { type, n_in, n_rows, id, LUT_PICK_DOTS, 0.0 };
         std::string sv;
-        if (strcmp(mode, "measure") && moe_state_enabled() && moe_state_get("machine", skey, sv) && sscanf(sv.c_str(), "%d:%lf", &P.var, &P.saved_ns) == 2 && P.var >= LUT_PICK_DOTS && P.var < LUT_N_VAR) {
+        if (strcmp(mode, "measure") && moe_state_enabled() && moe_state_get("machine", skey, sv) && sscanf(sv.c_str(), "%d:%lf", &P.var, &P.saved_ns) == 2 && P.var >= LUT_PICK_DOTS && P.var < LUT_N_VAR
+                && cpu_rows_var_here(type, P.var, n_rows)) {   // a stored variant this run lacks (LLAMA_BELL_LUT_Z=0) would serve the dots in silence: timed again
             LLAMA_LOG_WARN("moe-cache: cpu backend: kernel pick: %s, %d threads: measured (stored): %s (LLAMA_BELL_PICK=measure: again)\n", name.c_str(), n_threads, lut_var_name(P.var));
             g_cpu_rows_picks[slot] = P; g_cpu_rows_n_picks.store(slot + 1, std::memory_order_release);
             continue;
