@@ -25919,7 +25919,7 @@ static const char * bell_pick_when() {
     return g_pick_warmup.load(std::memory_order_relaxed) ? "before the server is ready (load and warm-up), not in any request"
                                                          : "INSIDE a request's time (the warm-up did not reach this shape, or a tool without a server warm-up)";
 }
-struct bell_pick { int nn = 0; int n[8] = {}; int var[8] = {}; double saved_ns[8] = {}; };   // per picks a call: the variant, and the ns a matrix's use saves against its dots
+struct bell_pick { int nn = 0; int n[8] = {}; int var[8] = {}; double saved_ns[8] = {}; int thr[8] = {}; };   // thr: workers a layer runs on (0: all; measured)   // per picks a call: the variant, and the ns a matrix's use saves against its dots
 static std::mutex g_bell_pick_mtx;
 static std::map<std::tuple<int, int, int, int>, bell_pick> g_bell_picks;   // by up type, gate type, row length, rows
 static int bell_pick_forced() {   // -2: none
@@ -25932,7 +25932,7 @@ static int bell_pick_forced() {   // -2: none
 }
 static const char * bell_pick_mode() { static const char * e = getenv("LLAMA_BELL_PICK"); return e ? e : ""; }
 // the pick for a call of n picks: that of the nearest measured count; -2: nothing for this shape
-static int bell_pick_get(int tu, int tg, int n_in, int n_rows, int n, double * saved_ns) {
+static int bell_pick_get(int tu, int tg, int n_in, int n_rows, int n, double * saved_ns, int * threads = nullptr) {
     std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
     const auto it = g_bell_picks.find(std::make_tuple(tu, tg, n_in, n_rows));
     if (it == g_bell_picks.end() || it->second.nn == 0) { return -2; }
@@ -25940,6 +25940,7 @@ static int bell_pick_get(int tu, int tg, int n_in, int n_rows, int n, double * s
     int b = 0;
     for (int i = 1; i < p.nn; ++i) { if (std::abs(p.n[i] - n) < std::abs(p.n[b] - n)) { b = i; } }
     *saved_ns = p.saved_ns[b];
+    if (threads) { *threads = p.thr[b]; }
     return p.var[b];
 }
 static std::string bell_cpu_brand() {
@@ -25955,7 +25956,7 @@ static std::string bell_cpu_brand() {
 }
 static std::string bell_pick_encode(const bell_pick & p) {
     std::string v;
-    for (int i = 0; i < p.nn; ++i) { v += format("%s%d:%d:%.0f", i ? "," : "", p.n[i], p.var[i], p.saved_ns[i]); }
+    for (int i = 0; i < p.nn; ++i) { v += format("%s%d:%d:%.0f:%d", i ? "," : "", p.n[i], p.var[i], p.saved_ns[i], p.thr[i]); }
     return v;
 }
 static bool bell_pick_decode(const std::string & v, bell_pick & p) {
@@ -25963,8 +25964,12 @@ static bool bell_pick_decode(const std::string & v, bell_pick & p) {
     for (const char * s = v.c_str(); *s && p.nn < 8; ) {
         int n = 0, var = 0, used = 0; double sv = 0;
         if (sscanf(s, "%d:%d:%lf%n", &n, &var, &sv, &used) != 3 || n < 1 || var < LUT_PICK_DOTS || var >= LUT_N_VAR) { return false; }
-        p.n[p.nn] = n; p.var[p.nn] = var; p.saved_ns[p.nn] = sv; p.nn++;
-        s += used; if (*s == ',') { ++s; }
+        p.n[p.nn] = n; p.var[p.nn] = var; p.saved_ns[p.nn] = sv;
+        s += used;
+        int thr = 0, u2 = 0;
+        if (*s == ':' && sscanf(s, ":%d%n", &thr, &u2) == 1 && thr >= 0) { p.thr[p.nn] = thr; s += u2; }
+        p.nn++;
+        if (*s == ',') { ++s; }
     }
     return p.nn > 0;
 }
@@ -25990,7 +25995,7 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
     const int forced = bell_pick_forced();
     if (forced == -2 && strcmp(mode, "measure") && strcmp(mode, "est") && moe_state_enabled() && moe_state_get("machine", skey, sv) && bell_pick_decode(sv, P)) {
         std::string l;
-        for (int i = 0; i < P.nn; ++i) { l += format("%s%d picks %s", i ? ", " : "", P.n[i], lut_var_name(P.var[i])); }
+        for (int i = 0; i < P.nn; ++i) { l += format("%s%d picks %s", i ? ", " : "", P.n[i], lut_var_name(P.var[i])) + (P.thr[i] > 0 ? format(" on %d threads", P.thr[i]) : ""); }
         LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d threads: measured (stored): %s (LLAMA_BELL_PICK=measure: again)\n", name.c_str(), pool->n_workers, l.c_str());
         std::lock_guard<std::mutex> lk(g_bell_pick_mtx);
         g_bell_picks[key] = P;
@@ -26096,6 +26101,22 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
     // the measurement: per picks a call, the dots and each variant in turn, a new set of experts every run
     pool->time_upg = true;
     uint64_t turn = 0;
+    // a kernel on the layer: v (LUT_PICK_DOTS: the dots) for n picks, the experts of set `turn` (another set every run: from RAM as in decode)
+    auto prep = [&](int v, int n, int sets, uint64_t turn_) -> bool {
+        llama_bell_lut ku, kg;
+        if (v >= 0 && (!llama_bell_lut_var_fork((int) tu, v, &ku) || n_ff % ku.rows != 0)) { return false; }
+        const bool gv = v >= 0 && has_g && llama_bell_lut_var_fork((int) tg, v, &kg);
+        L.lut_up = bellpool_lut(); L.lut_gate = bellpool_lut();
+        if (v >= 0) { L.lut_up.tables = ku.tables; L.lut_up.dot32 = ku.dot32; L.lut_up.tab_block = ku.tab_block; L.lut_up.w_block = ku.w_block; L.lut_up.rows = ku.rows; }
+        if (gv)     { L.lut_gate.tables = kg.tables; L.lut_gate.dot32 = kg.dot32; L.lut_gate.tab_block = kg.tab_block; L.lut_gate.w_block = kg.w_block; L.lut_gate.rows = kg.rows; }
+        for (int i = 0; i < n; ++i) {
+            const int e = (int) ((turn_ % (uint64_t) sets) * n + i);
+            L.w_up[i] = pu[e]; L.w_gate[i] = pg[e];
+            const bool tile = v >= 0 && lut_var_tile(v);   // tile: the weights themselves
+            L.p_up[i] = v < 0 ? nullptr : tile ? pu[e] : cu[e].data(); L.p_gate[i] = !gv ? nullptr : tile ? pg[e] : cg[e].data();
+        }
+        return true;
+    };
     double first_ns = 0.0;
     std::string lines;
     for (int bi = 0; bi < nn; ++bi) {
@@ -26106,18 +26127,7 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
         for (int rep = -1; rep < max_runs; ++rep, ++turn) {   // rep -1: not counted (first touch, sleeping workers)
             const int64_t t_round = bellpool::now_ns();
             for (int v = LUT_PICK_DOTS; v < LUT_N_VAR; ++v, ++turn) {
-                llama_bell_lut ku, kg;
-                if (v >= 0 && (!llama_bell_lut_var_fork((int) tu, v, &ku) || n_ff % ku.rows != 0)) { continue; }
-                const bool gv = v >= 0 && has_g && llama_bell_lut_var_fork((int) tg, v, &kg);
-                L.lut_up = bellpool_lut(); L.lut_gate = bellpool_lut();
-                if (v >= 0) { L.lut_up.tables = ku.tables; L.lut_up.dot32 = ku.dot32; L.lut_up.tab_block = ku.tab_block; L.lut_up.w_block = ku.w_block; L.lut_up.rows = ku.rows; }
-                if (gv)     { L.lut_gate.tables = kg.tables; L.lut_gate.dot32 = kg.dot32; L.lut_gate.tab_block = kg.tab_block; L.lut_gate.w_block = kg.w_block; L.lut_gate.rows = kg.rows; }
-                for (int i = 0; i < n; ++i) {
-                    const int e = (int) ((turn % (uint64_t) sets) * n + i);
-                    L.w_up[i] = pu[e]; L.w_gate[i] = pg[e];
-                    const bool tile = v >= 0 && lut_var_tile(v);   // tile: the weights themselves
-                    L.p_up[i] = v < 0 ? nullptr : tile ? pu[e] : cu[e].data(); L.p_gate[i] = !gv ? nullptr : tile ? pg[e] : cg[e].data();
-                }
+                if (!prep(v, n, sets, turn)) { continue; }
                 pool->run(L);
                 if (rep >= 0) { R.t[v + 1].push_back((double) pool->upg_ns); }
                 if (bi == 0 && rep == 0) { first_ns += (double) pool->upg_ns; }
@@ -26140,15 +26150,51 @@ static void bell_pick_measure(bell_chain & c, bellpool * pool) {
         const bool force = forced == LUT_PICK_DOTS || (forced >= 0 && med[forced] > 0);
         const int use = force ? forced : !strcmp(mode, "est") ? est_v : got;
         // forced: its copy is due at the first use whatever it saves (1e12 ns: more than any repack queue)
-        P.n[P.nn] = n; P.var[P.nn] = use; P.saved_ns[P.nn] = use < 0 ? 0.0 : force ? 1e12 : (dots - med[use]) / (n * mats); P.nn++;
+        P.n[P.nn] = n; P.var[P.nn] = use; P.saved_ns[P.nn] = use < 0 ? 0.0 : force ? 1e12 : (dots - med[use]) / (n * mats); P.thr[P.nn] = 0;
+        // the thread count (user 2026-12-20: estimates narrow, measurement picks): the kernel used and its rival (the dots, or the best variant's median when
+        // the dots won) at the counts lut_thread_candidates gives, whole layers (down runs on the same workers); fewer workers only when clearly quicker
+        std::string thr_line;
+        if (!force && strcmp(mode, "est") && pool->n_workers > 1 && !getenv("LLAMA_BELL_THREADS_ALL")) {
+            int tcs[4];
+            const int ntc = lut_thread_candidates(pool->n_workers, bw1, bw_all, tcs);
+            int best_tab = -2;
+            for (int v = 0; v < LUT_N_VAR; ++v) { if (med[v] > 0 && (best_tab == -2 || med[v] < med[best_tab])) { best_tab = v; } }
+            const int kk[2] = { use, use >= 0 ? LUT_PICK_DOTS : best_tab };
+            const int nk = kk[1] == -2 || kk[1] == kk[0] ? 1 : 2, np = ntc * nk;
+            std::vector<std::vector<double>> tr((size_t) np);
+            for (int rep = -1; rep < LUT_PICK_FIRST_CHECK; ++rep) {   // rep -1: not counted (sleeping workers wake)
+                for (int pi = 0; pi < np; ++pi, ++turn) {
+                    if (!prep(kk[pi % nk], n, sets, turn)) { continue; }
+                    L.threads = tcs[pi / nk];
+                    pool->run(L);
+                    if (rep >= 0) { tr[(size_t) pi].push_back((double) pool->run_ns); }
+                }
+            }
+            L.threads = 0;
+            double lo[8] = {}, md[8] = {}, hi[8] = {};
+            for (int pi = 0; pi < np; ++pi) {
+                if (!tr[(size_t) pi].empty()) { lut_runs_range(tr[(size_t) pi].data(), (int) tr[(size_t) pi].size(), &lo[pi], &md[pi], &hi[pi]); }
+                thr_line += format("%s%d %s %.1f (%.1f-%.1f)", pi ? ", " : "", tcs[pi / nk], lut_var_name(kk[pi % nk]), md[pi] / 1e3, lo[pi] / 1e3, hi[pi] / 1e3);
+            }
+            const int bp = lut_pick_threads(lo, md, hi, np);
+            const int bv = kk[bp % nk], bt = tcs[bp / nk];
+            if (bp != 0) {
+                const int dp = nk == 2 ? (bp / nk) * nk + (kk[0] == LUT_PICK_DOTS ? 0 : 1) : -1;   // the dots at the same count
+                P.var[P.nn] = bv; P.thr[P.nn] = bt < pool->n_workers ? bt : 0;
+                P.saved_ns[P.nn] = bv < 0 ? 0.0 : dp >= 0 && md[dp] > md[bp] ? (md[dp] - md[bp]) / (n * mats) : P.saved_ns[P.nn];
+            }
+            thr_line = format("; threads, us a layer (median and quartile range of %d runs): %s -> %s on %d threads (%s)", LUT_PICK_FIRST_CHECK, thr_line.c_str(),
+                              lut_var_name(bv), bt, bp != 0 ? "its range lies below all workers'" : "all workers: no pair's range lies below theirs");
+        }
+        P.nn++;
         const double t_est = est_v >= 0 ? med[est_v] : dots, t_got = got >= 0 ? med[got] : dots;
         const std::string verdict = est_v == got ? "estimate right" : est_v >= 0 && got >= 0 ? format("estimate right on tables; it cannot rank variants from RAM: measured, its %s takes %.1f us", lut_var_name(est_v), med[est_v] / 1e3) : format("estimate off by %.0f%%: its pick takes %.1f us", t_got > 0 ? 100.0 * (t_est - t_got) / t_got : 0.0, t_est / 1e3);
         LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: estimated %s (%s %.1f us, dots %.1f; RAM %.1f GB/s a thread, %.1f all)\n",
                 name.c_str(), n, pool->n_workers, lut_var_name(est_v), est_v >= 0 ? lut_var_name(est_v) : "best tables", (est_v >= 0 ? est[est_v] : [&] { double b = 0; for (int v = 0; v < LUT_N_VAR; ++v) { if (est[v] > 0 && (b == 0 || est[v] < b)) { b = est[v]; } } return b; }()) / 1e3,
                 est[LUT_N_VAR] / 1e3, bw1, bw_all);
-        LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: measured us a call (up + gate phase, median and quartile range of %d runs, %s): %s -> %s (%s; %s)%s\n",
+        LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s, %d picks, %d threads: measured us a call (up + gate phase, median and quartile range of %d runs, %s): %s -> %s (%s; %s)%s%s\n",
                 name.c_str(), n, pool->n_workers, R.runs(), R.settled ? "settled" : "NOT settled in the budget: the dots", lut_runs_text(R).c_str(), lut_var_name(got),
-                got >= 0 ? "its range lies below the dots'" : R.pick >= 0 ? "not settled" : "no variant's range lies below the dots'", verdict.c_str(), force ? format("; LLAMA_BELL_LUT_VAR: %s is used", lut_var_name(use)).c_str() : use != got ? "; LLAMA_BELL_PICK=est: the estimate is used" : "");
+                got >= 0 ? "its range lies below the dots'" : R.pick >= 0 ? "not settled" : "no variant's range lies below the dots'", verdict.c_str(), force ? format("; LLAMA_BELL_LUT_VAR: %s is used", lut_var_name(use)).c_str() : use != got ? "; LLAMA_BELL_PICK=est: the estimate is used" : "", thr_line.c_str());
     }
     pool->time_upg = false;
     LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s: took %.0f ms %s (one thread, in cache: dots %.1f us a matrix, tables %.1f us + %.1f us table build; repack %.2f ms a matrix)\n",
@@ -26553,7 +26599,9 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
             L.down2 = bell_dot2_pick(td, L.down, L.n_ff, L.w_down[0], L.n_embd);
         }
         double pick_saved = 0.0;
-        int pick_var = bell_pick_get((int) tu, (int) tg, L.n_embd, L.n_ff, L.n, &pick_saved);   // measured at the chain's first call (bell_pick_measure)
+        int pick_thr = 0;
+        int pick_var = bell_pick_get((int) tu, (int) tg, L.n_embd, L.n_ff, L.n, &pick_saved, &pick_thr);   // measured at the chain's first call (bell_pick_measure)
+        L.threads = pick_thr;
         if (g_kernel_ab_dots.load(std::memory_order_relaxed)) { pick_var = LUT_PICK_DOTS; }   // the in-decode A/B's dots arm, or its verdict
         for (int e = 0; e < L.n; ++e) {   // after the picks: the copies' worker times the dot the pool runs
             const int ex = miss[todo[g0 + e]];

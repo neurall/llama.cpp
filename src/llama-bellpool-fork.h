@@ -92,6 +92,7 @@ struct bellpool_layer {
     bool  situ_u  = false;
     bool  scaled  = false;                        // per-expert scales (NVFP4's second scale, Inkling 2): up and gate before the activation, down on the output
     float s_up[BELLPOOL_MAX_PICKS], s_gate[BELLPOOL_MAX_PICKS], s_down[BELLPOOL_MAX_PICKS];   // read only when scaled, one per missing pick
+    int threads = 0;                              // workers this layer runs on, the caller counted (0: all); the measured pick's (bell_pick_measure)
 };
 
 // the rows a worker claims at once in a phase of `total` rows over n workers: about 8 claims a worker, even (down's row pairs stay in one claim).
@@ -123,6 +124,7 @@ static inline void bellpool_pin_self(int cpu) {
 
 struct bellpool {
     int n_workers = 1;   // worker 0 is the caller
+    int active = 1;      // workers of the current layer (L.threads, set before gen moves): the others stay out of it and go to sleep after spin_us
     std::vector<int> cpus;   // the CPU of each thread, [0] the caller's; -1 or past the end: not pinned
     std::atomic<int64_t> spin_us{20000};   // idle spin before a worker sleeps (--moe bell-spin-us=N; not measured: spin against sleep, user 2026-12-10)
     std::vector<std::thread> th;
@@ -286,9 +288,10 @@ struct bellpool {
             checks = 0;
             seen = g;
             if (stop) { return; }
+            if (w >= active) { continue; }   // not in this layer: idle_from stays, so a worker left out for spin_us sleeps
             up_gate(w);
             phase_done[0].fetch_add(1, std::memory_order_acq_rel);
-            wait_phase(0, n_workers);
+            wait_phase(0, active);
             down(w);
             phase_done[2].fetch_add(1, std::memory_order_acq_rel);
             idle_from = std::chrono::steady_clock::now();
@@ -301,6 +304,7 @@ struct bellpool {
 
     bool    time_upg = false;   // the kernel pick's measurement: upg_ns = this layer's time from its start to the end of the up / gate phase
     int64_t upg_ns   = 0;      // (quantize, table build, wake, rows, the wait for the slowest worker)
+    int64_t run_ns   = 0;      // with time_upg: the whole layer (the thread count's measurement: down's rows run on the same workers)
     // one layer: returns when every out row is written
     void run(const bellpool_layer & L) {
         if (L.n <= 0) { return; }
@@ -342,12 +346,13 @@ struct bellpool {
             }
         }
         hu.resize((size_t) L.n * L.n_ff);
+        active = L.threads > 0 && L.threads < n_workers ? L.threads : n_workers;
         if (L.down.quant) { qh.resize(n_workers); for (auto & b : qh) { if (b.size() < (size_t) L.n * L.down.q_row) { b.resize((size_t) L.n * L.down.q_row); } } }
         qh_gen.resize(n_workers);
         for (auto & q : qh_gen) { if (q.empty()) { q.assign(BELLPOOL_MAX_PICKS, 0); } }   // stamps are layer gens: never stale
         for (auto & p : phase_done) { p.store(0, std::memory_order_relaxed); }
-        chunk[0] = lut_u || lut_g ? lut_rows : bellpool_chunk((int64_t) L.n * L.n_ff, n_workers);
-        chunk[2] = bellpool_chunk((int64_t) L.n * L.n_embd, n_workers);
+        chunk[0] = lut_u || lut_g ? lut_rows : bellpool_chunk((int64_t) L.n * L.n_ff, active);
+        chunk[2] = bellpool_chunk((int64_t) L.n * L.n_embd, active);
         for (auto & p : next_row) { p.store(0, std::memory_order_relaxed); }
         {
             std::lock_guard<std::mutex> lk(mtx);
@@ -358,13 +363,14 @@ struct bellpool {
         up_gate(0);
         if (timed) { t1 = now_ns(); pt.upg += t1 - t0; t0 = t1; }
         phase_done[0].fetch_add(1, std::memory_order_acq_rel);
-        wait_phase(0, n_workers);
+        wait_phase(0, active);
         if (time_upg) { upg_ns = now_ns() - tm0; }
         if (timed) { t1 = now_ns(); pt.wait0 += t1 - t0; t0 = t1; }
         down(0);
         if (timed) { t1 = now_ns(); pt.dn += t1 - t0; t0 = t1; }
         phase_done[2].fetch_add(1, std::memory_order_acq_rel);
-        wait_phase(2, n_workers);
+        wait_phase(2, active);
+        if (time_upg) { run_ns = now_ns() - tm0; }
         if (timed) {
             t1 = now_ns(); pt.wait2 += t1 - t0; pt.n++; pt.experts += L.n;
             if (pt.n % 2048 == 0) {

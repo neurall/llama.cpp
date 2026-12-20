@@ -800,6 +800,24 @@ int main(int argc, char ** argv) {
             ok &= lut_pick_margin(l, m, h) == 1;
             const double in[LUT_N_KERN] = { 41.0, 34, 23 }, drift[LUT_N_KERN] = { 41.0, 34, 25 }, other[LUT_N_KERN] = { 41.0, 99, 23 };   // l / h as earlier extremes; variant 1 (t1pf) the quickest
             ok &= lut_pick_settled(1, 1, l, h, in, 1) && !lut_pick_settled(0, 1, l, h, in, 1) && !lut_pick_settled(1, 1, l, h, drift, 1) && lut_pick_settled(1, 1, l, h, other, 1);
+            {   // thread counts: PC1 (32 workers, 4 GB/s a thread, 128 all: 32 fills RAM), W10 (8 workers, 23 and 50: 3), duplicates and 1 worker
+                int c[4], n = lut_thread_candidates(32, 4.0, 128.0, c);
+                ok &= n == 3 && c[0] == 32 && c[1] == 16 && c[2] == 8;
+                n = lut_thread_candidates(8, 23.0, 50.0, c);
+                ok &= n == 4 && c[0] == 8 && c[1] == 4 && c[2] == 3 && c[3] == 2;
+                n = lut_thread_candidates(1, 4.0, 128.0, c);
+                ok &= n == 1 && c[0] == 1;
+                n = lut_thread_candidates(32, 0.0, 0.0, c);
+                ok &= n == 3 && c[0] == 32 && c[2] == 8;
+                // default kept unless a pair's whole range lies below it; the lowest median among those
+                const double lo[4] = { 30, 20, 28, 15 }, med[4] = { 32, 22, 29, 16 }, hi[4] = { 34, 29, 31, 31 };
+                ok &= lut_pick_threads(lo, med, hi, 4) == 1;   // 3 has the lower median but its range overlaps the default's
+                const double hi2[4] = { 34, 31, 31, 31 };
+                ok &= lut_pick_threads(lo, med, hi2, 4) == 0;
+                const double med3[4] = { 32, 22, 0, 16 }, hi3[4] = { 34, 29, 0, 25 };
+                ok &= lut_pick_threads(lo, med3, hi3, 4) == 3;   // not timed (2) skipped
+                printf("thread pick rules: %s\n", ok ? "ok" : "FAIL");
+            }
             ok &= lut_pick_max_runs(1e6, 2e9) == 2000 && lut_pick_max_runs(1e9, 2e9) == LUT_PICK_FIRST_CHECK && lut_pick_max_runs(0, 2e9) == LUT_PICK_FIRST_CHECK && LUT_PICK_FIRST_CHECK == 9;
             // lut_runs on series: steady runs (+-1% noise) with t1 20% under the dots settle on t1 at the first check; the same with a variant inside the
             // dots' noise settle on the dots; runs that rise 2% each (a drift) never settle in 60 runs: the dots

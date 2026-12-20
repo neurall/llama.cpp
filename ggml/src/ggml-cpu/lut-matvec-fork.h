@@ -86,6 +86,29 @@ static inline int lut_pick_max_runs(double run_ns, double budget_ns) {
     const double r = run_ns > 0 ? budget_ns / run_ns : 0.0;
     return r < LUT_PICK_FIRST_CHECK ? LUT_PICK_FIRST_CHECK : r > 1e6 ? 1000000 : (int) r;
 }
+// ---- thread count per machine + shape + picks a call (user 2026-12-20: "make thread decision measured and fast"; estimates narrow, measurement picks) ----
+// The counts timed, most first: all workers; the count whose reads fill RAM (bw_all / bw1, one thread's rate measured: fewer would leave RAM idle on
+// rows read from RAM); half and a quarter of the workers (small shapes: a layer's rows are microseconds, and the wake and the barrier of every worker
+// cost more than their share of rows saves: PC1 iq1_s 1152x2304 up+gate, 1.04 MB in 32 us at 32 threads, a quarter of RAM's rate). Unique, >= 1.
+static inline int lut_thread_candidates(int n_workers, double bw1, double bw_all, int * out /* [4] */) {
+    const int c[4] = { n_workers, bw1 > 0 && bw_all > 0 ? (int) (bw_all / bw1 + 0.999) : 0, n_workers / 2, n_workers / 4 };
+    int k = 0;
+    for (int i = 0; i < 4; ++i) {
+        const int t = c[i] > n_workers ? n_workers : c[i];
+        bool dup = t < 1;
+        for (int j = 0; j < k && !dup; ++j) { dup = out[j] == t; }
+        if (!dup) { out[k++] = t; }
+    }
+    for (int i = 1; i < k; ++i) { const int x = out[i]; int j = i; for (; j > 0 && out[j - 1] < x; --j) { out[j] = out[j - 1]; } out[j] = x; }
+    return k;
+}
+// The pick among timed (thread count, kernel) pairs, index 0 the default (all workers, the kernel pick's choice): another pair only when its runs'
+// range lies wholly below the default's (hi[i] < lo[0], as lut_pick_margin: the default needs no proof); among those the lowest median. med <= 0: not timed.
+static inline int lut_pick_threads(const double * lo, const double * med, const double * hi, int n) {
+    int best = 0;
+    for (int i = 1; i < n; ++i) { if (med[i] > 0 && hi[i] < lo[0] && (best == 0 || med[i] < med[best])) { best = i; } }
+    return best;
+}
 // A measurement's runs per kernel (0: the dots, variant + 1), in order of time, and the pick from them. round(): after every LUT_PICK_ROUND runs of
 // each kernel; use(): the pick, the dots while not settled (an unsettled timing proves nothing).
 struct lut_runs {
