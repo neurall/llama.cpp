@@ -33,9 +33,11 @@ struct llama_bell_lut {
     void (*tables)(const void * q, int b0, int b1, uint8_t * tab);
     void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out);
     size_t tab_block, w_block;
-    int rows;   // rows per dot32 call (32 or 64)
+    int rows;   // rows per dot32 call (32 to 512)
+    int unit;   // rows a repack call takes: 0 = 32; the AVX-512 copy takes 64 (w_block stays the bytes of 32 rows)
 };
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
+bool llama_bell_lut512_fork(int type, int z, struct llama_bell_lut * lut);   // llama-belllut-avx512-fork.cpp: variants 9, 10, 11
 // the same with dot32 and rows of variant v (lut_var_rows, lut_var_pf: 0..5 = 32 / 64 / 128 rows a call x prefetch off / on; the copy and the tables are
 // the same for every variant); v < 0: the starting value above
 bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut);
@@ -172,6 +174,7 @@ bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut) {
 bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut) {
     if (!llama_bell_lut_fork(type, lut)) { return false; }
     if (v < 0 || v >= LUT_N_VAR) { return true; }
+    if (lut_var_z(v)) { return llama_bell_lut512_fork(type, v - 9, lut); }   // AVX-512: its own copy, tables and kernel
     if (lut_var_tile(v)) {   // IQ1_S only so far
         static const bell_lut_dot_fn tile[3] = { lut1_tile_v<1>, lut1_tile_v<2>, lut1_tile_v<4> };
         if (type != GGML_TYPE_IQ1_S) { return false; }

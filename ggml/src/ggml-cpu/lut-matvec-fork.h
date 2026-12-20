@@ -30,13 +30,17 @@ static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns,
 // ---- kernel pick per machine + type + shape: measured where a measurement exists, estimated until then ----
 // Variants of a table kernel: index = 2 * (0: 32, 1: 64, 2: 128 rows a call) + (1: prefetch of the next block's codes). LUT_PICK_DOTS: a dot per row.
 // Index 6, 7, 8: tile (32, 64, 128 rows a call repacked from the weights at each call into the thread's scratch: no copy in RAM, the weights' own bytes).
-#define LUT_N_VAR 9
+// Index 9, 10, 11: z2, z4, z8: the AVX-512 kernels on their own copy (lut-matvec512-fork.h: 128, 256, 512 rows a call), only where the CPU has them.
+#define LUT_N_VAR 12
 #define LUT_PICK_DOTS (-1)
-static inline bool lut_var_tile(int v) { return v >= 6; }
-static inline int lut_var_rows(int v) { return 32 << (lut_var_tile(v) ? v - 6 : v / 2); }
-static inline bool lut_var_pf(int v) { return !lut_var_tile(v) && (v & 1) != 0; }
+static inline bool lut_var_tile(int v) { return v >= 6 && v < 9; }
+static inline bool lut_var_z(int v) { return v >= 9; }
+static inline int lut_var_rows(int v) { return lut_var_z(v) ? 128 << (v - 9) : 32 << (lut_var_tile(v) ? v - 6 : v / 2); }
+static inline bool lut_var_pf(int v) { return v < 6 && (v & 1) != 0; }
+// the copy a variant reads: 0 the AVX2 one, 1 the weights themselves, 2 the AVX-512 one (a matrix holds one of each kind while the pick measures)
+static inline int lut_var_copy(int v) { return v < 0 ? 0 : lut_var_tile(v) ? 1 : lut_var_z(v) ? 2 : 0; }
 static inline const char * lut_var_name(int v) {
-    static const char * const n[LUT_N_VAR] = { "t1", "t1pf", "t2", "t2pf", "t4", "t4pf", "tile1", "tile2", "tile4" };
+    static const char * const n[LUT_N_VAR] = { "t1", "t1pf", "t2", "t2pf", "t4", "t4pf", "tile1", "tile2", "tile4", "z2", "z4", "z8" };
     return v >= 0 && v < LUT_N_VAR ? n[v] : "dots";
 }
 // The measured pick: the quickest table variant when it is quicker than the dots, else the dots. tab_ns[v] <= 0: variant not measured.

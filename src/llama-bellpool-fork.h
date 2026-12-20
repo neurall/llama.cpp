@@ -22,8 +22,21 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
+
+// 64-byte aligned bytes for the lookup tables and the repacked copies: a table kernel's 32- and 64-byte loads then never cross a cache line
+// (operator new's 16 bytes made most of them do; the AVX-512 copy is laid out a cache line a group)
+template <typename T> struct bell_al64 {
+    typedef T value_type;
+    bell_al64() = default;
+    template <typename U> bell_al64(const bell_al64<U> &) {}
+    T * allocate(size_t n) { return (T *) ::operator new(n * sizeof(T), std::align_val_t(64)); }
+    void deallocate(T * p, size_t) { ::operator delete(p, std::align_val_t(64)); }
+    template <typename U> bool operator==(const bell_al64<U> &) const { return true; }
+    template <typename U> bool operator!=(const bell_al64<U> &) const { return false; }
+};
 #if defined(__linux__)
 #include <pthread.h>
 #include <sched.h>
@@ -66,7 +79,7 @@ struct bellpool_lut {
     void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out) = nullptr;   // `rows` repacked rows of nb blocks -> their products
     size_t tab_block = 0;   // table bytes per 256 inputs
     size_t w_block   = 0;   // bytes of 32 repacked rows per 256 inputs
-    int    rows      = 32;  // rows per call: 32, 64 or 128 (the batches of 32 are contiguous)
+    int    rows      = 32;  // rows per call: 32 to 512 (the batches of 32 are contiguous)
 };
 
 #define BELLPOOL_MAX_PICKS 64   // the picks of one bell exchange (ggml-bell-fork.h, GGML_BELL_MAX_PICKS)
@@ -140,7 +153,7 @@ struct bellpool {
     std::atomic<int> sleeping{0};
     const bellpool_layer * job = nullptr;
     std::vector<uint8_t> qx_up, qx_gate;       // quantized inputs
-    std::vector<uint8_t> tab_up, tab_gate;     // lookup tables of the quantized inputs, token by token
+    std::vector<uint8_t, bell_al64<uint8_t>> tab_up, tab_gate;   // lookup tables of the quantized inputs, token by token
     bool lut_u = false, lut_g = false, tab_g_shared = false;   // this layer: up / gate rows from lookup tables; gate reads tab_up
     int  lut_rows = 32;                        // this layer: rows per claim of the lookup-table path
     bool same_q = false;                       // gate reads qx_up
@@ -194,7 +207,7 @@ struct bellpool {
             const size_t xo = L.xi[e];
             const void * qu = L.up.quant ? (const void *) (qx_up.data() + xo * L.up.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
             const void * qg = L.gate.quant ? (const void *) ((same_q ? qx_up.data() : qx_gate.data()) + xo * L.gate.q_row) : (const void *) (L.x + xo * (size_t) L.n_embd);
-            float u[128], g[128] = {};
+            float u[512], g[512] = {};
             if (lut_u) {
                 L.lut_up.dot32(L.p_up[e] + (size_t) (r / 32) * nb * L.lut_up.w_block, nb, qu, tab_up.data() + xo * nb * L.lut_up.tab_block, u);
             } else {
@@ -332,7 +345,7 @@ struct bellpool {
             lut_g = dims && all_g && L.act != 2 && L.gate.quant && L.lut_gate.dot32 && L.lut_gate.tables;
             lut_rows = lut_u ? L.lut_up.rows : L.lut_gate.rows;
             if (lut_u && lut_g && L.lut_gate.rows != lut_rows) { lut_g = false; }   // one claim size a layer: the gate keeps its dots
-            if ((lut_u || lut_g) && (L.n_ff % lut_rows != 0 || lut_rows > 128)) { lut_u = lut_g = false; }
+            if ((lut_u || lut_g) && (L.n_ff % lut_rows != 0 || lut_rows > 512)) { lut_u = lut_g = false; }
             tab_g_shared = lut_g && lut_u && same_q && L.lut_gate.tables == L.lut_up.tables;
             const int nb = L.n_embd / 256;
             if (lut_u) {

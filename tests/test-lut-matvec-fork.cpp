@@ -440,15 +440,16 @@ struct llama_bell_lut {
     void (*dot32)(const void * w, int nb, const void * q, const uint8_t * tab, float * out);
     size_t tab_block, w_block;
     int rows;
+    int unit;
 };
 bool llama_bell_lut_fork(int type, struct llama_bell_lut * lut);
 bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut * lut);
 }
 template <typename BLK> static bool wired(const char * name, int type, dot_t gen, int var = -1) {
     llama_bell_lut lut;
-    if (!llama_bell_lut_var_fork(type, var, &lut)) { if (var < 0) { printf("%s: no lookup-table rows in the bell pool\n", name); } return var < 0 || lut_var_tile(var); }   // tile: not every type has it
+    if (!llama_bell_lut_var_fork(type, var, &lut)) { if (var < 0) { printf("%s: no lookup-table rows in the bell pool\n", name); } return var < 0 || lut_var_tile(var) || lut_var_z(var); }   // tile: not every type has it; z: not every type and CPU
     if (var < 0) { for (int v = 0; v < LUT_N_VAR; ++v) { if (!wired<BLK>((std::string(name) + " " + lut_var_name(v)).c_str(), type, gen, v)) { return false; } } }   // each of the six variants the kernel pick times
-    const int M = 128, NB = 3, N = NB * QK_K;
+    const int M = std::max(128, lut.rows), NB = 3, N = NB * QK_K;   // the AVX-512 variants take up to 512 rows a call
     std::vector<BLK> X((size_t) M * NB);
     std::vector<block_q8_K> Y(NB);
     for (size_t i = 0; i < X.size() * sizeof(BLK); ++i) { ((uint8_t *) X.data())[i] = (uint8_t) xs(); }
@@ -456,7 +457,7 @@ template <typename BLK> static bool wired(const char * name, int type, dot_t gen
     for (auto & b : Y) { fill_y(b); }
     const size_t wb = (size_t) (M / 32) * NB * lut.w_block, tb = lut.tab_block * NB;
     std::vector<uint8_t> W(wb + 64, 0xA5), tab(tb + 64, 0xA5);
-    for (int r = 0; r < M; r += 32) { lut.repack(&X[(size_t) r * NB], NB, W.data() + (size_t) (r / 32) * NB * lut.w_block); }
+    for (int r = 0; r < M; r += lut.unit > 0 ? lut.unit : 32) { lut.repack(&X[(size_t) r * NB], NB, W.data() + (size_t) (r / 32) * NB * lut.w_block); }
     lut.tables(Y.data(), 0, NB, tab.data());
     std::vector<float> out(M), ref(M);
     for (int r = 0; r < M; r += lut.rows) { lut.dot32(W.data() + (size_t) (r / 32) * NB * lut.w_block, NB, Y.data(), tab.data(), &out[r]); }
@@ -486,6 +487,32 @@ static bool sat1m() {
         for (int r = 0; r < 32; ++r) { ok &= std::fabs(out[r] - want) <= 1e-5 * std::fabs(want); }
     } } }
     if (!ok) { printf("IQ1_M at its limits: FAILED\n"); }
+    return ok;
+}
+// The AVX-512 IQ1_S kernels (variants z2, z4, z8; only where the CPU has them) at their limits: every weight +1 or -1 (grid entries 2047 and 0), the
+// largest scale, either shift sign, activations of all 127 or -127. quantize_row_q8_K gives no -128: with it the high part of a group's sum
+// reaches 16 and the 8 groups of a sub-block 128, one more than their byte holds.
+static bool satz() {
+    bool ok = true;
+    for (int v = 9; v < LUT_N_VAR; ++v) {
+        llama_bell_lut lut;
+        if (!llama_bell_lut_var_fork(GGML_TYPE_IQ1_S, v, &lut)) { continue; }
+        for (int neg = 0; neg < 2; ++neg) { for (int dneg = 0; dneg < 2; ++dneg) { for (int act : { 127, -127 }) {
+            const int NB = 2, M = lut.rows, gi = neg ? 0 : 2047;
+            std::vector<block_iq1_s> X((size_t) M * NB);
+            std::vector<block_q8_K> Y(NB);
+            for (auto & b : X) { b.d = 0x3C00; memset(b.qs, gi & 255, sizeof(b.qs)); for (auto & h : b.qh) { h = (uint16_t) ((gi >> 8) * 0x249 | 7 << 12 | dneg << 15); } }
+            for (auto & b : Y) { b.d = 1.0f; memset(b.qs, act, sizeof(b.qs)); for (auto & s : b.bsums) { s = (int16_t) (16 * act); } }
+            const double want = NB * 256.0 * act * 15.0 * ((neg ? -1 : 1) + 0.125 * (dneg ? -1 : 1));
+            std::vector<uint8_t> W((size_t) (M / 32) * NB * lut.w_block + 64), tab(lut.tab_block * NB + 64);
+            for (int r = 0; r < M; r += lut.unit > 0 ? lut.unit : 32) { lut.repack(&X[(size_t) r * NB], NB, W.data() + (size_t) (r / 32) * NB * lut.w_block); }
+            lut.tables(Y.data(), 0, NB, tab.data());
+            std::vector<float> out(M);
+            lut.dot32(W.data(), NB, Y.data(), tab.data(), out.data());
+            for (int r = 0; r < M; ++r) { ok &= std::fabs(out[r] - want) <= 1e-5 * std::fabs(want); }
+        } } }
+    }
+    if (!ok) { printf("IQ1_S AVX-512 tables at their limits: FAILED\n"); }
     return ok;
 }
 // the configs of each codebook type: name, config
@@ -881,7 +908,7 @@ int main(int argc, char ** argv) {
 #define CHK_lutc_repack_q3_K(cn, C)  CHK_BODY(lutc_repack_q3_K, cn, C)
 #define CHK_lutc_repack_q2_K(cn, C)  CHK_BODY(lutc_repack_q2_K, cn, C)
     CTYPES(CHK_TYPE)
-    ok &= sat1m();
+    ok &= sat1m() && satz();
 #define WIRED(tn, BLK, CFGS, rp, dot, bell, bell2) ok &= wired<BLK>(tn, GGML_TYPE_##BLK, dot##_generic);
 #define GGML_TYPE_block_iq3_xxs 18
 #define GGML_TYPE_block_iq2_xxs 16
