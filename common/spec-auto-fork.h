@@ -209,6 +209,8 @@ struct spec_src_track {
     // the source of the round that starts at token pos; true when it differs from the open run's (the run before is closed at pos - 1)
     bool step(const std::string & src, int pos) {
         if (src == cur) { return false; }
+        if (cur.empty() && pos > 0) { cur = "off"; from = 0; }   // tokens before the first drafting round ran without a draft
+        if (src == cur) { return false; }
         if (!cur.empty() && pos > from) { close(pos - 1); }
         cur = src; from = pos;
         return true;

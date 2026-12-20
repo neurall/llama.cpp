@@ -113,6 +113,10 @@ int main() {
         CHECK(t.step("off", 0) && t.done(0) == "off 0-0");
         spec_src_track u;                                // a request with no generated token: nothing
         CHECK(u.done(-1).empty());
+        spec_src_track v;                                // the first drafting round late in the reply: the tokens before it were off
+        CHECK(!v.step("off", 875));
+        CHECK(v.step("ngram-mod", 987));
+        CHECK(v.done(1023) == "off 0-986, ngram-mod 987-1023");
     }
     if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
