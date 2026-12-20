@@ -4267,6 +4267,16 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
             thread_walk_store(model, g_thr_walk);
             dw.reset();   // the count stays until the next comparison, or, settled, until the box changes (below)
         }
+        {   // the lookup tables' A/B also runs while the search is open: it samples at most 5 pairs an answer and needs up to 64 when undecided (13 answers; PC1
+            // OLMoE CPU-only 2026-12-20: 8 answers of 1024 tokens, the search never settled and the A/B never got a token). The tokens between its samples run on
+            // one count (its lead): they feed the A/B, and a change of that count voids the A/B's samples
+            static int ab_count = -1;
+            const int ran = (int) cparams.n_threads;   // the count this token ran on
+            if (!ts.sampling() && ran == ts.now()) {
+                if (ran != ab_count) { if (ab_count >= 0) { llama_kernel_ab_feed_fork(-1); } ab_count = ran; }
+                else if (!fresh && !refilling) { llama_kernel_ab_feed_fork(dt_us, x_mib, u_mib); }
+            }
+        }
         cparams.n_threads = (uint32_t) ts.now();
         return;
     }
