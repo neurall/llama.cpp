@@ -1617,7 +1617,10 @@ size_t ggml_cuda_mmq_few_scratch_fork(const ggml_tensor * src0, const ggml_tenso
         GGML_UNUSED(ne11);
         const int64_t n_expert_used = ids->ne[0], n_tokens = ids->ne[1];
         const int64_t nentries = n_tokens*n_expert_used, nused = std::min(ne02, nentries);
-        const int64_t npairs_max = std::min(nused + (nentries - nused)/MMQ_FEW_NCOLS, ne02*((n_tokens + MMQ_FEW_NCOLS - 1) / MMQ_FEW_NCOLS));
+        int64_t npairs_max = nused + (nentries - nused)/MMQ_FEW_NCOLS;
+        if (!quantize_mmq_few_id_use_hash(ne02, n_expert_used, n_tokens)) {   // as ggml_cuda_mul_mat_q_few: the cap holds only without the hash kernel
+            npairs_max = std::min<int64_t>(npairs_max, ne02*((n_tokens + MMQ_FEW_NCOLS - 1) / MMQ_FEW_NCOLS));
+        }
         take((size_t) npairs_max*MMQ_FEW_PAIR_INTS*sizeof(int));
         take((size_t) npairs_max*nunits*MMQ_FEW_Q8_1_INT4*sizeof(int4));
     } else {
