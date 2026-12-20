@@ -25581,6 +25581,7 @@ static void bell_lut_worker() {
 // ty: the type's dot and input quantizer (for the worker's timing)
 // var / pick_saved_ns: the kernel pick for this layer call (bell_pick_get): LUT_PICK_DOTS = the dots, no copy; a variant = its dot32 and rows, the copy due
 // by the time the pick measured a use saves (all pool threads); -2: no pick (LLAMA_BELL_PICK=0), the starting value and the worker's one-thread timing decide
+static std::atomic<uint64_t> g_bell_lut_gen{0};   // stepped when a copy's bytes are freed: bell_lut_get's per-thread cache of ready copies drops
 static const char * bell_lut_get(const ggml_tensor * t, int expert, const char * rows, int n_rows, int n_in, size_t w_row, const bellpool_type & ty, bellpool_lut & out, int var, double pick_saved_ns, bool count = true) {
     static const bool on = !getenv("LLAMA_BELL_LUT") || atoi(getenv("LLAMA_BELL_LUT")) != 0;   // on by default, LLAMA_BELL_LUT=0 turns it off
     out = bellpool_lut();
@@ -25594,16 +25595,32 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     static bool said = false, full = false;
     const int nb = n_in / 256;
     const size_t need = (size_t) (n_rows / 32) * nb * lut.w_block;
+    // a ready copy without the lock: every thread asked under S.mtx for every matrix of every op, 16 threads x 8 experts an op on one mutex, and the
+    // tables scaled 1.8x over 16 threads where the dots scaled 3.8-9.7x (W10 CPU only, 2026-12-20). A ready copy's bytes never move; a reset or an
+    // erase steps g_bell_lut_gen, which drops every thread's cache; the head check still catches another tensor at the same address.
+    struct tl_hit { uint64_t gen; size_t need; const char * copy; char head[64]; };
+    static thread_local std::unordered_map<uint64_t, tl_hit> tl_copies;
+    const uint64_t key = (uint64_t) (uintptr_t) t * 1000003u ^ (uint64_t) (uint32_t) expert;
+    const uint64_t gen = g_bell_lut_gen.load(std::memory_order_acquire);
+    {
+        auto h = tl_copies.find(key);
+        if (h != tl_copies.end() && h->second.gen == gen && h->second.need == need && memcmp(h->second.head, rows, 64) == 0) {
+            out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
+            return h->second.copy;
+        }
+    }
     bell_lut_state & S = bell_lut_st();
     std::lock_guard<std::mutex> lk(S.mtx);
     bell_lut_copy & c = S.copies[{ t, expert }];
     if (!c.pending && c.bytes.size() == need && memcmp(c.head, rows, 64) == 0) {
         out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
+        tl_hit & e = tl_copies[key];
+        e.gen = gen; e.need = need; e.copy = c.bytes.data(); memcpy(e.head, c.head, 64);
         return c.bytes.data();
     }
     g_bell_lut_n_wait.fetch_add(1, std::memory_order_relaxed);
     if (c.pending) { return nullptr; }
-    if (!c.bytes.empty()) { S.total -= c.bytes.size(); c.bytes = std::vector<char>(); c.uses = 0; }   // another model's tensor at this address
+    if (!c.bytes.empty()) { g_bell_lut_gen.fetch_add(1, std::memory_order_release); S.total -= c.bytes.size(); c.bytes = std::vector<char>(); c.uses = 0; }   // another model's tensor at this address
     if (count) { c.uses++; }   // count false: another thread of the same op counts this use (the CPU backend's rows hook)
     bell_lut_meas & m = S.meas[std::make_tuple((int) t->type, n_in, n_rows)];
     if (m.state == 1 || !lut_repack_due(c.uses, m.state == 2, var >= 0 ? pick_saved_ns : m.saved_ns, m.repack_ns, (int) S.jobs.size() + S.busy)) { return nullptr; }
@@ -26462,6 +26479,7 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
             for (auto it = S.copies.begin(); it != S.copies.end(); ) {
                 if (std::find(g.second.begin(), g.second.end(), it->first.first) == g.second.end()) { ++it; continue; }
                 if (!it->second.pending) { S.total -= it->second.bytes.size(); }   // a pending one: the worker gives its bytes back when it finds no entry
+                g_bell_lut_gen.fetch_add(1, std::memory_order_release);   // threads' cached copies (bell_lut_get) are stale
                 it = S.copies.erase(it);
             }
         }
