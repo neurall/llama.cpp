@@ -35,9 +35,13 @@ constexpr int ggml_cuda_highest_compiled_arch_impl(const int arch, const int cur
 #if defined(GGML_KF_HOST_ARCH) && !defined(__CUDA_ARCH__)
 // fork (GGML_SHARED_KERNELS, host code only): a card served by kernel files runs the files' architecture, not the embedded PTX's (kfile-fork.cpp)
 extern "C" int ggml_kf_file_arch_fork(int cc);
-static int ggml_cuda_highest_compiled_arch(const int arch) {
-    const int f = ggml_kf_file_arch_fork(arch);
-    return f > 0 ? f : ggml_cuda_highest_compiled_arch_impl(arch, 0, GGML_KF_EMBED_ARCH_LIST);
+// constexpr: upstream's mmq_has_config asks it at compile time over the compiled archs (no kernel files then); the files' override is a run-time answer
+static constexpr int ggml_cuda_highest_compiled_arch(const int arch) {
+    if (!__builtin_is_constant_evaluated()) {
+        const int f = ggml_kf_file_arch_fork(arch);
+        if (f > 0) { return f; }
+    }
+    return ggml_cuda_highest_compiled_arch_impl(arch, 0, GGML_KF_EMBED_ARCH_LIST);
 }
 #else
 constexpr int ggml_cuda_highest_compiled_arch(const int arch) {
