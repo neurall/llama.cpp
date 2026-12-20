@@ -12690,7 +12690,7 @@ static void dec_window_log(const dec_snap & e) {
         }
         pn = n; pu = u; pw = w;
         static uint64_t pr = 0;
-        uint64_t llama_cpu_rows_count_fork(void);
+        LLAMA_API uint64_t llama_cpu_rows_count_fork(void);
         const uint64_t r = llama_cpu_rows_count_fork();
         if (r != pr) { LLAMA_LOG_WARN("moe-cache: decode window: cpu backend: %llu weight rows from lookup tables\n", (unsigned long long) (r - pr)); }
         pr = r;
@@ -26274,14 +26274,14 @@ static bool cpu_rows_dot(const ggml_tensor * w, int64_t expert, const void * row
     }
     return true;
 }
-uint64_t llama_cpu_rows_count_fork(void);
+LLAMA_API uint64_t llama_cpu_rows_count_fork(void);
 uint64_t llama_cpu_rows_count_fork(void) { return g_cpu_rows_tab.load(); }
 // A decode token's time feeds the lookup tables' A/B (kernel_ab, src/llama-estimate-fork.h), for the bell pool's tables and the CPU backend's rows hook alike:
 // called from llama_context::thread_tune_feed once the thread count is settled. dt_us -1: the samples are void (the thread search starts again), -2: a prompt
 // call passed. True while it samples (the CPU/GPU split's A/B waits: two comparisons at once confound each other). LLAMA_BELL_AB=0: no A/B, the pick stays;
 // a forced variant (LLAMA_BELL_LUT_VAR) is never compared.
 // x_mib, u_mib: the token's CPU and upload work (the cache's byte counters), 0 without them.
-bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
+LLAMA_API bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
 bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib) {
     static const bool on = !getenv("LLAMA_BELL_AB") || atoi(getenv("LLAMA_BELL_AB")) != 0;
     if (!on || bell_pick_forced() != -2) { return false; }
@@ -26313,7 +26313,7 @@ bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib) {
 // as a one-node graph on the real matrices through `cpu` (the context's backend: its threads, its chunking, the input's quantize and the threads' table
 // builds in the time), another set of matrices every run (from RAM as in decode), rounds until settled (lut_runs). Stored in the state file's [machine]
 // section per CPU, type, shape, op, threads and build. Returns the shapes measured now. n_used: experts a token picks (a MUL_MAT_ID run's matrices).
-int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
+LLAMA_API int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
 int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used) {
     const char * mode = bell_pick_mode();
     const bool lut_on = !getenv("LLAMA_BELL_LUT") || atoi(getenv("LLAMA_BELL_LUT")) != 0;
@@ -26471,7 +26471,7 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
     return n_done;
 }
 // once, at the first decode of any context: the hook, and the measured picks for the model's matrices in RAM (model nullptr: the hook only)
-void llama_cpu_rows_hook_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts);
+LLAMA_API void llama_cpu_rows_hook_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts);
 void llama_cpu_rows_hook_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts) {
     static const ggml_cpu_rows_hook hook = { cpu_rows_n, cpu_rows_dot };
     static std::once_flag once;

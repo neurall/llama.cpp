@@ -16,6 +16,7 @@
 #include "../src/llama-kq-avx2-fork.h"
 
 #include "ggml-cpu.h"
+#include "llama.h"   // LLAMA_API: the fork functions below are imported from the llama library (Windows DLL)
 #include <thread>
 #include <algorithm>
 #include <chrono>
@@ -515,10 +516,10 @@ CTYPES(DECL)
 // `cpurows VARIANT`: the CPU backend's own MUL_MAT_ID (two experts of one token, each its own input) and MUL_MAT against one column, IQ1_S, 4 threads:
 // first the backend's dots, then with libllama's rows hook (LLAMA_BELL_LUT_VAR=VARIANT). A copy variant keeps the dots until the background copies
 // are made: passes repeat until one took every row from tables; that pass must match the dots.
-void llama_cpu_rows_hook_fork(const struct llama_model *, ggml_backend_t, int, bool);
-int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
-uint64_t llama_cpu_rows_count_fork(void);
-bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
+LLAMA_API void llama_cpu_rows_hook_fork(const struct llama_model *, ggml_backend_t, int, bool);
+LLAMA_API int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
+LLAMA_API uint64_t llama_cpu_rows_count_fork(void);
+LLAMA_API bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
 // a CPU graph run through the backend registry: the CPU backend may be a module (GGML_BACKEND_DL), so its compute API is not linked in
 static void cpu_compute(ggml_cgraph * gf, int n_threads) {
     static ggml_backend_t be = nullptr;
