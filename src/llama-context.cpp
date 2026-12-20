@@ -8445,7 +8445,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // the call's last pass is timed after the cards finish it: unsynced, a one-pass call read its host time (OLMoE 549 tokens: 11 ms against 124 ms of prompt
         // eval), and the prompt paths' learned means and the trace took it as the pass's time. The caller waits for the logits right after anyway; earlier passes
         // stay unsynced (the next pass's graph build overlaps them, and the next pass's time absorbs their tail).
-        if (pass_call && !lm_on && last_pass_waits(pass_call, n_tokens_prev >= n_tokens_all, cparams.moe_cache)) { ggml_backend_sched_synchronize(sched.get()); }
+        // LLAMA_PASS_SYNC=0 (A/B of pass_time_synced): the last pass's time is read without waiting for the cards (the rule before 2026-12-14)
+        static const bool pass_sync = [] { const char * e = getenv("LLAMA_PASS_SYNC"); return !e || atoi(e) != 0; }();
+        if (pass_sync && pass_call && !lm_on && last_pass_waits(pass_call, n_tokens_prev >= n_tokens_all, cparams.moe_cache)) { ggml_backend_sched_synchronize(sched.get()); }
         if (pass_report && !lm_on) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }   // layer-major: no per-pass learning from group graphs
         if (pass_report && !lm_on) { llama_cut_mark_fork((int64_t) n_tokens_prev, (int64_t) n_tokens_all, 0.0); }
         if (pass_report && cut_stop()) { return 2; }

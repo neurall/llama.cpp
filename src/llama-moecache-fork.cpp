@@ -24388,6 +24388,9 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         }
         drop_us = pp_dropped_upload_us(qb.data(), qr.data(), qb.size());
     }
+    // --moe chain-price=0 (A/B of planner_chainprice3): no price for the dropped uploads, and no prompt chain while uploads are queued (the rule before 2026-12-15)
+    static const bool chain_price = [] { const char * e = moe_opt("chain-price"); return !e || atoi(e) != 0; }();
+    if (!chain_price) { drop_us = 0.0; }
     // --moe pp-path=stream|mix|chain (test rows): every prompt call takes this path, whatever was measured. The planner picks by time, so a path may run once in a long request or
     // never: the prompt mix's first try came on the last call of the second request, and a bug on it looked like a bug of the second request (2026-11-02). fork/runs/paths.csv forces each one.
     static const char * const force_opt = moe_opt("pp-path");
@@ -24516,7 +24519,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     if (has_slower && pp_mix_opt() && n * (double) mc->n_expert_used >= (double) n_expert) { cand(PP_MIX, pp_up_of(pm, PP_MIX, drop_us, PP_K_LATE)); }
     // (the chains at any size are candidates again: the calculated crossover dec_max overruled their learned estimates; an unknown chain is now only a
     // trial whose stake pays, and a known slow one loses on its mean - replay: no pick changed). The prompt chain's uploads wait for the same SSD reads.
-    if ((uint32_t) n < g_pp_chain_refused && chain_fits) { cand(PP_CHAIN, pp_up_of(pm, PP_CHAIN, drop_us, PP_K_LATE)); }
+    if ((chain_price || !busy) && (uint32_t) n < g_pp_chain_refused && chain_fits) { cand(PP_CHAIN, pp_up_of(pm, PP_CHAIN, drop_us, PP_K_LATE)); }
     // its calculated time (uploads and CPU side by side, the chunks, the learned ratios), not its uploads alone: the uploads alone priced a 100-token GLM call at 4.8 s, the
     // calculation said 1.6 s, it took 2.1 s, and the stream (3.3 s) won every such call (2026-11-10, two cards)
     if (cpu_known) { cand(PP_DEC, pp_up_of(pm, PP_DEC, drop_us, PP_K_LATE)); }
