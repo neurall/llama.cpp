@@ -22,6 +22,7 @@
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
 #include "llama-splitplan-fork.h"
+#include "llama-dsv41-prune-fork.h"   // the one-card pass of a pruning model
 #include "llama-gpu-probe-fork.h"
 #include "llama-moecache-fork.h"
 #include "llama-moestate-fork.h"
@@ -3499,6 +3500,23 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
             double vo = 0.0;
             const double mo = rls_pred(g_rls_one, phi, &vo);
             if (mo > 0.0 && vo < q.v1) { q.mu1 = mo; q.v1 = vo; q.kn1 = rls_known(g_rls_one, mo, vo); q.n1 = g_rls_one.n; }
+        }
+        {   // a one-card pass of a model that prunes its prompt (DeepSeek 4.1, llama-dsv41-prune-fork.h) runs its upper layers only on the rows near the
+            // output, a split pass keeps every row: the one-card time is the full pass's compute times the work share, never below its upload.
+            // shortcut: assumes one sequence whose output is the request's last cell, add the slot count when -np > 1 prompts are planned together
+            int pl = -1, nl = 0; int64_t kw = 0;
+            if (q.mu1 > 0.0 && llama_dsv41_prune_get_fork(&pl, &nl, &kw)) {
+                const double f = dsv41_pass_work_share_fork(pl, nl, c, T, end - 1, kw);
+                if (f < 1.0) {
+                    const double m = std::max(q.U, q.mu1 * f);
+                    if (c == pos0) {
+                        LLAMA_LOG_INFO("split planner: one-card pass of %lld tokens at %lld prunes its upper layers: work share %.3f, one card %.2f s -> %.2f s (upload %.2f s)\n",
+                                (long long) T, (long long) c, f, q.mu1 / 1e6, m / 1e6, q.U / 1e6);
+                    }
+                    q.v1 *= (m / q.mu1) * (m / q.mu1);
+                    q.mu1 = m;
+                }
+            }
         }
         {   // the split arm: whichever split mode this call picked at its first pass (dsf_split_mode over the combinations)
             double v0 = 0.0, v1 = 0.0, v2 = 0.0;

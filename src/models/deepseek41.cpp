@@ -2,6 +2,7 @@
 #include "llama-fork.h"   // fork API
 #include "../llama-dsplit-fork.h"
 #include "../llama-dsv41-prune-fork.h"
+#include <atomic>
 #include "llama-impl.h"
 
 #include "llama-kv-cache-dsv4.h"
@@ -308,6 +309,17 @@ void llama_model_deepseek41::engram_hash(int e, const llama_ubatch & ubatch, con
 
 // fork (prompt pruning, llama-dsv41-prune-fork.h): this ubatch writes all its tokens and none lies within the last window of its sequence's output
 // returns the rows at the end of the ubatch the upper layers run (ubatch.n_tokens: no pruning, 0: the whole pass stops after prune_layer)
+static std::atomic<int>     g_dsv41_prune_layer{-1};
+static std::atomic<int>     g_dsv41_prune_n_layer{0};
+static std::atomic<int64_t> g_dsv41_prune_window{0};
+void llama_dsv41_prune_set_fork(int prune_layer, int n_layer, int64_t keep_window) {
+    g_dsv41_prune_n_layer = n_layer; g_dsv41_prune_window = keep_window; g_dsv41_prune_layer = prune_layer;
+}
+bool llama_dsv41_prune_get_fork(int * prune_layer, int * n_layer, int64_t * keep_window) {
+    *prune_layer = g_dsv41_prune_layer; *n_layer = g_dsv41_prune_n_layer; *keep_window = g_dsv41_prune_window;
+    return *prune_layer >= 0;
+}
+
 static int dsv41_ubatch_keep_rows_fork(const llama_hparams & hparams, int prune_layer, const llama_ubatch & ubatch, const llama_kv_cache_dsv4_context * mctx) {
     const auto & output_pos = mctx->get_output_pos();
     if (!ubatch.pos || output_pos.empty() || mctx->get_raw()->get_n_write() != ubatch.n_tokens) {
@@ -1126,6 +1138,7 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
             ok = !cparams.embeddings_layer_inp[il];   // a draft's read-outs of the upper layers need every token
         }
         prune_ok  = ok;
+        llama_dsv41_prune_set_fork(ok ? prune_layer : -1, n_layer, dsv41_keep_window_fork(prune_layer, n_layer, hparams.n_swa, inp_dsv4->mctx->get_n_rs_seq()));
         keep_rows = ok ? dsv41_ubatch_keep_rows_fork(hparams, prune_layer, ubatch, inp_dsv4->mctx) : (int) n_tokens;
     }
     const bool skip_upper = keep_rows == 0;

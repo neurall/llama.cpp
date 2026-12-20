@@ -1,3 +1,4 @@
+#include <cmath>
 #include "../src/llama-dsv41-prune-fork.h"
 #include <cstdio>
 #include <cstdlib>
@@ -49,6 +50,14 @@ int main() {
         assert(dsv41_keep_rows_fork(ps.data(), far.data(), 10000, 2432) == 0);       // whole pass pruned
         os[5000] = 7000;                                                              // a second sequence: kept row before pruned ones
         assert(dsv41_keep_rows_fork(ps.data(), os.data(), 10000, 2432) == 10000);
+    }
+    // the one-card work share of a pruned pass (the split planner's price): 40 layers, prune after 20, window 2432
+    {
+        const double f_all  = dsv41_pass_work_share_fork(20, 40, 0, 13504, 13503, 2432);    // one pass ending at the output: 21 + 19 x 2432/13504 layers of 40
+        assert(std::fabs(f_all - (21.0 + 19.0 * 2432.0 / 13504.0) / 40.0) < 1e-9);
+        assert(dsv41_pass_work_share_fork(20, 40, 0, 4096, 13503, 2432) == 21.0 / 40.0);   // a pass far before the output: lower layers only
+        assert(dsv41_pass_work_share_fork(20, 40, 0, 1000, 999, 2432) == 1.0);              // a short prompt: every row kept
+        assert(dsv41_pass_work_share_fork(-1, 40, 0, 13504, 13503, 2432) == 1.0);           // a model that does not prune
     }
     printf("test-dsv41-prune-fork: all passed\n");
     return 0;
