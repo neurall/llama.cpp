@@ -17,6 +17,7 @@
 
 #include <algorithm>
 
+LLAMA_API void llama_kernel_pick_warmup_fork(bool warmup);   // fork, src/llama-moecache-fork.cpp: kernel picks before ready say so in their log line
 LLAMA_API void llama_moe_boot_wait_fork();   // fork, src/llama-moecache-fork.cpp: ready only after the boot fill landed
 #include <atomic>
 #include <clocale>
@@ -698,6 +699,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         clean_up();
         return 1;
     }
+    llama_kernel_pick_warmup_fork(false);
     ctx_http.is_ready.store(true);
 
     shutdown_handler = [&](int) {
@@ -894,6 +896,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
     });
 
     notify_status(SERVER_MODEL_STATUS_LOADING);
+    llama_kernel_pick_warmup_fork(true);   // fork: picks measured from here to the warm-up decode run before any request
 
     if (!ctx_server.load_model(params)) {
         notify_status(SERVER_MODEL_STATUS_UNLOADED, {{"exit_code", 1}});

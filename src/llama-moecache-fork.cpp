@@ -25913,11 +25913,11 @@ static std::string lut_runs_text(const lut_runs & R) {   // us: median (quartile
 }
 // when a pick's measurement ran: the context says before each decode whether it is the tools' warm-up decode (llama_moe_cache_defer_fork)
 static std::atomic<bool> g_pick_warmup{false};
-void llama_kernel_pick_warmup_fork(bool warmup);
-void llama_kernel_pick_warmup_fork(bool warmup) { g_pick_warmup.store(warmup, std::memory_order_relaxed); }
+LLAMA_API void llama_kernel_pick_warmup_fork(bool warmup);   // tools/server: true from the start until the warm-up decode is done
+LLAMA_API void llama_kernel_pick_warmup_fork(bool warmup) { g_pick_warmup.store(warmup, std::memory_order_relaxed); }
 static const char * bell_pick_when() {
-    return g_pick_warmup.load(std::memory_order_relaxed) ? "in the warm-up decode, before the first request"
-                                                         : "INSIDE a request's time (no warm-up decode: --no-warmup, or the warm-up did not reach this shape)";
+    return g_pick_warmup.load(std::memory_order_relaxed) ? "before the server is ready (load and warm-up), not in any request"
+                                                         : "INSIDE a request's time (the warm-up did not reach this shape, or a tool without a server warm-up)";
 }
 struct bell_pick { int nn = 0; int n[8] = {}; int var[8] = {}; double saved_ns[8] = {}; };   // per picks a call: the variant, and the ns a matrix's use saves against its dots
 static std::mutex g_bell_pick_mtx;
