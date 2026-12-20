@@ -8,7 +8,9 @@
 extern "C" GGML_API void ggml_backend_dry_set_fork(bool on);   // ggml-backend.cpp (declared where used)
 
 int main() {
-    ggml_backend_t be = ggml_backend_cpu_init();
+    ggml_backend_load_all();   // the CPU backend may be a module (GGML_BACKEND_DL): reached through the registry
+    ggml_backend_t be = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+    if (!be) { printf("FAIL  no CPU backend\n"); return 1; }
     ggml_init_params ip = { 16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
     ggml_context * ctx = ggml_init(ip);
     ggml_tensor * a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 4);

@@ -29,9 +29,10 @@
 // the CPU backend's dots are compiled into this test (tests/CMakeLists.txt; Windows: the CPU backend is a loadable DLL that exports none of them), so
 // their tables live here. Only the fp16 table is filled: the other three serve types this test does not run
 extern "C" { float ggml_table_f32_f16[1 << 16]; float ggml_table_f32_e8m0_half[1 << 8]; float ggml_table_f32_ue4m3[1 << 8]; float ggml_table_f32_f8_e4m3[1 << 8]; }
-static void ggml_cpu_init(void) { for (int i = 0; i < 65536; ++i) { ggml_table_f32_f16[i] = _cvtsh_ss((uint16_t) i); } }
+static void lut_cpu_init(void) { for (int i = 0; i < 65536; ++i) { ggml_table_f32_f16[i] = _cvtsh_ss((uint16_t) i); } }
 #else
 extern "C" void ggml_cpu_init(void);
+#define lut_cpu_init ggml_cpu_init
 #endif
 extern "C" void ggml_vec_dot_iq1_s_q8_K_avx2(int, float *, size_t, const void *, size_t, const void *, size_t, int);      // the form the tuner picks on Zen 2
 extern "C" void ggml_vec_dot_iq1_s_q8_K_generic(int, float *, size_t, const void *, size_t, const void *, size_t, int);
@@ -518,6 +519,19 @@ void llama_cpu_rows_hook_fork(const struct llama_model *, ggml_backend_t, int, b
 int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor ** ts, int n_ts, int n_used);
 uint64_t llama_cpu_rows_count_fork(void);
 bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
+// a CPU graph run through the backend registry: the CPU backend may be a module (GGML_BACKEND_DL), so its compute API is not linked in
+static void cpu_compute(ggml_cgraph * gf, int n_threads) {
+    static ggml_backend_t be = nullptr;
+    if (!be) {
+        ggml_backend_load_all();
+        be = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(be));
+        auto set_n = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_n_threads");
+        if (set_n) { set_n(be, n_threads); }
+    }
+    ggml_backend_graph_compute(be, gf);
+}
+
 static int cpurows(const char * var) {
     const bool ab = !strcmp(var, "ab");       // the pick, then the in-decode A/B fed with made-up token times: tables twice the dots' must end on the dots
     const bool pick = ab || !strcmp(var, "pick");   // no forced variant: the measured pick (whatever it is, the products must be the dots')
@@ -544,7 +558,7 @@ static int cpurows(const char * var) {
     ggml_tensor * y = ggml_mul_mat_id(ctx, w, x, ids), * yd = ggml_mul_mat(ctx, wd, xd);
     ggml_cgraph * gf = ggml_new_graph(ctx);
     ggml_build_forward_expand(gf, y); ggml_build_forward_expand(gf, yd);
-    ggml_graph_compute_with_ctx(ctx, gf, 4);
+    cpu_compute(gf, 4);
     const int n_out = 3 * M;
     std::vector<float> ref(n_out), got(n_out);
     memcpy(ref.data(), y->data, 2 * M * sizeof(float)); memcpy(ref.data() + 2 * M, yd->data, M * sizeof(float));
@@ -557,27 +571,27 @@ static int cpurows(const char * var) {
         ggml_backend_free(be);
         if (stateless && n != 2) { printf("cpu backend rows hook pick: FAILED (%d of 2 shapes measured)\n", n); return 1; }
         if (llama_cpu_rows_count_fork() != 0) { printf("cpu backend rows hook pick: FAILED (the measurement's rows counted as decode's)\n"); return 1; }
-        for (int pass = 0; pass < 3; ++pass) { ggml_graph_compute_with_ctx(ctx, gf, 4); }
+        for (int pass = 0; pass < 3; ++pass) { cpu_compute(gf, 4); }
         all = true;
         if (ab) {   // a pass is a token: its time is made up from the arm it ran on (rows from tables or not)
             uint64_t c0 = llama_cpu_rows_count_fork();
             if (c0 == 0) { printf("cpu backend rows hook ab: NOT EXERCISED (the measured pick is the dots for both shapes: run again)\n"); return 2; }
             int tab = 0, dots = 0;
             for (int tok = 0; tok < 40; ++tok) {
-                ggml_graph_compute_with_ctx(ctx, gf, 4);
+                cpu_compute(gf, 4);
                 const uint64_t c = llama_cpu_rows_count_fork();
                 (c != c0 ? tab : dots)++;
                 llama_kernel_ab_feed_fork(c != c0 ? 20000 + tok : 10000 + tok, 0.0, 0.0);
                 c0 = c;
             }
-            for (int tok = 0; tok < 3; ++tok) { ggml_graph_compute_with_ctx(ctx, gf, 4); }
+            for (int tok = 0; tok < 3; ++tok) { cpu_compute(gf, 4); }
             if (llama_cpu_rows_count_fork() != c0 || tab < 5 || dots < 5) { printf("cpu backend rows hook ab: FAILED (tables lost every pair yet rows still come from tables; %d table and %d dot tokens)\n", tab, dots); return 1; }
             printf("cpu backend rows hook ab: the tables lost and the dots took over (%d table and %d dot tokens)\n", tab, dots);
         }
     }
     for (int pass = 0; pass < 400 && !all; ++pass) {
         const uint64_t c0 = llama_cpu_rows_count_fork();
-        ggml_graph_compute_with_ctx(ctx, gf, 4);
+        cpu_compute(gf, 4);
         all = llama_cpu_rows_count_fork() - c0 == (uint64_t) n_out;
         if (!all) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
     }
@@ -592,7 +606,7 @@ static int cpurows(const char * var) {
 }
 
 int main(int argc, char ** argv) {
-    ggml_cpu_init();
+    lut_cpu_init();
     if (argc == 3 && !strcmp(argv[1], "cpurows")) { return cpurows(argv[2]); }
     if (argc == 7 && !strcmp(argv[1], "one")) {
         const int M = atoi(argv[3]), NB = atoi(argv[4]), passes = atoi(argv[6]);
