@@ -3046,7 +3046,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 }
                 // fork: and only a draft that raises the expected tokens per ms of the round (the first too: a weak one costs the verify call a row).
                 // LLAMA_SPEC_CUM=0 (A/B of mtp_cum_window): every draft above p_min is offered up to the depth, as before
-                static const bool cum_on = [] { const char * e = getenv("LLAMA_SPEC_CUM"); return !e || atoi(e) != 0; }();
+                // default off: measured 2026-12-20 on Qwen3.8 MTP, on loses (pf12k 59-62 vs 67-70 o/s, tetrisc 39-52 vs 92-110); LLAMA_SPEC_CUM=1 turns it on
+                static const bool cum_on = [] { const char * e = getenv("LLAMA_SPEC_CUM"); return e && atoi(e) != 0; }();
                 if (cum_on) {
                     auto & pr = cum_probs[seq_id];
                     double E = 1.0, ch = 1.0;
