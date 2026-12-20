@@ -29,6 +29,15 @@ int main() {
     int32_t none[4] = {1000, INT32_MAX, 1000, 1000};          // a token with no output position is kept
     assert(!dsv41_pass_skips_upper_fork(pos, none, 4, 128));
     assert(!dsv41_pass_skips_upper_fork(pos, out, 0, 128));   // empty pass
+    // DeepSeek-V4.1-Flash: 19 layers after layer 20, window 128: the output reaches 2432 positions back (plus the rollback margin)
+    assert(dsv41_keep_window_fork(20, 40, 128, 0) == 19*128);
+    assert(dsv41_keep_window_fork(20, 40, 128, 8) == 19*128 + 8);
+    // a pass ending 1000 tokens before the output is NOT skipped (the window chain of 19 layers reaches it), one ending 3000 before is
+    int32_t p2[1] = {16383};
+    int32_t o1[1] = {17383};
+    int32_t o3[1] = {19383};
+    assert(!dsv41_pass_skips_upper_fork(p2, o1, 1, dsv41_keep_window_fork(20, 40, 128, 0)));
+    assert(dsv41_pass_skips_upper_fork(p2, o3, 1, dsv41_keep_window_fork(20, 40, 128, 0)));
     printf("test-dsv41-prune-fork: all passed\n");
     return 0;
 }

@@ -307,7 +307,7 @@ void llama_model_deepseek41::engram_hash(int e, const llama_ubatch & ubatch, con
 }
 
 // fork (prompt pruning, llama-dsv41-prune-fork.h): this ubatch writes all its tokens and none lies within the last window of its sequence's output
-static bool dsv41_ubatch_skips_upper_fork(const llama_hparams & hparams, const llama_ubatch & ubatch, const llama_kv_cache_dsv4_context * mctx) {
+static bool dsv41_ubatch_skips_upper_fork(const llama_hparams & hparams, int prune_layer, const llama_ubatch & ubatch, const llama_kv_cache_dsv4_context * mctx) {
     const auto & output_pos = mctx->get_output_pos();
     if (!ubatch.pos || output_pos.empty() || mctx->get_raw()->get_n_write() != ubatch.n_tokens) {
         return false;
@@ -321,7 +321,7 @@ static bool dsv41_ubatch_skips_upper_fork(const llama_hparams & hparams, const l
             }
         }
     }
-    const int64_t keep_window = (int64_t) hparams.n_swa + (int64_t) mctx->get_n_rs_seq();
+    const int64_t keep_window = dsv41_keep_window_fork(prune_layer, (int) hparams.n_layer(), hparams.n_swa, mctx->get_n_rs_seq());
     return dsv41_pass_skips_upper_fork(ubatch.pos, out_pos.data(), (int) ubatch.n_tokens, keep_window);
 }
 
@@ -349,6 +349,7 @@ public:
     bool cand_csa = false;
     bool prune_ok   = false;   // fork (prompt pruning): this graph could stop after the last KV-source layer
     bool skip_upper = false;   // and does
+    int  prune_layer = -1;
 
     const llama_model_deepseek41 & model;
     const llama_kv_cache_dsv4_context * mctx;
@@ -491,7 +492,7 @@ bool llm_graph_input_dsv41::can_reuse(const llm_graph_params & params) {
         res &= plan.n_kv > 0 && cand_pin->ne[0] == (plan.n_kv + bs - 1)/bs;
         res &= cand_pin->ne[1]*cand_pin->ne[3] == (int64_t) params.ubatch.n_tokens;
     }
-    res &= skip_upper == (prune_ok && dsv41_ubatch_skips_upper_fork(model.hparams, params.ubatch, mctx));   // a pruned graph has no upper layers and no head
+    res &= skip_upper == (prune_ok && dsv41_ubatch_skips_upper_fork(model.hparams, prune_layer, params.ubatch, mctx));   // a pruned graph has no upper layers and no head
     return res;
 }
 
@@ -1113,14 +1114,14 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
             ok = !cparams.embeddings_layer_inp[il];   // a draft's read-outs of the upper layers need every token
         }
         prune_ok   = ok;
-        skip_upper = ok && dsv41_ubatch_skips_upper_fork(hparams, ubatch, inp_dsv4->mctx);
+        skip_upper = ok && dsv41_ubatch_skips_upper_fork(hparams, prune_layer, ubatch, inp_dsv4->mctx);
     }
     ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 && !skip_upper ? build_inp_out_ids() : nullptr;
     bool lm_eng = false;   // an Engram layer in this group
     for (int il = lm_lo; il < lm_hi; ++il) { lm_eng = lm_eng || model.engram_index(il) >= 0; }
 
     std::unique_ptr<llm_graph_input_dsv41> inp41 = lm_layers ? std::make_unique<llm_graph_input_dsv41>(model, inp_dsv4->mctx) : nullptr;
-    if (inp41) { inp41->prune_ok = prune_ok; inp41->skip_upper = skip_upper; }
+    if (inp41) { inp41->prune_ok = prune_ok; inp41->skip_upper = skip_upper; inp41->prune_layer = prune_layer; }
     // embedding input has no token ids: it skips Engram, like the reference's masked (image) positions
     // the gathers go right after the token embeddings, so they share the first graph split (the table stays on the host)
     std::vector<ggml_tensor *> engram_rows;

@@ -30,6 +30,13 @@ static inline bool dsv41_prune_allowed_fork(int prune_layer, int n_layer, int ca
     return true;
 }
 
+// the positions before the output that its upper-layer state depends on: each layer after prune_layer writes its own window KV, so the
+// window chains through every one of them (upstream keeps only n_swa + n_rs, which lets the kept tokens read window cells a pruned token never
+// wrote); a pass farther away than this leaves the output and every later token exactly as the full graph does
+static inline int64_t dsv41_keep_window_fork(int prune_layer, int n_layer, int64_t n_swa, int64_t n_rs) {
+    return (int64_t) (n_layer - 1 - prune_layer) * n_swa + n_rs;
+}
+
 // true when no token of the pass lies within keep_window of its output position (out_pos[t]: the nearest output position over the token's
 // sequences, INT32_MAX for a sequence without one; a token without a known output position is kept)
 static inline bool dsv41_pass_skips_upper_fork(const int32_t * pos, const int32_t * out_pos, int n_tokens, int64_t keep_window) {
