@@ -3,6 +3,7 @@
 #include <cstdlib>
 #define assert(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); exit(1); } } while (0)   // runs in release builds too (NDEBUG drops <cassert>)
 #include <climits>
+#include <vector>
 
 
 int main() {
@@ -38,6 +39,17 @@ int main() {
     int32_t o3[1] = {19383};
     assert(!dsv41_pass_skips_upper_fork(p2, o1, 1, dsv41_keep_window_fork(20, 40, 128, 0)));
     assert(dsv41_pass_skips_upper_fork(p2, o3, 1, dsv41_keep_window_fork(20, 40, 128, 0)));
+    // rows kept at the end: positions 0..9999, output at 9999, window 2432: the last 2432 rows
+    {
+        std::vector<int32_t> ps(10000), os(10000, 9999);
+        for (int i = 0; i < 10000; ++i) { ps[i] = i; }
+        assert(dsv41_keep_rows_fork(ps.data(), os.data(), 10000, 2432) == 2432);
+        assert(dsv41_keep_rows_fork(ps.data(), os.data(), 10000, 20000) == 10000);   // nothing pruned
+        std::vector<int32_t> far(10000, 50000);
+        assert(dsv41_keep_rows_fork(ps.data(), far.data(), 10000, 2432) == 0);       // whole pass pruned
+        os[5000] = 7000;                                                              // a second sequence: kept row before pruned ones
+        assert(dsv41_keep_rows_fork(ps.data(), os.data(), 10000, 2432) == 10000);
+    }
     printf("test-dsv41-prune-fork: all passed\n");
     return 0;
 }

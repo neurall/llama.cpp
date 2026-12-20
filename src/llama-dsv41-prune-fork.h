@@ -47,3 +47,19 @@ static inline bool dsv41_pass_skips_upper_fork(const int32_t * pos, const int32_
     }
     return n_tokens > 0;
 }
+
+// how many rows at the end of the pass the upper layers must run: n_tokens when a kept token is followed by a pruned one (several sequences
+// mixed) or nothing is pruned, 0 when the whole pass is pruned; the rows before them are pruned and their upper layers skipped
+static inline int dsv41_keep_rows_fork(const int32_t * pos, const int32_t * out_pos, int n_tokens, int64_t keep_window) {
+    int first = n_tokens;
+    for (int t = 0; t < n_tokens; ++t) {
+        const bool keep = out_pos[t] == INT32_MAX || (int64_t) out_pos[t] - (int64_t) pos[t] < keep_window;
+        if (keep && first == n_tokens) {
+            first = t;
+        } else if (!keep && first < n_tokens) {
+            return n_tokens;
+        }
+    }
+    return n_tokens - first;
+}
+
