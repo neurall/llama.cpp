@@ -8995,7 +8995,7 @@ static bool ggml_vk_mul_mat_q_f16(ggml_backend_vk_context * ctx, vk_context& sub
             ggml_vk_preallocate_buffers(ctx, subctx);
         }
         if (ctx->scratch_measure) {   // fork: the sizing pass stops once this op's sizes are known (ggml_vk_scratch_measure)
-            return;
+            return quantize_y_fp8 && !split_m;   // the same weight-scale answer as the dispatching pass, so the caller sizes the same ops
         }
 
         // Request descriptor sets
@@ -10439,7 +10439,7 @@ static bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
             ggml_vk_preallocate_buffers(ctx, subctx);
         }
         if (ctx->scratch_measure) {   // fork: the sizing pass stops once this op's sizes are known (ggml_vk_scratch_measure)
-            return;
+            return quantize_y_fp8;   // the same weight-scale answer as the dispatching pass, so the caller sizes the same ops
         }
 
         // Request descriptor sets
