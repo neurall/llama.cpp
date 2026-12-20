@@ -25618,7 +25618,8 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     const int ekey = bell_lut_ekey(expert, var);
     const uint64_t key = (uint64_t) (uintptr_t) t * 1000003u ^ (uint64_t) (uint32_t) ekey;
     const uint64_t gen = g_bell_lut_gen.load(std::memory_order_acquire);
-    {
+    static const bool tl_on = !getenv("LLAMA_BELL_LUT_TLCACHE") || atoi(getenv("LLAMA_BELL_LUT_TLCACHE")) != 0;   // =0: every call asks under S.mtx (A/B of the iq1_s repeats, 2026-12-20)
+    if (tl_on) {
         auto h = tl_copies.find(key);
         if (h != tl_copies.end() && h->second.gen == gen && h->second.need == need && memcmp(h->second.head, rows, 64) == 0) {
             out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
@@ -25631,8 +25632,10 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     bell_lut_copy & c = S.copies[{ t, ekey }];
     if (!c.pending && c.bytes.size() == need && memcmp(c.head, rows, 64) == 0) {
         out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
-        tl_hit & e = tl_copies[key];
-        e.gen = gen; e.need = need; e.copy = c.bytes.data(); memcpy(e.head, c.head, 64);
+        if (tl_on) {
+            tl_hit & e = tl_copies[key];
+            e.gen = gen; e.need = need; e.copy = c.bytes.data(); memcpy(e.head, c.head, 64);
+        }
         return c.bytes.data();
     }
     g_bell_lut_n_wait.fetch_add(1, std::memory_order_relaxed);
