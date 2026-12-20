@@ -178,6 +178,7 @@ struct kfiles {
                                                                         // x not l; CUB's _SM_<arch> tag)
     };
     std::unordered_map<std::string, entry> names;   // keyed by the OS-neutral form (neutral()); two different names with one form: ambiguous
+    mutable int                                               absent = 0;   // kernels of the .cu files no index entry names (source_of)
     int                                                       used = 0, embedded = 0;
 
     kfiles() {
@@ -272,7 +273,11 @@ struct kfiles {
                 if (const char * d = getenv("GGML_CUDA_KERNEL_FILES"); d && strcmp(d, "debug") == 0) {   // the name no index entry matches (neutral form)
                     fprintf(stderr, KF_LOG ": not in kernels.idx: %s (neutral %s)\n", f.device_name, neutral(f.device_name).c_str());
                 }
-                return "";
+                // a kernel no source's file has: an instance the host's architecture list asks for and the files' compile does not (mmq.cuh's JIWZ
+                // order only where the list holds GB10: every MMQ file of W10's host-only module had 2 such of 34 and ran the embedded compute_75
+                // code, prompt 162 against 597 i/s, 2026-12-20). It stays out of the choice; launched, it fails by name (on GB10 only, for that one)
+                ++absent;
+                continue;
             }
             if (first) {
                 common = e->srcs;
@@ -520,6 +525,9 @@ void ggml_kf_flush_fork() {
         finish(t);
     }
     pending().clear();
+    if (k.absent > 0) {
+        fprintf(stderr, KF_LOG ": %d kernels of this module are in no kernel file (instances for another architecture list): served from files otherwise, they fail if launched\n", k.absent);
+    }
 }
 
 // the compiled architecture the host code tunes kernel launches for (common.cuh, GGML_KF_HOST_ARCH): the kernel folder's of a card of
