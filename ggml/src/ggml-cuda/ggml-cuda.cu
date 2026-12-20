@@ -2217,32 +2217,36 @@ static bool ggml_cuda_kmeasure_once_fork(int device, const char * spec, long lon
 }
 #endif
 
-// what the kernels take on a card: *all every kernel, *fa the flash-attention instances of spec; false: not measured (HIP, MUSA: not yet). Runs on a
-// thread of its own (the context stack of the caller's thread stays as it was), with this program's allocations and free-memory reads held off
-static bool ggml_cuda_kmeasure_fork(int device, const char * spec, size_t * all, size_t * fa, double * ms) {
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    bool ok = false;
+// what the kernels take on every card: all[q] every kernel, fa[q] the flash-attention instances of spec; ok[q] false: not measured (HIP, MUSA: not yet).
+// The cards at once, a thread each (a thread's context stack starts empty, the caller's stays as it was), while this program's allocations and
+// free-memory reads wait; *ms: the whole measure
+static void ggml_cuda_kmeasure_fork(const char * spec, size_t * all, size_t * fa, bool * ok, double * ms) {
     const auto t0 = std::chrono::steady_clock::now();
-    std::thread([&] {
-        std::unique_lock<std::shared_mutex> lk(g_kmeasure_mu);
-        size_t pa = 0, pf = 0;
-        for (int i = 0; i < 6 && !ok; ++i) {   // without NVML until two in a row agree
-            long long u[4];
-            bool own = false;
-            if (!ggml_cuda_kmeasure_once_fork(device, spec, u, &own)) { return; }
-            const size_t a = (size_t) std::max(0LL, u[3] - u[0]), f = (size_t) std::max(0LL, u[2] - u[1]);
-            ok = own || (i > 0 && kmeasure_agree_fork(a, pa) && kmeasure_agree_fork(f, pf));
-            *all = own ? a : std::max(a, pa);
-            *fa  = own ? f : std::max(f, pf);
-            pa = a; pf = f;
-        }
-    }).join();
-    *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return ok;
+    for (int q = 0; q < GGML_CUDA_MAX_DEVICES; ++q) { ok[q] = false; }
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    std::unique_lock<std::shared_mutex> lk(g_kmeasure_mu);
+    std::vector<std::thread> th;
+    for (int d = 0; d < ggml_cuda_info().device_count; ++d) {
+        const int q = ggml_cuda_get_physical_device(d);
+        th.emplace_back([=] {
+            size_t pa = 0, pf = 0;
+            for (int i = 0; i < 6 && !ok[q]; ++i) {   // without NVML until two in a row agree
+                long long u[4];
+                bool own = false;
+                if (!ggml_cuda_kmeasure_once_fork(q, spec, u, &own)) { return; }
+                const size_t a = (size_t) std::max(0LL, u[3] - u[0]), f = (size_t) std::max(0LL, u[2] - u[1]);
+                ok[q]  = own || (i > 0 && kmeasure_agree_fork(a, pa) && kmeasure_agree_fork(f, pf));
+                all[q] = own ? a : std::max(a, pa);
+                fa[q]  = own ? f : std::max(f, pf);
+                pa = a; pf = f;
+            }
+        });
+    }
+    for (std::thread & t : th) { t.join(); }
 #else
-    (void) device; (void) spec; (void) all; (void) fa; *ms = 0.0;
-    return false;
+    (void) spec; (void) all; (void) fa;
 #endif
+    *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 static size_t g_fa_all_fork[GGML_CUDA_MAX_DEVICES] = {};   // every flash-attention instance loaded lazily on the card (ggml_backend_cuda_kernels_bytes_fork), 0: not measured
@@ -2251,11 +2255,13 @@ static size_t ggml_backend_cuda_kernels_bytes_fork(int device) {
     static std::once_flag once;
     static size_t bytes[GGML_CUDA_MAX_DEVICES] = {};
     std::call_once(once, [] {
+        bool ok[GGML_CUDA_MAX_DEVICES];
+        double ms = 0.0;
+        // the flash-attention instances measured apart, so a run that can call only some of them (ggml_backend_cuda_kernels_bytes_set_fork) counts those
+        ggml_cuda_kmeasure_fork("all", bytes, g_fa_all_fork, ok, &ms);
         for (int d = 0; d < ggml_cuda_info().device_count; ++d) {
             const int q = ggml_cuda_get_physical_device(d);
-            double ms = 0.0;
-            // the flash-attention instances measured apart, so a run that can call only some of them (ggml_backend_cuda_kernels_bytes_set_fork) counts those
-            if (ggml_cuda_kmeasure_fork(q, "all", &bytes[q], &g_fa_all_fork[q], &ms)) {
+            if (ok[q]) {
                 GGML_LOG_WARN("ggml_cuda: every kernel of this build loaded on CUDA%d takes %.0f MiB, flash attention %.0f MiB of it (measured in a context of its own, %.0f ms)\n",
                         d, bytes[q] / 1048576.0, g_fa_all_fork[q] / 1048576.0, ms);
             } else {
@@ -2283,11 +2289,13 @@ static size_t ggml_backend_cuda_kernels_bytes_set_fork(int device, const char * 
     std::call_once(once, [spec] {
         spec0 = spec ? spec : "all";
         if (spec0 == "all") { return; }
+        size_t a[GGML_CUDA_MAX_DEVICES] = {};
+        bool   got[GGML_CUDA_MAX_DEVICES];
+        double ms = 0.0;
+        ggml_cuda_kmeasure_fork(spec0.c_str(), a, set_b, got, &ms);
         for (int d = 0; d < ggml_cuda_info().device_count; ++d) {
             const int q = ggml_cuda_get_physical_device(d);
-            size_t a = 0;
-            double ms = 0.0;
-            if (g_fa_all_fork[q] == 0 || !ggml_cuda_kmeasure_fork(q, spec0.c_str(), &a, &set_b[q], &ms)) { continue; }
+            if (g_fa_all_fork[q] == 0 || !got[q]) { continue; }
             ok[q] = true;
             GGML_LOG_WARN("ggml_cuda: the kernels this run can call on CUDA%d take %.0f MiB: flash attention %.0f of %.0f MiB (instances %s), the rest %.0f MiB (%.0f ms)\n", d,
                     fa_kernels_bytes_fork(ggml_backend_cuda_kernels_bytes_fork(d), g_fa_all_fork[q], set_b[q]) / 1048576.0, set_b[q] / 1048576.0, g_fa_all_fork[q] / 1048576.0,
