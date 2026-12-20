@@ -26344,6 +26344,15 @@ bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib) {
     uint64_t rows = g_cpu_rows_tab.load(std::memory_order_relaxed);
     for (int t = 0; t < GGML_TYPE_COUNT; ++t) { rows += g_bell_rows[t][0].load(std::memory_order_relaxed); }
     const bool was = ab.sampling();
+    {   // LLAMA_BELL_AB_DEBUG=1: one line a call (the first 400): what the A/B was fed and its state, to see why it does not start or conclude
+        static const bool dbg = getenv("LLAMA_BELL_AB_DEBUG") && atoi(getenv("LLAMA_BELL_AB_DEBUG")) != 0;
+        static int said = 0;
+        if (dbg && said++ < 400) {
+            LLAMA_LOG_WARN("moe-cache: kernel A/B feed: dt %lld us, table rows %llu (backend %llu), started %d, verdict %d, st %d k %d warm %d left %d now %d\n",
+                    (long long) dt_us, (unsigned long long) (rows - rows_seen), (unsigned long long) g_cpu_rows_tab.load(std::memory_order_relaxed), (int) ab.started, ab.verdict,
+                    ab.ts.st, ab.ts.k, ab.ts.warm, ab.ts.left, ab.ts.now());
+        }
+    }
     if (dt_us == -1) { ab.abort(); } else if (dt_us == -2) { ab.resume(); }
     else if (ab.feed((double) dt_us, rows - rows_seen, x_mib, u_mib)) {
         llama_moe_cache_split_feed_fork(-1);   // the split's open comparison ran before this one: void
