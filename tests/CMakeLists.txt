@@ -612,10 +612,18 @@ if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     endif()
     if (LUT_TEST_STANDALONE_ON)
         set(LUT_TEST_DOTS ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/quants.c ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants.c
-                          ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants-avx2-form.c ${PROJECT_SOURCE_DIR}/src/llama-belldots-avx2-fork.cpp)
+                          ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants-avx2-form.c ${PROJECT_SOURCE_DIR}/src/llama-belldots-avx2-fork.cpp
+                          ${PROJECT_SOURCE_DIR}/src/llama-belllut-avx512-fork.cpp)
         # as in ggml/src/ggml-cpu/CMakeLists.txt (source file properties do not leave their directory)
         set_source_files_properties(${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants-avx2-form.c PROPERTIES
             COMPILE_OPTIONS "-mno-avx512f;-mno-avxvnni;-mno-bmi2" COMPILE_DEFINITIONS "GGML_CPU_AVX2_FORM")
+        # as in src/CMakeLists.txt: the AVX-512 tables' own flags (the file hands its kernels out only on a CPU that has them)
+        if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            set_source_files_properties(${PROJECT_SOURCE_DIR}/src/llama-belllut-avx512-fork.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma;-mf16c")
+        else()
+            set_source_files_properties(${PROJECT_SOURCE_DIR}/src/llama-belllut-avx512-fork.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        endif()
     endif()
     llama_build(test-lut-matvec-fork.cpp ${LUT_TEST_DOTS})
     target_include_directories(test-lut-matvec-fork PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu ${PROJECT_SOURCE_DIR}/src)
