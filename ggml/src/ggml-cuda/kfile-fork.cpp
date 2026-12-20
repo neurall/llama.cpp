@@ -235,6 +235,14 @@ struct kfiles {
                     "(GGML_CUDA_KERNEL_FILES=any loads them anyway)\n", nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             abort();
 #endif
+#ifdef GGML_KF_SHARED   // the embedded images are compute_75 PTX at -O1: W10 rc_1220 ran its prompt 3.7x slower on them, with this line the only sign (2026-12-20)
+            if (!(off && strcmp(off, "debug") == 0)) {
+                fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s: install the kernels of this build "
+                        "(GGML_CUDA_KERNEL_FILES=0 runs the slow embedded fallback, =any loads these files anyway)\n",
+                        nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
+                abort();
+            }
+#endif
             fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s: the embedded images (GGML_CUDA_KERNEL_FILES=any loads them anyway)\n",
                     nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             return;
