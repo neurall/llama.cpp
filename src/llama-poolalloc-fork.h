@@ -282,6 +282,9 @@ template <class P> static size_t poolx_draft_area(const P & ap, size_t need, siz
     const size_t c = std::max(ap.draft_c, poolx_lend_round(ap, need));
     return fixed < lendable && c <= fixed + (lendable - fixed) / 2 ? c : 0;
 }
+// where the lend ends once the draft's area is c: the target's last graph keeps its length and moves behind the area. want_b is the old end, the old area in it:
+// c + want_b counted that area twice, and with 7.5 GB of weights in it a card with room was refused (NemoChonk Flash on one card, 2026-12-21)
+template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) { return c + (ap.want_b > ap.draft_c ? ap.want_b - ap.draft_c : 0); }
 // where the target's graph starts in the pool buffer: behind the draft's area, and behind the dense split's copies too when the graph splits (they sit behind the area)
 static inline size_t poolx_graph_start(size_t draft_c, size_t copies) { return draft_c + copies; }
 // the blocks of a class the lend keeps at a release: what the last graph needed, and never fewer than the draft's area covers (it stays lent while the draft lives)

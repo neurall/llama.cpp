@@ -1844,6 +1844,11 @@ static void test_regress_draft_area() {
     report("weights over half of the lend are taken when they are named fixed", poolx_draft_area(q, lend2 / 2 + 2 * B, lend2, lend2 / 2 + B) >= lend2 / 2 + 2 * B);
     report("graphs over half of what the weights leave are refused", poolx_draft_area(q, lend2 - B, lend2, lend2 / 2) == 0);
     report("weights as big as the lend are refused", poolx_draft_area(q, lend2, lend2, lend2) == 0);
+    {   // the area grows from 7489 to 7579 MiB in a pool of 12748: the lend ends at 7579 + the graph's length, not at 15 GB
+        struct { size_t draft_c, want_b; } g = { 7489 * MiB, 7489 * MiB }, h = { 100 * MiB, 700 * MiB }, z = { 0, 700 * MiB };
+        report("a grown draft area is counted once", poolx_lend_end_behind(g, 7579 * MiB) == 7579 * MiB);
+        report("the target's graph keeps its length behind it", poolx_lend_end_behind(h, 300 * MiB) == 900 * MiB && poolx_lend_end_behind(z, 300 * MiB) == 1000 * MiB);
+    }
     // the ledger: the area's blocks stay lent when a smaller graph's lend is released
     tps ps; ps.owner.assign(64, -1); for (int b = 63; b >= 0; --b) { ps.free.push_back(b); }
     tseg sg{ 0, 0, B, 64, 0 };

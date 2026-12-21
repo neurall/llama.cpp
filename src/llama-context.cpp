@@ -1837,6 +1837,7 @@ static std::map<const void *, std::map<ggml_backend_dev_t, size_t>> g_draft_deco
 // fork: bytes at the start of each card's pool in front of the draft's graphs: the target's h_nextn rows for its MTP draft (h_nextn_front_fork)
 static std::map<ggml_backend_dev_t, size_t> g_pool_front;   // guarded by g_draft_need_mtx
 static std::map<ggml_backend_dev_t, size_t> g_pool_weights; // of it, the draft model's weights at the very start (draft_weights_place)
+static std::vector<llama_dev_weight_fork> g_draft_w_ref;   // --moe verify: the bytes the placed weights must hold (draft_weights_check)
 static const void * g_pool_front_owner = nullptr;            // the target whose rows they are: cleared when it is freed (its pool goes with it)
 static size_t pool_front_locked(ggml_backend_dev_t dev) { auto it = g_pool_front.find(dev); return it == g_pool_front.end() ? 0 : it->second; }
 static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mutex> lk(g_draft_need_mtx); return pool_front_locked(dev); }
@@ -4839,7 +4840,6 @@ bool llama_context::h_nextn_dev_alloc() {
 // fork: the draft model's weights take the start of each card's pool (user 2026-10-27, 2026-12-21: "no vram outside pool"), in front of the h_nextn rows and the
 // draft's graphs. They came off the card before the pool was sized (llama_model_dev_weights_out_fork). No room there: host memory, the draft then runs them from RAM
 // --moe verify (debug): the placed weights are read back at the start of the first calls and compared with their file bytes; the first difference names the tensor
-static std::vector<llama_dev_weight_fork> g_draft_w_ref;
 static void draft_weights_check(const char * where, int n_tokens) {
     static int n_calls = 0;
     if (g_draft_w_ref.empty() || n_calls >= 60) { return; }
@@ -6574,7 +6574,7 @@ static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, d
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
-    if (!g_draft_w_ref.empty()) { synchronize(); draft_weights_check(cparams.ctx_other ? "draft" : "target", (int) batch_inp.n_tokens); }
+    if (!g_draft_w_ref.empty()) { synchronize(); draft_weights_check(cparams.ctx_other ? "draft" : "target", (int) batch_inp.tokens.size()); }
     llama_force_window_call_fork((int64_t) batch_inp.tokens.size());   // --moe force-from/force-len: the call the forced options are weighed against
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
     { size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched); if (cparams.moe_cache) { llama_moe_cache_bell_room_fork(sched.get()); } }   // bells short of memory: the RAM pool gives room, graphs drained first (bug-log 37)

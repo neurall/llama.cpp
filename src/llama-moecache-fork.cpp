@@ -10365,12 +10365,12 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
     }
     if (buf) { *buf = ap->buf; }
     if (c == ap->draft_c) { return c; }
-    if (!ap->kvt.empty() && kv_lend_round(*ap, c + ap->want_b) > ap->kv_start) {
+    const size_t lr = kv_lend_round(*ap, poolx_lend_end_behind(*ap, c));
+    if (!ap->kvt.empty() && lr > ap->kv_start) {
         // the zone moves behind the area and the target's lend as it is now (alias_fork's own move: the rows in use and their pad, on the lend's block edge)
         size_t cells = 0, pad = 1, cmx = 0;
         for (auto & r : ap->kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); pad = std::max(pad, r.pad); cmx = std::max(cmx, r.cells_max); } }
         cells = kvz_read_cells(cells, pad, cmx);
-        const size_t lr = kv_lend_round(*ap, c + ap->want_b);
         if (lr + kvz_bytes(*ap, std::max(cells, (size_t) 1)) > poolx_floor(*ap)) {
             LLAMA_LOG_WARN("moe-cache: draft: an area of %.1f MiB on %s leaves no room for %zu cells of KV behind it: its graphs keep a buffer of their own\n",
                     c / 1048576.0, ggml_backend_dev_name(dev), cells);
