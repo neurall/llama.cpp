@@ -70,6 +70,7 @@ int main(int argc, char ** argv) {
         h = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, h, 1.0f / 30)), 30.0f);
         h = ggml_mul_mat(ctx, down, ggml_sqr(ctx, ggml_relu(ctx, h)));
         prod[il] = ggml_mul_mat(ctx, side, ggml_scale(ctx, cur, 0.5f));
+        ggml_set_output(prod[il]);   // not fused with the add: the product is a launch of its own, which the plan can move
         cur = ggml_add(ctx, h, prod[il]);
     }
     ggml_set_output(cur);
