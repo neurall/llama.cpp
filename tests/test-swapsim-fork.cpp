@@ -200,6 +200,14 @@ int main() {
     }
     check("trusted: the replay within a quarter of the engine's counters", swapsim_trusted(100, 110, 50, 45, 1000) && !swapsim_trusted(100, 200, 50, 45, 1000) && !swapsim_trusted(100, 110, 50, 20, 1000));
     check("trusted: next to nothing on both sides agrees", swapsim_trusted(100, 110, 2, 9, 1000));
+    for (int rows : { 0, 1, 2 }) {   // both rows of one round ask expert 1: per token that is the 2 uses admission wants, per round (and for the sure token) a second round is needed
+        swapsim s; s.add_layer(4, 0, 0, 1.0); s.L[0].in[0] = 1; s.free_blocks[0] = 0; s.link_bytes_us = { 1 }; s.cpu_bytes_us = 1; s.margin = { 0 }; s.k.jit = 0; s.k.rows = rows;
+        const std::vector<std::vector<int32_t>> p = { { 1 } }, * r[2] = { &p, &p };
+        s.round(r, 2);
+        check("a round of two rows admits by itself only when every row counts", s.L[0].coming[1] == (rows == 0));
+        s.round(r, 2);
+        check("two rounds admit under every rule", s.L[0].coming[1] || s.L[0].in[1]);
+    }
     printf(g_fail ? "swapsim: %d FAILED\n" : "swapsim: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }
