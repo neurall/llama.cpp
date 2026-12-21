@@ -1292,6 +1292,15 @@ protected:
         static_cast<common_speculative_impl_draft_dflash *>(user)->feed_pass(pos, seq_id, n_rows);
     }
 
+    // the draft's K/V cache ends right before `first`, so rows of the target can enter it there (spec_dft_drop_from_fork)
+    void dft_cache_ends_before(llama_seq_id seq_id, llama_pos first) {
+        llama_memory_t mem = llama_get_memory(params.ctx_dft);
+        const int32_t from = spec_dft_drop_from_fork((int32_t) llama_memory_seq_pos_max(mem, seq_id), (int32_t) first);
+        if (from == -1 || (from >= 0 && !llama_memory_seq_rm(mem, seq_id, from, -1))) {
+            llama_memory_seq_rm(mem, seq_id, -1, -1);
+        }
+    }
+
     // one pass of the target's call: its rows sit at rows 0..n_rows-1 of the target's features buffer until the target's next pass (which waits for this read)
     void feed_pass(const llama_pos * pos, llama_seq_id seq_id, int32_t n_rows) {
         pass_rows_fed += n_rows;
@@ -1303,6 +1312,7 @@ protected:
         }
         auto * ctx_dft = this->params.ctx_dft;
         const int32_t n_ubatch = (int32_t) llama_n_ubatch(ctx_dft);
+        dft_cache_ends_before(seq_id, pos[0]);
         for (int32_t offset = 0; offset < n_rows; offset += n_ubatch) {
             const int32_t n_chunk = std::min(n_ubatch, n_rows - offset);
             batch_inject.clear();
@@ -1634,15 +1644,7 @@ protected:
         }
         r.n    = 0;
         r.head = 0;
-        llama_memory_t mem = llama_get_memory(params.ctx_dft);
-        const llama_pos p_end = llama_memory_seq_pos_max(mem, seq_id);
-        if (p_end >= pos[0]) {
-            if (!llama_memory_seq_rm(mem, seq_id, pos[0], -1)) {
-                llama_memory_seq_rm(mem, seq_id, -1, -1);
-            }
-        } else if (p_end >= 0 && p_end + 1 < pos[0]) {
-            llama_memory_seq_rm(mem, seq_id, -1, -1);
-        }
+        dft_cache_ends_before(seq_id, pos[0]);
         return inject(seq_id, features_buf.data(), pos.data(), n);
     }
 

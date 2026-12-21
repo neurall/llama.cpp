@@ -476,6 +476,18 @@ struct spec_window_fork {
     }
 };
 
+// What a draft's K/V cache drops before rows of the target enter it at position `first` (an embeddings batch continues a sequence only at its last
+// position + 1; p_end: the cache's last position, -1 when empty). Rows at or after `first` go: the target went back (its memory was cleared, or a request
+// kept a shorter prefix). A gap empties the sequence: what it held lies outside what the draft can continue. Returns -2: nothing, -1: the whole
+// sequence, else the position to drop from. One rule for the kept prompt rows (inject_kept) and for the pass-by-pass feed (feed_pass), which had none:
+// the server's warm-up decodes 1, 2, .. n_max + 1 tokens from position 0 and clears the target's memory after each, so its 2-token call met the
+// draft's position 0 of the 1-token call ("inconsistent sequence positions: X = 0, Y = 0"), the feed failed, and the first request answered HTTP 500
+// (Inkling 2 Mini + DSpark, 16k prompt, PC1 2026-12-21, rc_1220_ppswitch and the three builds beside it).
+static inline int32_t spec_dft_drop_from_fork(int32_t p_end, int32_t first) {
+    if (p_end >= first) { return first; }
+    return p_end >= 0 && p_end + 1 < first ? -1 : -2;
+}
+
 // fork: one policy over two draft sources. The lookup drafter runs first and costs nothing to ask; before, any proposal it had ended the round's drafting,
 // so a 3-token match that holds 1 time in 10 kept the MTP head (0.85 a draft) from drafting at all. Now the lookup's proposal is kept only when its best
 // window is expected to give at least the model draft's best tokens per time; else it is dropped and the model drafts. A source with nothing measured yet is

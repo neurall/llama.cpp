@@ -195,6 +195,16 @@ int main() {
         CHECK(rs(16, 7) == 16);      // an n-gram type's longer drafts keep their need
         CHECK(rs(0, 7) == 0);        // no speculative type: no snapshots
     }
+    {   // the draft's cache before rows at `first`: the warm-up's 2-token call after its 1-token call (cache at 0, rows from 0) drops from 0, where the
+        // pass-by-pass feed dropped nothing and the batch was refused; a continuation drops nothing; a gap empties the sequence; an empty cache: nothing
+        CHECK(spec_dft_drop_from_fork(0, 0) == 0);
+        CHECK(spec_dft_drop_from_fork(5, 0) == 0);        // the first request's first pass after the warm-up left 6 rows
+        CHECK(spec_dft_drop_from_fork(99, 40) == 40);     // a request that kept a 40-token prefix
+        CHECK(spec_dft_drop_from_fork(99, 100) == -2);    // the next pass
+        CHECK(spec_dft_drop_from_fork(99, 300) == -1);    // rows that never reached the draft lie between
+        CHECK(spec_dft_drop_from_fork(-1, 0) == -2);
+        CHECK(spec_dft_drop_from_fork(-1, 300) == -2);    // an empty cache takes rows from anywhere
+    }
     if (g_fail) { fprintf(stderr, "test-spec-depth-fork: %d failed\n", g_fail); return 1; }
     printf("test-spec-depth-fork: ok\n");
     return 0;
