@@ -498,6 +498,7 @@ live_param g_live[] = {
     { "split_min_win",  0.03, 0.0,  0.5,   "the split's last word: two cards must be predicted this much faster than one card, else one card (the second card serves another model or saves power; user 2026-12-21)" },
     { "split_min_gain", 0.08, 0.0,  0.5,   "the dense split needs to be predicted this much faster than one card (fraction of the one-card time) to be used" },
     { "refill_weight",  1.0,  0.0,  10.0,  "scale of the planner's charge for refilling the cache blocks a split pass lends (0 = not charged)" },
+    { "feature_noise",  0.03, 0.0,  0.5,   "the spread between repeats of one request, as a fraction of its time: a feature's bid has to stand out of it to be switched on (the planner's feature bids; 3% is the floor the same-build pairs of the run database gave)" },
 };
 }
 double llama_moe_live_get(const char * name) {
