@@ -25913,6 +25913,8 @@ static std::string lut_runs_text(const lut_runs & R) {   // us: median (quartile
 static std::atomic<bool> g_pick_warmup{false};
 LLAMA_API void llama_kernel_pick_warmup_fork(bool warmup);   // tools/server: true from the start until the warm-up decode is done
 LLAMA_API void llama_kernel_pick_warmup_fork(bool warmup) { g_pick_warmup.store(warmup, std::memory_order_relaxed); }
+LLAMA_API bool llama_kernel_pick_in_warmup_fork(void);   // llama-context.cpp: the server is before its first request, so its start can time the picks later
+LLAMA_API bool llama_kernel_pick_in_warmup_fork(void) { return g_pick_warmup.load(std::memory_order_relaxed); }
 static const char * bell_pick_when() {
     return g_pick_warmup.load(std::memory_order_relaxed) ? "before the server is ready (load and warm-up), not in any request"
                                                          : "INSIDE a request's time (the warm-up did not reach this shape, or a tool without a server warm-up)";
@@ -26536,6 +26538,11 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
     if (n_done > 0) { LLAMA_LOG_WARN("moe-cache: cpu backend: kernel pick: %d shapes timed in %.0f ms %s\n", n_done, (bellpool::now_ns() - t_all) / 1e6, bell_pick_when()); }
     return n_done;
 }
+static void cpu_rows_measure_model(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts) {
+    std::vector<ggml_tensor *> ts;
+    for (const auto & kv : model->tensors_by_name) { if (kv.second && (experts || kv.second->ne[2] == 1)) { ts.push_back(kv.second); } }   // experts false: the expert cache's path computes them, not the backend's MUL_MAT_ID
+    llama_cpu_rows_measure_fork(cpu, n_threads, ts.data(), (int) ts.size(), (int) model->hparams.n_expert_used());
+}
 // once, at the first decode of any context: the hook, and the measured picks for the model's matrices in RAM (model nullptr: the hook only)
 LLAMA_API void llama_cpu_rows_hook_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts);
 void llama_cpu_rows_hook_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts) {
@@ -26546,10 +26553,16 @@ void llama_cpu_rows_hook_fork(const llama_model * model, ggml_backend_t cpu, int
         if (!f) { return; }
         f(&hook);
         if (!model) { return; }
-        std::vector<ggml_tensor *> ts;
-        for (const auto & kv : model->tensors_by_name) { if (kv.second && (experts || kv.second->ne[2] == 1)) { ts.push_back(kv.second); } }   // experts false: the expert cache's path computes them, not the backend's MUL_MAT_ID
-        llama_cpu_rows_measure_fork(cpu, n_threads, ts.data(), (int) ts.size(), (int) model->hparams.n_expert_used());
+        cpu_rows_measure_model(model, cpu, n_threads, experts);
     });
+}
+// The picks, timed after the first decode: the server's thread search before its first request ended on n_threads (llama_context::thread_tune_feed, which
+// installed the hook without picks), so they are timed on the count that runs. Until 2026-12-21 they were timed at the first decode, on the computed start
+// (every thread without a card), where the same op read 76.7 and 86.9 us in two servers and 226.7 and 236.1 in two others (PC1 OLMoE, dots 1024x2048).
+LLAMA_API void llama_cpu_rows_pick_now_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts);
+void llama_cpu_rows_pick_now_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts) {
+    if (!model || g_cpu_rows_n_picks.load() > 0) { return; }
+    cpu_rows_measure_model(model, cpu, n_threads, experts);
 }
 
 #include "llama-bellfetch-fork.h"
