@@ -62,7 +62,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-dsplit-fork.h"
 #include "llama-pipe-fork.h"
 #include "llama-estimate-fork.h"   // thread_search: the decode thread search's rule
-#include "llama-threadstart-fork.h"   // token_block: the thread search before the first request
+#include "llama-threadstart-fork.h"   // thread_ladder: the thread search before the first request
 #include "llama-kvpad-fork.h"      // the pad of a decode pass from what a rebuild costs
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
 #include "llama-kv-cache.h"
@@ -3980,10 +3980,16 @@ void llama_context::detach_threadpool() {
 // the tuned thread counts of this model on this machine are kept in the state file as "<default> <tuned>", valid while the default
 // is unchanged: a short session (one reply, no time for a cycle) starts from what an earlier one found
 // how much of the expert work runs on the CPU, in quarters of the layers (4 = all of it, the --cpu-moe case)
+// RAM the CPU computes from: also the CPU's repacked weights (their buffer is no host buffer; OLMoE Q4 without a card counted as "all on the cards" and got no search)
+static bool buffer_in_ram(ggml_backend_buffer_t buf) {
+    if (ggml_backend_buffer_is_host(buf)) { return true; }
+    ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf));
+    return dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU;
+}
 static int threads_cpu_quarter(const llama_model & model) {
     int n = 0, host = 0;
     for (const auto & l : model.layers) {
-        if (l.ffn_up_exps && l.ffn_up_exps->buffer) { n++; host += ggml_backend_buffer_is_host(l.ffn_up_exps->buffer) ? 1 : 0; }
+        if (l.ffn_up_exps && l.ffn_up_exps->buffer) { n++; host += buffer_in_ram(l.ffn_up_exps->buffer) ? 1 : 0; }
     }
     return n > 0 ? (4 * host + n / 2) / n : 4;
 }
@@ -4028,8 +4034,8 @@ static void threads_save(const llama_model & model, const char * key, int dflt, 
 struct thread_walk { int start = 0, n = 0, starts = 0; char st = 'w'; std::string hist; };
 static thread_walk g_thr_walk;   // one decoding context per process (as the search's own state)
 // The thread search before the first request (llama_thread_start_begin_fork, src/llama-threadstart-fork.h). can: the context `ctx` may run it (set_thread_autotune);
-// on: its tokens are running; fresh: the next token is its first; tokens of budget: spent, and what it may spend; skip_*: what the tokens after a change of count took
-struct thread_start_state { const llama_context * ctx = nullptr; bool can = false, on = false, fresh = false; int tokens = 0, budget = 0; double skip_us[2] = { 0.0, 0.0 }; int skip_n[2] = { 0, 0 }; };
+// on: its tokens are running; fresh: the next token is its first (it ran on the count of before)
+struct thread_start_state { const llama_context * ctx = nullptr; bool can = false, on = false, fresh = false; int tokens = 0, cores = 0, sat = 0; thread_ladder lad; };
 static thread_start_state g_thr_start;
 // this context's thread search will run before the first request: the server is still before it (llama_kernel_pick_in_warmup_fork) and nothing switched it off
 static bool thread_start_due(const llama_context * ctx) {
@@ -4075,9 +4081,9 @@ void llama_context::set_thread_autotune(bool on) {
     // base0: the computed start (common_thread_start_fork); the pool holds every CPU the process may use, the walk only goes lower
     const char * tsm = moe_opt("thr-start");
     g_thr_sat = tsm && strcmp(tsm, "sat") == 0;
-    const bool gpus = thr.base0 < llama_cpu_allowed_count_fork();   // the computed start: the true cores with GPUs, every thread CPU only
-    const char * from = gpus ? "the true cores" : "every thread (no GPU)";
-    if (on && g_thr_sat && gpus) {
+    const bool smt = thr.base0 < llama_cpu_allowed_count_fork();   // the computed start: the true cores, fewer than all threads with SMT
+    const char * from = smt ? "the true cores" : "every thread";
+    if (on && g_thr_sat && smt) {
         const int n_sat = llama_moe_cache_cpu_sat_threads_fork();
         if (n_sat > 0 && n_sat < thr.base0) { thr.base0 = thr.base = n_sat; cparams.n_threads = (uint32_t) n_sat; from = "the threads that saturate the RAM read rate"; }
     }
@@ -4252,44 +4258,25 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
     static thread_search ts;
     static thread_plan tp;   // which count the next comparison tries: the half, the count between, a count above (src/llama-estimate-fork.h, same tests)
     static drift_watch dw;   // the settled count stays until the box changes (src/llama-estimate-fork.h, tested in tests/test-estimate-fork.cpp)
-    if (g_thr_start.on) {   // before the first request (llama_thread_start_begin_fork): the walk's comparisons one after the other, a block of warm-up tokens a sample
-        static token_block blk;
+    if (g_thr_start.on) {   // before the first request (llama_thread_start_begin_fork): the counts worth a visit, each timed after the threads of the one before sleep
+        thread_ladder & lad = g_thr_start.lad;
         g_thr_start.tokens++;
-        if (g_thr_start.fresh) {   // this token ran on the count of before: no sample
+        if (g_thr_start.fresh) {
             g_thr_start.fresh = false;
-            tp.start(thr.base0, llama_cpu_allowed_count_fork());   // from the computed start at every start, whatever an earlier server stored
+            lad.start(thread_start_counts(g_thr_start.sat, g_thr_start.cores, llama_cpu_allowed_count_fork()));
             g_thr_walk = thread_walk(); g_thr_walk.start = g_thr_walk.n = thr.base0;
-            blk.reset();
-            if (tp.settled()) { ts.settle(tp.b); } else { thread_start_compare(ts, tp.b, tp.cand(), blk); }
-            const double out_len = llama_moe_live_get("def_out_len");
-            g_thr_start.budget = thread_start_budget(out_len > 0.0 ? (int) out_len : 0, thread_start_tokens(ts, blk));
-        } else if (!ts.settled() && blk.feed((double) dt_us)) {
-            const int arm = ts.k % 2;   // the count the block ran on: 0 the count in use, 1 the candidate
-            g_thr_start.skip_us[arm] += blk.skipped(); g_thr_start.skip_n[arm]++;
-            const double sample = blk.mean();
-            blk.reset();
-            if (ts.feed(sample)) {
-                const bool decided = std::fabs(ts.last_d) > ts.z * ts.last_se;
-                LLAMA_LOG_WARN("%s: thread search before the first request: %d threads %.2f ms/token vs %d threads %.2f ms/token over %d pairs of %d-token blocks, the latter %+.2f +- %.2f ms/token -> %s; "
-                               "the token after a change of count took %.2f and %.2f ms\n", __func__, ts.last_nb, ts.last_b / 1000.0, ts.last_nc, ts.last_c / 1000.0, ts.last_pairs, blk.len,
-                               ts.last_d / 1000.0, ts.last_se / 1000.0, ts.won ? "take it" : decided ? "keep (it is slower)" : "keep (undecided)",
-                               g_thr_start.skip_us[0] / std::max(1, g_thr_start.skip_n[0]) / 1000.0, g_thr_start.skip_us[1] / std::max(1, g_thr_start.skip_n[1]) / 1000.0);
-                thread_walk_note(g_thr_walk, ts.last_nb, ts.last_nc, ts.won ? '+' : decided ? '-' : '=');
-                tp.step(ts.won);
-                g_thr_start.skip_us[0] = g_thr_start.skip_us[1] = 0.0; g_thr_start.skip_n[0] = g_thr_start.skip_n[1] = 0;
-                if (tp.settled()) { ts.settle(tp.b); } else { thread_start_compare(ts, tp.b, tp.cand(), blk); }
-            }
+        } else {
+            lad.feed((double) dt_us);
         }
-        if (ts.settled() || g_thr_start.tokens >= g_thr_start.budget) {   // the count stays for the session: nothing is searched or watched inside a request
-            const int n = tp.b;
-            char why[256];
-            if (ts.settled()) {
-                snprintf(why, sizeof why, "measured before the first request on %d warm-up tokens, blocks of %d on one count (comparisons %s): it stays for the session", g_thr_start.tokens, blk.len, g_thr_walk.hist.c_str());
-            } else {
-                snprintf(why, sizeof why, "measured before the first request: its %d warm-up tokens ended with %d against %d threads open after %d pairs (comparisons %s): it stays for the session",
-                         g_thr_start.tokens, ts.b, ts.c, ts.k / 2, g_thr_walk.hist.c_str());
+        if (lad.done()) {   // the count stays for the session: nothing is searched or watched inside a request
+            const int n = lad.best();
+            std::string seen;
+            for (size_t i = 0; i < lad.n.size(); ++i) {
+                char b[64]; snprintf(b, sizeof b, "%s%d: %.2f", seen.empty() ? "" : ", ", lad.n[i], lad.v1[i] / 1000.0); seen += b;
+                if (lad.v2[i] > 0.0) { snprintf(b, sizeof b, " and %.2f", lad.v2[i] / 1000.0); seen += b; }
             }
-            llama_moe_decision_fork("threads_decode", std::to_string(n).c_str(), why);
+            const std::string why = "measured before the first request on " + std::to_string(g_thr_start.tokens) + " warm-up tokens, ms a token by threads, each after the last count's threads sleep (" + seen + "): it stays for the session";
+            llama_moe_decision_fork("threads_decode", std::to_string(n).c_str(), why.c_str());
             thr.base = n;
             cparams.n_threads = (uint32_t) n;
             g_thr_walk.n = n; g_thr_walk.st = 's';
@@ -4300,7 +4287,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
             { void llama_cpu_rows_pick_now_fork(const llama_model *, ggml_backend_t, int, bool); llama_cpu_rows_pick_now_fork(&model, backend_cpu, n, !cparams.moe_cache); }   // the kernel picks, on the count that runs
             return;
         }
-        cparams.n_threads = (uint32_t) ts.now();
+        cparams.n_threads = (uint32_t) lad.now();
         return;
     }
     llama_moe_cache_threads_searching_fork(ts.sampling());   // the self-tuner's slices wait while the search samples (tune_slice_counts)
@@ -11165,20 +11152,21 @@ void llama_set_thread_autotune(llama_context * ctx, bool on) {
 }
 
 // fork: the decode thread count measured before the first request, on tokens the caller decodes one at a time (common_threads_at_start_fork). begin: true when
-// this context runs it (no card computes, the count was not given by hand); left: the tokens it still wants, 0 once the count is decided; end: the caller's
+// this context runs it (no card computes, the count was not given by hand); cores, sat: the true cores and the count that saturates the RAM read rate (common/cpu-topo-fork.h); left: 1 while it wants another token, 0 once the count is decided; end: the caller's
 // decode failed. --moe thr-at-start=0: the search inside the answers, as until 2026-12-21.
 // shortcut: after end() the search inside the answers goes on with the comparison the start left open, and the CPU backend's kernel picks are never timed (the
 // dots); upgrade to a fresh walk and a pick on the count in use if a start ever fails mid-way.
-LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx);
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat);
 LLAMA_API int  llama_thread_start_left_fork(void);
 LLAMA_API void llama_thread_start_end_fork(void);
-bool llama_thread_start_begin_fork(llama_context * ctx) {
+bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat) {
     if (!thread_start_due(ctx)) { return false; }
+    g_thr_start.cores = cores; g_thr_start.sat = sat;
     g_thr_start.on = g_thr_start.fresh = true;
-    g_thr_start.tokens = g_thr_start.budget = 0;
+    g_thr_start.tokens = 0;
     return true;
 }
-int llama_thread_start_left_fork(void) { return g_thr_start.on ? std::max(1, g_thr_start.budget - g_thr_start.tokens) : 0; }
+int llama_thread_start_left_fork(void) { return g_thr_start.on ? 1 : 0; }
 void llama_thread_start_end_fork(void) { g_thr_start.on = false; }
 
 void llama_set_batch_thread_autotune(llama_context * ctx, bool on, int32_t n_max) {

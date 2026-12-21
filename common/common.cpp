@@ -3983,7 +3983,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         if (params.n_outputs_max > 0)         { params.n_outputs_max         = std::max(params.n_outputs_max, lim.total); }
     }
     // the decode pool holds every CPU this process may run on, and the thread search (llama_context::thread_tune_feed) only lowers the count inside it. It
-    // starts at the computed count (below: the true cores with GPUs, every thread CPU only) or at the count an earlier server stored. Only for a count that
+    // starts at the computed count (below: the true cores) or at the count an earlier server stored. Only for a count that
     // came from the default; the batch count is not changed here.
     if (params.cpuparams.auto_threads && common_autotune_on(params)) {
         params.cpuparams.n_threads = common_cpu_allowed_count_fork();   // every CPU this process may run on: a taskset or container mask cuts it (the physical-core default can exceed it)
@@ -3994,7 +3994,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     auto mparams = common_model_params_to_llama(params);
     auto cparams = common_context_params_to_llama(params);
     if (params.cpuparams.auto_threads && common_autotune_on(params)) {
-        cparams.n_threads = common_thread_start_fork(common_gpus_in_use_fork(params), common_cpu_physical_count_fork(), params.cpuparams.n_threads);
+        cparams.n_threads = common_thread_start_fork(common_cpu_physical_count_fork(), params.cpuparams.n_threads);
     }
 
     common_fit_apply(params, mparams, cparams);
@@ -4503,12 +4503,12 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max) {
 // fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none
 // inside a request). The context walks its counts on the tokens decoded here (llama_context::thread_tune_feed, src/llama-threadstart-fork.h): single tokens of
 // a pseudo-random stream, so the experts change from token to token and their weights come from RAM as in decode. --moe thr-at-start=0: off.
-LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx);
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat);
 LLAMA_API int  llama_thread_start_left_fork(void);
 LLAMA_API void llama_thread_start_end_fork(void);
 void common_threads_at_start_fork(llama_context * lctx) {
     const llama_model * model = llama_get_model(lctx);
-    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model) || !llama_thread_start_begin_fork(lctx)) { return; }
+    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model) || !llama_thread_start_begin_fork(lctx, common_cpu_physical_count_fork(), common_cpu_topo_get_fork().plateau_threads)) { return; }
     const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(llama_model_get_vocab(model)));
     const int64_t t0 = ggml_time_us();
     uint32_t r = 2463534242u;

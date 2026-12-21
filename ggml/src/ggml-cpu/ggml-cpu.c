@@ -522,6 +522,7 @@ typedef pthread_mutex_t    ggml_mutex_t;
 struct ggml_threadpool {
     ggml_mutex_t mutex;       // mutex for cond.var
     ggml_cond_t  cond;        // cond.var for waiting for new work
+    ggml_cond_t  cond_idle;   // fork: threads above the count in use sleep here, woken when the count grows (they polled beside the ones that compute)
 
     struct ggml_cgraph * cgraph;
     struct ggml_cplan  * cplan;
@@ -3229,6 +3230,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
     threadpool->pause = false;
 
     ggml_cond_broadcast(&threadpool->cond);
+    ggml_cond_broadcast(&threadpool->cond_idle);
     ggml_mutex_unlock(&threadpool->mutex);
 
     for (int j = 1; j < n_threads; j++) {
@@ -3239,6 +3241,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
 
     ggml_mutex_destroy(&threadpool->mutex);
     ggml_cond_destroy(&threadpool->cond);
+    ggml_cond_destroy(&threadpool->cond_idle);
 #endif // GGML_USE_OPENMP
 
     const size_t workers_size = sizeof(struct ggml_compute_state) * n_threads;
@@ -3981,6 +3984,13 @@ static inline bool ggml_graph_compute_poll_for_work(struct ggml_compute_state * 
 static inline bool ggml_graph_compute_check_for_work(struct ggml_compute_state * state) {
     struct ggml_threadpool * threadpool = state->threadpool;
 
+    if (state->ith >= (int) (state->last_graph & GGML_THREADPOOL_N_THREADS_MASK)) {   // fork: the last graph ran without this thread
+        ggml_mutex_lock_shared(&threadpool->mutex);
+        while (!ggml_graph_compute_thread_ready(state)) { ggml_cond_wait(&threadpool->cond_idle, &threadpool->mutex); }
+        ggml_mutex_unlock_shared(&threadpool->mutex);
+        return state->pending;
+    }
+
     if (ggml_graph_compute_poll_for_work(state)) {
         ggml_graph_compute_thread_sync(state);
         return state->pending;
@@ -4042,7 +4052,8 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int 
     ggml_mutex_lock(&threadpool->mutex);
 
     // Update the number of active threads and the graph count
-    int n_graph = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed) >> GGML_THREADPOOL_N_THREADS_BITS;
+    const int n_graph_was = atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed);
+    int n_graph = n_graph_was >> GGML_THREADPOOL_N_THREADS_BITS;
     n_graph = ((n_graph + 1) << GGML_THREADPOOL_N_THREADS_BITS) | (n_threads & GGML_THREADPOOL_N_THREADS_MASK);
 
     GGML_PRINT_DEBUG("compute-kickoff: n_threads %d n_graph %d\n", n_threads, n_graph);
@@ -4050,6 +4061,8 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int 
     // Indicate the graph is ready to be processed
     // We need the full seq-cst fence here because of the polling threads (used in thread_sync)
     atomic_store_explicit(&threadpool->n_graph, n_graph, memory_order_seq_cst);
+
+    if (n_threads > (int) (n_graph_was & GGML_THREADPOOL_N_THREADS_MASK)) { ggml_cond_broadcast(&threadpool->cond_idle); }
 
     if (threadpool->pause) {
        // Update main thread prio and affinity to match the threadpool settings
@@ -4115,6 +4128,7 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
 #else // GGML_USE_OPENMP
     ggml_mutex_init(&threadpool->mutex);
     ggml_cond_init(&threadpool->cond);
+    ggml_cond_init(&threadpool->cond_idle);
 
     // Spin the threads for all workers, and update CPU placements.
     // Place the main thread last (towards the higher numbered CPU cores).
