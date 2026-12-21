@@ -3189,6 +3189,9 @@ bool llama_model::no_host() const {
 // fork: a draft model's weights move into the target's expert pool (user 2026-12-21: "no vram outside pool"; src/llama-context.cpp draft_weights_*). Out: the bytes
 // of every GPU weight go to host memory and their buffers back to the card, so the pool is sized with that VRAM. The tensors have no buffer until they are placed.
 void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<llama_dev_weight_fork> & out) {
+    // LLAMA_ASYNC_LOAD: every read has landed first. Copied under the reads, the draft's experts left the card unread and it guessed nothing (NemoChonk, 0 of 18
+    // accepted, 2026-12-22); the thread would also go on writing into buffers that are freed below
+    const_cast<llama_model &>(model).wait_loaded();
     for (auto & [ctx, bufs] : model.pimpl->ctxs_bufs) {
         if (bufs.empty() || ggml_backend_buffer_is_host(bufs[0].get())) { continue; }
         ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bufs[0].get()));

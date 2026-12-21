@@ -1862,6 +1862,16 @@ static void test_regress_draft_area() {
     report("a release keeps the area's blocks lent, gives the rest back", kept && back);
 }
 
+static void test_draft_weight_area() {
+    printf("Testing the draft's weight area and its edges:\n");
+    // LLAMA_ASYNC_LOAD: taken off the card under the loader's reads, the draft's experts were unread bytes and no draft was accepted (NemoChonk, 2026-12-22)
+    std::string src, path = __FILE__;
+    path = path.substr(0, path.rfind('/') + 1) + "../src/llama-model.cpp";
+    if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
+    const size_t fn = src.find("\nvoid llama_model_dev_weights_out_fork("), wait = src.find(".wait_loaded();", fn), get = src.find("ggml_backend_tensor_get(", fn), done = src.find("\n}\n", fn);
+    report("the engine: the draft's weights leave the card after its load has ended", fn != std::string::npos && wait < get && get < done);
+}
+
 // [2026-11-25] CUDA's room still evicted its blocks' experts after keep-hot: its first grow came 80 ms after the boot fill, whose uploads into those blocks were still
 // queued or landed but not published. Busy, they could not move, and the range dropped them: Qwen3.6 one card, 241 of 261 blocks with 15214 blocks free. Rule:
 // a queued upload into a range leaving the cache takes a free block outside it (no byte is copied yet), the highest first, while one is left.
@@ -2475,6 +2485,7 @@ int main(int argc, char ** argv) {
     test_regress_room_give_back_chunks();
     test_regress_pool_buffer_limits();
     test_regress_room_moves_not_evicts();
+    test_draft_weight_area();
     test_regress_draft_area();
     test_regress_kv_zone_growth_epoch();
     test_regress_room_keeps_queued_uploads();
