@@ -6334,6 +6334,25 @@ static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgr
             throw ggml_cuda_oom{device, 0, "room for a kernel loaded on its first use", -2.0};
         }
     }
+    // the call's first split checks every card with a room: a card short of it later in the call ran out after the earlier cards had run their layers, so
+    // the call could not be taken back as never run, and a recurrent layer's state and replay rows were left half advanced (NemoChonk Flash + MTP on two
+    // cards, 2026-12-21: CUDA1 out of memory loading a kernel in a 2-token pass after CUDA0 ran, NaN logits 30 tokens later)
+    if (ggml_backend_sched_gpu_ran_fork() == 0) {
+        for (int d = 0; d < ggml_cuda_info().device_count; ++d) {
+            if (d == device || !g_cuda_room_on_fork[d].load(std::memory_order_relaxed)) { continue; }
+            ggml_cuda_set_device(d);
+            size_t fd = 0, td = 0;
+            const bool ok = cudaMemGetInfo(&fd, &td) == cudaSuccess;
+            if (!ok) { (void) cudaGetLastError(); }
+            ggml_cuda_set_device(device);
+            if (ok && fd < GGML_CUDA_LOAD_ROOM_FORK && ggml_cuda_load_guard_trips(fd, GGML_CUDA_LOAD_ROOM_FORK, g_cuda_load_trips_fork[d].load(), 0)) {
+                g_cuda_load_trips_fork[d].fetch_add(1);
+                GGML_LOG_WARN("%s: CUDA%d has %zu MiB free, under the %zu MiB a kernel loaded on its first use may need, before the call's first split on CUDA%d: "
+                    "CUDA's room grows before this graph runs\n", __func__, d, fd >> 20, GGML_CUDA_LOAD_ROOM_FORK >> 20, device);
+                throw ggml_cuda_oom{d, 0, "room for a kernel loaded on its first use", -2.0};
+            }
+        }
+    }
     size_t f = 0, t = 0;
     if (cudaMemGetInfo(&f, &t) != cudaSuccess) {
         (void) cudaGetLastError();
