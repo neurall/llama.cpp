@@ -300,6 +300,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-backend-dry-fork.cpp)   # the preheat's dry switch: a CPU backend computes nothing while it is on
     # a fused gate/up/GLU MMQ gives gate and up no memory of their own (views of the GLU, ggml-cuda/fusion.cu); needs a CUDA card, skipped without one
     llama_build_and_test(test-fuse-alias-cuda-fork.cpp)
+    # the stream plan of a decode graph and the q8_1 copy a norm writes for its matvecs (ggml-cuda.cu, ggml_cuda_stream_unit_fork); needs a CUDA card, skipped without one
+    llama_build_and_test(test-streams-cuda-fork.cpp)
     # Vulkan's temporaries in a region of a lent buffer (needs a Vulkan card, skipped without one)
     llama_build_and_test(test-vk-scratch-fork.cpp)
     # Vulkan copies a gappy view (a layer's K or V in the token-major KV record) row by row into a compact tensor, as CUDA does (skipped without a card)

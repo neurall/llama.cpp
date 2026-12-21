@@ -37,3 +37,6 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
 
 // [TAG_CONVERT_SCRATCH] the rows of src1 as type, written by its producer in this evaluation, or nullptr
 const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, const ggml_tensor * src1, ggml_type type);
+
+// fork: the converted copy this matmul may read in place of its src1, or nullptr: it is no src of the node, the stream plan has to be told
+const ggml_tensor * ggml_cuda_convert_read_fork(const ggml_tensor * node);

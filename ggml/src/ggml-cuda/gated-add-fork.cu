@@ -43,8 +43,22 @@ static thread_local bool g_ga_dry = false;   // match only: the reduction's look
 struct ga_info_fork { const ggml_tensor * mm = nullptr, * sg = nullptr, * x = nullptr, * base = nullptr, * out = nullptr; int last = 0; int64_t G = 0, K = 0, N = 0, nt = 0; };
 static thread_local ga_info_fork g_ga_info;
 
-void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, const float * exw, int n_exp, const void * dst) {
+static thread_local std::vector<int> g_ga_wr_nodes;   // the reduction's nodes that read the experts' rows and weights
+extern std::vector<int> g_stream_also_fork;            // ggml-cuda.cu: the stream note of the launch under way
+
+void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, const float * exw, int n_exp, const void * dst, std::vector<int> nodes) {
     g_ga_wr = { ex, exs, exw, n_exp, dst };
+    g_ga_wr_nodes = std::move(nodes);
+}
+
+// the deferred weighted sum when base is it: the launch that takes it computes it (the reduction never ran) and reads what the reduction's nodes name
+static ga_wr_fork ga_take_wr(const ggml_tensor * base) {
+    ga_wr_fork wr;
+    if (g_ga_wr.dst && base && base->data == g_ga_wr.dst) {
+        std::swap(wr, g_ga_wr);
+        g_stream_also_fork = std::move(g_ga_wr_nodes);
+    }
+    return wr;
 }
 
 template <typename W>   // the gate weights: f32, f16 or bf16 (Qwen3.8's shared-expert gate is bf16)
@@ -142,11 +156,7 @@ int ggml_cuda_try_fuse_gated_add_fork(ggml_backend_cuda_context & ctx, const ggm
         g_ga_info = { mm, sg, x, base, out, last, G, K, N, nt };
         return last - i;
     }
-    ga_wr_fork wr;
-    if (g_ga_wr.dst && base && base->data == g_ga_wr.dst) {   // the deferred weighted sum: this kernel computes it, the reduction never ran
-        wr = g_ga_wr;
-        g_ga_wr = ga_wr_fork();
-    }
+    const ga_wr_fork wr = ga_take_wr(base);
     static bool said = false;
     if (!said) {
         said = true;
@@ -295,8 +305,7 @@ int ggml_cuda_try_fuse_gated_add_down_fork(ggml_backend_cuda_context & ctx, cons
     bool hit = false;
     char * q8 = (char *) ggml_cuda_q8_reuse_fork(ctx.device, ctx.curr_stream_no, act->data, q8_ne, q8_s, ggml_nbytes(act), q8_bytes, &hit);
     if (q8 == nullptr) { return 0; }
-    ga_wr_fork wr;
-    if (g_ga_wr.dst && f.base->data == g_ga_wr.dst) { wr = g_ga_wr; g_ga_wr = ga_wr_fork(); }
+    const ga_wr_fork wr = ga_take_wr(f.base);
     if (!hit) { quantize_row_q8_1_cuda((const float *) act->data, act->type, q8, ne10, s11, s11*nt, s11*nt, ne10_padded, nt, 1, 1, stream); }
     static bool said = false;
     if (!said) {
