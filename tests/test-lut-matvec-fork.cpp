@@ -816,6 +816,14 @@ int main(int argc, char ** argv) {
         if (!r) { printf("lut_first_use_of: FAILED\n"); }
         ok &= r;
     }
+    // a copy waits until its uses would have paid for it: DeepSeek 4.1's iq1_m matrices (5.5 us a use, 11.4 ms a copy) take none in a 1024-token answer
+    // (at most 1024 tokens x 6 picks / 256 experts = 24 uses each); a copy without a cost given is made at once, a forced variant (1e12 ns) too
+    {
+        const bool r = !lut_copy_due(5.5e3, 11.4e6) && !lut_copy_due(24 * 5.5e3, 11.4e6) && lut_copy_due(2073 * 5.5e3, 11.4e6) && !lut_copy_due(0.0, 1.0)
+                    && lut_copy_due(0.0, 0.0) && lut_copy_due(1e12, 11.4e6);
+        if (!r) { printf("lut_copy_due: FAILED\n"); }
+        ok &= r;
+    }
     ok &= same_repack<block_iq1_s, lut1_block>("IQ1_S", lut1_repack, lut1_repack_fast) && same_repack<block_iq3_s, lut3_block>("IQ3_S", lut3_repack, lut3_repack_fast)
        && same_repack<block_iq1_m, lut1m_block>("IQ1_M", lut1m_repack, lut1m_repack_fast);   // the codebook types: per config in CHK_BODY below
     {   // kernel pick: the estimate must pick the measured winner (tables against dots) in every recorded case; the variant it names must lie inside
