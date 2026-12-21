@@ -1906,6 +1906,8 @@ static int mmq_few_min_ncols_forced(const ggml_type type) {
 }
 // the IQ few-row decoders cross MMVQ at a column count that depends on the card (640 x 2560, test-backend-ops perf, median of 3, 2026-12-21):
 // RTX 3090 (GA102): IQ1_S/IQ1_M/IQ2_S faster only at 8 columns (7.0/7.8/7.9 MMVQ against 6.2/6.5/7.0 us), IQ2_XS/IQ2_XXS/IQ3_XXS never (within 3%);
+// why: the few-row decoders pay a flat decode cost per call (3090: 6.2-7.8 us at 2-8 columns) while MMVQ's cost grows per column, and grows slower on more SMs
+// (3090 82 SMs, 4060 24): a hardware-bound loss, so the minimum belongs to a start-up measurement at the model's real shapes (640 x 2560 fits in L2)
 // RTX 4060 Laptop (AD107): from 5 columns (IQ1_M 8.8 against 7.9, IQ2_XXS 8.8 against 8.4; at 8 columns 13.4 against 7.3), IQ1_S from 8, Q2_K from 4
 static int mmq_few_min_ncols_iq(const ggml_type type, const int cc) {
     const bool ada_up = cc >= GGML_CUDA_CC_ADA_LOVELACE;
