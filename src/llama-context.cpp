@@ -84,6 +84,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-sampler.h"
 #include "llama-graphcheck-fork.h"
 #include "llama-layerinp-fork.h"
+#include "llama-splitplan-fork.h"
 #include "llama-kvzone-fork.h"   // KVZ_LEAST_PASS: the least pass when the pool caps fit none
 #include "llama.h"
 
