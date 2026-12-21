@@ -3356,6 +3356,15 @@ void llama_context::synchronize() {
             t_eval_us += ggml_time_us() - t_compute_start_us;
         }
         thread_tune_feed(ggml_time_us() - t_compute_start_us);
+        {   // planner log: one line per 64 decode tokens, the context position and the time per token there (tools/decision_db.py reads it; user 2026-12-21
+            // "tok pos and token time at that pos"); one formatted line per 64 tokens through the async log, nothing on the token's own path
+            static int64_t win_us = 0; static int win_n = 0;
+            win_us += ggml_time_us() - t_compute_start_us;
+            if (++win_n == 64) {
+                LLAMA_LOG_WARN("TOKTIME decode pos=%d n=%d ms_tok=%.3f threads=%u\n", memory ? (int) memory->seq_pos_max(0) : -1, win_n, win_us / 1e3 / win_n, cparams.n_threads);
+                win_us = 0; win_n = 0;
+            }
+        }
         n_eval++;
         // fork: the rows the NEXT token gathers from lazy row tables (Qwen3.8's PLE n-grams: 16 rows of a 27 GB table, read by O_DIRECT on this thread in
         // set_inputs with the card idle, 80 to 610 us a token in a clean-state cell) are read on the row reader from here, while the caller samples and the
