@@ -62,6 +62,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-dsplit-fork.h"
 #include "llama-pipe-fork.h"
 #include "llama-estimate-fork.h"   // thread_search: the decode thread search's rule
+#include "llama-threadstart-fork.h"   // token_block: the thread search before the first request
 #include "llama-kvpad-fork.h"      // the pad of a decode pass from what a rebuild costs
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
 #include "llama-kv-cache.h"
@@ -4026,6 +4027,10 @@ static void threads_save(const llama_model & model, const char * key, int dflt, 
 // Comparisons, the last 8, newest last: "<count>/<half><+ the half won, - it lost, = undecided>".
 struct thread_walk { int start = 0, n = 0, starts = 0; char st = 'w'; std::string hist; };
 static thread_walk g_thr_walk;   // one decoding context per process (as the search's own state)
+// The thread search before the first request (llama_thread_start_begin_fork, src/llama-threadstart-fork.h). can: the context `ctx` may run it (set_thread_autotune);
+// on: its tokens are running; fresh: the next token is its first; tokens of budget: spent, and what it may spend; skip_*: what the tokens after a change of count took
+struct thread_start_state { const llama_context * ctx = nullptr; bool can = false, on = false, fresh = false; int tokens = 0, budget = 0; double skip_us[2] = { 0.0, 0.0 }; int skip_n[2] = { 0, 0 }; };
+static thread_start_state g_thr_start;
 // --moe thr-start=sat (A/B, user 2026-11-18: "test with 25 as start too", "just store but measured each start"): with GPUs the walk starts at the threads that
 // saturate the RAM read rate (the start-up probe, measured at every start in this mode), not at the true cores; its walk is stored apart, and a stored walk
 // counts when its start is within an eighth of this start's (the probe scatters: 21-25 on PC1)
@@ -4070,6 +4075,10 @@ void llama_context::set_thread_autotune(bool on) {
         const int n_sat = llama_moe_cache_cpu_sat_threads_fork();
         if (n_sat > 0 && n_sat < thr.base0) { thr.base0 = thr.base = n_sat; cparams.n_threads = (uint32_t) n_sat; from = "the threads that saturate the RAM read rate"; }
     }
+    // the search before the first request: without a card only (with the expert cache the CPU's work a token follows the cache's state, which a start cannot show)
+    g_thr_start.ctx = this;
+    g_thr_start.can = on && !cparams.moe_cache && thr.base0 >= 2 &&
+                      std::all_of(model.devices.begin(), model.devices.end(), [](const auto & d) { return ggml_backend_dev_type(d.dev) == GGML_BACKEND_DEVICE_TYPE_CPU; });
     g_thr_walk = thread_walk();
     g_thr_walk.start = g_thr_walk.n = thr.base0;
     if (on) {
@@ -4235,6 +4244,56 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
     static thread_search ts;
     static thread_plan tp;   // which count the next comparison tries: the half, the count between, a count above (src/llama-estimate-fork.h, same tests)
     static drift_watch dw;   // the settled count stays until the box changes (src/llama-estimate-fork.h, tested in tests/test-estimate-fork.cpp)
+    if (g_thr_start.on) {   // before the first request (llama_thread_start_begin_fork): the walk's comparisons one after the other, a block of warm-up tokens a sample
+        static token_block blk;
+        g_thr_start.tokens++;
+        if (g_thr_start.fresh) {   // this token ran on the count of before: no sample
+            g_thr_start.fresh = false;
+            tp.start(thr.base0, llama_cpu_allowed_count_fork());   // from the computed start at every start, whatever an earlier server stored
+            g_thr_walk = thread_walk(); g_thr_walk.start = g_thr_walk.n = thr.base0;
+            blk.reset();
+            if (tp.settled()) { ts.settle(tp.b); } else { thread_start_compare(ts, tp.b, tp.cand(), blk); }
+            const double out_len = llama_moe_live_get("def_out_len");
+            g_thr_start.budget = thread_start_budget(out_len > 0.0 ? (int) out_len : 0, thread_start_tokens(ts, blk));
+        } else if (!ts.settled() && blk.feed((double) dt_us)) {
+            const int arm = ts.k % 2;   // the count the block ran on: 0 the count in use, 1 the candidate
+            g_thr_start.skip_us[arm] += blk.skipped(); g_thr_start.skip_n[arm]++;
+            const double sample = blk.mean();
+            blk.reset();
+            if (ts.feed(sample)) {
+                const bool decided = std::fabs(ts.last_d) > ts.z * ts.last_se;
+                LLAMA_LOG_WARN("%s: thread search before the first request: %d threads %.2f ms/token vs %d threads %.2f ms/token over %d pairs of %d-token blocks, the latter %+.2f +- %.2f ms/token -> %s; "
+                               "the token after a change of count took %.2f and %.2f ms\n", __func__, ts.last_nb, ts.last_b / 1000.0, ts.last_nc, ts.last_c / 1000.0, ts.last_pairs, blk.len,
+                               ts.last_d / 1000.0, ts.last_se / 1000.0, ts.won ? "take it" : decided ? "keep (it is slower)" : "keep (undecided)",
+                               g_thr_start.skip_us[0] / std::max(1, g_thr_start.skip_n[0]) / 1000.0, g_thr_start.skip_us[1] / std::max(1, g_thr_start.skip_n[1]) / 1000.0);
+                thread_walk_note(g_thr_walk, ts.last_nb, ts.last_nc, ts.won ? '+' : decided ? '-' : '=');
+                tp.step(ts.won);
+                g_thr_start.skip_us[0] = g_thr_start.skip_us[1] = 0.0; g_thr_start.skip_n[0] = g_thr_start.skip_n[1] = 0;
+                if (tp.settled()) { ts.settle(tp.b); } else { thread_start_compare(ts, tp.b, tp.cand(), blk); }
+            }
+        }
+        if (ts.settled() || g_thr_start.tokens >= g_thr_start.budget) {   // the count stays for the session: nothing is searched or watched inside a request
+            const int n = tp.b;
+            char why[256];
+            if (ts.settled()) {
+                snprintf(why, sizeof why, "measured before the first request on %d warm-up tokens, blocks of %d on one count (comparisons %s): it stays for the session", g_thr_start.tokens, blk.len, g_thr_walk.hist.c_str());
+            } else {
+                snprintf(why, sizeof why, "measured before the first request: its %d warm-up tokens ended with %d against %d threads open after %d pairs (comparisons %s): it stays for the session",
+                         g_thr_start.tokens, ts.b, ts.c, ts.k / 2, g_thr_walk.hist.c_str());
+            }
+            llama_moe_decision_fork("threads_decode", std::to_string(n).c_str(), why);
+            thr.base = n;
+            cparams.n_threads = (uint32_t) n;
+            g_thr_walk.n = n; g_thr_walk.st = 's';
+            thread_walk_store(model, g_thr_walk);
+            ts.settle(n);
+            g_thr_start.on = false;
+            thr.on = false;
+            return;
+        }
+        cparams.n_threads = (uint32_t) ts.now();
+        return;
+    }
     llama_moe_cache_threads_searching_fork(ts.sampling());   // the self-tuner's slices wait while the search samples (tune_slice_counts)
     const bool fresh = g_thr_cpu_bytes < 0;   // the first token, or the first after a prompt call: its bytes are unknown, not a sample
     double x_mib = 0.0, u_mib = 0.0;
@@ -11091,6 +11150,23 @@ void llama_detach_threadpool(llama_context * ctx) {
 void llama_set_thread_autotune(llama_context * ctx, bool on) {
     ctx->set_thread_autotune(on);
 }
+
+// fork: the decode thread count measured before the first request, on tokens the caller decodes one at a time (common_threads_at_start_fork). begin: true when
+// this context runs it (no card computes, the count was not given by hand); left: the tokens it still wants, 0 once the count is decided; end: the caller's
+// decode failed. --moe thr-at-start=0: the search inside the answers, as until 2026-12-21.
+// shortcut: after end() the search inside the answers goes on with the comparison the start left open; upgrade to a fresh walk if a start ever fails mid-way.
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx);
+LLAMA_API int  llama_thread_start_left_fork(void);
+LLAMA_API void llama_thread_start_end_fork(void);
+bool llama_thread_start_begin_fork(llama_context * ctx) {
+    const char * o = moe_opt("thr-at-start");
+    if (!g_thr_start.can || g_thr_start.ctx != ctx || (o && atoi(o) == 0)) { return false; }
+    g_thr_start.on = g_thr_start.fresh = true;
+    g_thr_start.tokens = g_thr_start.budget = 0;
+    return true;
+}
+int llama_thread_start_left_fork(void) { return g_thr_start.on ? std::max(1, g_thr_start.budget - g_thr_start.tokens) : 0; }
+void llama_thread_start_end_fork(void) { g_thr_start.on = false; }
 
 void llama_set_batch_thread_autotune(llama_context * ctx, bool on, int32_t n_max) {
     ctx->set_batch_thread_autotune(on, n_max);

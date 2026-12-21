@@ -1,5 +1,6 @@
 // Unit tests of the prompt planner's strategy estimators (src/llama-estimate-fork.h): each strategy's time from hand-made metrics. CPU only, no model.
 #include "../src/llama-estimate-fork.h"
+#include "../src/llama-threadstart-fork.h"
 #include "../src/llama-place-fork.h"
 #include "../src/llama-passplan-fork.h"
 #include "../src/llama-pipe-fork.h"
@@ -16,6 +17,33 @@
 static int g_fail = 0;
 static void near(const char * what, double got, double want) {
     if (std::fabs(got - want) > 1e-6 * std::max(1.0, std::fabs(want))) { printf("FAIL %s: got %.6f, want %.6f\n", what, got, want); g_fail++; }
+}
+
+// One server's thread search before its first request (src/llama-threadstart-fork.h): the walk from `start` (all threads `all`), a token costs ms(n) on n
+// threads; on all the threads `spike_p` of the tokens take `spike_ms` more (another process takes a hardware thread's time slice); the first token after a
+// change of count costs `change_ms` more.
+struct start_run { int count = 0, tokens = 0; };
+template <typename F> static start_run run_start(int start, int all, F ms, double spike_p, double spike_ms, double change_ms, double sd, int budget, unsigned seed) {
+    std::mt19937 rng(seed); std::normal_distribution<double> g(0.0, 1.0); std::uniform_real_distribution<double> u01(0.0, 1.0);
+    thread_plan tp; tp.start(start, all);
+    thread_search ts; token_block blk;
+    start_run r;
+    if (tp.settled()) { r.count = tp.b; return r; }
+    thread_start_compare(ts, tp.b, tp.cand(), blk);
+    int prev = ts.now();
+    while (r.tokens < budget) {
+        const int ran = ts.now();
+        const double t = ms(ran) * (1.0 + sd * g(rng)) + (ran == all && u01(rng) < spike_p ? spike_ms : 0.0) + (ran != prev ? change_ms : 0.0);
+        prev = ran; r.tokens++;
+        if (!blk.feed(t)) { continue; }
+        const double s = blk.mean(); blk.reset();
+        if (!ts.feed(s)) { continue; }
+        tp.step(ts.won);
+        if (tp.settled()) { break; }
+        thread_start_compare(ts, tp.b, tp.cand(), blk);
+    }
+    r.count = tp.b;
+    return r;
 }
 
 int main() {
@@ -869,6 +897,43 @@ int main() {
         check("kernel A/B: no rows from tables: nothing starts, the pick stays", a.verdict == 0 && !a.dots() && !a.sampling());
         kernel_ab v; v.feed(1.0, 1); v.abort();
         check("kernel A/B: voided samples: the pick's arm until tables run again", !v.dots() && !v.sampling());
+    }
+    {   // the thread search before the first request: its samples are blocks of warm-up tokens on one count (token_block)
+        auto check = [](const char * what, bool ok) { if (!ok) { printf("FAIL %s\n", what); g_fail++; } };
+        token_block b;
+        bool full = false, early = false; const double t[5] = { 50.0, 10.0, 12.0, 8.0, 10.0 };
+        for (int i = 0; i < 5; ++i) { full = b.feed(t[i]); early = early || (i < 4 && full); }
+        check("thread start: a block of 50 10 12 8 10 ms is one sample of 10 ms, the token after the change of count (50) no part of it", full && !early && b.mean() == 10.0 && b.skipped() == 50.0);
+        b.reset();
+        check("thread start: a block starts again empty", !b.feed(1.0) && b.k == 1);
+        thread_search ts; thread_start_compare(ts, 64, 32, b);
+        check("thread start: a comparison takes 16 pairs of blocks at most (128 sampled tokens a count, as 64 pairs of tokens inside answers), every pair samples",
+              ts.max_pairs == 16 && ts.per_request == 16 && ts.sampling() && ts.now() == 64 && ts.warm == 0);
+        check("thread start: a comparison's tokens are 160 at most; the budget is one default answer (256), never under one comparison",
+              thread_start_tokens(ts, b) == 160 && thread_start_budget(256, 160) == 256 && thread_start_budget(64, 160) == 160);
+        // PC1 OLMoE IQ2_XXS without a card, 2026-12-21 (windows of 64 tokens): 32 threads 7.82 ms a token (quiet median), 64 threads 10.07, and 30 of 124 windows on
+        // 64 threads over 1.15 x the median (12.61 ms over all windows: 2.5 ms a token more, as 1 token in 8 taking 20 ms more). The search inside the answers left
+        // 64 against 32 undecided over 8 answers in 7 servers of 7 and ran 4 of them on 64
+        const auto olmoe = [](int n) { return n >= 64 ? 10.07 : n >= 32 ? 7.82 : n >= 16 ? 11.0 : 20.0; };
+        int right = 0, worst = 0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { const start_run r = run_start(64, 64, olmoe, 0.125, 20.0, 0.0, 0.03, 256, seed); right += r.count == 32; worst = std::max(worst, r.tokens); }
+        check("thread start: OLMoE IQ2_XXS as measured: 32 threads in 190 of 200 starts or more, inside 256 tokens", right >= 190 && worst <= 256);
+        right = 0;   // a change of count costing the next token 3 ms (assumed; the start's log line prints the measured cost): the blocks skip that token
+        for (unsigned seed = 1; seed <= 200; ++seed) { right += run_start(64, 64, olmoe, 0.125, 20.0, 3.0, 0.03, 256, seed).count == 32; }
+        check("thread start: the same with a change of count costing the next token 3 ms: 32 threads in 190 of 200 starts or more", right >= 190);
+        const auto smt = [](int n) { return 320.0 / (std::min(n, 32) + 0.25 * std::max(0, n - 32)); };   // compute-bound: 64 threads 8.0 ms, 32 threads 10.0
+        int kept = 0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { kept += run_start(64, 64, smt, 0.0, 0.0, 0.0, 0.03, 256, seed).count == 64; }
+        check("thread start: 64 threads 20% quicker than 32 on a quiet machine: every thread stays in 190 of 200 starts or more", kept >= 190);
+        const auto flat = [](int) { return 10.0; };
+        int moved = 0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { moved += run_start(64, 64, flat, 0.0, 0.0, 0.0, 0.03, 256, seed).count != 64; }
+        check("thread start: no difference between the counts: the computed start stays in 190 of 200 starts or more", moved <= 10);
+        const auto small = [](int n) { return n >= 16 ? 30.0 : n >= 8 ? 24.0 : 40.0; };   // 8 cores, 16 threads
+        int at8 = 0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { at8 += run_start(16, 16, small, 0.125, 20.0, 0.0, 0.03, 256, seed).count == 8; }
+        check("thread start: 16 threads on 8 cores, 8 threads 20% quicker, 4 slower: 8 in 190 of 200 starts or more", at8 >= 190);
+        check("thread start: one thread has nothing to compare", run_start(1, 1, flat, 0.0, 0.0, 0.0, 0.03, 256, 1).tokens == 0);
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;
