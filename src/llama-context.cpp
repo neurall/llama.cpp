@@ -59,6 +59,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include <thread>
 
 #include "llama-moecache-fork.h"
+#include "llama-draftw-fork.h"
 #include "llama-dsplit-fork.h"
 #include "llama-pipe-fork.h"
 #include "llama-estimate-fork.h"   // thread_search: the decode thread search's rule
@@ -1835,6 +1836,7 @@ static std::mutex g_draft_need_mtx;
 static std::map<const void *, std::map<ggml_backend_dev_t, size_t>> g_draft_decode_need;   // draft context -> card -> bytes of its graphs the area keeps
 // fork: bytes at the start of each card's pool in front of the draft's graphs: the target's h_nextn rows for its MTP draft (h_nextn_front_fork)
 static std::map<ggml_backend_dev_t, size_t> g_pool_front;   // guarded by g_draft_need_mtx
+static std::map<ggml_backend_dev_t, size_t> g_pool_weights; // of it, the draft model's weights at the very start (draft_weights_place)
 static const void * g_pool_front_owner = nullptr;            // the target whose rows they are: cleared when it is freed (its pool goes with it)
 static size_t pool_front_locked(ggml_backend_dev_t dev) { auto it = g_pool_front.find(dev); return it == g_pool_front.end() ? 0 : it->second; }
 static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mutex> lk(g_draft_need_mtx); return pool_front_locked(dev); }
@@ -4796,6 +4798,50 @@ bool llama_context::h_nextn_dev_alloc() {
     return true;
 }
 
+void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes);   // src/llama-moecache-fork.cpp (no header edit)
+// fork: the draft model's weights take the start of each card's pool (user 2026-10-27, 2026-12-21: "no vram outside pool"), in front of the h_nextn rows and the
+// draft's graphs. They came off the card before the pool was sized (llama_model_dev_weights_out_fork). No room there: host memory, the draft then runs them from RAM
+static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
+    std::map<ggml_backend_dev_t, std::vector<llama_dev_weight_fork *>> by;
+    for (auto & w : ws) { by[w.dev].push_back(&w); }
+    for (auto & [dev, v] : by) {
+        const int64_t t0 = ggml_time_us();
+        ggml_backend_buffer_type_t bt = ggml_backend_dev_buffer_type(dev);
+        std::vector<size_t> off;
+        const size_t end = llama_draftw_layout_fork(v.size(), ggml_backend_buft_get_alignment(bt), 0, [&](size_t i) { return ggml_backend_buft_get_alloc_size(bt, v[i]->t); }, off);
+        const size_t W = GGML_PAD(end, (size_t) 4096);
+        ggml_backend_buffer_t buf = nullptr;
+        llama_moe_cache_draft_fixed_fork(dev, W);
+        const bool in_pool = llama_moe_cache_draft_area_fork(dev, W, &buf) >= W && buf;
+        const char * where = "at the start of the pool";
+        if (in_pool) {
+            std::lock_guard<std::mutex> lk(g_draft_need_mtx);
+            g_pool_weights[dev] = g_pool_front[dev] = W;
+            g_pool_front_owner  = owner;
+        } else {
+            llama_moe_cache_draft_fixed_fork(dev, 0);
+            where = "in a buffer of their own (no pool on the card)";
+            buf = llama_moe_cache_alias_buffers_fork().empty() ? ggml_backend_buft_alloc_buffer(bt, W) : nullptr;
+            if (!buf) {
+                where = "in host memory (the pool has no room for them)";
+                bt  = ggml_backend_dev_host_buffer_type(dev) ? ggml_backend_dev_host_buffer_type(dev) : ggml_backend_cpu_buffer_type();
+                buf = ggml_backend_buft_alloc_buffer(bt, W);
+            }
+            GGML_ASSERT(buf && "the draft's weights lost their buffer at the pool's start");
+            ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            llama_model_own_buffer_fork(draft, buf);
+        }
+        for (size_t i = 0; i < v.size(); ++i) {
+            const ggml_status st = ggml_backend_tensor_alloc(buf, v[i]->t, (char *) ggml_backend_buffer_get_base(buf) + off[i]);
+            GGML_ASSERT(st == GGML_STATUS_SUCCESS);
+            ggml_backend_tensor_set(v[i]->t, v[i]->data.data(), 0, v[i]->data.size());
+            std::vector<uint8_t>().swap(v[i]->data);
+        }
+        LLAMA_LOG_WARN("%s: the draft's weights (%zu tensors, %.1f MiB) on %s sit %s: %.0f ms\n", __func__, v.size(), W / 1048576.0, ggml_backend_dev_name(dev), where,
+                (ggml_time_us() - t0) / 1e3);
+    }
+}
+
 // fork: the target's h_nextn rows at the start of the pool, in front of its draft's graphs (user 2026-11-26: "just put it at start of pool not outside"):
 // n_batch + n_seq rows of the model output, 640 MiB on Qwen3.8 at a 16384 batch (one row 2560 x 4 floats). The draft's area grows by them
 // (llama_moe_cache_draft_area_fork: lent blocks no release gives back, the target's graphs start behind the area); the draft's graphs go behind them at
@@ -4812,25 +4858,27 @@ bool llama_context::h_nextn_front_fork() {
         what = "the draft's target features (layer inputs)";
     }
     if (!t || !dev || llama_moe_cache_alias_buffers_fork().empty()) { return false; }
-    const size_t bytes = ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(dev), t);
+    const size_t rows  = ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(dev), t);
     synchronize();
-    size_t graph = 0;
+    size_t graph = 0, front = 0;   // front: the draft's weights before the rows
     {
         std::lock_guard<std::mutex> lk(g_draft_need_mtx);
         const size_t have = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
         const size_t old  = g_pool_front.count(dev) ? g_pool_front[dev] : 0;
         graph = have > old ? have - old : 0;
+        front = g_pool_weights.count(dev) ? g_pool_weights[dev] : 0;
     }
+    const size_t bytes = front + rows;
     ggml_backend_buffer_t buf = nullptr;
     const size_t c = llama_moe_cache_draft_area_fork(dev, bytes + graph, &buf);
     if (c < bytes + graph || !buf) {
         LLAMA_LOG_WARN("%s: the pool on %s has no %.1f MiB at its start for %s: they take a buffer of their own\n", __func__,
-                ggml_backend_dev_name(dev), bytes / 1048576.0, what);
+                ggml_backend_dev_name(dev), rows / 1048576.0, what);
         return false;
     }
     t->buffer = nullptr;
     t->data   = nullptr;
-    if (ggml_backend_tensor_alloc(buf, t, ggml_backend_buffer_get_base(buf)) != GGML_STATUS_SUCCESS) {
+    if (ggml_backend_tensor_alloc(buf, t, (char *) ggml_backend_buffer_get_base(buf) + front) != GGML_STATUS_SUCCESS) {
         t->buffer = nullptr;
         t->data   = nullptr;
         return false;
@@ -4845,7 +4893,7 @@ bool llama_context::h_nextn_front_fork() {
         for (llama_context * o : g_live_ctx) { if (o != this && o->get_cparams().ctx_other == this) { o->sched_need_reserve = true; } }
     }
     LLAMA_LOG_WARN("%s: %s (%lld rows of %lld floats, %.1f MiB) hold the start of the pool on %s, in front of the draft's graphs\n", __func__,
-            what, (long long) t->ne[1], (long long) t->ne[0], bytes / 1048576.0, ggml_backend_dev_name(dev));
+            what, (long long) t->ne[1], (long long) t->ne[0], rows / 1048576.0, ggml_backend_dev_name(dev));
     return true;
 }
 
@@ -6627,10 +6675,19 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 }
             }
         }
+        std::vector<std::pair<const llama_model *, std::vector<llama_dev_weight_fork>>> draft_ws;
         {   // a draft's compute buffers go back to the card too: its graphs get an area of the pool at its next reserve (llama_context::draft_area_fork)
             std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
             for (llama_context * o : g_live_ctx) {
-                if (o != this && o->get_cparams().ctx_other == this && !o->get_cparams().moe_cache) { o->pool_release_fork(); }
+                if (o != this && o->get_cparams().ctx_other == this && !o->get_cparams().moe_cache) {
+                    o->pool_release_fork();
+                    const llama_model * dm = &o->get_model();
+                    if (alias && dm != &model && std::none_of(draft_ws.begin(), draft_ws.end(), [&](const auto & d) { return d.first == dm; })) {   // a draft file: its weights too
+                        // shortcut: host memory for all of them at once until the pool stands (NemoChonk Flash 9 GB); load the draft after the pool if a box runs short
+                        draft_ws.emplace_back(dm, std::vector<llama_dev_weight_fork>());
+                        llama_model_dev_weights_out_fork(*dm, draft_ws.back().second);
+                    }
+                }
             }
         }
         { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("the graphs' buffers went back to the cards"); }
@@ -6664,6 +6721,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (alias) {
             moe_alias_bufs = llama_moe_cache_alias_buffers_fork();   // applied to every scheduler created from now on (sched_reserve makes a new one)
         }
+        for (auto & [dm, ws] : draft_ws) { draft_weights_place(*dm, ws, this); }
         if (h_rows_move && !h_nextn_front_fork()) {   // no room at the pool's start: a buffer of their own again (said above)
             buf_h_nextn_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_h_nextn_dev.get(), ggml_backend_dev_buffer_type(h_nextn_dev_dev)));
             GGML_ASSERT(buf_h_nextn_dev && "the h_nextn rows lost their buffer at the pool start");
@@ -11104,7 +11162,7 @@ void llama_free(llama_context * ctx) {
     llama_moe_cache_context_live_fork(ctx, nullptr, false);
     { std::lock_guard<std::mutex> lk(g_live_ctx_mtx); g_live_ctx.erase(ctx); }
     llama_moe_cache_graph_forget_fork(ctx);
-    { std::lock_guard<std::mutex> lk(g_draft_need_mtx); g_draft_decode_need.erase(ctx); if (g_pool_front_owner == ctx) { g_pool_front.clear(); g_pool_front_owner = nullptr; } }   // a new context may get the same address
+    { std::lock_guard<std::mutex> lk(g_draft_need_mtx); g_draft_decode_need.erase(ctx); if (g_pool_front_owner == ctx) { g_pool_front.clear(); g_pool_weights.clear(); g_pool_front_owner = nullptr; } }   // a new context may get the same address
     delete ctx;
 }
 

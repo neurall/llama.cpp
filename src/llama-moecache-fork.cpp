@@ -490,6 +490,7 @@ struct moe_cache {
         size_t                span   = 0;       // lendable bytes: up to the last class's last expert block
         size_t                want_b = 0;       // bytes the last graph needed (what alias_release keeps)
         size_t                mirror_b = 0;     // the dense split's copies at the start of the buffer (--moe mirror-pool, see llama_dsplit_mirror_place_fork)
+        size_t                draft_w  = 0;     // of draft_c, the draft model's weights at its start (llama_moe_cache_draft_fixed_fork)
         size_t                draft_c  = 0;     // the speculative draft's compute area at the very start, in front of the copies (llama_moe_cache_draft_area_fork)
         // CUDA's room (user 2026-11-16: "use tail", "keep just hot moes there", "do it in moe sized chunks", no gap kept free): [vol_lo, tail_real) at the end of the
         // buffer is the tail area, whole blocks of the last class that hold cached experts only; the ring, the grids, the lend and the KV stop in front of it
@@ -10344,6 +10345,11 @@ static size_t alias_release(moe_cache * mc) {
 // graphs and the target's never overlap, so neither waits for the other. Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool, 349 MiB on
 // CUDA0 (1265 MiB on CUDA1 with two cards) outside it. need 0: the area as it is (0: none, or no pool on dev). The caller has synchronized the target context.
 // Returns the area's bytes and its buffer in *buf, or 0 when the pool cannot hold it (the draft keeps its own buffer, which the VRAM guard reports).
+// The draft model's weights, `bytes` at the area's start on dev (0: they are gone). Said before the area is taken for them: its size rule leaves them out
+void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes) {
+    if (!g_cache) { return; }
+    for (auto & a : g_cache->alias) { if (a.dev == dev) { a.draft_w = bytes; } }
+}
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
     moe_cache * mc = g_cache;
     if (!mc || !alias_on()) { return 0; }
@@ -10351,7 +10357,7 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
     for (auto & a : mc->alias) { if (a.dev == dev) { ap = &a; } }
     if (!ap) { return 0; }
     if (need == 0) { if (buf && ap->draft_c) { *buf = ap->buf; } return ap->draft_c; }
-    const size_t c = poolx_draft_area(*ap, need, ap->span_full);   // the lend's reach without the KV zone (the zone moves behind the area)
+    const size_t c = poolx_draft_area(*ap, need, ap->span_full, ap->draft_w);   // the lend's reach without the KV zone (the zone moves behind the area)
     if (c == 0) {
         LLAMA_LOG_WARN("moe-cache: draft: its graphs need %.1f MiB on %s, more than half of the %.1f MiB the pool lends: they keep a buffer of their own\n",
                 need / 1048576.0, ggml_backend_dev_name(dev), ap->span_full / 1048576.0);

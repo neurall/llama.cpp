@@ -276,10 +276,11 @@ template <class S> static int32_t poolx_lend_blocks(const S & sg, size_t need_b)
 // card's pool. The size is what a measure-only reserve of the draft's worst-case graphs needs, on whole blocks (a lend's own rounding), never smaller than before
 // (a graph planned for the old size still fits). 0: the area would take more than half of what the pool lends (the target's graphs and the KV need the rest).
 // Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
-template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable) {
+// fixed: the draft's weights at the area's start (llama_moe_cache_draft_fixed_fork). They were beside the pool before, so the half counts what is left without them.
+template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable, size_t fixed = 0) {
     if (need == 0) { return ap.draft_c; }
     const size_t c = std::max(ap.draft_c, poolx_lend_round(ap, need));
-    return c <= lendable / 2 ? c : 0;
+    return fixed < lendable && c <= fixed + (lendable - fixed) / 2 ? c : 0;
 }
 // where the target's graph starts in the pool buffer: behind the draft's area, and behind the dense split's copies too when the graph splits (they sit behind the area)
 static inline size_t poolx_graph_start(size_t draft_c, size_t copies) { return draft_c + copies; }

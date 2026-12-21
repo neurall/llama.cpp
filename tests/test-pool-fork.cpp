@@ -1840,6 +1840,10 @@ static void test_regress_draft_area() {
     report("two cards: CUDA1's area holds the draft's 1265 MiB", c2 >= need2 && c2 % B == 0);
     report("a split graph starts behind the area and the copies", poolx_graph_start(c2, copies) == c2 + copies);
     report("an area over half of what the pool lends is refused (0)", poolx_draft_area(q, lend2 / 2 + B, lend2) == 0);
+    // the draft's weights in the area: the half is of what they leave
+    report("weights over half of the lend are taken when they are named fixed", poolx_draft_area(q, lend2 / 2 + 2 * B, lend2, lend2 / 2 + B) >= lend2 / 2 + 2 * B);
+    report("graphs over half of what the weights leave are refused", poolx_draft_area(q, lend2 - B, lend2, lend2 / 2) == 0);
+    report("weights as big as the lend are refused", poolx_draft_area(q, lend2, lend2, lend2) == 0);
     // the ledger: the area's blocks stay lent when a smaller graph's lend is released
     tps ps; ps.owner.assign(64, -1); for (int b = 63; b >= 0; --b) { ps.free.push_back(b); }
     tseg sg{ 0, 0, B, 64, 0 };

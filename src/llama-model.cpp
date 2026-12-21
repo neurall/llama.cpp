@@ -24,6 +24,7 @@ bool g_async_load_fork = false;   // fork: this process loads its weights on a t
 extern "C" void ggml_backend_set_alloc_phase_fn_fork(size_t (*fn)(const struct ggml_tensor *, void *), void * user_data);   // fork: ggml-backend.cpp, phase layout for O_DIRECT loads (no shared header)
 LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending);   // fork: llama-moecache-fork.cpp (no shared header)
 #include "llama-moecache-fork.h"
+#include "llama-draftw-fork.h"
 #include "llama-gpu-probe-fork.h"
 #include "llama-dsplit-fork.h"
 
@@ -3183,6 +3184,33 @@ bool llama_model::no_alloc() const {
 
 bool llama_model::no_host() const {
     return params.no_host;
+}
+
+// fork: a draft model's weights move into the target's expert pool (user 2026-12-21: "no vram outside pool"; src/llama-context.cpp draft_weights_*). Out: the bytes
+// of every GPU weight go to host memory and their buffers back to the card, so the pool is sized with that VRAM. The tensors have no buffer until they are placed.
+void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<llama_dev_weight_fork> & out) {
+    for (auto & [ctx, bufs] : model.pimpl->ctxs_bufs) {
+        if (bufs.empty() || ggml_backend_buffer_is_host(bufs[0].get())) { continue; }
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bufs[0].get()));
+        if (!dev || (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_IGPU)) { continue; }
+        bool views = false;   // a view keeps its own pointer into the buffer: such a context stays where it is
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t; t = ggml_get_next_tensor(ctx.get(), t)) { views = views || t->view_src; }
+        if (views) { continue; }
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t; t = ggml_get_next_tensor(ctx.get(), t)) {
+            if (!t->buffer) { continue; }
+            llama_dev_weight_fork w;
+            w.t = t; w.dev = dev; w.data.resize(ggml_nbytes(t));
+            ggml_backend_tensor_get(t, w.data.data(), 0, w.data.size());
+            out.push_back(std::move(w));
+        }
+        for (auto & w : out) { if (w.dev == dev) { w.t->buffer = nullptr; w.t->data = nullptr; } }
+        bufs.clear();
+    }
+}
+// a buffer the model owns from now on (weights that found no room in the pool)
+void llama_model_own_buffer_fork(const llama_model & model, ggml_backend_buffer_t buf) {
+    model.pimpl->ctxs_bufs.emplace_back(ggml_context_ptr(), std::vector<ggml_backend_buffer_ptr>());
+    model.pimpl->ctxs_bufs.back().second.emplace_back(buf);
 }
 
 std::map<ggml_backend_buffer_type_t, size_t> llama_model::memory_breakdown() const {
