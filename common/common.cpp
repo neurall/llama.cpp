@@ -4500,6 +4500,36 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max) {
     LOG_INF("%s: warmed the decode graphs of 1..%d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), done, (ggml_time_us() - t0) / 1e6);
 }
 
+// fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none
+// inside a request). The context walks its counts on the tokens decoded here (llama_context::thread_tune_feed, src/llama-threadstart-fork.h): single tokens of
+// a pseudo-random stream, so the experts change from token to token and their weights come from RAM as in decode. --moe thr-at-start=0: off.
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx);
+LLAMA_API int  llama_thread_start_left_fork(void);
+LLAMA_API void llama_thread_start_end_fork(void);
+void common_threads_at_start_fork(llama_context * lctx) {
+    const llama_model * model = llama_get_model(lctx);
+    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model) || !llama_thread_start_begin_fork(lctx)) { return; }
+    const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(llama_model_get_vocab(model)));
+    const int64_t t0 = ggml_time_us();
+    uint32_t r = 2463534242u;
+    int n = 0;
+    while (llama_thread_start_left_fork() > 0) {
+        if (llama_memory_seq_pos_max(llama_get_memory(lctx), 0) + 2 >= (llama_pos) llama_n_ctx(lctx)) { llama_memory_clear(llama_get_memory(lctx), true); }   // a small context: from position 0 again
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        std::vector<llama_token> tmp(1, (llama_token) (r % n_vocab));
+        common_batch batch = common_batch_get_one(lctx, tmp);
+        std::vector<float> zeros;
+        common_batch_set_zero_state(batch, model, zeros);
+        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { llama_thread_start_end_fork(); break; }
+        llama_synchronize(lctx);
+        ++n;
+    }
+    llama_memory_clear(llama_get_memory(lctx), true);
+    llama_synchronize(lctx);
+    llama_perf_context_reset(lctx);
+    LOG_INF("%s: %d warm-up tokens in %.2f s for the decode thread count, before the server is ready\n", __func__, n, (ggml_time_us() - t0) / 1e6);
+}
+
 common_init_result::~common_init_result() {
     // ini-fix (2026-10-22): nothing of the run is recorded for the placement (static rule), and no stale-state guard erases what the cache learned (strikes):
     // the state file is never deleted from the engine
