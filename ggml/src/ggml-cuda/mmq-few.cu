@@ -1904,10 +1904,26 @@ static int mmq_few_min_ncols_forced(const ggml_type type) {
     const size_t p = ("," + e).find("," + key);
     return p == std::string::npos ? -1 : atoi(e.c_str() + p + key.size());
 }
-static int mmq_few_min_ncols_tab(const ggml_type type) {
+// the IQ few-row decoders cross MMVQ at a column count that depends on the card (640 x 2560, test-backend-ops perf, median of 3, 2026-12-21):
+// RTX 3090 (GA102): IQ1_S/IQ1_M/IQ2_S faster only at 8 columns (7.0/7.8/7.9 MMVQ against 6.2/6.5/7.0 us), IQ2_XS/IQ2_XXS/IQ3_XXS never (within 3%);
+// RTX 4060 Laptop (AD107): from 5 columns (IQ1_M 8.8 against 7.9, IQ2_XXS 8.8 against 8.4; at 8 columns 13.4 against 7.3), IQ1_S from 8, Q2_K from 4
+static int mmq_few_min_ncols_iq(const ggml_type type, const int cc) {
+    const bool ada_up = cc >= GGML_CUDA_CC_ADA_LOVELACE;
+    switch (type) {
+        case GGML_TYPE_IQ1_S:   return 8;
+        case GGML_TYPE_IQ1_M:   return ada_up ? 5 : 8;
+        case GGML_TYPE_IQ2_S:   return ada_up ? 5 : 8;
+        case GGML_TYPE_IQ2_XS:
+        case GGML_TYPE_IQ2_XXS:
+        case GGML_TYPE_IQ3_XXS: return ada_up ? 5 : 0;
+        case GGML_TYPE_Q2_K:    return ada_up ? 4 : 5;
+        default:                return -1;
+    }
+}
+static int mmq_few_min_ncols_tab(const ggml_type type, const int cc) {
     if (const int f = mmq_few_min_ncols_forced(type); f >= 0) { return f; }
+    if (const int iq = mmq_few_min_ncols_iq(type, cc); iq >= 0) { return iq; }
     switch (type) { // all GPUs except DGX Spark, tuned on RTX 5090; Q2_K on RTX 3090 (640 x 2560: MMVQ is faster up to 4 columns)
-        case GGML_TYPE_Q2_K:   return 5;
         case GGML_TYPE_Q3_K:   return 3;
         case GGML_TYPE_Q5_K:   return 3;
         case GGML_TYPE_MXFP4:  return 3;
@@ -1974,7 +1990,7 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
     if (cc == GGML_CUDA_CC_GB10) { // tuned on DGX Spark GB10, also for MUL_MAT_ID
         return type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_MXFP4 ? 8 : 2;
     }
-    const int min_tab = mmq_few_min_ncols_tab(type);
+    const int min_tab = mmq_few_min_ncols_tab(type, cc);
     if (has_ids) { // after MMVQ, which is faster up to its max. batch size; not for types without a tuned minimum
         return min_tab == 0 ? 0 : get_mmvq_mmid_max_batch(type, cc) + 1;
     }
