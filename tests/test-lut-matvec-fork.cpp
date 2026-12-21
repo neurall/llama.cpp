@@ -792,11 +792,13 @@ int main(int argc, char ** argv) {
     // repack pays: free room, a hot copy against cold experts, a cold copy against hot experts, equal
     ok &= lut_repack_pays(1.0, 100.0, 0.0, 0.0) && lut_repack_pays(50.0, 90e3, 2.0, 1e6) && !lut_repack_pays(1.0, 90e3, 2.0, 1e6) && !lut_repack_pays(10.0, 1e3, 1.0, 1e4)
        && !lut_repack_pays(0.0, 90e3, 0.0, 0.0);
-    // background repack: unmeasured = the first use; an idle repack thread = the first use; behind one job = once the uses paid a repack (10 ms, 100 us
-    // saved a use: the 100th use), behind 3 jobs the 300th; never for tables that save nothing
-    ok &= lut_repack_due(1, false, 0, 0, 0) && !lut_repack_due(0, false, 0, 0, 0) && lut_repack_due(1, true, 100e3, 10e6, 0) && !lut_repack_due(0, true, 100e3, 10e6, 0)
-       && !lut_repack_due(99, true, 100e3, 10e6, 1) && lut_repack_due(100, true, 100e3, 10e6, 1) && !lut_repack_due(299, true, 100e3, 10e6, 3) && lut_repack_due(300, true, 100e3, 10e6, 3)
-       && !lut_repack_due(1000000, true, 0.0, 10e6, 0) && !lut_repack_due(1000000, true, -5e3, 10e6, 1);
+    // a copy only for a measured or forced table variant: the dots (-1) and no pick (-2) keep a dot per row. The old rule gave a matrix without a pick a
+    // copy once one thread's in-cache timing had the tables quicker (MiMo 12k on PC1, 2026-12-21: the unmeasured q2_K + q3_K chains ran tables, decode -7%)
+    {
+        const bool r = !lut_copy_wanted(-2) && !lut_copy_wanted(LUT_PICK_DOTS) && lut_copy_wanted(0) && lut_copy_wanted(LUT_N_VAR - 1);
+        if (!r) { printf("lut_copy_wanted: FAILED\n"); }
+        ok &= r;
+    }
     // a copy fits under the cap and above the RAM floor: the Ergo case (cap 116715 MiB, 0.95 GiB available, floor 3.77 GiB, 10 MB copy) is refused
     {
         const size_t M = (size_t) 1 << 20, G = (size_t) 1 << 30;

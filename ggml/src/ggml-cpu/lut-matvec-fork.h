@@ -17,16 +17,13 @@
 
 #include <cstdint>
 
-// Whether a matrix gets its repacked copy now. The copy is made in the background and the calls until it is ready keep their dots, so a repack never
-// sits in a token's time. The repack thread's time is free while it has nothing to do: with no job waiting or in work, the first use is due. Behind
-// `waiting` jobs (the one in work counts) a matrix must have earned the thread's time ahead of it: uses * saved_ns >= repack_ns * waiting. (Before:
-// uses * saved_ns >= repack_ns with an idle thread too: OLMoE iq1_s, 2000 tokens, 0.13% of the rows came from tables, none for 1400 tokens.)
-// Nothing measured yet for this type and shape: the first use is due (its repack and timing are the measurement). Tables not quicker (saved_ns <= 0): never.
-static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns, double repack_ns, int waiting) {
-    if (!measured) { return uses >= 1; }
-    return saved_ns > 0 && uses >= 1 && (double) uses * saved_ns >= repack_ns * (double) waiting;
-}
-// A new copy (its table bytes plus the row snapshot the repack thread reads) fits when it stays under the cap AND RAM available now keeps the system's floor.
+// Whether a matrix gets a repacked copy and runs a table kernel at all: only for a table variant the kernel pick measured quicker than the dots (each
+// at its best thread count, the weights from RAM as in decode) or the user forced. The dots (-1) and no pick (-2: a shape the pick did not time, LLAMA_BELL_PICK=0) are
+// a dot per row. Until 2026-12-21 no pick meant "a copy once one thread's in-cache timing has the tables quicker" (a background thread made it): chains
+// the pick could not time ran the tables it had refused for their type and shape on the chains it did time (MiMo 12k on PC1: q3_K 2048x4096 measured
+// 97.6 us a layer on the dots against 138.8 on the tables at 32 threads, 165.8 against 215.8 at 8, yet the q2_K + q3_K chains' gate matrices took copies: decode -7%).
+static inline bool lut_copy_wanted(int var) { return var >= 0; }
+// A new copy (its table bytes, plus `snap` bytes a caller holds beside it) fits when it stays under the cap AND RAM available now keeps the system's floor.
 // The cap alone was half the free RAM measured once at the first copy, before the RAM pool grew: Ergo 1 card (rc_1220_kmeasure2, relgate_safe 2026-12-21)
 // took iq1_m copies at 10 MB each in decode against a "116715 MiB" cap while the pool held 211 GiB, RAM available fell 3.6 -> 0.83 GiB and the server died.
 static inline bool lut_copy_fits(size_t total, size_t need, size_t snap, size_t cap, size_t avail, size_t floor) {
