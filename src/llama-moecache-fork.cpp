@@ -26345,7 +26345,10 @@ uint64_t llama_cpu_rows_count_fork(void) { return g_cpu_rows_tab.load(); }
 // x_mib, u_mib: the token's CPU and upload work (the cache's byte counters), 0 without them.
 LLAMA_API bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib);
 bool llama_kernel_ab_feed_fork(int64_t dt_us, double x_mib, double u_mib) {
-    static const bool on = !getenv("LLAMA_BELL_AB") || atoi(getenv("LLAMA_BELL_AB")) != 0;
+    // off by default (user 2026-12-21: "i clearly told you to measure and pick kernels in server start warmup phase"): it alternated the kernels on users'
+    // tokens, so request 1 ran a table/dot mix and request 2 the winner, and greedy answers differed between requests (W10 Inkling 12k: "repeat parts at
+    // char 9"; the A/B said tables +0.74 ms/token while the warm-up pick, all threads from RAM, had them quicker). The warm-up pick is final; LLAMA_BELL_AB=1: the A/B
+    static const bool on = getenv("LLAMA_BELL_AB") && atoi(getenv("LLAMA_BELL_AB")) != 0;
     if (!on || bell_pick_forced() != -2) { return false; }
     static kernel_ab ab;
     static uint64_t rows_seen = 0, repacks0 = 0, waits0 = 0;
