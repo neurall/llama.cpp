@@ -1183,7 +1183,12 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
         for (int p = 0; p < PP_PATHS; ++p) { o.ok[p] = o.ok[p] && p == PP_LP; }
     }
     if (in.switch_on && o.ok[PP_RING] && o.ok[PP_CHAIN]) {
-        o.sw = pp_switch_pick(in.pm, in.ran_r, in.ran_s, in.sw_in);
+        // a path whose model learned from passes counts with its mean, never with the calculated time alone (rls_voi_pick: a learned estimate is never
+        // overruled): Ergo 8444 tokens (rc_1220, 2026-12-21) had the stream learned at 95.7 s, the SSD measured at 0.22 GB/s priced it at 133 s against the
+        // router's calculated 123 s, the stream was struck, and k x2 (never run, 209 s) took 127.6 s where the release's stream took 113.6
+        const double ran_r = in.ran_r > 0.0 ? in.ran_r : in.runs[PP_CHAIN] > 0 ? in.mu[PP_CHAIN] : 0.0;
+        const double ran_s = in.ran_s > 0.0 ? in.ran_s : in.runs[PP_RING]  > 0 ? in.mu[PP_RING]  : 0.0;
+        o.sw = pp_switch_pick(in.pm, ran_r, ran_s, in.sw_in);
         if (o.sw != PP_SWITCH_NONE) { o.ok[o.sw == PP_SWITCH_ROUTER_OUT ? PP_CHAIN : PP_RING] = false; }
     }
     o.pk = pp_pick(in.mu, in.var, o.ok, o.known, tonly, in.R, in.split_took);
