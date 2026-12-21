@@ -2,6 +2,8 @@
 // Class: a kernel path that takes pool scratch with no mirror spills to the device pool, outside the block pool (Inkling 2's fused depth mix and
 // loop controller took 100-1024 bytes a decode graph: "SCRATCH SHORT"). A file passes when it defines a `*_scratch_fork(` function that ggml-cuda.cu
 // calls, or is listed below with the reason it has none. Source lint, no GPU.
+// Second rule: a hidden buffer (add_scratch, upstream #34122) is no output and no source of a node, so the stream plan sees it only when
+// ggml_cuda_stream_unit_fork notes it (NemoChonk MTP, NaN, 2026-12-21). The one caller known there is allowed; another one turns this red.
 // argv[1]: another ggml-cuda directory to check (the test is shown failing on the old source).
 #include <cstdio>
 #include <cstring>
@@ -40,12 +42,13 @@ int main(int argc, char ** argv) {
     DIR * d = opendir(dir.c_str());
     if (!d) { fprintf(stderr, "cannot open %s\n", dir.c_str()); return 1; }
     const std::regex def(R"(size_t\s+(ggml_cuda_\w+_scratch_fork)\s*\()");
-    int fails = 0, files = 0;
+    int fails = 0, files = 0, hidden = 0;
     while (dirent * e = readdir(d)) {
         const std::string name = e->d_name;
         const bool src = (name.size() > 3 && name.compare(name.size() - 3, 3, ".cu") == 0) || (name.size() > 4 && name.compare(name.size() - 4, 4, ".cuh") == 0);
         if (!src) { continue; }
         const std::string s = read_file(dir + "/" + name);
+        for (size_t at = s.find("->add_scratch("); at != std::string::npos; at = s.find("->add_scratch(", at + 1)) { ++hidden; }
         if (s.find("ggml_cuda_pool_alloc") == std::string::npos) { continue; }
         ++files;
         if (allow.count(name)) { continue; }
@@ -58,5 +61,9 @@ int main(int argc, char ** argv) {
     }
     closedir(d);
     printf("%d files take pool memory, %d without a mirror\n", files, fails);
+    if (hidden != 1 || main_src.find("ggml_cuda_convert_read_fork(") == std::string::npos) {
+        fprintf(stderr, "FAIL %d callers of add_scratch (1 known: ggml_cuda_convert_add_scratch): note who writes and reads a new hidden buffer in ggml_cuda_stream_unit_fork\n", hidden);
+        ++fails;
+    }
     return fails == 0 && files > 0 ? 0 : 1;
 }
