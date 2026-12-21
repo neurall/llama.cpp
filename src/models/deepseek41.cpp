@@ -1221,8 +1221,8 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
     // again; the routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for embeddings or a draft's read-outs.
     bool ds_done = false;
     const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
-    if (!lm_win && !ubatch.embd && !cparams.embeddings_nextn &&
-            std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; }) && ds_plan(64)) {
+    // a draft's layer-input read-outs (DSpark) are taken in the ranges too: the ranges' hc means joined on the layer's card (below)
+    if (!lm_win && !ubatch.embd && !cparams.embeddings_nextn && ds_plan(64)) {
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
         std::vector<ggml_tensor *> x(NR), pre(NR, nullptr), h(NR), apre(NR), cc(NR), lg(NR), fpost(NR), fcomb(NR);
@@ -1255,6 +1255,19 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
                     x[r] = build_engram(model, x[r], ggml_cont(ctx0, ds_rows(engram_rows[e], r)), engram_keep ? ggml_cont(ctx0, ds_rows(engram_keep, r)) : nullptr, il);
                     ds_pin(ds_r[r].b);
                 }
+            }
+            // DSpark target features in ranges: each range's mean over the hc copies of its layer input, joined in token order on the layer's card (the
+            // one-card path's build_hc_mean(inpL) below)
+            if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+                std::vector<ggml_tensor *> mr(NR);
+                for (size_t r = 0; r < NR; ++r) { ds_skip(); mr[r] = build_hc_mean(x[r]); ds_pin(ds_r[r].b); }
+                ds_skip();
+                ggml_tensor * m = mr[0];
+                for (size_t r = 1; r < NR; ++r) { m = ggml_concat(ctx0, m, mr[r], 1); }
+                ds_pin(bl);
+                res->t_layer_inp[il] = m;
+                cb(res->t_layer_inp[il], "layer_inp", il);
+                ggml_build_forward_expand(gf, res->t_layer_inp[il]);
             }
 
             std::vector<ggml_tensor *> post(NR), comb(NR);

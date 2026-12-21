@@ -424,6 +424,14 @@ static inline bool llama_dsplit_may_take_call_fork(bool no_staging, bool stream_
 // (ds_plan), so the planner considers the split only where it is possible (user 2026-12-05). They were the builder's alone: Qwen4 16k with the MTP draft
 // (2026-12-12, bug-log 60) keeps recurrent state per sequence for the draft's rollback; the planner chose the split, filled the copies and streamed 8.29 GB
 // of experts to the expert card for a graph built without ranges, 3.6-3.8 s a pass against 2.6 s on one card. tests/test-split-fork.cpp
+// the recurrent state count the rule below weighs (planner and builder alike): 0 when the builder keeps the state where token ranges cannot touch it.
+// replay_joined: rollback by replay (one state plus the last ubatch's inputs) and a builder that runs its recurrent parts joined on the layer's card
+// (qwen4exp, qwen35moe); state_joined: a builder whose only per-sequence state lives in a part that always runs for all tokens on the layer's card, any
+// rollback (deepseek4 / 4.1: the attention with its compressors runs joined, only the FFN half takes ranges). DeepSeek-V4.1 with the DSpark draft
+// (2026-12-21): the planner chose the split and the builder refused it ("the context keeps recurrent state per sequence"), a pass built one-card
+static inline uint32_t llama_dsplit_rs_seq_fork(uint32_t n_rs_seq, bool rs_replay, bool replay_joined, bool state_joined) {
+    return (rs_replay && replay_joined) || state_joined ? 0 : n_rs_seq;
+}
 static inline const char * llama_dsplit_ctx_refusal_fork(uint32_t n_rs_seq, size_t n_loras, bool kv_parts) {
     if (kv_parts)      { return "the attention runs in parts on several cards (--moe attn-split)"; }   // its KV heads are on them (llama_kv_cache)
     if (n_rs_seq != 0) { return "the context keeps recurrent state per sequence"; }
