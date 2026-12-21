@@ -4510,7 +4510,8 @@ static void ggml_backend_sched_nan_check(ggml_backend_sched_t sched, int split_i
     static std::vector<uint8_t> buf;
     const auto count_bad = [&](const struct ggml_tensor * t, int64_t * first) -> int64_t {
         if ((t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16) || t->buffer == NULL || t->data == NULL || !ggml_is_contiguous(t)) { return -1; }
-        const size_t nb = ggml_nbytes(t);
+        // a gated delta net's new state follows its token rows; the state-cache fusion writes it to the cache and leaves these bytes unwritten, so only the rows count
+        const size_t nb = t->op == GGML_OP_GATED_DELTA_NET ? (size_t) ggml_nelements(t->src[2]) * ggml_type_size(t->type) : ggml_nbytes(t);
         if (nb == 0 || nb > ((size_t) 3 << 30)) { return -1; }
         buf.resize(nb);
         ggml_backend_tensor_get(t, buf.data(), 0, nb);
