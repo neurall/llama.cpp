@@ -4806,11 +4806,25 @@ static void ggml_backend_sched_pf_verify(ggml_backend_sched_t sched, int split_i
 // (llama_context::decode: no state moved, a DeepSeek V4 cache gives back its cells without a snapshot)
 static thread_local int g_sched_gpu_ran_fork = 0;
 GGML_FORK_API int ggml_backend_sched_gpu_ran_fork(void) { return g_sched_gpu_ran_fork; }
+// fork: the splits of the running compute, on any device, that wrote into a tensor outside the graph (a cache's or a recurrent state's cells: a node that
+// is a view of a leaf with its own data); counted only while no GPU split ran, as a call taken back as never run needs that count at 0
+static thread_local int g_sched_state_ran_fork = 0;
+GGML_FORK_API int ggml_backend_sched_state_ran_fork(void) { return g_sched_state_ran_fork; }
+static bool ggml_sched_split_writes_state_fork(const struct ggml_cgraph * g) {
+    for (int i = 0; i < g->n_nodes; ++i) {
+        const ggml_tensor * n = g->nodes[i];
+        if (!n->view_src || n->view_src->op != GGML_OP_NONE) { continue; }
+        if (n->op == GGML_OP_VIEW || n->op == GGML_OP_RESHAPE || n->op == GGML_OP_PERMUTE || n->op == GGML_OP_TRANSPOSE) { continue; }
+        return true;
+    }
+    return false;
+}
 
 static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
     GGML_ASSERT(sched);
     ggml_backend_nvtx_init();
     g_sched_gpu_ran_fork = 0;
+    g_sched_state_ran_fork = 0;
     struct ggml_backend_sched_split * splits = sched->splits;
     g_in_done.clear();   // a new graph: its user inputs are copied again, once per card (ggml_backend_sched_copy_input)
     sched->prev_waited = 0;
@@ -5983,6 +5997,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             } else {
                 NVTX_PUSH("LAUNCH graph_compute_async"); { const int64_t tl0 = ggml_time_us(); ec = ggml_backend_graph_compute_async(split_backend, &split->graph); g_sched_tl_fork += ggml_time_us() - tl0; } NVTX_POP();
             }
+            if (ec == GGML_STATUS_SUCCESS && g_sched_gpu_ran_fork == 0 && ggml_sched_split_writes_state_fork(&split->graph)) { g_sched_state_ran_fork++; }
             if (ec == GGML_STATUS_SUCCESS && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) { g_sched_gpu_ran_fork++; }
             if (bells && ec != GGML_STATUS_SUCCESS) {
                 // fork: the launch failed: the bells behind the point where it stopped never ring. What it had launched ends first (the bell thread serves
@@ -6112,6 +6127,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 if (ec != GGML_STATUS_SUCCESS) {
                     return ec;
                 }
+                if (g_sched_gpu_ran_fork == 0 && ggml_sched_split_writes_state_fork(&gv)) { g_sched_state_ran_fork++; }
                 if (ggml_backend_dev_type(ggml_backend_get_device(split_backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) { g_sched_gpu_ran_fork++; }
 
                 // TODO: pass backend to the callback, then the user can decide if they want to synchronize
