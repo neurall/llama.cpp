@@ -500,6 +500,10 @@ int main(int argc, char ** argv) {
         printf("%d tests failed\n", n_failed);
         return 1;
     }
+    {   // kvx_fill_ms: room for two blocks takes the two hottest missing experts, a block that does not fit ends it, no room saves nothing
+        std::vector<kvx_blk> b = { { 0.1, 100, 10 }, { 0.5, 100, 10 }, { 0.3, 100, 10 } };   // a miss: 1 ms
+        if (std::fabs(kvx_fill_ms(b, 250) - 0.8) > 1e-9 || kvx_fill_ms(b, 50) != 0.0 || std::fabs(kvx_fill_ms(b, 1e9) - 0.9) > 1e-9) { printf("FAIL kvx_fill_ms\n"); return 1; }
+    }
     printf("All tests passed (seed %lu, %ld iterations)\n", g_seed, g_iters);
     return 0;
 }

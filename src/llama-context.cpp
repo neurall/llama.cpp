@@ -2019,6 +2019,8 @@ void llama_context::draft_area_shrink_fork() {
 // fork: the draft is gone for good (the server unloaded it: it did not pay). The target stops making the rows a draft reads, and the start of each card's pool
 // (the draft's weights, those rows, its graphs) goes back to the experts: the blocks return at the next release and the refill at the next answer's start fills
 // them with the hottest experts not cached. Call it after the draft's context and model are freed: nothing may read or write that range any more
+double llama_moe_cache_draft_price_ms_fork(size_t * bytes);   // src/llama-moecache-fork.cpp (no header edit)
+LLAMA_API double llama_draft_price_ms_fork(size_t * bytes) { return llama_moe_cache_draft_price_ms_fork(bytes); }
 LLAMA_API void llama_draft_unload_fork(llama_context * ctx) {
     if (ctx) { ctx->draft_unload_fork(); }
 }

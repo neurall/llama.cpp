@@ -4264,17 +4264,25 @@ private:
     }
     void spec_unload_fork() {
         if (!spec_unload_can_fork()) { return; }
+        double llama_draft_price_ms_fork(size_t * bytes);   // src/llama-context.cpp
+        size_t bytes = 0;
+        const double price = llama_draft_price_ms_fork(&bytes);   // ms a round the experts would save in the draft's VRAM
         const server_slot * lost = nullptr;
         for (const auto & slot : slots) {
             if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
-            const int p = slot.spec_win_mtp.pays();
+            const auto & sw = slot.spec_win_mtp;
+            const int p = sw.pays(price * 1e3);
+            if (slot.stats.n_gen > 0 && sw.cw[1] > 1e-9) {
+                SRV_WRN("draft check: a round without drafts %.1f ms, %.1f ms of it for the experts the draft's %.2f GiB keep off the cards: the draft %s\n", sw.cost[1] / sw.cw[1] / 1e3, price,
+                        bytes / 1073741824.0, p > 0 ? "pays" : p < 0 ? "does not pay" : "is not judged yet");
+            }
             if (p > 0) { return; }
             if (p < 0) { lost = &slot; }
         }
         if (!lost) { return; }
         const auto & w = lost->spec_win_mtp;
-        SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms, with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
-                w.cost[1] / w.cw[1] / 1e3, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
+        SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
+                w.cost[1] / w.cw[1] / 1e3, price, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
         const int64_t t0 = ggml_time_us();
         llama_synchronize(ctx_tgt);
         llama_synchronize(ctx_dft);

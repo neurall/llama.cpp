@@ -526,11 +526,11 @@ struct spec_window_fork {
     }
     // does drafting pay by the rounds measured so far (user 2026-12-21: a draft is on or off: measured once against no draft, unloaded once when it does not
     // pay)? 1: the best drafting window gives more tokens per time than the 1-row round, -1: none does, 0: not known (the 1-row round, or the 2-row round past
-    // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round here still carries the loaded draft's own work and none of the
-    // VRAM an unload gives the experts, so -1 is on the safe side
-    int pays() const {
+    // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round was timed with the draft's VRAM taken:
+    // save_us is what a round would gain with the experts back in it (llama_draft_price_ms_fork), at most half the round is believed
+    int pays(double save_us = 0.0) const {
         if (cw[1] <= 1e-9 || n_off[1] == 0) { return 0; }
-        const double r1 = cw[1] / cost[1];
+        const double c1 = cost[1] / cw[1], r1 = 1.0 / std::max(0.5 * c1, c1 - std::max(0.0, save_us));
         double t = 1.0, p = 1.0;
         for (int k = 1; k < T_MAX && n_off[k] > 0; ++k) {   // by every round of the process: a trial of 3 rounds after 90 without drafts says little alone
             p *= (double) n_acc[k] / n_off[k];

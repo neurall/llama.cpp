@@ -27322,7 +27322,8 @@ LLAMA_API size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cell
 // mapped from the SSD at its rate when slower). Returns the link rate the misses go over (GB/s, the slowest), 0 = no cache.
 // shortcut: all cards' blocks in one list, each card's KV takes from its own; the coldest are about as cold on both (PC1: 51 and 47 evicted). Split when a card differs.
 // shortcut: glob_count counts a prompt batch once per expert, a decode step per token; the share is the heat of both.
-double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) {
+// missing: the experts that are not on a card instead (what llama_moe_cache_fill_ms_fork prices)
+static double kv_blocks(std::vector<kvx_blk> & out, bool * prior, bool missing) {
     out.clear();
     if (prior) { *prior = false; }
     moe_cache * mc = g_cache;
@@ -27343,7 +27344,7 @@ double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) 
         if (sum <= 0.0 && prior) { *prior = true; }
         ggml_backend_buffer_type_t pinned = ggml_backend_dev_host_buffer_type(mc->link_dev[l.link]);
         for (size_t e = 0; e < l.expert_slot.size(); ++e) {
-            if (l.expert_slot[e] < 0) { continue; }
+            if ((l.expert_slot[e] < 0) != missing) { continue; }
             const double p  = sum > 0.0 && e < l.glob_count.size() ? k * (double) l.glob_count[e] / sum : k / (double) n_exp;
             const double mb = ssd > 0.0 ? pp_mapped_expert_bytes(l, pinned, (int64_t) e) : 0.0;
             const double us = std::max(eb / (gbs * 1e3), ssd > 0.0 ? mb / (ssd * 1e3) : 0.0);
@@ -27351,4 +27352,17 @@ double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) 
         }
     }
     return slow;
+}
+double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) { return kv_blocks(out, prior, false); }
+// what a decode step would save (ms) if the draft's part of the pool held the hottest experts that are not on a card now: the price of keeping the draft loaded
+// (user 2026-12-21: "we need to be sure if and when to evict 9g of moes as price is heavy"). *bytes: that part. 0: no pool, no draft in it, or no uses counted yet
+// shortcut: misses one after another over their link; cards that load at the same time make it cheaper, a miss computed on the CPU may cost more
+double llama_moe_cache_draft_price_ms_fork(size_t * bytes) {
+    size_t area = 0;
+    if (g_cache) { for (const auto & a : g_cache->alias) { area += a.draft_c; } }
+    if (bytes) { *bytes = area; }
+    std::vector<kvx_blk> blk;
+    bool prior = false;
+    if (area == 0 || kv_blocks(blk, &prior, true) <= 0.0 || prior) { return 0.0; }
+    return kvx_fill_ms(blk, (double) area);
 }

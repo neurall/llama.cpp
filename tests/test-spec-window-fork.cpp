@@ -350,6 +350,9 @@ int main() {
             spec_window_fork b; run_world(b, cheap, bad,  400, sd); assert(b.pays() == -1);
             spec_window_fork c; run_world(c, dear,  good, 400, sd); assert(c.pays() == -1);
             spec_window_fork d; run_world(d, cheap, bad,    3, sd); assert(d.pays() == 0);
+            // the VRAM's price: a draft that wins a little (2.5 tokens in 100 ms against 1 in 50 ms) pays at no price, not when the experts would save 20 ms a round (break-even is about 11)
+            const double mid[7] = { 0, 50000, 75000, 100000, 125000, 150000, 175000 };
+            spec_window_fork e; run_world(e, mid, good, 400, sd); assert(e.pays() == 1 && e.pays(1000.0) == 1 && e.pays(20000.0) != 1);
         }
     }
     return 0;

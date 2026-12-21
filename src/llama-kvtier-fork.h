@@ -174,6 +174,18 @@ static inline size_t kvx_miss_ms(std::vector<kvx_blk> & blk, double evict, doubl
     }
     return n;
 }
+// The other way round: `room` bytes come back to the cache and the hottest experts that are not on a card fill them. The time a decode step saves (ms): each
+// asked p per token and missed. blk: the experts not cached; it is left sorted hottest first
+static inline double kvx_fill_ms(std::vector<kvx_blk> & blk, double room) {
+    std::sort(blk.begin(), blk.end(), [](const kvx_blk & a, const kvx_blk & b) { return a.p > b.p; });
+    double ms = 0.0;
+    for (const kvx_blk & b : blk) {
+        if (b.bytes > room) { break; }
+        room -= b.bytes;
+        ms += std::min(1.0, b.p) * b.bytes * b.us_b / 1e3;
+    }
+    return ms;
+}
 // One layer's attention at c cells from n timed points C[0..n) (times t): linear between them, past the last the last segment's slope (the quadratic through
 // 2k/8k/32k fell past 32k on Qwen3.8: 7.1 ms at 256k for 8.4 at 32k), never below 0.
 static inline double kvx_att_at(const double * C, const double * t, int n, double c) {
