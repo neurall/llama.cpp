@@ -1909,16 +1909,30 @@ static int mmq_few_min_ncols_forced(const ggml_type type) {
 // why: the few-row decoders pay a flat decode cost per call (3090: 6.2-7.8 us at 2-8 columns) while MMVQ's cost grows per column, and grows slower on more SMs
 // (3090 82 SMs, 4060 24): a hardware-bound loss, so the minimum belongs to a start-up measurement at the model's real shapes (640 x 2560 fits in L2)
 // RTX 4060 Laptop (AD107): from 5 columns (IQ1_M 8.8 against 7.9, IQ2_XXS 8.8 against 8.4; at 8 columns 13.4 against 7.3), IQ1_S from 8, Q2_K from 4
+// Only the two cards that were timed get a minimum: the crossover moves with the SM count, so a card nobody timed (an RTX 4090 has 128 SMs, the
+// 4060 24) keeps MMVQ and MMQ for these types until it is timed or the load-time measurement exists. The SM count of the cards of one compute
+// capability, 0 when they differ (no measured minimum fits both)
+static int mmq_few_nsm_of(const int cc) {
+    const auto & info = ggml_cuda_info();
+    int nsm = 0;
+    for (int i = 0; i < info.device_count; ++i) {
+        if (info.devices[i].cc != cc) { continue; }
+        if (nsm != 0 && info.devices[i].nsm != nsm) { return 0; }
+        nsm = info.devices[i].nsm;
+    }
+    return nsm;
+}
 static int mmq_few_min_ncols_iq(const ggml_type type, const int cc) {
-    const bool ada_up = cc >= GGML_CUDA_CC_ADA_LOVELACE;
+    const int nsm = mmq_few_nsm_of(cc);
+    const bool rtx3090 = cc == GGML_CUDA_CC_AMPERE_GA10X && nsm == 82, rtx4060 = cc == GGML_CUDA_CC_ADA_LOVELACE && nsm == 24;
     switch (type) {
-        case GGML_TYPE_IQ1_S:   return 8;
-        case GGML_TYPE_IQ1_M:   return ada_up ? 5 : 8;
-        case GGML_TYPE_IQ2_S:   return ada_up ? 5 : 8;
+        case GGML_TYPE_IQ1_S:   return rtx3090 || rtx4060 ? 8 : 0;
+        case GGML_TYPE_IQ1_M:
+        case GGML_TYPE_IQ2_S:   return rtx4060 ? 5 : rtx3090 ? 8 : 0;
         case GGML_TYPE_IQ2_XS:
         case GGML_TYPE_IQ2_XXS:
-        case GGML_TYPE_IQ3_XXS: return ada_up ? 5 : 0;
-        case GGML_TYPE_Q2_K:    return ada_up ? 4 : 5;
+        case GGML_TYPE_IQ3_XXS: return rtx4060 ? 5 : 0;
+        case GGML_TYPE_Q2_K:    return rtx4060 ? 4 : rtx3090 ? 5 : 0;
         default:                return -1;
     }
 }
