@@ -3770,6 +3770,13 @@ const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, con
     return scratch->data;
 }
 
+const ggml_tensor * ggml_cuda_convert_read_fork(const ggml_tensor * node) {
+    if ((node->op != GGML_OP_MUL_MAT && node->op != GGML_OP_MUL_MAT_ID) || !ggml_is_quantized(node->src[0]->type)) {
+        return nullptr;
+    }
+    return ggml_cuda_convert_scratch(ggml_cuda_convert_producer(node->src[1]));
+}
+
 // A fused kernel at node j can write the dst of later nodes (bias, GLU, shared expert) while it reads src1.
 // Keep the scratch alive over the nodes that depend on j, so those dsts do not overlap it.
 static int ggml_cuda_convert_chain_end(const ggml_cgraph * cgraph, int j) {

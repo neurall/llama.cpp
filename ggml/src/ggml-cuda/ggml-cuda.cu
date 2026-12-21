@@ -5054,6 +5054,14 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
             }
             u.reads.push_back({ (uintptr_t) s->data, (uintptr_t) s->data + ggml_nbytes(s) });
         }
+        // [TAG_CONVERT_SCRATCH] a norm's launch also writes a q8_1 copy of its output and the matvecs read that copy: no output and no src of any node.
+        // Left out, a launch beside them had its output in the copy's memory: NemoChonk's shared expert, NaN with MTP (2026-12-21, test-streams-cuda-fork)
+        if (const ggml_tensor * s = ggml_cuda_convert_scratch(t); s && s->data) {
+            u.writes.push_back({ (uintptr_t) s->data, (uintptr_t) s->data + ggml_nbytes(s) });
+        }
+        if (const ggml_tensor * s = ggml_cuda_convert_read_fork(t); s && s->data) {
+            u.reads.push_back({ (uintptr_t) s->data, (uintptr_t) s->data + ggml_nbytes(s) });
+        }
         const float mem_us = (float) (bytes / 836e3);
         u.cost += 1.5f + mem_us;   // microseconds: a kernel's own latency, and the bytes it moves at a card's 836 GB/s
         u.fills = u.fills || mem_us > 1.5f;   // bound by the bus, not by its launch: it takes every SM for several waves and its end depends on what runs beside it
