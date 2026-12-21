@@ -2026,6 +2026,7 @@ LLAMA_API void llama_draft_unload_fork(llama_context * ctx) {
 }
 void llama_context::draft_unload_fork() {
     synchronize();
+    g_draft_w_ref.clear();
     {
         std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
         for (llama_context * o : g_live_ctx) { GGML_ASSERT(!(o != this && o->get_cparams().ctx_other == this) && "the draft's context must be freed before its pool area"); }
@@ -4837,6 +4838,28 @@ bool llama_context::h_nextn_dev_alloc() {
 
 // fork: the draft model's weights take the start of each card's pool (user 2026-10-27, 2026-12-21: "no vram outside pool"), in front of the h_nextn rows and the
 // draft's graphs. They came off the card before the pool was sized (llama_model_dev_weights_out_fork). No room there: host memory, the draft then runs them from RAM
+// --moe verify (debug): the placed weights are read back at the start of the first calls and compared with their file bytes; the first difference names the tensor
+static std::vector<llama_dev_weight_fork> g_draft_w_ref;
+static void draft_weights_check(const char * where, int n_tokens) {
+    static int n_calls = 0;
+    if (g_draft_w_ref.empty() || n_calls >= 60) { return; }
+    n_calls++;
+    std::vector<uint8_t> now;
+    int n_bad = 0;
+    for (const auto & w : g_draft_w_ref) {
+        now.resize(w.data.size());
+        ggml_backend_tensor_get(w.t, now.data(), 0, now.size());
+        if (memcmp(now.data(), w.data.data(), now.size()) == 0) { continue; }
+        size_t lo = 0, hi = now.size();
+        while (now[lo] == w.data[lo]) { lo++; }
+        while (now[hi - 1] == w.data[hi - 1]) { hi--; }
+        if (n_bad++ < 4) {
+            LLAMA_LOG_ERROR("draft weights check: call %d (%s, %d tokens): %s %s differs in [%zu, %zu) of %zu bytes, pool offset %.1f MiB\n", n_calls, where, n_tokens, w.t->name,
+                    ggml_type_name(w.t->type), lo, hi, now.size(), ((char *) w.t->data - (char *) ggml_backend_buffer_get_base(w.t->buffer) + lo) / 1048576.0);
+        }
+    }
+    LLAMA_LOG_WARN("draft weights check: call %d (%s, %d tokens): %d of %zu tensors differ\n", n_calls, where, n_tokens, n_bad, g_draft_w_ref.size());
+}
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
     std::map<ggml_backend_dev_t, std::vector<llama_dev_weight_fork *>> by;
     for (auto & w : ws) { by[w.dev].push_back(&w); }
@@ -4871,6 +4894,8 @@ static void draft_weights_place(const llama_model & draft, std::vector<llama_dev
             const ggml_status st = ggml_backend_tensor_alloc(buf, v[i]->t, (char *) ggml_backend_buffer_get_base(buf) + off[i]);
             GGML_ASSERT(st == GGML_STATUS_SUCCESS);
             ggml_backend_tensor_set(v[i]->t, v[i]->data.data(), 0, v[i]->data.size());
+            static const bool verify = moe_opt("verify") && atoi(moe_opt("verify")) != 0;
+            if (verify) { g_draft_w_ref.push_back(std::move(*v[i])); }
             std::vector<uint8_t>().swap(v[i]->data);
         }
         LLAMA_LOG_WARN("%s: the draft's weights (%zu tensors, %.1f MiB) on %s sit %s: %.0f ms\n", __func__, v.size(), W / 1048576.0, ggml_backend_dev_name(dev), where,
@@ -6549,6 +6574,7 @@ static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, d
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+    if (!g_draft_w_ref.empty()) { synchronize(); draft_weights_check(cparams.ctx_other ? "draft" : "target", (int) batch_inp.n_tokens); }
     llama_force_window_call_fork((int64_t) batch_inp.tokens.size());   // --moe force-from/force-len: the call the forced options are weighed against
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
     { size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched); if (cparams.moe_cache) { llama_moe_cache_bell_room_fork(sched.get()); } }   // bells short of memory: the RAM pool gives room, graphs drained first (bug-log 37)
