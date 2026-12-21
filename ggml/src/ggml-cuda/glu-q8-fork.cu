@@ -80,11 +80,16 @@ int ggml_cuda_try_unary_mul_q8_fork(ggml_backend_cuda_context & ctx, const ggml_
     const auto rows_1 = [](const ggml_tensor * t) {
         return t->nb[0] == sizeof(float) && t->nb[2] == t->ne[1] * t->nb[1] && t->nb[3] == t->ne[2] * t->nb[2];
     };
-    // the matvec reads the MUL as flat rows of ne[0]*ne[1] (a 3D MUL reshaped to 2D behind it): the q8_1 slot is looked up on that view
+    // the q8_1 slot is looked up on the rows the reading matvec takes: a 3D MUL reshaped to 2D behind it is read as rows of ne[0]*ne[1] (one token
+    // in decode: [head, n_head, 1], so the shape alone does not tell), the row length its src1 has
     ggml_tensor flat = *mul;
-    if (mul->ne[2] > 1 || mul->ne[3] > 1) {
-        flat.ne[0] = mul->ne[0] * mul->ne[1]; flat.ne[1] = mul->ne[2] * mul->ne[3]; flat.ne[2] = flat.ne[3] = 1;
-        flat.nb[1] = flat.ne[0] * sizeof(float); flat.nb[2] = flat.nb[3] = flat.nb[1] * flat.ne[1];
+    for (int k = i + 2; k < cgraph->n_nodes && k <= i + 64; ++k) {
+        const ggml_tensor * b = cgraph->nodes[k]->op == GGML_OP_MUL_MAT ? cgraph->nodes[k]->src[1] : nullptr;
+        if (b && b->data == mul->data && ggml_nbytes(b) == ggml_nbytes(mul) && b->ne[0] != mul->ne[0] && b->ne[0] % mul->ne[0] == 0) {
+            flat.ne[0] = b->ne[0]; flat.ne[1] = ggml_nelements(mul) / b->ne[0]; flat.ne[2] = flat.ne[3] = 1;
+            flat.nb[1] = flat.ne[0] * sizeof(float); flat.nb[2] = flat.nb[3] = flat.nb[1] * flat.ne[1];
+            break;
+        }
     }
     const int64_t nc = flat.ne[0], n = x->ne[0];
     if (x->type != GGML_TYPE_F32 || g->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 || !ggml_is_contiguous(mul) ||
