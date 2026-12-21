@@ -26,6 +26,12 @@ static inline bool lut_repack_due(uint64_t uses, bool measured, double saved_ns,
     if (!measured) { return uses >= 1; }
     return saved_ns > 0 && uses >= 1 && (double) uses * saved_ns >= repack_ns * (double) waiting;
 }
+// A new copy (its table bytes plus the row snapshot the repack thread reads) fits when it stays under the cap AND RAM available now keeps the system's floor.
+// The cap alone was half the free RAM measured once at the first copy, before the RAM pool grew: Ergo 1 card (rc_1220_kmeasure2, relgate_safe 2026-12-21)
+// took iq1_m copies at 10 MB each in decode against a "116715 MiB" cap while the pool held 211 GiB, RAM available fell 3.6 -> 0.83 GiB and the server died.
+static inline bool lut_copy_fits(size_t total, size_t need, size_t snap, size_t cap, size_t avail, size_t floor) {
+    return total + need <= cap && avail >= need + snap + floor;
+}
 
 // ---- kernel pick per machine + type + shape: measured where a measurement exists, estimated until then ----
 // Variants of a table kernel: index = 2 * (0: 32, 1: 64, 2: 128 rows a call) + (1: prefetch of the next block's codes). LUT_PICK_DOTS: a dot per row.

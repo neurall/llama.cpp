@@ -797,6 +797,14 @@ int main(int argc, char ** argv) {
     ok &= lut_repack_due(1, false, 0, 0, 0) && !lut_repack_due(0, false, 0, 0, 0) && lut_repack_due(1, true, 100e3, 10e6, 0) && !lut_repack_due(0, true, 100e3, 10e6, 0)
        && !lut_repack_due(99, true, 100e3, 10e6, 1) && lut_repack_due(100, true, 100e3, 10e6, 1) && !lut_repack_due(299, true, 100e3, 10e6, 3) && lut_repack_due(300, true, 100e3, 10e6, 3)
        && !lut_repack_due(1000000, true, 0.0, 10e6, 0) && !lut_repack_due(1000000, true, -5e3, 10e6, 1);
+    // a copy fits under the cap and above the RAM floor: the Ergo case (cap 116715 MiB, 0.95 GiB available, floor 3.77 GiB, 10 MB copy) is refused
+    {
+        const size_t M = (size_t) 1 << 20, G = (size_t) 1 << 30;
+        ok &= lut_copy_fits(0, 10 * M, 20 * M, 116715 * M, 8 * G, 3 * G) && !lut_copy_fits(0, 10 * M, 20 * M, 116715 * M, (size_t) (0.95 * G), (size_t) (3.77 * G))
+           && !lut_copy_fits(116710 * M, 10 * M, 20 * M, 116715 * M, 100 * G, 3 * G) && !lut_copy_fits(0, 10 * M, 20 * M, 116715 * M, 3 * G + 29 * M, 3 * G)
+           && lut_copy_fits(0, 10 * M, 20 * M, 116715 * M, 3 * G + 30 * M, 3 * G);
+        if (!ok) { printf("lut_copy_fits: FAILED\n"); }
+    }
     ok &= same_repack<block_iq1_s, lut1_block>("IQ1_S", lut1_repack, lut1_repack_fast) && same_repack<block_iq3_s, lut3_block>("IQ3_S", lut3_repack, lut3_repack_fast)
        && same_repack<block_iq1_m, lut1m_block>("IQ1_M", lut1m_repack, lut1m_repack_fast);   // the codebook types: per config in CHK_BODY below
     {   // kernel pick: the estimate must pick the measured winner (tables against dots) in every recorded case; the variant it names must lie inside

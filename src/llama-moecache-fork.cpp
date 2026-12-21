@@ -25644,8 +25644,10 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     if (count) { c.uses++; }   // count false: another thread of the same op counts this use (the CPU backend's rows hook)
     bell_lut_meas & m = S.meas[std::make_tuple((int) t->type, n_in, n_rows)];
     if (m.state == 1 || !lut_repack_due(c.uses, m.state == 2, var >= 0 ? pick_saved_ns : m.saved_ns, m.repack_ns, (int) S.jobs.size() + S.busy)) { return nullptr; }
-    if (S.total + need > cap) {
-        if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies reached their cap of %zu MiB (LLAMA_BELL_LUT_MB, else half the free RAM), further experts keep their dots\n", cap >> 20); }
+    const size_t snap = (size_t) n_rows * w_row, avail = ram_avail_bytes(), floor = ram_floor_bytes();   // a /proc read, only on the path that queues a copy
+    if (!lut_copy_fits(S.total, need, snap, cap, avail, floor)) {
+        if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies stop at %zu MiB: cap %zu MiB (LLAMA_BELL_LUT_MB, else half the free RAM at the first copy), RAM available %.2f GiB, floor %.2f GiB; further experts keep their dots\n",
+                                         S.total >> 20, cap >> 20, avail / 1073741824.0, floor / 1073741824.0); }
         g_bell_lut_full.store(true, std::memory_order_release);
         return nullptr;
     }
