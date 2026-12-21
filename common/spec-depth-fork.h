@@ -398,7 +398,7 @@ struct spec_window_fork {
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
             // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
             // without drafts). Under one round's weight a size counts as not measured: best() measures the 1-row round again
-            for (int t = 1; t <= T_MAX; ++t) { const double d = decay_of(agree[t]); cost[t] *= d; cw[t] *= d; }
+            for (int t = 1; t <= T_MAX; ++t) { const double d = decay_of(agree[t]); cost[t] *= d; cw[t] *= d; if (t == 1) { own1 *= d; } }
             streak = cur_t == prev_t ? streak + 1 : 1;
             prev_t = cur_t;
             seen[cur_t]++;
@@ -411,15 +411,20 @@ struct spec_window_fork {
                     const double old = had ? cost[cur_t] / cw[cur_t] : 0.0;
                     agree[cur_t] = had && std::fabs(dt - old) <= AGREE * old ? std::min(agree[cur_t] + 1, 2) : 0;
                     cost[cur_t] = 0.0; cw[cur_t] = 0.0;
+                    if (cur_t == 1) { own1 = 0.0; }
                 }
+                if (cur_t == 1) { own1 += std::min(own, dt); }
                 cost[cur_t] += dt;
                 cw  [cur_t] += 1.0;
             }
         } else {
             prev_t = 0; streak = 0;   // no round ended here (a pause, a slot without tokens): the next one starts a new run of rounds
         }
-        t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1;
+        t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1; own = 0.0;
     }
+    // the draft computes the tokens a round kept, in a round without drafts too: that time (us) ends with the draft (pays)
+    double own = 0.0, own1 = 0.0;   // of the round that runs; summed over the 1-row rounds, weighed as cost[1]
+    double own_us() const { return cw[1] > 1e-9 ? own1 / cw[1] : 0.0; }
     void begin() { t0 = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round
 
     // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
@@ -526,11 +531,13 @@ struct spec_window_fork {
     }
     // does drafting pay by the rounds measured so far (user 2026-12-21: a draft is on or off: measured once against no draft, unloaded once when it does not
     // pay)? 1: the best drafting window gives more tokens per time than the 1-row round, -1: none does, 0: not known (the 1-row round, or the 2-row round past
-    // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round was timed with the draft's VRAM taken:
+    // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round was timed with the draft's VRAM taken and its own call in it
+    // (W10 Nano 2026-12-22: 52.8 ms, 11.5 of them that call, against 36-40 without the draft):
     // save_us is what a round would gain with the experts back in it (llama_draft_price_ms_fork), at most half the round is believed
+    double base_us(double save_us) const { const double c1 = cost[1] / cw[1]; return std::max(0.5 * c1, c1 - own_us() - std::max(0.0, save_us)); }   // a round once the draft is gone; needs a timed 1-row round
     int pays(double save_us = 0.0) const {
         if (cw[1] <= 1e-9 || n_off[1] == 0) { return 0; }
-        const double c1 = cost[1] / cw[1], r1 = 1.0 / std::max(0.5 * c1, c1 - std::max(0.0, save_us));
+        const double r1 = 1.0 / base_us(save_us);
         double t = 1.0, p = 1.0;
         for (int k = 1; k < T_MAX && n_off[k] > 0; ++k) {   // by every round of the process: a trial of 3 rounds after 90 without drafts says little alone
             p *= (double) n_acc[k] / n_off[k];

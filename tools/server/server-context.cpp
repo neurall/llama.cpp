@@ -4275,8 +4275,8 @@ private:
             static double said = -1.0;   // the idle loop asks again and again: said once per state of the measurement
             if (sw.cw[1] > 1e-9 && sw.cost[1] + sw.cost[2] != said) {
                 said = sw.cost[1] + sw.cost[2];
-                SRV_WRN("draft check: a round without drafts %.1f ms, %.1f ms of it for the experts the draft's %.2f GiB keep off the cards: the draft %s\n", sw.cost[1] / sw.cw[1] / 1e3, price,
-                        bytes / 1073741824.0, p > 0 ? "pays" : p < 0 ? "does not pay" : "is not judged yet");
+                SRV_WRN("draft check: a round without drafts %.1f ms, %.1f ms of it the draft's own call, %.1f ms for the experts its %.2f GiB keep off the cards: %.1f ms once it is gone: the draft %s\n",
+                        sw.cost[1] / sw.cw[1] / 1e3, sw.own_us() / 1e3, price, bytes / 1073741824.0, sw.base_us(price * 1e3) / 1e3, p > 0 ? "pays" : p < 0 ? "does not pay" : "is not judged yet");
             }
             if (p > 0) { return; }
             if (p < 0) { lost = &slot; }
@@ -5896,7 +5896,9 @@ private:
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
                 GGML_EV_SCOPE(GGML_EV_SERVER, "spec process");   // dev
+                const int64_t t0 = ggml_time_us();
                 ok = common_speculative_process(spec.get(), batch.view);
+                for (auto & slot : slots) { slot.spec_win_mtp.own += (double) (ggml_time_us() - t0); }
             });
             g_spec_rt.mark(spec_round_time_fork::CATCHUP);
 

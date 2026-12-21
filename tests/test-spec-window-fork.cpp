@@ -345,6 +345,12 @@ int main() {
         const double cheap[7] = { 0, 50000, 60000, 70000, 80000, 90000, 100000 }, dear[7] = { 0, 50000, 110000, 170000, 230000, 290000, 350000 };
         const double good[6] = { 0, 0.85, 0.8, 0.75, 0.7, 0.65 }, bad[6] = { 0, 0.08, 0.05, 0.05, 0.05, 0.05 };
         spec_window_fork none; assert(none.pays() == 0);
+        {   // 1-row rounds of 50 ms with 11 ms of the draft's own call in each; a round of 2 rows does not count into it
+            spec_window_fork o; o.begin(); int64_t t = 1000000; int n = 0;
+            o.round(t, n);
+            for (int i = 0; i < 40; ++i) { const int rows = i % 8 == 7 ? 2 : 1; o.cur_t = rows; o.own += rows == 1 ? 11000.0 : 40000.0; t += 50000; n += 1; o.round(t, n); }
+            assert(std::fabs(o.own_us() - 11000.0) < 1.0 && std::fabs(o.base_us(0.0) - 39000.0) < 1.0);
+        }
         for (unsigned sd = 200; sd < 220; ++sd) {
             spec_window_fork a; run_world(a, cheap, good, 400, sd); assert(a.pays() == 1);
             spec_window_fork b; run_world(b, cheap, bad,  400, sd); assert(b.pays() == -1);
@@ -353,6 +359,8 @@ int main() {
             // the VRAM's price: a draft that wins a little (2.5 tokens in 100 ms against 1 in 50 ms) pays at no price, not when the experts would save 20 ms a round (break-even is about 11)
             const double mid[7] = { 0, 50000, 75000, 100000, 125000, 150000, 175000 };
             spec_window_fork e; run_world(e, mid, good, 400, sd); assert(e.pays() == 1 && e.pays(1000.0) == 1 && e.pays(20000.0) != 1);
+            // the draft's own call in the 1-row round counts the same way as the experts' part
+            spec_window_fork f = e; f.own1 = 20000.0 * f.cw[1]; assert(f.pays() != 1 && std::fabs(f.base_us(0.0) - (f.cost[1] / f.cw[1] - 20000.0)) < 1.0);
         }
     }
     return 0;
