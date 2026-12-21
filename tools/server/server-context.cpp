@@ -4272,7 +4272,9 @@ private:
             if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
             const auto & sw = slot.spec_win_mtp;
             const int p = sw.pays(price * 1e3);
-            if (slot.stats.n_gen > 0 && sw.cw[1] > 1e-9) {
+            static double said = -1.0;   // the idle loop asks again and again: said once per state of the measurement
+            if (sw.cw[1] > 1e-9 && sw.cost[1] + sw.cost[2] != said) {
+                said = sw.cost[1] + sw.cost[2];
                 SRV_WRN("draft check: a round without drafts %.1f ms, %.1f ms of it for the experts the draft's %.2f GiB keep off the cards: the draft %s\n", sw.cost[1] / sw.cw[1] / 1e3, price,
                         bytes / 1073741824.0, p > 0 ? "pays" : p < 0 ? "does not pay" : "is not judged yet");
             }
