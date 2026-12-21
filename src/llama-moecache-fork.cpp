@@ -15114,10 +15114,6 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     g_vram.push_back(d);
                 }
                 for (auto * b : ubufs) { ggml_backend_buffer_clear(b, 0); }
-                if (poison_on() && !split) {   // expert blocks are 5 until an upload lands; the read-past tail stays 0
-                    moe_cache::alias_pool tmp; tmp.buf = pbuf;
-                    pool_fill(tmp, 0, total - 4096, 5);
-                }
                 if (poison_on()) { ggml_sched_set_nan_hook_fork(pool_dump_all); }
                 if (led_on() || guard_level() > 0) {   // the guard chains to the ledger; a cstream pass puts its hook in front (cs_begin)
                     g_cs_hook_next = guard_level() > 0 ? guard_split_cb : led_split_cb;
@@ -15338,6 +15334,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     }
                     ap.tail_end  = split ? ap.span : pl.cls[order.back()].base + (size_t) nblk[order.back()] * pl.cls[order.back()].B;
                     ap.tail_real = ap.vol_lo = ap.room_lo = ap.room_lo_want = ap.tail_end;
+                    size_t room_u = 0;   // bytes unmapped at the end of the pool's address space
                     if (room_max > 0 && !split && vol_lo < ap.tail_end) {   // was: the last seg is the last class, false with foreign classes behind it, so the
                                                                           // area was never set up while the ring stopped short of it (ring reserve assert)
                         ap.vol_lo    = ap.room_base = vol_lo;
@@ -15362,6 +15359,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                             // take goes back to the cache at the first VRAM watch after a call. Chunks the driver could not back stay CUDA's too: the bytes left unmapped at the end
                             const size_t want0 = (room_vsz - ap.tail_real) + (ap.tail_real - room_lo_before_plan(ap.tail_real, false, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step));
                             const size_t u = fn(ap.buf, want0);
+                            room_u = u == SIZE_MAX ? 0 : u;
                             const pool_class & lc = pl.cls[order.back()];
                             size_t lo = u == SIZE_MAX ? ap.tail_real : poolx_room_start(room_vsz, u, ap.vol_lo, ap.tail_real, ap.room_base, ap.room_step);
                             if (lo == SIZE_MAX) {
@@ -15388,6 +15386,10 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                                         ? ", more: the driver could not back it (VRAM taken since the sizing)" : "");
                             }
                         }
+                    }
+                    if (!split) {   // --moe poison: expert blocks are 5 until an upload lands; the read-past tail stays 0. Once CUDA's room is set: its chunks are unmapped,
+                                    // and so are the ones the driver could not back at creation (the fill ran into them: segfault in libcuda before the first request, 2026-12-21)
+                        pool_fill(ap, 0, std::min(total - 4096, room_vsz > 0 ? room_vsz - room_u : total), 5);
                     }
                     ap.floor_end = ap.tail_end;
                     const char * ring_why = "";
