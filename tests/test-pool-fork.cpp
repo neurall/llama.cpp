@@ -17,6 +17,7 @@
 #include "../src/llama-poolalloc-fork.h"
 #include "../src/llama-kvzone-fork.h"
 #include "../src/llama-poolguard-fork.h"
+#include "../src/llama-draftw-fork.h"
 
 #include <atomic>
 #include <cctype>
@@ -1862,8 +1863,38 @@ static void test_regress_draft_area() {
     report("a release keeps the area's blocks lent, gives the rest back", kept && back);
 }
 
+// --moe draft-check: the draft's weight area as it must be, and which part a stray byte lies in (its edges and gaps hold poison)
 static void test_draft_weight_area() {
     printf("Testing the draft's weight area and its edges:\n");
+    const size_t edge = 256, bytes[3] = { 1000, 128, 700 }, room[3] = { 1024, 128, 700 };   // the first weight has 24 zeros behind its rows
+    std::vector<size_t> off;
+    const size_t end = llama_draftw_layout_fork(3, 128, edge, [&](size_t i) { return room[i]; }, off);
+    bool ok = off[0] == edge;
+    for (size_t i = 0; i < 3; ++i) { ok = ok && off[i] % 128 == 0 && off[i] + room[i] <= (i < 2 ? off[i + 1] : end); }
+    report("the weights are aligned, apart from each other and behind the left edge", ok);
+    llama_draftw_image_fork a;
+    const char * names[3] = { "w0", "w1", "w2" };
+    const size_t W = end + edge;
+    llama_draftw_image_make_fork(a, off, W, [&](size_t i) { return bytes[i]; }, [&](size_t i) { return room[i]; }, [&](size_t i) { return names[i]; });
+    for (size_t i = 0; i < 3; ++i) { memset(a.img.data() + off[i], (int) i + 1, bytes[i]); }
+    std::vector<uint8_t> now = a.img;
+    report("an untouched area has no difference", llama_draftw_diffs_fork(a, now.data()).empty());
+    struct { size_t at; const char * part; bool gap; } hit[] = {
+        { 0, "the left edge", true }, { edge - 1, "the left edge", true }, { off[0], "w0", false }, { off[0] + bytes[0] - 1, "w0", false },
+        { off[0] + bytes[0], "the zeros behind w0", false }, { off[1] - 1, "the zeros behind w0", false }, { off[2] + bytes[2] - 1, "w2", false },
+        { end, "the right edge", true }, { W - 1, "the right edge", true },
+    };
+    bool named = true;
+    for (const auto & h : hit) {
+        now = a.img;
+        now[h.at] ^= 0xFF;
+        const auto d = llama_draftw_diffs_fork(a, now.data());
+        named = named && d.size() == 1 && d[0].lo == h.at && d[0].hi == h.at + 1 && a.parts[d[0].part].name == h.part && a.parts[d[0].part].gap == h.gap;
+    }
+    report("one changed byte is named with its part, at both edges and at both ends of a weight", named);
+    now = a.img;
+    memset(now.data() + off[1] - 4, 0x77, 8);   // a write over the border of two parts
+    report("a write over a border names both parts", llama_draftw_diffs_fork(a, now.data()).size() == 2);
     // LLAMA_ASYNC_LOAD: taken off the card under the loader's reads, the draft's experts were unread bytes and no draft was accepted (NemoChonk, 2026-12-22)
     std::string src, path = __FILE__;
     path = path.substr(0, path.rfind('/') + 1) + "../src/llama-model.cpp";

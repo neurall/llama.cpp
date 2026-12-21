@@ -3189,9 +3189,13 @@ bool llama_model::no_host() const {
 // fork: a draft model's weights move into the target's expert pool (user 2026-12-21: "no vram outside pool"; src/llama-context.cpp draft_weights_*). Out: the bytes
 // of every GPU weight go to host memory and their buffers back to the card, so the pool is sized with that VRAM. The tensors have no buffer until they are placed.
 void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<llama_dev_weight_fork> & out) {
+    const std::shared_ptr<llama_model_loader> ml = model.ml_keep;   // --moe draft-check: its files, to compare with
     // LLAMA_ASYNC_LOAD: every read has landed first. Copied under the reads, the draft's experts left the card unread and it guessed nothing (NemoChonk, 0 of 18
     // accepted, 2026-12-22); the thread would also go on writing into buffers that are freed below
     const_cast<llama_model &>(model).wait_loaded();
+    const char * co    = llama_moe_get_opt("draft-check");
+    const bool   check = co && atoi(co) != 0;
+    int n_cmp = 0, n_bad = 0;
     for (auto & [ctx, bufs] : model.pimpl->ctxs_bufs) {
         if (bufs.empty() || ggml_backend_buffer_is_host(bufs[0].get())) { continue; }
         ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bufs[0].get()));
@@ -3204,11 +3208,19 @@ void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<lla
             llama_dev_weight_fork w;
             w.t = t; w.dev = dev; w.data.resize(ggml_nbytes(t));
             ggml_backend_tensor_get(t, w.data.data(), 0, w.data.size());
+            if (const auto * fw = check && ml ? ml->get_weight(ggml_get_name(t)) : nullptr) {
+                std::vector<uint8_t> file(w.data.size());
+                ml->files.at(fw->idx)->seek(fw->offs, SEEK_SET);
+                ml->files.at(fw->idx)->read_raw(file.data(), file.size());
+                n_cmp++;
+                if (file != w.data) { n_bad++; LLAMA_LOG_ERROR("draft weights check: before: %s differs from its file bytes\n", ggml_get_name(t)); }
+            }
             out.push_back(std::move(w));
         }
         for (auto & w : out) { if (w.dev == dev) { w.t->buffer = nullptr; w.t->data = nullptr; } }
         bufs.clear();
     }
+    if (check) { LLAMA_LOG_WARN("draft weights check: before: %d of %zu weights compared with the file, %d differ\n", n_cmp, out.size(), n_bad); }
 }
 // a buffer the model owns from now on (weights that found no room in the pool)
 void llama_model_own_buffer_fork(const llama_model & model, ggml_backend_buffer_t buf) {

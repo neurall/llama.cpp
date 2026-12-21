@@ -1837,7 +1837,7 @@ static std::map<const void *, std::map<ggml_backend_dev_t, size_t>> g_draft_deco
 // fork: bytes at the start of each card's pool in front of the draft's graphs: the target's h_nextn rows for its MTP draft (h_nextn_front_fork)
 static std::map<ggml_backend_dev_t, size_t> g_pool_front;   // guarded by g_draft_need_mtx
 static std::map<ggml_backend_dev_t, size_t> g_pool_weights; // of it, the draft model's weights at the very start (draft_weights_place)
-static std::vector<llama_dev_weight_fork> g_draft_w_ref;   // --moe verify: the bytes the placed weights must hold (draft_weights_check)
+static std::vector<llama_draftw_image_fork> g_draft_w_ref;   // --moe draft-check: the bytes each card's weight area must hold (draft_weights_check)
 static const void * g_pool_front_owner = nullptr;            // the target whose rows they are: cleared when it is freed (its pool goes with it)
 static size_t pool_front_locked(ggml_backend_dev_t dev) { auto it = g_pool_front.find(dev); return it == g_pool_front.end() ? 0 : it->second; }
 static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mutex> lk(g_draft_need_mtx); return pool_front_locked(dev); }
@@ -4839,26 +4839,31 @@ bool llama_context::h_nextn_dev_alloc() {
 
 // fork: the draft model's weights take the start of each card's pool (user 2026-10-27, 2026-12-21: "no vram outside pool"), in front of the h_nextn rows and the
 // draft's graphs. They came off the card before the pool was sized (llama_model_dev_weights_out_fork). No room there: host memory, the draft then runs them from RAM
-// --moe verify (debug): the placed weights are read back at the start of the first calls and compared with their file bytes; the first difference names the tensor
+// --moe draft-check=1 (debug): the whole area with the poison at its edges and in its gaps is read back at the start of the first 8 calls, then of every 16th
+static void draft_area_raw(const llama_draftw_image_fork & a, size_t at, void * p, size_t n, bool write) {
+    ggml_tensor z = {};
+    z.type = GGML_TYPE_I8; z.buffer = a.buf; z.data = (char *) ggml_backend_buffer_get_base(a.buf) + at;
+    z.ne[0] = (int64_t) n; z.ne[1] = z.ne[2] = z.ne[3] = 1; z.nb[0] = 1; z.nb[1] = z.nb[2] = z.nb[3] = n;
+    if (write) { ggml_backend_tensor_set(&z, p, 0, n); } else { ggml_backend_tensor_get(&z, p, 0, n); }
+}
 static void draft_weights_check(const char * where, int n_tokens) {
     static int n_calls = 0;
-    if (g_draft_w_ref.empty() || n_calls >= 60) { return; }
-    n_calls++;
+    if (++n_calls > 8 && n_calls % 16 != 0) { return; }
     std::vector<uint8_t> now;
-    int n_bad = 0;
-    for (const auto & w : g_draft_w_ref) {
-        now.resize(w.data.size());
-        ggml_backend_tensor_get(w.t, now.data(), 0, now.size());
-        if (memcmp(now.data(), w.data.data(), now.size()) == 0) { continue; }
-        size_t lo = 0, hi = now.size();
-        while (now[lo] == w.data[lo]) { lo++; }
-        while (now[hi - 1] == w.data[hi - 1]) { hi--; }
-        if (n_bad++ < 4) {
-            LLAMA_LOG_ERROR("draft weights check: call %d (%s, %d tokens): %s %s differs in [%zu, %zu) of %zu bytes, pool offset %.1f MiB\n", n_calls, where, n_tokens, w.t->name,
-                    ggml_type_name(w.t->type), lo, hi, now.size(), ((char *) w.t->data - (char *) ggml_backend_buffer_get_base(w.t->buffer) + lo) / 1048576.0);
+    for (const auto & a : g_draft_w_ref) {
+        now.resize(a.img.size());
+        draft_area_raw(a, 0, now.data(), now.size(), false);
+        const auto bad = llama_draftw_diffs_fork(a, now.data());
+        size_t n_edge = 0;
+        for (const auto & d : bad) { n_edge += a.parts[d.part].gap; }
+        for (size_t i = 0; i < bad.size() && i < 4; ++i) {
+            LLAMA_LOG_ERROR("draft weights check: call %d (%s, %d tokens): %s on %s changed in [%zu, %zu) of the pool, now %02x %02x %02x %02x\n", n_calls, where, n_tokens,
+                    a.parts[bad[i].part].name.c_str(), ggml_backend_dev_name(a.dev), bad[i].lo, bad[i].hi, now[bad[i].lo], now[std::min(bad[i].lo + 1, now.size() - 1)],
+                    now[std::min(bad[i].lo + 2, now.size() - 1)], now[std::min(bad[i].lo + 3, now.size() - 1)]);
         }
+        LLAMA_LOG_WARN("draft weights check: call %d (%s, %d tokens): %.1f MiB on %s: %zu of %zu parts changed, %zu of them edges or gaps\n", n_calls, where, n_tokens,
+                now.size() / 1048576.0, ggml_backend_dev_name(a.dev), bad.size(), a.parts.size(), n_edge);
     }
-    LLAMA_LOG_WARN("draft weights check: call %d (%s, %d tokens): %d of %zu tensors differ\n", n_calls, where, n_tokens, n_bad, g_draft_w_ref.size());
 }
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
     std::map<ggml_backend_dev_t, std::vector<llama_dev_weight_fork *>> by;
@@ -4867,8 +4872,11 @@ static void draft_weights_place(const llama_model & draft, std::vector<llama_dev
         const int64_t t0 = ggml_time_us();
         ggml_backend_buffer_type_t bt = ggml_backend_dev_buffer_type(dev);
         std::vector<size_t> off;
-        const size_t end = llama_draftw_layout_fork(v.size(), ggml_backend_buft_get_alignment(bt), 0, [&](size_t i) { return ggml_backend_buft_get_alloc_size(bt, v[i]->t); }, off);
-        const size_t W = GGML_PAD(end, (size_t) 4096);
+        const bool   check = moe_opt("draft-check") && atoi(moe_opt("draft-check")) != 0;
+        const size_t edge  = check ? 65536 : 0;   // poison in front of the first weight and behind the last one
+        const auto   room  = [&](size_t i) { return ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(dev), v[i]->t); };
+        const size_t end = llama_draftw_layout_fork(v.size(), ggml_backend_buft_get_alignment(bt), edge, room, off);
+        const size_t W = GGML_PAD(end + edge, (size_t) 4096);
         ggml_backend_buffer_t buf = nullptr;
         llama_moe_cache_draft_fixed_fork(dev, W);
         const bool in_pool = llama_moe_cache_draft_area_fork(dev, W, &buf) >= W && buf;
@@ -4890,12 +4898,22 @@ static void draft_weights_place(const llama_model & draft, std::vector<llama_dev
             ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             llama_model_own_buffer_fork(draft, buf);
         }
+        if (check && in_pool) {
+            g_draft_w_ref.emplace_back();
+            auto & a = g_draft_w_ref.back();
+            a.dev = dev;
+            a.buf = buf;
+            llama_draftw_image_make_fork(a, off, W, [&](size_t i) { return v[i]->data.size(); }, room, [&](size_t i) { return ggml_get_name(v[i]->t); });
+            for (size_t i = 0; i < v.size(); ++i) { memcpy(a.img.data() + off[i], v[i]->data.data(), v[i]->data.size()); }
+            for (size_t i = 0; i < a.parts.size(); ++i) {
+                const size_t to = i + 1 < a.parts.size() ? a.parts[i + 1].at : W;
+                if (a.parts[i].gap) { draft_area_raw(a, a.parts[i].at, a.img.data() + a.parts[i].at, to - a.parts[i].at, true); }
+            }
+        }
         for (size_t i = 0; i < v.size(); ++i) {
             const ggml_status st = ggml_backend_tensor_alloc(buf, v[i]->t, (char *) ggml_backend_buffer_get_base(buf) + off[i]);
             GGML_ASSERT(st == GGML_STATUS_SUCCESS);
             ggml_backend_tensor_set(v[i]->t, v[i]->data.data(), 0, v[i]->data.size());
-            static const bool verify = moe_opt("verify") && atoi(moe_opt("verify")) != 0;
-            if (verify) { g_draft_w_ref.push_back(std::move(*v[i])); }
             std::vector<uint8_t>().swap(v[i]->data);
         }
         LLAMA_LOG_WARN("%s: the draft's weights (%zu tensors, %.1f MiB) on %s sit %s: %.0f ms\n", __func__, v.size(), W / 1048576.0, ggml_backend_dev_name(dev), where,
