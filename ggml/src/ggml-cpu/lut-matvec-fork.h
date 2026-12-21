@@ -33,6 +33,18 @@ static inline bool lut_copy_fits(size_t total, size_t need, size_t snap, size_t 
     return total + need <= cap && avail >= need + snap + floor;
 }
 
+// What a use of a matrix the warm-up pick gave to the tables does with its copy. The kernel of a matrix is decided at its first use and kept for the session:
+// copies made in the background "once their uses pay" let request 1 run a matrix on the dots and request 2 on its copy, and greedy answers differed between
+// requests of one server (W10 Inkling 12k, 2026-12-21). ready: the copy exists; pending: another thread makes it now; dots: this matrix was served by the
+// dots once (no room then), so it stays on them; fits: lut_copy_fits for a new copy.
+enum lut_first_use { LUT_USE_COPY, LUT_USE_WAIT, LUT_USE_MAKE, LUT_USE_DOTS, LUT_USE_DOTS_FOR_GOOD };
+static inline lut_first_use lut_first_use_of(bool ready, bool pending, bool dots, bool fits) {
+    if (ready)   { return LUT_USE_COPY; }
+    if (dots)    { return LUT_USE_DOTS; }
+    if (pending) { return LUT_USE_WAIT; }
+    return fits ? LUT_USE_MAKE : LUT_USE_DOTS_FOR_GOOD;
+}
+
 // ---- kernel pick per machine + type + shape: measured where a measurement exists, estimated until then ----
 // Variants of a table kernel: index = 2 * (0: 32, 1: 64, 2: 128 rows a call) + (1: prefetch of the next block's codes). LUT_PICK_DOTS: a dot per row.
 // Index 6, 7, 8: tile (32, 64, 128 rows a call repacked from the weights at each call into the thread's scratch: no copy in RAM, the weights' own bytes).

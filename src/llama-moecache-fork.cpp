@@ -25522,14 +25522,14 @@ extern "C" bool llama_bell_lut_var_fork(int type, int v, struct llama_bell_lut *
 // token's time cost OLMoE iq1_s with 99.9% card hits 37% of its decode speed (each rare miss was a new expert: 525 -> 326 o/s). Until the copy is
 // ready a matrix keeps its dots. When a copy is due: lut_repack_due, with the repack time and the time a use saves measured per type and shape on the
 // worker (the first job of a shape: its repack timed, then the dots and the tables over the whole matrix against one quantized pseudo-random input).
-struct bell_lut_copy { bell_lut_bytes bytes; char head[64] = {}; uint64_t uses = 0; bool pending = false; };
+struct bell_lut_copy { bell_lut_bytes bytes; char head[64] = {}; uint64_t uses = 0; bool pending = false, dots = false; };   // dots: refused once, the dots for the session (lut_first_use_of)
 struct bell_lut_meas { int state = 0; double saved_ns = 0, repack_ns = 0; };   // state: 0 nothing, 1 the measuring job is queued, 2 measured
 struct bell_lut_job {
     std::pair<const ggml_tensor *, int> key; std::vector<char> src; int type = 0, n_rows = 0, n_in = 0; size_t w_row = 0, need = 0;
     llama_bell_lut lut = {}; bellpool_type ty; bool measure = false, keep = false;   // keep: the kernel pick measured the tables quicker, whatever this thread's timing says
 };
 struct bell_lut_state {
-    std::mutex mtx; std::condition_variable cv;
+    std::mutex mtx; std::condition_variable cv, cv_made;   // cv_made: a copy made at its first use is ready
     std::map<std::pair<const ggml_tensor *, int>, bell_lut_copy> copies;
     std::map<std::tuple<int, int, int>, bell_lut_meas> meas;   // by type, row length, rows
     std::deque<bell_lut_job> jobs;
@@ -25582,6 +25582,7 @@ static void bell_lut_worker() {
         bell_lut_meas & m = S.meas[std::make_tuple(j.type, j.n_in, j.n_rows)];
         if (j.measure) {
             m.state = 2; m.repack_ns = repack_ns; m.saved_ns = dot_ns < 1e30 ? dot_ns - lut_ns : 0.0;
+            llama_moe_decision_fork(format("kernel_bell %s %dx%d", ggml_type_name((ggml_type) j.type), j.n_rows, j.n_in).c_str(), m.saved_ns > 0 ? "tables" : "dots", "one thread, in cache");   // planner log (decision_db)
             LLAMA_LOG_WARN("moe-cache: bell pool: kernel pick: %s %d rows of %d: lookup tables %.1f us a matrix, dots %.1f us, repack %.2f ms (background thread, one thread): %s\n",
                     ggml_type_name((ggml_type) j.type), j.n_rows, j.n_in, lut_ns / 1e3, dot_ns / 1e3, repack_ns / 1e6,
                     m.saved_ns > 0 ? "one thread: tables quicker" : "one thread: dots quicker");
@@ -25628,7 +25629,7 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
     }
     if (g_bell_lut_full.load(std::memory_order_acquire)) { return nullptr; }   // full: every thread x matrix x op took S.mtx only to hear "dots" (PC1 iq1_s 100 -> 26 o/s)
     bell_lut_state & S = bell_lut_st();
-    std::lock_guard<std::mutex> lk(S.mtx);
+    std::unique_lock<std::mutex> lk(S.mtx);
     bell_lut_copy & c = S.copies[{ t, ekey }];
     if (!c.pending && c.bytes.size() == need && memcmp(c.head, rows, 64) == 0) {
         out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
@@ -25639,6 +25640,46 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
         return c.bytes.data();
     }
     g_bell_lut_n_wait.fetch_add(1, std::memory_order_relaxed);
+    if (var >= 0) {   // the warm-up pick gave this matrix to the tables: its kernel is decided now and kept for the session (lut_first_use_of)
+        for (;;) {
+            const bool ready = !c.pending && c.bytes.size() == need && memcmp(c.head, rows, 64) == 0;
+            const size_t avail = ready || c.dots || c.pending ? 0 : ram_avail_bytes(), floor = ready || c.dots || c.pending ? 0 : ram_floor_bytes();
+            const bool fits = ready || c.dots || c.pending ? false : lut_copy_fits(S.total - (c.bytes.empty() ? 0 : c.bytes.size()), need, 0, cap, avail, floor);
+            switch (lut_first_use_of(ready, c.pending, c.dots, fits)) {
+                case LUT_USE_COPY:
+                    out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
+                    return c.bytes.data();
+                case LUT_USE_WAIT: S.cv_made.wait(lk); continue;   // another thread of this op makes it: the same kernel for all of them
+                case LUT_USE_DOTS: return nullptr;
+                case LUT_USE_DOTS_FOR_GOOD:
+                    c.dots = true;
+                    if (!full) { full = true; LLAMA_LOG_WARN("moe-cache: bell pool: lookup-table copies stop at %zu MiB: cap %zu MiB, RAM available %.2f GiB, floor %.2f GiB; the matrices without a copy keep their dots for the session\n",
+                                                             S.total >> 20, cap >> 20, avail / 1073741824.0, floor / 1073741824.0); }
+                    return nullptr;
+                case LUT_USE_MAKE: break;
+            }
+            break;
+        }
+        if (!c.bytes.empty()) { g_bell_lut_gen.fetch_add(1, std::memory_order_release); S.total -= c.bytes.size(); c.bytes = bell_lut_bytes(); }   // another model's
+        S.total += need; c.pending = true;
+        lk.unlock();
+        bell_lut_bytes b(need);
+        const int unit = bell_lut_unit(lut);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int r = 0; r < n_rows; r += unit) { lut.repack(rows + (size_t) r * w_row, nb, b.data() + (size_t) (r / 32) * nb * lut.w_block); }
+        g_bell_lut_n_repack.fetch_add(1);
+        g_bell_lut_repack_us.fetch_add((uint64_t) std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+        lk.lock();
+        c.bytes = std::move(b); memcpy(c.head, rows, 64); c.pending = false;
+        S.cv_made.notify_all();
+        if (!said) {
+            said = true;
+            LLAMA_LOG_WARN("moe-cache: bell pool: %s rows of %d from lookup tables (LLAMA_BELL_LUT=0 turns off): %zu bytes a matrix of %d rows, repacked at its first use (others wait), at most %zu MiB\n",
+                    ggml_type_name(t->type), n_in, need, n_rows, cap >> 20);
+        }
+        out.tables = lut.tables; out.dot32 = lut.dot32; out.tab_block = lut.tab_block; out.w_block = lut.w_block; out.rows = lut.rows;
+        return c.bytes.data();
+    }
     if (c.pending) { return nullptr; }
     if (!c.bytes.empty()) { g_bell_lut_gen.fetch_add(1, std::memory_order_release); g_bell_lut_full.store(false, std::memory_order_release); S.total -= c.bytes.size(); c.bytes = bell_lut_bytes(); c.uses = 0; }   // another model's tensor at this address
     if (count) { c.uses++; }   // count false: another thread of the same op counts this use (the CPU backend's rows hook)
@@ -26546,6 +26587,7 @@ int llama_cpu_rows_measure_fork(ggml_backend_t cpu, int n_threads, ggml_tensor *
                     name.c_str(), n_threads, R.runs(), R.settled ? "settled" : "NOT settled in the budget: the dots", lut_runs_text(R).c_str(), lut_var_name(P.var),
                     P.var >= 0 ? "its range lies below the dots'" : R.pick >= 0 ? "not settled" : "no variant's range lies below the dots'", (bellpool::now_ns() - t_start) / 1e6);
             if (moe_state_enabled()) { moe_state_set("machine", {{ skey, format("%d:%.0f", P.var, P.saved_ns) }}); }
+            llama_moe_decision_fork(("kernel_cpu " + name).c_str(), format("%s at %d threads", lut_var_name(P.var), n_threads).c_str(), "measured at start, from RAM");   // planner log (decision_db)
             n_done++;
         }
         ggml_free(ctx);

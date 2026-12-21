@@ -805,6 +805,15 @@ int main(int argc, char ** argv) {
            && lut_copy_fits(0, 10 * M, 20 * M, 116715 * M, 3 * G + 30 * M, 3 * G);
         if (!ok) { printf("lut_copy_fits: FAILED\n"); }
     }
+    // a matrix's kernel is decided at its first use and kept: a missing copy is made then (others wait), a refused one stays on the dots for good, even
+    // when room appears later (the W10 Inkling 12k request 1 / request 2 difference came from copies landing between requests)
+    {
+        const bool r = lut_first_use_of(true, false, false, false) == LUT_USE_COPY && lut_first_use_of(false, true, false, true) == LUT_USE_WAIT
+                    && lut_first_use_of(false, false, false, true) == LUT_USE_MAKE && lut_first_use_of(false, false, false, false) == LUT_USE_DOTS_FOR_GOOD
+                    && lut_first_use_of(false, false, true, true) == LUT_USE_DOTS && lut_first_use_of(false, true, true, true) == LUT_USE_DOTS;
+        if (!r) { printf("lut_first_use_of: FAILED\n"); }
+        ok &= r;
+    }
     ok &= same_repack<block_iq1_s, lut1_block>("IQ1_S", lut1_repack, lut1_repack_fast) && same_repack<block_iq3_s, lut3_block>("IQ3_S", lut3_repack, lut3_repack_fast)
        && same_repack<block_iq1_m, lut1m_block>("IQ1_M", lut1m_repack, lut1m_repack_fast);   // the codebook types: per config in CHK_BODY below
     {   // kernel pick: the estimate must pick the measured winner (tables against dots) in every recorded case; the variant it names must lie inside
