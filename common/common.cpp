@@ -1815,7 +1815,9 @@ void common_spec_auto(common_params & params) {
                     g_place_cache_need / 1073741824.0, g_place_ring_min / 1073741824.0, g_place_vram_free / 1073741824.0);
             if (r == SPEC_DRAFT_EXPS_RAM) {
                 LOG_WRN("%s: %s: its experts stay in RAM\n", __func__, why.c_str());
-                dft.tensor_buft_overrides.push_back(llm_ffn_exps_cpu_override());
+                auto & tbo = dft.tensor_buft_overrides;   // before the list's {nullptr, nullptr} end, which the loader stops at (arg.cpp adds it only to a list it filled)
+                tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }), llm_ffn_exps_cpu_override());
+                if (tbo.back().pattern != nullptr) { tbo.push_back({nullptr, nullptr}); }
             } else {
                 LOG_WRN("%s: %s: serving without the draft\n", __func__, why.c_str());
                 params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
