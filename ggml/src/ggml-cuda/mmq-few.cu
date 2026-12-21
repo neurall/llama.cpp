@@ -1960,6 +1960,13 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
     return 0;
 #endif // GGML_CUDA_FORCE_CUBLAS
 
+    // off unless GGML_CUDA_FEW_MIN asks for it: the minimums below were tuned on other cards (RTX 5090) and lost to MMVQ on the RTX 3090
+    // (q3_K 3 columns 0.77x, 2026-12-18), and no run showed a gain. shortcut: on again per card once a load-time timing against MMVQ picks it
+    static const bool few_asked = getenv("GGML_CUDA_FEW_MIN") != nullptr;
+    if (!few_asked) {
+        return 0;
+    }
+
     if (mmq_few_use_wmma(cc)) {
         return has_ids || !mmq_few_wmma_supported(type) || ne00 < 8*QK_K ? 0 : mmq_few_wmma_ncols_range(type, cc).x;
     }
