@@ -1901,6 +1901,7 @@ LLAMA_API void llama_draft_decode_shape_fork(const llama_model * model, uint32_t
     g_draft_shape[model] = { n_tok, n_out };
 }
 size_t llama_moe_cache_draft_area_set_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf);   // src/llama-moecache-fork.cpp (no header edit)
+void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes);   // src/llama-moecache-fork.cpp (no header edit)
 
 // fork: a draft's graphs get an area at the start of the target's pool on each card (llama_moe_cache_draft_area_fork), a static range taken from the
 // left of the pool (user 2026-11-26: the same memory that worked outside the pool, through the pool's allocator so it can be reclaimed). Only its decode
@@ -2013,6 +2014,40 @@ void llama_context::draft_area_shrink_fork() {
                        cur / 1048576.0, c / 1048576.0, (ggml_time_us() - t0) / 1e3, (t1 - t0) / 1e3);
     }
     gf_res_prev_active = nullptr;
+}
+
+// fork: the draft is gone for good (the server unloaded it: it did not pay). The target stops making the rows a draft reads, and the start of each card's pool
+// (the draft's weights, those rows, its graphs) goes back to the experts: the blocks return at the next release and the refill at the next answer's start fills
+// them with the hottest experts not cached. Call it after the draft's context and model are freed: nothing may read or write that range any more
+LLAMA_API void llama_draft_unload_fork(llama_context * ctx) {
+    if (ctx) { ctx->draft_unload_fork(); }
+}
+void llama_context::draft_unload_fork() {
+    synchronize();
+    {
+        std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
+        for (llama_context * o : g_live_ctx) { GGML_ASSERT(!(o != this && o->get_cparams().ctx_other == this) && "the draft's context must be freed before its pool area"); }
+    }
+    set_embeddings_nextn(false, false);   // the rows' tensor goes with it: no graph writes the pool's start
+    h_nextn_tail_state_fork().R = 0;
+    if (cparams.embeddings_layer_inp_dev) { set_embeddings_layer_inp_dev(false); }
+    for (uint32_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) { if (cparams.embeddings_layer_inp[il]) { set_embeddings_layer_inp(il, false); } }
+    set_embeddings_layer_inp_last(0);
+    set_embeddings_layer_inp_attn(false);
+    size_t freed = 0;
+    for (const auto & ab : moe_alias_bufs) {
+        freed += llama_moe_cache_draft_area_fork(ab.dev, 0, nullptr);
+        llama_moe_cache_draft_fixed_fork(ab.dev, 0);
+        llama_moe_cache_draft_area_set_fork(ab.dev, 0, nullptr);
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_draft_need_mtx);
+        if (g_pool_front_owner == this) { g_pool_front.clear(); g_pool_weights.clear(); g_pool_front_owner = nullptr; }
+    }
+    tgt_park_drop(this, false);   // graphs built with the draft's rows, placed behind its area
+    for (auto & res : gf_res_prev) { if (res) { res->reset(); } }
+    gf_res_prev_active = nullptr;
+    LLAMA_LOG_WARN("%s: the draft left the pool: %.1f MiB go back to the experts, filled with the hottest ones at the next answer's start\n", __func__, freed / 1048576.0);
 }
 
 // fork: the target sizes its pool: this draft's compute buffers go back to the card first (the pool takes that memory; draft_area_fork lends it back)
@@ -4798,7 +4833,6 @@ bool llama_context::h_nextn_dev_alloc() {
     return true;
 }
 
-void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes);   // src/llama-moecache-fork.cpp (no header edit)
 // fork: the draft model's weights take the start of each card's pool (user 2026-10-27, 2026-12-21: "no vram outside pool"), in front of the h_nextn rows and the
 // draft's graphs. They came off the card before the pool was sized (llama_model_dev_weights_out_fork). No room there: host memory, the draft then runs them from RAM
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {

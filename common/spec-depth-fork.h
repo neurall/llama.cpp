@@ -275,6 +275,7 @@ struct spec_window_fork {
     double  cost[T_MAX + 1] = {}, cw[T_MAX + 1] = {};   // [t] decayed sum and weight of the round time (us) of windows of t rows
     int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (measured from the STEADY-th in a row on)
     double  tested[T_MAX + 1] = {}, taken[T_MAX + 1] = {};   // [k] rounds that offered draft k with the drafts before it accepted / and accepted it
+    int     n_off[T_MAX + 1] = {}, n_acc[T_MAX + 1] = {};    // [k] the same counts over the whole process, never aged: the verdict for good (pays)
     int     cur_t = 0;                                  // rows of the window running now (0: none)
     // a proposal that says how long its match with the text's end was (the nprev lookup, common/spec-nprev-fork.h) is weighed by matches of about that
     // length: a 3-token match and a 40-token one hold very differently, one acceptance for both verified too much of the first and too little of the second
@@ -385,6 +386,7 @@ struct spec_window_fork {
                 for (int c = 0; c < NC; ++c) { ctested[c][k] *= DECAY; ctaken[c][k] *= DECAY; }
                 if (k <= cur_t - 1 && acc >= k - 1) {
                     tested[k] += 1.0; taken[k] += acc >= k ? 1.0 : 0.0;
+                    n_off[k]++; n_acc[k] += acc >= k;
                     ctested[cur_c][k] += 1.0; ctaken[cur_c][k] += acc >= k ? 1.0 : 0.0;
                     if (k - 1 < cur_nc) { const int pb = pbucket(cur_conf[k - 1]); ptested[pb] += 1.0; ptaken[pb] += acc >= k ? 1.0 : 0.0; }
                     if (cur_b >= 0) { mtested[cur_b] += 1.0; mtaken[cur_b] += acc >= k ? 1.0 : 0.0; }
@@ -521,6 +523,21 @@ struct spec_window_fork {
             snprintf(why, sizeof(why), "spec window: 0 drafts of %d: 1 row %.0f us, 2 rows %.0f us, draft 1 holds %.2f", n_prop, cost_est(1), cost_est(2), q(1));
         }
         return b;
+    }
+    // does drafting pay by the rounds measured so far (user 2026-12-21: a draft is on or off: measured once against no draft, unloaded once when it does not
+    // pay)? 1: the best drafting window gives more tokens per time than the 1-row round, -1: none does, 0: not known (the 1-row round, or the 2-row round past
+    // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round here still carries the loaded draft's own work and none of the
+    // VRAM an unload gives the experts, so -1 is on the safe side
+    int pays() const {
+        if (cw[1] <= 1e-9 || n_off[1] == 0) { return 0; }
+        const double r1 = cw[1] / cost[1];
+        double t = 1.0, p = 1.0;
+        for (int k = 1; k < T_MAX && n_off[k] > 0; ++k) {   // by every round of the process: a trial of 3 rounds after 90 without drafts says little alone
+            p *= (double) n_acc[k] / n_off[k];
+            t += p;
+            if (cw[k + 1] > 1e-9 && t * cw[k + 1] / cost[k + 1] > r1) { return 1; }
+        }
+        return cw[2] > 1e-9 && seen[2] >= 2 * STEADY + 2 ? -1 : 0;   // the first 2-row rounds are slow and miss often (best()): they do not rule a draft out
     }
     // the most tokens per microsecond a window of this proposal is expected to give, over the sizes whose round time is known; < 0: no size known yet
     // (the source is then let through, so its rounds get measured)

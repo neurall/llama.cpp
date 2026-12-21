@@ -79,6 +79,7 @@ struct llama_context {
     uint32_t draft_area_fork(uint32_t n_tokens, uint32_t n_seqs, uint32_t n_outputs, const llama_memory_context_i * mctx);   // its decode calls set aside; returns n_tokens
     bool     draft_area_grow_fork(ggml_cgraph * gf);   // a draft graph bigger than its area: the area grows to it
     void     draft_area_shrink_fork();                 // the answer starts: the area back to the decode calls
+    void draft_unload_fork();   // fork: the draft is freed: its rows, weights and graphs leave the pool (llama_draft_unload_fork)
     void pool_release_fork();
     bool moe_alias_shrink_fork(bool graph_fits, bool stage_fits, size_t need, size_t cap);
     void moe_probe_costs_fork();   // --moe max-batch=auto: timed cache-path batches at the first decode

@@ -341,5 +341,16 @@ int main() {
         printf("draft confidences, prose only: by position %.4f, by confidence %.4f t/ms\n", b1 / 10, t1 / 10);
         assert(t1 >= 0.99 * b1);
     }
+    {   // pays(): the verdict a draft is unloaded by. A draft that holds and is cheap pays, one that misses or doubles the round does not, nothing measured: no verdict
+        const double cheap[7] = { 0, 50000, 60000, 70000, 80000, 90000, 100000 }, dear[7] = { 0, 50000, 110000, 170000, 230000, 290000, 350000 };
+        const double good[6] = { 0, 0.85, 0.8, 0.75, 0.7, 0.65 }, bad[6] = { 0, 0.08, 0.05, 0.05, 0.05, 0.05 };
+        spec_window_fork none; assert(none.pays() == 0);
+        for (unsigned sd = 200; sd < 220; ++sd) {
+            spec_window_fork a; run_world(a, cheap, good, 400, sd); assert(a.pays() == 1);
+            spec_window_fork b; run_world(b, cheap, bad,  400, sd); assert(b.pays() == -1);
+            spec_window_fork c; run_world(c, dear,  good, 400, sd); assert(c.pays() == -1);
+            spec_window_fork d; run_world(d, cheap, bad,    3, sd); assert(d.pays() == 0);
+        }
+    }
     return 0;
 }

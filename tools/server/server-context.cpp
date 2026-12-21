@@ -4254,6 +4254,63 @@ private:
         return false;
     }
 
+    // fork: a model draft is on or off (user 2026-12-21): it starts on, the rounds of the answers measure it against rounds without drafts (spec_window_fork::pays),
+    // and when it does not pay it is unloaded once, between two requests: context, weights and its part of the pool, which the experts take. It never comes back
+    // in this process; the next start picks from the stored paces (common_spec_auto). --moe draft-unload=0 keeps it
+    bool spec_unload_can_fork() const {
+        static const bool on = [] { const char * o = llama_moe_get_opt("draft-unload"); return !o || atoi(o) != 0; }();
+        // not the folded MTP layer (part of the target's graph) and not with a disk prompt cache (its files are keyed by the draft)
+        return on && spec && ctx_dft && !params_base.speculative.has_synth() && !llama_mtp_fold_on_fork(model_tgt) && !(prompt_cache && prompt_cache->disk);
+    }
+    void spec_unload_fork() {
+        if (!spec_unload_can_fork()) { return; }
+        const server_slot * lost = nullptr;
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
+            const int p = slot.spec_win_mtp.pays();
+            if (p > 0) { return; }
+            if (p < 0) { lost = &slot; }
+        }
+        if (!lost) { return; }
+        const auto & w = lost->spec_win_mtp;
+        SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms, with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
+                w.cost[1] / w.cw[1] / 1e3, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
+        const int64_t t0 = ggml_time_us();
+        llama_synchronize(ctx_tgt);
+        llama_synchronize(ctx_dft);
+        spec.reset();        // before its contexts: its destructor takes its samplers and rows off them
+        spec_init.reset();   // the draft's context, then its model
+        ctx_dft   = nullptr;
+        model_dft = nullptr;
+        ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
+        void llama_draft_unload_fork(llama_context * ctx);   // src/llama-context.cpp
+        llama_draft_unload_fork(ctx_tgt);
+        // lookup drafts beside the model draft go on alone
+        auto & sp = params_base.speculative;
+        sp.draft.ctx_dft = nullptr;
+        sp.types.erase(std::remove_if(sp.types.begin(), sp.types.end(), [](common_speculative_type t) {
+            return !(t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
+                     t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE);
+        }), sp.types.end());
+        if (sp.types.empty()) {
+            sp.types = { COMMON_SPECULATIVE_TYPE_NONE };
+        } else {
+            try { spec.reset(common_speculative_init(sp, params_base.n_parallel)); }
+            catch (const std::exception & e) { SRV_ERR("lookup drafts without the model draft failed: %s: serving without drafts\n", e.what()); }
+        }
+        llama_moe_set_opt("spec-on", spec ? "1" : "0");
+        for (auto & slot : slots) {
+            slot.ctx_dft = nullptr;
+            slot.mem.init(ctx_tgt, nullptr);
+            slot.spec     = spec.get();
+            slot.dft_hole = -1;
+            slot.spec_draft.clear();
+            slot.spec_i_batch.clear();
+            slot.spec_ckpt = {};
+        }
+        SRV_WRN("draft unloaded in %.0f ms\n", (ggml_time_us() - t0) / 1e3);
+    }
+
     // fork: the live state behind GET /status, after every step of the loop and before each decode: the busy slot's phase and counters
     // (a slot in its prompt first); with no busy slot the phase is idle and the last request's counters stay readable
     void publish_status() {
@@ -4301,6 +4358,8 @@ private:
 
             if (all_idle) {
                 SRV_TRC("%s", "all slots are idle\n");
+
+                spec_unload_fork();
 
                 metrics_flush_idle();
 
@@ -4875,7 +4934,8 @@ private:
                                 bool common_spec_req_start_fork(uint32_t, uint32_t);
                                 slot.draft_req_in  = (uint32_t) input_tokens.size();
                                 slot.draft_req_out = (uint32_t) std::max(1, n_out);
-                                slot.draft_req     = common_spec_req_start_fork(slot.draft_req_in, slot.draft_req_out);
+                                // a model draft that can be unloaded drafts every request while it is loaded: on, then off for good, never in turns
+                                slot.draft_req     = spec_unload_can_fork() || common_spec_req_start_fork(slot.draft_req_in, slot.draft_req_out);
                             }
                             llama_kv_fit_out_fork((uint32_t) std::max(0, n_out));   // fork: kv-keep-experts prices the prompt and the answer apart
                             const int32_t r = llama_kv_fit_select(ctx_tgt, (uint32_t) (input_tokens.size() + n_out), 0, note, sizeof(note));
