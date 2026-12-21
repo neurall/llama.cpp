@@ -115,7 +115,11 @@ gated_delta_net_cuda(const T *     q,
     }
 
     if constexpr (replay) {
-        const int     n_r = rep.n_rep[sequence];
+        int n_r = rep.n_rep[sequence];
+        if (n_r < 0 || n_r > rep.n_pend) {   // fork: a replay count past the pending rows reads rows nobody wrote (NaN); said and clamped (debug of the NemoChonk MTP NaN, 2026-12-21)
+            if (lane_in_col == 0 && col == 0 && h_idx == 0) { printf("gated_delta_net: seq %d replay count %d outside 0..%d: clamped\n", (int) sequence, n_r, rep.n_pend); }
+            n_r = n_r < 0 ? 0 : rep.n_pend;
+        }
         const float * pk  = rep.pk  + sequence * rep.sk3 + iq1   * rep.sk1;
         const float * pv  = rep.pv  + sequence * rep.sv3 + h_idx * rep.sv1;
         const float * pgb = rep.pgb + sequence * rep.sg3 + h_idx * rep.sg1;
