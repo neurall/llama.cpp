@@ -2772,7 +2772,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                 // writes over the experts' rows or weights and the sum has no other reader. GGML_CUDA_WR_GATED_ADD=0 turns it off
                 static const bool wr_on = !getenv("GGML_CUDA_WR_GATED_ADD") || atoi(getenv("GGML_CUDA_WR_GATED_ADD")) != 0;
                 extern int  ggml_cuda_gated_add_probe_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int k, const ggml_tensor * base);
-                extern void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, const float * exw, int n_exp, const void * dst);
+                extern void ggml_cuda_gated_add_defer_wr_fork(const float * ex, const float * exs, const float * exw, int n_exp, const void * dst, std::vector<int> nodes);
                 const ggml_tensor * wdst = match.dst;
                 int add_at = -1;
                 if (wr_on && cuda_ctx->stream_context().concurrent_events.empty() && ggml_node_get_use_count(cgraph, output_idx) == 1 &&
@@ -2792,8 +2792,12 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                     }
                 }
                 if (add_at >= 0) {
+                    std::vector<int> muls;
+                    for (int k = i; k <= output_idx; ++k) {
+                        if (cgraph->nodes[k]->op == GGML_OP_MUL) { muls.push_back(k); }
+                    }
                     ggml_cuda_gated_add_defer_wr_fork((const float *) match.experts->data, match.expert_scale ? (const float *) match.expert_scale->data : nullptr,
-                            (const float *) match.weights->data, (int) match.experts->ne[1], wdst->data);
+                            (const float *) match.weights->data, (int) match.experts->ne[1], wdst->data, std::move(muls));
                     return match.node_count - 1;
                 }
                 ggml_cuda_op_moe_weighted_reduction(

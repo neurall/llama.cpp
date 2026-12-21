@@ -4987,6 +4987,7 @@ struct ggml_cuda_stream_rec_fork {
     int n_nodes = 0;
     std::vector<int>              leader;
     std::vector<std::vector<int>> members;
+    std::vector<std::vector<int>> also;   // nodes of an earlier launch whose work this one does: it reads what they read
 };
 static std::mutex g_cuda_stream_rec_mtx;
 extern "C" GGML_API bool ggml_backend_dry_fork(void);   // ggml-backend.cpp: the preheat's dry calls (declared where used)
@@ -5022,7 +5023,7 @@ static bool ggml_cuda_stream_movable_fork(const ggml_tensor * t) {
     }
 }
 
-static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, int leader, const std::vector<int> & members) {
+static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, int leader, const std::vector<int> & members, const std::vector<int> & also) {
     ggml_stream_unit u;
     u.leader  = leader;
     u.movable = true;
@@ -5071,6 +5072,11 @@ static ggml_stream_unit ggml_cuda_stream_unit_fork(const ggml_cgraph * cgraph, i
             // shortcut: one fixed estimate (GGML_CUDA_STREAMS_ROWS_US, default 30 us), upgrade to the bell's measured wait per layer
             static const float rows_us = [] { const char * e = getenv("GGML_CUDA_STREAMS_ROWS_US"); return e ? (float) atof(e) : 30.0f; }();
             u.cost += rows_us;
+        }
+    }
+    for (int m : also) {   // the routed experts' sum in the gated add's kernel (gated-add-fork.cu): the rows are read here, not where the sum was noted
+        for (const ggml_tensor * s : cgraph->nodes[m]->src) {
+            if (s && s->data) { u.reads.push_back({ (uintptr_t) s->data, (uintptr_t) s->data + ggml_nbytes(s) }); }
         }
     }
     if (u.writes.empty()) {
@@ -5570,6 +5576,7 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
 
 
 std::vector<int> g_mm_multi_far;   // fork: fusion.cu (the matvec grouping) fills it, the stream note reads it
+std::vector<int> g_stream_also_fork;   // fork: gated-add-fork.cu fills it when a launch does an earlier one's work, the stream note reads it
 
 
 // fork: GGML_CUDA_SCRATCH_CHECK=1 checks the scratch mirrors on real graphs: what each node (or fused group) took from the scratch region, from the region's
@@ -5793,7 +5800,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
         sp.u1 = sp.u0;
         std::vector<ggml_stream_unit> units;
         while (sp.u1 < sp.rec->leader.size() && sp.rec->leader[sp.u1] < cut) {
-            units.push_back(ggml_cuda_stream_unit_fork(cgraph, sp.rec->leader[sp.u1], sp.rec->members[sp.u1]));
+            units.push_back(ggml_cuda_stream_unit_fork(cgraph, sp.rec->leader[sp.u1], sp.rec->members[sp.u1], sp.rec->also[sp.u1]));
             sp.u1++;
         }
         const std::vector<uint8_t> no_cut(units.size(), 0);
@@ -5853,7 +5860,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
     };
     // behind a launch: the event a later launch of the other stream waits for, and the note of what ran (the nodes a fusion marked further on, too)
     const auto sp_after = [&](int i, int n_skip, const std::vector<bool> & fused, const bool * fused_was) {
-        struct far_clear { ~far_clear() { g_mm_multi_far.clear(); } } far_c;
+        struct far_clear { ~far_clear() { g_mm_multi_far.clear(); g_stream_also_fork.clear(); } } far_c;
         if (sp.cur >= 0) {
             if (sp.plan.record[sp.cur]) {
                 CUDA_CHECK(cudaEventRecord(sp_event(GGML_STREAMS_MAX + (size_t) sp.cur), cuda_ctx->stream()));
@@ -5872,6 +5879,7 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             }
             rec_new.leader.push_back(i);
             rec_new.members.push_back(std::move(m));
+            rec_new.also.push_back(g_stream_also_fork);
         }
     };
 
