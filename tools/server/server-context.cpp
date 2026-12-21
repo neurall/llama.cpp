@@ -1806,7 +1806,13 @@ private:
 
         add_bos_token = llama_vocab_get_add_bos(vocab);
 
-        if (has_spec) {
+        // fork: the target's start may drop the draft (common_spec_auto after the placement: no room for it beside the expert ring on a small card)
+        const bool spec_kept = std::any_of(params_base.speculative.types.begin(), params_base.speculative.types.end(),
+                                           [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; });
+        if (has_spec && !spec_kept) {
+            load_progress_callback(1.0f, &load_progress_spec);   // the draft's stage is done: nothing to load
+        }
+        if (has_spec && spec_kept) {
             // spec_mtp doesn't use load a model internally, so we report 0.0 and 1.0 manually
             load_progress_callback(0.0f, &load_progress_spec);
             load_progress_spec.t_last_load_progress_ms = 0;  // reset so internal cbs aren't delayed

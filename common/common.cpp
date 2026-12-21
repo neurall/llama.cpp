@@ -1381,6 +1381,8 @@ static std::vector<double> common_model_dense_per_layer(const std::string & path
 // free memory summed over GPUs, of the largest GPU, and the GPU count
 static std::string g_gpu_id;       // the GPUs' names and PCI bus ids, hashed: identifies the hardware (and the slot, so the link) in the placement record
 static std::vector<ggml_backend_dev_t> g_gpu_used;   // the GPUs whose memory the placement counts
+// the expert cache placement of this start, for the draft room check (common_spec_auto, common_spec_draft_room_fork): 0 when no cache runs
+static double g_place_cache_need = 0.0, g_place_vram_free = 0.0, g_place_ring_min = 0.0;
 static bool   g_shared_ram_place = false; // the placement found GPU memory not faster than RAM (common_moe_cache_auto_impl): the weights are not pinned (common_auto_pin)
 static bool   g_gpu_shared_only = false; // every GPU in use shares system RAM (integrated: 780M, Strix Halo): an expert cache would only copy RAM to RAM
 static size_t g_gpu_total_max = 0; // fallback identity when the backend has no PCI id; free VRAM is not used: it moves with every browser tab
@@ -1802,6 +1804,17 @@ void common_spec_auto(common_params & params) {
     if (std::none_of(params.speculative.types.begin(), params.speculative.types.end(),
                      [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; })) {
         return;
+    }
+    if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring gives way (common_spec_draft_room_fork)
+        const double d = (double) common_model_file_size(dft.mparams.path);
+        if (!common_spec_draft_room_fork(d, g_place_cache_need, g_place_vram_free, g_place_ring_min)) {
+            LOG_WRN("%s: draft '%s' (%.1f GiB) does not fit beside the target (%.1f GiB of non-expert weights, KV and compute) and one expert layer's ring "
+                    "(%.2f GiB) in the free VRAM %.1f GiB: serving without the draft\n", __func__, dft.mparams.path.c_str(), d / 1073741824.0,
+                    g_place_cache_need / 1073741824.0, g_place_ring_min / 1073741824.0, g_place_vram_free / 1073741824.0);
+            params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
+            dft.mparams = {};
+            return;
+        }
     }
     size_t vram, vram_max;
     int    n_gpu;
@@ -2863,6 +2876,11 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const size_t cache_need   = expert_bytes && model_size > expert_bytes ? model_size - expert_bytes + ((size_t) 3 << 29) + ((size_t) n_gpu << 28) : 0; // + 1.5 GiB + 0.25 GiB per GPU
     // the pool always, also for a model that fits the VRAM (common/moe-place-fork.h); the stock branch below runs a model that fits with --moe off or that the cache cannot hold
     const moe_place place = moe_place_pick(n_gpu, shared_ram, f, cacheable, (double) cache_need, (double) vram_free, model_size + reserve <= vram_free);
+    // the ring floor: one layer of experts in 8 chunks (the most cs_pick tries before wider ones). shortcut: block_count counts dense layers too, so the
+    // floor is low on a model with leading dense layers; a draft that passes here and still starves the ring hits the pool's own assert
+    g_place_cache_need = place.cache ? (double) cache_need : 0.0;
+    g_place_vram_free  = place.cache ? (double) vram_free  : 0.0;
+    g_place_ring_min   = place.cache && n_phys > 0 ? (double) expert_bytes / n_phys / 8.0 : 0.0;
     if (n_gpu == 0 || shared_ram || (!place.cache && model_size + reserve <= vram_free)) {
         COM_DBG("MoE model (%.1f GiB) fits free VRAM (%.1f GiB on %d GPUs), no expert cache\n",
             model_size / 1073741824.0, vram_free / 1073741824.0, n_gpu);

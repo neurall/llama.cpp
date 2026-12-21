@@ -8,6 +8,12 @@ int main() {
     assert(!common_spec_mtp_drop_fork(true,  false, 1));   // Qwen3.8 / MiMo: own MTP layers: kept
     assert(!common_spec_mtp_drop_fork(true,  true,  0));   // a draft file runs as the MTP draft: kept
     assert(!common_spec_mtp_drop_fork(false, false, 0));   // MTP not asked: nothing to drop
+    // draft room: W10 4060, NemoChonk Nano IQ2_M: fixed part 5.8 GiB, free 6.9 GiB, MTP head 3.3 GiB: the ring got 216 MiB and the start aborted
+    const double G = 1073741824.0;
+    assert(!common_spec_draft_room_fork(3.3 * G, 5.8 * G, 6.9 * G, 0.1 * G));   // the head gives way
+    assert( common_spec_draft_room_fork(3.3 * G, 5.8 * G, 22.0 * G, 0.1 * G));  // a 24 GB card keeps it
+    assert( common_spec_draft_room_fork(3.3 * G, 0.0, 6.9 * G, 0.1 * G));       // no expert cache: not judged here
+    assert(!common_spec_draft_room_fork(1.0 * G, 5.8 * G, 6.9 * G, 0.2 * G));   // 7.0 > 6.9: even a small head gives way without ring room
     printf("test-spec-mtp-fork: ok\n");
     return 0;
 }
