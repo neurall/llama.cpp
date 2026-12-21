@@ -174,6 +174,11 @@ static inline size_t kvx_miss_ms(std::vector<kvx_blk> & blk, double evict, doubl
     }
     return n;
 }
+// The service time of one missed expert (us): a decode step's misses are computed on the CPU at the rate its own expert phases measured (cpu, GB/s), or uploaded over
+// the link when the CPU computes none (cpu 0); mapped bytes come at the drive's rate when that is slower. W10, 2026-12-22: the link's 13.4 GB/s priced misses the CPU served
+static inline double kvx_miss_us(double bytes, double link, double cpu, double mapped, double ssd) {
+    return std::max(bytes / ((cpu > 0.0 ? cpu : link) * 1e3), ssd > 0.0 ? mapped / (ssd * 1e3) : 0.0);
+}
 // The other way round: `room` bytes come back to the cache and the hottest experts that are not on a card fill them. The time a decode step saves (ms): each
 // asked p per token and missed. blk: the experts not cached; it is left sorted hottest first
 static inline double kvx_fill_ms(std::vector<kvx_blk> & blk, double room) {

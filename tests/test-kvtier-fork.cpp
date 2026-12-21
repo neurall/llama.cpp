@@ -500,6 +500,10 @@ int main(int argc, char ** argv) {
         printf("%d tests failed\n", n_failed);
         return 1;
     }
+    {   // kvx_miss_us: 1 MB at the CPU's measured 8 GB/s, not at the link's 13.4; the link when the CPU computes no miss; the drive when it is slower
+        if (std::fabs(kvx_miss_us(1e6, 13.4, 8.0, 0.0, 3.0) - 125.0) > 1e-9 || std::fabs(kvx_miss_us(1e6, 10.0, 0.0, 0.0, 3.0) - 100.0) > 1e-9 ||
+            std::fabs(kvx_miss_us(1e6, 13.4, 8.0, 1e6, 2.0) - 500.0) > 1e-9) { printf("FAIL kvx_miss_us\n"); return 1; }
+    }
     {   // kvx_fill_ms: room for two blocks takes the two hottest missing experts, a block that does not fit ends it, no room saves nothing
         std::vector<kvx_blk> b = { { 0.1, 100, 10 }, { 0.5, 100, 10 }, { 0.3, 100, 10 } };   // a miss: 1 ms
         if (std::fabs(kvx_fill_ms(b, 250) - 0.8) > 1e-9 || kvx_fill_ms(b, 50) != 0.0 || std::fabs(kvx_fill_ms(b, 1e9) - 0.9) > 1e-9) { printf("FAIL kvx_fill_ms\n"); return 1; }

@@ -27347,8 +27347,7 @@ static double kv_blocks(std::vector<kvx_blk> & out, bool * prior, bool missing) 
             if ((l.expert_slot[e] < 0) != missing) { continue; }
             const double p  = sum > 0.0 && e < l.glob_count.size() ? k * (double) l.glob_count[e] / sum : k / (double) n_exp;
             const double mb = ssd > 0.0 ? pp_mapped_expert_bytes(l, pinned, (int64_t) e) : 0.0;
-            const double us = std::max(eb / (gbs * 1e3), ssd > 0.0 ? mb / (ssd * 1e3) : 0.0);
-            out.push_back({ p, eb, us / eb });
+            out.push_back({ p, eb, kvx_miss_us(eb, gbs, missing ? mc->cpu_gbs_meas : 0.0, mb, ssd) / eb });
         }
     }
     return slow;
@@ -27356,7 +27355,7 @@ static double kv_blocks(std::vector<kvx_blk> & out, bool * prior, bool missing) 
 double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior) { return kv_blocks(out, prior, false); }
 // what a decode step would save (ms) if the draft's part of the pool held the hottest experts that are not on a card now: the price of keeping the draft loaded
 // (user 2026-12-21: "we need to be sure if and when to evict 9g of moes as price is heavy"). *bytes: that part. 0: no pool, no draft in it, or no uses counted yet
-// shortcut: misses one after another over their link; cards that load at the same time make it cheaper, a miss computed on the CPU may cost more
+// shortcut: misses one after another; cards that load at the same time, or the CPU beside a link, make it cheaper
 double llama_moe_cache_draft_price_ms_fork(size_t * bytes) {
     size_t area = 0;
     if (g_cache) { for (const auto & a : g_cache->alias) { area += a.draft_c; } }
