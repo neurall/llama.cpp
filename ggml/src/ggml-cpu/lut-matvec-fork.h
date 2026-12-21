@@ -41,6 +41,11 @@ static inline lut_first_use lut_first_use_of(bool ready, bool pending, bool dots
     if (pending) { return LUT_USE_WAIT; }
     return fits ? LUT_USE_MAKE : LUT_USE_DOTS_FOR_GOOD;
 }
+// Whether a matrix's missing copy is made now: once the uses it already had would have saved what the copy costs (owed_ns: their sum of saved ns; copy_ns:
+// one repack, both from the kernel pick's own runs; 0: made at the first use). At worst a copy then costs as much again as the dots already did, whatever
+// the number of uses to come. DeepSeek 4.1 12k with a DSpark draft on PC1 (2026-12-21): the tables save 5.5 us a use of an iq1_m matrix and its copy takes
+// 11.4 ms, 2000 uses; made at the first use, the copies took 55 s of two 1024-token answers (18-21 o/s against 56-62) and the draft was judged a loss.
+static inline bool lut_copy_due(double owed_ns, double copy_ns) { return owed_ns >= copy_ns; }
 
 // ---- kernel pick per machine + type + shape: measured where a measurement exists, estimated until then ----
 // Variants of a table kernel: index = 2 * (0: 32, 1: 64, 2: 128 rows a call) + (1: prefetch of the next block's codes). LUT_PICK_DOTS: a dot per row.
