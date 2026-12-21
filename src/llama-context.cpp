@@ -4865,6 +4865,80 @@ static void draft_weights_check(const char * where, int n_tokens) {
                 now.size() / 1048576.0, ggml_backend_dev_name(a.dev), bad.size(), a.parts.size(), n_edge);
     }
 }
+// The draft's KV rows, its graphs' area and what lies at that area's edges, around every call of the draft. Only their owner writes them, in its own call: the
+// KV rows and the graphs' area are the same at the start of a draft call as at the end of the one before (only the target ran between them), and the rows in
+// front of the area (the target's h_nextn rows) and 1 MiB behind it are the same after a draft call as before it
+struct draft_watch { std::vector<uint8_t> comp, front, behind; size_t lo = 0, hi = 0; };
+static void draft_watch_kv(llama_context * c, size_t rows, std::vector<uint8_t> & out, std::vector<size_t> & at) {
+    out.clear(); at.clear();
+    if (rows == 0) { return; }
+    llama_get_memory(c)->visit_tensors_fork([&](ggml_tensor * t) {
+        if (!t->data || (!t->buffer && !(t->view_src && t->view_src->buffer)) || t->ne[1] < (int64_t) rows || t->ne[2] > 1) { return; }
+        const size_t b = ggml_row_size(t->type, t->ne[0]), o = out.size();
+        out.resize(o + b * rows);
+        ggml_backend_tensor_get_2d(t, out.data() + o, 0, b, rows, t->nb[1], b);
+        at.push_back(b);
+    });
+}
+static void draft_watch_diff(const char * what, int n, const std::vector<uint8_t> & was, const std::vector<uint8_t> & now, int & bad) {
+    if (was.size() != now.size() || was.empty() || memcmp(was.data(), now.data(), was.size()) == 0) { return; }
+    size_t lo = 0, hi = was.size();
+    while (was[lo] == now[lo]) { lo++; }
+    while (was[hi - 1] == now[hi - 1]) { hi--; }
+    if (bad++ < 8) { LLAMA_LOG_ERROR("draft memory check: draft call %d: %s changed in [%zu, %zu) of %zu bytes\n", n, what, lo, hi, was.size()); }
+}
+static void draft_watch_call(llama_context * c, bool end) {
+    static std::map<ggml_backend_dev_t, draft_watch> watch;
+    static std::pair<std::vector<uint8_t>, std::vector<size_t>> kv0;   // the KV rows at the end of the last draft call
+    static size_t rows0 = 0;
+    static int    n = 0, bad = 0;
+    c->synchronize();
+    c->get_cparams().ctx_other->synchronize();
+    n += !end;
+    const llama_pos pm = llama_get_memory(c)->seq_pos_max(0);
+    const size_t rows = pm < 0 ? 0 : (size_t) pm + 1;
+    if (end) {
+        rows0 = rows;
+        draft_watch_kv(c, rows, kv0.first, kv0.second);
+    } else if (const size_t k = std::min(rows, rows0)) {   // a rollback drops rows at the end: the rows both have must be equal
+        std::vector<uint8_t> now, was;
+        std::vector<size_t> at;
+        draft_watch_kv(c, k, now, at);
+        if (at == kv0.second) {
+            size_t o = 0;
+            for (size_t b : at) { was.insert(was.end(), kv0.first.begin() + o, kv0.first.begin() + o + b * k); o += b * rows0; }
+            draft_watch_diff("its KV rows, between two draft calls,", n, was, now, bad);
+        }
+    }
+    for (const auto & a : g_draft_w_ref) {
+        draft_watch & w = watch[a.dev];
+        const size_t lo = pool_front_fork(a.dev), hi = llama_moe_cache_draft_area_fork(a.dev, 0, nullptr), W = a.img.size();
+        const size_t past = std::min((size_t) 1 << 20, ggml_backend_buffer_get_size(a.buf) - hi);
+        const auto read = [&](size_t from, size_t to) { std::vector<uint8_t> v(to > from ? to - from : 0); if (!v.empty()) { draft_area_raw(a, from, v.data(), v.size(), false); } return v; };
+        const bool same = w.lo == lo && w.hi == hi;   // the area grew, shrank or moved: compared from the next call on
+        if (end) {
+            if (same) {
+                draft_watch_diff("the target's rows in front of its graphs, during a draft call,", n, w.front, read(W, lo), bad);
+                draft_watch_diff("the 1 MiB behind its graphs, during a draft call,", n, w.behind, read(hi, hi + past), bad);
+            }
+            w.comp = read(lo, hi);
+        } else {
+            if (same) { draft_watch_diff("its graphs' area, between two draft calls,", n, w.comp, read(lo, hi), bad); }
+            w.front  = read(W, lo);
+            w.behind = read(hi, hi + past);
+        }
+        w.lo = lo; w.hi = hi;
+        if (end && (n <= 4 || n % 64 == 0)) {
+            LLAMA_LOG_WARN("draft memory check: draft call %d on %s: %d changes so far; KV %zu rows, %.1f MiB in %zu parts; graphs' area %.1f MiB, %.1f MiB in front, 1 MiB behind\n", n,
+                    ggml_backend_dev_name(a.dev), bad, rows, kv0.first.size() / 1048576.0, kv0.second.size(), (hi - lo) / 1048576.0, (lo - W) / 1048576.0);
+        }
+    }
+}
+struct draft_watch_scope {
+    llama_context * c;
+    explicit draft_watch_scope(llama_context * c) : c(c) { if (c) { draft_watch_call(c, false); } }
+    ~draft_watch_scope() { if (c) { draft_watch_call(c, true); } }
+};
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
     std::map<ggml_backend_dev_t, std::vector<llama_dev_weight_fork *>> by;
     for (auto & w : ws) { by[w.dev].push_back(&w); }
@@ -6592,7 +6666,9 @@ static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, d
 }
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
-    if (!g_draft_w_ref.empty()) { synchronize(); draft_weights_check(cparams.ctx_other ? "draft" : "target", (int) batch_inp.tokens.size()); }
+    // --moe draft-check: 1 the weights and the memory below, 2 without the weights' read back (GB a call)
+    if (!g_draft_w_ref.empty() && atoi(moe_opt("draft-check")) == 1) { synchronize(); draft_weights_check(cparams.ctx_other ? "draft" : "target", (int) batch_inp.tokens.size()); }
+    const draft_watch_scope watch(!g_draft_w_ref.empty() && cparams.ctx_other ? this : nullptr);
     llama_force_window_call_fork((int64_t) batch_inp.tokens.size());   // --moe force-from/force-len: the call the forced options are weighed against
     GGML_EV_SCOPE(GGML_EV_DECODE, "llama_decode", (int64_t) batch_inp.tokens.size());   // dev event log: one span a decode call, tokens in a0
     { size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched); if (cparams.moe_cache) { llama_moe_cache_bell_room_fork(sched.get()); } }   // bells short of memory: the RAM pool gives room, graphs drained first (bug-log 37)
