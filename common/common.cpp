@@ -1805,15 +1805,23 @@ void common_spec_auto(common_params & params) {
                      [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; })) {
         return;
     }
-    if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring gives way (common_spec_draft_room_fork)
-        const double d = (double) common_model_file_size(dft.mparams.path);
-        if (!common_spec_draft_room_fork(d, g_place_cache_need, g_place_vram_free, g_place_ring_min)) {
-            LOG_WRN("%s: draft '%s' (%.1f GiB) does not fit beside the target (%.1f GiB of non-expert weights, KV and compute) and one expert layer's ring "
-                    "(%.2f GiB) in the free VRAM %.1f GiB: serving without the draft\n", __func__, dft.mparams.path.c_str(), d / 1073741824.0,
+    if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring (common_spec_draft_room_fork)
+        const double d  = (double) common_model_file_size(dft.mparams.path);
+        const double de = (double) common_model_expert_bytes(dft.mparams.path);
+        const int    r  = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min);
+        if (r != SPEC_DRAFT_CARD) {
+            const std::string why = string_format("draft '%s' (%.1f GiB, experts %.1f GiB) does not fit beside the target (%.1f GiB of non-expert weights, KV and "
+                    "compute) and one expert layer's ring (%.2f GiB) in the free VRAM %.1f GiB", dft.mparams.path.c_str(), d / 1073741824.0, de / 1073741824.0,
                     g_place_cache_need / 1073741824.0, g_place_ring_min / 1073741824.0, g_place_vram_free / 1073741824.0);
-            params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
-            dft.mparams = {};
-            return;
+            if (r == SPEC_DRAFT_EXPS_RAM) {
+                LOG_WRN("%s: %s: its experts stay in RAM\n", __func__, why.c_str());
+                dft.tensor_buft_overrides.push_back(llm_ffn_exps_cpu_override());
+            } else {
+                LOG_WRN("%s: %s: serving without the draft\n", __func__, why.c_str());
+                params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
+                dft.mparams = {};
+                return;
+            }
         }
     }
     size_t vram, vram_max;
