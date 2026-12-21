@@ -19,11 +19,14 @@ struct ggml_cuda_ramp_cost {   // us
 // shortcut: the costs are the ones measured above, not this machine's, measure them per device (the launch calls' own times) when another card or driver shows a different best ramp
 static inline ggml_cuda_ramp_cost ggml_cuda_ramp_cost_default() { return { 93.0, 2.85 * 0.32, 2.3 }; }
 
-// nodes of chunk k (from 0) of a ramp that starts with `first` nodes and doubles up to chunk_size
+// nodes of chunk k (from 0) of a ramp that starts with `first` nodes: first, first, 2 first, 4 first ... up to chunk_size, so the ramp's chunks add up to
+// one whole chunk and every later chunk starts where it would without the ramp. The stream plan is made per chunk (ggml-cuda.cu sp_chunk): chunks that
+// doubled from the first (first, 2 first, 4 first: 128, 384, 896 ...) moved every later boundary by 128 nodes into other layers, and the Qwen4 8 GB decode
+// lost the side-stream overlap of its hc kernels (27.9 against 28.6 o/s, rel_b18871, 2026-12-21)
 static inline int ggml_cuda_ramp_len(int k, int first, int chunk_size) {
     if (chunk_size <= 0) { return 0; }
     int64_t len = std::max(1, std::min(first, chunk_size));
-    for (int j = 0; j < k && len < chunk_size; ++j) { len *= 2; }
+    for (int j = 1; j < k && len < chunk_size; ++j) { len *= 2; }
     return (int) std::min<int64_t>(len, chunk_size);
 }
 

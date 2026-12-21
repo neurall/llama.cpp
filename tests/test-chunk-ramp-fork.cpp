@@ -10,7 +10,13 @@ static int g_fail = 0;
 int main() {
     const ggml_cuda_ramp_cost c = ggml_cuda_ramp_cost_default();
     // the ramp doubles up to the chunk size and stays there; no chunking stays none
-    CHECK(ggml_cuda_ramp_len(0, 128, 512) == 128 && ggml_cuda_ramp_len(1, 128, 512) == 256 && ggml_cuda_ramp_len(2, 128, 512) == 512 && ggml_cuda_ramp_len(9, 128, 512) == 512);
+    CHECK(ggml_cuda_ramp_len(0, 128, 512) == 128 && ggml_cuda_ramp_len(1, 128, 512) == 128 && ggml_cuda_ramp_len(2, 128, 512) == 256 && ggml_cuda_ramp_len(3, 128, 512) == 512 && ggml_cuda_ramp_len(9, 128, 512) == 512);
+    // the ramp's chunks add up to whole chunks: every later chunk starts at a multiple of chunk_size, as without the ramp (the stream plan is per chunk)
+    for (int f = 16; f <= 512; f *= 2) {
+        int at = 0, k = 0;
+        while (at < 512) { at += ggml_cuda_ramp_len(k++, f, 512); }
+        CHECK(at == 512);
+    }
     CHECK(ggml_cuda_ramp_len(0, 512, 512) == 512 && ggml_cuda_ramp_len(0, 4096, 512) == 512 && ggml_cuda_ramp_len(3, 64, 0) == 0);
     // the rule until 2026-11-29: every chunk 512 nodes. Qwen3.8's verify graph (8888 nodes): the card waits for the whole first launch call (measured 561 us)
     const double t_old = ggml_cuda_ramp_finish(512, 512, 8888, c);
