@@ -4478,12 +4478,19 @@ static bool ggml_backend_sched_prefetch_prepare(ggml_backend_sched_t sched, stru
 
 // GGML_SCHED_NAN_CHECK=1 (debug, slow): after every split of a big graph its card is drained and the float tensors the split leaves behind are read back: those
 // a later split reads (as a node input or as a copied input) and the split's last node. The others are skipped: their memory may already hold a later tensor of
-// the same split, of another type (read as floats, an id tensor looks like NaNs). The first tensor that holds a NaN is reported once per process:
+// the same split, of another type (read as floats, an id tensor looks like NaNs). The first tensor that holds a NaN is reported once per graph, for up to
+// GGML_SCHED_NAN_CHECK_REPORTS graphs (16; once per process before: the warm-up's report hid the request's NaN, NemoChonk MTP 2026-12-21):
 // graph number, split, card, node, operation, name, shape, how many values are bad and where the first one sits, and for each of its inputs whether that input
 // holds bad values now. The drains change the timing: a fault that comes from two streams racing may not show.
+// how many graphs get a NaN report (each its first bad tensor): GGML_SCHED_NAN_CHECK_REPORTS, 16 by default
+static bool ggml_sched_nan_report_skip(long graph_no, long * last, int * n) {
+    static const int lim = getenv("GGML_SCHED_NAN_CHECK_REPORTS") ? atoi(getenv("GGML_SCHED_NAN_CHECK_REPORTS")) : 16;
+    return *n >= lim || *last == graph_no;
+}
+
 static void ggml_backend_sched_nan_check(ggml_backend_sched_t sched, int split_id, long graph_no) {
-    static bool reported = false;
-    if (reported) { return; }
+    static long rep_graph = -1; static int rep_n = 0;
+    if (ggml_sched_nan_report_skip(graph_no, &rep_graph, &rep_n)) { return; }
     struct ggml_backend_sched_split * split = &sched->splits[split_id];
     ggml_backend_t be = sched->backends[split->backend_id];
     ggml_backend_synchronize(be);
@@ -4536,7 +4543,7 @@ static void ggml_backend_sched_nan_check(ggml_backend_sched_t sched, int split_i
         int64_t first = -1;
         const int64_t bad = count_bad(t, &first);
         if (bad <= 0) { continue; }
-        reported = true;
+        rep_graph = graph_no; rep_n++;
         const int64_t n = ggml_nelements(t);
         {   // --moe poison=3 leaves the name of the filling code (4 letters) and the serial of its fill call in a few words: the ones inside the bad tensor say who filled its bytes
             std::string who;
@@ -4672,8 +4679,8 @@ static void ggml_sched_node_dump(ggml_backend_sched_t sched, int split_id, int j
 }
 
 static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int split_id, int j, long graph_no) {
-    static bool reported = false;
-    if (reported) { return true; }
+    static long rep_graph = -1; static int rep_n = 0;
+    if (ggml_sched_nan_report_skip(graph_no, &rep_graph, &rep_n)) { return true; }
     struct ggml_backend_sched_split * split = &sched->splits[split_id];
     ggml_backend_t be = sched->backends[split->backend_id];
     const struct ggml_tensor * t = split->graph.nodes[j];
@@ -4703,7 +4710,7 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
     int64_t first = -1;
     const int64_t bad = count_bad(t, &first);
     if (bad <= 0) { return false; }
-    reported = true;
+    rep_graph = graph_no; rep_n++;
     const int64_t per2 = t->ne[0] * t->ne[1];
     GGML_LOG_WARN("nan-node: graph %ld, split %d of %d on %s, node %d of %d: %s %s [%lld,%lld,%lld,%lld] %s holds %lld bad values of %lld, the first at element %lld (index %lld of dim 2, %lld of dim 1)\n",
             graph_no, split_id, sched->n_splits, ggml_backend_name(be), j, split->graph.n_nodes, ggml_op_name(t->op), t->name,
