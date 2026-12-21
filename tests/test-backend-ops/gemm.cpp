@@ -2140,7 +2140,7 @@ void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
 
     // fork: a 2560-wide expert's up / gate matrix at 1 to 8 columns, where the per-column kernels and the few-row tiles cross
     for (ggml_type type_a : {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_XS, GGML_TYPE_IQ4_NL}) {
-        for (int n : {1, 2, 3, 4, 5, 8}) {
+        for (int n : {1, 2, 3, 4, 5, 8, 12, 16, 24}) {
             test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 640, n, 2560, {1, 1}, {1, 1}));
         }
     }
