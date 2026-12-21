@@ -12131,7 +12131,9 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
 
     // fork: the K/V dequant scratch is sized before any memory is named below, so the sizing pass (scratch_measure) can stop here
     if (use_dequant_kv && ctx->prealloc_size_x < dequant_kv_sz) {
-        ctx->prealloc_size_x = dequant_kv_sz;
+        // Growing scratch waits for the GPU. Grow in 16 MiB steps to avoid a wait on every ubatch.
+        constexpr uint64_t step = 16 * 1024 * 1024;
+        ctx->prealloc_size_x = std::min(ROUNDUP_POW2(dequant_kv_sz, step), kv_scratch_limit);
         ggml_vk_preallocate_buffers(ctx, subctx);
     }
     if (ctx->scratch_measure) {
@@ -12163,12 +12165,6 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     }
 
     if (use_dequant_kv) {
-        if (ctx->prealloc_size_x < dequant_kv_sz) {
-            // Growing scratch waits for the GPU. Grow in 16 MiB steps to avoid a wait on every ubatch.
-            constexpr uint64_t step = 16 * 1024 * 1024;
-            ctx->prealloc_size_x = std::min(ROUNDUP_POW2(dequant_kv_sz, step), kv_scratch_limit);
-            ggml_vk_preallocate_buffers(ctx, subctx);
-        }
         vk_subbuffer k_dst = vk_subbuffer{ ctx->prealloc_x, 0,    k_sz };
         vk_subbuffer v_dst = vk_subbuffer{ ctx->prealloc_x, v_scratch_offset, v_sz };
         if (copy_dense_kv) {
