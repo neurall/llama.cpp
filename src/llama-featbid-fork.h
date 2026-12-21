@@ -174,7 +174,8 @@ static inline std::vector<fb_pick> fb_solve(const std::vector<fb_feature> & F, c
         if (u != user.end()) { st[i] = u->second ? ON : OFF; out[i].on = u->second; out[i].user = true; out[i].why = "set by hand"; }
         else if (F[i].cls == FB_ALGO_OFF) { st[i] = OFF; out[i].why = std::string("stays off, worse by its method: ") + F[i].why; }
         else if (F[i].cls == FB_BUG_OFF)  { st[i] = OFF; out[i].why = std::string("off until fixed: ") + F[i].why; }
-        else if (F[i].cls == FB_NO_PAIR || !F[i].bid) { st[i] = OFF; out[i].why = std::string("no bid, no measured on/off pair yet: ") + F[i].why; }
+        else if (F[i].cls == FB_NO_PAIR) { st[i] = OFF; out[i].why = std::string("no bid, no on/off pair on the current code yet: ") + F[i].why; }
+        else if (!F[i].bid)              { st[i] = OFF; out[i].why = std::string("no bid, no estimator yet: ") + F[i].why; }
         else if (whole <= 0) { st[i] = OFF; out[i].why = "no bid: no measured token times for this model and machine yet"; }
     }
     const auto index_of = [&](const char * name) { for (size_t j = 0; j < n; ++j) { if (!strcmp(F[j].name, name)) { return (int) j; } } return -1; };

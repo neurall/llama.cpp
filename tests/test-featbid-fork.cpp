@@ -1,7 +1,7 @@
 // Self-check of the planner's feature bids (src/llama-featbid-fork.h): estimators bid a token time with their parameters, the planner takes the best,
 // checks shared resources, keeps exclusive features apart and weighs each bidder by what its earlier claims delivered. No GPU, no model.
 // build: cmake --build <dir> --target test-featbid-fork;  run: ctest -R test-featbid-fork
-#include "../src/llama-featbid-fork.h"
+#include "../src/llama-featrows-fork.h"
 
 #include <cstdio>
 
@@ -212,7 +212,27 @@ int main() {
         const auto r = fb_solve(F, nobody, t, pc1, no_hist, MIN, NOISE);
         check("a bid under the margin stays off and says what it lacks", !r[0].on && r[0].why.find("needs 3.0%") != std::string::npos);
     }
-    (void) find;
+    printf("the rows\n");
+    {
+        const auto & R = fb_rows();
+        bool names = true, groups = true, needs = true, why = true;
+        std::map<int, int> members;
+        for (size_t i = 0; i < R.size(); ++i) {
+            for (size_t j = i + 1; j < R.size(); ++j) { names = names && strcmp(R[i].name, R[j].name) != 0; }
+            if (R[i].group) { members[R[i].group]++; }
+            needs = needs && (!R[i].needs || find(R, R[i].needs) >= 0);
+            why = why && R[i].why && strlen(R[i].why) > 12;
+        }
+        for (const auto & m : members) { groups = groups && m.second >= 2; }
+        check("every switch has one row, every group two members or more, every need a row, every row its measurement", names && groups && needs && why);
+        // no row has an estimator yet: a measured request and no hand-set switch turn nothing on, and every row says what it waits for
+        const auto r = fb_solve(R, nobody, mimo_like(), pc1, no_hist, MIN, NOISE);
+        bool none = true, said = true;
+        for (size_t i = 0; i < R.size(); ++i) { none = none && !r[i].on; said = said && !r[i].why.empty(); }
+        check("no row has an estimator yet: nothing is switched on, and every row says why", none && said);
+        const auto u = fb_solve(R, { { "GGML_CUDA_FATTN_KQ_I8", true } }, mimo_like(), pc1, no_hist, MIN, NOISE);
+        check("a row switched on by hand is on", u[(size_t) find(R, "GGML_CUDA_FATTN_KQ_I8")].on);
+    }
     if (n_failed) { printf("test-featbid-fork: %d FAILED\n", n_failed); return 1; }
     printf("test-featbid-fork: ok\n");
     return 0;
