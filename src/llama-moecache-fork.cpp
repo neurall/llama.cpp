@@ -2458,6 +2458,8 @@ static void uniq_host_obs(int il, const ggml_tensor * ids, const ggml_tensor * o
     }
     const int64_t n_ids = ids->ne[0], n_tok = ids->ne[1];
     auto & tr = u.htrace[il];
+    static const bool rounds = [] { const char * v = moe_opt("uniqrounds"); return v && atoi(v) != 0; }();   // --moe uniqrounds=1: a mark in front of each decode call's rows
+    if (rounds && !prefill && u.trace > 0 && tr.size() < (size_t) u.trace * 16) { tr.push_back(-2); tr.insert(tr.end(), 15, -1); }
     for (int64_t t = 0; t < n_tok; ++t) {
         const bool keep = !prefill && u.trace > 0 && tr.size() < (size_t) u.trace * 16;
         for (int64_t i = 0; i < n_ids; ++i) {
@@ -2590,7 +2592,7 @@ void llama_moe_uniq_step(int n_tokens) {
 }
 
 // --moe uniqtrace=N: the request's answer picks per layer in token order to PATH.trace, one line per layer: "req R layer L tokens T: a,b,..,h a,b,..,h ..."
-// (the k picks of each token, comma separated; tokens space separated)
+// (the k picks of each token, comma separated; tokens space separated; --moe uniqrounds=1: a "|" in front of each round's tokens, fork/sim/swapsim_rounds.cpp replays them)
 static void uniq_trace_dump() {
     auto & u = g_uniq;
     if (!u.on || u.trace <= 0) { return; }
@@ -2615,6 +2617,7 @@ static void uniq_trace_dump() {
         for (int t = 0; t < n_tok[il]; ++t) {
             const int16_t * r = ids.data() + ((size_t) il * u.trace + t) * 16;
             fputc(' ', f);
+            if (r[0] == -2) { fputc('|', f); }
             for (int i = 0, first = 1; i < 16; ++i) {
                 if (r[i] < 0) { continue; }
                 fprintf(f, first ? "%d" : ",%d", r[i]);
