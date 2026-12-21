@@ -495,6 +495,7 @@ live_param g_live[] = {
     { "def_out_len",    256,  1,    65536, "tokens a request is expected to generate when it sets no limit: the room kept for the answer when an over-long prompt is cut" },
     { "prompt_overflow",1,    0,    1,     "1: a prompt longer than the context is cut (start and end kept) and run; 0: refused with an error" },
     { "cut_head_frac",  0.5,  0.05, 0.95,  "share of the kept prompt that is its start when the middle is cut (the rest is the end)" },
+    { "split_min_win",  0.03, 0.0,  0.5,   "the split's last word: two cards must be predicted this much faster than one card, else one card (the second card serves another model or saves power; user 2026-12-21)" },
     { "split_min_gain", 0.08, 0.0,  0.5,   "the dense split needs to be predicted this much faster than one card (fraction of the one-card time) to be used" },
     { "refill_weight",  1.0,  0.0,  10.0,  "scale of the planner's charge for refilling the cache blocks a split pass lends (0 = not charged)" },
 };

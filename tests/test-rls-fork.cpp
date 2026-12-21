@@ -81,6 +81,11 @@ int main() {
         const std::string s = rls_str(a);
         check("old format without off-diagonals loads", rls_parse(d, 4, s.substr(0, s.rfind('|'))) && d.P[1] == 0.0, d.P[1]);
     }
+    {   // two cards only beyond 3% (user 2026-12-21): split 2% faster stays one card, 5% faster splits
+        check("split 2% faster than one card: one card", !rls_split_wins(10.0, 9.8, 0.03), 9.8);
+        check("split 5% faster than one card: split", rls_split_wins(10.0, 9.5, 0.03), 9.5);
+        check("split slower: one card", !rls_split_wins(10.0, 10.5, 0.03), 10.5);
+    }
     {   // K3 1k prompt, request 2 (predmax1k, 2026-11-15): k x1 ran once on its prior (45.9 s estimated, 70.4 s took) and its model says 95.2 s; layer parallel,
         // mix and stream never ran and kept the prior (71.6, 71.6, 71.7 s); layer parallel won and took 77.4 s
         double mu[4]  = { 95.2, 71.6, 71.6, 71.7 }, var[4] = { 17.8 * 17.8, 6.3e5 * 6.3e5, 79.5 * 79.5, 2.4e4 * 2.4e4 };

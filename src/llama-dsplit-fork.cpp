@@ -3410,7 +3410,7 @@ static int dsf_decide(const llama_model & model, int64_t n_tokens) {
         return nb ? sum / nb : -1.0;
     };
     const double s1 = spread(g_dsf_one), s2 = spread(g_dsf_split);
-    const double margin = s1 >= 0.0 && s2 >= 0.0 ? std::sqrt(s1 * s1 + s2 * s2) : llama_moe_live_get("split_min_gain");
+    const double margin = std::max(llama_moe_live_get("split_min_win"), s1 >= 0.0 && s2 >= 0.0 ? std::sqrt(s1 * s1 + s2 * s2) : llama_moe_live_get("split_min_gain"));
     const int c = gain - fill_us > margin * t_one ? 1 : 0;
     static int logged = 0;
     if (logged++ < 64) {
@@ -3595,6 +3595,7 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     // floor (their share is K of the MoE layers the plan orders), add it when that mode's model is seen below its upload
     call.u_share = (xmode == 0 ? 1.0 : xmode == 1 ? std::max(0.0, 1.0 - fxh) : 0.0) * g_dsf_urat;
     call.c_one_bench = c_one_bench; call.ratio = split_prior ? ratio * (xmode == 1 ? rx : xmode == 2 ? rl : 1.0) : ratio; call.split_prior = split_prior; call.split = xmode == 1 ? &g_rls_splitx : xmode == 2 ? &g_rls_splitl : &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.r_mu = r_mu; call.r_v = r_v; call.seen_before = seen_before;
+    call.min_win = llama_moe_live_get("split_min_win");
     const dsf_pick_out pk = dsf_pick(passes, call);
     // the split mode stands whatever the arm (a forced dense split runs it too); it is applied only to a split pass
     g_dsf_fx = xmode == 1 ? fx : std::vector<double>();

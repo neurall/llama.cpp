@@ -286,6 +286,10 @@ static inline int rls_voi_pick(const double * mu, const double * var, const bool
 // compute, the split / one ratio, the split's model (rls_known), the fill owed and how often a one-pass call of this size came before in this process.
 struct dsf_arm_pass { double T = 0.0, U = 0.0, mu1 = 0.0, v1 = 0.0, mu2 = 0.0, v2 = 0.0; bool kn1 = false; int n1 = 0;
                       double m1 = 0.0, m2 = 0.0; int nm1 = 0, nm2 = 0; };   // m1, m2: the pass's time from the passes measured at this size (us), nm1, nm2 their count; 0: none
+// two cards only when they beat one card by more than min_win of its time (user 2026-12-21: "if 2 cards vs 1 not faster than 3% pick 1 card as 2nd card
+// can be utilized better by other model or save power"). A trial of the split still runs: it is how the split's time gets known
+static inline bool rls_split_wins(double t_one, double t_split, double min_win) { return t_split < (1.0 - min_win) * t_one; }
+
 struct dsf_call {
     double c_one_bench = 0.0;             // the bench's one-card compute per token (us), 0: none
     double ratio = RLS_SPLIT_ONE_RATIO;   // the split / one-card compute ratio (the plan's matmul bench and link probe, else the measured constant)
@@ -297,6 +301,7 @@ struct dsf_call {
     int seen_before = 0;                  // calls of one pass in this size class (dsf_size_class) decided before in this process
     bool blocks = false;                  // the hand-offs block the host (the start's copy probe): the ratio is a measured cost, above 1 too (dsf_prior_ratio)
     bool ranges = true;                   // the model has a token-range graph (mirror copies): without it the split shortens no compute and is never a trial
+    double min_win = 0.0;                 // the split's least win over one card (fraction of one card's time; split_min_win), else one card
     double u_share = 1.0;                 // the expert card's share of a pass's expert upload U: a split pass takes at least u_share x U (1: the dense split
                                           // alone, every expert on the expert card; 1 - the helpers' share with experts on them; 0: no floor)
 };
@@ -395,6 +400,7 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
     // the split is tried where its stake pays even before one card is known here. Only when one card has the lower mean: with the split already lower the same step ran the reverse trial,
     // a whole first request on one card (first / second request, 200 W: GLM 3.0 12k 538 / 703 t/s, Qwen3.8 IQ4_XS 13.7k 1387 / 1782)
     o.choice = rls_voi_pick(o.am, o.av, aok, 2, o.stake, &o.trial, akn, nullptr, o.am[1] >= o.am[0]);
+    if (o.choice == 1 && !o.trial && !rls_split_wins(o.am[0], o.am[1], c.min_win)) { o.choice = 0; }
     return o;
 }
 
