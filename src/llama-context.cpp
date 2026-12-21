@@ -270,8 +270,8 @@ extern "C" void ggml_backend_sched_upload_weight_fork(ggml_backend_sched_t sched
 extern "C" void ggml_backend_sched_upload_runs_fork(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy,
                                                     int n, const size_t * offs, const size_t * lens);   // ggml-backend.cpp: --moe batch-reads, all runs of a weight in one call
 extern "C" bool ggml_backend_sched_batch_reads_fork(void);   // ggml-backend.cpp: --moe batch-reads is on (SSD streaming only)
-extern "C" int ggml_backend_sched_gpu_ran_fork(void);
-extern "C" int ggml_backend_sched_state_ran_fork(void);   // ggml-backend.cpp: splits before the first GPU split that wrote a cache or a state    // ggml-backend.cpp: the non-CPU splits of the running compute that were issued (a failed call before any: never run)
+extern "C" int ggml_backend_sched_state_ran_fork(void);  // ggml-backend.cpp: splits before the first GPU split that wrote a cache or a state
+extern "C" int ggml_backend_sched_gpu_ran_fork(void);    // ggml-backend.cpp: the non-CPU splits of the running compute that were issued (a failed call before any: never run)
 extern "C" void llama_moe_fallback_decode_cpu_fork(const char * node);
 GGML_FORK_API void ggml_backend_sched_splits_desc_fork(ggml_backend_sched_t sched, char * out, size_t cap);   // ggml-backend.cpp
 extern "C" void ggml_backend_sched_link_add_fork(ggml_backend_dev_t dst, ggml_backend_dev_t src, uint64_t n);   // the same for any input: src NULL = host memory
@@ -8069,8 +8069,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             const bool shrink   = oom_shrinks_pass_fork(own, room, guard, ubatch.n_tokens > k_pass_granule);
             const bool none_ran = guard && ggml_backend_sched_gpu_ran_fork() == 0;
             // taken back as never run, the recurrent state is not rolled back: a split that already wrote a cache or a state (a CPU split before the first GPU
-            // split) would be run twice and leave the state advanced twice (user 2026-12-21: "fix the retry assert"), so that case stops here, loudly
-            if (none_ran && ggml_backend_sched_state_ran_fork() > 0) {
+            // split) would be run twice and leave the state advanced twice (user 2026-12-21: "fix the retry assert"), so that case stops here, loudly.
+            // A model without a recurrent state writes the same cells again: harmless
+            if (none_ran && ggml_backend_sched_state_ran_fork() > 0 && (llm_arch_is_recurrent(model.arch) || llm_arch_is_hybrid(model.arch))) {
                 GGML_ABORT("the kernel-load guard took back a %u-token call as never run, but %d split(s) before its first GPU split already wrote a cache or a "
                            "recurrent state: running it again would advance that state twice", ubatch.n_tokens, ggml_backend_sched_state_ran_fork());
             }
