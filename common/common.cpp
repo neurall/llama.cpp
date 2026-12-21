@@ -15,6 +15,7 @@
 #include "../src/llama-densecache-fork.h"
 #include "../src/llama-estimate-fork.h"
 #include "../src/llama-place-fork.h"
+#include "../src/llama-featrows-fork.h"   // the default-off features' rows and the planner's bids on them
 #include "../src/llama-hostroom-fork.h"
 #include "cpu-topo-fork.h"
 #include "moe-place-fork.h"
@@ -2379,6 +2380,38 @@ static void place_fusions_pick() {
 
 static void common_moe_cache_auto_impl(common_params & params);
 
+// fork: the default-off features at this start (src/llama-featrows-fork.h, src/llama-featbid-fork.h): which are set by hand, and for each of the others
+// what its estimator bid or what the row still waits for. A bid needs this model's and machine's measured token times and an estimator in the row.
+// shortcut: no token times are stored per model and machine yet and no row has an estimator, so a start reports and switches nothing; upgrade with the
+// parts the decode windows and the prompt passes already count (CPU experts' busy share, uploads, waits) and the first estimators.
+// --moe feature-bids=0: no report.
+static void common_features_pick(const common_params & params) {
+    const char * o = llama_moe_get_opt("feature-bids");
+    static bool done = false;   // once a process: a draft's context comes through the auto setup again
+    if (done || (o && atoi(o) == 0)) { return; }
+    done = true;
+    const auto & rows = fb_rows();
+    std::map<std::string, bool> by_hand;
+    for (const auto & f : rows) {
+        const bool env = std::all_of(f.name, f.name + strlen(f.name), [](unsigned char c) { return c == '_' || isdigit(c) || isupper(c); });
+        const char * v = env ? getenv(f.name) : llama_moe_get_opt(f.name);
+        if (v) { by_hand[f.name] = v[0] != '\0' && strcmp(v, "0") != 0 && strcmp(v, "off") != 0; }
+    }
+    fb_facts facts;
+    facts.v["threads"] = common_cpu_get_num_physical_cores();
+    facts.v["cards"]   = (double) g_gpu_used.size();
+    facts.v["slots"]   = std::max(1, params.n_parallel);
+    const auto picks = fb_solve(rows, by_hand, fb_time(), facts, {}, 0.0, llama_moe_live_get("feature_noise"));
+    int n_on = 0, n_hand = 0, n_wait = 0, n_off = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        n_on += picks[i].on && !picks[i].user; n_hand += picks[i].user;
+        n_wait += !picks[i].on && !picks[i].user && (rows[i].cls == FB_BIDS || rows[i].cls == FB_NO_PAIR); n_off += !picks[i].on && !picks[i].user && (rows[i].cls == FB_ALGO_OFF || rows[i].cls == FB_BUG_OFF);
+        LOG_INF("%s: %s %s: %s%s: %s\n", __func__, rows[i].id, rows[i].name, picks[i].on ? "on" : "off", picks[i].params.empty() ? "" : (" (" + picks[i].params + ")").c_str(), picks[i].why.c_str());
+    }
+    decide_fork("features", string_format("%d switched on by a bid, %d set by hand", n_on, n_hand),
+                string_format("%zu default-off switches: %d wait for a measured pair or an estimator, %d stay off (worse by their method, or a bug)", rows.size(), n_wait, n_off));
+}
+
 // --moe sim-vram=MB / sim-ram=MB: every GPU / the RAM reports MB MiB free at start (test runs on a "smaller machine"). Faked since 2026-11-11, nothing held
 // (the held RAM swapped PC1): ggml-backend.cpp takes the gap off every card's free memory and refuses buffers past it (a real hold before: an early fake let
 // allocations go past the card), the RAM readers take sim-ram-held off. Runs before any size is read: the first reading fixes the gap.
@@ -3939,6 +3972,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     common_refresh_ssd(params);
     common_moe_cache_auto(params);
     common_spec_auto(params);
+    common_features_pick(params);
     // fork: the server sized the target's outputs from the draft cap of its own common_spec_auto call, before the placement picked the cards. This call's
     // state key names the picked cards and can find a stored depth with a deeper cap (Inkling 2 Mini + DSpark, one 3090: max 5 there, 6 here): the draft
     // then offered 6 tokens, the verify call asked 7 outputs of a target built for 6 and failed (NaN logits at token 0, HTTP 500). Raised, never lowered
