@@ -278,6 +278,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-bellwait-fork.cpp)         # the host's wait for a bell ends when the graph's launch failed, each node waits for its own ring (src/llama-bellwait-fork.h), no GPU
     llama_build_and_test(test-relaxed-fork.cpp)          # statistics read without their writers' lock: counters lose nothing, rates are never torn (src/llama-relaxed-fork.h)
     llama_build_and_test(test-oomretry-fork.cpp)         # a kernel-load guard trip is run again also with CUDA's room at its most (src/llama-oomretry-fork.h), no GPU
+    llama_build_and_test(test-recr-takeback-fork.cpp)   # a pass taken back before its graph ran restores the replay counters (src/llama-recr-takeback-fork.h), no GPU
     llama_build_and_test(test-bell-ops-fork.cpp)         # the bell's two ops on the CPU backend and every GPU found (ggml_moe_bell, ggml_moe_rows)
     llama_build_and_test(test-queue-order-fork.cpp)      # uploads keep stream order with kernels and copies, every GPU (Vulkan transfer queue forced)
     llama_build_and_test(test-sched-mixed-fork.cpp)      # a graph split between GPUs of two backends (CUDA + Vulkan): cross-card copies, no copy events

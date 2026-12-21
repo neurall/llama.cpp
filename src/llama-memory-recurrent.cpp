@@ -1,4 +1,5 @@
 #include "llama-memory-recurrent.h"
+#include "llama-recr-takeback-fork.h"
 
 #include "ggml-backend.h"
 #include "llama-impl.h"
@@ -250,6 +251,7 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
                 }
                 if (g_recr_no_compute_fork) {   // fork: a pass the pool refused: its graph never ran, the state is still the one before it, only the position moved on
                     cell.pos = p0 - 1;
+                    llama_recr_take_back_fork(cell.rs_pend, cell.rs_max, cell.rs_rep);   // and the replay counters (llama-recr-takeback-fork.h)
                     return true;
                 }
                 // the filter kept no layer (e.g. an MTP draft context), so only the position moves back
