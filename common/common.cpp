@@ -4503,7 +4503,7 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max) {
 // fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none
 // inside a request). The context walks its counts on the tokens decoded here (llama_context::thread_tune_feed, src/llama-threadstart-fork.h): single tokens of
 // a pseudo-random stream, so the experts change from token to token and their weights come from RAM as in decode. --moe thr-at-start=0: off.
-LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx);
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat);
 LLAMA_API int  llama_thread_start_left_fork(void);
 LLAMA_API void llama_thread_start_end_fork(void);
 void common_threads_at_start_fork(llama_context * lctx) {
