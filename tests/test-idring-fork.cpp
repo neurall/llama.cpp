@@ -39,6 +39,35 @@ int main() {
             checks++;
         }
     }
+    {   // rounds: 1 to 6 rows a round, the repeats counted by the ring equal a count over a deque of the window; a round of 2 rows with one expert is one use, two rounds are two
+        llama_id_ring_fork rr; llama_round_uses_fork ru; ru.init(n_exp);
+        std::vector<int64_t> cnt(n_exp, 0);
+        auto out = [&](int32_t v) { cnt[ru.leave(v)]--; };
+        std::deque<std::vector<int32_t>> w;
+        const auto run = [&](const std::vector<std::vector<int32_t>> & rows) {
+            ru.round++;
+            for (const auto & row : rows) {
+                rr.fit(64, 4, out);
+                const int32_t r = rr.push(out);
+                std::vector<int32_t> held;
+                for (int32_t id : row) { const int32_t v = ru.use(id); rr.add(r, v); cnt[id]++; held.push_back(v); }
+                w.push_back(held);
+                if (w.size() > 64) { w.pop_front(); }
+            }
+        };
+        run({ { 5 }, { 5 } });
+        assert(cnt[5] == 2 && cnt[5] - ru.again[5] == 1);
+        run({ { 5 } });
+        assert(cnt[5] - ru.again[5] == 2);
+        for (int i = 0; i < 2000; ++i) {
+            std::vector<std::vector<int32_t>> rows(1 + rng() % 6);
+            for (auto & row : rows) { for (int32_t q = 0; q < 4; ++q) { row.push_back((int32_t) (rng() % 16) * 4 + q); } }   // no expert twice in a row
+            run(rows);
+            std::vector<int64_t> c(n_exp, 0), a(n_exp, 0);
+            for (const auto & row : w) { for (int32_t v : row) { c[v & ~llama_round_uses_fork::AGAIN]++; a[v & ~llama_round_uses_fork::AGAIN] += v >= llama_round_uses_fork::AGAIN; } }
+            for (int e = 0; e < n_exp; ++e) { assert(c[e] == cnt[e] && a[e] == (int64_t) ru.again[e] && a[e] <= c[e]); }
+        }
+    }
     printf("test-idring-fork: %d tokens, counts equal the window's\n", checks);
     return 0;
 }

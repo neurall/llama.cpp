@@ -276,6 +276,8 @@ struct layer_state {
     std::vector<uint8_t>  ghost_flag;     // expert id -> evicted within the last n_cache evictions of this layer (regret counter)
     std::deque<int32_t>   ghost_q;
     llama_id_ring_fork    recent;         // the ids of the window's tokens (win_count counts them)
+    llama_round_uses_fork rounds;         // which of those uses repeat a row of their own round
+    uint32_t win_admit(int32_t id) const { return win_count[id] - rounds.again[id]; }   // uses that count for admission: a round with drafts once
     // where up/gate/down live on disk (fd < 0: unknown, upload from host memory)
     int    src_fd[llama_moe_cache_layer_fork::MAX_SL]   = { -1, -1, -1, -1 };
     int    src_dfd[llama_moe_cache_layer_fork::MAX_SL]  = { -1, -1, -1, -1 };   // --moe read-direct: the file again with O_DIRECT, set only for a tensor that stayed mapped (not in pinned memory)
@@ -2106,7 +2108,7 @@ static bool rp_admit(const void * key, int64_t e, double victim, void * ud) {
     if (llama_lm_cur_layer_fork(mc->layers[it->second.first].pub.il)) { g_adm[1].fetch_add(1, std::memory_order_relaxed); return true; }   // layer-major: read again by the group's next super-chunk (W10: layer 2 read 15.6 GiB, 13x)
     if (t_rp_fill) { g_adm[1].fetch_add(1, std::memory_order_relaxed); return true; }   // a preheat fills: the sampled coldest resident goes (its own reads are stamped, not evictable while it fills)
     const layer_state & ls = mc->layers[it->second.first];
-    if ((double) ls.win_count[e] < knobs().admit) { g_adm[2].fetch_add(1, std::memory_order_relaxed); return false; }
+    if ((double) ls.win_admit((int32_t) e) < knobs().admit) { g_adm[2].fetch_add(1, std::memory_order_relaxed); return false; }
     const double nx = rp_next(mc, ls, (int32_t) e), now = (double) mc->vis_now.load(std::memory_order_relaxed);
     if (victim >= 1e15) { g_adm[5].fetch_add(1, std::memory_order_relaxed); }
     else if (nx < 1e15) { g_adm[6].fetch_add(1, std::memory_order_relaxed); g_adm_vd.fetch_add((int64_t) (victim - now), std::memory_order_relaxed); g_adm_nd.fetch_add((int64_t) (nx - now), std::memory_order_relaxed); }
@@ -4732,10 +4734,15 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
         mc->pr[0]++;   // observed layer-steps with router probabilities
     }
     static const bool count_prompt = [] { const char * v = moe_opt("count-prompt"); return !v || atoi(v) != 0; }();   // --moe count-prompt=0: prompt batches warm the window but not the lifetime counts
+    // a round with drafts counts once for admission (llama_round_uses_fork); --moe admit-round=0: every row. A prompt pass and slots side by side without a draft: every row.
+    // shortcut: slots side by side with a draft count once together, per slot when -np > 1 with a draft matters
+    static const bool admit_round = [] { const char * v = moe_opt("admit-round"); return !v || atoi(v) != 0; }();
+    const bool once = admit_round && !prefill && n_tokens > 1 && [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }();
+    ls->rounds.round++;
     for (int64_t t = 0; t < n_tokens; ++t) {
         ls->tok++;
         auto & rc = ls->recent;
-        const auto leave = [&](int32_t id) { ls->win_count[id]--; };
+        const auto leave = [&](int32_t v) { ls->win_count[ls->rounds.leave(v)]--; };
         rc.fit(std::max<int32_t>(1, mc->window), (int32_t) std::max<int64_t>(1, n_ids), leave);   // first token, or the window or the ids a token changed: the held tokens leave the counts
         const int32_t r_new = rc.push(leave);
         for (int64_t i = 0; i < n_ids; ++i) {
@@ -4759,7 +4766,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
                     if (oldest >= 0) { ls->prot[oldest] = 0; ls->n_prot--; }
                 }
             }
-            rc.add(r_new, id);
+            rc.add(r_new, once ? ls->rounds.use(id) : id);
             if (g_exptok.n > 0 && n_tokens == (int64_t) g_exptok.batch.size() && (uint32_t) il < g_exptok.n_layers && (uint32_t) id < g_exptok.n_exp) {
                 const size_t c = (size_t) il * g_exptok.n_exp + (size_t) id;   // --moe expids: this token to this expert's ring
                 g_exptok.ring[c * (size_t) g_exptok.n + g_exptok.seen[c] % (uint32_t) g_exptok.n] = g_exptok.batch[t];
@@ -12868,6 +12875,7 @@ void llama_moe_cache_topic_begin_fork(const llama_model & model, const int32_t *
         for (auto & ls : mc->layers) {
             ls.recent.clear();
             std::fill(ls.win_count.begin(), ls.win_count.end(), 0u);
+            std::fill(ls.rounds.again.begin(), ls.rounds.again.end(), 0u);
             for (float & c : ls.crf) { c *= 0.25f; }
         }
     }
@@ -15628,6 +15636,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             ls.slot_in_flight.assign(ns, false);
             ls.expert_count.assign(n_expert, 0);
             ls.win_count.assign(n_expert, 0);
+            ls.rounds.init(n_expert);
             ls.expert_last.assign(n_expert, 0);
             ls.crf.assign(n_expert, 0.0f);
             ls.crf_t.assign(n_expert, 0);
@@ -16848,7 +16857,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     }
     for (int i = 0; i < kb; ++i) {
         const int32_t id = miss[i];
-        if (!prompt && knobs().admit_jit > 0 && ls.win_count[id] < knobs().admit_jit) {
+        if (!prompt && knobs().admit_jit > 0 && ls.win_admit(id) < knobs().admit_jit) {
             continue;  // not seen often enough in the last 64 tokens: the CPU computes it, it takes no slot
         }
         // slot: a free block, else the lowest-scored cached expert of THIS layer this token doesn't use (mid-graph: another layer's
@@ -21843,7 +21852,7 @@ void llama_moe_cache_step_fork() {
             }
             double admit_now = ls.slow && knobs().admit_slow > 0 ? knobs().admit_slow : knobs().admit;
             if (!mc->boot_done && knobs().admit_boot > admit_now && (double) (mc->n_steps - mc->boot_from) < knobs().admit_boot_steps) { admit_now = knobs().admit_boot; }
-            if (ls.win_count[id] < admit_now) {
+            if (ls.win_admit(id) < admit_now) {
                 mc->pr[6]++;
                 continue;
             }
