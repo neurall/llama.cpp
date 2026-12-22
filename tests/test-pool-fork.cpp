@@ -779,6 +779,12 @@ static void test_range_async() {
             b = fn(cu, "static ggml_stream_unit ggml_cuda_stream_unit_fork(");
             report("a launch's stream note holds the q8_1 copy it writes or reads and the rows of an earlier launch's work it does", b.find("ggml_cuda_convert_scratch(t)") != std::string::npos &&
                    b.find("ggml_cuda_convert_read_fork(t)") != std::string::npos && b.find("for (int m : also)") != std::string::npos && count(ga, "g_ga_wr.dst && ") == 1 && count(ga, "= ga_take_wr(") >= 2);
+            {   // graph and scratch of the draft's 1-row and 4-row calls (KiB, that run's log)
+                size_t need = 0; for (const auto & g : { std::pair<size_t, size_t>{ 3379, 1741 }, { 2048, 5632 } }) { need = poolx_draft_need(need, g.first << 10, g.second << 10); }
+                const std::string cx = slurp("../src/llama-context.cpp"), da = fn(cx, "uint32_t llama_context::draft_area_fork("), gr = fn(cx, "bool llama_context::draft_area_grow_fork(");
+                report("a draft's area holds the graph and the scratch of every shape it runs", need == (size_t) (2048 + 5632) << 10 && da.find("t <= dt; t += n_seqs") != std::string::npos &&
+                       count(da, "poolx_draft_need(") == 1 && count(da, "graph_reserve(") == 1 && gr.find("poolx_draft_need(") != std::string::npos);
+            }
             const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
             report("the draft's verdict is logged for an idle slot too", v0 != std::string::npos && v1 != std::string::npos && sv.substr(v0, v1 - v0).find("stats.n_gen") == std::string::npos);
             const size_t d0 = sv.find("common_speculative_draft(spec.get());");

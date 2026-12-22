@@ -984,16 +984,16 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | source check in tests/test-pool-fork.cpp |
 | class | twin-path |
 
-## 2026-12-22 log: the draft's decode graph misses its area by 0.2 MiB, OPEN
+## 2026-12-22 log: the draft's decode calls miss their area, HTTP 500, FIXED, run pending
 
 | | |
 |---|---|
-| found | 2026-12-22 (Nano at 8 GB, area 4.8 MiB, graph 3.3 + scratch 1.7) |
-| symptom | its scratch goes to CUDA's room: "does not fit, CUDA's room" |
-| where | `src/llama-context.cpp` draft_area_fork |
-| cause | the area is sized by the graph alone, without CUDA's scratch |
-| solved | - |
-| verified | - |
+| found | 2026-12-22 (Nano at 8 GB simulated, `--moe draft-area=0`, row 53928) |
+| symptom | "draft scratch: does not fit, CUDA's room", then "CUDA out of memory (memory pool, 2 MiB more asked for)" in a 4-row draft call, "failed to process speculative batch", HTTP 500 |
+| where | `src/llama-context.cpp` draft_area_fork, draft_area_grow_fork |
+| cause | the area was sized by the graph of the largest decode call alone (4.8 MiB). A 4-row call takes a 2.0 MiB graph and 5.5 MiB of CUDA scratch; the scratch went to CUDA's own memory, which had no VRAM left |
+| solved | the area holds graph and scratch of every decode size (poolx_draft_need); a growing area holds the scratch too when the pool can |
+| verified | tests/test-pool-fork.cpp "a draft's area holds the graph and the scratch of every shape it runs"; rerun of nano-draft-area-grid pending |
 | class | stale-number |
 
 ## 2026-12-22 log: the draft computes accepted tokens again, OPEN

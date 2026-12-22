@@ -1,5 +1,6 @@
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "../ggml/src/ggml-sim-fork.h"
+#include "llama-poolalloc-fork.h"
 #include "llama-fork.h"   // fork API
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
@@ -1918,13 +1919,21 @@ uint32_t llama_context::draft_area_fork(uint32_t n_tokens, uint32_t n_seqs, uint
     dt   = std::max(n_seqs, std::min(dt, n_tokens));
     dout = std::max<uint32_t>(1, std::min({ dout, dt, n_outputs }));
     std::vector<size_t> tg(backend_ptrs.size(), 0);
-    graph_reserve(dt, n_seqs, dout, mctx, true, tg.data());   // the decode calls: what the area holds from the start
+    const auto measure = [&](uint32_t n_tok, uint32_t n_out, std::vector<size_t> & need) {   // the graph and its CUDA scratch (the reserve's splits are still in the scheduler)
+        std::vector<size_t> g(backend_ptrs.size(), 0);
+        graph_reserve(n_tok, n_seqs, n_out, mctx, true, g.data());
+        for (size_t bi = 0; bi < backend_ptrs.size(); ++bi) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[bi]);
+            if (ggml_backend_dev_is_gpu(dev)) { need[bi] = poolx_draft_need(need[bi], g[bi], llama_moe_cache_graph_scratch_fork(sched.get(), dev)); }
+        }
+    };
+    for (uint32_t t = n_seqs; t <= dt; t += n_seqs) { measure(t, std::min(dout, t), tg); }   // the decode calls of every size: what the area holds from the start
     // --moe draft-area=P (user 2026-11-26): the area holds P% of the draft's largest graph from the start, a prompt catch-up pass of a full micro-batch
     // (one output). 0 (default): its decode calls only, grown while a bigger graph runs and shrunk back when the answer starts; 100: it never grows or shrinks
     // (the first version). Held for the answer it kept 1.06 GiB (NemoChonk Nano) and 1.6 GiB (Flash, one card) from the experts for decode calls of 5 MiB
     static const uint32_t pct = [] { const char * o = llama_moe_get_opt("draft-area"); return o ? (uint32_t) std::min(100, std::max(0, atoi(o))) : 0u; }();
     std::vector<size_t> tm(backend_ptrs.size(), 0);
-    if (pct > 0 && n_tokens > dt) { graph_reserve(n_tokens, n_seqs, 1, mctx, true, tm.data()); }
+    if (pct > 0 && n_tokens > dt) { measure(n_tokens, 1, tm); }
     cparams.ctx_other->synchronize();   // the area's blocks are taken from the target's pool: its graphs are done with them
     std::lock_guard<std::mutex> lk(g_draft_need_mtx);
     auto & need = g_draft_decode_need[this];
@@ -1968,7 +1977,9 @@ bool llama_context::draft_area_grow_fork(ggml_cgraph * gf) {
         const size_t all = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
         const size_t cur = all > f ? all - f : 0;
         ggml_backend_buffer_t buf = nullptr;
-        size_t c = llama_moe_cache_draft_area_set_fork(dev, f + std::max(sz[bi], 2 * cur), &buf);
+        const size_t want = poolx_draft_need(0, sz[bi], llama_moe_cache_graph_scratch_fork(sched.get(), dev));   // its scratch too, when the pool can hold both
+        size_t c = llama_moe_cache_draft_area_set_fork(dev, f + std::max(want, 2 * cur), &buf);
+        if (c < f + want) { c = llama_moe_cache_draft_area_set_fork(dev, f + want, &buf); }
         if (c < f + sz[bi]) { c = llama_moe_cache_draft_area_set_fork(dev, f + sz[bi], &buf); }
         c = c > f ? c - f : 0;
         if (c >= sz[bi] && buf) {
