@@ -1,0 +1,54 @@
+run 54696 | stock-latest | pf12k | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 164.92 o/s | prompt 5188.7 i/s | 1024 tokens | args: -np 1 -c 0 -fitc 32768 | power 370+280 W | 2026-12-22 17:48:27
+
+<think>
+
+</think>
+
+Here is a detailed code review of the provided source files. The code appears to be part of a large C++ project (likely **Llama.cpp** or a similar LLM inference engine) that converts JSON schemas into GBNF (Grammar Backus-Naur Form) for constrained decoding.
+
+### 1. High-Level Assessment
+
+*   **Complexity:** The code is highly complex, particularly `json-schema-to-grammar.cpp`. It attempts to parse regex-like patterns and JSON schema structures into a formal grammar. This is a difficult task, and the implementation shows significant complexity.
+*   **Maintainability:** The code is difficult to maintain due to deep nesting, complex lambda captures, and "magic numbers" (e.g., `MAX_PATTERN_DEPTH = 100`, `decimals_left = 16`).
+*   **Safety:** There are several potential runtime errors, undefined behaviors, and memory management issues.
+
+---
+
+### 2. Critical Issues & Bugs
+
+#### A. `build_min_max_int` Logic Errors (Integer Overflow & Precision)
+The function `build_min_max_int` attempts to generate regex ranges for integers.
+*   **Issue:** It uses `int64_t` but generates strings with fixed decimal limits (`decimals_left = 16`).
+*   **Bug:** If `min_value` or `max_value` exceeds the precision of the generated string (e.g., a 17-digit number), the logic breaks. The code assumes `std::to_string` fits within the generated regex structure, but `build_min_max_int` hardcodes logic for up to 16 digits.
+*   **Specific Bug:** In the `has_min` block, `std::stoll(min_s.substr(1))` is called. If `min_s` is a large number (e.g., `1000000000000000000`), `substr(1)` might result in a string that overflows `int64_t` if not handled carefully, or simply fails if the logic assumes a specific digit count.
+*   **Recommendation:** Use `std::string` arithmetic or a dedicated big-integer library for range generation, or strictly limit the schema to `int32_t`/`int64_t` with explicit validation before calling this function.
+
+#### B. `build_repetition` Logic Error
+```cpp
+auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+```
+*   **Issue:** This recursive logic is fragile.
+    *   If `min_items = 1` and `max_items = 1`, it calls `build_repetition(..., 0, 0)`.
+    *   `build_repetition(..., 0, 0)` returns `""`.
+    *   Result: `item_rule + " " + ""` -> `item_rule + " "`. This is incorrect. It should be just `item_rule`.
+    *   **Correct Logic:** The separator should only appear *between* items. The current logic prepends a space and then recurses, which often adds trailing spaces or incorrect grouping.
+*   **Recommendation:** Rewrite `build_repetition` to explicitly handle the separator placement. A standard approach is:
+    ```cpp
+    if (min_items == 0 && max_items == 0) return "";
+    if (min_items == 1 && max_items == 1) return item_rule;
+    // ...
+    ```
+
+#### C. `common_chat_schema_converter` State Management
+*   **Issue:** `_rules` is a `std::map`. The `_add_rule` function modifies it.
+*   **Bug:** In `_visit_pattern`, `rules_snapshot` is saved. However, `_add_rule` can generate new keys (e.g., `name-0`, `name-1`). If an exception is thrown, the snapshot restores the map, but the *order* of keys might be inconsistent if the map was modified during the failed parse.
+*   **Recommendation:** Use a stack-based approach or clear the map on error rather than snapshotting, as snapshotting a large map is expensive.
+
+#### D. `parse_tensor_buffer_overrides` Memory Leak
+```cpp
+static std::list<std::string> buft_overrides;
+buft_overrides.push_back(tensor_name);
+overrides.push_back({buft_overrides.back().c_str(), buft_list.at(buffer_type)});
+```
+*   **Issue:** `buft_overrides` is a `static` variable. It persists across function calls.
+*   **Bug:** If this function is called multiple times (e.g.,

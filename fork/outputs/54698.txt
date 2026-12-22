@@ -1,0 +1,76 @@
+run 54698 | threads_computed_from_ram_and_kernel | pf12k | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 168.23 o/s | prompt 7401.7 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0 | power 370+280 W | 2026-12-22 17:50:11
+
+<think>
+
+</think>
+
+Here is a detailed code review of the provided source files. The code appears to be part of a large C++ project (likely **Llama.cpp** or a similar LLM inference engine) that converts JSON schemas into GBNF (Grammar Backus-Naur Form) for constrained decoding.
+
+### 1. High-Level Assessment
+
+*   **Complexity:** The code is highly complex, particularly `json-schema-to-grammar.cpp`. It attempts to parse regex-like patterns and JSON schema structures into a custom grammar format. This is a difficult task with many edge cases.
+*   **Maintainability:** The code suffers from significant "spaghetti logic" in the pattern parsing (`_pattern_to_rule`) and object rule generation (`_build_object_rule`).
+*   **Safety:** There are several potential runtime errors, memory leaks, and undefined behaviors that need addressing.
+*   **Performance:** The regex-based parsing and string concatenation in loops can be slow for large schemas.
+
+---
+
+### 2. Critical Issues & Bugs
+
+#### A. Memory Leak in `arg.cpp` (`parse_tensor_buffer_overrides`)
+```cpp
+        // keep strings alive and avoid leaking memory by storing them in a static vector
+        static std::list<std::string> buft_overrides;
+        buft_overrides.push_back(tensor_name);
+        overrides.push_back({buft_overrides.back().c_str(), buft_list.at(buffer_type)});
+```
+*   **Issue:** The `static std::list<std::string>` grows indefinitely across calls. While the comment says "avoid leaking memory," it actually **leaks memory** because the strings are never removed. If this function is called repeatedly, the memory usage will grow without bound.
+*   **Fix:** Use a local `std::vector<std::string>` or ensure the list is cleared. Better yet, store the strings in the `overrides` vector directly if the lifetime of the `overrides` object is sufficient, or use a `std::unique_ptr` if the lifetime is managed elsewhere.
+
+#### B. Uninitialized Variable in `arg.cpp`
+```cpp
+static bool spec_types_is_default(const common_params & params) {
+```
+*   **Issue:** The function is declared but the body is cut off in the provided snippet. If this function is used, it will likely cause a compilation error or undefined behavior if not fully implemented.
+
+#### C. Potential Stack Overflow in `json-schema-to-grammar.cpp`
+*   **Issue:** `_pattern_to_rule` uses recursion via `transform()` and `visit()` in `_not_strings`. While `MAX_PATTERN_DEPTH` is set to 100, deep nesting in JSON schemas or complex regexes could still exceed this or cause stack issues if the recursion is not tail-optimized.
+*   **Fix:** Ensure `MAX_PATTERN_DEPTH` is sufficient or convert recursive logic to iterative where possible.
+
+#### D. Regex Performance
+*   **Issue:** `replacePattern` uses `std::regex_search` in a loop. For large strings, this is inefficient.
+*   **Fix:** Consider using a manual parser for the specific grammar subset being supported, or optimize the regex matching.
+
+---
+
+### 3. Code Quality & Style Issues
+
+#### A. Magic Numbers and Hardcoded Limits
+*   `MAX_PATTERN_DEPTH = 100`
+*   `decimals_left = 16`
+*   `LLAMA_MAX_URL_LENGTH 2084`
+*   **Critique:** These should be constants defined in a header or configuration file. Hardcoding them makes maintenance difficult.
+
+#### B. Inconsistent Error Handling
+*   In `_visit_pattern`, errors are caught and converted to warnings or empty strings.
+*   In `_build_object_rule`, errors are pushed to `_errors`.
+*   **Critique:** The error handling is inconsistent. Some errors are swallowed (warnings), others are fatal. This makes debugging difficult.
+
+#### C. String Concatenation in Loops
+*   In `_build_object_rule`, strings are concatenated in a loop. This is inefficient.
+*   **Fix:** Use `std::ostringstream` or reserve string capacity.
+
+#### D. Unused Variables
+*   In `build_min_max_int`, `less_decimals` is calculated but not always used effectively.
+*   In `arg.cpp`, `mmproj_examples` is defined but not used in the provided snippet.
+
+#### E. Namespace Pollution
+*   `using json = common_json;`
+*   **Critique:** This is fine, but ensure `common_json` is clearly defined and not ambiguous.
+
+---
+
+### 4. Specific Code Review: `json-schema-to-grammar.cpp`
+
+#### A. `build_repetition`
+*   **Issue:** The logic for handling separators is complex and potentially incorrect for edge cases (e.g., `min_items=0`, `max_items=

@@ -1,0 +1,93 @@
+run 54688 | threads_computed_from_ram_and_kernel | pf12k | Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf | decode 148.63 o/s | prompt 6049.5 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0 | power 370+280 W | 2026-12-22 17:41:59
+
+<think></think># Code Review: `json-schema-to-grammar.cpp`
+
+## Overview
+
+This file converts JSON Schema definitions into GBNF (GGUF Binary Grammar Notation) grammars for constrained text generation. It also includes some argument-parsing utilities from `arg.cpp`. The code is generally well-structured, but there are several issues ranging from correctness bugs to performance concerns.
+
+---
+
+## Critical Issues
+
+### 1. `build_min_max_int` — Incorrect handling of `INT64_MIN` negation
+
+```cpp
+if (min_value < 0 && max_value < 0) {
+    out << "\"-\" (";
+    build_min_max_int(-max_value, -min_value, out, decimals_left, /* top_level= */ true);
+    out << ")";
+    return;
+}
+```
+
+Negating `std::numeric_limits<int64_t>::min()` is **undefined behavior** (signed integer overflow). If `min_value == INT64_MIN`, then `-min_value` overflows. The same issue exists in the `has_max` branch:
+
+```cpp
+build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), out, decimals_left, /* top_level= */ false);
+```
+
+If `max_value == INT64_MIN`, `-max_value` is UB.
+
+**Fix:** Use unsigned arithmetic or special-case `INT64_MIN`:
+```cpp
+auto negate = [](int64_t v) -> uint64_t {
+    return v == std::numeric_limits<int64_t>::min()
+        ? (uint64_t(1) << 63)
+        : uint64_t(-v);
+};
+```
+
+---
+
+### 2. `build_min_max_int` — `std::stoll` can throw on large substrings
+
+```cpp
+build_min_max_int(std::stoll(min_s.substr(1)), std::numeric_limits<int64_t>::max(), out, less_decimals, /* top_level= */ false);
+```
+
+If `min_s` is a very large number (e.g., `"9223372036854775807"`), `min_s.substr(1)` is `"223372036854775807"` which fits, but for edge cases near `INT64_MAX`, the recursive call with `std::numeric_limits<int64_t>::max()` as `max_value` will eventually hit the `has_min` branch with `min_value` derived from `stoll` — this is fragile and could overflow in intermediate steps.
+
+---
+
+### 3. `_visit_pattern` — Rules snapshot is a shallow copy that may not fully revert
+
+```cpp
+auto rules_snapshot = _rules;
+try {
+    return _pattern_to_rule(pattern, name);
+} catch (const unsupported_pattern & err) {
+    _rules = std::move(rules_snapshot);
+    ...
+}
+```
+
+`_rules` is a `std::map<std::string, std::string>`, so the copy is deep — this is correct. However, `_refs_being_resolved` is **not** snapshotted. If `_pattern_to_rule` indirectly triggers ref resolution (unlikely but possible through nested schema visits), the state could be inconsistent after rollback.
+
+---
+
+## Performance Issues
+
+### 4. `std::regex` usage is notoriously slow
+
+```cpp
+static std::regex INVALID_RULE_CHARS_RE("[^a-zA-Z0-9-]+");
+static std::regex GRAMMAR_LITERAL_ESCAPE_RE("[\r\n\"\\\\]");
+static std::regex GRAMMAR_RANGE_LITERAL_ESCAPE_RE("[\r\n\"\\]\\-\\\\]");
+```
+
+`std::regex` in C++ (especially libstdc++/MSVC implementations) has significant overhead. These are used in hot paths like `_add_rule` and `format_literal`. Consider replacing with hand-rolled character-by-character scanning, which would be 10–100x faster for these simple patterns.
+
+### 5. `PRIMITIVE_RULES` and `STRING_FORMAT_RULES` are `static` but constructed on every translation unit load
+
+These are `static std::unordered_map` initialized with heap allocations. They're fine for a single use, but if this code is in a library loaded multiple times, consider using `inline const` or function-local statics to avoid static initialization order issues.
+
+### 6. `_not_strings` builds potentially exponential grammars
+
+The trie-based approach for "not strings" can produce very large grammar rules for many excluded strings. There's no guard against pathological inputs (e.g., thousands of property names).
+
+---
+
+## Correctness / Logic Issues
+
+### 7. `build_repetition` —
