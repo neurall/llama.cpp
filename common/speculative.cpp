@@ -3333,6 +3333,7 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     // --moe spec-nprev=2: every copy found votes for what followed it, weighed by the acceptance its match length earned (spec_nprev_fork::vote)
     const bool vote = [] { const char * o = llama_moe_get_opt("spec-nprev"); return o && std::atoi(o) >= 2; }();
     std::vector<spec_nprev_fork> lookup;
+    spec_nprev_fork past;   // what earlier requests of every slot had and the current ones do not (--moe spec-copy-past=0: off, each slot reads its own text only)
 
     // shared across all sequences
     common_ngram_mod mod;
@@ -3376,6 +3377,15 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         sinfos.resize(n_seq);
         lookup.resize(n_seq);
         for (auto & x : lookup) { x.configure(this->params.n_match, 64); x.vote = vote; }
+        const char * op = llama_moe_get_opt("spec-copy-past");
+        if (longest && !(op && std::atoi(op) == 0)) {
+            past.configure(this->params.n_match, 64);
+            for (auto & x : lookup) {
+                x.past = &past;
+                x.others.push_back(&past);
+                for (auto & y : lookup) { if (&y != &x) { x.others.push_back(&y); } }
+            }
+        }
         if (g_spec_match_fork.size() < n_seq) { g_spec_match_fork.resize(n_seq, 0); }
         if (longest) { SPC_WRN("ngram-mod: proposals from the longest earlier copy of the text's end (match of %d tokens or more)\n", lookup.empty() ? 0 : lookup[0].min_match); }
     }

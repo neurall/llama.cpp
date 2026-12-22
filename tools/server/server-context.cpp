@@ -403,6 +403,12 @@ struct spec_round_time_fork {
 };
 static spec_round_time_fork g_spec_rt;
 
+// fork: every copy of the text is weighed by its match length, against the model draft where there is one (--moe spec-arbiter, set by common_spec_copies_fork)
+static bool spec_arbiter_on() {
+    static const bool on = [] { const char * o = llama_moe_get_opt("spec-arbiter"); return o && atoi(o) > 0; }();
+    return on;
+}
+
 struct server_slot {
     int id;
 
@@ -460,6 +466,40 @@ struct server_slot {
     mutable spec_trigram_fork spec_tri{0.17};
     mutable size_t spec_tri_fed = 0;
     mutable bool spec_tri_was = false;
+    // fork: --moe spec-repeat=1: a model draft's length follows the repeated triplets of the text (spec_repeat_fork) instead of the measured window
+    mutable spec_repeat_fork spec_rep;
+    mutable size_t spec_rep_fed = 0;
+    static bool spec_repeat_on() { static const bool v = llama_moe_get_opt("spec-repeat") && atoi(llama_moe_get_opt("spec-repeat")) > 0; return v; }
+    // --moe spec-repeat-reps=N (repeats for one more draft), -decay=F, -window=N, -min=N (drafts on text without repeats)
+    static spec_repeat_fork repeat_make(int d_max) {   // d_max: the longest draft this model offers; a higher level would only delay the fall
+        auto num = [](const char * k, double d) { const char * o = llama_moe_get_opt(k); return o ? atof(o) : d; };
+        return spec_repeat_fork((int) num("spec-repeat-window", 8192), num("spec-repeat-decay", 0.97), d_max, num("spec-repeat-reps", 8.0), (int) num("spec-repeat-min", 0));
+    }
+    // --moe spec-hitrate=1: the draft's own recent hit rate is the signal instead (spec_hitrate_fork; spec-hitrate-decay=F, -min=N)
+    static bool spec_hitrate_on() { static const bool v = llama_moe_get_opt("spec-hitrate") && atoi(llama_moe_get_opt("spec-hitrate")) > 0; return v; }
+    static spec_hitrate_fork hitrate_make(int d_max) {
+        auto num = [](const char * k, double d) { const char * o = llama_moe_get_opt(k); return o ? atof(o) : d; };
+        return spec_hitrate_fork(num("spec-hitrate-decay", 0.95), 0.2, d_max, (int) num("spec-hitrate-min", 0));
+    }
+    mutable spec_hitrate_fork spec_hit;
+    mutable spec_trigram_fork spec_hit_tri{0.17, 1};   // window 1: did the triplet before the last token guess it?
+    mutable int spec_offered = 0;                          // drafts verified in the round that just ended
+    static bool spec_signal_on() { return spec_repeat_on() || spec_hitrate_on(); }
+    int signal_depth() const {
+        const size_t n = prompt.tokens.size(), was = std::min(spec_rep_fed, n);
+        if (spec_hitrate_on() && was > 0 && n > was && spec_offered > 0) { spec_hit.round(spec_offered, std::min((int) (n - was) - 1, spec_offered)); }
+        for (spec_rep_fed = was; spec_rep_fed < n; ++spec_rep_fed) {
+            const llama_token t = prompt.tokens[spec_rep_fed];
+            if (spec_repeat_on()) { spec_rep.push(t); continue; }
+            if (was == 0) { spec_hit_tri.history(t); continue; }
+            spec_hit_tri.gen(t);
+            if (spec_offered == 0) { spec_hit.guess(spec_hit_tri.rate() > 0.5); }
+        }
+        if (spec_repeat_on()) { return spec_rep.depth(); }
+        double ms[spec_window_fork::T_MAX + 1] = {};
+        for (int k = 0; k < spec_window_fork::T_MAX; ++k) { ms[k] = std::max(0.0, spec_win_mtp.cost_est(k + 1)); }
+        return spec_hit.depth(ms);
+    }
     mutable spec_src_track spec_src;   // fork: the drafting source by generated token position (common/spec-auto-fork.h), logged at changes and at the end
     // feeds the tokens added since the last call (generated ones are scored) and returns the gate; logs each change
     bool lookup_live() const {
@@ -842,7 +882,7 @@ struct server_slot {
         }
         // fork: only lookup drafters and their gate is closed: a plain decode round, the spec path's own cost is not paid
         { int common_speculative_lookup_kind_fork(const common_speculative * spec);
-          if (common_speculative_lookup_kind_fork(spec) == 1 && !lookup_live()) { return 0; } }
+          if (common_speculative_lookup_kind_fork(spec) == 1 && !spec_arbiter_on() && !lookup_live()) { return 0; } }
 
         // determine the max draft that fits the current slot state
         // note: slot.prompt is not yet expanded with the `id` token sampled above
@@ -868,6 +908,11 @@ struct server_slot {
             n_draft_max = std::min(n_draft_max, common_speculative_n_max(spec));
         } else if (spec) {
             n_draft_max = std::min(n_draft_max, spec_depth(stats.n_gen, common_speculative_n_max(spec)));
+        }
+
+        if (spec && ctx_dft && spec_signal_on()) {
+            n_draft_max = std::min(n_draft_max, signal_depth());
+            spec_offered = 0; spec_win_mtp.ran(0);   // until this round has verified drafts
         }
 
         SLT_DBG(*this, "max possible draft: %d\n", n_draft_max);
@@ -1123,6 +1168,13 @@ struct server_slot {
         const int32_t n_draft_verif_steps = stats.n_draft_verif_steps;
 
         if (n_draft_total > 0) {
+            if (spec_round_time_fork::on()) {   // dev (--moe spec-log=1): the text's tokens beside the rounds' accepted counts, for a replay of draft length rules
+                std::string ids;
+                for (size_t i = 0; i < prompt.tokens.size(); ++i) {
+                    ids += " " + std::to_string(prompt.tokens[i]);
+                    if (i % 512 == 511 || i + 1 == prompt.tokens.size()) { SLT_INF(*this, "spec trace tokens:%s\n", ids.c_str()); ids.clear(); }
+                }
+            }
             const float  draft_ratio  = (float) n_draft_accepted / n_draft_total;
             const double mean_acc_len = n_draft_verif_steps > 0 ? 1.0 + (double) n_draft_accepted / (double) n_draft_verif_steps : 1.0;
 
@@ -1660,6 +1712,7 @@ private:
 
         { void common_spec_auto_pick_fork(common_params &); if (!is_resume) { common_spec_auto_pick_fork(params); } }   // fork: drafts beside the model, measured pick
         common_spec_auto(params); // may skip drafting where it would be slower
+        { void common_spec_copies_fork(common_params &); if (!is_resume) { common_spec_copies_fork(params); } }   // fork: copies of the text in front of any drafter
         params_base = params;
         const auto output_limits = server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;
@@ -1986,12 +2039,14 @@ private:
                     void common_speculative_set_lookup_gate_fork(bool (*f)(void *, llama_seq_id), void * ud);
                     common_speculative_set_lookup_gate_fork([](void * ud, llama_seq_id seq) -> bool {
                         auto * self = (server_context_impl *) ud;
-                        return seq < 0 || (size_t) seq >= self->slots.size() || self->slots[seq].lookup_live();
+                        const bool arbiter = spec_arbiter_on();
+                        // the arbiter weighs every proposal by its match: the gate over the last 100 tokens only opened late
+                        return arbiter || seq < 0 || (size_t) seq >= self->slots.size() || self->slots[seq].lookup_live();
                     }, this);
                 }   // fork: the target park runs only beside a speculative decoder (llama-park-fork.h, bug-log 24/32)
                 // fork: --moe spec-arbiter=1: a lookup proposal is kept only when its window is expected to give at least the model draft's tokens per
                 // time (spec_keep_lookup_fork); else the model drafts this round. Off: the first source with a proposal ends the round's drafting
-                if (spec && [] { const char * o = llama_moe_get_opt("spec-arbiter"); return o && atoi(o) > 0; }()) {
+                if (spec && spec_arbiter_on()) {
                     void common_speculative_set_keep_fork(bool (*f)(void *, llama_seq_id, int, int), void * ud);
                     common_speculative_set_keep_fork([](void * ud, llama_seq_id seq, int n_prop, int match) -> bool {
                         auto * self = (server_context_impl *) ud;
@@ -1999,7 +2054,10 @@ private:
                         server_slot & slot = self->slots[seq];
                         if (!slot.spec_window_on()) { return true; }
                         const int n_max = common_speculative_get_draft_params(self->spec.get(), seq).n_max;
+                        slot.spec_win.beside = &slot.spec_win_mtp;
+                        slot.spec_win_mtp.n_conf = 0;   // the confidences of the last round's drafts say nothing about this one
                         const bool keep = spec_keep_lookup_fork(slot.spec_win.rate(n_prop, match), slot.spec_win_mtp.rate(n_max));
+                        if (!keep) { slot.spec_win.dropped(); }
                         slot.spec_arb[keep ? 1 : 0]++;
                         return keep;
                     }, this);
@@ -4714,7 +4772,7 @@ private:
 
                         const bool spec_reject = slot.use_spec_rejection();
 
-                        const int n_max_model = slot.spec_window_on() && slot.ctx_dft ? slot.spec_win_mtp.best(n_draft_max) : -1;
+                        const int n_max_model = slot.spec_window_on() && slot.ctx_dft && !slot.spec_signal_on() ? slot.spec_win_mtp.best(n_draft_max) : -1;
                         if (slot.spec_win_mtp.why[0]) { SLT_INF(slot, "%s (model draft, before drafting)\n", slot.spec_win_mtp.why); slot.spec_win_mtp.why[0] = 0; }
                         common_speculative_get_draft_params(spec.get(), slot.id) = {
                             /* .drafting = */ true,
@@ -4758,6 +4816,7 @@ private:
                 const bool lookup = by < 0 || by == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
                                     by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || by == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
                 auto & win = lookup ? slot.spec_win : slot.spec_win_mtp;
+                slot.spec_win.beside = spec_arbiter_on() ? &slot.spec_win_mtp : nullptr;   // without a model draft that window stays unmeasured: the copy's own times count
                 int common_speculative_last_match_fork(llama_seq_id seq_id);
                 const int match = by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ? common_speculative_last_match_fork(slot.id) : 0;   // 0: the drafter does not say
                 if (!lookup) {   // fork: the model draft's own confidence of each drafted token: the window is weighed with this round's drafts (spec_window_fork::conf)
@@ -4765,7 +4824,9 @@ private:
                     const auto & cf = common_speculative_last_conf_fork(slot.id);
                     win.set_conf(cf.data(), (int) std::min(cf.size(), draft.size()));
                 }
-                const size_t j = (size_t) win.pick((int) draft.size(), match);
+                const bool signal = !lookup && slot.spec_signal_on();
+                const size_t j = signal ? draft.size() : (size_t) win.pick((int) draft.size(), match);
+                if (signal) { win.ran((int) j); slot.spec_offered = (int) j; }
                 if (win.why[0]) { SLT_INF(slot, "%s (%s)\n", win.why, lookup ? "lookup" : "model draft"); win.why[0] = 0; }
                 if (draft.size() > j) { draft.resize(j); }
                 if (slot.spec_draft_q.size() > j) { slot.spec_draft_q.resize(j); }
@@ -6014,6 +6075,11 @@ private:
                     for (size_t i = 0; i < slot.prompt.tokens.size(); ++i) { slot.spec_tri.history(slot.prompt.tokens[i]); }
                     slot.spec_tri_fed = slot.prompt.tokens.size();
                     slot.spec_tri_was = false;
+                    slot.spec_rep = server_slot::repeat_make(common_speculative_n_max(spec.get()));   // the prompt's tokens are fed at the first round
+                    slot.spec_hit     = server_slot::hitrate_make(common_speculative_n_max(spec.get()));
+                    slot.spec_hit_tri = spec_trigram_fork(0.17, 1);
+                    slot.spec_rep_fed = 0;
+                    slot.spec_offered = 0;
                 }
             } else if (slot.state != SLOT_STATE_GENERATING) {
                 return;

@@ -38,6 +38,7 @@ bool llama_lm_split_fork() {
 int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_win_hi_fork.load() & 0xffff) + (g_lm_phase_fork.load() << 24); }
 #include "llama-router-fork.h"   // llm_router_weights_fork: the router behind a selection the model computed itself
 #include "llama-nextnrows-fork.h"
+#include "llama-draftexp-fork.h"
 #include "llama-passplan-fork.h"
 #include "llama-kvpad-fork.h"      // llama_kv_block_cells_fork: the cells a block of queries reads
 #include "llama-splitplan-fork.h"
@@ -3273,7 +3274,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selected_experts->src[0], "ffn_moe_argsort", il);
     }
     cb(selected_experts, "ffn_moe_topk", il);
-    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && moe_opt("draft-check") && atoi(moe_opt("draft-check"))) {   // read after the graph (draft_use_count)
+    // fork: a draft whose card holds only part of its experts (llama-draftexp-fork.h)
+    const llama_draft_exps_fork * dx = cparams.ctx_other && sched && up_exps && down_exps && !gate_up_exps && moe_ranges.empty() && loras->empty() ? llama_draft_exps_lookup_fork(up_exps) : nullptr;
+    if (dx || (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && moe_opt("draft-check") && atoi(moe_opt("draft-check")))) {   // read after the graph (draft_use_count)
         ggml_set_output(selected_experts);
         if (selected_experts->view_src) { ggml_set_output(selected_experts->view_src); }
     }
@@ -4662,7 +4665,46 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cb(out, "ffn_moe_out", il);
             return out;
         }
-        experts = expert_chain(cur, ids_c0);
+        if (!dx) {
+            experts = expert_chain(cur, ids_c0);
+        } else {
+            ggml_backend_t card_b = nullptr, cpu_b = nullptr;
+            for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
+                ggml_backend_t b = ggml_backend_sched_get_backend(sched, i);
+                if (ggml_backend_get_device(b) == dx->dev) { card_b = b; }
+                if (ggml_backend_dev_type(ggml_backend_get_device(b)) == GGML_BACKEND_DEVICE_TYPE_CPU) { cpu_b = b; }
+            }
+            GGML_ASSERT(card_b && cpu_b);
+            const auto on_card = [&](ggml_tensor * t) { ggml_backend_sched_set_tensor_backend(sched, t, card_b); return t; };
+            ggml_tensor * at = ggml_get_rows(ctx0, dx->dev_table, ggml_reshape_1d(ctx0, ggml_cont(ctx0, selected_experts), n_expert_used * n_tokens));
+            on_card(at);
+            at = ggml_reshape_2d(ctx0, at, n_expert_used, n_tokens);
+            const auto product = [&](ggml_tensor * card, const ggml_tensor * w, ggml_tensor * x) {
+                ggml_tensor * t = moe_mul_mat_id_fork(ctx0, card, x, at);
+                set_prec_mm_id(t, w);
+                return on_card(t);
+            };
+            ggml_tensor * up_c   = product(dx->card_up, up_exps, cur);
+            ggml_tensor * gate_c = gate_exps ? product(dx->card_gate, gate_exps, cur) : nullptr;
+            ggml_tensor * down_c = product(dx->card_down, down_exps, mc_act(gate_c, up_c));
+            cb(down_c, "ffn_moe_draft_card", il);
+            ggml_build_forward_expand(gf, down_c);
+            experts = expert_chain(cur, ids_c0);   // the CPU's part: its products skip what the card holds
+            std::function<void(ggml_tensor *)> on_cpu = [&](ggml_tensor * t) {
+                ggml_backend_sched_set_tensor_backend(sched, t, cpu_b);
+                if (t->op == GGML_OP_MUL_MAT_ID) {
+                    ggml_fork_mmid_set_src(t, GGML_FORK_MMID_SRC_TABLE, dx->host_table);
+                    ggml_fork_mmid_set_cache_absent(t, dx->n_slots);
+                    if (t->src[0] != down_exps) { return; }
+                    on_cpu(t->src[1]);
+                    return;
+                }
+                for (ggml_tensor * s : { t->src[0], t->src[1] }) { if (s && s->op != GGML_OP_NONE) { on_cpu(s); } }
+            };
+            on_cpu(experts);
+            experts = on_card(ggml_add(ctx0, down_c, experts));
+            cb(experts, "ffn_moe_draft_merged", il);
+        }
     }
 
     if (mcache && !mc_pp && !mc_bell && !mc_resident) {

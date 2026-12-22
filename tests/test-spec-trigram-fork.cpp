@@ -12,6 +12,49 @@ int main() {
     std::mt19937 rng(42);
     std::uniform_int_distribution<int32_t> vocab(0, 150000);
 
+    // 0. a model draft's length from repeated triplets: none on fresh text, one more with each repeat up to the maximum, back to none when repeats stop,
+    //    none for a repeat older than the window
+    {
+        spec_repeat_fork r(64, 0.5, 4, 1.0);
+        for (int i = 0; i < 20; ++i) { r.push(1000 + i); assert(r.depth() == 0); }
+        r.push(1000); r.push(1001); assert(r.depth() == 0);
+        for (int i = 2; i < 10; ++i) { r.push(1000 + i); assert(r.depth() == std::min(4, i - 1)); }
+        r.push(1); assert(r.depth() == 2);
+        r.push(2); assert(r.depth() == 1);
+        r.push(3); assert(r.depth() == 0);
+        for (int i = 0; i < 70; ++i) { r.push(5000 + i); }
+        for (int i = 0; i < 10; ++i) { r.push(1000 + i); assert(r.depth() == 0); }
+        spec_repeat_fork q(64, 0.5, 4, 3.0, 1);   // three repeats a draft, never under one
+        for (int i = 0; i < 10; ++i) { q.push(1000 + i); assert(q.depth() == 1); }
+        q.push(1000); q.push(1001);
+        for (int i = 2; i < 10; ++i) { q.push(1000 + i); assert(q.depth() == 1 + (i - 1) / 3); }
+        // the defaults: none in 1000 fresh tokens, the maximum within a run of 60 repeats, none again within 100 fresh tokens
+        spec_repeat_fork d;
+        for (int i = 0; i < 1000; ++i) { d.push(100000 + i); assert(d.depth() == 0); }
+        int top = 0;
+        for (int i = 0; i < 62; ++i) { d.push(100000 + i); top = std::max(top, d.depth()); }
+        assert(top == 5 && d.depth() >= 4);   // a repeat lost to a table collision costs one draft for about two tokens
+        for (int i = 0; i < 100; ++i) { d.push(200000 + i); }
+        assert(d.depth() == 0);
+        printf("draft length from repeated triplets: ok\n");
+    }
+
+    // 0b. a model draft's length from its own hit rate: longer while drafts hold, none when they stop, back again through the triplet's guesses
+    {
+        const double ms[6] = { 15.0, 18.2, 20.7, 24.0, 27.5, 31.0 };   // NemoChonk Nano, two RTX 3090, 2026-12-22
+        spec_hitrate_fork h(0.95, 0.2, 5);
+        for (int i = 0; i < 100; ++i) { h.round(5, 5); }
+        assert(h.depth(ms) == 5);
+        for (int i = 0; i < 100; ++i) { h.round(2, 0); }
+        assert(h.depth(ms) == 0);
+        for (int i = 0; i < 100; ++i) { h.guess(true); }
+        assert(h.depth(ms) == 5);
+        spec_hitrate_fork m(0.95, 0.2, 5, 1);
+        for (int i = 0; i < 100; ++i) { m.round(1, 0); }
+        assert(m.depth(ms) == 1);
+        printf("draft length from the hit rate: ok\n");
+    }
+
     // 1. fresh text (no copy of anything): never on, over 2000 tokens
     {
         spec_trigram_fork m(COST);

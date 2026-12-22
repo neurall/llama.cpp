@@ -18,6 +18,7 @@
 #include "../src/llama-kvzone-fork.h"
 #include "../src/llama-poolguard-fork.h"
 #include "../src/llama-draftw-fork.h"
+#include "../src/llama-draftexp-fork.h"
 
 #include <atomic>
 #include <cctype>
@@ -1950,6 +1951,16 @@ static void test_draft_weight_area() {
         for (int32_t e : { 7, 3, 7, 7, 5, 3 }) { u.add(e); }
         report("a draft's expert picks are counted, most used first", u.picks == 6 && u.first == 3 && u.cover(0.5) == 1 && u.cover(0.8) == 2 && u.cover(1.0) == 3);
         report("a smaller cache holds the picks of the last used experts", u.held(1) == 1.0 / 6 && u.held(2) == 2.0 / 6 && u.held(3) == 3.0 / 6);
+    }
+    report("a first long prompt takes the draft's part of the pool", llama_draft_lend_wanted_fork(12707, 12707, false, 64));
+    report("a measured prompt that fits one pass beside the draft does not", !llama_draft_lend_wanted_fork(12707, 12707, true, 64));
+    report("a prompt of several passes beside the draft does", llama_draft_lend_wanted_fork(12707, 4236, true, 64));
+    report("a short prompt never does", !llama_draft_lend_wanted_fork(40, 0, false, 64) && !llama_draft_lend_wanted_fork(1, 0, false, 0));
+    {   // a card with 2 of a draft's 5 experts: the most used take the places, the least used leave first, equal counts move nothing
+        typedef std::vector<std::pair<int32_t, int32_t>> sw;
+        report("the most used draft expert takes the least used one's place", llama_draft_exps_swaps_fork({ 1, 5, 0, 9, 1 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 } }));
+        report("two newcomers, two places", llama_draft_exps_swaps_fork({ 1, 2, 7, 9, 0 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 }, { 2, 1 } }));
+        report("equal counts keep their places", llama_draft_exps_swaps_fork({ 3, 3, 3, 3, 3 }, { 0, 1, 2, 2, 2 }, 2).empty());
     }
     report("an untouched area has no difference", llama_draftw_diffs_fork(a, now.data()).empty());
     struct { size_t at; const char * part; bool gap; } hit[] = {

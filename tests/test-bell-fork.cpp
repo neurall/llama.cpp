@@ -114,6 +114,9 @@ int main() {
     {   // an MTP verify call of 2 tokens rings once (2026-11-28: the bell took one token, a 2-token call ran the scheduler's host steps every layer)
         const int T = 2;
         assert(ggml_bell_max_tok(N_USED) >= T && ggml_bell_max_tok(16) == 4 && ggml_bell_max_tok(64) == 1);
+        // copies: 17 tokens fit for up to 16 picks a token, a start without copies keeps the model draft's room (its bells stay small)
+        assert(ggml_bell_wide_tok(10, 17) == 17 && ggml_bell_wide_tok(16, 17) == 17 && ggml_bell_wide_tok(32, 17) == 8 && ggml_bell_wide_tok(10, 65) == 17);
+        assert(ggml_bell_wide_tok(10, 0) == ggml_bell_max_tok(10) && ggml_bell_wide_tok(10, 9) == 9);
         std::vector<char> m(ggml_bell_size_t(N_USED, N_EMBD, T));
         ggml_bell * b = ggml_bell_init_t(m.data(), N_USED, N_EMBD, T);
         std::vector<int32_t> table(N_EXPERT, -1); table[3] = 7;

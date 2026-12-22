@@ -1,0 +1,44 @@
+#pragma once
+// fork: a draft's experts on a card that keeps only part of them. The draft's area in the pool holds the most used ones in `n_slots` places (one more place of
+// zeros behind them), all of them are in host memory. A pick the card holds is computed there, the others on the CPU; each side gives zeros for the other's picks
+// and the two are added. Built by draft_exps_split (llama-context.cpp), read by build_moe_ffn. --moe draft-exps=N: the places a layer (0 or all: every expert)
+#include "ggml-backend.h"
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+struct llama_draft_exps_fork {
+    int                        il      = -1;
+    ggml_backend_dev_t         dev     = nullptr;
+    int32_t                    n_slots = 0;
+    ggml_tensor *              up = nullptr, * gate = nullptr, * down = nullptr;         // the model's tensors, in host memory
+    ggml_tensor *              card_up = nullptr, * card_gate = nullptr, * card_down = nullptr;
+    ggml_tensor *              dev_table  = nullptr;   // I32 [1, n_expert]: the expert's place on the card, n_slots: it has none
+    ggml_tensor *              host_table = nullptr;   // the same for the CPU's product, which skips the experts with a place
+    std::vector<int32_t>       slot_of;                // the same, the copy the refresh works on
+    std::vector<int64_t>       cnt;                    // the draft's picks of each expert
+    int64_t                    n_tok = 0, next = 64;   // draft tokens counted, the count the next refresh waits for
+};
+// the share of the layer with this up tensor, null: the layer is whole on its card (llama-context.cpp)
+const llama_draft_exps_fork * llama_draft_exps_lookup_fork(const ggml_tensor * up);
+
+// does a prompt take the draft's part of the pool? Yes when its passes beside the draft are shorter than the prompt, and yes while no prompt graph was measured on
+// these pools: `pass` is a guess then. NemoChonk Flash's first request (2026-12-22) was planned as one pass beside the draft, its split pass did not fit and all
+// experts stayed on one card: 833 i/s against 997 in the second. A prompt on the decode chain (at most `chain` tokens) streams nothing: the draft stays
+static inline bool llama_draft_lend_wanted_fork(int32_t n_left, int32_t pass, bool measured, int32_t chain) {
+    if (n_left <= std::max(chain, 1)) { return false; }
+    return !measured || (pass > 0 && pass < n_left);
+}
+
+// the experts that should have a place after these counts: (expert, place) of each newcomer. A newcomer takes the place of the least used expert, and only when it
+// was used more: equal counts move nothing
+static inline std::vector<std::pair<int32_t, int32_t>> llama_draft_exps_swaps_fork(const std::vector<int64_t> & cnt, const std::vector<int32_t> & slot_of, int32_t n_slots) {
+    std::vector<int32_t> in, out;
+    for (int32_t e = 0; e < (int32_t) slot_of.size(); ++e) { (slot_of[e] < n_slots ? in : out).push_back(e); }
+    std::stable_sort(in.begin(),  in.end(),  [&](int32_t a, int32_t b) { return cnt[a] < cnt[b]; });
+    std::stable_sort(out.begin(), out.end(), [&](int32_t a, int32_t b) { return cnt[a] > cnt[b]; });
+    std::vector<std::pair<int32_t, int32_t>> r;
+    for (size_t i = 0; i < std::min(in.size(), out.size()) && cnt[out[i]] > cnt[in[i]]; ++i) { r.push_back({ out[i], slot_of[in[i]] }); }
+    return r;
+}

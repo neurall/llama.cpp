@@ -25,8 +25,10 @@
 #endif
 
 #define GGML_BELL_MAX_USED  32   // picks per token (Qwen3.8 Next 10, Kimi K3 16)
-#define GGML_BELL_MAX_PICKS 64   // picks of one exchange: n_used x the tokens of a call (an MTP verify call of a few tokens rings once a layer)
-#define GGML_BELL_MAX_TOK    8   // tokens of one exchange
+#define GGML_BELL_MAX_PICKS 272  // picks of one exchange: n_used x the tokens of a call (a verify call rings once a layer); 17 tokens of 16 picks
+#define GGML_BELL_MAX_TOK    8   // tokens of one exchange, and
+#define GGML_BELL_STD_PICKS 64   // its picks, for a model draft (each of its drafts is a step of its own: deep ones do not pay)
+#define GGML_BELL_WIDE_TOK  17   // tokens of one exchange where copies of the text are drafted: 16 cost no step, a long match nearly always holds
 
 struct ggml_bell {
     volatile uint32_t seq;      // the card: counted up once the picks of a token are written
@@ -47,8 +49,14 @@ struct ggml_bell {
 
 // the most tokens one exchange of a layer with n_used picks a token can take
 static inline int32_t ggml_bell_max_tok(int32_t n_used) {
-    const int32_t t = n_used > 0 ? GGML_BELL_MAX_PICKS / n_used : 0;
+    const int32_t t = n_used > 0 ? GGML_BELL_STD_PICKS / n_used : 0;
     return t < GGML_BELL_MAX_TOK ? t : GGML_BELL_MAX_TOK;
+}
+// the same where calls of `want` tokens are to run (a copy's drafts and the token before them): never under the model draft's room
+static inline int32_t ggml_bell_wide_tok(int32_t n_used, int32_t want) {
+    const int32_t std_tok = ggml_bell_max_tok(n_used), room = n_used > 0 ? GGML_BELL_MAX_PICKS / n_used : 0;
+    const int32_t w = want < GGML_BELL_WIDE_TOK ? want : GGML_BELL_WIDE_TOK, t = w < room ? w : room;
+    return t > std_tok ? t : std_tok;
 }
 static inline size_t ggml_bell_size_t(int32_t n_used, int32_t n_embd, int32_t n_tok) {
     return sizeof(struct ggml_bell) + sizeof(float) * (size_t) n_tok * ((size_t) n_embd + (size_t) n_used * (size_t) n_embd);

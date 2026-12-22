@@ -224,6 +224,54 @@ int main() {
             if (i == 1) { assert(r[ARBITER] > 1.05 * r[FIRST]); }
         }
     }
+    // copies beside a model draft (Nano, long real source, 2026-12-22: 3 copies kept, 4066 dropped): the copy window timed the round without a draft first,
+    // was then worth just that round, lost to the model draft and never ran again. Its round times now start from the model draft's window (beside) and its
+    // chances from the match length. Long copies must run in most rounds, short ones that rarely hold must not
+    {
+        const auto share = [](bool beside, int match, double hold, unsigned seed, int n_copy_max = 8, double * per_ms = nullptr) {
+            spec_window_fork wl, wm; std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0, n_prop = 0, n_copy = 0;
+            for (int r = 0; r < 1500; ++r) {
+                wl.round(now, n_gen); wm.round(now, n_gen);
+                if (beside) { wl.beside = &wm; }
+                const bool prop = r >= 300 && u(rng) < 0.9;
+                bool copy = prop && spec_keep_lookup_fork(wl.rate(n_copy_max, match), wm.rate(5));
+                if (prop && !copy && beside) { wl.dropped(); }
+                int j, acc = 0; double dt;
+                if (copy) { j = wl.pick(n_copy_max, match); assert(wl.size_ok(j)); while (acc < j && u(rng) < hold) { ++acc; } dt = 15000 + 2500 * j; }
+                else      { j = wm.pick(5);        while (acc < j && u(rng) < 0.78) { ++acc; } dt = 15000 + 3300 * j; }
+                wl.why[0] = wm.why[0] = 0;
+                now += (int64_t) dt; n_gen += 1 + acc; n_prop += prop; n_copy += copy;
+            }
+            if (per_ms) { *per_ms = n_gen / ((now - 1000000) / 1e3); }
+            return (double) n_copy / n_prop;
+        };
+        // no model draft at all: the copy window runs on its own times. Long copies must bring speed, copies that never hold may cost at most 3 %
+        const auto solo = [](int match, double hold, unsigned seed) {
+            spec_window_fork wl, wm; std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0; wl.beside = &wm;
+            for (int r = 0; r < 1500; ++r) {
+                wl.round(now, n_gen); wm.round(now, n_gen);
+                int acc = 0; const int j = u(rng) < 0.6 ? wl.pick(16, match) : 0; while (acc < j && u(rng) < hold) { ++acc; }
+                wl.why[0] = 0; now += 15000 + 2500 * j; n_gen += 1 + acc;
+            }
+            return n_gen / ((now - 1000000) / 1e3) * 15.0;   // against a round without drafts
+        };
+        for (unsigned sd = 1; sd <= 3; ++sd) {
+            const double g = solo(40, 0.98, sd), l = solo(3, 0.0, sd);
+            printf("copies without a model draft: long ones x%.2f, ones that never hold x%.3f\n", g, l);
+            assert(g > 1.8 && l > 0.97);
+        }
+        for (unsigned sd = 1; sd <= 3; ++sd) {
+            const double alone = share(false, 40, 0.98, sd), now = share(true, 40, 0.98, sd), brief = share(true, 3, 0.2, sd);
+            printf("copies beside a model draft: long ones run in %.0f%% of the rounds that have one (%.0f%% without the model draft's times), short ones that miss in %.0f%%\n", now * 100, alone * 100, brief * 100);
+            assert(now >= 0.9 && alone >= 0.9 && brief <= 0.1);
+            double v8 = 0.0, v16 = 0.0, w8 = 0.0, w16 = 0.0;   // copies of up to 16 against up to 8: more where they hold, no loss where one in six fails
+            share(true, 40, 0.99, sd, 8, &v8); share(true, 40, 0.99, sd, 16, &v16); share(true, 9, 0.85, sd, 8, &w8); share(true, 9, 0.85, sd, 16, &w16);
+            printf("  copies up to 16 against 8 tokens: hold 0.99 x%.2f, hold 0.85 x%.2f\n", v16 / v8, w16 / w8);
+            assert(v16 > 1.1 * v8 && w16 > 0.96 * w8);
+        }
+    }
     // the answer's opening rounds are slow (the decode-start refill after the prompt): one 2-row sample from them must not keep drafting off for the ~90
     // rounds it takes to age. W10 Qwen4 + folded MTP (2026-12-18): 1 row 20.7 ms, 2 rows 24.1 ms, draft 1 holds 0.55; the first 2-row sample was 31.4 ms
     // and 95 of 355 rounds ran without a draft (+6.8% against +20% possible)

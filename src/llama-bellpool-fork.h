@@ -82,7 +82,7 @@ struct bellpool_lut {
     int    rows      = 32;  // rows per call: 32 to 512 (the batches of 32 are contiguous)
 };
 
-#define BELLPOOL_MAX_PICKS 64   // the picks of one bell exchange (ggml-bell-fork.h, GGML_BELL_MAX_PICKS)
+#define BELLPOOL_MAX_PICKS 272   // the picks of one bell exchange (ggml-bell-fork.h, GGML_BELL_MAX_PICKS)
 
 // one layer's missing picks of one bell exchange: a decode token's, or those of the few tokens of a verify call (an MTP draft's). A pick is an expert
 // for one token: two tokens that miss the same expert are two picks, each reads its own token's input

@@ -5,8 +5,8 @@
 #include <random>
 static int unbuf = (setvbuf(stdout, nullptr, _IONBF, 0), 0);
 
-// the same rule by a search of the whole history: the WAYS newest earlier places the last six tokens ended at, then the WAYS newest the last three ended
-// at; the longest match, the first found of equals (the cursor is off here, it has its own case)
+// the same rule by a search of the whole history: the WAYS newest earlier places the last 24 tokens ended at, then those of the last 12, six and three;
+// the longest match, the first found of equals (the cursor is off here, it has its own case)
 static int brute(const std::vector<int32_t> & h0, int32_t id_last, int min_match, int max_match, int max_k, int32_t * out, int * match) {
     std::vector<int32_t> h = h0; h.push_back(id_last);
     const size_t cur = h.size() - 1;
@@ -18,7 +18,7 @@ static int brute(const std::vector<int32_t> & h0, int32_t id_last, int min_match
         while (len < max_match && len <= (int) p && h[p - len] == h[cur - len]) { ++len; }
         if (len > best_len) { best_len = len; best_end = p; }
     };
-    for (int n : { 6, 3 }) {
+    for (int n : { 24, 12, 6, 3 }) {
         if (cur < (size_t) n - 1) { continue; }
         int ways = 0;
         for (size_t p = cur; p-- > (size_t) n - 1 && ways < spec_nprev_fork::WAYS;) {
@@ -86,7 +86,7 @@ int main() {
         // proposal followed still finds it
         std::vector<int32_t> t;
         for (int i = 1; i <= 20; ++i) { t.push_back(i); }
-        for (int d = 0; d < 5; ++d) { for (int x : { 100 + d, 2, 3, 4, 5, 6, 7, 90 + d }) { t.push_back(x); } }
+        for (int d = 0; d <= spec_nprev_fork::WAYS; ++d) { for (int x : { 100 + d, 2, 3, 4, 5, 6, 7, 80 + d }) { t.push_back(x); } }
         t.push_back(1); t.push_back(2);
         for (bool cursor : { false, true }) {
             spec_nprev_fork s; s.cursor_on = cursor;
@@ -98,7 +98,7 @@ int main() {
             s.sync(u.data(), u.size());
             k = s.propose(7, 1, out, &m);
             printf("cursor %s: follower %d, match %d\n", cursor ? "on" : "off", out[0], m);
-            assert(cursor ? (k == 1 && out[0] == 8 && m == 7) : (k == 1 && out[0] == 94 && m == 6));
+            assert(cursor ? (k == 1 && out[0] == 8 && m == 7) : (k == 1 && out[0] == 80 + spec_nprev_fork::WAYS && m == 6));
         }
     }
     {   // the vote: one short copy drafts one token (0.45, then 0.45^2 < 0.35); a long copy drafts on; three short copies outvote one longer one
@@ -135,19 +135,57 @@ int main() {
         x.sync(v2.data(), v2.size());
         assert(x.propose(3, 1, out, &m) == 0);   // three equal short copies that disagree: 0.45 x 1/3 < 0.35, no draft
     }
-    {   // reach: a 7-token copy at the start, then its last six tokens come again 6 times with other neighbours. Cold reads the 4 newest places of the
+    {   // reach: a 7-token copy at the start, then its last six tokens come again WAYS + 2 times with other neighbours. Cold reads the WAYS newest places of the
         // six tokens (all short); hot reads all 16 and finds the start
         std::vector<int32_t> t = { 1, 2, 3, 4, 5, 6, 7, 8 };
-        for (int d = 0; d < 6; ++d) { for (int x : { 300 + d, 2, 3, 4, 5, 6, 7, 400 + d }) { t.push_back(x); } }
+        for (int d = 0; d < spec_nprev_fork::WAYS + 2; ++d) { for (int x : { 300 + d, 2, 3, 4, 5, 6, 7, 400 + d }) { t.push_back(x); } }
         t.push_back(1); t.push_back(2); t.push_back(3); t.push_back(4); t.push_back(5); t.push_back(6);
         for (double h : { 0.0, 1.0 }) {
-            spec_nprev_fork s; s.vote = true; s.heat = h; s.cursor_on = false;
+            spec_nprev_fork s; s.vote = true; s.heat = h; s.cursor_on = false; s.floor_p = 0.2;   // WAYS + 2 short copies against the long one
             s.sync(t.data(), t.size());
             const int k = s.propose(7, 1, out, &m);
             printf("reach, %s: %d tokens (%d), match %d\n", h > 0 ? "hot" : "cold", k, k ? out[0] : -1, m);
             if (h > 0) { assert(k == 1 && out[0] == 8 && m == 7); }
             else       { assert(k == 0 || out[0] != 8); }
         }
+    }
+    for (int len : { 13, 30 }) {   // a long copy at the start, then its last tokens come again 40 times with other neighbours: more than the three- and six-token places hold
+        std::vector<int32_t> t;
+        for (int i = 1; i <= len + 1; ++i) { t.push_back(i); }
+        for (int d = 0; d < 40; ++d) { t.push_back(300 + d); for (int i = len - 7; i <= len; ++i) { t.push_back(i); } t.push_back(400 + d); }
+        for (int i = 1; i < len; ++i) { t.push_back(i); }
+        spec_nprev_fork s; s.cursor_on = false;
+        s.sync(t.data(), t.size());
+        const int k = s.propose(len, 1, out, &m);
+        printf("a copy of %d tokens behind 40 short ones: next %d, match %d\n", len, k ? out[0] : -1, m);
+        assert(k == 1 && out[0] == len + 1 && m == len);
+    }
+    {   // text of earlier requests: a new request drops it, a copy of it is still found; so is the text of another slot; pieces do not run into each other
+        spec_nprev_fork past, a, b;
+        for (auto * x : { &a, &b }) { x->past = &past; x->others.push_back(&past); }
+        a.others.push_back(&b); b.others.push_back(&a);
+        std::vector<int32_t> r1, r2 = { 1, 2, 3, 900, 901, 902, 903 };
+        for (int i = 1; i <= 40; ++i) { r1.push_back(i); }
+        a.sync(r1.data(), r1.size());
+        a.sync(r2.data(), r2.size());   // the next request shares three tokens with the first
+        for (int i = 20; i < 26; ++i) { r2.push_back(i); }
+        a.sync(r2.data(), r2.size());
+        int k = a.propose(26, 16, out, &m);
+        printf("a copy from an earlier request: %d tokens (%d ...), match %d\n", k, k ? out[0] : -1, m);
+        assert(k == 14 && out[0] == 27 && out[13] == 40 && m == 7);   // stops at the end of that request's text
+        std::vector<int32_t> r3 = { 700, 701, 900, 901 };
+        b.sync(r3.data(), r3.size());
+        k = b.propose(902, 4, out, &m);
+        assert(k == 4 && out[0] == 903 && out[1] == 20 && m == 3);   // from slot a's own text
+        std::vector<int32_t> big(spec_nprev_fork::KEEP / 3, 5);
+        for (int i = 0; i < 9; ++i) { for (size_t j = 0; j < big.size(); ++j) { big[j] = 1000 + (int) j * 7 + i; } past.add(big.data(), big.size()); assert(past.hist.size() <= spec_nprev_fork::KEEP); }
+        std::vector<int32_t> r4 = { 50, 1000 + 70 + 8, 1000 + 77 + 8, 1000 + 84 + 8 };
+        b.sync(r4.data(), r4.size());
+        k = b.propose(1000 + 91 + 8, 2, out, &m);
+        assert(k == 2 && out[0] == 1000 + 98 + 8 && m == 4);   // the newest piece is still there after the store dropped its older half
+        spec_nprev_fork c;   // no store: as before
+        c.sync(r1.data(), r1.size()); c.sync(r2.data(), r2.size());
+        assert(c.propose(26, 16, out, &m) == 0);
     }
     // random texts of few distinct tokens (many repeats), grown token by token with cuts now and then: every proposal equals the search of the whole history
     std::mt19937 rng(7);

@@ -482,6 +482,7 @@ struct moe_cache {
         int                   n_stage   = 0;    // staging slots the last graph got (0: it ran without prefetch)
         int                   n_cfg     = 0;    // staging slots a graph may use at most (the scheduler's ring size, --moe pf-slots)
         size_t                graph_tok = 0;    // graph bytes per batch token of the biggest prompt graphs seen (the prompt pass planner)
+        bool                  prompt_ran = false;   // a prompt pass ran on this pool: graph_tok alone does not say so, the start's worst-case reserve sets it too
         uint32_t              graph_tok_n = 0;  // tokens of the graph graph_tok was taken from: only a graph at least as big replaces it
         size_t                scr_tok   = 0;    // the computed CUDA scratch per batch token of that same graph (the prompt pass planner)
         // Lending from every size class (--moe alias-all, default on): the classes lie back to back in the buffer (the first one at 0, nothing between them),
@@ -10059,7 +10060,8 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         // target park: every decode size gets the same scratch region (behind the largest decode graph, as large as the largest scratch). A CUDA graph captured with
         // another region is captured again (ggml_cuda_graph_check_scratch), so with a region per size every change of verify size cost a capture (~4.7 ms) and a
         // node-by-node run (~7.5 ms) on W10, as a rebuilt graph does
-        if (n_tokens <= GGML_BELL_MAX_TOK && llama_moe_cache_tgt_park_fork()) {
+        const char * bt = llama_moe_get_opt("bell-tok");
+        if (n_tokens <= std::max(GGML_BELL_MAX_TOK, bt ? std::min(atoi(bt), GGML_BELL_WIDE_TOK) : 0) && llama_moe_cache_tgt_park_fork()) {
             ap.dec_peak_hold = std::max(ap.dec_peak_hold, peak);
             ap.dec_scr_hold  = std::max(ap.dec_scr_hold, scratch);
             peak    = ap.dec_peak_hold;
@@ -10090,6 +10092,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             // token than a 512-token one (its fixed part is spread over 8x fewer tokens), and the max-batch calibration of a first start runs 64..512-token graphs
             // before the first prompt, so the max made every pass look 2.6x heavier: a 512-token pass "did not fit" the 1.0 GiB pool and the first prompts ran in
             // passes of 320 (Qwen3.6-35B 12k, 934 prompt t/s against 1490 with a state file, which skips that calibration).
+            ap.prompt_ran = ap.prompt_ran || n_tokens > 512;   // the max-batch calibration of a first start runs up to 512 tokens
             if (n_tokens >= 64 && (uint32_t) n_tokens >= ap.graph_tok_n) {
                 ap.graph_tok   = (peak    + n_tokens - 1) / n_tokens;
                 ap.scr_tok     = (scratch + n_tokens - 1) / n_tokens;
@@ -23716,6 +23719,13 @@ bool llama_moe_cache_split_auto_fork(const lm_in & in, int64_t n_tokens) {
     return true;
 }
 
+// a prompt pass ran on every pool: before, the pass sizes below rest on the start's reserve, which knows neither the split's copies nor its peaks
+bool llama_moe_cache_prompt_measured_fork() {
+    moe_cache * mc = g_cache;
+    if (!mc) { return false; }
+    for (const auto & a : mc->alias) { if (!a.prompt_ran) { return false; } }
+    return true;
+}
 int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
     static const bool on = [] { const char * e = moe_opt("request-pass"); return !e || atoi(e) != 0; }();
     moe_cache * mc = g_cache;
@@ -27134,10 +27144,12 @@ size_t llama_moe_cache_bell_room_fork(ggml_backend_sched_t sched) {
     LLAMA_LOG_WARN("moe-cache: bell: the RAM pool gave back %.0f MiB of %.0f MiB asked for the bells (graphs drained first)\n", freed / 1048576.0, ask / 1048576.0);
     return freed;
 }
+// the tokens of the longest verify call this start may make (bell-tok, set by common from the drafters' longest draft; 0: a model draft's room)
+static int32_t bell_tok_want() { const char * o = llama_moe_get_opt("bell-tok"); return o ? atoi(o) : 0; }
 void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t n_used, int64_t n_embd, int64_t n_tok) {
     if (!bell_opt() || !pub || !pub->dev_table || !pub->dev_table->buffer || !pub->host_table || pub->jit_n > 0 || n_used > GGML_BELL_MAX_USED) { return nullptr; }
     // a call of n_tok tokens (an MTP verify call) rings once a layer with every token's picks; the bell has room for the most tokens n_used allows
-    const int32_t n_tok_max = ggml_bell_max_tok((int32_t) n_used);
+    const int32_t n_tok_max = ggml_bell_wide_tok((int32_t) n_used, bell_tok_want());
     if (n_tok < 1 || n_tok > n_tok_max) { return nullptr; }
     bell_layer & bl = g_bell_layers[pub];
     if (bl.tried) { return bl.mem; }
@@ -27371,6 +27383,11 @@ uint32_t llama_moe_prefill_pass_fork(uint32_t n_tokens, uint32_t ub_max) { retur
 int32_t llama_bell_max_tok_fork(const struct llama_context * ctx) {
     const uint32_t n_used = ctx ? llama_get_model(ctx)->hparams.n_expert_used() : 0;
     return n_used > 0 ? ggml_bell_max_tok((int32_t) n_used) : GGML_BELL_MAX_TOK;
+}
+// the tokens a verify call may have and still ring the bell: with copies drafted more than a model draft gets (llama_bell_max_tok_fork)
+int32_t llama_bell_run_tok_fork(const struct llama_context * ctx) {
+    const uint32_t n_used = ctx ? llama_get_model(ctx)->hparams.n_expert_used() : 0;
+    return n_used > 0 ? ggml_bell_wide_tok((int32_t) n_used, bell_tok_want()) : std::max(GGML_BELL_MAX_TOK, std::min(bell_tok_want(), GGML_BELL_WIDE_TOK));
 }
 
 // diag (2026-12-18, W10 Inkling sim-ram 12000: request 1 read 5.1 GiB from the SSD with the RAM pool at 3.5 of 8.4 GiB): one tier per expert, so every slice

@@ -270,7 +270,7 @@ struct spec_depth_fork {
 // The first round of a size captures its graph: not measured. A size with no measured time: its cost from the measured ones (the line through the two
 // nearest, never below the next smaller), and while fewer than two are measured the smallest unmeasured size within the proposal is tried.
 struct spec_window_fork {
-    static constexpr int    T_MAX = spec_depth_fork::D_MAX + 1;   // rows of a window at most
+    static constexpr int    T_MAX = 17;   // rows of a window at most: a copy of 16 tokens and the token before it (GGML_BELL_WIDE_TOK)
     static constexpr double DECAY = spec_depth_fork::DECAY;
     double  cost[T_MAX + 1] = {}, cw[T_MAX + 1] = {};   // [t] decayed sum and weight of the round time (us) of windows of t rows
     int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (measured from the STEADY-th in a row on)
@@ -440,6 +440,11 @@ struct spec_window_fork {
     double q_match(int match) const {
         if (match <= 0) { return -1.0; }
         const int b = bucket(match);
+        // beside a model draft (beside set) a length starts from what copies of it held in six recorded answers (Nano, Qwen3.8, real source, 2026-12-22:
+        // 3 tokens 0.5-0.6, 6+ 0.86, 12+ 0.97, 24+ 0.99, set a little lower here), weighed as 4 drafts: at one of two a 40-token match lost to the model
+        // draft and was never verified, so its chance was never learned
+        static const double M0[NB] = { 0.50, 0.65, 0.85, 0.95 };
+        if (beside) { return (mtaken[b] + 4.0 * M0[b]) / (mtested[b] + 4.0); }
         return mtested[b] >= 0.25 ? (mtaken[b] + 1.0) / (mtested[b] + 2.0) : -1.0;   // as measured(): a verified draft counts for about 90 rounds
     }
     // the chance draft k of THIS round holds when the ones before it did: learned for its confidence once that bucket has about a round's weight
@@ -455,8 +460,16 @@ struct spec_window_fork {
     }
     bool   measured(int t) const { return cw[t] >= 0.25; }   // a sample counts for about 90 rounds (0.985^92 = 0.25), then the size is measured again
     // round time of t rows: measured, or from the measured sizes; < 0: fewer than two sizes measured and t is not one of them
+    // the model draft's window beside this lookup window (set by the caller before rate() and pick()): it stands in for round times this one has not measured.
+    // Its rounds hold the draft's own steps too, so a copy is never priced too cheap
+    const spec_window_fork * beside = nullptr;
+    // a copy's window comes in a few lengths: each keeps a graph of its own on the card and has to be timed. A proposal between two takes the shorter
+    bool size_ok(int j) const { return !beside || j <= 4 || j == 6 || j == 8 || j == 12 || j == 16; }
+    // a proposal of this window lost to the model draft: what it learned of matches fades, so a length that failed once is tried again
+    void dropped() { for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; } }
     double cost_est(int t) const {
         if (measured(t)) { return cost[t] / cw[t]; }
+        if (beside) { const double c = beside->cost_est(t); if (c > 0.0) { return c; } }
         if (t > 1 && prior_ratio[t] > 0.0 && measured(1)) {   // an earlier run's ratio on the 1-row round measured now, never under a smaller size's time
             double c = cost[1] / cw[1] * prior_ratio[t];
             for (int s = t - 1; s >= 1; --s) { if (measured(s)) { c = std::max(c, cost[s] / cw[s]); break; } }
@@ -477,6 +490,8 @@ struct spec_window_fork {
     }
     // drafts to verify of a proposal of n_prop (0: none, the round runs one row); best() only says it, pick() also starts that window's round
     // match: tokens the proposal's source agreed with the text's end (0: not known)
+    // a round of j drafts that another rule picked: only its time and acceptance are measured
+    void ran(int j) { cur_t = std::min(std::max(j, 0), T_MAX - 1) + 1; cur_c = cls; cur_nc = 0; n_conf = 0; cur_b = -1; }
     int pick(int n_prop, int match = 0) {
         const int b = best(n_prop, match);
         cur_t = b + 1; cur_c = cls; cur_nc = n_conf; for (int i = 0; i < n_conf; ++i) { cur_conf[i] = conf[i]; } n_conf = 0; cur_b = b > 0 && match > 0 ? bucket(match) : -1;
@@ -493,6 +508,7 @@ struct spec_window_fork {
         }
         bool trying = false;   // a size picked to be measured: no rate to weigh it by
         for (int j = 0; j <= n_prop; ++j) {
+            if (!size_ok(j)) { continue; }
             const double c = cost_est(j + 1);
             if (c < 0.0) {   // not enough measured: try the smallest size not measured yet
                 b = j; trying = true;
@@ -507,7 +523,7 @@ struct spec_window_fork {
         if (!trying && r_best > 0.0) {
             int x = -1; double r_x = 0.0;
             for (int j = 0; j <= n_prop; ++j) {
-                if (measured(j + 1)) { continue; }
+                if (measured(j + 1) || !size_ok(j)) { continue; }
                 const double c = cost_est(j + 1);
                 if (c <= 0.0) { continue; }
                 const double r = tokens(j, match) / (c * (1.0 - (xerr < 0.0 ? 0.5 : std::min(xerr, 0.5))));   // the price at most halved: a size the line puts at under half the best rate is never run
@@ -552,11 +568,12 @@ struct spec_window_fork {
     double rate(int n_prop, int match = 0) const {
         n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
         double r = -1.0;
+        bool drafts = n_prop == 0;   // only the round without a draft is timed: nothing is known of this source yet (Nano, 2026-12-22: 3 copies kept, 4066 dropped)
         for (int j = 0; j <= n_prop; ++j) {
-            const double c = cost_est(j + 1);
-            if (c > 0.0) { r = std::max(r, tokens(j, match) / c); }
+            const double c = size_ok(j) ? cost_est(j + 1) : -1.0;
+            if (c > 0.0) { r = std::max(r, tokens(j, match) / c); drafts = drafts || j > 0; }
         }
-        return r;
+        return drafts ? r : -1.0;
     }
 };
 
