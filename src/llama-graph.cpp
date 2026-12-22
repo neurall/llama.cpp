@@ -5626,7 +5626,8 @@ ggml_tensor * llm_graph_context::build_attn(
         ggml_tensor * v_mla, // TODO: remove
             float     kq_scale,
             int       il,
-        ggml_tensor * mask) const {
+        ggml_tensor * mask,
+            int64_t   n_kv_max) const {
     GGML_ASSERT(v_mla == nullptr);
 
     if (inp->self_k_rot[il]) {
@@ -5680,7 +5681,7 @@ ggml_tensor * llm_graph_context::build_attn(
     }
 
     auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
-    const auto & kv_rows = inp->self_attn_mask.rows;
+    auto * kv_rows = mask ? nullptr : inp->self_attn_mask.rows;
 
     ggml_tensor * cur = nullptr;
     const uint32_t n_parts = cparams.training ? 1 : mctx_cur->get_n_parts(il);
@@ -5689,7 +5690,7 @@ ggml_tensor * llm_graph_context::build_attn(
         GGML_ASSERT(!mctx_cur->get_k_scale(il) && !mctx_cur->get_v_scale(il));   // the parts apply no K / V cache scale   // fork: the parts attend with a dense mask
         cur = attn_parts_fork(*this, mctx_cur, inp->get_k_idxs(), inp->get_v_idxs(), kq_mask, q_cur, k_cur, v_cur, sinks, n_parts, kq_scale, il);
     } else {
-        cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
+        cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, n_kv_max, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
         cb(cur, "kqv_out", il);
     }
 
@@ -7359,7 +7360,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
         }
         return false;
     };
-    if (const char * w = llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN35MOE, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras->size(), llama_kv_parts_on_fork())) { return refuse(w); }   // qwen4exp runs the replay layout in ranges (its builder)   // the planner's rule too (llama-splitplan-fork.h)
+    if (const char * w = llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras->size(), llama_kv_parts_on_fork())) { return refuse(w); }   // qwen4exp runs the replay layout in ranges (its builder)   // the planner's rule too (llama-splitplan-fork.h)
     ds_r.clear();
     ds_cut.clear();
     ds_mark = nullptr;
@@ -7502,6 +7503,7 @@ void llm_graph_context::ds_pin(ggml_backend_t b) const {
         if (b == nullptr || t->op == GGML_OP_NONE || t->buffer != nullptr) { continue; }
         if (t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE) { continue; }
         if (t->view_src != nullptr && t->view_src->buffer != nullptr) { continue; }   // writes into the memory (KV cache, recurrent state) run where it is
+        if (!ggml_backend_supports_op(b, t)) { continue; }   // no kernel on the card (NemoChonk Flash's 8 indexer heads aborted in CUDA, 2026-12-22): the scheduler places it
         ggml_backend_sched_set_tensor_backend(sched, t, b);
     }
 }
@@ -7608,6 +7610,9 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
         if (k_rot) { q_r[r] = llama_mul_mat_hadamard(ctx0, q[r], k_rot); k_r[r] = llama_mul_mat_hadamard(ctx0, k[r], k_rot); }
         if (v_rot) { v_r[r] = llama_mul_mat_hadamard(ctx0, v[r], v_rot); }
         ds_pin(ds_r[r].b);
+    }
+    if (mctx_cur->get_k_scale(il) || mctx_cur->get_v_scale(il)) {   // a cache with K / V scales stores scaled rows, as build_attn does on one card
+        for (size_t r = 0; r < ds_r.size(); ++r) { ds_skip(); build_attn_scale_kv_inputs(ctx0, mctx_cur, k_r[r], v_r[r], il); ds_pin(ds_r[r].b); }
     }
     // 1. every range's K/V into the cache (these writes run where the cache is, behind the range's projections)
     ds_skip();

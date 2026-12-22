@@ -8,6 +8,7 @@
 #include "../src/llama-rls-fork.h"
 
 #include <cmath>
+#include <filesystem>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -505,6 +506,56 @@ static void test_ctx_can_range() {
     report("the graph builder asks the same rule (ds_plan)", gr.find("llama_dsplit_ctx_refusal_fork(") != std::string::npos);
 }
 
+// llm_arch_caps_fork (llama-arch.cpp) against the graph files: a builder with token ranges (ds_plan) or a layer window (llama_lm_window_fork) is in the table and a
+// builder without them is not. 2026-12-22: two kept-by-hand lists left NemoChonk out, the planner still planned a split for it and nothing said so.
+static std::string read_src(const std::string & rel) {
+    std::string path = __FILE__, out;
+    path = path.substr(0, path.rfind('/') + 1) + rel;
+    if (FILE * f = fopen(path.c_str(), "rb")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0) { out.append(buf, n); } fclose(f); }
+    return out;
+}
+
+static void test_arch_caps() {
+    printf("the split table says what the graph files have:\n");
+    const std::string arch = read_src("../src/llama-arch.cpp"), model = read_src("../src/llama-model.cpp"), dsp = read_src("../src/llama-dsplit-fork.cpp");
+    const size_t t0 = arch.find("uint32_t llm_arch_caps_fork("), t1 = arch.find("\n}\n", t0);
+    report("the table is there", t0 != std::string::npos && t1 != std::string::npos);
+    if (t0 == std::string::npos || t1 == std::string::npos) { return; }
+    const std::string table = arch.substr(t0, t1 - t0);
+    const size_t both_end = table.find("FORK_CAP_RANGES | FORK_CAP_LAYERS");
+    int n_files = 0;
+    const std::string dir = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/') + 1) + "../src/models";
+    for (const auto & e : std::filesystem::directory_iterator(dir)) {
+        if (e.path().extension() != ".cpp") { continue; }
+        std::string src = read_src("../src/models/" + e.path().filename().string());
+        if (e.path().filename() == "inkling2-loop.cpp") { src += read_src("../src/models/inkling2.cpp"); }   // its graph derives from that file's
+        // the declaration line has "(int n_layer": only a call counts
+        const bool ranges = src.find("ds_plan(") != std::string::npos;
+        bool layers = false;
+        for (size_t p = 0; (p = src.find("llama_lm_window_fork(", p)) != std::string::npos; p += 21) { layers = layers || src.compare(p + 21, 4, "int ") != 0; }
+        // the model's struct from its loader, its architectures from the switch in llama-model.cpp
+        const size_t m0 = src.find("void llama_model_");
+        if (m0 == std::string::npos) { continue; }
+        const std::string cls = src.substr(m0 + 5, src.find("::", m0) - m0 - 5);
+        const size_t at = model.find("return new " + cls + "(params);");
+        if (at == std::string::npos) { continue; }
+        const size_t c = model.rfind("case LLM_ARCH_", at);
+        const std::string name = model.substr(c + 5, model.find(':', c) - c - 5);
+        const size_t in = std::min(table.find(name + ":"), table.size());
+        const bool t_ranges = in < table.size(), t_layers = in < both_end;
+        // a window in the graph file that the table leaves off needs its reason on the line (OLMoE: wrong answers)
+        const bool said = t_ranges && table.substr(in, table.find('\n', in) - in).find("//") != std::string::npos;
+        n_files++;
+        if (ranges != t_ranges || (layers != t_layers && !said)) {
+            report((name + ": the table and " + e.path().filename().string()).c_str(), false, fmt("file ranges %d layers %d, table %d %d", ranges, layers, t_ranges, t_layers));
+        }
+    }
+    report("graph files compared with the table", n_files > 100, fmt("%d files", n_files));
+    const size_t b0 = dsp.find("void llama_dsplit_mirror_build_fork("), g0 = dsp.find("g_sets[&model]", b0), c0 = dsp.find("!(caps & 1)) {\n        return;", b0);
+    report("no planner entry before the table is asked", b0 != std::string::npos && c0 != std::string::npos && c0 < g0);
+    report("a model without the code is told so at load", dsp.find("the two-card split is not implemented for") != std::string::npos);
+}
+
 static void test_may_take_call() {
     printf("the split takes a call from its one-card path:\n");
     report("staged: any call", llama_dsplit_may_take_call_fork(false, false) && llama_dsplit_may_take_call_fork(false, true));
@@ -661,6 +712,7 @@ int main(int argc, char ** argv) {
     test_f_fresh();
     test_may_take_call();
     test_ctx_can_range();
+    test_arch_caps();
     test_turns();
     test_cs_bytes_counted();
     test_xstage_no_free_in_pass();

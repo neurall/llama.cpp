@@ -5772,7 +5772,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     if (!fork_resident && g_decode_depth <= 1) { llama_dsplit_note_pass_fork(g_decode_pass && ubatch.n_tokens > 1 && ubatch.pos ? (int64_t) ubatch.pos[0] : -1); }   // a decode call of a few tokens (a draft window's verify) is no pass of the split
     // fork: --moe dense-split: the configuration of this pass (one card or split over the cards), chosen before the graph is built; a changed choice rebuilds
     { void llama_moe_cache_lend_ahead_fork(bool); llama_moe_cache_lend_ahead_fork(cparams.pipeline_parallel && !cparams.ctx_other); }   // llama-moecache-fork.cpp (no header edit)
-    { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN35MOE, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras ? loras->size() : 0); }   // qwen4exp runs the replay layout in ranges   // the split is weighed only for a context that can take ranges
+    { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras ? loras->size() : 0); }   // qwen4exp runs the replay layout in ranges   // the split is weighed only for a context that can take ranges
     const bool ds_changed = [&] { st_piece sp(3); return !fork_resident && (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens)); }();   // the per-pass split decision (and its log line) is part of what the exit skips
     // fork: the share controller of the expert split (llama-graph.cpp) moves the cards' expert counts from the measurement of an earlier pass; a changed count
     // needs a new graph
@@ -7492,7 +7492,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
         return true;
     }();
-    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: iSWA + k-pool memory; both replay_fork)
+    const bool lm_hc0 = model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_ERNIE5_5 || model.arch == LLM_ARCH_HY_V4_FLASH || model.arch == LLM_ARCH_DEEPSEEK41 || model.arch == LLM_ARCH_NEMOCHONK || lm_glm_ok;   // hc-wide residual state (ERNIE 5.5: DSV4 memory; HY4: iSWA + k-pool memory; both replay_fork)
     const bool lm_arch = lm_hc0 || model.arch == LLM_ARCH_MIMO2 || model.arch == LLM_ARCH_ERGO || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_MINIMAX_M3 || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_QWEN3MOE || lm_k31_ok;   // builders with the FFN halves (lm-half-fork.h)
     // builders with whole-layer groups only (no FFN halves): Inkling 2 (its FFN output runs through a short conv over the token sequence, which a super-chunk
     // without the memory cannot run); the loop variant in one-visit groups (lm_visit_phys_fork)
@@ -7872,7 +7872,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // hyper-connections: the state is hc x n_embd wide, a later group keeps its tokens (PLE) and reads the state through embd_state; K3.1 the same way, 2 x n_embd;
     // DeepSeek-V4.1: the hc pre-mix weights of the next collapse ride beside the residual (single-pass mHC, src/models/deepseek41.cpp)
     const bool lm_hc = lm_hc0 || lm_k31_ok;
-    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc0 ? (int64_t) model.hparams.dsv4_hc_mult : lm_k31_ok ? 2 : 1) + (model.arch == LLM_ARCH_DEEPSEEK41 ? (int64_t) model.hparams.dsv4_hc_mult : 0);
+    const int64_t lm_embd = (int64_t) model.hparams.n_embd * (lm_hc0 ? (int64_t) model.hparams.dsv4_hc_mult : lm_k31_ok ? 2 : 1) + (model.arch == LLM_ARCH_DEEPSEEK41 ? (int64_t) model.hparams.dsv4_hc_mult : 0)
+                          + (model.arch == LLM_ARCH_NEMOCHONK ? (int64_t) model.hparams.n_embd : 0);   // NemoChonk: the experts' input, read before the attention
     if (lm_n > 1) {
         lm_state_n = (size_t) n_tokens_all * (size_t) lm_embd;
         std::lock_guard<std::mutex> lk(lm_buf_mtx);
@@ -11212,7 +11213,7 @@ llama_context * llama_init_from_model(
         const std::string pair = std::string(ggml_type_name(params.type_k)) + "-" + ggml_type_name(params.type_v);
         if (!fa.empty() && fa != "all" && pair != "f16-f16" && params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED &&
             ("," + fa + ",").find("," + pair + ",") == std::string::npos) {
-            LLAMA_LOG_WARN("%s: KV cache %s: this build has no CUDA flash-attention kernel for that pair (GGML_CUDA_FA_QUANTS=%s): attention runs on the CPU\n", __func__, pair.c_str(), fa.c_str());
+            LLAMA_LOG_ERROR("CPU FALLBACK: %s: KV cache %s: this build has no CUDA flash-attention kernel for that pair (GGML_CUDA_FA_QUANTS=%s): attention runs on the CPU\n", __func__, pair.c_str(), fa.c_str());
         }
     }
     const bool fp8_cache = params.type_k == GGML_TYPE_F8_E4M3 || params.type_v == GGML_TYPE_F8_E4M3;

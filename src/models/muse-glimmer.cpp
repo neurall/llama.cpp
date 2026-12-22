@@ -1,4 +1,5 @@
 #include "models.h"
+#include "../llama-dsplit-fork.h"
 
 void llama_model_muse_glimmer::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
@@ -76,7 +77,54 @@ llama_model_muse_glimmer::graph::graph(const llm_graph_params & params)
 
     const float kq_scale = 1.0f / sqrtf(float(n_embd_head));
 
-    for (int il = 0; il < n_layer; ++il) {
+    // ---- fork: dense split (token ranges, one per card; the shared kit in llama-graph.cpp) ----
+    // Everything is per token except the attention: every card computes its token range of every layer with its copies of the weights, writes its K / V and
+    // attends over the whole cache with its rows of the mask (ds_attn_kv). The output rows are taken after the ranges are joined.
+    bool ds_done = false;
+    if (cparams.flash_attn && ds_plan(64)) {
+        const size_t NR = ds_r.size();
+        std::vector<ggml_tensor *> x(NR), in(NR), q(NR), k(NR), v(NR);
+        const auto pos_r = ds_pos(inp_pos);
+        for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+        for (int il = 0; il < n_layer; ++il) {
+            if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {   // a draft reads this layer's input
+                res->t_layer_inp[il] = ds_join(x, 1, ds_backend(model.dev_layer(il)));
+                ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+            }
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
+            for (size_t r = 0; r < NR; ++r) {
+                const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
+                ds_skip();
+                in[r] = build_norm(x[r], L[r].attn_norm, NULL, LLM_NORM_RMS, il);
+                auto [Qf, Kf, Vf] = build_qkv(L[r], in[r], n_embd_head, n_head, n_embd_head, n_head_kv, n_embd_head, n_head_kv, il, false);
+                q[r] = build_norm(ggml_reshape_3d(ctx0, Qf, n_embd_head, n_head,    nr), L[r].attn_q_norm, NULL, LLM_NORM_RMS, il);
+                k[r] = build_norm(ggml_reshape_3d(ctx0, Kf, n_embd_head, n_head_kv, nr), L[r].attn_k_norm, NULL, LLM_NORM_RMS, il);
+                v[r] = ggml_reshape_3d(ctx0, Vf, n_embd_head, n_head_kv, nr);
+                q[r] = build_rope(q[r], pos_r[r], il);
+                k[r] = build_rope(k[r], pos_r[r], il);
+                ds_pin(ds_r[r].b);
+            }
+            const auto att = ds_attn_kv(inp_attn, q, k, v, {}, kq_scale, il);
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ggml_tensor * a = ggml_mul(ctx0, att[r], ggml_sigmoid(ctx0, build_lora_mm(L[r].wqkv_gate, in[r])));
+                a = ggml_rms_norm(ctx0, build_lora_mm(L[r].wo, a), post_norm_eps);
+                ggml_tensor * mid = ggml_add(ctx0, ggml_mul(ctx0, a, L[r].attn_post_norm), x[r]);
+                ggml_tensor * f = build_norm(mid, L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
+                f = build_ffn(f, L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                f = ggml_mul(ctx0, ggml_rms_norm(ctx0, f, post_norm_eps), L[r].ffn_post_norm);
+                x[r] = build_cvec(ggml_add(ctx0, f, mid), il);
+                ds_pin(ds_r[r].b);
+                ggml_build_forward_expand(gf, x[r]);
+            }
+        }
+        inpL = ds_join(x, 1, ds_backend(model.dev_output()));
+        if (inp_out_ids) { inpL = ggml_get_rows(ctx0, inpL, inp_out_ids); }
+        ds_done = true;
+    }
+
+    for (int il = 0; il < n_layer && !ds_done; ++il) {
         // expose per-layer residual for speculative drafts (see LLM_KV_TARGET_LAYERS).
         res->t_layer_inp[il] = inpL;
 

@@ -118,6 +118,7 @@ void dsplit_copy_prec(llama_model & model, const ggml_tensor * src, ggml_tensor 
 
 std::mutex                                 g_mu;
 std::map<const llama_model *, dsplit_set>  g_sets;
+std::atomic<int>                           g_resident_n{0};   // the micro-batch pipeline has the passes (llama_dsplit_resident_fork): said in the prefill line
 
 // --moe dense-split=auto|1|0|one. Default auto (user 2026-10-14: the prompt features are on by default, as every release before): on two or more GPUs the dense
 // weights are copied to every card once at load (out of the expert pool) and the planner / measured choice picks one card or the split per prompt size.
@@ -147,14 +148,22 @@ bool dsplit_opt_auto() {
 
 int g_climb_nlayer = 0;   // the model's layers (set with the split plan): one layer's clean time is the threshold
 void llama_dsplit_mirror_build_fork(llama_model & model) {
-    {
-        // the per-pass choice (--moe dense-split=auto) is managed for any model on two or more GPUs, with or without copies
-        std::lock_guard<std::mutex> lk(g_mu);
-        g_sets[&model];
+    uint32_t llm_arch_caps_fork(llm_arch arch);   // llama-arch.cpp: what the model's graph file has code for (1 token ranges, 2 layer by layer)
+    const uint32_t caps = llm_arch_caps_fork(model.arch);
+    size_t n_cards = 0;
+    for (const auto & d : model.devices) { n_cards += ggml_backend_dev_is_gpu(d.dev); }
+    if (n_cards >= 2 && !(caps & 1)) {
+        LLAMA_LOG_ERROR("%s: WARNING: the two-card split is not implemented for %s (src/models): it needs token ranges in the model's graph file. Prompts run in stock mode, "
+                       "layer by layer over the cards\n", __func__, llm_arch_name(model.arch));
     }
-    if (!dsplit_opt_on() || (model.arch != LLM_ARCH_GLM5_NEXT && model.arch != LLM_ARCH_QWEN3NEXT && model.arch != LLM_ARCH_QWEN4EXP && model.arch != LLM_ARCH_MIMO2 && model.arch != LLM_ARCH_DEEPSEEK4 && model.arch != LLM_ARCH_QWEN35MOE && model.arch != LLM_ARCH_ERGO && model.arch != LLM_ARCH_ERNIE5_5 && model.arch != LLM_ARCH_HY_V4_FLASH && model.arch != LLM_ARCH_MINIMAX_M3 && model.arch != LLM_ARCH_KIMI_K31 && model.arch != LLM_ARCH_DEEPSEEK41 && model.arch != LLM_ARCH_INKLING2 && model.arch != LLM_ARCH_INKLING2_LOOP && model.arch != LLM_ARCH_OLMOE && model.arch != LLM_ARCH_QWEN3MOE)) {   // KIMI_K31: full dense split since k31_dsplit (before: the layer-major FFN split only, without copies)
-      // ERNIE5_5 / HY_V4_FLASH / MINIMAX_M3: their builders got the ranges 12-05 (663c98b64d, d95d58bd15, 0b6fa81f04), the list did not. ERGO: its builder has the ranges since 0cadbcf316, the list never got it (2026-12-05: ergo2g 'dense split not set up')
-        return;   // a token-range graph exists for these architectures only: no copies for other models (they get the expert split alone)
+    if (n_cards >= 1 && model.hparams.n_expert > 0 && !(caps & 2)) {
+        LLAMA_LOG_ERROR("%s: WARNING: the layer-by-layer prompt (each expert uploaded once) is not implemented for %s (src/models). Prompts run in stock mode, in passes\n",
+                       __func__, llm_arch_name(model.arch));
+    }
+    // no entry in g_sets without ranges: the planner only manages a model it can split. An entry for every model made it plan, time and report a split for
+    // NemoChonk whose graph had no ranges (2026-12-22: "dense-split", 0 cards in the range, CUDA1 idle 9.5 of 16 s)
+    if (!dsplit_opt_on() || !(caps & 1)) {
+        return;
     }
     std::vector<ggml_backend_dev_t> gpus;
     for (const auto & d : model.devices) {
@@ -436,7 +445,8 @@ bool dsplit_copies_ready(const dsplit_set & S) {
 // put at q4_0 (fd-12k-pipe, 2026-11-26). Off again when the pipeline is dropped (a reserve that does not fit).
 void llama_dsplit_resident_fork(const llama_model & model, bool on) {
     std::lock_guard<std::mutex> lk(g_mu);
-    g_sets[&model].resident = on;
+    const auto it = g_sets.find(&model);
+    if (it != g_sets.end()) { it->second.resident = on; g_resident_n.store(on ? 1 : 0); }
 }
 
 bool llama_dsplit_ready_fork(const llama_model & model) {
@@ -3894,11 +3904,9 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
     int choice = -1;
     const char * why = "";
     if (it != g_sets.end()) { dsplit_cards_update(model, it->second); }   // the cards that can take a range now (copies with memory)
-    // with copies: two or more cards that can take a range, every card's copies placed or left out (mirror-pool places them at the first decode); without
-    // copies (no token-range graph for the model): the choice between one card and the expert split over two or more GPUs
-    const bool managed = it != g_sets.end() && dsplit_n_gpus(model) >= 2 &&
-                         (it->second.mirror.empty() ? (dsplit_opt_auto() && !it->second.resident) : (dsplit_copies_ready(it->second) && g_cards.size() >= 2));
-    if (managed && n_tokens >= 64 && !it->second.mirror.empty()) {
+    // two or more cards that can take a range, every card's copies placed or left out (mirror-pool places them at the first decode)
+    const bool managed = it != g_sets.end() && dsplit_n_gpus(model) >= 2 && !it->second.mirror.empty() && dsplit_copies_ready(it->second) && g_cards.size() >= 2;
+    if (managed && n_tokens >= 64) {
         std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
         dsplit_link_model(model, n_tokens);   // the balance's hand-off and KV numbers, in auto and forced mode alike
     }
@@ -4114,8 +4122,7 @@ void llama_dsplit_reserve_fork(const llama_model & model) {
     // context exists). Both cards get compute buffers; a split pass gives each card only its range's dense part, so the graph that fits at a micro-batch may
     // be bigger than the one-card graph (GLM-5.3-Flash on 2x RTX 3090: the one-card reserve at 16384 asks 29.4 GiB of the expert card and fails, 8192 is kept).
     static const bool early = [] { const char * e = llama_moe_get_opt("split-reserve"); return e && atoi(e) != 0; }();
-    const bool ready = it != g_sets.end() && (it->second.mirror.empty() ? (dsplit_opt_auto() && !it->second.resident)
-                                                                          : ((dsplit_copies_ready(it->second) || early) && g_cards.size() >= 2));
+    const bool ready = it != g_sets.end() && !it->second.mirror.empty() && (dsplit_copies_ready(it->second) || early) && g_cards.size() >= 2;
     g_cur = ready && dsplit_n_gpus(model) >= 2 ? 1 : -1;
 }
 
@@ -4353,7 +4360,10 @@ void llama_dsplit_report_fork(int64_t n_tokens, int64_t us) {
             double sp = 0.0;
             const bool es = llama_moe_cache_expert_split_fork(&sp);
             if (es && !g_dev_rest.empty()) { mode = "expert-split"; gpus = g_dev_all.empty() ? "?" : g_dev_all; skipped = "-"; }
-            by = format("dense split not set up (--moe dense-split=0, or fewer than two GPUs, or an architecture without a token-range graph); expert split %s at load (transfer speedup %.2fx)", es ? "reserved" : "not reserved", sp);
+            const char * off = g_ngpus < 2 ? "fewer than two GPUs"
+                : g_resident_n.load() > 0 ? "the micro-batch pipeline runs: every expert is on its layer's card and the cards overlap the passes"
+                : "dense split not set up (--moe dense-split=0, no room for the copies, or the model's graph file has no token ranges, see the load warning)";
+            by = format("%s; expert split %s at load (transfer speedup %.2fx)", off, es ? "reserved" : "not reserved", sp);
         }
         std::string one = "-", spl = "-";
         if (g_pend_max > 0) {

@@ -1729,17 +1729,25 @@ bool llama_arch_supports_mixed_batch(llm_arch arch) {
     return llm_arch_supports_mixed_batch(arch);
 }
 
-// fork (layer-major prompt): the architectures whose builders take a layer window (llama_lm_window_fork); llama-context.cpp still refuses a model per call
-// (GLM5-Next with shared-indexer layers, K3.1 opt-in, a memory that cannot replay)
+// fork: what each architecture's graph file (src/models) has code for. The one table: the planner, the decode loop, the server and the load warning read it, and
+// tests/test-split-fork.cpp compares it with the graph files, so a builder that gains or loses the code without its line here fails the test.
+//   FORK_CAP_RANGES: token ranges on several cards (ds_plan)      FORK_CAP_LAYERS: the prompt layer by layer (llama_lm_window_fork)
+// llama-context.cpp still refuses a model per call (GLM5-Next with shared-indexer layers, K3.1 opt-in, OLMoE's wrong answers, a memory that cannot replay)
 #include "llama-fork-hooks.h"
-bool llama_arch_layer_major_fork(const char * arch_name) {
-    if (arch_name == nullptr) { return false; }
-    switch (llm_arch_from_string(arch_name)) {
+enum { FORK_CAP_RANGES = 1, FORK_CAP_LAYERS = 2 };
+uint32_t llm_arch_caps_fork(llm_arch arch) {
+    switch (arch) {
         case LLM_ARCH_QWEN4EXP: case LLM_ARCH_ERNIE5_5: case LLM_ARCH_HY_V4_FLASH: case LLM_ARCH_DEEPSEEK41: case LLM_ARCH_GLM5_NEXT:
-        case LLM_ARCH_MIMO2: case LLM_ARCH_ERGO: case LLM_ARCH_QWEN35MOE: case LLM_ARCH_KIMI_K31:
+        case LLM_ARCH_MIMO2: case LLM_ARCH_ERGO: case LLM_ARCH_QWEN35MOE: case LLM_ARCH_KIMI_K31: case LLM_ARCH_NEMOCHONK:
         case LLM_ARCH_MINIMAX_M3: case LLM_ARCH_QWEN3NEXT: case LLM_ARCH_DEEPSEEK4: case LLM_ARCH_QWEN3MOE: case LLM_ARCH_INKLING2: case LLM_ARCH_INKLING2_LOOP:
-            return true;
+            return FORK_CAP_RANGES | FORK_CAP_LAYERS;
+        case LLM_ARCH_OLMOE:          // its layer window gives wrong answers (llama-context.cpp, lm_whole)
+        case LLM_ARCH_MUSE_GLIMMER:   // dense: no experts to upload once
+            return FORK_CAP_RANGES;
         default:
-            return false;
+            return 0;
     }
+}
+bool llama_arch_layer_major_fork(const char * arch_name) {
+    return arch_name != nullptr && (llm_arch_caps_fork(llm_arch_from_string(arch_name)) & FORK_CAP_LAYERS) != 0;
 }
