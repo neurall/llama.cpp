@@ -2131,6 +2131,17 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {16, 1}, 4096,  1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3, {0, 1, 2, 3}, true, true,  512));
 
     // Qwen QSA: 256/256, gqa 12, budget 2048.
+    // fork: NemoChonk's top-k attention (Nano 16 query heads per K/V head, Flash 32) with the selection limit passed on: upstream issue 35232 reports wrong
+    // results of the wide sparse kernel from 32768 cells on one card/compiler
+    for (int64_t gqa : { 16, 32 }) {
+        for (int64_t kv : { 16384, 32768, 49152 }) {
+            for (int64_t nb : { 1, 8, 64, 512 }) {
+                for (ggml_type t : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
+                    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 1, {gqa, 1}, kv, nb, true, false, 0, 0, GGML_PREC_F32, t, t, {0, 1, 2, 3}, true, false, 2048));
+                }
+            }
+        }
+    }
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 8192, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 2048));
     // quantized cache, deep enough to take the sparse path
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 32768, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 2048));
@@ -2428,7 +2439,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     // lightning_indexer
     for (int kv : { 256 }) {
         for (int bs : { 1, 512 }) {
-            for (int nh : { 4, 16, 32, 64 }) {
+            for (int nh : { 4, 8, 16, 32, 64 }) {
                 for (auto [ns, nm] : { std::pair{1, 1}, std::pair{4, 4}, std::pair{4, 1} }) {
                     for (ggml_type type_K : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_F8_E4M3, GGML_TYPE_Q8_0, GGML_TYPE_Q5_1, GGML_TYPE_Q5_0, GGML_TYPE_Q4_1, GGML_TYPE_Q4_0, GGML_TYPE_IQ4_NL}) {
                         test_cases.emplace_back(new test_lightning_indexer(128, nh, kv, bs, ns, nm, type_K));
@@ -2477,6 +2488,7 @@ void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         test_cases.emplace_back(new test_lightning_indexer_rows(64, 4096, 300, nb, GGML_TYPE_F16));
         test_cases.emplace_back(new test_lightning_indexer_rows(32, 4096, 300, nb, GGML_TYPE_Q8_0));
     }
+    for (int bs : { 7, 33, 1024 }) { test_cases.emplace_back(new test_lightning_indexer(128, 8, 4097, bs, 1, 1, GGML_TYPE_F16)); }   // fork: NemoChonk Flash (8 heads): the token tile and the small-batch kernel
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_Q4_0));
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F8_E4M3));
 
@@ -2707,7 +2719,7 @@ void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     // lightning_indexer
     for (int kv : { 256, 4096, 65536 }) {
         for (int bs : { 1, 512, 2048 }) {
-            for (int nh : { 4, 16, 32, 64 }) {
+            for (int nh : { 4, 8, 16, 32, 64 }) {
                 for (int ns : { 1, 4 }) {
                     for (ggml_type type_K : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q8_0, GGML_TYPE_Q5_1, GGML_TYPE_Q5_0, GGML_TYPE_Q4_1, GGML_TYPE_Q4_0, GGML_TYPE_IQ4_NL}) {
                         test_cases.emplace_back(new test_lightning_indexer(128, nh, kv, bs, ns, ns, type_K));
