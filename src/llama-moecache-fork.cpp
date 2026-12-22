@@ -25727,6 +25727,7 @@ static const bell_dots_set k_bell_dots_sets[] = { { llama_bell_dots_fork, "AVX2"
 // cache after the first round, the best of 5 rounds a side) with their sums compared (the backend's own rule for its forms: within 2e-5). 3% or more
 // quicker and the same sums: the pool runs it and the backend takes it too (ggml_cpu_set_vec_dot), so the scheduler's CPU graph of the type gets it as
 // well. No sample is quantized for this: the backend's own timing does that (slow for the IQ types) and would stall the first tokens on the bell's thread.
+static_assert(GGML_TYPE_IQ2_S == 22, "bell_dot1_replaceable names IQ2_S by its number");
 static void bell_dot1_pick(ggml_type type, bellpool_type & ty, int n_in, const char * rows, int n_rows) {
     static bool done[GGML_TYPE_COUNT] = {};
     static bellpool_dot_t picked[GGML_TYPE_COUNT] = {};   // the pool's own record: a CPU backend without the setter keeps its table
@@ -25736,7 +25737,7 @@ static void bell_dot1_pick(ggml_type type, bellpool_type & ty, int n_in, const c
     }
     done[type] = true;
     const ggml_type_traits_cpu * tr = bell_traits(type);
-    if (!bell_dots_on() || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on()) { return; }
+    if (!bell_dots_on() || !bell_dot1_replaceable((int) type) || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on()) { return; }
     const int nr = std::min(64, n_rows);
     if (nr < 1) { return; }
     std::vector<float> xf((size_t) n_in);
