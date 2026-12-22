@@ -3417,9 +3417,8 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
 
     ~common_speculative_impl_ngram_mod() override {
         if (copy_file.empty()) { return; }
-        std::vector<const std::vector<int32_t> *> texts = { &past_older.hist, &past.hist };   // oldest first
-        for (const auto & x : lookup) { texts.push_back(&x.hist); }
-        const int64_t n = spec_nprev_save_fork(copy_file, vocab_hash, texts);
+        for (const auto & x : lookup) { if (!x.hist.empty()) { past.add(x.hist.data(), x.hist.size()); } }   // the texts still open go in too, what is known once
+        const int64_t n = spec_nprev_save_fork(copy_file, vocab_hash, { &past_older.hist, &past.hist });   // oldest first
         if (n < 0) { SPC_WRN("ngram-mod: could not write %s\n", copy_file.c_str()); }
         else       { SPC_WRN("ngram-mod: %lld tokens of earlier requests saved to %s\n", (long long) n, copy_file.c_str()); }
     }
