@@ -1,6 +1,8 @@
 #pragma once
 // fork: a draft model's GPU weights on their way into the target's expert pool (src/llama-model.cpp takes them out, src/llama-context.cpp places them)
 #include "ggml-backend.h"
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -24,6 +26,49 @@ template <class F> static size_t llama_draftw_layout_fork(size_t n, size_t align
         at += size(i);
     }
     return at;
+}
+
+// --moe draft-check=1 (debug): how often a draft uses each of its experts, and the share of picks a cache of fewer slots would hold (least recently used leaves)
+struct llama_draft_use_fork {
+    std::vector<int64_t> cnt;                  // picks per expert
+    std::vector<int32_t> lru;                  // the last used in front
+    std::vector<int64_t> depth;                // picks found at this place of `lru`: a cache of S slots holds those below S
+    int64_t picks = 0, first = 0;              // first: an expert's first pick, a miss at any size
+    void add(int32_t e) {
+        if (e < 0) { return; }
+        if ((size_t) e >= cnt.size()) { cnt.resize(e + 1); depth.resize(e + 1); }
+        cnt[e]++; picks++;
+        const auto it = std::find(lru.begin(), lru.end(), e);
+        if (it == lru.end()) { first++; } else { depth[it - lru.begin()]++; lru.erase(it); }
+        lru.insert(lru.begin(), e);
+    }
+    int32_t cover(double share) const {        // the fewest experts that make up this share of the picks
+        std::vector<int64_t> c = cnt;
+        std::sort(c.rbegin(), c.rend());
+        int64_t s = 0;
+        int32_t n = 0;
+        while (n < (int32_t) c.size() && s < share * picks) { s += c[n++]; }
+        return n;
+    }
+    double held(size_t slots) const {          // the share of picks a cache of `slots` holds
+        int64_t s = 0;
+        for (size_t i = 0; i < std::min(slots, depth.size()); ++i) { s += depth[i]; }
+        return picks ? (double) s / picks : 0.0;
+    }
+};
+
+// a draft file often repeats the target's output layer at another quant. The same weights: the median row cosine of n rows of `ne` floats is near 1 (NemoChonk
+// Q6_K against Q8_0: 0.9998; a single row may differ, its token was never trained). The median, so such rows do not decide
+static inline double llama_draftw_same_rows_fork(const float * a, const float * b, size_t n, size_t ne) {
+    std::vector<double> c;
+    for (size_t r = 0; r < n; ++r, a += ne, b += ne) {
+        double ab = 0, aa = 0, bb = 0;
+        for (size_t i = 0; i < ne; ++i) { ab += (double) a[i] * b[i]; aa += (double) a[i] * a[i]; bb += (double) b[i] * b[i]; }
+        c.push_back(aa > 0 && bb > 0 ? ab / std::sqrt(aa * bb) : 0.0);
+    }
+    if (c.empty()) { return 0.0; }
+    std::nth_element(c.begin(), c.begin() + c.size() / 2, c.end());
+    return c[c.size() / 2];
 }
 
 // --moe draft-check=1 (debug): the bytes a card's weight area must hold. The weights are read-only: any other byte is a stray write

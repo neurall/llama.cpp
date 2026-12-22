@@ -4911,6 +4911,31 @@ static void draft_watch_diff(const char * what, int n, const std::vector<uint8_t
     while (was[hi - 1] == now[hi - 1]) { hi--; }
     if (bad++ < 8) { LLAMA_LOG_ERROR("draft memory check: draft call %d: %s changed in [%zu, %zu) of %zu bytes\n", n, what, lo, hi, was.size()); }
 }
+static void draft_use_count(ggml_cgraph * gf, int64_t n_tokens) {
+    static std::map<int, llama_draft_use_fork> use;
+    static int64_t n_tok = 0;
+    if (n_tokens > 16) { return; }   // the prompt's rows, not a draft step
+    std::vector<int32_t> ids;
+    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+        ggml_tensor * t = ggml_graph_node(gf, i);
+        int il = -1;
+        if (sscanf(t->name, "ffn_moe_topk-%d", &il) != 1 || t->type != GGML_TYPE_I32 || !t->data || !(t->flags & GGML_TENSOR_FLAG_OUTPUT)) { continue; }
+        ids.resize(t->ne[0]);
+        for (int64_t r = 0; r < std::min(t->ne[1], n_tokens); ++r) {
+            ggml_backend_tensor_get(t, ids.data(), r * t->nb[1], ids.size() * sizeof(int32_t));
+            for (int32_t e : ids) { use[il].add(e); }
+        }
+    }
+    const int64_t was = n_tok;
+    n_tok += n_tokens;
+    if (was / 256 == n_tok / 256) { return; }
+    for (const auto & [il, u] : use) {
+        const size_t N = u.cnt.size();
+        LLAMA_LOG_WARN("draft experts: layer %d, %lld draft tokens, %lld picks: %lld experts used; 50 / 80 / 90 / 95 / 99 %% of the picks by %d / %d / %d / %d / %d experts; a cache of "
+                "128 / 192 / 256 / 384 slots holds %.1f / %.1f / %.1f / %.1f %% (highest expert %zu)\n", il, (long long) n_tok, (long long) u.picks, (long long) u.first,
+                u.cover(0.5), u.cover(0.8), u.cover(0.9), u.cover(0.95), u.cover(0.99), 100 * u.held(128), 100 * u.held(192), 100 * u.held(256), 100 * u.held(384), N - 1);
+    }
+}
 static void draft_watch_call(llama_context * c, bool end) {
     static std::map<ggml_backend_dev_t, draft_watch> watch;
     static std::pair<std::vector<uint8_t>, std::vector<size_t>> kv0;   // the KV rows at the end of the last draft call
@@ -4963,6 +4988,37 @@ struct draft_watch_scope {
     explicit draft_watch_scope(llama_context * c) : c(c) { if (c) { draft_watch_call(c, false); } }
     ~draft_watch_scope() { if (c) { draft_watch_call(c, true); } }
 };
+// The draft's output layer is dropped where the target's own copy on the same card holds the same weights: 1.5 GB of NemoChonk Flash's draft. Its graphs are
+// built again after pool_release_fork, with the target's tensor. --moe draft-head=own: the draft keeps its copy
+static void draft_head_share(const llama_model & tgt, const llama_model & draft, std::vector<llama_dev_weight_fork> & ws) {
+    static const bool own = [] { const char * e = moe_opt("draft-head"); return e && strcmp(e, "own") == 0; }();
+    ggml_tensor * th = tgt.output, * dh = draft.output;
+    const auto w = std::find_if(ws.begin(), ws.end(), [&](const auto & x) { return x.t == dh; });
+    if (own || !th || !dh || w == ws.end() || !th->buffer || !th->data || !ggml_are_same_shape(th, dh) || !ggml_is_contiguous(th) || !ggml_is_contiguous(dh) ||
+            ggml_backend_buffer_is_host(th->buffer) || ggml_backend_buft_get_device(ggml_backend_buffer_get_type(th->buffer)) != w->dev) { return; }
+    const auto rows_of = [](const ggml_tensor * t) { return t->type == GGML_TYPE_F32 || ggml_get_type_traits(t->type)->to_float; };
+    if (!rows_of(th) || !rows_of(dh)) { return; }
+    const_cast<llama_model &>(tgt).wait_loaded();
+    const int64_t ne = th->ne[0], n = std::min<int64_t>(256, th->ne[1]);
+    std::vector<float> a(ne * n), b(ne * n);
+    std::vector<uint8_t> raw(th->nb[1]);
+    const auto to_f = [&](const ggml_tensor * t, const void * src, float * dst) {
+        if (t->type == GGML_TYPE_F32) { memcpy(dst, src, ne * sizeof(float)); } else { ggml_get_type_traits(t->type)->to_float(src, dst, ne); }
+    };
+    for (int64_t r = 0; r < n; ++r) {
+        const int64_t row = r * th->ne[1] / n;
+        ggml_backend_tensor_get(th, raw.data(), row * th->nb[1], th->nb[1]);
+        to_f(th, raw.data(), a.data() + r * ne);
+        to_f(dh, w->data.data() + row * dh->nb[1], b.data() + r * ne);
+    }
+    const double same = llama_draftw_same_rows_fork(a.data(), b.data(), n, ne);
+    const bool   take = same > 0.99;
+    LLAMA_LOG_WARN("DECISION draft_head: the draft's output layer (%s, %.1f MiB) against the target's (%s) on %s: median row cosine %.5f: %s\n", ggml_type_name(dh->type),
+            w->data.size() / 1048576.0, ggml_type_name(th->type), ggml_backend_dev_name(w->dev), same, take ? "the draft reads the target's, its own copy is gone" : "other weights, both stay");
+    if (!take) { return; }
+    const_cast<llama_model &>(draft).output = th;
+    ws.erase(w);
+}
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
     std::map<ggml_backend_dev_t, std::vector<llama_dev_weight_fork *>> by;
     for (auto & w : ws) { by[w.dev].push_back(&w); }
@@ -6289,6 +6345,10 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
             llama_moe_topic_pp_ids_fork(il, ids.data(), k, n);
         }
     }
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && !g_draft_w_ref.empty()) {   // --moe draft-check=1
+        synchronize();
+        draft_use_count(res->get_gf(), ubatch.n_tokens);
+    }
     static const char * tokheat_dir = moe_opt("tokheat");
     if (tokheat_dir && *tokheat_dir && model.hparams.n_expert > 0) {
         if (g_tokheat.dir.empty()) {
@@ -6970,6 +7030,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         // shortcut: host memory for all of them at once until the pool stands (NemoChonk Flash 9 GB); load the draft after the pool if a box runs short
                         draft_ws.emplace_back(dm, std::vector<llama_dev_weight_fork>());
                         llama_model_dev_weights_out_fork(*dm, draft_ws.back().second);
+                        draft_head_share(model, *dm, draft_ws.back().second);
                     }
                 }
             }

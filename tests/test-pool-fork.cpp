@@ -1935,6 +1935,22 @@ static void test_draft_weight_area() {
     llama_draftw_image_make_fork(a, off, W, [&](size_t i) { return bytes[i]; }, [&](size_t i) { return room[i]; }, [&](size_t i) { return names[i]; });
     for (size_t i = 0; i < 3; ++i) { memset(a.img.data() + off[i], (int) i + 1, bytes[i]); }
     std::vector<uint8_t> now = a.img;
+    {   // a draft's output layer against the target's (2026-12-22): another quant of the same rows is the same, one dead row does not decide, other weights are not
+        std::vector<float> x(5 * 64), q, o;
+        for (size_t i = 0; i < x.size(); ++i) { x[i] = std::sin(0.7f * i * i); }
+        q = x; o = x;
+        for (size_t i = 0; i < x.size(); ++i) { q[i] = std::round(x[i] * 64) / 64; o[i] = std::cos(1.3f * i * i + 1); }
+        for (size_t i = 0; i < 64; ++i) { q[i] = 0; }
+        report("the same output layer at another quant is shared", llama_draftw_same_rows_fork(x.data(), q.data(), 5, 64) > 0.99);
+        report("another output layer is not", llama_draftw_same_rows_fork(x.data(), o.data(), 5, 64) < 0.99);
+        report("no rows, no sharing", llama_draftw_same_rows_fork(x.data(), x.data(), 0, 64) == 0.0);
+    }
+    {
+        llama_draft_use_fork u;
+        for (int32_t e : { 7, 3, 7, 7, 5, 3 }) { u.add(e); }
+        report("a draft's expert picks are counted, most used first", u.picks == 6 && u.first == 3 && u.cover(0.5) == 1 && u.cover(0.8) == 2 && u.cover(1.0) == 3);
+        report("a smaller cache holds the picks of the last used experts", u.held(1) == 1.0 / 6 && u.held(2) == 2.0 / 6 && u.held(3) == 3.0 / 6);
+    }
     report("an untouched area has no difference", llama_draftw_diffs_fork(a, now.data()).empty());
     struct { size_t at; const char * part; bool gap; } hit[] = {
         { 0, "the left edge", true }, { edge - 1, "the left edge", true }, { off[0], "w0", false }, { off[0] + bytes[0] - 1, "w0", false },

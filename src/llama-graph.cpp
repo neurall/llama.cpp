@@ -3273,6 +3273,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selected_experts->src[0], "ffn_moe_argsort", il);
     }
     cb(selected_experts, "ffn_moe_topk", il);
+    if (cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && moe_opt("draft-check") && atoi(moe_opt("draft-check"))) {   // read after the graph (draft_use_count)
+        ggml_set_output(selected_experts);
+        if (selected_experts->view_src) { ggml_set_output(selected_experts->view_src); }
+    }
     static const bool tokheat_on = [] { const char * e = moe_opt("tokheat"); return e && *e; }();
     static const bool tree_on = [] { const char * e = moe_opt("dynhot"); return e && strcmp(e, "tree") == 0; }();
     // --moe tokheat=DIR, dynhot=tree: the picks stay readable after the graph ran (llama-context.cpp). The tree reads prompt passes only, and an output
