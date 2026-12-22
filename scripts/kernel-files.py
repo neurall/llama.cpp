@@ -284,6 +284,7 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=()):
                 print("FAILED", err, flush=True)
             if (k + 1) % 50 == 0:
                 print(f"{kind}: {k + 1}/{len(jobs_list)}", flush=True)
+                write_keys(top, dict(keys), dict(deps))   # a run stopped later keeps these files (2026-12-22: a stopped sm70 run recorded none, every next one compiled all 289 again)
     write_keys(top, keys, deps)
     if bad:
         sys.exit(f"{kind}: {len(bad)} files failed; they are compiled again on the next run")
