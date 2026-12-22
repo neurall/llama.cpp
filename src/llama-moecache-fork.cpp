@@ -3505,6 +3505,13 @@ static std::string shipped_hot_path(const std::string & section) {
     return llama_hotship_path_fork(dir, moe_opt("hot-ship"), section);   // --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h)
 }
 
+// one line of a shipped map, "" when the file or the line is missing
+std::string llama_moe_shipped_hot_line_fork(const std::string & section, const std::string & key) {
+    std::ifstream in(shipped_hot_path(section));
+    for (std::string line; std::getline(in, line); ) { if (line.rfind(key + " = ", 0) == 0) { return line.substr(key.size() + 3); } }
+    return "";
+}
+
 // the counts of every cache layer from a shipped map, false when the file is missing or any layer's count differs from the model's experts
 static bool shipped_hot_counts(const std::string & path, const moe_cache * mc, std::vector<std::vector<uint64_t>> & counts) {
     std::ifstream in(path);

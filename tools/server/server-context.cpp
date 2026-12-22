@@ -1712,7 +1712,11 @@ private:
 
         { void common_spec_auto_pick_fork(common_params &); if (!is_resume) { common_spec_auto_pick_fork(params); } }   // fork: drafts beside the model, measured pick
         common_spec_auto(params); // may skip drafting where it would be slower
-        { void common_spec_copies_fork(common_params &); if (!is_resume) { common_spec_copies_fork(params); } }   // fork: copies of the text in front of any drafter
+        { void common_spec_copies_fork(common_params &); if (!is_resume) { common_spec_copies_fork(params); } }
+        {   // the draft's own section for its hot map (src/llama-context.cpp draft_exps_split): its file, whatever model it drafts for
+            const std::string & p = params.speculative.draft.mparams.path;
+            llama_moe_set_opt("draft-file", p.substr(p.find_last_of("/\\") + 1).c_str());
+        }   // fork: copies of the text in front of any drafter
         params_base = params;
         const auto output_limits = server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;

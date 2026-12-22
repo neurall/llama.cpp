@@ -5046,6 +5046,10 @@ const llama_draft_exps_fork * llama_draft_exps_lookup_fork(const ggml_tensor * u
     return nullptr;
 }
 // Only `draft-exps` experts of each of the draft's layers go to the card: the model's expert tensors move to host memory, smaller ones take their place in `ws`
+static std::string draft_hot_section(const llama_model & draft) {
+    const char * f = moe_opt("draft-file");
+    return f && *f ? std::string(f) + " " + std::to_string(draft.size()) : std::string();
+}
 static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws) {
     g_draft_exps.clear();
     static const char * opt = moe_opt("draft-exps");
@@ -5106,9 +5110,13 @@ static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_we
         x.cnt.assign(E, 0);
         x.slot_of.assign(E, n);
         for (int32_t e = 0; e < n; ++e) { x.slot_of[e] = e; }   // nothing counted yet: the first refresh brings the used ones
-        x.key = "draft_hot." + std::to_string(draft.size()) + "." + std::to_string(il);   // the section is the target's: the draft by its size
+        x.key = "hot." + std::to_string(il);
+        std::string llama_moe_shipped_hot_line_fork(const std::string & section, const std::string & key);   // src/llama-moecache-fork.cpp
+        const std::string sec = draft_hot_section(draft);
         std::string hot;
-        const bool stored = moe_state_get(moe_state_section(draft), x.key, hot) && llama_draft_exps_parse_fork(hot, x.cnt);
+        const char * from = "number (no hot map)";
+        if (!sec.empty() && moe_state_get(sec, x.key, hot) && llama_draft_exps_parse_fork(hot, x.cnt)) { from = "the stored hot map"; }
+        else if (!sec.empty() && llama_draft_exps_parse_fork(llama_moe_shipped_hot_line_fork(sec, x.key), x.cnt)) { from = "the shipped hot map"; }
         for (const auto & [e, s] : llama_draft_exps_swaps_fork(x.cnt, x.slot_of, n)) {
             *std::find(x.slot_of.begin(), x.slot_of.end(), s) = n;
             x.slot_of[e] = s;
@@ -5142,14 +5150,15 @@ static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_we
         memcpy(d.data.data(), x.slot_of.data(), d.data.size());
         ws.push_back(std::move(d));
         LLAMA_LOG_WARN("DECISION draft_exps: layer %zu: %d of the draft's %lld experts on %s (%.1f of %.1f MiB), the rest on the CPU; places by %s\n", il, n, (long long) E,
-                ggml_backend_dev_name(dev), (bytes / 1048576.0) * n / E, bytes / 1048576.0, stored ? "the stored hot map" : "number (no hot map stored)");
+                ggml_backend_dev_name(dev), (bytes / 1048576.0) * n / E, bytes / 1048576.0, from);
     }
 }
 // before a draft call: after 64, 128, 256... draft tokens the most used experts take the places of the least used ones. The draft context is synchronized here
 static void draft_exps_save(const llama_model & draft) {
     std::vector<std::pair<std::string, std::string>> kv;
     for (const auto & x : g_draft_exps) { if (x.n_tok > 0) { kv.push_back({ x.key, llama_draft_exps_text_fork(x.cnt) }); } }
-    if (!kv.empty()) { moe_state_set(moe_state_section(draft), kv); }
+    const std::string sec = draft_hot_section(draft);
+    if (!kv.empty() && !sec.empty()) { moe_state_set(sec, kv); }
 }
 // before each of the draft's calls. A prompt's call starts a new request: the counts of the last one are stored and halved, and the first draft step of the
 // answer picks the places anew
