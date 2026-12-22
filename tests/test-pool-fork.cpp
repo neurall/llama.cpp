@@ -779,6 +779,10 @@ static void test_range_async() {
             b = fn(cu, "static ggml_stream_unit ggml_cuda_stream_unit_fork(");
             report("a launch's stream note holds the q8_1 copy it writes or reads and the rows of an earlier launch's work it does", b.find("ggml_cuda_convert_scratch(t)") != std::string::npos &&
                    b.find("ggml_cuda_convert_read_fork(t)") != std::string::npos && b.find("for (int m : also)") != std::string::npos && count(ga, "g_ga_wr.dst && ") == 1 && count(ga, "= ga_take_wr(") >= 2);
+            {   // the Volta kernels are compiled with CUDA 12: its cuCtxCreate takes three arguments, CUDA 13's four
+                const size_t v = cu.find("#if CUDART_VERSION >= 13000\n    const auto ctx_create"), e = v == std::string::npos ? v : cu.find("#endif", v);
+                report("a CUDA context is created by either toolkit's call", v != std::string::npos && cu.substr(v, e - v).find("cuCtxCreate(&ctx, 0, dev)") != std::string::npos && count(cu, "cuCtxCreate(") == 2);
+            }
             {   // a start loads the model several times: the cards are measured in the first load only
                 const std::string gp = slurp("../src/llama-gpu-probe-fork.cpp"), pb = fn(gp, "std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(");
                 const size_t hit = pb.find("probed == gpus"), run = pb.find("max_gbs(");

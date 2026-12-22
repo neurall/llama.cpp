@@ -1031,3 +1031,15 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | the probe's results are kept for the process |
 | verified | source check in tests/test-pool-fork.cpp "the cards' probe runs once a process"; the start time of the final build pending |
 | class | stale-number |
+
+## 2026-12-22 log: ggml-cuda.cu did not compile with CUDA 12 (Volta kernels of the release), FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 06:15 (`run.py build kernels`, the first since the kernels' VRAM is measured inside the process) |
+| symptom | "too many arguments in function call" at cuCtxCreate, sm70 only; the release zip cannot be packed |
+| where | `ggml/src/ggml-cuda/ggml-cuda.cu` ggml_cuda_kmeasure_once_fork |
+| cause | CUDA 13's cuCtxCreate takes the context's options as its second argument, CUDA 12's does not; development builds only use CUDA 13 |
+| solved | the call by CUDART_VERSION |
+| verified | sm70 compiled by `run.py build kernels`; source check in tests/test-pool-fork.cpp |
+| class | other |

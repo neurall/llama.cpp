@@ -2184,7 +2184,12 @@ static long long ggml_cuda_used_fork(CUdevice dev, bool * own) {
 static bool ggml_cuda_kmeasure_once_fork(int device, const char * spec, long long u[4], bool * own) {
     CUdevice  dev;
     CUcontext ctx = nullptr;
-    if (cuDeviceGet(&dev, device) != CUDA_SUCCESS || cuCtxCreate(&ctx, nullptr, 0, dev) != CUDA_SUCCESS) {
+#if CUDART_VERSION >= 13000
+    const auto ctx_create = [&]() { return cuCtxCreate(&ctx, nullptr, 0, dev); };
+#else   // CUDA 12 (the Volta kernels' toolkit): no parameter for the context's options
+    const auto ctx_create = [&]() { return cuCtxCreate(&ctx, 0, dev); };
+#endif
+    if (cuDeviceGet(&dev, device) != CUDA_SUCCESS || ctx_create() != CUDA_SUCCESS) {
         return false;
     }
     struct img { CUmodule m; size_t n; const char * const * names; };
