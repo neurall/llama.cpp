@@ -527,6 +527,14 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
+// a draft without embeddings or output layer of its own reads its target's
+static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
+    if (!tgt || !tgt->tok_embd || !tgt->output) { throw std::runtime_error("the MTP file has no embeddings or output layer: load it with -md beside its target"); }
+    if (tgt->hparams.n_embd != draft.hparams.n_embd) { throw std::runtime_error("the MTP file and its target disagree on the embedding size"); }
+    if (!draft.tok_embd) { draft.tok_embd = tgt->tok_embd; }
+    if (!draft.output)   { draft.output   = tgt->output; }
+}
+
 llama_context::llama_context(
         const llama_model & model,
               llama_context_params params) :
@@ -718,6 +726,9 @@ llama_context::llama_context(
     // mid-answer; PC1 at W10's free memory: the KV no longer fit, HTTP 500)
     if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && params.ctx_other != nullptr) {
         cparams.ctx_other = params.ctx_other;
+    }
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && (model.tok_embd == nullptr || model.output == nullptr)) {   // fork: a head file without them (llama_model_base::create_tensor)
+        draft_borrow_fork(const_cast<llama_model &>(model), params.ctx_other ? &params.ctx_other->get_model() : nullptr);
     }
 
     if (cparams.rope_scaling_type == LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED) {
@@ -4999,9 +5010,9 @@ struct draft_watch_scope {
 };
 // The draft's output layer is dropped where the target's own copy on the same card holds the same weights: 1.5 GB of NemoChonk Flash's draft. Its graphs are
 // built again after pool_release_fork, with the target's tensor. --moe draft-head=own: the draft keeps its copy
-static void draft_head_share(const llama_model & tgt, const llama_model & draft, std::vector<llama_dev_weight_fork> & ws) {
+static void draft_head_share(const llama_model & tgt, ggml_tensor *& head, std::vector<llama_dev_weight_fork> & ws) {
     static const bool own = [] { const char * e = moe_opt("draft-head"); return e && strcmp(e, "own") == 0; }();
-    ggml_tensor * th = tgt.output, * dh = draft.output;
+    ggml_tensor * th = tgt.output, * dh = head;
     const auto w = std::find_if(ws.begin(), ws.end(), [&](const auto & x) { return x.t == dh; });
     if (own || !th || !dh || w == ws.end() || !th->buffer || !th->data || !ggml_are_same_shape(th, dh) || !ggml_is_contiguous(th) || !ggml_is_contiguous(dh) ||
             ggml_backend_buffer_is_host(th->buffer) || ggml_backend_buft_get_device(ggml_backend_buffer_get_type(th->buffer)) != w->dev) { return; }
@@ -5025,7 +5036,7 @@ static void draft_head_share(const llama_model & tgt, const llama_model & draft,
     LLAMA_LOG_WARN("DECISION draft_head: the draft's output layer (%s, %.1f MiB) against the target's (%s) on %s: median row cosine %.5f: %s\n", ggml_type_name(dh->type),
             w->data.size() / 1048576.0, ggml_type_name(th->type), ggml_backend_dev_name(w->dev), same, take ? "the draft reads the target's, its own copy is gone" : "other weights, both stay");
     if (!take) { return; }
-    const_cast<llama_model &>(draft).output = th;
+    head = th;
     ws.erase(w);
 }
 const llama_draft_exps_fork * llama_draft_exps_lookup_fork(const ggml_tensor * up) {
@@ -7159,7 +7170,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         // shortcut: host memory for all of them at once until the pool stands (NemoChonk Flash 9 GB); load the draft after the pool if a box runs short
                         draft_ws.emplace_back(dm, std::vector<llama_dev_weight_fork>());
                         llama_model_dev_weights_out_fork(*dm, draft_ws.back().second);
-                        draft_head_share(model, *dm, draft_ws.back().second);
+                        auto & dmw = const_cast<llama_model &>(*dm);
+                        draft_head_share(model, dmw.output, draft_ws.back().second);
+                        for (auto & l : dmw.layers) { draft_head_share(model, l.nextn.shared_head_head, draft_ws.back().second); }   // GLM, MiMo, DeepSeek, Hy, Step: the MTP layer's own name for it
                     }
                 }
             }
