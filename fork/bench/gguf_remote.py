@@ -194,6 +194,8 @@ def fetch():
     writer = gguf.GGUFWriter(dst, arch=arch, endianess=reader.endianess)
     local_keys = set()
     for field in reader.fields.values():
+        if field.name == 'general.alignment':   # the writer lays out at its default: a source's 4096 would move every tensor on load
+            continue
         if field.name == gguf.Keys.General.ARCHITECTURE or field.name.startswith('GGUF.') or field.name.startswith('split.'):
             continue
         local_keys.add(field.name)
