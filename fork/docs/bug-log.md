@@ -1080,3 +1080,15 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | such a kernel stays out of the choice, as one no file has (ggml_kf_common_source) |
 | verified | tests/test-kfile-neutral-fork.cpp; the release build's own GPU unit tests |
 | class | card-asymmetry |
+
+## 2026-12-22 log: MUL_MAT_ID's scratch is computed up to 328 KiB too large, OPEN
+
+| | |
+|---|---|
+| found | 2026-12-20 (release build of global_batch3), again 2026-12-22 (test-scratch-fork: 330 of 7419 cases, 0 of them too small) |
+| symptom | the pool lends up to 328 KiB more than the op takes; no wrong result, no memory outside the pool |
+| where | `ggml/src/ggml-cuda/mm.cu` (the scratch function of MUL_MAT_ID against ggml_cuda_mul_mat_id) |
+| cause | the upstream merge of 2026-12-19 split the op's work anew; the function still computes the old split's upper bound |
+| solved | not yet; the test accepts a surplus of at most 512 KiB, a shortage still fails |
+| verified | - |
+| class | twin-path |
