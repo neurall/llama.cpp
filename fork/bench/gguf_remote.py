@@ -208,8 +208,8 @@ def fetch():
             # per-layer array: append the MTP layers' values from the remote file
             rv = kv_remote.get(field.name.replace(f'{arch}.', f'{rarch}.', 1))
             if rv is not None:   # keys the remote file lacks are trunk-only (e.g. indexer.types): keep
-                assert len(rv) == n_layer + n_mtp, f'no MTP value for {field.name}'
-                val = val + rv[n_layer:]
+                assert len(rv) in (n_layer, n_layer + n_mtp), f'{field.name}: {len(rv)} values in the remote file, {n_layer} layers here'
+                val = val + rv[n_layer:]   # nothing where the remote file, too, has values for the trunk only (DeepSeek V4's swiglu_clamp_exp)
         writer.add_key_value(field.name, val, vt, sub_type=st)
     if n_mtp and f'{arch}.nextn_predict_layers' not in local_keys:
         writer.add_key_value(f'{arch}.nextn_predict_layers', n_mtp, gguf.GGUFValueType.UINT32)
