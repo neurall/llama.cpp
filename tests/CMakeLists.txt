@@ -640,3 +640,16 @@ if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
         target_compile_options(test-lut-matvec-fork PRIVATE /arch:AVX2)
     endif()
 endif()
+
+# every CPU dot kernel's clock cycles a row against the last stored ones of this CPU type (tests/kernel-speed-fork.csv)
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set(KSPEED_AVX2 ${PROJECT_SOURCE_DIR}/src/llama-belldots-avx2-fork.cpp ${PROJECT_SOURCE_DIR}/src/llama-belldots-avx2-unrolled-fork.cpp)
+    set(KSPEED_AVX512 ${PROJECT_SOURCE_DIR}/src/llama-belldots-avx512-fork.cpp)
+    set_source_files_properties(${KSPEED_AVX2} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")   # as in src/CMakeLists.txt
+    set_source_files_properties(${KSPEED_AVX512} PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vnni;-mavx2;-mfma;-mf16c")
+    set(KSPEED_LUT512 ${PROJECT_SOURCE_DIR}/src/llama-belllut-avx512-fork.cpp)   # llama-belldots-avx2-fork.cpp refers to it
+    set_source_files_properties(${KSPEED_LUT512} PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma;-mf16c")
+    llama_build(test-kernel-speed-fork.cpp ${KSPEED_AVX2} ${KSPEED_AVX512} ${KSPEED_LUT512})
+    target_include_directories(test-kernel-speed-fork PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu ${PROJECT_SOURCE_DIR}/src)
+    target_compile_definitions(test-kernel-speed-fork PRIVATE KERNEL_SPEED_TABLE="${CMAKE_CURRENT_SOURCE_DIR}/kernel-speed-fork.csv")
+endif()

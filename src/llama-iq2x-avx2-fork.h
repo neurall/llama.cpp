@@ -134,6 +134,7 @@ static inline float dot1(int n, const void * vx, const void * vy) {
     for (int i = 0; i < n / QK_K; ++i) {
         prefetch(x + i);
         __m256i sum[2] = { _mm256_setzero_si256(), _mm256_setzero_si256() };
+        BELL_UNROLL4
         for (int j = 0; j < 4; ++j) { pairs<false>(j, x + i, (const B *) nullptr, y[i].qs, sum); }
         acc = fma_block(x + i, y + i, sum[0], sum[1], acc);
     }
@@ -150,6 +151,7 @@ static inline void dot2(int n, float * s_a, float * s_b, const void * vxa, const
         prefetch(xa + i);
         prefetch(xb + i);
         __m256i sum[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256() };
+        BELL_UNROLL4
         for (int j = 0; j < 4; ++j) { pairs<true>(j, xa + i, xb + i, y[i].qs, sum); }
         acc_a = fma_block(xa + i, y + i, sum[0], sum[1], acc_a);
         acc_b = fma_block(xb + i, y + i, sum[2], sum[3], acc_b);

@@ -41,6 +41,7 @@ set(LLAMA_CORE_SOURCES
     llama-model.cpp
     llama-moecache-fork.cpp
     llama-belldots-avx2-fork.cpp
+    llama-belldots-avx2-unrolled-fork.cpp
     llama-belldots-avx512-fork.cpp
     llama-belllut-avx512-fork.cpp
     llama-gpu-probe-fork.cpp
@@ -81,11 +82,11 @@ configure_file(llama-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/llama-version.h @O
 # fork: the bell pool's own dot kernels are built with AVX2, FMA and F16C on x86 whatever the library targets; the code asks the CPU before it hands them out
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     if (MSVC)
-        set_source_files_properties(llama-belldots-avx2-fork.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+        set_source_files_properties(llama-belldots-avx2-fork.cpp llama-belldots-avx2-unrolled-fork.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
         set_source_files_properties(llama-belldots-avx512-fork.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")   # no VNNI switch in cl: the file's own check leaves its kernels out
         set_source_files_properties(llama-belllut-avx512-fork.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")    # the same: no VBMI or VNNI macro, no kernel
     else()
-        set_source_files_properties(llama-belldots-avx2-fork.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
+        set_source_files_properties(llama-belldots-avx2-fork.cpp llama-belldots-avx2-unrolled-fork.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma;-mf16c")
         set_source_files_properties(llama-belldots-avx512-fork.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vnni;-mavx2;-mfma;-mf16c")
         set_source_files_properties(llama-belllut-avx512-fork.cpp PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma;-mf16c")
     endif()

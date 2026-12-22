@@ -23,9 +23,6 @@
 // the pick could not time ran the tables it had refused for their type and shape on the chains it did time (MiMo 12k on PC1: q3_K 2048x4096 measured
 // 97.6 us a layer on the dots against 138.8 on the tables at 32 threads, 165.8 against 215.8 at 8, yet the q2_K + q3_K chains' gate matrices took copies: decode -7%).
 static inline bool lut_copy_wanted(int var) { return var >= 0; }
-// Whether a type's one-row dot may be replaced by this library's own at all. IQ2_S (type 22) keeps the CPU backend's: this library's AVX2 form won the one-thread
-// timing in cache by 3-7 %, but its 20 KB of tables cost 15 % more cycles a row than stock's with all threads from RAM (Ryzen 9 8945HS, 2026-12-22).
-static inline bool bell_dot1_replaceable(int type) { return type != 22; }
 // A new copy (its table bytes, plus `snap` bytes a caller holds beside it) fits when it stays under the cap AND RAM available now keeps the system's floor.
 // The cap alone was half the free RAM measured once at the first copy, before the RAM pool grew: Ergo 1 card (rc_1220_kmeasure2, relgate_safe 2026-12-21)
 // took iq1_m copies at 10 MB each in decode against a "116715 MiB" cap while the pool held 211 GiB, RAM available fell 3.6 -> 0.83 GiB and the server died.

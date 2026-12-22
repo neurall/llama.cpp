@@ -145,7 +145,8 @@ static inline void dot(int n, float * s_a, float * s_b, const B * xa, const B * 
         prefetch(xa + i);
         if constexpr (two) { prefetch(xb + i); }
         __m256i sum[4] = { _mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256(), _mm256_setzero_si256() };
-        for (int j = 0; j < 4; ++j) {   // kept rolled, as in llama-iq2s-avx2-fork.h
+        BELL_UNROLL4
+        for (int j = 0; j < 4; ++j) {
             const __m256i q0 = _mm256_loadu_si256((const __m256i *) (y[i].qs + 64 * j));
             const __m256i q1 = _mm256_loadu_si256((const __m256i *) (y[i].qs + 64 * j + 32));
             pair(xa + i, j, q0, q1, sum[0], sum[1]);

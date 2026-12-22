@@ -13,12 +13,13 @@
 #include <vector>
 
 // The counts worth a visit, the computed start first. Under the count that saturates the RAM read rate (sat, the start-up probe; 0: unknown) every token waits for
-// memory longer; from there: sat, the true cores, all threads, and the count between those two (a second thread on half the cores).
+// memory longer; from there: sat, the true cores, all threads, and two counts between those (a second thread on half and on three quarters of the cores: 14 of 16
+// gave 54.8 o/s against 50.6 on the 12 picked without it, Ryzen 9 8945HS, OLMoE IQ2_S, 2026-12-22).
 static inline std::vector<int> thread_start_counts(int sat, int cores, int all) {
     cores = cores > 0 ? std::min(cores, all) : all;
     sat   = sat > 0 ? std::min(sat, cores) : (3 * cores + 2) / 4;
     std::vector<int> v;
-    for (int n : { cores, (cores + all) / 2, all, sat }) { if (n >= 1 && std::find(v.begin(), v.end(), n) == v.end()) { v.push_back(n); } }
+    for (int n : { cores, (cores + all) / 2, cores + (3 * (all - cores)) / 4, all, sat }) { if (n >= 1 && std::find(v.begin(), v.end(), n) == v.end()) { v.push_back(n); } }
     return v;
 }
 

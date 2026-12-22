@@ -4023,6 +4023,7 @@ static void ggml_vec_dot_iq3_s_q8_K_fast(int n, float * GGML_RESTRICT s, size_t 
             const int8_t   * GGML_RESTRICT q8 = y[i].qs;
             __m256i sumi1 = _mm256_setzero_si256();
             __m256i sumi2 = _mm256_setzero_si256();
+            #pragma GCC unroll 4   // clang leaves it rolled: 16 % more cycles a row (Zen 2, tests/test-kernel-unroll-fork.py)
             for (int j = 0; j < QK_K/64; ++j) {   // 64 values: the 32-value groups 2j and 2j+1
                 const uint64_t a1 = ix[8*(j/2) + 2*(j%2)],     b1 = ix[8*(j/2) + 2*(j%2) + 1];
                 const uint64_t a2 = ix[8*(j/2) + 2*(j%2) + 4], b2 = ix[8*(j/2) + 2*(j%2) + 5];

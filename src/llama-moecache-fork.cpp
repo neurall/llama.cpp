@@ -25524,6 +25524,7 @@ static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * mi
 
 #include "llama-bellpool-fork.h"
 extern "C" bool llama_bell_dots_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx2-fork.cpp: *dot / *dot2 nullptr where a type has none
+extern "C" bool llama_bell_dots_unrolled_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx2-unrolled-fork.cpp: the IQ2 and IQ3 ones unrolled
 extern "C" bool llama_bell_dots512_fork(int type, int * act, bellpool_dot_t * dot, bellpool_dot2_t * dot2);   // llama-belldots-avx512-fork.cpp: the AVX-512 VNNI kernels, on a CPU that has them
 
 #include "llama-bellsize-fork.h"
@@ -25722,12 +25723,40 @@ static const char * bell_lut_get(const ggml_tensor * t, int expert, const char *
 }
 // this library's kernel sets, in the order they are timed (each against what was picked before it)
 struct bell_dots_set { bool (*get)(int, int *, bellpool_dot_t *, bellpool_dot2_t *); const char * isa; };
-static const bell_dots_set k_bell_dots_sets[] = { { llama_bell_dots_fork, "AVX2" }, { llama_bell_dots512_fork, "AVX-512 VNNI" } };
+// Two kernels timed in turn on every real core at once, `passes` passes a turn over the same rows: best of 7 turns, ns a pass as the mean of the threads. One
+// thread alone picked an IQ2_S kernel that costs 15 % more cycles than the other once every core reads (Ryzen 9 8945HS, 2026-12-22). one, two: write a row's sums.
+template <typename A, typename B> static void bell_race(int nr, const A & one, const B & two, float * sa, float * sb, int64_t & ta, int64_t & tb) {
+    // shortcut: half the CPU's threads stand for its real cores; on a CPU with one thread a core half of them load it, upgrade with the topology of common
+    const int nt = std::max(1, (int) std::thread::hardware_concurrency() / 2), turns = 7, passes = 4;
+    std::atomic<int> at{0};
+    std::vector<std::array<int64_t, 2 * 7>> ns((size_t) nt);
+    auto work = [&](int t) {
+        std::vector<float> own((size_t) nr);
+        for (int k = 0; k < 2 * turns; ++k) {
+            at.fetch_add(1);
+            while (at.load() < (k + 1) * nt) { std::this_thread::yield(); }
+            const int64_t a = bellpool::now_ns();
+            for (int p = 0; p < passes; ++p) { if (k & 1) { two(t ? own.data() : sb); } else { one(t ? own.data() : sa); } }
+            ns[(size_t) t][(size_t) k] = (bellpool::now_ns() - a) / passes;
+        }
+    };
+    std::vector<std::thread> th;
+    for (int t = 1; t < nt; ++t) { th.emplace_back(work, t); }
+    work(0);
+    for (auto & x : th) { x.join(); }
+    ta = tb = INT64_MAX;
+    for (int k = 0; k < 2 * turns; ++k) {
+        int64_t sum = 0;
+        for (const auto & x : ns) { sum += x[(size_t) k]; }
+        int64_t & best = k & 1 ? tb : ta;
+        best = std::min(best, sum / nt);
+    }
+}
+static const bell_dots_set k_bell_dots_sets[] = { { llama_bell_dots_fork, "AVX2" }, { llama_bell_dots_unrolled_fork, "AVX2 unrolled" }, { llama_bell_dots512_fork, "AVX-512 VNNI" } };
 // A type's one-row kernel of this library against the dot the CPU backend has for it, timed once a type on rows of the first expert served (64 rows, in
-// cache after the first round, the best of 5 rounds a side) with their sums compared (the backend's own rule for its forms: within 2e-5). 3% or more
+// cache after the first round, on every real core at once: bell_race) with their sums compared (the backend's own rule for its forms: within 2e-5). 3% or more
 // quicker and the same sums: the pool runs it and the backend takes it too (ggml_cpu_set_vec_dot), so the scheduler's CPU graph of the type gets it as
 // well. No sample is quantized for this: the backend's own timing does that (slow for the IQ types) and would stall the first tokens on the bell's thread.
-static_assert(GGML_TYPE_IQ2_S == 22, "bell_dot1_replaceable names IQ2_S by its number");
 static void bell_dot1_pick(ggml_type type, bellpool_type & ty, int n_in, const char * rows, int n_rows) {
     static bool done[GGML_TYPE_COUNT] = {};
     static bellpool_dot_t picked[GGML_TYPE_COUNT] = {};   // the pool's own record: a CPU backend without the setter keeps its table
@@ -25737,7 +25766,7 @@ static void bell_dot1_pick(ggml_type type, bellpool_type & ty, int n_in, const c
     }
     done[type] = true;
     const ggml_type_traits_cpu * tr = bell_traits(type);
-    if (!bell_dots_on() || !bell_dot1_replaceable((int) type) || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on()) { return; }
+    if (!bell_dots_on() || !ty.quant || !ty.dot || !tr || !rows || cpu_gpu_shape_on()) { return; }
     const int nr = std::min(64, n_rows);
     if (nr < 1) { return; }
     std::vector<float> xf((size_t) n_in);
@@ -25751,14 +25780,8 @@ static void bell_dot1_pick(ggml_type type, bellpool_type & ty, int n_in, const c
         if (!quantized) { ty.quant(xf.data(), q.data(), n_in); quantized = true; }
         float s0[64], s1[64];
         int64_t t0 = INT64_MAX, t1 = INT64_MAX;
-        for (int round = 0; round < 5; ++round) {
-            int64_t a = bellpool::now_ns();
-            for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s0[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
-            t0 = std::min(t0, bellpool::now_ns() - a);
-            a = bellpool::now_ns();
-            for (int r = 0; r < nr; ++r) { d1(n_in, &s1[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
-            t1 = std::min(t1, bellpool::now_ns() - a);
-        }
+        bell_race(nr, [&](float * s) { for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); } },
+                      [&](float * s) { for (int r = 0; r < nr; ++r) { d1(n_in, &s[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); } }, s0, s1, t0, t1);
         double diff = 0.0;
         for (int r = 0; r < nr; ++r) { diff = std::max(diff, std::fabs((double) s0[r] - (double) s1[r]) / (std::fabs((double) s0[r]) + 1e-3)); }
         const bool take = diff <= 2e-5 && t1 * 100 < t0 * 97;
@@ -25772,7 +25795,7 @@ static void bell_dot1_pick(ggml_type type, bellpool_type & ty, int n_in, const c
     }
 }
 // Two rows in one pass where the type has that kernel and it beats two calls of the type's own dot on this CPU: timed once a type, on rows of the first
-// expert served (in cache after the first round; the best of 5 rounds a side counts). nullptr: one row at a time
+// expert served (in cache after the first round, on every real core at once: bell_race). nullptr: one row at a time
 static bellpool_dot2_t bell_dot2_pick(ggml_type type, const bellpool_type & ty, int n_in, const char * rows, int n_rows) {
     struct pick_t { bool done = false; bellpool_dot2_t fn = nullptr; };
     static pick_t picks[GGML_TYPE_COUNT];
@@ -25794,14 +25817,8 @@ static bellpool_dot2_t bell_dot2_pick(ggml_type type, const bellpool_type & ty, 
         if (!quantized) { ty.quant(xf.data(), q.data(), n_in); quantized = true; }
         int64_t t1 = INT64_MAX, t2 = INT64_MAX;
         float s1[64], s2[64];
-        for (int round = 0; round < 5; ++round) {
-            int64_t a = bellpool::now_ns();
-            for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s1[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); }
-            t1 = std::min(t1, bellpool::now_ns() - a);
-            a = bellpool::now_ns();
-            for (int r = 0; r < nr; r += 2) { d2(n_in, &s2[r], &s2[r + 1], rows + (size_t) r * ty.w_row, rows + (size_t) (r + 1) * ty.w_row, q.data()); }
-            t2 = std::min(t2, bellpool::now_ns() - a);
-        }
+        bell_race(nr, [&](float * s) { for (int r = 0; r < nr; ++r) { ty.dot(n_in, &s[r], 0, rows + (size_t) r * ty.w_row, 0, q.data(), 0, 1); } },
+                      [&](float * s) { for (int r = 0; r < nr; r += 2) { d2(n_in, &s[r], &s[r + 1], rows + (size_t) r * ty.w_row, rows + (size_t) (r + 1) * ty.w_row, q.data()); } }, s1, s2, t1, t2);
         double diff = 0.0;   // the sums against the one-row dot's, by the backend's rule for its own forms (as bell_dot1_pick): a kernel that is off on this CPU never runs
         for (int r = 0; r < nr; ++r) { diff = std::max(diff, std::fabs((double) s1[r] - (double) s2[r]) / (std::fabs((double) s1[r]) + 1e-3)); }
         best = std::min(best, t1);

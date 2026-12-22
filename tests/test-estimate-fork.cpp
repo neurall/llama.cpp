@@ -891,16 +891,16 @@ int main() {
     }
     {   // the thread search before the first request (thread_ladder)
         auto check = [](const char * what, bool ok) { if (!ok) { printf("FAIL %s\n", what); g_fail++; } };
-        check("thread start: PC1 visits 32, 48, 64 and the 24 that saturate the RAM", thread_start_counts(24, 32, 64) == std::vector<int>({ 32, 48, 64, 24 }));
-        check("thread start: 8 cores, 16 threads, RAM saturated by 2", thread_start_counts(2, 8, 16) == std::vector<int>({ 8, 12, 16, 2 }));
+        check("thread start: PC1 visits 32, 48, 56, 64 and the 24 that saturate the RAM", thread_start_counts(24, 32, 64) == std::vector<int>({ 32, 48, 56, 64, 24 }));
+        check("thread start: 8 cores, 16 threads, RAM saturated by 2", thread_start_counts(2, 8, 16) == std::vector<int>({ 8, 12, 14, 16, 2 }));
         check("thread start: no SMT, no probe: the cores and three quarters", thread_start_counts(0, 8, 8) == std::vector<int>({ 8, 6 }));
         check("thread start: one thread has nothing to compare", thread_start_counts(1, 1, 1).size() == 1 && run_start(1, 1, 1, [](int) { return 10.0; }, 0, 0, 0, 1, 0, 1).tokens == 0);
         // PC1 OLMoE IQ2_XXS without a card, 2026-12-21: 32 threads 8.04 ms a token in answers, 48 9.2, 64 10.07 with spikes, 24 9.6; 32 read 10.45 while the
         // 16 threads that 48 had more still spun (KMP_BLOCKTIME 200 ms): 1.3 x
-        const auto olmoe = [](int n) { return n >= 64 ? 10.07 : n >= 48 ? 9.2 : n >= 32 ? 8.04 : 9.6; };
+        const auto olmoe = [](int n) { return n >= 64 ? 10.07 : n >= 56 ? 9.6 : n >= 48 ? 9.2 : n >= 32 ? 8.04 : 9.6; };
         int right = 0; double worst = 0.0;
         for (unsigned seed = 1; seed <= 200; ++seed) { const start_run r = run_start(24, 32, 64, olmoe, 0.125, 20.0, 200.0, 1.3, 0.03, seed); right += r.count == 32; worst = std::max(worst, r.ms); }
-        check("thread start: OLMoE IQ2_XXS with spinning threads beside: 32 threads in 200 of 200 starts, under 3.5 s", right == 200 && worst < 3500.0);
+        check("thread start: OLMoE IQ2_XXS with spinning threads beside: 32 threads in 200 of 200 starts, under 4.5 s", right == 200 && worst < 4500.0);
         const auto smt = [](int n) { return 320.0 / (std::min(n, 32) + 0.25 * std::max(0, n - 32)); };   // compute-bound: 64 threads 8.0 ms, 32 threads 10.0
         int kept = 0;
         for (unsigned seed = 1; seed <= 200; ++seed) { kept += run_start(24, 32, 64, smt, 0.0, 0.0, 200.0, 1.3, 0.03, seed).count == 64; }
@@ -909,8 +909,13 @@ int main() {
         int at8 = 0;
         for (unsigned seed = 1; seed <= 200; ++seed) { at8 += run_start(2, 8, 16, small, 0.125, 20.0, 200.0, 1.3, 0.03, seed).count == 8; }
         check("thread start: 16 threads on 8 cores, 8 threads quickest: 8 in 190 of 200 starts or more", at8 >= 190);
+        // Ryzen 9 8945HS, OLMoE IQ2_S without a card, 2026-12-22: 14 threads 18.2 ms a token in answers, 12 19.8, 16 21.7, 8 20.2; the start did not visit 14 and took 12
+        const auto olmoe_w = [](int n) { return n >= 16 ? 21.7 : n >= 14 ? 18.2 : n >= 12 ? 19.8 : n >= 8 ? 20.2 : 38.4; };
+        int at14 = 0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { at14 += run_start(2, 8, 16, olmoe_w, 0.125, 20.0, 200.0, 1.3, 0.03, seed).count == 14; }
+        check("thread start: 14 of 16 threads quickest: 14 in 190 of 200 starts or more", at14 >= 190);
         const start_run slow = run_start(24, 32, 64, [](int n) { return n == 32 ? 1000.0 : 1100.0; }, 0.0, 0.0, 200.0, 1.3, 0.01, 1);
-        check("thread start: a token a second: 3 tokens a visit, 23 at most", slow.count == 32 && slow.tokens <= 23);
+        check("thread start: a token a second: 3 tokens a visit, 29 at most", slow.count == 32 && slow.tokens <= 29);
         thread_ladder cut; cut.start({ 32, 48 });
         check("thread start: no visit finished: the computed start", cut.best() == 32);
     }
