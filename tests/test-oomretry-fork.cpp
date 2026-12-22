@@ -34,6 +34,11 @@ int main() {
     CHECK(!ggml_cuda_load_guard_trips(14 * M, 16 * M, 0, 5));    // Inkling W10 4-token call: splits ran already, stopping it failed the call (HTTP 500)
     CHECK(!ggml_cuda_load_guard_trips(14 * M, 16 * M, 4, 0));    // the fourth trip in a row lets the graph through
     CHECK(!ggml_cuda_load_guard_trips(64 * M, 16 * M, 0, 0));    // room enough
+    CHECK(ggml_cuda_graph_drop_pick(40 * M, 32 * M, { 5, 3, 9 }) == -1);    // enough free: every recorded graph stays
+    CHECK(ggml_cuda_graph_drop_pick(20 * M, 32 * M, { 5, 3, 9 }) == 1);     // short: the longest unused goes
+    CHECK(ggml_cuda_graph_drop_pick(20 * M, 32 * M, { 5, -1, 9 }) == 0);    // the running one and those in use are not dropped
+    CHECK(ggml_cuda_graph_drop_pick(20 * M, 32 * M, { -1, -1 }) == -1);     // none left: the guard decides
+    CHECK(ggml_cuda_graph_drop_pick(0, 32 * M, {}) == -1);
     if (g_fail) { fprintf(stderr, "test-oomretry-fork: %d failed\n", g_fail); return 1; }
     printf("test-oomretry-fork: ok\n");
     return 0;
