@@ -9,7 +9,7 @@ on other machines over ssh, and appends every run to `run-history.csv`. This dir
   `run.py`, committed).
 - Cache policy and predictor simulations on router traces, and the GPU / cache trace summaries are in `fork/sim/`.
 - `ddrbw.cu`, `membw.cpp`, `memlat.c`, `l3pref.cpp`, `sync_lat.cu`, `uva_read.cu`: memory bandwidth, latency and sync micro-benchmarks.
-- `glm_splice_mtp.py`, `gguf_remote.py`, `gen_session.py`: GGUF and session helpers.
+- `gguf_remote.py` (list a remote GGUF or take any tensors out of it by range), `gen_session.py`: GGUF and session helpers.
 
 ## Reproduce a README number against a running server
 
