@@ -1212,13 +1212,16 @@ void ggml_rampool_graph_fork(void) {
     }
 }
 
-static void rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force);
+static void rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force, bool cpu = true);
 void ggml_rampool_need_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, false); }
+// The stream's misses are uploads: one the admission declines takes no RAM block (the caller reads it from the drive straight to the card). As a CPU demand it took a
+// resident's block, and a pass that uses every expert once read that resident again later (Kimi K3.1 4k edit, 2026-12-22: 130 GB read on top of the 305 it needs)
+GGML_API void ggml_rampool_need_up_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, false, false); }   // declared where it is used, no header edit
 // A CPU kernel's demand: the element is read into the pool whatever the fill's set or the eviction switch (DeepSeek 12k map-guard, build short-paths 2026-11-08:
 // the tail call's missed experts found no VRAM block, the CPU computed them, and 22 of 123 GiB of experts were out of the pool with eviction off, so
 // ggml_vec_dot_iq1_m read blk.3's down tensor through the mapping). The block comes from the sampled coldest of the class.
 void ggml_rampool_demand_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, true); }
-static void rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force) {
+static void rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force, bool cpu) {
     rp_pool * p = g_rp;
     if (p == nullptr || n <= 0) { return; }
     rp_tensor * ts[8];
@@ -1249,7 +1252,7 @@ static void rp_need(const void * const * keys, int nk, const int32_t * ids, int 
                 continue;
             }
             n_out++;
-            if (!fail && rp_start(p, *t, e, force, true)) { begun[nb++] = k; } else { fail = true; }
+            if (!fail && rp_start(p, *t, e, force, cpu)) { begun[nb++] = k; } else { fail = true; }
         }
         if (fail) { for (int j = 0; j < nb; ++j) { rp_unstart(p, *ts[begun[j]], e); } refused += n_out; }
         else { started += nb; reading += nb; }

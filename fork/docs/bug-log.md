@@ -1092,3 +1092,15 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | not yet; the test accepts a surplus of at most 512 KiB, a shortage still fails |
 | verified | - |
 | class | twin-path |
+
+## 2026-12-22 Kimi K3.1's one-pass prompts read a third of the model twice, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22, the 4k edit on one SSD: 19-22 i/s in b19568, 44.5/45.8 on 2026-11-21, 38.4 with b15843 on the same day and drive |
+| symptom | a prompt of one pass reads 435 GB where the experts not in RAM are 305 GB, at 3.3 GB/s of the drive's 5-6 |
+| where | `ggml_rampool_need_fork` as called by `cs_copy`; `cs_copy`'s direct reads |
+| cause | two rules of early December together. (1) The stream maps an expert to its card block before it copies it, and since 2026-12-04 the RAM pool refuses what a card holds: those misses went to the direct path, which read one run at a time. (2) The other misses asked the pool as CPU demands, so the rule of 2026-12-05 (a declined upload takes no RAM block) never applied to them: each took a resident's block, and the pass read that resident again later |
+| solved | the direct path reads several runs at once; `ggml_rampool_need_up_fork`: a declined stream miss takes no RAM block (`--moe cs-ram=1`: the old way) |
+| verified | tests/test-rampool-fork.cpp test_need_up, tests/test-readruns-fork.cpp; 4k edit 44.8 i/s, 307 GB read at 4.4 GB/s |
+| class | twin-path |

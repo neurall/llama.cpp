@@ -5700,6 +5700,7 @@ void l3pf_loop(moe_cache * mc, int side, int n_dom, int cpu) {
 
 GGML_FORK_API int ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto = false);   // ggml-rampool-fork.cpp, no header edit; returns the elements refused
 GGML_FORK_API void ggml_rampool_done_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // their copies landed: their blocks may go now
+GGML_FORK_API void ggml_rampool_need_up_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // ggml_rampool_need_fork for uploads: a declined miss takes no RAM block
 GGML_FORK_API void ggml_rampool_ahead_stats_fork(uint64_t * started, uint64_t * used, bool reset);
 // the reads ahead each source started (user 2026-12-04: layer-major decode read 188k ahead against 17k token-major): 0 predictor, 1 map fill, 2 layer-major walk,
 // 3 cstream, 4 prediction bell; said with the decode traffic line, counted from the decode start
@@ -18791,7 +18792,8 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
         for (const auto & a : cps) { need.push_back(a.e); }
         const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(srcs, srcs + llama_moe_cache_layer_fork::MAX_SL, keys);
         mc->cs_read[link] = true;
-        ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
+        static const bool cs_ram = [] { const char * v = moe_opt("cs-ram"); return v && atoi(v) != 0; }();   // --moe cs-ram=1: a declined miss still takes a RAM block (before 2026-12-22)
+        (cs_ram ? ggml_rampool_need_fork : ggml_rampool_need_up_fork)(keys, rp_n_keys(keys), need.data(), (int) need.size());
         mc->cs_read[link] = false;
         mc->cs_rel[link].push_back({ li, { keys[0], keys[1], keys[2], keys[3] }, std::move(need) });   // its blocks go back once its uploads landed (cs_release_pool)
     }

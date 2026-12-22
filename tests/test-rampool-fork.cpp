@@ -260,6 +260,34 @@ static void test_repay_then_borrow(int fd) {
 
 // bug-log 48: a repay asked for exactly the RAM room (rp_repay_bytes: the RAM over the floor) while the allocator refuses what passes the room. The chunk is its
 // blocks plus one pad block: the first ask was refused, and the refusal ended the whole repay (0.00 GiB added of 0.53 asked, rg8g-qwen4-12k request 2)
+// A stream upload the admission declines takes no RAM block, so the residents a pass needs later stay (Kimi K3.1 4k edit, 2026-12-22: 130 GB read twice);
+// a CPU demand still takes one: its kernel reads the bytes from the pool
+extern "C" void ggml_rampool_need_up_fork(const void * const * keys, int nk, const int32_t * ids, int n);
+extern "C" void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud));
+static void test_need_up(int fd) {
+    for (int64_t k = 0; k < N / TN; ++k) { ggml_rampool_add_fork(&g_keys[k], fd, (size_t) (k * TN) * ESZ, TN, ESZ, 0, 0); }
+    CHECK(ggml_rampool_open_fork((size_t) N / 4 * ESZ, t_alloc, t_heat, nullptr, 2));
+    ggml_rampool_evict_fork(true);
+    ggml_rampool_fill_fork();   // the elements expected back first
+    ggml_rampool_admit_fork([](const void *, int64_t, double, void *) { return false; });
+    next_graphs();
+    std::vector<char> was;
+    for (int64_t e = 0; e < N; ++e) { was.push_back(tab(e) != nullptr); }
+    const int64_t e = N - 1;
+    CHECK(!was[(size_t) e]);
+    const void * keys[1] = { K(e) };
+    const int32_t id = (int32_t) E(e);
+    const uint64_t cold = stats().cold;
+    ggml_rampool_need_up_fork(keys, 1, &id, 1);
+    CHECK(stats().cold == cold);
+    for (int64_t x = 0; x < N; ++x) { CHECK((tab(x) != nullptr) == (was[(size_t) x] != 0)); }   // nobody read, nobody evicted
+    ggml_rampool_need_fork(keys, 1, &id, 1);
+    CHECK(stats().cold == cold + 1);
+    CHECK(tab(e) != nullptr && holds_own_bytes(e));
+    ggml_rampool_close_fork();
+    for (void * q : g_live) { free(q); }
+    g_live.clear();
+}
 static size_t g_room = 0;
 static void * t_alloc_room(size_t n, void * ud) {
     if (n > g_room) { return nullptr; }
@@ -608,6 +636,7 @@ int main() {
     for (void * p : g_live) { free(p); }
     g_live.clear();
     test_repay_classes(fd);
+    test_need_up(fd);
     test_repay_room(fd);
     test_repay_then_borrow(fd);
     test_stride(fd, (size_t) N * ESZ + (size_t) N * (2 * 4096 + 300));
