@@ -1019,3 +1019,15 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | - |
 | verified | - |
 | class | other |
+
+## 2026-12-22 log: a server with two cards starts 20 s later than the last release, FIXED, run pending
+
+| | |
+|---|---|
+| found | 2026-12-22 (relgate1k at 100 W: GLM 3.0 loaded in 96 s, rel_b18871 in 49 s; every model on PC1 since rc4) |
+| symptom | "dry run at 32768 cells: model 7.00 s" where the last release took 1.01 s; a machine with one card is not hit |
+| where | `src/llama-gpu-probe-fork.cpp` llama_gpu_probe_fork, called by every model load (`src/llama.cpp`) |
+| cause | the cards' compute rate was read back from the state file at every later load; when it was no longer stored (measured at every start), it was measured again at every LOAD, and a start loads the model 3-4 times (dry runs for the context and the pinned buffer) |
+| solved | the probe's results are kept for the process |
+| verified | source check in tests/test-pool-fork.cpp "the cards' probe runs once a process"; the start time of the final build pending |
+| class | stale-number |

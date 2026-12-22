@@ -267,6 +267,15 @@ static std::map<ggml_backend_dev_t, early_rate> g_early_rate;   // llama_gpu_rat
 
 std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<ggml_backend_dev_t> & gpus, std::vector<std::vector<double>> * conc) {
     std::vector<llama_gpu_probe_fork_result> out(gpus.size());
+    static std::vector<ggml_backend_dev_t> probed;   // the cards of the results kept (g_results, g_conc: its masks count in this order)
+    {   // once a process: a start loads the model 3-4 times (dry runs), each measured both cards again, 6 s a load at the night's 100 W (GLM 3.0 ready after 96 s against 49, 2026-12-22)
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (!gpus.empty() && probed == gpus) {
+            for (size_t i = 0; i < gpus.size(); ++i) { out[i] = g_results[gpus[i]]; }
+            if (conc) { *conc = g_conc; }
+            return out;
+        }
+    }
     std::vector<size_t> best_chunk(gpus.size(), PROBE_BYTES);   // the load that reached each card's maximum (max_gbs), used again with all cards at once
     std::vector<int>    best_depth(gpus.size(), 1);
     // per card, alone: upload, latency, compute
@@ -372,7 +381,7 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
     if (n == 1) { out[0].h2d_conc_gbs = out[0].h2d_gbs; }
     std::lock_guard<std::mutex> lk(g_mu);
     for (const auto & r : out) { g_results[r.dev] = r; }
-    if (conc) { g_conc = *conc; }
+    if (conc) { g_conc = *conc; probed = gpus; }
     return out;
 }
 

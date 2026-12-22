@@ -779,6 +779,11 @@ static void test_range_async() {
             b = fn(cu, "static ggml_stream_unit ggml_cuda_stream_unit_fork(");
             report("a launch's stream note holds the q8_1 copy it writes or reads and the rows of an earlier launch's work it does", b.find("ggml_cuda_convert_scratch(t)") != std::string::npos &&
                    b.find("ggml_cuda_convert_read_fork(t)") != std::string::npos && b.find("for (int m : also)") != std::string::npos && count(ga, "g_ga_wr.dst && ") == 1 && count(ga, "= ga_take_wr(") >= 2);
+            {   // a start loads the model several times: the cards are measured in the first load only
+                const std::string gp = slurp("../src/llama-gpu-probe-fork.cpp"), pb = fn(gp, "std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(");
+                const size_t hit = pb.find("probed == gpus"), run = pb.find("max_gbs(");
+                report("the cards' probe runs once a process", hit != std::string::npos && run != std::string::npos && hit < run && pb.find("probed = gpus") != std::string::npos);
+            }
             {   // graph and scratch of the draft's 1-row and 4-row calls (KiB, that run's log)
                 size_t need = 0; for (const auto & g : { std::pair<size_t, size_t>{ 3379, 1741 }, { 2048, 5632 } }) { need = poolx_draft_need(need, g.first << 10, g.second << 10); }
                 const std::string cx = slurp("../src/llama-context.cpp"), da = fn(cx, "uint32_t llama_context::draft_area_fork("), gr = fn(cx, "bool llama_context::draft_area_grow_fork(");
