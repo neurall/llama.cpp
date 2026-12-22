@@ -5,6 +5,8 @@
 #include "ggml-backend.h"
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -18,7 +20,8 @@ struct llama_draft_exps_fork {
     ggml_tensor *              host_table = nullptr;   // the same for the CPU's product, which skips the experts with a place
     std::vector<int32_t>       slot_of;                // the same, the copy the refresh works on
     std::vector<int64_t>       cnt;                    // the draft's picks of each expert
-    int64_t                    n_tok = 0, next = 64;   // draft tokens counted, the count the next refresh waits for
+    int64_t                    n_tok = 0, next = 64;   // draft tokens counted this request, the count the next refresh waits for
+    std::string                key;                    // the counts in the state file
 };
 // the share of the layer with this up tensor, null: the layer is whole on its card (llama-context.cpp)
 const llama_draft_exps_fork * llama_draft_exps_lookup_fork(const ggml_tensor * up);
@@ -41,4 +44,27 @@ static inline std::vector<std::pair<int32_t, int32_t>> llama_draft_exps_swaps_fo
     std::vector<std::pair<int32_t, int32_t>> r;
     for (size_t i = 0; i < std::min(in.size(), out.size()) && cnt[out[i]] > cnt[in[i]]; ++i) { r.push_back({ out[i], slot_of[in[i]] }); }
     return r;
+}
+
+// the hot map of a draft's layer, one counter an expert, over requests and restarts (user 2026-12-23): halved at each new request, so it follows the topics of
+// the last few requests and never overflows; the next start fills the places from it instead of with experts 0..N-1
+static inline void llama_draft_exps_halve_fork(std::vector<int64_t> & cnt) { for (int64_t & c : cnt) { c >>= 1; } }
+static inline std::string llama_draft_exps_text_fork(const std::vector<int64_t> & cnt) {
+    std::string s;
+    for (int64_t c : cnt) { s += (s.empty() ? "" : " ") + std::to_string(c); }
+    return s;
+}
+// false (cnt untouched): not one count per expert
+static inline bool llama_draft_exps_parse_fork(const std::string & s, std::vector<int64_t> & cnt) {
+    std::vector<int64_t> v;
+    for (const char * p = s.c_str(); *p; ) {
+        char * end = nullptr;
+        const long long c = strtoll(p, &end, 10);
+        if (end == p || c < 0) { return false; }
+        v.push_back(c);
+        for (p = end; *p == ' '; ++p) {}
+    }
+    if (v.size() != cnt.size()) { return false; }
+    cnt = std::move(v);
+    return true;
 }

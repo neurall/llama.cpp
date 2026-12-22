@@ -1474,6 +1474,7 @@ static std::unordered_map<const llama_context *, ggml_backend_buffer_ptr> lm_buf
 
 static void lm_carry_unpin_fork(const llama_context * ctx);   // below: the carried rows' pinned blocks of the context that set them (--moe lm-carry-pin)
 
+static void draft_exps_save(const llama_model & draft);
 llama_context::~llama_context() {
     { std::lock_guard<std::mutex> lk(lm_buf_mtx); lm_bufs.erase(this); }
     lm_carry_unpin_fork(this);
@@ -1494,6 +1495,7 @@ llama_context::~llama_context() {
     } else if (moe_observe_started) {
         llama_moe_observe_save();
     }
+    if (cparams.ctx_other) { draft_exps_save(model); }   // the last request's counts
     if (moe_decoded) { moe_snap_save(moe_state_section(model)); }   // research (--moe log=s): the model's state section after the run's last write
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
@@ -5087,6 +5089,13 @@ static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_we
         x.cnt.assign(E, 0);
         x.slot_of.assign(E, n);
         for (int32_t e = 0; e < n; ++e) { x.slot_of[e] = e; }   // nothing counted yet: the first refresh brings the used ones
+        x.key = "draft_hot." + std::to_string(draft.size()) + "." + std::to_string(il);   // the section is the target's: the draft by its size
+        std::string hot;
+        const bool stored = moe_state_get(moe_state_section(draft), x.key, hot) && llama_draft_exps_parse_fork(hot, x.cnt);
+        for (const auto & [e, s] : llama_draft_exps_swaps_fork(x.cnt, x.slot_of, n)) {
+            *std::find(x.slot_of.begin(), x.slot_of.end(), s) = n;
+            x.slot_of[e] = s;
+        }
         ggml_tensor ** hp[3] = { &x.up, &x.gate, &x.down }, ** cp[3] = { &x.card_up, &x.card_gate, &x.card_down };
         for (int k = 0; k < 3; ++k) {
             ggml_tensor * t = ts[k];
@@ -5097,7 +5106,7 @@ static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_we
             ggml_format_name(c.t, "draft_exps_%s.%zu", k == 0 ? "up" : k == 1 ? "gate" : "down", il);
             c.data.assign(ggml_nbytes(c.t), 0);   // the last place: zeros
             const auto w = entry(t);
-            memcpy(c.data.data(), w->data.data(), n * t->nb[2]);
+            for (int64_t e = 0; e < E; ++e) { if (x.slot_of[e] < n) { memcpy(c.data.data() + x.slot_of[e] * t->nb[2], w->data.data() + e * t->nb[2], t->nb[2]); } }
             host(t);
             memcpy(t->data, w->data.data(), w->data.size());
             *hp[k] = t; *cp[k] = c.t;
@@ -5115,15 +5124,27 @@ static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_we
         d.data.resize(E * sizeof(int32_t));
         memcpy(d.data.data(), x.slot_of.data(), d.data.size());
         ws.push_back(std::move(d));
-        LLAMA_LOG_WARN("DECISION draft_exps: layer %zu: %d of the draft's %lld experts on %s (%.1f of %.1f MiB), the rest on the CPU\n", il, n, (long long) E,
-                ggml_backend_dev_name(dev), (bytes / 1048576.0) * n / E, bytes / 1048576.0);
+        LLAMA_LOG_WARN("DECISION draft_exps: layer %zu: %d of the draft's %lld experts on %s (%.1f of %.1f MiB), the rest on the CPU; places by %s\n", il, n, (long long) E,
+                ggml_backend_dev_name(dev), (bytes / 1048576.0) * n / E, bytes / 1048576.0, stored ? "the stored hot map" : "number (no hot map stored)");
     }
 }
 // before a draft call: after 64, 128, 256... draft tokens the most used experts take the places of the least used ones. The draft context is synchronized here
-static void draft_exps_refresh(llama_context * draft) {
+static void draft_exps_save(const llama_model & draft) {
+    std::vector<std::pair<std::string, std::string>> kv;
+    for (const auto & x : g_draft_exps) { if (x.n_tok > 0) { kv.push_back({ x.key, llama_draft_exps_text_fork(x.cnt) }); } }
+    if (!kv.empty()) { moe_state_set(moe_state_section(draft), kv); }
+}
+// before each of the draft's calls. A prompt's call starts a new request: the counts of the last one are stored and halved, and the first draft step of the
+// answer picks the places anew
+static void draft_exps_refresh(llama_context * draft, int64_t n_tokens) {
+    if (n_tokens > 16) {   // as in draft_use_count: the prompt's rows
+        draft_exps_save(draft->get_model());
+        for (auto & x : g_draft_exps) { if (x.n_tok > 0) { llama_draft_exps_halve_fork(x.cnt); x.n_tok = 0; x.next = 0; } }
+        return;
+    }
     for (auto & x : g_draft_exps) {
         if (x.n_tok < x.next) { continue; }
-        x.next = std::max(x.next, x.n_tok) * 2;
+        x.next = std::max<int64_t>({ x.next, x.n_tok, 32 }) * 2;
         const auto sw = llama_draft_exps_swaps_fork(x.cnt, x.slot_of, x.n_slots);
         int64_t all = 0, held = 0;
         for (size_t e = 0; e < x.cnt.size(); ++e) { all += x.cnt[e]; if (x.slot_of[e] < x.n_slots) { held += x.cnt[e]; } }
@@ -6994,7 +7015,7 @@ static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, d
 int llama_context::decode(const llama_batch_ext & batch_inp) {
     // --moe draft-check: 1 the weights and the memory below, 2 without the weights' read back (GB a call)
     if (cparams.ctx_other && !cparams.moe_cache && !g_draft_w.empty() && !draft_restore_fork(cparams.ctx_other)) { return -1; }   // fork: the weights back from the prompt's lend
-    if (cparams.ctx_other && !g_draft_exps.empty()) { draft_exps_refresh(this); }
+    if (cparams.ctx_other && !g_draft_exps.empty()) { draft_exps_refresh(this, (int64_t) batch_inp.tokens.size()); }
     if (!g_draft_w_ref.empty() && atoi(moe_opt("draft-check")) == 1) { synchronize(); draft_weights_check(cparams.ctx_other ? "draft" : "target", (int) batch_inp.tokens.size()); }
     const draft_watch_scope watch(!g_draft_w_ref.empty() && cparams.ctx_other ? this : nullptr);
     llama_force_window_call_fork((int64_t) batch_inp.tokens.size());   // --moe force-from/force-len: the call the forced options are weighed against

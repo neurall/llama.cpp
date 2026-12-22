@@ -1960,6 +1960,12 @@ static void test_draft_weight_area() {
         typedef std::vector<std::pair<int32_t, int32_t>> sw;
         report("the most used draft expert takes the least used one's place", llama_draft_exps_swaps_fork({ 1, 5, 0, 9, 1 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 } }));
         report("two newcomers, two places", llama_draft_exps_swaps_fork({ 1, 2, 7, 9, 0 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 }, { 2, 1 } }));
+        std::vector<int64_t> hot = { 9, 1, 0, 4 }, back(4, 0);
+        report("a draft's hot map comes back from its text", llama_draft_exps_parse_fork(llama_draft_exps_text_fork(hot), back) && back == hot);
+        report("a hot map of another size or a broken one is not taken", !llama_draft_exps_parse_fork("1 2 3", back) && !llama_draft_exps_parse_fork("1 x 3 4", back) &&
+                !llama_draft_exps_parse_fork("", back) && back == hot);
+        for (int i = 0; i < 4; ++i) { llama_draft_exps_halve_fork(hot); hot[2] += 8; }
+        report("an expert the last requests use passes one hot long ago", hot[2] == 15 && hot[0] == 0 && llama_draft_exps_swaps_fork(hot, { 0, 1, 2, 2 }, 2)[0].first == 2);
         report("equal counts keep their places", llama_draft_exps_swaps_fork({ 3, 3, 3, 3, 3 }, { 0, 1, 2, 2, 2 }, 2).empty());
     }
     report("an untouched area has no difference", llama_draftw_diffs_fork(a, now.data()).empty());
