@@ -840,7 +840,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | class | position-identity (a correctness wait found by a node's place in the graph; a lookup miss skips the wait instead of waiting) |
 | hardening | open (todo Hardening 11): fail closed on a lookup miss; one position-free marker function for every split lookup; the wait tied to the layer's upload event; reorder fuzz test and a source check against new nodes[0] identity lookups |
 
-## 2026-12-22 log: a draft's area gives its blocks back when it shrinks, FIXED, run pending
+## 2026-12-22 log: a draft's area gives its blocks back when it shrinks, FIXED
 
 | | |
 |---|---|
@@ -852,7 +852,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | tests/test-pool-fork.cpp "what a grown area took comes back when it shrinks": FAILED on the old rule, OK now |
 | class | pool-owner |
 
-## 2026-12-22 log: the draft held its whole prompt area for the answer on every card it fits, FIXED, run pending
+## 2026-12-22 log: the draft held its whole prompt area for the answer on every card it fits, FIXED
 
 | | |
 |---|---|
@@ -861,7 +861,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | where | `src/llama-context.cpp` draft_area_fork, `--moe draft-area` |
 | cause | default 100 (the first version of 11-26) kept the size of the largest prompt pass; decode calls need 5 MiB |
 | solved | default 0: grown for a prompt pass, shrunk when the answer starts |
-| verified | the run nano-draft-area-grid on the fixed build; no unit test of its own (a default) |
+| verified | nano-draft-area-grid, rows 53937-53940: expert cache 2.77 GiB against 1.71 with the area held, hits 52 against 33 %; Flash on one card, rows 53936 and 53941: 4.71 GiB, hits about 60 % (46-48 before); no unit test of its own (a default) |
 | class | stale-number |
 
 ## 2026-12-22 log: the unload verdict kept a draft that loses (W10 Nano), FIXED
@@ -984,7 +984,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | source check in tests/test-pool-fork.cpp |
 | class | twin-path |
 
-## 2026-12-22 log: the draft's decode calls miss their area, HTTP 500, FIXED, run pending
+## 2026-12-22 log: the draft's decode calls miss their area, HTTP 500, FIXED
 
 | | |
 |---|---|
@@ -993,7 +993,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | where | `src/llama-context.cpp` draft_area_fork, draft_area_grow_fork |
 | cause | the area was sized by the graph of the largest decode call alone (4.8 MiB). A 4-row call takes a 2.0 MiB graph and 5.5 MiB of CUDA scratch; the scratch went to CUDA's own memory, which had no VRAM left |
 | solved | the area holds graph and scratch of every decode size (poolx_draft_need); a growing area holds the scratch too when the pool can |
-| verified | tests/test-pool-fork.cpp "a draft's area holds the graph and the scratch of every shape it runs"; rerun of nano-draft-area-grid pending |
+| verified | tests/test-pool-fork.cpp "a draft's area holds the graph and the scratch of every shape it runs"; rows 53938 and 53940: no call missed the area, answers good |
 | class | stale-number |
 
 ## 2026-12-22 log: the draft computes accepted tokens again, OPEN
