@@ -1963,6 +1963,8 @@ static void test_draft_weight_area() {
         const size_t M = (size_t) 1 << 20;
         report("a draft under half of the room keeps all its experts", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 4000 * M) == 0);
         report("a bigger one keeps what fits in that half", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M) == 250);
+        report("a bigger share keeps more, up to all of them", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 70) == 370 &&
+                llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 95) == 0);
         report("two expert layers share the half", llama_draft_exps_auto_fork(512, 2, 2 * M, 100 * M, 1200 * M) == 125);
         report("an eighth stays at least", llama_draft_exps_auto_fork(512, 1, 2 * M, 900 * M, 1200 * M) == 64);
         report("no pool on the card: nothing is split", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 0) == 0);

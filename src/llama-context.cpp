@@ -5083,9 +5083,10 @@ static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_we
             size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp
             const size_t room = llama_moe_cache_draft_span_fork(dev), each = ts[0]->nb[2] + ts[2]->nb[2] + (ts[1] ? ts[1]->nb[2] : 0);
             const auto & [all, nl] = on[dev];
-            n = llama_draft_exps_auto_fork(E, nl, each, all - std::min(all, (size_t) (E * nl) * each), room);
-            LLAMA_LOG_WARN("DECISION draft_exps_auto: layer %zu: the draft takes %.1f MiB on %s, half of the pool's room is %.1f MiB: %s\n", il, all / 1048576.0,
-                    ggml_backend_dev_name(dev), room / 2 / 1048576.0, n > 0 ? "its most used experts only" : "all its experts stay on the card");
+            const int pct = moe_opt("draft-share") ? std::min(std::max(atoi(moe_opt("draft-share")), 1), 100) : 50;
+            n = llama_draft_exps_auto_fork(E, nl, each, all - std::min(all, (size_t) (E * nl) * each), room, pct);
+            LLAMA_LOG_WARN("DECISION draft_exps_auto: layer %zu: the draft takes %.1f MiB on %s, its share of the pool's room (%d %%) is %.1f MiB: %s\n", il, all / 1048576.0,
+                    ggml_backend_dev_name(dev), pct, room / 100 * pct / 1048576.0, n > 0 ? "its most used experts only" : "all its experts stay on the card");
         }
         if (n <= 0 || n >= E) { continue; }
         if (host_avail_fork() < bytes + ram_margin_bytes()) {
