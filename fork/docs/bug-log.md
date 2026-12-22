@@ -864,7 +864,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | the run nano-draft-area-grid on the fixed build; no unit test of its own (a default) |
 | class | stale-number |
 
-## 2026-12-22 log: the unload verdict kept a draft that loses (W10 Nano), FIXED, run pending
+## 2026-12-22 log: the unload verdict kept a draft that loses (W10 Nano), FIXED
 
 | | |
 |---|---|
@@ -873,7 +873,7 @@ Commits of these three days whose message did not say whether they fix a fault (
 | where | `tools/server/server-context.cpp` around common_speculative_draft; `common/spec-depth-fork.h` base_us |
 | cause | a round without drafts still makes the first guess and drops it (about 10.5 ms); only the draft's catch-up call was taken off. Earlier parts of the same bug: the catch-up call itself, and the freed VRAM priced at the link's rate where the CPU serves the misses |
 | solved | own time = catch-up + guess; missed experts priced at the CPU's measured rate (kvx_miss_us) |
-| verified | tests/test-spec-window-fork.cpp with W10's numbers (kept without the guess, dropped with it), tests/test-kvtier-fork.cpp kvx_miss_us |
+| verified | rows 53933/53934: 34.8 ms expected without the draft, about 34 measured after the unload (670 ms); 21.4 o/s with it, 27.0 after. tests/test-spec-window-fork.cpp with W10's numbers (kept without the guess, dropped with it), tests/test-kvtier-fork.cpp kvx_miss_us |
 | class | stale-number |
 
 ## 2026-12-22 log: the draft's verdict was not logged for a slot already idle, FIXED
