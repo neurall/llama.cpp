@@ -299,6 +299,27 @@ int main() {
         printf("a chat turn at 200k tokens: %.1f ms, dropped text proposed: %d tokens, new text: %d (%d), match %d\n", ms, kg, kn, out[0], m);
         assert(kg == 0 && kn == 4 && out[0] == 200107 && m == 7 && ms < 60.0);
     }
+    {   // one server, many requests: the same prompt, each time another answer. What an answer leaves in the index when it is taken out counts as full: the
+        // fifth request searched a free slot for ever (Inkling, 2026-12-23)
+        spec_nprev_fork s;
+        std::vector<int32_t> u;
+        for (int i = 0; i < 4400; ++i) { u.push_back((int32_t) (rng() % 100000)); }
+        const std::vector<int32_t> prompt = u;
+        for (int r = 0; r < 200; ++r) {
+            u = prompt;
+            for (int i = 0; i < 1000; ++i) { u.push_back(100000 + (int32_t) (rng() % 100000)); if (i % 10 == 0) { s.sync(u.data(), u.size()); } }
+            s.sync(u.data(), u.size());
+            size_t used = 0;
+            for (const auto & x : s.table) { used += x.key != 0; }
+            assert(used * 4 <= s.table.size() * 3 + 4 && s.table.size() <= 16384);
+            assert(s.propose(prompt[100], 4, out, &m) == 0 || m >= 3);
+        }
+        u.insert(u.end(), prompt.begin() + 50, prompt.begin() + 80);
+        s.sync(u.data(), u.size());
+        const int k = s.propose(prompt[80], 4, out, &m);
+        printf("200 requests on one prompt: table %zu slots, copy of the prompt found: %d tokens, match %d\n", s.table.size(), k, m);
+        assert(k == 4 && out[0] == prompt[81] && m == 31);
+    }
     printf("ok\n");
     return 0;
 }

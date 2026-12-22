@@ -43,6 +43,7 @@ struct spec_nprev_fork {
     static constexpr int LONG[N_LONG] = { 24, 12, 6 };
     std::vector<slot> tlong[N_LONG];
     size_t            mask = 0;
+    size_t            n_put = 0;         // places indexed since the tables were built: a place taken out again leaves its key, so the text's length does not say how full they are
     bool              vote = false;      // --moe spec-nprev=2: every copy votes for what followed it, weighed by the trust its match length earned
     double            trust[5] = { 0.45, 0.55, 0.70, 0.80, 0.90 };   // [match length 3, 4-5, 6-11, 12-23, 24+]: share of drafted tokens accepted (learned)
     double            floor_p = 0.35;    // a draft goes on while the chance all its tokens are accepted stays above this
@@ -57,7 +58,7 @@ struct spec_nprev_fork {
         min_match = std::max(3, n_min);
         max_match = std::max(min_match, n_max);
     }
-    void reset() { hist.clear(); table.clear(); table6.clear(); for (auto & t : tlong) { t.clear(); } mask = 0; cur_at = 0; }
+    void reset() { hist.clear(); table.clear(); table6.clear(); for (auto & t : tlong) { t.clear(); } mask = 0; n_put = 0; cur_at = 0; }
 
     // the history becomes these tokens: what it shares with them stays indexed, the rest is dropped and added
     void sync(const int32_t * tok, size_t n) {
@@ -115,7 +116,7 @@ struct spec_nprev_fork {
         tok = fresh.data(); n = fresh.size();
         if (n == 0) { return; }
         if (hist.size() + n + 1 > KEEP / 2) {
-            if (older) { std::swap(hist, older->hist); std::swap(table, older->table); std::swap(tlong, older->tlong); std::swap(mask, older->mask); }
+            if (older) { std::swap(hist, older->hist); std::swap(table, older->table); std::swap(tlong, older->tlong); std::swap(mask, older->mask); std::swap(n_put, older->n_put); }
             reset();
         }
         push(-1);
@@ -269,6 +270,7 @@ struct spec_nprev_fork {
         }
     }
     void index(size_t end, bool out = false) {   // out: takes the place out again, newest first (the older places it had pushed out stay lost)
+        n_put += !out;
         put(table, key_at(end), end, out);
         if (vote && end >= 5) { put(table6, key6_at(end), end, out); }
         for (int j = 0; j < N_LONG; ++j) { if ((int) end + 1 >= LONG[j]) { put(tlong[j], keyn_at(end, LONG[j]), end, out); } }
@@ -289,7 +291,7 @@ struct spec_nprev_fork {
     }
     void push(int32_t t) {
         hist.push_back(t);
-        if (hist.size() * 4 > table.size() * 3) {   // at most three quarters full: the table doubles and the history is indexed again
+        if (table.empty() || (n_put + 1) * 4 > table.size() * 3) {   // at most three quarters full: the tables are built again, twice the history or more
             build();
         } else if (hist.size() >= 3) {
             index(hist.size() - 1);
@@ -302,6 +304,7 @@ struct spec_nprev_fork {
         if (vote) { table6.assign(cap, slot6{}); }
         for (auto & t : tlong) { t.assign(cap, slot{}); }
         mask = cap - 1;
+        n_put = 0;
         for (size_t e = 2; e < hist.size(); ++e) { index(e); }
     }
 };
