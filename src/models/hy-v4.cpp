@@ -163,6 +163,48 @@ void llama_model_hy_v4::load_arch_tensors(llama_model_loader &) {
     }
 }
 
+llama_memory_i * llama_model_hy_v4::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+    if (hparams.indexer_top_k == 0) {
+        // full-attention checkpoint: no indexer, so no indexer key cache
+        return new llama_kv_cache(
+                *this,
+                params.no_alloc,
+                hparams,
+                params.type_k,
+                params.type_v,
+                !cparams.flash_attn,
+                cparams.offload_kqv,
+                cparams.kv_unified,
+                cparams.n_ctx_seq,
+                cparams.n_seq_max,
+                hparams.n_swa,
+                hparams.swa_type,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr);
+    }
+
+    // only "full" layers own an indexer, so the shared layers need no indexer cache
+    llama_kv_cache::layer_filter_cb filter_lid = [&](uint32_t il) { return hparams.is_indexer_full(il); };
+
+    return new llama_kv_cache_dsa(
+            *this,
+            params.no_alloc,
+            params.type_k,
+            params.type_v,
+            !cparams.flash_attn,
+            cparams.offload_kqv,
+            cparams.kv_unified,
+            cparams.n_ctx_seq,
+            cparams.n_seq_max,
+            hparams.n_swa,
+            hparams.swa_type,
+            nullptr,
+            filter_lid,
+            nullptr);
+}
+
 llama_rope_params llama_model_hy_v4::get_rope_params_indexer(const llama_cparams & cparams, int il) const {
     auto res = llama_model::get_rope_params_indexer(cparams, il);
 
@@ -382,10 +424,10 @@ ggml_tensor * llama_model_hy_v4::graph::build_indexer_top_k(
     ik = build_rope_indexer(ik, inp_pos, il);
     cb(ik, "indexer_k", il);
 
-    // the reference applies a Hadamard rotation here, but it only helps its FP8 kernels.
-    // it is orthogonal, so it does not change q.k and we can skip it.
-
+    // the reference applies a Hadamard rotation here (for its FP8 kernels); q.k is unchanged when both sides turn. fork: follow the indexer cache's own
+    // rotation (on for a quantized cache): it stored rotated rows while this graph wrote and read plain ones (rotation trace, 2026-12-19)
     const auto * mctx_lid   = inp_attn_dsa->mctx->get_lid();
+    build_attn_k_rotate(mctx_lid, &iq, &ik, il);
     const auto & k_idxs_lid = inp_attn_dsa->get_k_idxs_lid();
     ggml_build_forward_expand(gf, mctx_lid->cpy_k(ctx0, ik, k_idxs_lid, il));
 

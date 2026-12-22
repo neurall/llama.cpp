@@ -1,6 +1,9 @@
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"
 #include "ggml-cpu.h"
+#include "ggml-evlog-fork.h"
+#include "ggml-cpu-fork.h"   // fork API (ggml_cpu_tune_vec_dot through get_proc_address)
+#include "../ggml-kernel-counts-fork.h"
 #include "repack.h"
 #include "traits.h"
 #include "ggml-impl.h"
@@ -12,6 +15,7 @@ extern "C" void ggml_cpu_set_vec_dot(enum ggml_type type, ggml_vec_dot_t f);   /
 
 #include <cctype>
 #include <string>
+#include <mutex>
 #include <vector>
 
 #ifdef GGML_USE_CPU_HBM
@@ -174,11 +178,15 @@ static enum ggml_status ggml_backend_cpu_graph_plan_compute(ggml_backend_t backe
 static enum ggml_status ggml_backend_cpu_graph_compute(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
     struct ggml_backend_cpu_context * cpu_ctx = (struct ggml_backend_cpu_context *)backend->context;
 
+    const uint64_t ev_p0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0;   // fork: plan and work buffer (diag, W10 Inkling request 1: 1.2 s before the first op)
     struct ggml_cplan cplan = ggml_graph_plan(cgraph, cpu_ctx->n_threads, cpu_ctx->threadpool);
+    if (ev_p0) { ggml_evlog_rec(GGML_EV_GRAPH, "cpu plan", ev_p0, ggml_evlog_now(), cgraph->n_nodes, (int64_t) cplan.work_size); }
 
     if (cpu_ctx->work_size < cplan.work_size) {
+        const uint64_t ev_a0 = GGML_EV_ON(GGML_EV_GRAPH) ? ggml_evlog_now() : 0;
         delete[] cpu_ctx->work_data;
         cpu_ctx->work_data = new uint8_t[cplan.work_size];
+        if (ev_a0) { ggml_evlog_rec(GGML_EV_GRAPH, "cpu work buffer", ev_a0, ggml_evlog_now(), (int64_t) cplan.work_size, 0); }
         if (cpu_ctx->work_data == NULL) {
             cpu_ctx->work_size = 0;
             return GGML_STATUS_ALLOC_FAILED;
@@ -463,6 +471,9 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
                 op->type != GGML_TYPE_IQ1_S   &&
                 op->type != GGML_TYPE_IQ1_M; // missing type_traits.from_float
         case GGML_OP_MUL_MAT:
+            if (op->type != GGML_TYPE_F32 && op->type != GGML_TYPE_BF16) {
+                return false;
+            }
             if (ggml_get_op_params_i32(op, 1) == GGML_HINT_SRC0_IS_HADAMARD &&
                 src1->type != GGML_TYPE_F32 && src1->type != GGML_TYPE_F16) {
                 // the hinted matmul is an FWHT of src1 for every src0 type, which reads F32 or F16 only;
@@ -474,6 +485,9 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
                    src1->type == ggml_get_type_traits_cpu(src0->type)->vec_dot_type ||
                    (src1->type == GGML_TYPE_F16 && ggml_get_type_traits_cpu(src0->type)->vec_dot_type == GGML_TYPE_F32);
         case GGML_OP_MUL_MAT_ID:
+            if (op->type != GGML_TYPE_F32 && op->type != GGML_TYPE_BF16) {
+                return false;
+            }
             // src1 is converted to vec_dot_type from F32 or BF16 only
             return src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16 ||
                    src1->type == ggml_get_type_traits_cpu(src0->type)->vec_dot_type;
@@ -509,7 +523,8 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         case GGML_OP_IM2COL:
             // the result type picks the kernel, and only the F16 one reads an F16 input
             return (op->type == GGML_TYPE_F32 && src1->type == GGML_TYPE_F32) ||
-                   (op->type == GGML_TYPE_F16 && (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16));
+                   (op->type == GGML_TYPE_F16 && (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16)) ||
+                   (op->type == GGML_TYPE_BF16 && src1->type == GGML_TYPE_F32);
         case GGML_OP_IM2COL_3D:
             return (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16) && src1->type == GGML_TYPE_F32;
         case GGML_OP_SSM_SCAN:
@@ -528,6 +543,9 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
             return src1->type != GGML_TYPE_BF16 || (src0->type == GGML_TYPE_BF16 && op->type == GGML_TYPE_BF16);
         case GGML_OP_RMS_NORM:
             return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_BF16) && op->type == src0->type;
+        case GGML_OP_SSM_CONV:
+            return (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_BF16) && op->type == src0->type &&
+                   src1->type == GGML_TYPE_F32;
         case GGML_OP_SOFT_MAX:
         case GGML_OP_ARGSORT:
         case GGML_OP_TOP_K:
@@ -566,7 +584,6 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         case GGML_OP_GATED_LINEAR_ATTN:
         case GGML_OP_RWKV_WKV7:
         case GGML_OP_RMS_NORM_BACK:
-        case GGML_OP_SSM_CONV:
         case GGML_OP_CROSS_ENTROPY_LOSS:
         case GGML_OP_CROSS_ENTROPY_LOSS_BACK:
         case GGML_OP_OPT_STEP_ADAMW:
@@ -757,6 +774,11 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
 extern "C" {
 const void * (*ggml_cpu_expert_ptr_hook)(const struct ggml_tensor * src0, int64_t expert) = nullptr;
 }
+// fork: a type's whole-rows kernel from outside (ggml-cpu.c: struct ggml_cpu_rows_hook); nullptr: none
+extern "C" {
+const struct ggml_cpu_rows_hook * ggml_cpu_rows_hook_p = nullptr;
+}
+static void ggml_backend_cpu_set_rows_hook(const struct ggml_cpu_rows_hook * h) { ggml_cpu_rows_hook_p = h; }
 static void ggml_backend_cpu_set_expert_ptr_hook(const void * (*hook)(const struct ggml_tensor *, int64_t)) { ggml_cpu_expert_ptr_hook = hook; }
 // fork: a dense weight past the RAM budget on a box without a card: its bytes from the hook before its node (ggml-cpu.c ws_stage); nullptr: off
 extern "C" {
@@ -768,6 +790,18 @@ const void * (*ggml_cpu_row_ptr_hook)(const struct ggml_tensor * t, size_t off, 
 static void ggml_backend_cpu_set_row_ptr_hook(const void * (*hook)(const struct ggml_tensor *, size_t, size_t)) { ggml_cpu_row_ptr_hook = hook; }
 static void ggml_backend_cpu_set_weight_stream_hook(const void * (*hook)(const struct ggml_tensor *, int)) { ggml_cpu_weight_stream_hook = hook; }
 
+// fork: the rows the graph's MUL_MAT / MUL_MAT_ID computed per weight type since the slot's last call (ggml-kernel-counts-fork.h)
+extern "C" uint64_t g_fork_cpu_mm_rows[GGML_TYPE_COUNT][2];
+static size_t ggml_backend_cpu_kernel_counts_fork(char * buf, size_t len, int slot) {
+    static const char * const names[2] = { "MUL_MAT rows", "MUL_MAT_ID rows" };
+    static std::mutex mtx;
+    static uint64_t base[2][GGML_TYPE_COUNT * 2];
+    uint64_t cur[GGML_TYPE_COUNT * 2];
+    memcpy(cur, g_fork_cpu_mm_rows, sizeof(cur));
+    std::lock_guard<std::mutex> lk(mtx);
+    return ggml_kernel_counts_text(cur, base[slot != 0], 2, names, buf, len);
+}
+
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_cpu_set_expert_ptr_hook") == 0) {
         return (void *) ggml_backend_cpu_set_expert_ptr_hook;
@@ -777,6 +811,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (strcmp(name, "ggml_backend_cpu_set_weight_stream_hook") == 0) {
         return (void *) ggml_backend_cpu_set_weight_stream_hook;
+    }
+    if (strcmp(name, "ggml_cpu_tune_vec_dot") == 0) {   // fork: libllama tunes the experts' types before the server is ready (llama_moe_boot_wait_fork)
+        return (void *) ggml_cpu_tune_vec_dot;
     }
     if (strcmp(name, "ggml_backend_cpu_get_type_traits") == 0) {   // fork: the bell's expert pool (src/llama-bellpool-fork.h) dots and quantizes with these
         return (void *) ggml_get_type_traits_cpu;
@@ -795,6 +832,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     if (strcmp(name, "ggml_backend_set_abort_callback") == 0) {
         return (void *)ggml_backend_cpu_set_abort_callback;
     }
+    if (strcmp(name, "ggml_backend_kernel_counts_fork") == 0) {   // fork: size_t (char * buf, size_t len, int slot), ggml-kernel-counts-fork.h
+        return (void *) ggml_backend_cpu_kernel_counts_fork;
+    }
     if (strcmp(name, "ggml_backend_cpu_numa_init") == 0) {
         return (void *)ggml_numa_init;
     }
@@ -809,6 +849,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (strcmp(name, "ggml_backend_cpu_get_gpu_shape") == 0) {
         return (void *)ggml_cpu_gpu_shape;       // its current state (GGML_CPU_GPU_SHAPE at start, then the setter)
+    }
+    if (strcmp(name, "ggml_backend_cpu_set_rows_hook") == 0) {
+        return (void *)ggml_backend_cpu_set_rows_hook;
     }
     if (strcmp(name, "ggml_backend_cpu_set_vec_dot") == 0) {
         return (void *)ggml_cpu_set_vec_dot;

@@ -200,6 +200,51 @@ void llama_model_glm5_next::load_arch_tensors(llama_model_loader & ml) {
     }
 }
 
+llama_memory_i * llama_model_glm5_next::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+    // KDA layers are recurrent, the DSA layers use a K-only MLA cache plus an indexer cache.
+    // The NextN block is never attended by the trunk graph
+    llama_memory_hybrid_idx::layer_filter_cb filter_attn = [&](uint32_t il) {
+        return il < hparams.n_layer() && !hparams.is_recr(il);
+    };
+    llama_memory_hybrid_idx::layer_filter_cb filter_idx = [&](uint32_t il) {
+        return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.is_indexer_full(il);
+    };
+    llama_memory_hybrid_idx::layer_filter_cb filter_recr = [&](uint32_t il) {
+        return il < hparams.n_layer() && hparams.is_recr(il);
+    };
+
+    // the draft head is a single DSA layer
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        if (hparams.n_layer_nextn == 0) {
+            throw std::runtime_error("GLM5-Next MTP requires the NextN block, convert without --no-mtp");
+        }
+        filter_attn = [&](uint32_t il) { return il >= hparams.n_layer(); };
+        filter_idx  = [&](uint32_t il) { return il >= hparams.n_layer(); };
+        filter_recr = [&](uint32_t)    { return false; };
+    }
+
+    return new llama_memory_hybrid_idx(
+        /* model             */ *this,
+        /* no_alloc          */ params.no_alloc,
+        /* attn_type_k       */ params.type_k,
+        /* attn_type_v       */ params.type_v,
+        /* attn_v_trans      */ !cparams.flash_attn,
+        /* attn_kv_size      */ cparams.n_ctx_seq,
+        /* attn_n_swa        */ hparams.n_swa,
+        /* attn_swa_type     */ hparams.swa_type,
+        /* recurrent_type_r  */ GGML_TYPE_F32,
+        /* recurrent_type_s  */ GGML_TYPE_F32,
+        /* recurrent_rs_size */ std::max((uint32_t) 1, cparams.n_seq_max),
+        /* n_seq_max         */ cparams.n_seq_max,
+        /* n_rs_seq          */ cparams.n_rs_seq,
+        /* rs_replay         */ cparams.rs_replay,
+        /* offload           */ cparams.offload_kqv,
+        /* unified           */ cparams.kv_unified,
+        /* filter_attn       */ std::move(filter_attn),
+        /* filter_recr       */ std::move(filter_recr),
+        /* filter_idx        */ std::move(filter_idx));
+}
+
 std::unique_ptr<llm_graph_context> llama_model_glm5_next::build_arch_graph(const llm_graph_params & params) const {
     if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
         return std::make_unique<graph_mtp>(params);
@@ -565,7 +610,7 @@ llama_model_glm5_next::graph_mtp::graph_mtp(const llm_graph_params & params) :
     GGML_ASSERT(layer.nextn.eh_proj && layer.nextn.enorm && layer.nextn.hnorm &&
                 "GLM5-Next MTP block is missing - load the model with MTP enabled");
 
-    GGML_ASSERT(hparams.n_embd_out() == (uint32_t) n_embd && "GLM5-Next MTP hidden width mismatch");
+    GGML_ASSERT(hparams.n_embd_nextn() == (uint32_t) n_embd && "GLM5-Next MTP hidden width mismatch");
 
     const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(mctx);
 
@@ -1041,6 +1086,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                 const bool    full_idx            = hparams.is_indexer_full(il);
                 ggml_tensor * kq_mask   = inp_attn->self_attn_mask.raw;
                 std::vector<ggml_tensor *> qa(NR), iq(NR), iw(NR);
+                ggml_tensor * k_rot_lm = nullptr;
                 // 1. per range on its card: projections; the cache writes run where the caches are (both ranges, before anything reads them)
                 for (size_t r = 0; r < NR; ++r) {
                     const int64_t nr = R[r].t1 - R[r].t0;
@@ -1051,6 +1097,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                     ggml_tensor * kv = build_norm(ggml_mul_mat(ctx0, Lr.wkv_a_mqa, cr[r]), Lr.attn_kv_a_norm, nullptr, LLM_NORM_RMS, il);
                     kv = ggml_reshape_3d(ctx0, kv, kv_lora_rank, 1, nr);
                     ggml_tensor * qp = ggml_permute(ctx0, ggml_mul_mat(ctx0, Lr.wk_b, ggml_permute(ctx0, q, 0, 2, 1, 3)), 0, 2, 1, 3);
+                    k_rot_lm = build_attn_k_rotate(mctx_mla, &qp, &kv, il);   // fork: a rotated (quantized) MLA cache: q and the written rows in its space
                     qa[r] = qp;
                     ggml_tensor * packed = nullptr;
                     if (full_idx) {
@@ -1132,8 +1179,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                     }
                     ggml_tensor * mask = ggml_reshape_4d(ctx0, sel, n_kv, nr, 1, 1);
                     ggml_tensor * k = mctx_mla->get_k(ctx0, il);
-                    ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
-                    ggml_tensor * o = build_attn_mha(qa[r], k, v, mask, nullptr, nullptr, nullptr, nullptr, Lr.wv_b, inp_kpool->n_sel, kq_scale, il);
+                    ggml_tensor * o = build_attn_k_out(k, qa[r], k_rot_lm, mask, nullptr, nullptr, nullptr, Lr.wv_b, kv_lora_rank, inp_kpool->n_sel, kq_scale, il);
                     cr[r] = ggml_mul_mat(ctx0, Lr.wo, o);
                     pin(R[r].b);
                 }
@@ -1606,7 +1652,6 @@ llama_model_glm5_next::graph::build_dsa_layer(
     cb(q_absorbed, "q_absorbed", il);
 
     ggml_tensor * k = mctx_mla->get_k(ctx0, il);
-    ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3], k->nb[1], k->nb[2], k->nb[3], 0);
 
     ggml_tensor * sel = prev_sel;
     const bool full = il >= (int) hparams.n_layer() || hparams.is_indexer_full(il);
@@ -1621,14 +1666,14 @@ llama_model_glm5_next::graph::build_dsa_layer(
         GGML_ASSERT(sel != nullptr && "shared indexer layer must follow a full indexer layer");
     }
 
+    ggml_tensor * k_rot = build_attn_k_rotate(mctx_mla, &q_absorbed, &kv_cmpr, il);   // fork: a rotated (quantized) MLA cache: q and the written rows in its space
     ggml_build_forward_expand(gf, q_absorbed);
     ggml_build_forward_expand(gf, kv_cmpr);
     ggml_build_forward_expand(gf, mctx_mla->cpy_k(ctx0, kv_cmpr, inp_attn->get_k_idxs(), il));
 
     cb(sel, "kq_mask_dsa", il);
 
-    ggml_tensor * out = build_attn_mha(q_absorbed, k, v, sel, nullptr, nullptr, nullptr, nullptr, layer.wv_b, inp_kpool->n_sel, kq_scale, il);
-    cb(out, "kqv_out", il);
+    ggml_tensor * out = build_attn_k_out(k, q_absorbed, k_rot, sel, nullptr, nullptr, nullptr, layer.wv_b, kv_lora_rank, inp_kpool->n_sel, kq_scale, il);
 
     out = build_lora_mm(layer.wo, out);
     cb(out, "attn_out", il);

@@ -76,7 +76,7 @@ void llama_model_ernie5_5::load_arch_hparams(llama_model_loader & ml) {
     ernie_has_multimax_fork = ml.get_arr(LLM_KV_LOGIT_MULTIMAX, hparams.ernie_multimax, false);
 
     // the MTP hidden state is the 4-stream residual before the mHC head
-    hparams.n_embd_out_impl = hparams.dsv4_hc_mult * hparams.n_embd;
+    hparams.n_embd_nextn_impl = hparams.dsv4_hc_mult * hparams.n_embd;
 
     // MLA cache rows are [kv latent | rope | indexer key]: attention reads the first two, the indexer the last
     hparams.n_embd_head_k_full = hparams.n_lora_kv + hparams.n_rot() + hparams.indexer_head_size;
@@ -823,7 +823,7 @@ llama_model_ernie5_5::graph_mtp::graph_mtp(const llm_graph_params & params) :
     ASSERT_EMBD_OR_TOKEN(ubatch);
 
     const int64_t hc = hparams.dsv4_hc_mult;
-    GGML_ASSERT(hparams.n_embd_out() == (uint32_t) (n_embd*hc) && "ERNIE 5.5 MTP hidden width mismatch");
+    GGML_ASSERT(hparams.n_embd_nextn() == (uint32_t) (n_embd*hc) && "ERNIE 5.5 MTP hidden width mismatch");
 
     const int il = hparams.n_layer() + cparams.nextn_layer_offset;
     const auto & layer = model.layers[il];
@@ -831,7 +831,7 @@ llama_model_ernie5_5::graph_mtp::graph_mtp(const llm_graph_params & params) :
     GGML_ASSERT(layer.nextn.eh_proj && "MTP block not loaded");
     GGML_ASSERT(layer.nextn.hc_head_fn && layer.nextn.shared_head_norm && "MTP block without its head");
 
-    auto inp = std::make_unique<llm_graph_input_embd_h>(hparams.n_embd_inp(), hparams.n_embd_out());
+    auto inp = std::make_unique<llm_graph_input_embd_h>(hparams.n_embd_inp(), hparams.n_embd_nextn());
 
     inp->tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
     ggml_set_input(inp->tokens);
@@ -839,7 +839,7 @@ llama_model_ernie5_5::graph_mtp::graph_mtp(const llm_graph_params & params) :
     inp->embd = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.n_embd_inp(), n_tokens);
     ggml_set_input(inp->embd);
 
-    inp->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.n_embd_out(), n_tokens);
+    inp->h = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, hparams.n_embd_nextn(), n_tokens);
     ggml_set_input(inp->h);
     ggml_set_name(inp->h, "mtp_h_input");
 

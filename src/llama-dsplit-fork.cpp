@@ -22,6 +22,7 @@
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
 #include "llama-splitplan-fork.h"
+#include "llama-dsv41-prune-fork.h"   // the one-card pass of a pruning model
 #include "llama-gpu-probe-fork.h"
 #include "llama-moecache-fork.h"
 #include "llama-moestate-fork.h"
@@ -445,6 +446,7 @@ bool llama_dsplit_ready_fork(const llama_model & model) {
 }
 
 size_t llama_moe_cache_split_room_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp (no header edit)
+size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf);
 void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector<llama_moe_alias_buf_fork> & pools) {
     std::lock_guard<std::mutex> lk(g_mu);
     auto it = g_sets.find(&model);
@@ -464,7 +466,8 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         // at most half of what the pool lends: the graph, its scratch and the staging slots of a split pass go behind the copies
         // (--moe staging=0: of what it lends beside a stream pass's ring of whole layers, llama_moe_cache_split_room_fork)
         if (pb != nullptr && c.bytes <= std::min(pb->capacity, llama_moe_cache_split_room_fork(kv.first)) / 2) {
-            uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(pb->buf);
+            // behind the draft's area: its weights are there already (llama_dsplit_mirror_shift_fork moves the copies when the area changes)
+            uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(pb->buf) + llama_moe_cache_draft_area_fork(kv.first, 0, nullptr);
             for (size_t i = 0; i < c.pairs.size(); ++i) {
                 ggml_tensor * t = c.pairs[i].second;
                 t->buffer = pb->buf;
@@ -1430,6 +1433,30 @@ int32_t llama_dsplit_sparse_min_fork() {
         }
     }
     return g_sparse_min.load();
+}
+
+// one prompt pass: the gate from the probe with the masked pass priced at the cells its n_q queries see of n_kv (llama_sparse_gather_wins_fork). The gather
+// is taken when it wins on every measured card (as the gate's largest length). Returns the K/V length for ggml_flash_attn_ext_set_sparse_min: 1 = the gather,
+// n_kv + 1 = the masked pass; --moe sparse-min=N, sparse-gate=0 and --moe sparse-visible=0 (the gate's one length, priced at every cell) keep their rule
+int32_t llama_dsplit_sparse_min_pass_fork(int64_t n_kv, int64_t n_q) {
+    const int32_t g = llama_dsplit_sparse_min_fork();
+    static const bool on = [] { const char * e = llama_moe_get_opt("sparse-visible"); return !e || atoi(e) != 0; }();
+    static const bool forced = llama_moe_get_opt("sparse-min") != nullptr;
+    if (!on || forced || g <= 0 || n_kv <= 0) { return g; }
+    std::lock_guard<std::mutex> lk(g_sparse_mu);
+    if (g_sparse_probe.empty()) { return g; }
+    bool wins = true;
+    for (const auto & p : g_sparse_probe) {
+        wins = wins && llama_sparse_gather_wins_fork(p.C, p.td, p.ts, p.lp, p.kn, g_sparse_overlap, g_sparse_nsel, n_kv, n_q);
+    }
+    const int32_t pick = wins ? 1 : (int32_t) std::min<int64_t>(n_kv + 1, INT32_MAX);
+    static std::atomic<int> logged{0};
+    if (((wins ? 1 : 0) != (n_kv >= g ? 1 : 0)) && logged.fetch_add(1) < 4) {
+        LLAMA_LOG_WARN("sparse attention gate: a pass of %lld queries over %lld cells sees %.0f%% of them: the %s, not the %s of the one length (%d cells)\n",
+                (long long) n_q, (long long) n_kv, 100.0 * llama_sparse_visible_share_fork(n_kv, n_q), wins ? "gather" : "masked pass",
+                wins ? "masked pass" : "gather", g);
+    }
+    return pick;
 }
 static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int64_t hsk, int64_t hsv, int64_t nh, int64_t nkv, bool mla) {
     const auto & hp = model.hparams;
@@ -3385,7 +3412,7 @@ static int dsf_decide(const llama_model & model, int64_t n_tokens) {
         return nb ? sum / nb : -1.0;
     };
     const double s1 = spread(g_dsf_one), s2 = spread(g_dsf_split);
-    const double margin = s1 >= 0.0 && s2 >= 0.0 ? std::sqrt(s1 * s1 + s2 * s2) : llama_moe_live_get("split_min_gain");
+    const double margin = std::max(llama_moe_live_get("split_min_win"), s1 >= 0.0 && s2 >= 0.0 ? std::sqrt(s1 * s1 + s2 * s2) : llama_moe_live_get("split_min_gain"));
     const int c = gain - fill_us > margin * t_one ? 1 : 0;
     static int logged = 0;
     if (logged++ < 64) {
@@ -3500,6 +3527,36 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
             const double mo = rls_pred(g_rls_one, phi, &vo);
             if (mo > 0.0 && vo < q.v1) { q.mu1 = mo; q.v1 = vo; q.kn1 = rls_known(g_rls_one, mo, vo); q.n1 = g_rls_one.n; }
         }
+        {   // a one-card pass of a model that prunes its prompt (DeepSeek 4.1, llama-dsv41-prune-fork.h) runs its upper layers only on the rows near the
+            // output, a split pass keeps every row: the one-card time is the full pass's compute times the work share, never below its upload.
+            // shortcut: assumes one sequence whose output is the request's last cell, add the slot count when -np > 1 prompts are planned together
+            int pl = -1, nl = 0; int64_t kw = 0;
+            const bool graph_said = llama_dsv41_prune_get_fork(&pl, &nl, &kw) || nl > 0;   // nl 0: no whole-model graph built yet
+            if (!graph_said && model.arch == LLM_ARCH_DEEPSEEK41) {
+                // the first prompt is planned before any whole-model graph set the pruning (DeepSeek 12k 2026-12-20: never priced, split 900 against one card
+                // 1217 t/s): the model's own layers decide; a graph built later (a draft reading the upper layers: no pruning) overrides it
+                nl = (int) model.hparams.n_layer();
+                const int p = dsv41_prune_layer_fork(model.hparams.dsv41_kv_src.data(), nl);
+                std::vector<bool> ple(nl);
+                for (int il = 0; il < nl; ++il) { ple[il] = model.hparams.is_ple(il); }
+                if (dsv41_prune_allowed_fork(p, nl, model.hparams.dsv41_cand_src, ple)) { pl = p; kw = dsv41_keep_window_fork(p, nl, model.hparams.n_swa, 0); }
+            }
+            if (c == pos0 && model.arch == LLM_ARCH_DEEPSEEK41) {
+                LLAMA_LOG_WARN("split planner: prompt pruning %s (prune layer %d of %d, keep window %lld)\n", graph_said ? "as the graph set it" : "from the model's layers", pl, nl, (long long) kw);
+            }
+            if (q.mu1 > 0.0 && pl >= 0) {
+                const double f = dsv41_pass_work_share_fork(pl, nl, c, T, end - 1, kw);
+                if (f < 1.0) {
+                    const double m = std::max(q.U, q.mu1 * f);
+                    if (c == pos0) {
+                        LLAMA_LOG_INFO("split planner: one-card pass of %lld tokens at %lld prunes its upper layers: work share %.3f, one card %.2f s -> %.2f s (upload %.2f s)\n",
+                                (long long) T, (long long) c, f, q.mu1 / 1e6, m / 1e6, q.U / 1e6);
+                    }
+                    q.v1 *= (m / q.mu1) * (m / q.mu1);
+                    q.mu1 = m;
+                }
+            }
+        }
         {   // the split arm: whichever split mode this call picked at its first pass (dsf_split_mode over the combinations)
             double v0 = 0.0, v1 = 0.0, v2 = 0.0;
             const double m0 = g_rls_split.n > 0 || g_rls_split_loaded ? rls_pred(g_rls_split, phi, &v0) : -1.0;
@@ -3540,6 +3597,7 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     // floor (their share is K of the MoE layers the plan orders), add it when that mode's model is seen below its upload
     call.u_share = (xmode == 0 ? 1.0 : xmode == 1 ? std::max(0.0, 1.0 - fxh) : 0.0) * g_dsf_urat;
     call.c_one_bench = c_one_bench; call.ratio = split_prior ? ratio * (xmode == 1 ? rx : xmode == 2 ? rl : 1.0) : ratio; call.split_prior = split_prior; call.split = xmode == 1 ? &g_rls_splitx : xmode == 2 ? &g_rls_splitl : &g_rls_split; call.f_mu = f_mu; call.f_v = f_v; call.r_mu = r_mu; call.r_v = r_v; call.seen_before = seen_before;
+    call.min_win = llama_moe_live_get("split_min_win");
     const dsf_pick_out pk = dsf_pick(passes, call);
     // the split mode stands whatever the arm (a forced dense split runs it too); it is applied only to a split pass
     g_dsf_fx = xmode == 1 ? fx : std::vector<double>();

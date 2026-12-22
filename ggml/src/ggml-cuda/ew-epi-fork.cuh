@@ -2,6 +2,7 @@
 // (ggml_cuda_ew_epi below: a chain run on each matvec result as mmvq writes it, instead of a second kernel).
 #pragma once
 #include "common.cuh"
+#include "mm.cuh"   // ggml_cuda_mm_fusion_args_device (upstream #34513 moved it out of common.cuh)
 #include "unary.cuh"
 
 // fork: an elementwise chain run on each matvec result as it is written (ew-chain-fork.cu builds it, ew-epi-fork.cuh runs it); the matvec's columns

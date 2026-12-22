@@ -1,4 +1,5 @@
 #include "common.cuh"
+#include "common-context.cuh"
 
 // fork: the decode bell (ggml/src/ggml-bell-fork.h): the card's two steps as kernels that read and write the layer's bell in mapped pinned host memory
 void ggml_cuda_op_moe_bell(ggml_backend_cuda_context & ctx, ggml_tensor * dst);

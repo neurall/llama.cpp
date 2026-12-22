@@ -17,6 +17,7 @@
 #include "../src/llama-poolalloc-fork.h"
 #include "../src/llama-kvzone-fork.h"
 #include "../src/llama-poolguard-fork.h"
+#include "../src/llama-draftw-fork.h"
 
 #include <atomic>
 #include <cctype>
@@ -761,6 +762,45 @@ static void test_range_async() {
             return body.substr(q, p - q);
         };
         const std::string mc = slurp("../src/llama-moecache-fork.cpp"), gb = slurp("../ggml/src/ggml-backend.cpp");
+        {   // bugs of the 12-21 merge and the draft in the pool that only a run on a card showed: what each fix put in place is still there (fork/docs/bug-log.md)
+            const std::string cu = slurp("../ggml/src/ggml-cuda/ggml-cuda.cu"), ga = slurp("../ggml/src/ggml-cuda/gated-add-fork.cu"), vk = slurp("../ggml/src/ggml-vulkan/ggml-vulkan.cpp"),
+                              ds = slurp("../src/llama-dsplit-fork.cpp"), sv = slurp("../tools/server/server-context.cpp");
+            const auto count = [](const std::string & t, const char * w) { int n = 0; for (size_t at = t.find(w); at != std::string::npos; at = t.find(w, at + 1)) { n++; } return n; };
+            const auto fn = [&](const std::string & src, const char * def) { std::string b; const size_t at = src.find(def); if (at != std::string::npos) { fn_at(src, at + strlen(def), b); } return b; };
+            std::string b = fn(cu, "static void ggml_backend_cuda_buffer_set_tensor(");
+            const size_t hip = b.find("#endif // GGML_USE_HIP"), dma = b.find("ggml_cuda_dma("), cp = b.find("cudaMemcpyAsync(", hip == std::string::npos ? 0 : hip);
+            report("a tensor upload copies its bytes once, inside the check for unmapped pool chunks", hip != std::string::npos && dma != std::string::npos && cp > dma && count(b.substr(hip), "cudaMemcpyAsync(") == 1);
+            b = fn(vk, "void ggml_vk_flash_attn(");
+            report("Vulkan's K/V scratch is sized in one place, in steps", count(b, "ctx->prealloc_size_x < dequant_kv_sz") == 1 && b.find("ctx->prealloc_size_x = std::min(ROUNDUP_POW2(dequant_kv_sz, step)") != std::string::npos);
+            b = fn(mc, "void llama_moe_cache_init_fork(");
+            report("poison fills the pool once CUDA's room is set, up to what is mapped", count(b, "pool_fill(") == 1 && b.find("pool_fill(") > b.find("room_u = u == SIZE_MAX") && b.find("room_vsz - room_u") != std::string::npos);
+            b = fn(ds, "void llama_dsplit_mirror_place_fork(");
+            report("the dense split's copies are placed behind the draft's area", b.find("ggml_backend_buffer_get_base(pb->buf) + llama_moe_cache_draft_area_fork(") != std::string::npos);
+            b = fn(cu, "static ggml_stream_unit ggml_cuda_stream_unit_fork(");
+            report("a launch's stream note holds the q8_1 copy it writes or reads and the rows of an earlier launch's work it does", b.find("ggml_cuda_convert_scratch(t)") != std::string::npos &&
+                   b.find("ggml_cuda_convert_read_fork(t)") != std::string::npos && b.find("for (int m : also)") != std::string::npos && count(ga, "g_ga_wr.dst && ") == 1 && count(ga, "= ga_take_wr(") >= 2);
+            {   // the Volta kernels are compiled with CUDA 12: its cuCtxCreate takes three arguments, CUDA 13's four
+                const size_t v = cu.find("#if CUDART_VERSION >= 13000\n    const auto ctx_create"), e = v == std::string::npos ? v : cu.find("#endif", v);
+                report("a CUDA context is created by either toolkit's call", v != std::string::npos && cu.substr(v, e - v).find("cuCtxCreate(&ctx, 0, dev)") != std::string::npos && count(cu, "cuCtxCreate(") == 2);
+            }
+            report("the AMD-only code of ggml-cuda.cu includes what it calls", count(cu, "ggml_cuda_should_use_mmvq(") == 0 || cu.find("#include \"ggml-cuda/mmvq.cuh\"") != std::string::npos);
+            report("a kernel file's key is the same from a Makefile tree and a Ninja tree", slurp("../scripts/kernel-files.py").find("(\"-I\", \"-isystem\", \"--options-file\")") != std::string::npos);
+            {   // a start loads the model several times: the cards are measured in the first load only
+                const std::string gp = slurp("../src/llama-gpu-probe-fork.cpp"), pb = fn(gp, "std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(");
+                const size_t hit = pb.find("probed == gpus"), run = pb.find("max_gbs(");
+                report("the cards' probe runs once a process", hit != std::string::npos && run != std::string::npos && hit < run && pb.find("probed = gpus") != std::string::npos);
+            }
+            {   // graph and scratch of the draft's 1-row and 4-row calls (KiB, that run's log)
+                size_t need = 0; for (const auto & g : { std::pair<size_t, size_t>{ 3379, 1741 }, { 2048, 5632 } }) { need = poolx_draft_need(need, g.first << 10, g.second << 10); }
+                const std::string cx = slurp("../src/llama-context.cpp"), da = fn(cx, "uint32_t llama_context::draft_area_fork("), gr = fn(cx, "bool llama_context::draft_area_grow_fork(");
+                report("a draft's area holds the graph and the scratch of every shape it runs", need == (size_t) (2048 + 5632) << 10 && da.find("t <= dt; t += n_seqs") != std::string::npos &&
+                       count(da, "poolx_draft_need(") == 1 && count(da, "graph_reserve(") == 1 && gr.find("poolx_draft_need(") != std::string::npos);
+            }
+            const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
+            report("the draft's verdict is logged for an idle slot too", v0 != std::string::npos && v1 != std::string::npos && sv.substr(v0, v1 - v0).find("stats.n_gen") == std::string::npos);
+            const size_t d0 = sv.find("common_speculative_draft(spec.get());");
+            report("the guess counts as the draft's own time", d0 != std::string::npos && sv.substr(d0, 200).find("spec_win_mtp.own += ") != std::string::npos);
+        }
         std::string bad, body;
         int n_get = 0, n_use = 0, n_ptr = 0, n_ring = 0, n_take = 0;
         for (size_t at = mc.find("ggml_rampool_get_fork("); at != std::string::npos; at = mc.find("ggml_rampool_get_fork(", at + 1)) {
@@ -1469,6 +1509,12 @@ static void test_regress_cuda_room() {
     }
     report("shape class: tokens up to 8 alone, then steps of 8 to 128, then powers of two", ok, first);
     // glm-i call 2 (build state_split_heat): CUDA's own use grew 94 MiB with 1 MiB free; it gets whole blocks from the tail when it runs out
+    {   // Inkling-2-Mini CUDA1: probe 270 MiB, blocks of 3.39 MiB
+        const size_t Bi = (size_t) (3.39 * M), a = poolx_tail_area_bytes(270 * M, Bi, 9804);
+        report("tail area: the probe's need plus at least one whole block", a >= 270 * M + Bi && a < 270 * M + 2 * Bi, fmt("area %zu MiB", a / M));
+        report("tail area: at most half the class", poolx_tail_area_bytes(270 * M, Bi, 100) == 50 * Bi, "");
+        report("tail area: no need, no area", poolx_tail_area_bytes(0, Bi, 9804) == 0, "");
+    }
     size_t r = poolx_room_grow(0, 480 * M, B, 0);
     report("out of memory with no room: one block", r == B, fmt("room %zu MiB", r / M));
     r = poolx_room_grow(16 * M, 480 * M, B, 0);
@@ -1834,6 +1880,15 @@ static void test_regress_draft_area() {
     report("two cards: CUDA1's area holds the draft's 1265 MiB", c2 >= need2 && c2 % B == 0);
     report("a split graph starts behind the area and the copies", poolx_graph_start(c2, copies) == c2 + copies);
     report("an area over half of what the pool lends is refused (0)", poolx_draft_area(q, lend2 / 2 + B, lend2) == 0);
+    // the draft's weights in the area: the half is of what they leave
+    report("weights over half of the lend are taken when they are named fixed", poolx_draft_area(q, lend2 / 2 + 2 * B, lend2, lend2 / 2 + B) >= lend2 / 2 + 2 * B);
+    report("graphs over half of what the weights leave are refused", poolx_draft_area(q, lend2 - B, lend2, lend2 / 2) == 0);
+    report("weights as big as the lend are refused", poolx_draft_area(q, lend2, lend2, lend2) == 0);
+    {   // the area grows from 7489 to 7579 MiB in a pool of 12748: the lend ends at 7579 + the graph's length, not at 15 GB
+        struct { size_t draft_c, want_b; } g = { 7489 * MiB, 7489 * MiB }, h = { 100 * MiB, 700 * MiB }, z = { 0, 700 * MiB };
+        report("a grown draft area is counted once", poolx_lend_end_behind(g, 7579 * MiB) == 7579 * MiB);
+        report("the target's graph keeps its length behind it", poolx_lend_end_behind(h, 300 * MiB) == 900 * MiB && poolx_lend_end_behind(z, 300 * MiB) == 1000 * MiB);
+    }
     // the ledger: the area's blocks stay lent when a smaller graph's lend is released
     tps ps; ps.owner.assign(64, -1); for (int b = 63; b >= 0; --b) { ps.free.push_back(b); }
     tseg sg{ 0, 0, B, 64, 0 };
@@ -1845,6 +1900,52 @@ static void test_regress_draft_area() {
     bool kept = true; for (int b = 0; b < 4; ++b) { kept = kept && ps.owner[b] == -2; }
     bool back = true; for (int b = 4; b < 10; ++b) { back = back && ps.owner[b] == -1; }
     report("a release keeps the area's blocks lent, gives the rest back", kept && back);
+    // the area grows for a prompt pass (blocks 4..19) on a released pool, then shrinks back to 4 blocks when the answer starts: all it grew by comes back
+    sg.blocked = 4; take.clear(); for (int b = 4; b < 20; ++b) { take.push_back(b); }
+    poolx_zone_take(ps, take, &sg.blocked, [](int32_t, int32_t) {}, [](int32_t) {}, -2);
+    poolx_release(ps, poolx_release_keep(sg, 4 * B, 4 * B), sg.blocked);
+    int lent = 0; for (int32_t o : ps.owner) { lent += o == -2; }
+    report("what a grown area took comes back when it shrinks", lent == 4 && ps.free.size() == 60);
+}
+
+// --moe draft-check: the draft's weight area as it must be, and which part a stray byte lies in (its edges and gaps hold poison)
+static void test_draft_weight_area() {
+    printf("Testing the draft's weight area and its edges:\n");
+    const size_t edge = 256, bytes[3] = { 1000, 128, 700 }, room[3] = { 1024, 128, 700 };   // the first weight has 24 zeros behind its rows
+    std::vector<size_t> off;
+    const size_t end = llama_draftw_layout_fork(3, 128, edge, [&](size_t i) { return room[i]; }, off);
+    bool ok = off[0] == edge;
+    for (size_t i = 0; i < 3; ++i) { ok = ok && off[i] % 128 == 0 && off[i] + room[i] <= (i < 2 ? off[i + 1] : end); }
+    report("the weights are aligned, apart from each other and behind the left edge", ok);
+    llama_draftw_image_fork a;
+    const char * names[3] = { "w0", "w1", "w2" };
+    const size_t W = end + edge;
+    llama_draftw_image_make_fork(a, off, W, [&](size_t i) { return bytes[i]; }, [&](size_t i) { return room[i]; }, [&](size_t i) { return names[i]; });
+    for (size_t i = 0; i < 3; ++i) { memset(a.img.data() + off[i], (int) i + 1, bytes[i]); }
+    std::vector<uint8_t> now = a.img;
+    report("an untouched area has no difference", llama_draftw_diffs_fork(a, now.data()).empty());
+    struct { size_t at; const char * part; bool gap; } hit[] = {
+        { 0, "the left edge", true }, { edge - 1, "the left edge", true }, { off[0], "w0", false }, { off[0] + bytes[0] - 1, "w0", false },
+        { off[0] + bytes[0], "the zeros behind w0", false }, { off[1] - 1, "the zeros behind w0", false }, { off[2] + bytes[2] - 1, "w2", false },
+        { end, "the right edge", true }, { W - 1, "the right edge", true },
+    };
+    bool named = true;
+    for (const auto & h : hit) {
+        now = a.img;
+        now[h.at] ^= 0xFF;
+        const auto d = llama_draftw_diffs_fork(a, now.data());
+        named = named && d.size() == 1 && d[0].lo == h.at && d[0].hi == h.at + 1 && a.parts[d[0].part].name == h.part && a.parts[d[0].part].gap == h.gap;
+    }
+    report("one changed byte is named with its part, at both edges and at both ends of a weight", named);
+    now = a.img;
+    memset(now.data() + off[1] - 4, 0x77, 8);   // a write over the border of two parts
+    report("a write over a border names both parts", llama_draftw_diffs_fork(a, now.data()).size() == 2);
+    // LLAMA_ASYNC_LOAD: taken off the card under the loader's reads, the draft's experts were unread bytes and no draft was accepted (NemoChonk, 2026-12-22)
+    std::string src, path = __FILE__;
+    path = path.substr(0, path.rfind('/') + 1) + "../src/llama-model.cpp";
+    if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
+    const size_t fn = src.find("\nvoid llama_model_dev_weights_out_fork("), wait = src.find(".wait_loaded();", fn), get = src.find("ggml_backend_tensor_get(", fn), done = src.find("\n}\n", fn);
+    report("the engine: the draft's weights leave the card after its load has ended", fn != std::string::npos && wait < get && get < done);
 }
 
 // [2026-11-25] CUDA's room still evicted its blocks' experts after keep-hot: its first grow came 80 ms after the boot fill, whose uploads into those blocks were still
@@ -2199,6 +2300,9 @@ static int test_ring_grows() {
     check(kvz_ring_want(9121, 0, 256, 16896, true) <= 16896 && kvz_ring_want(40000, 0, 256, 16896, true) == 16896, "never past the ring");
     check(kvz_ring_want(768, 9216, 256, 16896, false) == 9216, "no shrink inside a call");
     check(kvz_ring_want(768, 9216, 256, 16896, true) == 768, "shrinks at a call's start to what it reaches");
+    check(!kvz_shrink_pays((size_t) 6430 * 2097152, (size_t) 2520 << 20), "no shrink while the cache has more free bytes than it would give back");
+    check(kvz_shrink_pays((size_t) 3 * 2097152, (size_t) 2520 << 20), "shrinks when the cache is short of blocks");
+    check(!kvz_shrink_pays(0, 0), "nothing to give back: no shrink");
     return bad;
 }
 
@@ -2457,6 +2561,7 @@ int main(int argc, char ** argv) {
     test_regress_room_give_back_chunks();
     test_regress_pool_buffer_limits();
     test_regress_room_moves_not_evicts();
+    test_draft_weight_area();
     test_regress_draft_area();
     test_regress_kv_zone_growth_epoch();
     test_regress_room_keeps_queued_uploads();

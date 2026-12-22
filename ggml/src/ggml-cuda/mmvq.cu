@@ -1,6 +1,18 @@
+#include "common-arch.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
+#include "common-math.cuh"
 #include "mmvq-impl-fork.cuh"
 #include "mmvq-ptq1_0.cuh"
+#include "convert.cuh"
+#include "quantize.cuh"
+#include "fusion.cuh"
+#include "unary.cuh"
+#include "vecdotq.cuh"
 
+#include <algorithm>
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_M);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ1_S);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_IQ2_S);
@@ -15,6 +27,8 @@ extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_NVFP4);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q1_0);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q2_0);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_PTQ1_0);
+extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_TQ1_0);
+extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_TQ2_0);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q2_K);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q3_K);
 extern MMVQ_SWITCH_INSTANCE_FORK(GGML_TYPE_Q4_0);
@@ -63,6 +77,8 @@ bool ggml_cuda_should_use_mmvq(enum ggml_type type, int cc, int64_t ne11) {
     if (!ggml_is_quantized(type)) {
         return false;
     }
+    // GGML_CUDA_MMVQ_MAXN=N: the per-column kernels up to N columns for every type (1: MMQ from 2 columns), to time MMVQ against MMQ on a GPU
+    if (const char * e = getenv("GGML_CUDA_MMVQ_MAXN")) { return ne11 <= atoi(e); }
 #if !defined(GGML_USE_HIP)
     // PTQ1_0 has an MMQ path only with Turing+ MMA, which is faster from 8 columns up.
     if (type == GGML_TYPE_PTQ1_0 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_TURING) {
@@ -231,6 +247,18 @@ static void mul_mat_vec_q_switch_type(
             break;
         case GGML_TYPE_PTQ1_0:
             mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_PTQ1_0>
+                (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
+            break;
+        case GGML_TYPE_TQ1_0:
+            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_TQ1_0>
+                (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
+                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
+                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
+            break;
+        case GGML_TYPE_TQ2_0:
+            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_TQ2_0>
                 (vx, vy, ids, fusion, dst, ncols_x, nrows_x, ncols_dst, stride_row_x, stride_col_y, stride_col_dst,
                  nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
                  nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
@@ -518,8 +546,9 @@ static void ggml_cuda_mul_mat_vec_q_impl(
 
     const size_t q8_bytes = ne13*ne12 * ne11*ne10_padded * sizeof(block_q8_1)/QK8_1;
     ggml_cuda_pool_alloc<char> src1_q8_1(ctx.pool());
-    char * src1_q8 = nullptr;
-    {
+    // [TAG_CONVERT_SCRATCH] upstream: the producer of src1 (RMS_NORM*w) may have written the q8_1 rows already; else the fork's reuse or a quantize
+    char * src1_q8 = (char *) ggml_cuda_convert_lookup(ctx, src1, GGML_TYPE_Q8_1);
+    if (src1_q8 == nullptr) {
         const int64_t s11 = src1->nb[1] / ts_src1;
         const int64_t s12 = src1->nb[2] / ts_src1;
         const int64_t s13 = src1->nb[3] / ts_src1;

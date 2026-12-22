@@ -62,6 +62,24 @@ static inline uint32_t llama_kv_decode_k0_fork(uint32_t k0_first, uint32_t n_kv,
     return std::min(k0_first, n_kv > pad ? n_kv - pad : 0u);
 }
 
+// A decode-sized call: one token, or the few tokens of a draft window's verify call and of a draft context's catch-up. Its graph reads the decode pad as a
+// one-token pass does. The pad was a one-token pass's alone: a verify call of 2 tokens read the cells in use rounded up to 256, so its graph was built again
+// every 256 tokens, and twice when the call's two cells lay on both sides of the step (the cells grew for its last token, the mask start moved for its first
+// one in the call after). Qwen3.8-Flash-Next with its MTP draft, depth 1, one RTX 3090 (2026-11-29): 2 or 3 calls of 42 ms instead of 21 ms per 256 tokens,
+// 1.2 to 1.7% of the decode time. At most the smallest prompt pass (llama-context.cpp: k_pass_granule, a static_assert there keeps the two equal).
+static constexpr uint32_t k_kv_decode_call_max = 32;
+static inline bool llama_kv_decode_sized_fork(uint32_t n_tokens) {
+    return n_tokens >= 1 && n_tokens <= k_kv_decode_call_max;
+}
+
+// The first cell of the mask of a decode-sized call of n_tokens. One token: llama_kv_decode_k0_fork. Several: one 256-step earlier, so the start does not
+// depend on which side of a step the call's first cell lies (its last cell decides the cells read): the mask keeps one start and one width (the pad and 256)
+// for as long as the graph keeps its cells.
+static inline uint32_t llama_kv_decode_k0_n_fork(uint32_t k0_first, uint32_t n_kv, uint32_t pad, uint32_t n_tokens) {
+    if (pad <= 256 || n_tokens <= 1) { return llama_kv_decode_k0_fork(k0_first, n_kv, pad); }
+    return llama_kv_decode_k0_fork(k0_first, n_kv, pad + 256);
+}
+
 // Whether a pass's mask may start at k0 (llama_kv_cache::kq_mask_k0) in a model that adds a relative position bias to the scores (Inkling 2). The cells before
 // k0 are visible to every token of the pass but not bias-free: each gets the bias of its distance, and the pad bin's -sink past the extent. The fork's
 // attention folds the bias into a per-head mask built over the attention mask's columns, so a mask from k0 drops it for those cells (Inkling 2 Mini, experts

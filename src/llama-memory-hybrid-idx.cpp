@@ -80,6 +80,11 @@ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr 
             break;
         }
 
+        // the graph reserve is too small for this batch: the context runs a memory update, which reserves again, then retries
+        if (mem_idx && mem_idx->kpool_shared_update(ubatches)) {
+            break;
+        }
+
         // prepare the recurrent batches first
         if (!get_mem_recr()->prepare(ubatches)) {
             // TODO: will the recurrent cache be in an undefined context at this point?
@@ -304,4 +309,15 @@ bool llama_memory_hybrid_idx_context::apply() {
     const bool res = llama_memory_hybrid_context::apply();
 
     return kpool.apply(res);
+}
+
+llama_memory_status llama_memory_hybrid_idx_context::get_status() const {
+    const llama_memory_status res = llama_memory_hybrid_context::get_status();
+
+    // a new pool bound is an update: the context reserves its worst-case graph again after it
+    if (res == LLAMA_MEMORY_STATUS_NO_UPDATE && kpool.reserve_stale()) {
+        return LLAMA_MEMORY_STATUS_SUCCESS;
+    }
+
+    return res;
 }

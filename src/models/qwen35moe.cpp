@@ -99,13 +99,20 @@ void llama_model_qwen35moe::load_arch_tensors(llama_model_loader & ml) {
         } else {
             // Linear attention (gated delta net) specific tensors
             // Create tensors with calculated dimensions
-            layer.wqkv           = create_tensor(tn(LLM_TENSOR_ATTN_QKV,       "weight", il), { n_embd, key_dim * 2 + value_dim }, TENSOR_NOT_REQUIRED);
-            layer.wqkv_gate      = create_tensor(tn(LLM_TENSOR_ATTN_GATE,      "weight", il), { n_embd, value_dim }, TENSOR_NOT_REQUIRED);
+            const int separate_flags = flags & TENSOR_SKIP ? flags | TENSOR_NOT_REQUIRED : flags;
+            layer.wqkv_z = create_tensor(tn(LLM_TENSOR_ATTN_QKV_GATE, "weight", il), { n_embd, key_dim * 2 + value_dim * 2 }, flags | TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
+            if (!layer.wqkv_z) {
+                layer.wqkv      = create_tensor(tn(LLM_TENSOR_ATTN_QKV,  "weight", il), { n_embd, key_dim * 2 + value_dim }, separate_flags);
+                layer.wqkv_gate = create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight", il), { n_embd, value_dim }, separate_flags);
+            }
             layer.ssm_conv1d     = create_tensor(tn(LLM_TENSOR_SSM_CONV1D,     "weight", il), { hparams.ssm_d_conv, conv_dim }, flags);
             layer.ssm_dt         = create_tensor(tn(LLM_TENSOR_SSM_DT,         "bias",   il), { hparams.ssm_dt_rank }, flags);
             layer.ssm_a          = create_tensor(tn(LLM_TENSOR_SSM_A_NOSCAN,             il), { hparams.ssm_dt_rank }, flags);
-            layer.ssm_beta       = create_tensor(tn(LLM_TENSOR_SSM_BETA,       "weight", il), { n_embd, n_v_heads }, flags);
-            layer.ssm_alpha      = create_tensor(tn(LLM_TENSOR_SSM_ALPHA,      "weight", il), { n_embd, n_v_heads }, flags);
+            layer.ssm_beta_alpha_cat = create_tensor(tn(LLM_TENSOR_SSM_BETA_ALPHA_CAT, "weight", il), { n_embd, n_v_heads * 2 }, flags | TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
+            if (!layer.ssm_beta_alpha_cat) {
+                layer.ssm_beta  = create_tensor(tn(LLM_TENSOR_SSM_BETA,  "weight", il), { n_embd, n_v_heads }, separate_flags);
+                layer.ssm_alpha = create_tensor(tn(LLM_TENSOR_SSM_ALPHA, "weight", il), { n_embd, n_v_heads }, separate_flags);
+            }
             layer.ssm_norm       = create_tensor(tn(LLM_TENSOR_SSM_NORM,       "weight", il), { head_v_dim }, flags);
             layer.ssm_out        = create_tensor(tn(LLM_TENSOR_SSM_OUT,        "weight", il), { value_dim, n_embd }, flags);
         }
@@ -163,6 +170,18 @@ void llama_model_qwen35moe::load_arch_tensors(llama_model_loader & ml) {
     for (int i = n_layer; i < n_layer_all; ++i) {
         load_block_mtp(i);
     }
+}
+
+llama_memory_i * llama_model_qwen35moe::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+    // the dense MTP head uses a plain attention KV cache instead of the hybrid memory
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+        memory_layers layers;
+        layers.attn = [this](uint32_t il) { return il >= hparams.n_layer(); };
+
+        return create_memory_attn(params, cparams, layers);
+    }
+
+    return llama_model_base::create_memory(params, cparams);
 }
 
 std::unique_ptr<llm_graph_context> llama_model_qwen35moe::build_arch_graph(const llm_graph_params & params) const {
@@ -282,7 +301,11 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
     // logits; the experts are shared by id range (build_moe_ffn range mode). Qwen3.5 differences from Qwen3-Next: separate beta / alpha projections, the
     // key heads are repeated by tiling (head h reads key head h mod n_k, not interleaved), multi-section rope (ds_pos). One sequence per batch, no rolling
     // recurrent-state snapshots (n_rs_seq == 0); otherwise one card.
-    bool ds_ok = !lm_win && !cparams.embeddings_nextn_masked && cparams.flash_attn && ubatch.n_seqs == 1 && cparams.n_rs_seq == 0;
+    // rollback snapshots for a draft run in ranges in the replay layout (cparams.rs_replay, as Qwen4) for a pass that commits all its tokens: more tokens
+    // than a rollback can take back (rs_replay_keep in delta-net-base.cpp); a short verify pass keeps its inputs pending and runs on one card
+    const bool ds_rep = cparams.rs_replay;
+    bool ds_ok = !lm_win && !cparams.embeddings_nextn_masked && cparams.flash_attn && ubatch.n_seqs == 1 &&
+                 (cparams.n_rs_seq == 0 || (ds_rep && (int64_t) ubatch.n_seq_tokens > (int64_t) cparams.n_rs_seq + 1));
     for (int il = 0; il < n_layer && ds_ok; ++il) { ds_ok = !hparams.is_recr(il) || model.layers[il].wqkv != nullptr; }
     if (ds_ok && ds_plan(16)) {
         const size_t NR = ds_r.size();
@@ -311,8 +334,31 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                 const int64_t k_conv   = model.layers[il].ssm_conv1d->ne[0];
                 const int64_t channels = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
                 ds_skip();
-                ggml_tensor * conv_mem = ggml_reshape_3d(ctx0, build_rs(inp_rs, conv_states_all, hparams.n_embd_r(), 1), k_conv - 1, channels, 1);
+                // replay layout: a conv row is [window | pending] with the channels first; the first range starts from the window behind the kept
+                // pending tokens (rep_cols_r), time first as the ranges read it, and the last range commits its last k-1 columns as the window
+                ggml_tensor * conv_mem = nullptr;
+                if (ds_rep) {
+                    const int64_t n_hist = k_conv - 1 + (int64_t) cparams.n_rs_seq + 1;
+                    ggml_tensor * rows = build_rs(inp_rs, conv_states_all, conv_states_all->ne[0], 1);
+                    GGML_ASSERT(rows->ne[0] == channels * n_hist && inp_rs->rep_cols_r && inp_rs->rep_cols_r->ne[0] == k_conv - 1);
+                    ggml_tensor * hist = ggml_reshape_3d(ctx0, rows, channels, n_hist, 1);
+                    conv_mem = ggml_reshape_3d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, hist, inp_rs->rep_cols_r), channels, k_conv - 1))),
+                                               k_conv - 1, channels, 1);
+                } else {
+                    conv_mem = ggml_reshape_3d(ctx0, build_rs(inp_rs, conv_states_all, hparams.n_embd_r(), 1), k_conv - 1, channels, 1);
+                }
                 ggml_tensor * state    = ggml_reshape_4d(ctx0, build_rs(inp_rs, ssm_states_all, hparams.n_embd_s(), 1), head_v_dim, head_v_dim, num_v_heads, 1);
+                // replay layout: the pending inputs the rollback kept (k, v, gates then betas), read as copies like build_recurrent_attn_replay
+                ggml_tensor * pk = nullptr, * pv = nullptr, * pgb = nullptr;
+                if (ds_rep) {
+                    const int64_t n_pend = (int64_t) cparams.n_rs_seq + 1;
+                    const auto pend = [&](ggml_tensor * rows, int64_t a, int64_t h, int64_t n) {
+                        return ggml_reshape_4d(ctx0, build_rs(inp_rs, rows, rows->ne[0], 1, nullptr, true), a, h, n, 1);
+                    };
+                    pk  = pend(mctx_cur->get_spk_l(il),  head_k_dim, num_k_heads, n_pend);
+                    pv  = pend(mctx_cur->get_spv_l(il),  head_v_dim, num_v_heads, n_pend);
+                    pgb = pend(mctx_cur->get_spgb_l(il), 1,          num_v_heads, 2 * n_pend);
+                }
                 ds_skip();   // the memory reads run where the memory is
                 ggml_tensor * tail = nullptr;
                 for (size_t r = 0; r < NR; ++r) {
@@ -328,7 +374,11 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                     // conv over [the previous k-1 inputs | this range]: the memory for the first range, the previous range's tail for the others
                     ggml_tensor * conv_in = ggml_concat(ctx0, tail ? tail : conv_mem, ggml_transpose(ctx0, qkv_mixed), 0);   // [k-1 + nr, channels, 1]
                     ggml_tensor * win = ggml_cont(ctx0, ggml_view_3d(ctx0, conv_in, k_conv - 1, channels, 1, conv_in->nb[1], conv_in->nb[2], nr * conv_in->nb[0]));
-                    if (last) {
+                    if (last && ds_rep) {   // [channels, k-1] at the row start: the window; the pending part stays (nothing kept after a long pass)
+                        ggml_tensor * w = ggml_transpose(ctx0, ggml_view_2d(ctx0, conv_in, k_conv - 1, channels, conv_in->nb[1], (size_t) nr * conv_in->nb[0]));
+                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, w, ggml_view_2d(ctx0, conv_states_all, channels, k_conv - 1, ggml_row_size(conv_states_all->type, channels),
+                                (size_t) kv_head * conv_states_all->nb[1])));
+                    } else if (last) {
                         const size_t row = ggml_row_size(conv_states_all->type, (k_conv - 1) * channels);
                         ggml_build_forward_expand(gf, ggml_cpy(ctx0, win, ggml_view_2d(ctx0, conv_states_all, (k_conv - 1) * channels, 1, conv_states_all->nb[1], kv_head * row)));
                     } else {
@@ -344,11 +394,21 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                                                     ggml_row_size(conv->type, 2 * head_k_dim * num_k_heads));
                     qc = build_gdn_l2_norm(ctx0, qc, hparams.f_norm_rms_eps);
                     kc = build_gdn_l2_norm(ctx0, kc, hparams.f_norm_rms_eps);
-                    if (num_k_heads != num_v_heads) {
+                    if (num_k_heads != num_v_heads && !ds_rep) {   // the replay op reads the kept keys by key head, as the one-card path does
                         qc = ggml_repeat_4d(ctx0, qc, head_k_dim, num_v_heads, nr, 1);
                         kc = ggml_repeat_4d(ctx0, kc, head_k_dim, num_v_heads, nr, 1);
                     }
-                    auto os = build_delta_net(qc, kc, vc, gate, beta, state);
+                    std::pair<ggml_tensor *, ggml_tensor *> os;
+                    if (!(ds_rep && r == 0)) {
+                        os = build_delta_net(qc, kc, vc, gate, beta, state);
+                    } else {   // the first range replays the kept tokens first, as the one-card op does (keep off: all tokens commit)
+                        ggml_tensor * res = ggml_gated_delta_net_ext(ctx0, qc, kc, vc, gate, beta, state, pk, pv, pgb, inp_rs->rep_n, false);
+                        os.first  = ggml_view_4d(ctx0, res, head_v_dim, num_v_heads, nr, 1, ggml_row_size(res->type, head_v_dim),
+                                                 ggml_row_size(res->type, head_v_dim * num_v_heads), ggml_row_size(res->type, head_v_dim * num_v_heads * nr), 0);
+                        os.second = ggml_view_4d(ctx0, res, head_v_dim, head_v_dim, num_v_heads, 1, ggml_row_size(res->type, head_v_dim),
+                                                 ggml_row_size(res->type, head_v_dim * head_v_dim), ggml_row_size(res->type, head_v_dim * head_v_dim * num_v_heads),
+                                                 ggml_row_size(res->type, head_v_dim * num_v_heads * nr));
+                    }
                     ggml_tensor * new_state = ggml_cont(ctx0, os.second);
                     if (last) {
                         ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), 1, ssm_states_all->nb[1],
@@ -454,17 +514,21 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
 
         ggml_build_forward_expand(gf, cur);
 
+        const bool crop_last = il == n_layer - 1 && !lm_win && crop_before_nextn(inp_out_ids);   // fork: a layer-major head group crops below
+
         // Determine layer type and build appropriate attention mechanism
         if (hparams.is_recr(il)) {
             // Linear attention layer (gated delta net)
             cur = build_layer_attn_linear(inp->get_recr(), cur, il);
+            if (crop_last) {
+                cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+            }
         } else {
             // Full attention layer
-            cur = build_layer_attn(inp->get_attn(), cur, inp_pos, il);
+            cur = build_layer_attn(inp->get_attn(), cur, inp_pos, crop_last ? inp_out_ids : nullptr, il);
         }
 
-        if (il == n_layer - 1 && !lm_win && crop_before_nextn(inp_out_ids)) {
-            cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
+        if (crop_last) {
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
 
@@ -518,6 +582,22 @@ std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35moe::graph::build_qkvz
     const int64_t n_seqs       = ubatch.n_seqs;
     const int64_t n_seq_tokens = ubatch.n_seq_tokens;
 
+    if (model.layers[il].wqkv_z) {
+        ggml_tensor * qkvz = build_lora_mm(model.layers[il].wqkv_z, input);
+        cb(qkvz, "linear_attn_qkvz", il);
+
+        const int64_t n_z   = hparams.ssm_d_state * hparams.ssm_dt_rank;
+        const int64_t n_qkv = qkvz->ne[0] - n_z;
+
+        ggml_tensor * qkv_mixed = ggml_view_3d(ctx0, qkvz, n_qkv, n_seq_tokens, n_seqs, qkvz->nb[1], qkvz->nb[1] * n_seq_tokens, 0);
+        cb(qkv_mixed, "linear_attn_qkv_mixed", il);
+
+        ggml_tensor * z = ggml_view_2d(ctx0, qkvz, n_z, n_seq_tokens * n_seqs, qkvz->nb[1], ggml_row_size(qkvz->type, n_qkv));
+        cb(z, "z", il);
+
+        return { qkv_mixed, z };
+    }
+
     ggml_tensor * qkv_mixed = build_lora_mm(model.layers[il].wqkv, input);
     qkv_mixed = ggml_reshape_3d(ctx0, qkv_mixed, qkv_mixed->ne[0], n_seq_tokens, n_seqs);
     cb(qkv_mixed, "linear_attn_qkv_mixed", il);
@@ -545,6 +625,7 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn(
         llm_graph_input_attn_kv * inp,
         ggml_tensor *             cur,
         ggml_tensor *             inp_pos,
+        ggml_tensor *             inp_out_ids,
         int                       il) {
     const int64_t n_embd_head = hparams.n_embd_head_v();
     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
@@ -579,7 +660,6 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn(
         ggml_element_size(Qcur_full) * n_embd_head * 2,
         ggml_element_size(Qcur_full) * n_embd_head * 2 * n_head,
         ggml_element_size(Qcur_full) * n_embd_head);
-    gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
     cb(gate, "gate_reshaped", il);
 
     Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
@@ -600,11 +680,19 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn(
                 Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
     cb(cur, "attn_pregate", il);
 
+    // the sigmoid reads the strided gate view in place: gate the attention output per head
+    cur = ggml_reshape_3d(ctx0, cur, n_embd_head, n_head, n_tokens);
+
     ggml_tensor * gate_sigmoid = ggml_sigmoid(ctx0, gate);
     cb(gate_sigmoid, "gate_sigmoid", il);
 
     cur = ggml_mul(ctx0, cur, gate_sigmoid);
+    cur = ggml_reshape_2d(ctx0, cur, n_embd_head * n_head, n_tokens);
     cb(cur, "attn_gated", il);
+
+    if (inp_out_ids) {
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
 
     cur = build_lora_mm(model.layers[il].wo, cur);
     cb(cur, "attn_output", il);
@@ -635,16 +723,28 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
     ggml_tensor * qkv_mixed = qkvz.first;
     ggml_tensor * z         = qkvz.second;
 
-    ggml_tensor * beta = build_lora_mm(model.layers[il].ssm_beta, cur);
-    beta = ggml_reshape_4d(ctx0, beta, 1, num_v_heads, n_seq_tokens, n_seqs);
+    ggml_tensor * beta  = nullptr;
+    ggml_tensor * alpha = nullptr;
+    if (model.layers[il].ssm_beta_alpha_cat) {
+        ggml_tensor * ba = build_lora_mm(model.layers[il].ssm_beta_alpha_cat, cur);
+        cb(ba, "beta_alpha", il);
+
+        beta  = ggml_view_4d(ctx0, ba, 1, num_v_heads, n_seq_tokens, n_seqs,
+                ggml_element_size(ba), ba->nb[1], ba->nb[1] * n_seq_tokens, 0);
+        alpha = ggml_view_3d(ctx0, ba, num_v_heads, n_seq_tokens, n_seqs,
+                ba->nb[1], ba->nb[1] * n_seq_tokens, ggml_row_size(ba->type, num_v_heads));
+    } else {
+        beta = build_lora_mm(model.layers[il].ssm_beta, cur);
+        beta = ggml_reshape_4d(ctx0, beta, 1, num_v_heads, n_seq_tokens, n_seqs);
+
+        alpha = build_lora_mm(model.layers[il].ssm_alpha, cur);
+        alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
+    }
     cb(beta, "beta", il);
+    cb(alpha, "alpha", il);
 
     beta = ggml_sigmoid(ctx0, beta);
     cb(beta, "beta_sigmoid", il);
-
-    ggml_tensor * alpha = build_lora_mm(model.layers[il].ssm_alpha, cur);
-    alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
-    cb(alpha, "alpha", il);
 
     ggml_tensor * alpha_biased   = ggml_add(ctx0, alpha, model.layers[il].ssm_dt);
     ggml_tensor * alpha_softplus = ggml_softplus(ctx0, alpha_biased);
@@ -720,7 +820,8 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
     ggml_tensor * output = build_recurrent_attn(inp, ssm_states_all, q_conv, k_conv, v_conv, gate, beta, state, il);
 
     // z: [head_dim, n_heads, n_tokens, n_seqs] -> [n_heads * n_tokens * n_seqs, head_dim]
-    ggml_tensor * z_2d = ggml_reshape_4d(ctx0, z, head_v_dim, num_v_heads, n_seq_tokens, n_seqs);
+    ggml_tensor * z_2d = ggml_view_4d(ctx0, z, head_v_dim, num_v_heads, n_seq_tokens, n_seqs,
+            ggml_row_size(z->type, head_v_dim), z->nb[1], z->nb[1] * n_seq_tokens, 0);
 
     // Apply gated normalization: self.norm(core_attn_out, z)
     ggml_tensor * attn_out_norm = build_norm_gated(output, model.layers[il].ssm_norm, z_2d, il);
@@ -876,7 +977,6 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
             ggml_element_size(Qcur_full) * n_embd_head * 2,
             ggml_element_size(Qcur_full) * n_embd_head * 2 * n_head,
             ggml_element_size(Qcur_full) * n_embd_head);
-    gate = ggml_cont_2d(ctx0, gate, n_embd_head * n_head, n_tokens);
     cb(gate, "mtp_gate", il);
 
     Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
@@ -897,7 +997,10 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
             Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
     cb(cur, "mtp_attn_pregate", il);
 
+    // the sigmoid reads the strided gate view in place: gate the attention output per head
+    cur = ggml_reshape_3d(ctx0, cur, n_embd_head, n_head, n_tokens);
     cur = ggml_mul(ctx0, cur, ggml_sigmoid(ctx0, gate));
+    cur = ggml_reshape_2d(ctx0, cur, n_embd_head * n_head, n_tokens);
     cur = build_lora_mm(layer.wo, cur);
     cb(cur, "mtp_attn_out", il);
 

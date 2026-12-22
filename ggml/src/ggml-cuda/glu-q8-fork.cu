@@ -75,14 +75,29 @@ int ggml_cuda_try_unary_mul_q8_fork(ggml_backend_cuda_context & ctx, const ggml_
         return 0;
     }
     const ggml_tensor * x = u->src[0], * g = mul->src[0] == u ? mul->src[1] : mul->src[0];
-    const int64_t nc = mul->ne[0];
+    // rows of ne[0] floats at one stride (nb[1]) through every higher dim: a 3D view of heads, like the per-head gate of a packed q/gate projection
+    // (upstream #35118 dropped its cont: [head, n_head, tokens] read in place), is rows of a head at the packed stride
+    const auto rows_1 = [](const ggml_tensor * t) {
+        return t->nb[0] == sizeof(float) && t->nb[2] == t->ne[1] * t->nb[1] && t->nb[3] == t->ne[2] * t->nb[2];
+    };
+    // the q8_1 slot is looked up on the rows the reading matvec takes: a 3D MUL reshaped to 2D behind it is read as rows of ne[0]*ne[1] (one token
+    // in decode: [head, n_head, 1], so the shape alone does not tell), the row length its src1 has
+    ggml_tensor flat = *mul;
+    for (int k = i + 2; k < cgraph->n_nodes && k <= i + 64; ++k) {
+        const ggml_tensor * b = cgraph->nodes[k]->op == GGML_OP_MUL_MAT ? cgraph->nodes[k]->src[1] : nullptr;
+        if (b && b->data == mul->data && ggml_nbytes(b) == ggml_nbytes(mul) && b->ne[0] != mul->ne[0] && b->ne[0] % mul->ne[0] == 0) {
+            flat.ne[0] = b->ne[0]; flat.ne[1] = ggml_nelements(mul) / b->ne[0]; flat.ne[2] = flat.ne[3] = 1;
+            flat.nb[1] = flat.ne[0] * sizeof(float); flat.nb[2] = flat.nb[3] = flat.nb[1] * flat.ne[1];
+            break;
+        }
+    }
+    const int64_t nc = flat.ne[0], n = x->ne[0];
     if (x->type != GGML_TYPE_F32 || g->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 || !ggml_is_contiguous(mul) ||
-            !ggml_is_contiguous_1(x) || x->nb[0] != sizeof(float) || !ggml_is_contiguous_1(g) || g->nb[0] != sizeof(float) ||
-            !ggml_are_same_shape(x, g) || !ggml_are_same_shape(x, mul) || x->ne[0] != nc || nc % MATRIX_ROW_PADDING != 0) {
+            !rows_1(x) || !rows_1(g) || !ggml_are_same_shape(x, g) || !ggml_are_same_shape(x, mul) || nc % MATRIX_ROW_PADDING != 0) {
         return 0;
     }
     int ne_pad = 0;
-    void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, i, i + 1, mul, &ne_pad, false);
+    void * slot = ggml_cuda_q8_producer_slot_fork(ctx, cgraph, i, i + 1, &flat, &ne_pad, false);
     if (slot == nullptr) {
         return 0;
     }
@@ -90,9 +105,9 @@ int ggml_cuda_try_unary_mul_q8_fork(ggml_backend_cuda_context & ctx, const ggml_
     const int64_t k = ggml_nelements(mul), o0 = x->nb[1] / sizeof(float), o1 = g->nb[1] / sizeof(float);
     const int nb = (int) ((k + 255) / 256);
     if (uop == GGML_UNARY_OP_SILU) {
-        glu_q8_fork<0><<<nb, 256, 0, ctx.stream()>>>((const float *) x->data, (const float *) g->data, (float *) mul->data, k, nc, o0, o1, (block_q8_1 *) slot);
+        glu_q8_fork<0><<<nb, 256, 0, ctx.stream()>>>((const float *) x->data, (const float *) g->data, (float *) mul->data, k, n, o0, o1, (block_q8_1 *) slot);
     } else {
-        glu_q8_fork<2><<<nb, 256, 0, ctx.stream()>>>((const float *) x->data, (const float *) g->data, (float *) mul->data, k, nc, o0, o1, (block_q8_1 *) slot);
+        glu_q8_fork<2><<<nb, 256, 0, ctx.stream()>>>((const float *) x->data, (const float *) g->data, (float *) mul->data, k, n, o0, o1, (block_q8_1 *) slot);
     }
     CUDA_CHECK(cudaGetLastError());
     return 1;   // the node loop marks the MUL written (drops the claim), then revives it (ggml_cuda_q8_revive_fork)

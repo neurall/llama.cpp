@@ -35,6 +35,9 @@
 #include "llama-gpu-probe-fork.h"
 #include "llama-moestate-fork.h"
 #include "llama.h"
+#include "llama-impl.h"
+
+void llama_moe_kernel_probe_wait_fork();   // llama-moestate-fork.cpp
 
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -176,6 +179,7 @@ double latency_us(ggml_tensor * t, const void * src) {
 // res_us (optional): the result latency of the card, see llama_gpu_probe_fork_result::res_us: the same weights against ONE token, the activations set
 // from the host and the result read back, every time (64 samples after 4 warm-ups, the median).
 double graph_compute(ggml_backend_dev_t dev, double * res_us = nullptr, double * sust = nullptr) {
+    llama_moe_kernel_probe_wait_fork();   // not timed beside the kernel-memory probe processes (they load every kernel on the cards)
     ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
     if (!be) { return 0.0; }
     double result = 0.0;
@@ -258,19 +262,20 @@ double llama_link_gbs_fork(ggml_backend_dev_t dev) {
     return gbs;
 }
 
-// the state-file section of a card: its PCI id and model name make it unique ("gpu 0000:07:00.0 NVIDIA GeForce RTX 3090"); another card in the slot, or the card
-// in another slot, is another section
-static std::string probe_section(ggml_backend_dev_t dev) {
-    ggml_backend_dev_props p;
-    ggml_backend_dev_get_props(dev, &p);
-    return std::string("gpu ") + (p.device_id ? p.device_id : "?") + " " + (p.name ? p.name : "?");
-}
-
 struct early_rate { double compute = 0.0, sust = 0.0, res_us = 0.0; };
 static std::map<ggml_backend_dev_t, early_rate> g_early_rate;   // llama_gpu_rate_fork's own measurements, taken over by llama_gpu_probe_fork
 
 std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<ggml_backend_dev_t> & gpus, std::vector<std::vector<double>> * conc) {
     std::vector<llama_gpu_probe_fork_result> out(gpus.size());
+    static std::vector<ggml_backend_dev_t> probed;   // the cards of the results kept (g_results, g_conc: its masks count in this order)
+    {   // once a process: a start loads the model 3-4 times (dry runs), each measured both cards again, 6 s a load at the night's 100 W (GLM 3.0 ready after 96 s against 49, 2026-12-22)
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (!gpus.empty() && probed == gpus) {
+            for (size_t i = 0; i < gpus.size(); ++i) { out[i] = g_results[gpus[i]]; }
+            if (conc) { *conc = g_conc; }
+            return out;
+        }
+    }
     std::vector<size_t> best_chunk(gpus.size(), PROBE_BYTES);   // the load that reached each card's maximum (max_gbs), used again with all cards at once
     std::vector<int>    best_depth(gpus.size(), 1);
     // per card, alone: upload, latency, compute
@@ -287,25 +292,29 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
             out[i].lat_us  = latency_us(small, h.ptr);
         }
     }
-    // compute: the portable graph on every card, through the backend's own matmul kernels (see graph_compute); same unit for all cards. Kept per card in the
-    // state file under the card's PCI id and model name (user, 2026-10-23: the dense split's start shares are the cards' speed ratio, known before the first
-    // pass; benchmark only when the card's section is missing or the id changed, so a swapped or upgraded card is measured, an unchanged one never again)
+    // compute: the portable graph on every card, through the backend's own matmul kernels (see graph_compute); same unit for all cards. Measured at every start,
+    // never stored (user 2026-12-16: "if cost is low ie few secs on server load and no cost during run then dont store at all"): it was kept per card and read
+    // at every later start, and a probe taken at the night's 100 W limit (CUDA0 2.23e12 against the day's 1.29e13) would have set every day run's split shares
     for (size_t i = 0; i < gpus.size(); ++i) {
-        const std::string sec = probe_section(gpus[i]);
-        std::string v;
-        double cp = 0.0, cs = 0.0, rs = 0.0;
-        if (moe_state_enabled() && moe_state_get(sec, "probe", v) && atoi(v.c_str()) == 2 && moe_state_get(sec, "compute", v) && (cp = atof(v.c_str())) > 0.0 &&
-            moe_state_get(sec, "compute_sust", v) && (cs = atof(v.c_str())) > 0.0 && moe_state_get(sec, "res_us", v) && (rs = atof(v.c_str())) > 0.0) {
-            out[i].compute = cp; out[i].compute_sust = cs; out[i].res_us = rs;
-            continue;
-        }
         const auto early = g_early_rate.find(gpus[i]);   // measured by llama_gpu_rate_fork before the model loaded: not twice
         if (early != g_early_rate.end()) { out[i].compute = early->second.compute; out[i].compute_sust = early->second.sust; out[i].res_us = early->second.res_us; }
         else { out[i].compute = graph_compute(gpus[i], &out[i].res_us, &out[i].compute_sust); }
-        if (moe_state_enabled() && out[i].compute > 0.0 && out[i].compute_sust > 0.0) {
-            char b1[40], b2[40], b3[40];
-            snprintf(b1, sizeof b1, "%.6g", out[i].compute); snprintf(b2, sizeof b2, "%.6g", out[i].compute_sust); snprintf(b3, sizeof b3, "%.1f", out[i].res_us);
-            moe_state_set(sec, { { "probe", "2" }, { "compute", b1 }, { "compute_sust", b2 }, { "res_us", b3 } });
+    }
+    // a card measured under 1/4 of the fastest is left out of the dense split (dsplit_card): contention or a card still at its idle clock only lowers a
+    // probe, so such a card is measured again (3 times, the fastest counts) before it is believed. One contended probe cost GLM 3.5 its split, 12k prompt
+    // 226 -> 170 t/s (relgate1k 2026-12-19, CUDA0 0.91 vs CUDA1 8.48 TFLOP/s), as it cost Ergo on 2026-12-05
+    {
+        double top = 0.0;
+        for (const auto & r : out) { top = std::max(top, r.compute); }
+        for (size_t i = 0; i < gpus.size(); ++i) {
+            if (!(out[i].compute > 0.0 && out[i].compute < 0.25 * top)) { continue; }
+            const double was = out[i].compute;
+            for (int k = 0; k < 3; ++k) {
+                double res = 0.0, sust = 0.0;
+                const double c = graph_compute(gpus[i], &res, &sust);
+                if (c > out[i].compute) { out[i].compute = c; out[i].compute_sust = sust; out[i].res_us = res; }
+            }
+            LLAMA_LOG_WARN("%s: %s probe compute %.4g under 1/4 of the fastest (%.4g): measured again, %.4g counts\n", __func__, out[i].name.c_str(), was, top, out[i].compute);
         }
     }
     // every subset of cards uploading at once (and the singles alone): each member's rate = its bytes over its own time after a common start. Cards behind one
@@ -372,7 +381,7 @@ std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(const std::vector<
     if (n == 1) { out[0].h2d_conc_gbs = out[0].h2d_gbs; }
     std::lock_guard<std::mutex> lk(g_mu);
     for (const auto & r : out) { g_results[r.dev] = r; }
-    if (conc) { g_conc = *conc; }
+    if (conc) { g_conc = *conc; probed = gpus; }
     return out;
 }
 
@@ -690,25 +699,21 @@ double llama_prefill_plan_eval_fork(const std::vector<const llama_gpu_probe_fork
     return us;
 }
 
-// fork: a card's result latency (us) for the planner before the model loads (common.cpp, the cache path's one card / split estimate): this process's probe, else the
-// card's probe=2 section of the state file; 0 when not measured yet (a clean state: the probe runs at load, after the planner)
+// fork: a card's result latency (us) for the planner before the model loads (common.cpp, the cache path's one card / split estimate): this process's probe, else
+// measured here with the card's compute (llama_gpu_rate_fork)
+LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev);
 LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t dev) {
     if (const auto * r = llama_gpu_probe_find_fork(dev)) { return r->res_us; }
-    std::string v;
-    return moe_state_enabled() && moe_state_get(probe_section(dev), "res_us", v) ? atof(v.c_str()) : 0.0;
+    (void) llama_gpu_rate_fork(dev);   // measures the card once (g_early_rate), latency with it
+    const auto it = g_early_rate.find(dev);
+    return it != g_early_rate.end() ? it->second.res_us : 0.0;
 }
 
 // fork: a card's compute rate (weight bytes x tokens per second, the sustained one where measured: llama_gpu_probe_rate_fork) for the planner before the model loads
 // (common.cpp, the cache path's one card / split estimate: one card's prompt time and the cards' ratio), read as llama_gpu_res_us_fork reads its latency; 0 = not measured yet
 LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev) {
     if (const auto * r = llama_gpu_probe_find_fork(dev)) { return llama_gpu_probe_rate_fork(*r); }
-    std::string v;
-    const std::string sec = probe_section(dev);
-    if (moe_state_enabled()) {
-        if (moe_state_get(sec, "compute_sust", v) && atof(v.c_str()) > 0.0) { return atof(v.c_str()); }
-        if (moe_state_get(sec, "compute", v) && atof(v.c_str()) > 0.0) { return atof(v.c_str()); }
-    }
-    // a clean state (first start, --cold-state): the probe would run at load, after the planner chose one card or the split, which then had no card rate and kept one card
+    // before the load: the probe would run at load, after the planner chose one card or the split, which then had no card rate and kept one card
     // (Qwen3.6 two 3090s, pool always, 6750 / 6951 i/s against the pipelined split's 8210). The graph probe takes the card's compute alone: measured once here, kept for the load's probe.
     const auto it = g_early_rate.find(dev);
     if (it != g_early_rate.end()) { return it->second.sust > 0.0 ? it->second.sust : it->second.compute; }

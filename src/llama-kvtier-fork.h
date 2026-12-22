@@ -174,6 +174,23 @@ static inline size_t kvx_miss_ms(std::vector<kvx_blk> & blk, double evict, doubl
     }
     return n;
 }
+// The service time of one missed expert (us): a decode step's misses are computed on the CPU at the rate its own expert phases measured (cpu, GB/s), or uploaded over
+// the link when the CPU computes none (cpu 0); mapped bytes come at the drive's rate when that is slower. W10, 2026-12-22: the link's 13.4 GB/s priced misses the CPU served
+static inline double kvx_miss_us(double bytes, double link, double cpu, double mapped, double ssd) {
+    return std::max(bytes / ((cpu > 0.0 ? cpu : link) * 1e3), ssd > 0.0 ? mapped / (ssd * 1e3) : 0.0);
+}
+// The other way round: `room` bytes come back to the cache and the hottest experts that are not on a card fill them. The time a decode step saves (ms): each
+// asked p per token and missed. blk: the experts not cached; it is left sorted hottest first
+static inline double kvx_fill_ms(std::vector<kvx_blk> & blk, double room) {
+    std::sort(blk.begin(), blk.end(), [](const kvx_blk & a, const kvx_blk & b) { return a.p > b.p; });
+    double ms = 0.0;
+    for (const kvx_blk & b : blk) {
+        if (b.bytes > room) { break; }
+        room -= b.bytes;
+        ms += std::min(1.0, b.p) * b.bytes * b.us_b / 1e3;
+    }
+    return ms;
+}
 // One layer's attention at c cells from n timed points C[0..n) (times t): linear between them, past the last the last segment's slope (the quadratic through
 // 2k/8k/32k fell past 32k on Qwen3.8: 7.1 ms at 256k for 8.4 at 32k), never below 0.
 static inline double kvx_att_at(const double * C, const double * t, int n, double c) {
@@ -272,6 +289,33 @@ static inline size_t kvx_cells_grow(size_t tail_end, size_t F, size_t R, size_t 
 static inline size_t kvx_host_cells(size_t budget, size_t n_seg, size_t r_all, size_t cmax) {
     const size_t slack = (n_seg + 1) * 256;
     return r_all && budget > slack ? std::min(cmax, (budget - slack) / r_all) : 0;
+}
+// the cells the host buffer is sized for when n cells are needed: the next power of two (a later longer request regrows it, each regrow at least doubles), at least
+// 4096. Never the record's whole context: a 10M-cell model pinned 67.5 GB of RAM for a 1085-cell request (Llama 4 Scout, 2026-12-19)
+static inline size_t kvx_host_grow(size_t n) {
+    size_t c = 4096;
+    while (c < n) { c *= 2; }
+    return c;
+}
+// an allocation is unreasonable when it asks more than the place it lands on holds, or more than 4x what its work needs plus 64 MiB (a growth step's headroom
+// is 2x): the size alarm logs it (SIZE ALARM, run.py fails the row)
+// the start-up estimates of a scheduler layout that was given up (the pipeline's 4 copies) are dropped before the new layout is measured: the estimate
+// rule keeps the largest value seen per size, so the old graphs (64.5 GB at 16384 tokens on Llama 4) stayed and the KV room came out 0 tokens
+template <class TokMap, class CellMap, class EstSet>
+static inline size_t need_drop_estimates(TokMap & tok, CellMap & cells, EstSet & est) {
+    size_t n = 0;
+    for (auto e : est) { n += tok.erase(e); cells.erase(e); }
+    est.clear();
+    return n;
+}
+// the graph bytes at u tokens on the line through two probes (u0, s0) and (u1, s1), u0 < u1; a falling line is held flat at s1
+static inline double probe_predict_fork(uint32_t u0, size_t s0, uint32_t u1, size_t s1, uint32_t u) {
+    if (u1 <= u0) { return (double) s1; }
+    const double b = s1 > s0 ? (double) (s1 - s0) / (double) (u1 - u0) : 0.0;
+    return (double) s1 + b * ((double) u - (double) u1);
+}
+static inline bool size_unreasonable(size_t asked, size_t need, size_t cap) {
+    return (cap > 0 && asked > cap) || asked > 4 * need + ((size_t) 64 << 20);
 }
 // its size, and the place of each layer array in it: every array holds host_cells rows of its stride, padded to 256 bytes; returns the bytes used by all of them
 static inline size_t kvx_host_size(size_t host_cells, size_t r_all, size_t n_seg) { return host_cells * r_all + (n_seg + 1) * 256; }

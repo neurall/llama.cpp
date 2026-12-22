@@ -92,8 +92,8 @@ def file_key(cmd, deps, root, version):
         parts.append(f"{rel} {h}"); texts.append(b)
     flags = []
     for t in cmd:
-        if "/" in t or "\\" in t or t.startswith(("-I", "-isystem")):
-            continue   # paths: other trees and machines build the same code
+        if "/" in t or "\\" in t or t.startswith(("-I", "-isystem", "--options-file")):
+            continue   # paths: other trees and machines build the same code (a Makefile tree names its include paths' file, a Ninja tree lists them)
         m = re.match(r"-D([A-Za-z_][A-Za-z0-9_]*)", t)
         if m and not any(m.group(1).encode() in b for b in texts):
             continue   # a macro none of the included files names cannot change the code

@@ -78,6 +78,8 @@ ggml_add_backend_library(ggml-hip
                         )
 include(../ggml-cuda/kf-stamp.cmake)   # fork: GGML_KF_REV on kfile-fork.cpp
 
+target_compile_options(ggml-hip PRIVATE "-include" "${CMAKE_CURRENT_SOURCE_DIR}/../ggml-cuda/device-pass.h")
+
 # TODO: do not use CUDA definitions for HIP
 if (NOT GGML_BACKEND_DL)
     target_compile_definitions(ggml PUBLIC GGML_USE_CUDA)

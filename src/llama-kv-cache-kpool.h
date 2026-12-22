@@ -83,6 +83,18 @@ public:
     const stale_pos_t & stale_get() const { return stale; }
     void stale_clear() { stale.fill(POS_CLEAN); }
 
+    // Most pools the layout can hold, the graph reserve is made for it.
+    // A stream of N cells gives N / kpool pools while each cell has one sequence. Sequences that share cells
+    // (seq_cp in a unified cache, tokens of several sequences) each list the shared pools: then it is per sequence.
+    uint32_t kpool_n_max() const;
+
+    // true when the sequences pass the pool bound of unshared cells with these ubatches, kpool_n_max() grows then
+    bool kpool_shared_update(const std::vector<llama_ubatch> & ubatches);
+
+    // Set when kpool_n_max() grew: the context must reserve its worst-case graph again.
+    bool kpool_reserve_stale() const { return kpool_stale; }
+    void kpool_reserve_done() { kpool_stale = false; }
+
 private:
     // the indexer cache holds one key head per layer, so it needs its own hparams:
     // llama_kv_cache keeps a reference to what it is given
@@ -100,6 +112,9 @@ private:
     llama_pos stale_pos(llama_seq_id seq_id, llama_pos p0) const;
 
     stale_pos_t stale = stale_pos_clean();
+
+    bool kpool_shared = false; // kpool_n_max() is per sequence
+    bool kpool_stale  = false;
 };
 
 // the indexer part of a memory context: the cache context plus which pools each ubatch must re-pool
@@ -154,6 +169,9 @@ public:
 
     llama_memory_status get_status() const;
 
+    // update context only: the pool bound grew, see llama_kv_cache_kpool::kpool_reserve_stale
+    bool reserve_stale() const { return reserve_stale_; }
+
     // nullptr with no indexer
     const llama_kv_cache_context * get_idx() const;
 
@@ -184,6 +202,8 @@ private:
 
     // null unless the model has an indexer
     const llama_memory_context_ptr ctx_idx;
+
+    const bool reserve_stale_ = false;
 
     // mirrors the owner's ubatch cursor, which is private there
     size_t i_cur = 0;

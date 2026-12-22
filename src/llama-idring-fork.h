@@ -31,3 +31,25 @@ struct llama_id_ring_fork {
     }
     void add(int32_t r, int32_t id) { buf[(size_t) r * k + n[r]++] = id; }   // at most k ids a token (fit)
 };
+
+// The window's uses that repeat an earlier row of the same round. A round with drafts runs several rows at once and neighbouring tokens ask for the same experts: one
+// round alone gave an expert the 2 uses that let it into the cache, rows of refused drafts included. Admission counts win_count - again: rounds, whatever the drafts are.
+// The ring holds such a use as id | AGAIN. (A round's first row leaves the window a few rows before its last: the expert counts one use less for those rows.)
+struct llama_round_uses_fork {
+    static constexpr int32_t AGAIN = 1 << 30;
+    std::vector<uint32_t> again, last;   // expert -> repeats in the window; the round of its last use
+    uint32_t round = 0;
+
+    void init(size_t n_expert) { again.assign(n_expert, 0); last.assign(n_expert, 0); round = 0; }
+    int32_t use(int32_t id) {   // what the ring holds for this use
+        const bool a = last[id] == round;
+        last[id] = round;
+        again[id] += a;
+        return a ? id | AGAIN : id;
+    }
+    int32_t leave(int32_t v) {   // a use leaves the window; returns its id
+        const int32_t id = v & ~AGAIN;
+        again[id] -= (v & AGAIN) != 0;
+        return id;
+    }
+};

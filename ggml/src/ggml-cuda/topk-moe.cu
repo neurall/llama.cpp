@@ -1,5 +1,7 @@
+#include "ggml-cuda/common-context.cuh"
+#include "ggml-cuda/common-launch.cuh"
+#include "ggml-cuda/common-reduce.cuh"
 #include "../ggml-det-math.h"
-#include "ggml-cuda/common.cuh"
 #include "ggml.h"
 #include "topk-moe.cuh"
 #include "../ggml-bell-fork.h"

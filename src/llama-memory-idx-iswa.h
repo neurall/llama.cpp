@@ -20,6 +20,7 @@ public:
         return mem_attn->visit_tensors_fork(f) && (!mem_idx || mem_idx->get_cache()->visit_tensors_fork(f));
     }
     void ring_trim_fork() override { mem_attn->ring_trim_fork(); }   // fork: the window cache clears what left the window
+    bool can_replay_fork() const override { return true; }   // fork: layer-major (both caches and the indexer replay: replay_fork)
 
     llama_memory_idx_iswa(
             const llama_model & model,
@@ -118,6 +119,7 @@ public:
 
     bool next()  override;
     bool apply() override;
+    bool replay_fork(uint32_t i) override;   // fork (layer-major prompt): attention and indexer memory back to ubatch i
 
     llama_memory_status get_status() const override;
 

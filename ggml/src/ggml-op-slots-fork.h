@@ -24,6 +24,8 @@
                                             // int32: INT32_MIN or the cache's slot count)
 #define GGML_FORK_SLOT_MASK_N_KV         15 // the KQ mask input (GGML_OP_NONE): the cells its graph's K/V views cover (can_reuse_kq_mask); not 0, which
                                             // upstream's own NONE nodes use (hexagon fences)
+#define GGML_FORK_SLOT_KV_ROT           14 // a KV cache layer tensor (GGML_OP_NONE, or GGML_OP_VIEW of a kv-tail record): K 1 plain, 2 rotated (Hadamard); V 3 plain, 4 rotated; 0 not a cache;
+                                            // set by every read and write of the layer, checked by the scheduler's rotation trace (pairs)
 #if GGML_MAX_OP_PARAMS / 4 != 16
 #error "the fork's op_params slots count down from 15: GGML_MAX_OP_PARAMS changed, move them to its top"
 #endif
@@ -64,6 +66,8 @@ static inline const struct ggml_fork_op_slot * ggml_fork_op_slots(int * n) {
         { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_FLAGS,        1, "mmid_flags"        },
         { GGML_OP_MUL_MAT_ID,     GGML_FORK_SLOT_MMID_CACHE_ABSENT, 1, "mmid_cache_absent" },
         { GGML_OP_NONE,           GGML_FORK_SLOT_MASK_N_KV,         1, "mask_n_kv"         },
+        { GGML_OP_NONE,           GGML_FORK_SLOT_KV_ROT,            1, "kv_rot"            },
+        { GGML_OP_VIEW,           GGML_FORK_SLOT_KV_ROT,            1, "kv_rot"            },
         { GGML_OP_MOE_BELL,       GGML_FORK_SLOT_BELL_PTR,          2, "bell_ptr"          },
         { GGML_OP_MOE_BELL,       GGML_FORK_SLOT_BELL_COUNT_ONLY,   1, "bell_count_only"   },
         { GGML_OP_MOE_ROWS,       GGML_FORK_SLOT_BELL_PTR,          2, "bell_ptr"          },

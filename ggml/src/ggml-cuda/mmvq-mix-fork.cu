@@ -3,6 +3,8 @@
 // type's, so the routed and the shared gate/up/GLU stay one launch. Both bodies read the same q8_1 activation (same K, ne11 == 1).
 // Its own file: the headers the template instances include stay as they are (a change there recompiles every instance).
 #include "mmvq-impl-fork.cuh"
+#include "common-fastdiv.cuh"
+#include "common-launch.cuh"
 
 // c_grp: the one-token form that quantizes its own 32-row group for the down (fusion.q8_out)
 template <ggml_type type, ggml_type type_sh, int c_rows_per_block, bool c_grp>

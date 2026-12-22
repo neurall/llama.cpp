@@ -34,5 +34,20 @@ int main() {
     const double ts3[2] = { 300, 300 };
     report("never wins: 0", llama_sparse_gate_pick_fork(C2, td2, ts3, lp2, 2, 0.0, 1) == 0);
     report("no lengths measured: 0", llama_sparse_gate_pick_fork(C2, td2, ts2, lp2, 0, 1.0, 1) == 0);
+
+    // one pass priced at the cells its queries see
+    report("decode sees every cell", llama_sparse_visible_share_fork(16384, 1) == 1.0);
+    report("a 16k prompt in one pass sees about half", std::fabs(llama_sparse_visible_share_fork(16384, 16384) - 0.5) < 1e-3);
+    report("the last 4k of 16k cells see 7/8", std::fabs(llama_sparse_visible_share_fork(16384, 4096) - 0.875) < 1e-3);
+    const double s16m = llama_sparse_gather_us_fork(ts[2], lp[2], C[2], 1.8, n_sel);
+    report("Qwen4 16k one pass, lists 1.8x: the gather still wins (measured 117 vs 226 ms)", llama_sparse_gather_wins_fork(C, td, ts, lp, 4, 1.8, n_sel, 16384, 16384),
+           std::to_string(td[2] * 0.5 / s16m));
+    report("the probe's own lists at 16k: masked", !llama_sparse_gather_wins_fork(C, td, ts, lp, 4, 0.0, n_sel, 16384, 16384));
+    // lists of 3.5x at 8k: gather ts[1] x 7178 / 8192 = 8982 us against masked 9395: wins priced at every cell, loses at the half a one-pass prompt sees
+    report("8k one pass, lists 3.5x: the masked pass (the old rule took the gather)", llama_sparse_gate_pick_fork(C, td, ts, lp, 4, 3.5, n_sel) <= 8192 &&
+           !llama_sparse_gather_wins_fork(C, td, ts, lp, 4, 3.5, n_sel, 8192, 8192));
+    report("8k decode-like pass, lists 3.5x: the gather", llama_sparse_gather_wins_fork(C, td, ts, lp, 4, 3.5, n_sel, 8192, 64));
+    report("past the longest length: masked time grows with the cells", llama_sparse_gather_wins_fork(C, td, ts, lp, 4, 1.8, n_sel, 65536, 512));
+    report("no lengths measured: never", !llama_sparse_gather_wins_fork(C, td, ts, lp, 0, 1.8, n_sel, 8192, 512));
     return g_fail ? 1 : 0;
 }

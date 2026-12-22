@@ -1,5 +1,6 @@
 #include "models.h"
 
+#include "llama-kv-cache.h"
 #include "llama-kv-cache-dsa.h"
 
 // https://huggingface.co/zai-org/GLM-5.2/blob/main/config.json#L26
@@ -176,6 +177,58 @@ void llama_model_glm_dsa::load_arch_tensors(llama_model_loader & ml) {
     }
 }
 
+llama_memory_i * llama_model_glm_dsa::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && hparams.n_layer_nextn > 0) {
+        // The NextN/MTP draft head runs dense MLA (no DSA indexer), so the
+        // MTP context uses a plain attention KV cache holding only the
+        // nextn layer(s) - same pattern as the hybrid Qwen3.5 MTP context.
+        llama_kv_cache::layer_filter_cb filter =
+            [&](uint32_t il) { return il >= hparams.n_layer(); };
+
+        return new llama_kv_cache(
+                *this,
+                params.no_alloc,
+                hparams,
+                params.type_k,
+                params.type_v,
+                !cparams.flash_attn,
+                cparams.offload_kqv,
+                cparams.kv_unified,
+                cparams.n_ctx_seq,
+                cparams.n_seq_max,
+                hparams.n_swa,
+                hparams.swa_type,
+                nullptr,
+                filter,
+                nullptr,
+                nullptr);
+    }
+
+    // Main context: DSA cache for the trunk layers only - the nextn
+    // layer(s) are never attended by the trunk graph.
+    llama_kv_cache::layer_filter_cb filter_mla = nullptr;
+    if (hparams.n_layer_nextn > 0) {
+        filter_mla = [&](uint32_t il) { return il < hparams.n_layer(); };
+    }
+    llama_kv_cache::layer_filter_cb filter_lid = [&](uint32_t il) { return il < hparams.n_layer() && hparams.is_indexer_full(il); };
+
+    return new llama_kv_cache_dsa(
+            *this,
+            params.no_alloc,
+            params.type_k,
+            params.type_v,
+            !cparams.flash_attn,
+            cparams.offload_kqv,
+            cparams.kv_unified,
+            cparams.n_ctx_seq,
+            cparams.n_seq_max,
+            hparams.n_swa,
+            hparams.swa_type,
+            filter_mla,
+            filter_lid,
+            nullptr);
+}
+
 llama_rope_params llama_model_glm_dsa::get_rope_params_indexer(const llama_cparams & cparams, int il) const {
     auto res = llama_model::get_rope_params_indexer(cparams, il);
 
@@ -281,9 +334,9 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
                 cb(indexer_k, "indexer_k", il);
 
                 // perform Hadamard transform on indexer q and k
-                indexer_q = ggml_mul_mat(ctx0, inp_attn_dsa->self_k_rot_lid[il], indexer_q);
+                indexer_q = llama_mul_mat_hadamard(ctx0, indexer_q, inp_attn_dsa->self_k_rot_lid[il]);   // fork: hinted, so the FWHT path and the rotation trace see it
                 cb(indexer_q, "indexer_q", il);
-                indexer_k = ggml_mul_mat(ctx0, inp_attn_dsa->self_k_rot_lid[il], indexer_k);
+                indexer_k = llama_mul_mat_hadamard(ctx0, indexer_k, inp_attn_dsa->self_k_rot_lid[il]);   // fork: hinted, so the FWHT path and the rotation trace see it
                 cb(indexer_k, "indexer_k", il);
 
                 // store indexer keys to KV cache

@@ -99,6 +99,12 @@ static inline uint32_t ppx_cap_with_entries(uint32_t c, double b, int extra, dou
 static inline double ppx_compute_known(double stream_us, double chain_us, double calc_us) {
     return stream_us > 0.0 ? stream_us : chain_us > 0.0 ? chain_us : calc_us > 0.0 ? calc_us : -1.0;
 }
+// The decode chain's fixed part of a pass (hardening item 4: a missing input never reads as 0): learned (>= 0) once a decode-chain call measured it; before
+// that the host time of a prompt graph's build and launch (measured on every prompt pass, llama_lm_graph_us_fork), which every pass pays and so bounds the
+// fixed part from below. Read as 0 before, the decode chain's first calls were priced without it. Neither known: 0 (nothing to price with).
+static inline double ppx_dec_fixed_known(double learned_us, double graph_us) {
+    return learned_us >= 0.0 ? learned_us : std::max(0.0, graph_us);
+}
 // A floor that can rise (bughotspots.md, design 2026-12-15): the lower envelope of samples that are the true value plus a one-sided excess (contention, an
 // upload running past its estimate). The least sample is the estimate while the machine stays the same; when it gets slower every new sample is above the
 // old floor, and a floor that only falls stays optimistic for good. Here it rises when a run of samples above the usual excess is too long to be chance:

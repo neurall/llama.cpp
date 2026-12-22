@@ -178,6 +178,7 @@ struct kfiles {
                                                                         // x not l; CUB's _SM_<arch> tag)
     };
     std::unordered_map<std::string, entry> names;   // keyed by the OS-neutral form (neutral()); two different names with one form: ambiguous
+    mutable int                                               absent = 0;   // kernels of the .cu files no index entry names (source_of)
     int                                                       used = 0, embedded = 0;
 
     kfiles() {
@@ -189,6 +190,13 @@ struct kfiles {
         nv = std::filesystem::path(dir) / "kernels" / KF_KIND;
         std::error_code ec;
         if (!std::filesystem::is_directory(nv, ec)) {
+#ifdef GGML_KF_SHARED   // a kernel-file build embeds only compute_75 PTX at -O1: without its folder it ran slow and aborted later on a pool assert (W10, 2026-12-18)
+            if (!(off && strcmp(off, "debug") == 0)) {
+                fprintf(stderr, KF_LOG ": no kernel folder %s: this build keeps its kernels in files there; copy the kernels folder of its release beside the module "
+                        "(GGML_CUDA_KERNEL_FILES=0 runs the slow embedded fallback)\n", nv.string().c_str());
+                abort();
+            }
+#endif
             if (std::filesystem::is_directory(std::filesystem::path(dir) / "kernels", ec) || (off && strcmp(off, "debug") == 0)) {
                 fprintf(stderr, KF_LOG ": no kernel folder %s: the embedded images\n", nv.string().c_str());
             }
@@ -228,6 +236,14 @@ struct kfiles {
                     "(GGML_CUDA_KERNEL_FILES=any loads them anyway)\n", nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             abort();
 #endif
+#ifdef GGML_KF_SHARED   // the embedded images are compute_75 PTX at -O1: W10 rc_1220 ran its prompt 3.7x slower on them, with this line the only sign (2026-12-20)
+            if (!(off && strcmp(off, "debug") == 0)) {
+                fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s: install the kernels of this build "
+                        "(GGML_CUDA_KERNEL_FILES=0 runs the slow embedded fallback, =any loads these files anyway)\n",
+                        nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
+                abort();
+            }
+#endif
             fprintf(stderr, KF_LOG ": kernel files in %s are of device code %s, this build is %s: the embedded images (GGML_CUDA_KERNEL_FILES=any loads them anyway)\n",
                     nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             return;
@@ -249,33 +265,20 @@ struct kfiles {
 
     // a source that defines every kernel of this .cu file; empty when the index misses one or no source holds them all
     std::string source_of(const tu & t) const {
-        std::vector<std::string> common;
-        bool first = true;
+        std::vector<const std::vector<std::string> *> srcs;
         for (const fn_reg & f : t.fns) {
             const entry * e = find(f.device_name);
             if (!e) {
                 if (const char * d = getenv("GGML_CUDA_KERNEL_FILES"); d && strcmp(d, "debug") == 0) {   // the name no index entry matches (neutral form)
                     fprintf(stderr, KF_LOG ": not in kernels.idx: %s (neutral %s)\n", f.device_name, neutral(f.device_name).c_str());
                 }
-                return "";
             }
-            if (first) {
-                common = e->srcs;
-                first  = false;
-            } else {
-                std::vector<std::string> keep;
-                for (const std::string & c : common) {
-                    if (std::find(e->srcs.begin(), e->srcs.end(), c) != e->srcs.end()) {
-                        keep.push_back(c);
-                    }
-                }
-                common.swap(keep);
-            }
-            if (common.empty()) {
-                return "";
-            }
+            // a kernel no source's file has: an instance the host's architecture list asks for and the files' compile does not (mmq.cuh's JIWZ
+            // order only where the list holds GB10: every MMQ file of W10's host-only module had 2 such of 34 and ran the embedded compute_75
+            // code, prompt 162 against 597 i/s, 2026-12-20). It stays out of the choice; launched, it fails by name (on GB10 only, for that one)
+            srcs.push_back(e ? &e->srcs : nullptr);
         }
-        return common.empty() ? "" : common[0];
+        return ggml_kf_common_source(srcs, absent);
     }
 
 #ifdef GGML_USE_HIP
@@ -378,6 +381,18 @@ std::vector<tu *> & pending() {   // .cu files registered at static initializati
 
 void finish(tu * t);
 
+// every image registered with the runtime and its kernels' names in it, for the in-process measure of what the kernels take on a card
+// (ggml_backend_cuda_kernels_bytes_fork, which loads them in a context of its own): the image pointers and names live as long as the process
+struct kimg { const void * image; std::vector<const char *> names; };
+std::vector<kimg> & images() {
+    static std::vector<kimg> v;
+    return v;
+}
+std::unordered_map<void **, size_t> & image_of() {   // a runtime handle -> its images() entry, for the registrations without kernel files
+    static std::unordered_map<void **, size_t> m;
+    return m;
+}
+
 // the architecture (860, 1200) of the kernel folder each card capability is served from, filled by ggml_kf_flush_fork when the files serve every card
 std::vector<std::pair<int, int>> & file_archs() {
     static std::vector<std::pair<int, int>> v;
@@ -400,7 +415,10 @@ extern "C" {
 
 void ** KF_ENTRY(ggml_kf_register_fatbin, __hipRegisterFatBinary)(void * fat_cubin) {
     if (!files().on) {
-        return KF_REAL(RegisterFatBinary)(fat_cubin);
+        void ** h = KF_REAL(RegisterFatBinary)(fat_cubin);
+        image_of()[h] = images().size();
+        images().push_back({ ((fatbin_wrapper *) fat_cubin)->data, {} });
+        return h;
     }
     tu * t     = new tu;
     t->wrapper = fat_cubin;
@@ -414,6 +432,8 @@ void KF_ENTRY(ggml_kf_register_function, __hipRegisterFunction)(void ** h, const
                                void * bdim, void * gdim, int * wsize) {
     if (!files().on) {
         KF_REAL(RegisterFunction)(h, host_fun, device_fun, device_name, thread_limit, tid, bid, bdim, gdim, wsize);
+        const auto it = image_of().find(h);
+        if (it != image_of().end()) { images()[it->second].names.push_back(device_name); }
         return;
     }
     ((tu *) h)->fns.push_back({ host_fun, device_fun, device_name, thread_limit, tid, bid, bdim, gdim, wsize });
@@ -488,10 +508,23 @@ void ggml_kf_flush_fork() {
         finish(t);
     }
     pending().clear();
+    if (k.absent > 0) {
+        fprintf(stderr, KF_LOG ": %d kernels of this module are in no kernel file (instances for another architecture list): served from files otherwise, they fail if launched\n", k.absent);
+    }
 }
 
 // the compiled architecture the host code tunes kernel launches for (common.cuh, GGML_KF_HOST_ARCH): the kernel folder's of a card of
 // capability cc served by files, 0 for the embedded code's
+// the i-th image registered with the runtime (nullptr past the last) and its kernels' names in it (ggml_backend_cuda_kernels_bytes_fork)
+const void * ggml_kf_image_fork(size_t i, size_t * n_names, const char * const ** names) {
+    if (i >= images().size()) {
+        return nullptr;
+    }
+    *n_names = images()[i].names.size();
+    *names   = images()[i].names.data();
+    return images()[i].image;
+}
+
 int ggml_kf_file_arch_fork(int cc) {
     for (const auto & [c, a] : file_archs()) {
         if (c == cc) return a;
@@ -534,9 +567,11 @@ void finish(tu * t) {
         const auto it = std::find(e->srcs.begin(), e->srcs.end(), src);
         return it != e->srcs.end() ? e->names[it - e->srcs.begin()].c_str() : n;
     };
+    images().push_back({ ((fatbin_wrapper *) w)->data, {} });
     for (const fn_reg & f : t->fns) {
         const char * n = name_in(f.device_name);
         KF_REAL(RegisterFunction)(t->real, f.host_fun, (char *) n, n, f.thread_limit, f.tid, f.bid, f.bdim, f.gdim, f.wsize);
+        images().back().names.push_back(n);
     }
     for (const var_reg & v : t->vars) {
         const char * n = name_in(v.device_name);

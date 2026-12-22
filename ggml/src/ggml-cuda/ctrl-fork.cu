@@ -8,6 +8,8 @@
 // Nodes are found by their links from the anchor rms_norm; every non-view node in the range must be one of the 12.
 // GGML_CUDA_CTRL_FUSE=0 turns it off.
 #include "common.cuh"
+#include "common-context.cuh"
+#include "common-reduce.cuh"
 #include "ggml-impl.h"
 #include "ctrl-match-fork.h"
 #include "fuse-apart-fork.h"

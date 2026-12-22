@@ -1,6 +1,6 @@
 #pragma once
+#include "common-context.cuh"
 #include "../ggml-det-math.h"
-#include "common.cuh"
 
 #define CUDA_NEG_BLOCK_SIZE 256
 #define CUDA_STEP_BLOCK_SIZE 256

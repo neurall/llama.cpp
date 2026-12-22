@@ -148,6 +148,32 @@ void llama_model_mistral_large4::load_arch_tensors(llama_model_loader &) {
     }
 }
 
+llama_memory_i * llama_model_mistral_large4::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
+    // only "full" layers own an indexer, so the shared layers need no indexer cache
+    llama_kv_cache::layer_filter_cb filter_lid = [&](uint32_t il) { return hparams.is_indexer_full(il); };
+
+    // layers without own KV read the MLA cache of their source layer
+    llama_kv_cache::layer_reuse_cb reuse = [&](int32_t il) -> int32_t {
+        return hparams.has_kv(il) ? -1 : (int32_t) hparams.kv_source(il);
+    };
+
+    return new llama_kv_cache_dsa(
+            *this,
+            params.no_alloc,
+            params.type_k,
+            params.type_v,
+            !cparams.flash_attn,
+            cparams.offload_kqv,
+            cparams.kv_unified,
+            cparams.n_ctx_seq,
+            cparams.n_seq_max,
+            hparams.n_swa,
+            hparams.swa_type,
+            nullptr,
+            filter_lid,
+            reuse);
+}
+
 llama_rope_params llama_model_mistral_large4::get_rope_params_indexer(const llama_cparams & cparams, int il) const {
     auto res = llama_model::get_rope_params_indexer(cparams, il);
 
@@ -265,9 +291,9 @@ llama_model_mistral_large4::graph::graph(const llm_graph_params & params) :
                 }
 
                 // perform Hadamard transform on indexer q and k
-                indexer_q = ggml_mul_mat(ctx0, inp_attn_dsa->self_k_rot_lid[il], indexer_q);
+                indexer_q = llama_mul_mat_hadamard(ctx0, indexer_q, inp_attn_dsa->self_k_rot_lid[il]);   // fork: hinted, so the FWHT path and the rotation trace see it
                 cb(indexer_q, "indexer_q", il);
-                indexer_k = ggml_mul_mat(ctx0, inp_attn_dsa->self_k_rot_lid[il], indexer_k);
+                indexer_k = llama_mul_mat_hadamard(ctx0, indexer_k, inp_attn_dsa->self_k_rot_lid[il]);   // fork: hinted, so the FWHT path and the rotation trace see it
                 cb(indexer_k, "indexer_k", il);
 
                 // store indexer keys to KV cache

@@ -3,6 +3,7 @@
 #include "server-context.h"
 #include "server-http.h"
 #include "server-models.h"
+#include "server-service.h"
 #include "server-cors-proxy.h"
 #include "server-stream.h"
 #include "server-tools.h"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 
+LLAMA_API void llama_kernel_pick_warmup_fork(bool warmup);   // fork, src/llama-moecache-fork.cpp: kernel picks before ready say so in their log line
 LLAMA_API void llama_moe_boot_wait_fork();   // fork, src/llama-moecache-fork.cpp: ready only after the boot fill landed
 #include <atomic>
 #include <clocale>
@@ -131,6 +133,11 @@ static server_role_type server_role_detect(const common_params & params, server_
 
 // adjust the params for the role; returns false on a configuration error
 static bool server_prepare_params(common_params & params, server_role_type role_type) {
+    if (role_type != SERVER_ROLE_ROUTER && !params.service_sock.empty()) {
+        SRV_ERR("%s", "--service-sock needs router mode, remove the model options (-m, -hf, ...) and spawn models through the service\n");
+        return false;
+    }
+
     if (role_type != SERVER_ROLE_ROUTER) {
         // validate batch size for embeddings
         // embeddings require all tokens to be processed in a single ubatch
@@ -139,6 +146,14 @@ static bool server_prepare_params(common_params & params, server_role_type role_
             SRV_WRN("embeddings enabled with n_batch (%d) > n_ubatch (%d)\n", params.n_batch, params.n_ubatch);
             SRV_WRN("setting n_batch = n_ubatch = %d to avoid assertion failure\n", params.n_ubatch);
             params.n_batch = params.n_ubatch;
+        }
+
+        // TODO @ngxson : fix this after the refactoring of the mtmd_encode interface, so the slots can run in parallel
+        // TODO: handle the -hf case: model.path is empty until the model is downloaded, so enc-dec models
+        //       from the hub are only caught after loading, in server_context_impl::load_model()
+        if (!params.model.path.empty() && params.n_parallel != 1 && common_get_gguf_info(params.model.path).is_enc_dec) {
+            SRV_WRN("%s", "encoder-decoder model, using n_parallel = 1\n");
+            params.n_parallel = 1;
         }
 
         // fork: auto is one slot (user 2026-12-10: "we need just one slot by default"): the pool, the KV and the outputs are sized for one request, as every
@@ -282,6 +297,15 @@ static bool server_setup_features(
         SRV_WRN("%s", "security: no API key is set and CORS allows all origins (see https://github.com/ggml-org/llama.cpp/pull/25655)\n");
     }
 
+    if (!params.chat_input_special) {
+        // the legacy template engine does not mark user input
+        if (!params.use_jinja) {
+            SRV_ERR("%s", "--no-chat-input-special is not compatible with --no-jinja\n");
+            return false;
+        }
+        SRV_WRN("%s", "--no-chat-input-special is experimental and not a security feature, do not rely on it to prevent prompt injection\n");
+    }
+
     // tools can run shell commands: do not expose them to the network without auth
     const bool tools_enabled = !params.server_tools.empty() || !params.mcp_servers_config.empty() || !params.mcp_servers_json.empty() || params.ui_mcp_proxy;
     const bool loopback_only = std::all_of(params.hostnames.begin(), params.hostnames.end(), [](const std::string & h) {
@@ -412,8 +436,11 @@ struct server_signal_handlers {
 // once the HTTP server listens: log the addresses and spawn llama-connect if asked, so the port is
 // bound and the child startup health check reaches us. the destructor of connect_proc stops it
 static bool server_on_listening(server_http_context & ctx_http, const common_params & params, server_connect & connect_proc) {
-    for (const auto & address : ctx_http.listening_addresses) {
-        SRV_INF("listening on %s\n", address.c_str());
+    const auto & addresses = ctx_http.listening_addresses;
+    for (auto it = addresses.begin(); it != addresses.end(); ++it) {
+        if (std::find(addresses.begin(), it, *it) == it) {
+            SRV_INF("listening on %s\n", it->c_str());
+        }
     }
 
     if (params.server_connect && !connect_proc.start(params, ctx_http.port)) {
@@ -619,29 +646,44 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     routes.get_props                   = models_routes->get_router_props;
     routes.get_models                  = models_routes->get_router_models;
 
-    ctx_http.post("/models",               ex_wrapper(models_routes->post_router_models));
-    ctx_http.post("/models/load",          ex_wrapper(models_routes->post_router_models_load));
-    ctx_http.post("/models/unload",        ex_wrapper(models_routes->post_router_models_unload));
-    ctx_http.get ("/models/sse",           ex_wrapper(models_routes->get_router_models_sse));
-    ctx_http.del ("/models",               ex_wrapper(models_routes->del_router_models));
+    auto register_router_routes = [&](server_http_context & ctx) {
+        ctx.post("/models",               ex_wrapper(models_routes->post_router_models));
+        ctx.post("/models/load",          ex_wrapper(models_routes->post_router_models_load));
+        ctx.post("/models/unload",        ex_wrapper(models_routes->post_router_models_unload));
+        ctx.get ("/models/sse",           ex_wrapper(models_routes->get_router_models_sse));
+        ctx.del ("/models",               ex_wrapper(models_routes->del_router_models));
 
-    server_register_routes(ctx_http, routes);
-    server_register_stream_routes(ctx_http,
-        models_routes->router_stream_get,
-        models_routes->router_streams_lookup,
-        models_routes->router_stream_delete);
+        server_register_routes(ctx, routes);
+        server_register_stream_routes(ctx,
+            models_routes->router_stream_get,
+            models_routes->router_streams_lookup,
+            models_routes->router_stream_delete);
+    };
+    register_router_routes(ctx_http);
 
     if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_ROUTER)) {
         return 1;
     }
 
-    auto clean_up = [&models_routes, &mcp_mgr]() {
+    // the service socket: the router API without an API key, plus the service routes
+    std::optional<server_service> service;
+    if (!params.service_sock.empty()) {
+        service.emplace();
+        if (!service->init(params, *models_routes, register_router_routes, ex_wrapper, []() { llama_server_terminate(); })) {
+            return 1;
+        }
+    }
+
+    auto clean_up = [&]() {
         SRV_INF("%s: cleaning up before exit...\n", __func__);
         // stop the session GC first, it finalizes live sessions and wakes pending readers
         server_stream_session_manager_stop();
         if (models_routes.has_value()) {
             models_routes->stopping.store(true); // maybe redundant, but just to be safe
             models_routes->models.unload_all();
+        }
+        if (service.has_value()) {
+            service->shutdown();
         }
         mcp_mgr.shutdown();
         llama_backend_free();
@@ -652,6 +694,12 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         SRV_ERR("%s", "exiting due to HTTP server error\n");
         return 1;
     }
+    // the socket answers before /health does, so a client that saw the port up can use it
+    if (service.has_value() && !service->start()) {
+        clean_up();
+        return 1;
+    }
+    llama_kernel_pick_warmup_fork(false);
     ctx_http.is_ready.store(true);
 
     shutdown_handler = [&](int) {
@@ -660,6 +708,9 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
             models_routes->stopping.store(true);
         }
         mcp_mgr.shutdown();
+        if (service.has_value()) {
+            service->stop();
+        }
         ctx_http.stop();
     };
 
@@ -689,6 +740,18 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     if (!params.models_preset_hf.empty()) {
         SRV_WRN(      "NOTE: using preset.ini from HF repo '%s'\n", params.models_preset_hf.c_str());
         SRV_WRN("%s", "      please only use presets that you can trust! Unknown presets may be unsafe\n");
+    }
+
+    if (service.has_value()) {
+        try {
+            service->write_lock(ctx_http, argc, argv);
+        } catch (const std::exception & e) {
+            SRV_ERR("failed to write the service lock file: %s\n", e.what());
+            ctx_http.stop();
+            ctx_http.join();
+            clean_up();
+            return 1;
+        }
     }
 
     ctx_http.join(); // keep the main thread alive
@@ -833,6 +896,7 @@ static int server_run_instance(common_params & params, server_role & role, commo
     });
 
     notify_status(SERVER_MODEL_STATUS_LOADING);
+    llama_kernel_pick_warmup_fork(true);   // fork: picks measured from here to the warm-up decode run before any request
 
     if (!ctx_server.load_model(params)) {
         notify_status(SERVER_MODEL_STATUS_UNLOADED, {{"exit_code", 1}});
@@ -844,6 +908,14 @@ static int server_run_instance(common_params & params, server_role & role, commo
 
     routes.update_meta(ctx_server);
     llama_moe_boot_wait_fork();
+    {   // fork: build the decode graphs of the first request's sizes before the server answers (common_warmup_decode_fork, common.cpp); a draft verifies up to n_max + 1 tokens
+        void common_warmup_decode_fork(llama_context * lctx, int n_max);
+        void common_threads_at_start_fork(llama_context * lctx);
+        if (llama_context * wl = ctx_server.get_llama_context()) {
+            common_warmup_decode_fork(wl, params.speculative.has_dft() ? std::max(1, (int) params.speculative.draft.n_max + 1) : 1);
+            common_threads_at_start_fork(wl);   // after the graphs: the decode thread count on whole tokens, without a card (common.cpp)
+        }
+    }
     ctx_http.is_ready.store(true);
 
     SRV_INF("%s", "model loaded\n");

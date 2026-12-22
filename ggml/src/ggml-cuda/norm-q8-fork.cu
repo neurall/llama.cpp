@@ -3,6 +3,7 @@
 // and the q8_1 blocks into the matvec's reuse slot (q8reuse-fork.h), so the matvecs find it quantized already.
 // The q8_1 blocks match quantize_q8_1 (quantize.cu): d = amax/127, q = round(x/d), ds = (d, d*sum q). Rows past ne0 up to the padding are zeros.
 #include "common.cuh"
+#include "common-reduce.cuh"
 
 // the gated form (gated norm of linear-attention models): y = norm(x)*w*act(g), act sigmoid or silu; g is read at the flat position of y in the gate
 // mul's shape m0 x m1 x m2 (a norm row lies inside one gate row, m0 % ne0 == 0), strides gs1..gs3 in floats

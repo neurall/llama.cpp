@@ -2,15 +2,18 @@
 #include <cstdint>
 
 #include "argmax.cuh"
-#include "common.cuh"
+#include "common-context.cuh"
+#include "common-reduce.cuh"
 #include "sum.cuh"
 
-static __global__ void argmax_f32(const float * __restrict__ x, int32_t * __restrict__ dst, const int64_t ncols) {
+static __global__ void argmax_f32(
+        const float * __restrict__ x, int32_t * __restrict__ dst,
+        const int32_t ncols, const int64_t s00, const int64_t s01) {
     const int64_t row = blockIdx.x;
 
     float maxval = -INFINITY;
     int   argmax = -1;
-    const float * rowx = x + row * ncols;
+    const float * rowx = x + row * s01;
 
     const auto take = [&](const float val, const int col) {
         if (val > maxval || (argmax < 0 && val == maxval)) {
@@ -21,7 +24,7 @@ static __global__ void argmax_f32(const float * __restrict__ x, int32_t * __rest
     // fork: one block reads the whole row, so a vocabulary row (248k logits, 1 MB) was bound by one load in flight per
     // thread: 80 us a call on the decode's critical path. Four 16-byte loads in flight per thread; columns stay in
     // increasing order per thread, so the first maximum still wins.
-    if (ncols % 4 == 0 && (reinterpret_cast<uintptr_t>(rowx) % 16) == 0) {
+    if (s00 == 1 && ncols % 4 == 0 && (reinterpret_cast<uintptr_t>(rowx) % 16) == 0) {   // upstream: rows may be strided (s00 > 1)
         const float4 * rowv = reinterpret_cast<const float4 *>(rowx);
         const int64_t nv = ncols / 4;
         constexpr int unroll = 4;
@@ -45,7 +48,7 @@ static __global__ void argmax_f32(const float * __restrict__ x, int32_t * __rest
         }
     } else {
         for (int32_t col = threadIdx.x; col < ncols; col += blockDim.x) {
-            take(rowx[col], col);
+            take(rowx[col * s00], col);
         }
     }
 
@@ -104,7 +107,8 @@ void ggml_cuda_argmax(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     GGML_ASSERT(src0->type == GGML_TYPE_F32);
     GGML_ASSERT( dst->type == GGML_TYPE_I32);
 
-    GGML_ASSERT(ggml_is_contiguous(src0));
+    GGML_ASSERT(ggml_is_matrix(src0));
+    GGML_ASSERT(ggml_is_contiguous(dst));
 
     const int64_t ne00  = src0->ne[0];
     const int64_t nrows = ggml_nrows(src0);
@@ -116,8 +120,10 @@ void ggml_cuda_argmax(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
     const int64_t num_blocks = nrows;
     const int64_t num_threads = std::min<int64_t>(1024, (ne00 + WARP_SIZE - 1) / WARP_SIZE * WARP_SIZE);
+    GGML_ASSERT(ne00 <= INT32_MAX - num_threads);
     const dim3 blocks_dim(num_threads, 1, 1);
     const dim3 blocks_num(num_blocks, 1, 1);
 
-    argmax_f32<<<blocks_num, blocks_dim, 0, stream>>>(src0_d, dst_d, ne00);
+    argmax_f32<<<blocks_num, blocks_dim, 0, stream>>>(
+        src0_d, dst_d, ne00, src0->nb[0] / sizeof(float), src0->nb[1] / sizeof(float));
 }

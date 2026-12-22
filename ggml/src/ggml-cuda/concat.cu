@@ -1,3 +1,6 @@
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-fastdiv.cuh"
 #include "concat.cuh"
 
 static __global__ void k_concat_copy_u4(const uint4 * __restrict__ src, uint4 * __restrict__ dst, const size_t n) {

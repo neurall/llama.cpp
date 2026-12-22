@@ -276,11 +276,18 @@ template <class S> static int32_t poolx_lend_blocks(const S & sg, size_t need_b)
 // card's pool. The size is what a measure-only reserve of the draft's worst-case graphs needs, on whole blocks (a lend's own rounding), never smaller than before
 // (a graph planned for the old size still fits). 0: the area would take more than half of what the pool lends (the target's graphs and the KV need the rest).
 // Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
-template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable) {
+// fixed: the draft's weights at the area's start (llama_moe_cache_draft_fixed_fork). They were beside the pool before, so the half counts what is left without them.
+template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable, size_t fixed = 0) {
     if (need == 0) { return ap.draft_c; }
     const size_t c = std::max(ap.draft_c, poolx_lend_round(ap, need));
-    return c <= lendable / 2 ? c : 0;
+    return fixed < lendable && c <= fixed + (lendable - fixed) / 2 ? c : 0;
 }
+// what a draft's area holds: for every shape the draft runs, the graph and the CUDA scratch behind it. The biggest graph and the biggest scratch belong to different shapes:
+// NemoChonk Nano, 2026-12-22: 3.3 + 1.7 MiB at 1 row, 2.0 + 5.5 at 4; an area of the graphs alone (4.8) sent the scratch to CUDA's own memory: out of it, HTTP 500
+static inline size_t poolx_draft_need(size_t have, size_t graph, size_t scratch) { return std::max(have, (graph + 255) / 256 * 256 + scratch); }
+// where the lend ends once the draft's area is c: the target's last graph keeps its length and moves behind the area. want_b is the old end, the old area in it:
+// c + want_b counted that area twice, and with 7.5 GB of weights in it a card with room was refused (NemoChonk Flash on one card, 2026-12-21)
+template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) { return c + (ap.want_b > ap.draft_c ? ap.want_b - ap.draft_c : 0); }
 // where the target's graph starts in the pool buffer: behind the draft's area, and behind the dense split's copies too when the graph splits (they sit behind the area)
 static inline size_t poolx_graph_start(size_t draft_c, size_t copies) { return draft_c + copies; }
 // the blocks of a class the lend keeps at a release: what the last graph needed, and never fewer than the draft's area covers (it stays lent while the draft lives)
@@ -333,6 +340,9 @@ template <class PS, class F, class G> static void poolx_zone_take(PS & ps, const
         } else if (o == -2 && blocked) { *blocked = std::min(*blocked, b); }
         ps.owner[b] = tag;
     }
+    // a lend from the start (the draft's area): the release walks up to *blocked, what lies past it never came back. A draft's prompt pass grew the area on a
+    // released pool: 457 blocks (1.05 GiB) stayed lent for the whole answer (NemoChonk Nano at 8 GB, draft-area=0, 2026-12-22)
+    if (tag == -2 && blocked && !take.empty()) { *blocked = std::max(*blocked, take.back() + 1); }
     if (!free_mark.empty()) {
         ps.free.erase(std::remove_if(ps.free.begin(), ps.free.end(), [&](int32_t b) { return free_mark[b] != 0; }), ps.free.end());
     }
@@ -371,6 +381,13 @@ static inline int64_t poolx_room_class(int64_t n_tokens) {
 }
 // the room after CUDA ran out of its own memory: one block more, twice what it had or `hint` (the most its use grew between two looks), whichever is
 // largest, in whole blocks of `step`, never past the tail area (room_max)
+// The tail area at the pool's creation (CUDA's room from the start), in whole blocks of the last class: the kernels the probe measured and the pins still
+// to come, plus at least one whole block. The probe measures the kernels' code; their first use takes a little more (Inkling-2-Mini CUDA1: probe 270 MiB,
+// 80 blocks of 3.39 MiB = 271 MiB, the first 205-token mul_mat_q failed with 1 MiB free and the request failed, 2026-12-15). At most half the class.
+static inline size_t poolx_tail_area_bytes(size_t need, size_t block, size_t class_blocks) {
+    if (need == 0 || block == 0) { return 0; }
+    return std::min<size_t>(class_blocks / 2, need / block + 2) * block;
+}
 static inline size_t poolx_room_grow(size_t room, size_t room_max, size_t step, size_t hint) {
     if (step == 0) { return room; }
     const size_t r = poolx_up(std::max({ room + step, 2 * room, hint }), step);

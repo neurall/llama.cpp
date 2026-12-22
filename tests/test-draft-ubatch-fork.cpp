@@ -24,6 +24,11 @@ int main() {
     CHECK(draft_ubatch_fork(131072, 3072 * MiB, 4096, 192) == 256);
     // the ring never cuts below 64
     CHECK(draft_ubatch_fork(131072, 3072 * MiB, 4096, 1) == 64);
+    // a DFlash/DSpark draft's catch-up rows (no logits): Inkling 2 Mini DSpark, width 2304, 374 MiB: 2048 rows a call against 128 by vocab-wide rows
+    CHECK(draft_ubatch_rows_fork(draft_catchup_row_bytes_fork(2304), 374 * MiB, 16384, 0) == 2048);
+    CHECK(draft_ubatch_fork(196608, 374 * MiB, 16384, 0) == 128);
+    // never above the target's ubatch
+    CHECK(draft_ubatch_rows_fork(draft_catchup_row_bytes_fork(2304), 374 * MiB, 1024, 0) == 1024);
     if (g_fail) { fprintf(stderr, "test-draft-ubatch-fork: %d failed\n", g_fail); return 1; }
     printf("test-draft-ubatch-fork: ok\n");
     return 0;

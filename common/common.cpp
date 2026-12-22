@@ -5,6 +5,7 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
+#include "draft-arch-fork.h"
 
 #include "build-info.h"
 #include "common.h"
@@ -14,6 +15,7 @@
 #include "../src/llama-densecache-fork.h"
 #include "../src/llama-estimate-fork.h"
 #include "../src/llama-place-fork.h"
+#include "../src/llama-featrows-fork.h"   // the default-off features' rows and the planner's bids on them
 #include "../src/llama-hostroom-fork.h"
 #include "cpu-topo-fork.h"
 #include "moe-place-fork.h"
@@ -29,6 +31,7 @@
 #include "spec-depth-fork.h"
 #include "spec-auto-fork.h"
 #include "draft-ubatch-fork.h"
+#include "spec-mtp-fork.h"
 #include "unicode.h"
 
 #include <algorithm>
@@ -1378,6 +1381,8 @@ static std::vector<double> common_model_dense_per_layer(const std::string & path
 // free memory summed over GPUs, of the largest GPU, and the GPU count
 static std::string g_gpu_id;       // the GPUs' names and PCI bus ids, hashed: identifies the hardware (and the slot, so the link) in the placement record
 static std::vector<ggml_backend_dev_t> g_gpu_used;   // the GPUs whose memory the placement counts
+// the expert cache placement of this start, for the draft room check (common_spec_auto, common_spec_draft_room_fork): 0 when no cache runs
+static double g_place_cache_need = 0.0, g_place_vram_free = 0.0, g_place_ring_min = 0.0;
 static bool   g_shared_ram_place = false; // the placement found GPU memory not faster than RAM (common_moe_cache_auto_impl): the weights are not pinned (common_auto_pin)
 static bool   g_gpu_shared_only = false; // every GPU in use shares system RAM (integrated: 780M, Strix Halo): an expert cache would only copy RAM to RAM
 static size_t g_gpu_total_max = 0; // fallback identity when the backend has no PCI id; free VRAM is not used: it moves with every browser tab
@@ -1618,6 +1623,7 @@ static bool spec_types_none(const common_params & params) {
 }
 static std::pair<std::string, std::string> g_spec_auto_key;   // where this start's request times go (empty: no pick made)
 static bool g_spec_auto_picked = false;                        // a draft this start runs because of the pick: common_spec_auto keeps it (no size guess)
+static std::string g_spec_auto_none;                           // the "none" key of this start: a request the picked free draft sat out is recorded there
 std::pair<std::string, std::string> common_spec_auto_key_fork() { return g_spec_auto_key; }
 
 static spec_auto_meta spec_auto_read_meta(const std::string & path) {
@@ -1677,7 +1683,14 @@ void common_spec_auto_pick_fork(common_params & params) {
         types.push_back({ d.dflash ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(d.bytes);
     }
     if (tgt.mtp) { names.push_back("mtp"); paths.push_back(""); types.push_back({ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(0); }   // the target's own MTP layers
-    if (names.size() == 1) { return; }   // only none: no draft, as before
+    // the lookup draft (ngram-mod) is no candidate: it goes in front of whatever is picked, none included, and drafts only while the trigram gate
+    // (common/spec-trigram-fork.h) says it pays, per window of generated tokens; before the gate it lost to no draft on most answers (2026-12-18).
+    // User 2026-12-20: ngram and MTP are picked by the planner when they pay, no forced cells; the server logs the source per token position.
+    if (names.size() == 1) {   // only none: the lookup alone
+        params.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_MOD };
+        LOG_WRN("DECISION spec_auto: none, with the lookup draft behind its gate (no draft file or MTP layers beside the model; --moe spec-auto=0: off)\n");
+        return;
+    }
     const std::string gpus = common_spec_state_key(params).second.substr(6);   // "depth.<GPUs>"
     const std::string sect = "spec-auto " + tp.filename().string();
     std::vector<spec_auto_rec> recs;
@@ -1702,7 +1715,7 @@ void common_spec_auto_pick_fork(common_params & params) {
             const bool ok = i == 0 || spec_auto_room_ok(none_cap, dbytes[i], tgt.n_ctx_train);
             if (i > 0) {
                 char x[200];
-                snprintf(x, sizeof x, "%s%s: %s", room.empty() ? "" : "; ", names[i].c_str(), none_cap.k4 == 0 ? "waits for the start without a draft to measure the KV room" :
+                snprintf(x, sizeof x, "%s%s: %s", room.empty() ? "" : "; ", names[i].c_str(), dbytes[i] == 0 ? "no bytes beside the target: fits" : none_cap.k4 == 0 ? "waits for the start without a draft to measure the KV room" :
                          (std::to_string(none_cap.k4) + " q4_0 tokens without it, " + std::to_string(none_cap.k4 - std::min<uint64_t>(none_cap.k4, spec_auto_room_lost(none_cap, dbytes[i]))) +
                           " with it, f16 holds " + std::to_string(none_cap.f16) + " without it" + (ok ? ": fits" : ": out (a request the cards hold at f16 would not fit at q4_0)")).c_str());
                 room += x;
@@ -1712,12 +1725,16 @@ void common_spec_auto_pick_fork(common_params & params) {
         }
         names = n2; paths = p2; types = t2; recs = r2;
     }
-    const size_t k = spec_auto_pick(names, recs);
+    std::vector<bool> free(names.size());
+    for (size_t i = 0; i < names.size(); ++i) { free[i] = names[i] == "mtp"; }   // the target's own MTP layers: no file beside it
+    const size_t k = spec_auto_pick(names, recs, free);
     g_spec_auto_key = { sect, names[k] + "." + gpus };
     g_spec_auto_picked = names[k] != "none";
-    params.speculative.types = types[k];
+    g_spec_auto_none = free[k] ? "none." + gpus : std::string();
+    params.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_MOD };   // the lookup first, behind its gate; the picked model draft drafts when it does not
+    if (types[k][0] != COMMON_SPECULATIVE_TYPE_NONE) { params.speculative.types.push_back(types[k][0]); }
     if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
-    LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
+    LOG_WRN("DECISION spec_auto: %s, with the lookup draft behind its gate (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
             recs[k].n == 0 ? "never measured on these GPUs: this start measures it" : "the fastest measured", said.c_str(), room.c_str());
 }
 
@@ -1746,24 +1763,68 @@ void common_spec_req_done_fork(bool drafted, uint32_t n_in, uint32_t n_out_asked
             kind == 0 ? "a pace sample" : kind == 1 ? "a winning decision" : kind == -1 ? "a losing decision" : "not judged (no pace yet)", g_spec_req.win.size(), g_spec_req.lose.size());
 }
 
-void common_spec_auto_record_fork(double ms_tok) {
+void common_spec_auto_record_fork(double ms_tok, bool drafted) {
     if (g_spec_auto_key.first.empty() || !(ms_tok > 0)) { return; }
+    // a request without the draft: "none" (this start's own key when it picked none; the none key when the picked draft adds no bytes, else not recorded:
+    // a file draft's weights sit in the pool and the request is not a none measurement)
+    const std::string key = drafted || !g_spec_auto_picked ? g_spec_auto_key.second : g_spec_auto_none;
+    if (key.empty()) { return; }
     char b[64] = {0};
-    spec_auto_rec r = llama_state_get(g_spec_auto_key.first.c_str(), g_spec_auto_key.second.c_str(), b, sizeof b) ? spec_auto_rec_parse(b) : spec_auto_rec{};
+    spec_auto_rec r = llama_state_get(g_spec_auto_key.first.c_str(), key.c_str(), b, sizeof b) ? spec_auto_rec_parse(b) : spec_auto_rec{};
     r = spec_auto_rec_add(r, ms_tok);
-    llama_state_set(g_spec_auto_key.first.c_str(), g_spec_auto_key.second.c_str(), spec_auto_rec_str(r).c_str());
+    llama_state_set(g_spec_auto_key.first.c_str(), key.c_str(), spec_auto_rec_str(r).c_str());
     // the start without a draft: the KV capacity the engine measured at its first prompt (kv-caps, llama-moecache-fork.cpp), the room a draft must leave
-    if (!g_spec_auto_picked) {
+    if (!drafted || !g_spec_auto_picked) {
         const char * c = llama_moe_get_opt("kv-caps");
-        llama_state_set(g_spec_auto_key.first.c_str(), (g_spec_auto_key.second + ".cap").c_str(), c ? c : "nopool");
+        llama_state_set(g_spec_auto_key.first.c_str(), (key + ".cap").c_str(), c ? c : "nopool");
     }
 }
 
 void common_spec_auto(common_params & params) {
     auto & dft = params.speculative.draft;
+    {   // fork: an MTP draft on a model without MTP layers leaves the types here, before the target context (common/spec-mtp-fork.h)
+        auto & ts = params.speculative.types;
+        const bool mtp_asked = std::find(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != ts.end();
+        int64_t nextn = -1;
+        if (mtp_asked && !params.model.path.empty()) {
+            gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+            if (gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp)) {
+                const int64_t ka = gguf_find_key(g, "general.architecture");
+                const int64_t kn = ka >= 0 ? gguf_find_key(g, (std::string(gguf_get_val_str(g, ka)) + ".nextn_predict_layers").c_str()) : -1;
+                nextn = kn < 0 ? 0 : gguf_get_kv_type(g, kn) == GGUF_TYPE_UINT32 ? (int64_t) gguf_get_val_u32(g, kn) : gguf_get_kv_type(g, kn) == GGUF_TYPE_INT32 ? gguf_get_val_i32(g, kn) : -1;   // another type: left to the loader
+                gguf_free(g);
+            }
+        }
+        if (nextn >= 0 && common_spec_mtp_drop_fork(mtp_asked, params.speculative.has_dft(), nextn)) {
+            LOG_WRN("%s: --spec-type draft-mtp: '%s' has no MTP layers and no draft model is given: serving without the MTP draft\n", __func__, params.model.path.c_str());
+            ts.erase(std::remove(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), ts.end());
+            if (ts.empty()) { ts = { COMMON_SPECULATIVE_TYPE_NONE }; }
+        }
+    }
     if (std::none_of(params.speculative.types.begin(), params.speculative.types.end(),
                      [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; })) {
         return;
+    }
+    if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring (common_spec_draft_room_fork)
+        const double d  = (double) common_model_file_size(dft.mparams.path);
+        const double de = (double) common_model_expert_bytes(dft.mparams.path);
+        const int    r  = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min);
+        if (r != SPEC_DRAFT_CARD) {
+            const std::string why = string_format("draft '%s' (%.1f GiB, experts %.1f GiB) does not fit beside the target (%.1f GiB of non-expert weights, KV and "
+                    "compute) and one expert layer's ring (%.2f GiB) in the free VRAM %.1f GiB", dft.mparams.path.c_str(), d / 1073741824.0, de / 1073741824.0,
+                    g_place_cache_need / 1073741824.0, g_place_ring_min / 1073741824.0, g_place_vram_free / 1073741824.0);
+            if (r == SPEC_DRAFT_EXPS_RAM) {
+                LOG_WRN("%s: %s: its experts stay in RAM\n", __func__, why.c_str());
+                auto & tbo = dft.tensor_buft_overrides;   // before the list's {nullptr, nullptr} end, which the loader stops at (arg.cpp adds it only to a list it filled)
+                tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }), llm_ffn_exps_cpu_override());
+                if (tbo.back().pattern != nullptr) { tbo.push_back({nullptr, nullptr}); }
+            } else {
+                LOG_WRN("%s: %s: serving without the draft\n", __func__, why.c_str());
+                params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
+                dft.mparams = {};
+                return;
+            }
+        }
     }
     size_t vram, vram_max;
     int    n_gpu;
@@ -1782,7 +1843,9 @@ void common_spec_auto(common_params & params) {
     // fork: an MTP draft keeps the default cap: the draft then takes the room of the target's bell (common_speculative_impl_draft_mtp) and the server's
     // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2, 2026-11-28)
     if (!dft.n_max_user && !mtp_head) {
-        dft.n_max = ratio <= 1 ? 5 : 2; // bigger than VRAM: 2 measured best (Qwen); --spec-draft-n-max raises it
+        // the size guess picks where the depth tuner starts (n_start), not how deep it may look: a cap of 2 for a model bigger than the VRAM hid
+        // depths 3 and 4 from Inkling 2 Mini with its DSpark draft on 8 GB (W10 12k, 2026-12-14: pinned depth 3 and 4 47.0 o/s, the tuner at 2 44.7)
+        dft.n_max = 5;
     }
     {   // fork: a depth the server's tuner measured on these GPUs before is the start (and a reason to load the draft), not the size guess
         const auto key = common_spec_state_key(params);
@@ -2340,6 +2403,38 @@ static void place_fusions_pick() {
 
 static void common_moe_cache_auto_impl(common_params & params);
 
+// fork: the default-off features at this start (src/llama-featrows-fork.h, src/llama-featbid-fork.h): which are set by hand, and for each of the others
+// what its estimator bid or what the row still waits for. A bid needs this model's and machine's measured token times and an estimator in the row.
+// shortcut: no token times are stored per model and machine yet and no row has an estimator, so a start reports and switches nothing; upgrade with the
+// parts the decode windows and the prompt passes already count (CPU experts' busy share, uploads, waits) and the first estimators.
+// --moe feature-bids=0: no report.
+static void common_features_pick(const common_params & params) {
+    const char * o = llama_moe_get_opt("feature-bids");
+    static bool done = false;   // once a process: a draft's context comes through the auto setup again
+    if (done || (o && atoi(o) == 0)) { return; }
+    done = true;
+    const auto & rows = fb_rows();
+    std::map<std::string, bool> by_hand;
+    for (const auto & f : rows) {
+        const bool env = std::all_of(f.name, f.name + strlen(f.name), [](unsigned char c) { return c == '_' || isdigit(c) || isupper(c); });
+        const char * v = env ? getenv(f.name) : llama_moe_get_opt(f.name);
+        if (v) { by_hand[f.name] = v[0] != '\0' && strcmp(v, "0") != 0 && strcmp(v, "off") != 0; }
+    }
+    fb_facts facts;
+    facts.v["threads"] = common_cpu_get_num_physical_cores();
+    facts.v["cards"]   = (double) g_gpu_used.size();
+    facts.v["slots"]   = std::max(1, params.n_parallel);
+    const auto picks = fb_solve(rows, by_hand, fb_time(), facts, {}, 0.0, llama_moe_live_get("feature_noise"));
+    int n_on = 0, n_hand = 0, n_wait = 0, n_off = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        n_on += picks[i].on && !picks[i].user; n_hand += picks[i].user;
+        n_wait += !picks[i].on && !picks[i].user && (rows[i].cls == FB_BIDS || rows[i].cls == FB_NO_PAIR); n_off += !picks[i].on && !picks[i].user && (rows[i].cls == FB_ALGO_OFF || rows[i].cls == FB_BUG_OFF);
+        LOG_INF("%s: %s %s: %s%s: %s\n", __func__, rows[i].id, rows[i].name, picks[i].on ? "on" : "off", picks[i].params.empty() ? "" : (" (" + picks[i].params + ")").c_str(), picks[i].why.c_str());
+    }
+    decide_fork("features", string_format("%d switched on by a bid, %d set by hand", n_on, n_hand),
+                string_format("%zu default-off switches: %d wait for a measured pair or an estimator, %d stay off (worse by their method, or a bug)", rows.size(), n_wait, n_off));
+}
+
 // --moe sim-vram=MB / sim-ram=MB: every GPU / the RAM reports MB MiB free at start (test runs on a "smaller machine"). Faked since 2026-11-11, nothing held
 // (the held RAM swapped PC1): ggml-backend.cpp takes the gap off every card's free memory and refuses buffers past it (a real hold before: an early fake let
 // allocations go past the card), the RAM readers take sim-ram-held off. Runs before any size is read: the first reading fixes the gap.
@@ -2791,6 +2886,11 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const size_t cache_need   = expert_bytes && model_size > expert_bytes ? model_size - expert_bytes + ((size_t) 3 << 29) + ((size_t) n_gpu << 28) : 0; // + 1.5 GiB + 0.25 GiB per GPU
     // the pool always, also for a model that fits the VRAM (common/moe-place-fork.h); the stock branch below runs a model that fits with --moe off or that the cache cannot hold
     const moe_place place = moe_place_pick(n_gpu, shared_ram, f, cacheable, (double) cache_need, (double) vram_free, model_size + reserve <= vram_free);
+    // the ring floor: one layer of experts in 8 chunks (the most cs_pick tries before wider ones). shortcut: block_count counts dense layers too, so the
+    // floor is low on a model with leading dense layers; a draft that passes here and still starves the ring hits the pool's own assert
+    g_place_cache_need = place.cache ? (double) cache_need : 0.0;
+    g_place_vram_free  = place.cache ? (double) vram_free  : 0.0;
+    g_place_ring_min   = place.cache && n_phys > 0 ? (double) expert_bytes / n_phys / 8.0 : 0.0;
     if (n_gpu == 0 || shared_ram || (!place.cache && model_size + reserve <= vram_free)) {
         COM_DBG("MoE model (%.1f GiB) fits free VRAM (%.1f GiB on %d GPUs), no expert cache\n",
             model_size / 1073741824.0, vram_free / 1073741824.0, n_gpu);
@@ -3211,6 +3311,7 @@ static const std::map<common_decision_type, std::string> COMMON_DECISION_TYPE_NA
     { COMMON_DECISION_TYPE_LFM2_D1_OMNI,   "lfm2-d1-omni"  },
     { COMMON_DECISION_TYPE_GRANITE_SWITCH, "granite-switch"},
     { COMMON_DECISION_TYPE_H2O_LIGHTNING,  "h2o-lightning" },
+    { COMMON_DECISION_TYPE_NEMOTRON_DECISION, "nvidia-nemotron-decision" },
     { COMMON_DECISION_TYPE_MINICPM_OCR_JEV, "openbmb-minicpm-ocr-jev" },
     { COMMON_DECISION_TYPE_LFM3_D1,        "lfm3-d1"       },
     { COMMON_DECISION_TYPE_LFM3_D1_OMNI,   "lfm3-d1-omni"  },
@@ -3277,10 +3378,468 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
     // same key as llama_model_chat_template(model, nullptr)
     info.has_chat_tmpl = gguf_find_key(gguf_ctx.get(), "tokenizer.chat_template") >= 0;
 
+    info.is_enc_dec = gguf_find_key(gguf_ctx.get(), (arch + ".decoder_start_token_id").c_str()) >= 0;
+
     return info;
 }
 
 static bool g_fit_made_ts_fork = false;   // common_fit_made_ts_fork
+
+void common_moe_cache_fit(common_params & params) {
+    if (!params.moe_cache_fit) {
+        return;
+    }
+    // once: a second load with the same params (e.g. the server after a sleep) keeps what was picked
+    params.moe_cache_fit = false;
+
+    if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
+        LOG_WRN("%s: the MoE cache does not support tensor parallelism, nothing is changed\n", __func__);
+        return;
+    }
+
+    constexpr int64_t MiB = 1024*1024;
+    const ggml_log_level log_level = params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR;
+    const std::vector<std::string> paths = params.model.get_paths();
+    const auto & keep = params.moe_cache_fit_keep;
+
+    const bool has_draft = params.speculative.has_dft();
+    const bool spec_mtp  = std::find(params.speculative.types.begin(), params.speculative.types.end(),
+        COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+
+    // the memory that the model and its context need with the current params, without allocating it
+    // mem has one entry per device, then the host
+    struct measurement {
+        std::vector<ggml_backend_dev_t> devs;
+        common_device_memory_data_vec   mem;
+        uint32_t n_expert = 0;
+        // per device: what a draft context needs more if it cannot share the compute buffers of the main context, 0 if mem has it
+        std::vector<int64_t> dft_own;
+    };
+    // a context size that is not given: --fit gives each sequence the context that the model was trained with, see common_fit_params
+    // without --fit the sequences have it together, which is what a context of size 0 is measured with
+    uint32_t n_ctx_fit = 0; // not known before the first measurement
+    auto measure = [&](measurement & m) {
+        uint32_t n_gpu_layers = 0;
+        uint32_t n_skip       = 0;
+        uint32_t n_ctx_train  = 0;
+        try {
+            auto mparams = common_model_params_to_llama(params);
+            auto cparams = common_context_params_to_llama(params);
+            const uint32_t n_streams  = cparams.kv_unified ? 1 : std::max<uint32_t>(1, cparams.n_seq_max);
+            const bool     n_ctx_auto = params.fit_params && cparams.n_ctx == 0 && n_streams > 1;
+            if (n_ctx_auto) {
+                cparams.n_ctx = n_ctx_fit;
+            }
+            m.mem = common_get_device_memory_data(paths, &mparams, &cparams, m.devs, n_gpu_layers, n_skip, n_ctx_train, m.n_expert, log_level);
+            if (n_ctx_auto && n_ctx_fit == 0) {
+                n_ctx_fit     = (uint32_t) std::min<uint64_t>((uint64_t) n_ctx_train*n_streams, UINT32_MAX);
+                cparams.n_ctx = n_ctx_fit;
+                m.mem = common_get_device_memory_data(paths, &mparams, &cparams, m.devs, n_gpu_layers, n_skip, n_ctx_train, m.n_expert, log_level);
+            }
+            m.dft_own.assign(m.devs.size(), 0);
+
+            // a draft model or an MTP context uses the same devices
+            if (has_draft || spec_mtp) {
+                common_params params_dft = common_base_params_to_speculative(params);
+                auto mparams_dft = common_model_params_to_llama(params_dft);
+                auto cparams_dft = common_context_params_to_llama(params_dft);
+                if (spec_mtp) {
+                    cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
+                }
+                cparams_dft.n_rs_seq = 0;
+                cparams_dft.n_ctx    = cparams.n_ctx != 0 ? cparams.n_ctx : n_ctx_train;
+
+                std::vector<ggml_backend_dev_t> devs_dft;
+                uint32_t n_expert_dft = 0;
+                const auto mem_dft = common_get_device_memory_data(params_dft.model.get_paths(), &mparams_dft, &cparams_dft, devs_dft,
+                    n_gpu_layers, n_skip, n_ctx_train, n_expert_dft, log_level);
+                // it allocates its graphs in the compute buffers of the main context if the program pairs the two contexts,
+                // unless the cache keeps experts in them
+                const bool shared = params.speculative.draft.ctx_paired && devs_dft == m.devs &&
+                    m.mem.back().compute_shareable && mem_dft.back().compute_shareable;
+                for (size_t j = 0; j < devs_dft.size(); j++) {
+                    for (size_t i = 0; i < m.devs.size(); i++) {
+                        if (devs_dft[j] == m.devs[i]) {
+                            m.mem[i].model   += has_draft ? mem_dft[j].model : 0; // an MTP context runs on the weights of the main model
+                            m.mem[i].context += mem_dft[j].context;
+                            if (shared) {
+                                m.dft_own[i]     = (int64_t) std::min(m.mem[i].compute, mem_dft[j].compute);
+                                m.mem[i].compute = std::max(m.mem[i].compute, mem_dft[j].compute);
+                            } else {
+                                m.mem[i].compute += mem_dft[j].compute;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (const std::exception & e) {
+            LOG_WRN("%s: failed to measure the memory use: %s\n", __func__, e.what());
+            return false;
+        }
+        return true;
+    };
+
+    auto margin = [&](size_t i) {
+        return (int64_t) params.fit_params_target[std::min(i, params.fit_params_target.size() - 1)];
+    };
+    auto used = [](const common_device_memory_data & d) {
+        return (int64_t) (d.model + d.context + d.compute);
+    };
+    // the host weights that a load reads into the RAM: tensors that are read on demand stay in the mapped file
+    auto host_weights = [](const measurement & m) {
+        return (int64_t) m.mem.back().model - (int64_t) m.mem.back().model_lazy;
+    };
+    // the part of the cache that device i gets, as llama_moe_cache splits its size: by --tensor-split if it is given,
+    // else by the memory that the device has free when the cache is created, after the model and the context
+    auto weight = [&](const measurement & m, size_t i) {
+        if (std::any_of(params.tensor_split, params.tensor_split + m.devs.size(), [](float x) { return x != 0.0f; })) {
+            return (double) std::max(params.tensor_split[i], 0.0f);
+        }
+        return (double) std::max<int64_t>(m.mem[i].free - (int64_t) (m.mem[i].model + m.mem[i].context), 1);
+    };
+    // what device i has left after the margin, and 64 MiB less so that --fit still sees the margin when the free memory moves a little
+    // the free memory of an integrated GPU is the RAM, which the host weights need too
+    // dft_own: a draft context does not share the compute buffers of the main context
+    auto room_dev = [&](const measurement & m, size_t i, bool dft_own = false) {
+        const auto & host = m.mem.back();
+        const int64_t shared = ggml_backend_dev_type(m.devs[i]) == GGML_BACKEND_DEVICE_TYPE_IGPU ? host_weights(m) + (int64_t) (host.context + host.compute) : 0;
+        return m.mem[i].free - used(m.mem[i]) - margin(i) - 64*MiB - shared - (dft_own ? m.dft_own[i] : 0);
+    };
+    // the largest cache that leaves this on every device, an estimate: a size is checked with the cache in place, see fits
+    auto room = [&](const measurement & m, bool dft_own = false) {
+        double sum = 0.0;
+        for (size_t i = 0; i < m.devs.size(); i++) {
+            sum += weight(m, i);
+        }
+        int64_t res = INT64_MAX;
+        for (size_t i = 0; i < m.devs.size(); i++) {
+            const int64_t r = room_dev(m, i, dft_own);
+            if (r <= 0) {
+                return r;
+            }
+            const double w = weight(m, i);
+            if (w > 0.0) {
+                res = std::min(res, (int64_t) std::min((double) r*sum/w, 1e18));
+            }
+        }
+        return res == INT64_MAX ? (int64_t) 0 : res;
+    };
+    // whether a measurement with the cache in place leaves the margin on every device
+    // it has the cache of each device as llama_moe_cache splits it, and the compute buffers of a draft context that cannot share those of the cache
+    auto fits = [&](const measurement & mc) {
+        for (size_t i = 0; i < mc.devs.size(); i++) {
+            if (room_dev(mc, i) < 0) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto & tbo = params.tensor_buft_overrides;
+    const bool   placement_user = !tbo.empty() && tbo[0].pattern != nullptr;
+    const size_t size_user      = params.moe_cache_size;
+
+    // the params as given, if no cache can be set up
+    const int32_t         n_ubatch_user  = params.n_ubatch;
+    const int32_t         n_batch_user   = params.n_batch;
+    const llama_load_mode load_mode_user = params.load_mode;
+    const float           cpu_share_user = params.moe_cache_cpu_share;
+    const int32_t         threads_user[] = { params.cpuparams.n_threads, params.cpuparams_batch.n_threads };
+    auto restore = [&]() {
+        if (!placement_user && !tbo.empty()) {
+            tbo[0] = { nullptr, nullptr };
+        }
+        params.moe_cache_size            = size_user;
+        params.n_ubatch                  = n_ubatch_user;
+        params.n_batch                   = n_batch_user;
+        params.load_mode                 = load_mode_user;
+        params.moe_cache_cpu_share       = cpu_share_user;
+        params.cpuparams.n_threads       = threads_user[0];
+        params.cpuparams_batch.n_threads = threads_user[1];
+    };
+
+    // without the cache first: what the model needs as it is
+    measurement m;
+    params.moe_cache_size = 0;
+    const bool measured = measure(m);
+    params.moe_cache_size = size_user;
+    if (!measured) {
+        return;
+    }
+    if (m.devs.empty() || m.n_expert == 0) {
+        LOG_WRN("%s: %s, nothing is changed\n", __func__, m.devs.empty() ? "no device to offload to" : "the model has no experts");
+        return;
+    }
+    const int64_t host_before = host_weights(m);
+
+    std::string line_placement = "kept as given";
+    if (!placement_user) {
+        bool fits = true;
+        int64_t free_sum = 0;
+        int64_t used_sum = 0;
+        for (size_t i = 0; i < m.devs.size(); i++) {
+            fits      = fits && room_dev(m, i) + 64*MiB >= 0;
+            free_sum += m.mem[i].free;
+            used_sum += used(m.mem[i]);
+        }
+        if (fits && size_user == 0) {
+            LOG_INF("%s: the model fits in the device memory (%" PRId64 " of %" PRId64 " MiB free), no experts are kept in the CPU and the MoE cache is not used\n",
+                __func__, used_sum/MiB, free_sum/MiB);
+            return;
+        }
+
+        // all the experts in the CPU, as -cmoe
+        if (tbo.size() < llama_max_tensor_buft_overrides()) {
+            tbo.resize(llama_max_tensor_buft_overrides(), { nullptr, nullptr });
+        }
+        tbo[0] = llm_ffn_exps_cpu_override();
+        params.moe_cache_size = 0;
+        const bool ok = measure(m);
+        params.moe_cache_size = size_user;
+        if (!ok || (room(m) <= 0 && size_user == 0)) {
+            restore();
+            LOG_WRN("%s: the model does not fit in the device memory without its experts either, nothing is changed\n", __func__);
+            return;
+        }
+        line_placement = string_format("all, as -cmoe (the model needs %" PRId64 " MiB, the devices have %" PRId64 " MiB free)", used_sum/MiB, free_sum/MiB);
+    }
+    const int64_t host_model   = host_weights(m);
+    const int64_t host_experts = placement_user ? host_model : host_model - host_before;
+
+    // ubatch: a prompt uploads the experts that it uses once per ubatch, so larger is faster, and the compute buffers of the devices grow with it
+    // devices that lend their compute buffers to the cache while only small ubatches run (see llama_moe_cache::borrow) lose no cache to them during generation:
+    // there the largest of 8192, 4096, 2048 and 1024 is taken that costs at most half of the room of the cache, and the batch size grows with it if it is not given
+    // on other devices: the batch size (at most 2048) or 1024, when it costs at most a quarter of the room of the cache
+    // a draft context has compute buffers of its own when the cache keeps experts in those of the main context, which is taken as given for the larger ubatches
+    // a preset can set the ubatch and the batch size too
+    static const int32_t n_ubatch_default = common_params().n_ubatch;
+    static const int32_t n_batch_default  = common_params().n_batch;
+    // the ubatches of up to n_lent tokens keep experts in the compute buffers, 0 if a device does not lend its buffer or with more sequences than that
+    uint32_t n_lent = m.devs.empty() ? 0 : UINT32_MAX;
+    for (size_t i = 0; i < m.devs.size(); i++) {
+        n_lent = std::min(n_lent, m.mem[i].moe_borrow_n_tokens);
+    }
+    if ((uint32_t) std::max(params.n_parallel, 1) > n_lent) {
+        n_lent = 0;
+    }
+    // the size of the experts that the cache keeps in the compute buffers during generation with the current params
+    // measured with the cache in place, at the size that it has if a draft context shares the compute buffers: a smaller cache keeps at least as many layers there
+    measurement m_cache; // the last measurement with the cache in place, without one if there is none
+    auto measure_lent = [&](const measurement & m) {
+        m_cache = m;
+        if (n_lent == 0 || params.n_ubatch <= (int32_t) n_lent) {
+            return (int64_t) 0;
+        }
+        const int64_t size = size_user > 0 ? (int64_t) size_user : std::min(room(m) - 8*MiB, host_model);
+        if (size <= 0) {
+            return (int64_t) 0;
+        }
+        params.moe_cache_size = (size_t) size;
+        measurement mc;
+        const bool ok = measure(mc);
+        params.moe_cache_size = size_user;
+        if (!ok) {
+            return (int64_t) 0;
+        }
+        int64_t res = 0;
+        for (size_t i = 0; i < mc.devs.size(); i++) {
+            res += (int64_t) mc.mem[i].moe_borrow;
+        }
+        m_cache = mc;
+        return res;
+    };
+    int64_t lent = -1; // not measured
+    const bool    ubatch_fit = !keep.n_ubatch && params.n_ubatch == n_ubatch_default;
+    const int32_t b_base     = params.n_batch;
+    if (ubatch_fit) {
+        const int32_t ub_base   = params.n_ubatch;
+        if (std::any_of(m.dft_own.begin(), m.dft_own.end(), [](int64_t v) { return v > 0; })) {
+            lent = measure_lent(m);
+        }
+        const int64_t room_base = room(m, lent > 0);
+        // the batch size limits the ubatch, unless it can grow with it
+        const bool    b_free = n_lent > 0 && !keep.n_batch && b_base == n_batch_default;
+        const int32_t ub_max = b_free ? 8192 : n_lent > 0 ? b_base : std::min(b_base, (int32_t) 2048);
+        int32_t ub_prev = 0;
+        for (int32_t ub : { 8192, 4096, 2048, 1024 }) {
+            ub = std::min(ub, ub_max);
+            if (ub == ub_prev || ub <= ub_base || params.n_ubatch != ub_base || (params.n_ctx > 0 && ub > params.n_ctx)) {
+                continue;
+            }
+            ub_prev = ub;
+            params.n_ubatch       = ub;
+            params.n_batch        = std::max(b_base, ub);
+            params.moe_cache_size = 0;
+            measurement m_ub;
+            bool ok = measure(m_ub);
+            params.moe_cache_size = size_user;
+            if (ok && size_user > 0) {
+                // a size that is given: the ubatch has to leave the margin on every device with that cache in place
+                measurement mc_ub;
+                ok = measure(mc_ub) && fits(mc_ub);
+            } else if (ok) {
+                // the size follows the ubatch, it is checked with the cache in place below
+                const int64_t room_ub = room(m_ub, n_lent > 0);
+                ok = room_base - room_ub <= room_base/(n_lent > 0 ? 2 : 4);
+            }
+            if (ok) {
+                m    = m_ub;
+                lent = -1;
+            } else {
+                params.n_ubatch = ub_base;
+                params.n_batch  = b_base;
+            }
+        }
+    }
+    if (lent < 0) {
+        lent = measure_lent(m);
+    }
+
+    // load mode: the lookup within the graph and the fastest uploads need the host experts in pinned memory of the device (CUDA only)
+    bool cuda = true;
+    bool igpu = false;
+    for (ggml_backend_dev_t dev : m.devs) {
+        cuda = cuda && strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "CUDA") == 0;
+        igpu = igpu || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+    }
+    const int64_t ram_avail = (int64_t) llama_get_memory_available();
+    const int64_t ram_need  = host_model + (int64_t) (m.mem.back().context + m.mem.back().compute);
+    std::string line_load = string_format("%s, kept as given", llama_load_mode_name(params.load_mode));
+    if (!keep.load_mode) {
+        if (cuda && !params.no_host && ram_avail > 0 && ram_need + 4096*MiB <= ram_avail) {
+            // without direct I/O the file stays in the page cache and the next load is fast, if the RAM holds it next to the pinned copy
+            params.load_mode = 2*ram_need + 4096*MiB <= ram_avail ? LLAMA_LOAD_MODE_NONE : LLAMA_LOAD_MODE_DIRECT_IO;
+            line_load = string_format("%s (%" PRId64 " MiB of host weights in pinned memory, %" PRId64 " MiB of RAM available)",
+                llama_load_mode_name(params.load_mode), host_model/MiB, ram_avail/MiB);
+        } else {
+            line_load = string_format("%s (%s)", llama_load_mode_name(params.load_mode),
+                !cuda ? "pinned host experts only help the CUDA backend" :
+                params.no_host ? "--no-host" : "the host weights + 4096 MiB do not fit in the available RAM");
+        }
+    }
+    const bool pinned = cuda && !params.no_host && (params.load_mode == LLAMA_LOAD_MODE_NONE ||
+        params.load_mode == LLAMA_LOAD_MODE_MLOCK || params.load_mode == LLAMA_LOAD_MODE_DIRECT_IO);
+
+    // CPU share: not chosen here, it stays 0. Whether the CPU helps with the misses depends on the machine (its RAM against the
+    // link to the device, what the calls of the host cost) and is not measured here: scripts/moe-cache-tune.py measures it
+    // the script is named while the cache holds less than half of the experts: with most of them cached a share only costs
+    // the compute buffers that are lent to the cache hold experts during generation too
+    const int64_t size_first = size_user > 0 ? (int64_t) size_user : std::min(room(m, lent > 0) - 8*MiB, host_model);
+    const double  cached     = host_experts > 0 ? std::min((double) (size_first + lent)/(double) host_experts, 1.0) : 1.0;
+    std::string line_share = string_format("%.2f, kept as given", (double) params.moe_cache_cpu_share);
+    bool tune_hint = false;
+    if (!keep.cpu_share) {
+        // not on an integrated GPU: the device copies the misses within the RAM, faster than the CPU computes them
+        // not with host experts that the RAM cannot hold: the CPU would read them from the file
+        tune_hint  = !igpu && cached < 0.5 && (pinned || (ram_avail > 0 && ram_need <= ram_avail));
+        line_share = string_format("%.2f (not measured on this machine)", (double) params.moe_cache_cpu_share);
+    }
+
+    // threads: the CPU share runs within the graph only if the threads leave 2 CPUs free
+    // decode runs on --threads; --threads-batch only matters for ubatches of 2 to 8 tokens
+    const int32_t n_cpu = (int32_t) std::thread::hardware_concurrency();
+    std::string line_threads = string_format("%d, batch %d (not changed)", params.cpuparams.n_threads, params.cpuparams_batch.n_threads);
+    if (params.moe_cache_cpu_share > 0.0f && pinned && m.devs.size() == 1 && n_cpu > 2) {
+        const int32_t limit = n_cpu - 2;
+        if (params.cpuparams.n_threads > limit && keep.threads) {
+            line_threads = string_format("%d, batch %d (kept as given, fewer than 2 of %d CPUs are free for a CPU share within the graph)",
+                params.cpuparams.n_threads, params.cpuparams_batch.n_threads, n_cpu);
+        } else {
+            bool changed = false;
+            if (params.cpuparams.n_threads > limit) {
+                params.cpuparams.n_threads = limit;
+                changed = true;
+            }
+            if (!keep.threads_batch && params.cpuparams_batch.n_threads > limit) {
+                params.cpuparams_batch.n_threads = limit;
+                changed = true;
+            }
+            line_threads = string_format("%d, batch %d (%s, 2 of %d CPUs stay free for the CPU share within the graph)",
+                params.cpuparams.n_threads, params.cpuparams_batch.n_threads, changed ? "lowered" : "not changed", n_cpu);
+        }
+    }
+
+    // cache size: what the devices have left, checked with the cache in place
+    std::string line_size = string_format("%zu, kept as given", (size_t) (size_user/MiB));
+    if (size_user == 0) {
+        // size_first is 8 MiB under the room: the state of the cache on the device is not part of its size
+        int64_t size = size_first;
+        bool    ok   = false;
+        bool    used_cache = true;
+        for (int i = 0; i < 4 && size > 0 && !ok; i++) {
+            params.moe_cache_size = (size_t) size;
+            measurement mc;
+            if (!measure(mc)) {
+                break;
+            }
+            m_cache = mc;
+            // the device that is short lowers the size by its part of the cache
+            double scale = 1.0;
+            int64_t cache = 0;
+            for (size_t id = 0; id < mc.devs.size(); id++) {
+                const int64_t cache_dev = (int64_t) mc.mem[id].context - (int64_t) m.mem[id].context;
+                const int64_t deficit   = -room_dev(mc, id);
+                cache += cache_dev;
+                if (deficit > 0) {
+                    scale = std::min(scale, cache_dev > deficit ? (double) (cache_dev - deficit)/(double) cache_dev : 0.0);
+                }
+            }
+            used_cache = cache > 0;
+            ok         = used_cache && scale == 1.0;
+            if (!ok) {
+                size = used_cache ? (int64_t) ((double) size*scale) - MiB : 0;
+            }
+        }
+        if (!ok) {
+            restore();
+            LOG_WRN("%s: %s, nothing is changed\n", __func__,
+                used_cache ? "the devices have no room for a MoE cache" : "no layer keeps all of its experts in the CPU");
+            return;
+        }
+        params.moe_cache_size = (size_t) size;
+        if (m.devs.size() == 1) {
+            const auto & d = m.mem[0];
+            line_size = string_format("%" PRId64 " (%" PRId64 " free - %" PRId64 " model - %" PRId64 " context - %" PRId64 " compute - %" PRId64 " margin - 72, at most the %" PRId64 " MiB of host weights)",
+                size/MiB, d.free/MiB, (int64_t) d.model/MiB, (int64_t) d.context/MiB, (int64_t) m_cache.mem[0].compute/MiB, margin(0)/MiB, host_model/MiB);
+        } else {
+            line_size = string_format("%" PRId64 " (what %zu devices have free after the model, the context, the compute buffers and the margins)", size/MiB, m.devs.size());
+        }
+    }
+
+    std::string line_ubatch = string_format("%d, kept as given", params.n_ubatch);
+    if (ubatch_fit) {
+        int64_t compute    = 0;
+        int64_t experts    = 0;
+        bool    dft_shared = false;
+        for (size_t i = 0; i < m_cache.devs.size(); i++) {
+            compute   += (int64_t) m_cache.mem[i].compute;
+            experts   += (int64_t) m_cache.mem[i].moe_borrow;
+            dft_shared = dft_shared || m_cache.dft_own[i] > 0;
+        }
+        line_ubatch = string_format("%d%s (%" PRId64 " MiB of compute buffers on the devices%s%s)", params.n_ubatch,
+            params.n_batch != b_base ? string_format(", with --batch-size %d", params.n_batch).c_str() : "", compute/MiB,
+            dft_shared ? ", shared with the draft context" : "",
+            experts > 0 ? string_format(", the cache keeps %" PRId64 " MiB of experts in them during generation", experts/MiB).c_str() : "");
+    }
+
+    LOG_INF("%s: MoE cache arguments, %" PRId64 " MiB of %s in the CPU:\n", __func__, host_experts/MiB, placement_user ? "weights" : "experts");
+    LOG_INF("%s:   experts in the CPU     : %s\n", __func__, line_placement.c_str());
+    LOG_INF("%s:   --ubatch-size          : %s\n", __func__, line_ubatch.c_str());
+    LOG_INF("%s:   --load-mode            : %s\n", __func__, line_load.c_str());
+    LOG_INF("%s:   --moe-cache-cpu-share  : %s\n", __func__, line_share.c_str());
+    LOG_INF("%s:   --threads              : %s\n", __func__, line_threads.c_str());
+    LOG_INF("%s:   --moe-cache-mib        : %s\n", __func__, line_size.c_str());
+    LOG_INF("%s: same as: %s--moe-cache-mib %zu --moe-cache-cpu-share %.2f -lm %s -t %d -tb %d -ub %d%s\n", __func__, placement_user ? "" : "-cmoe ",
+        (size_t) (params.moe_cache_size/MiB), (double) params.moe_cache_cpu_share, llama_load_mode_name(params.load_mode),
+        params.cpuparams.n_threads, params.cpuparams_batch.n_threads, params.n_ubatch,
+        params.n_batch != n_batch_user ? string_format(" -b %d", params.n_batch).c_str() : "");
+    if (tune_hint) {
+        const double part = host_experts > 0 ? (double) ((int64_t) params.moe_cache_size + std::max<int64_t>(lent, 0))/(double) host_experts : 1.0;
+        LOG_INF("%s: the cache holds %.0f%% of the %s in the CPU: --moe-cache-cpu-share may be faster on this machine, "
+                "scripts/moe-cache-tune.py measures it (see docs/moe-cache.md)\n",
+                __func__, 100.0*std::min(part, 1.0), placement_user ? "weights" : "experts");
+    }
+}
 
 void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams) {
     if (!params.fit_params) {
@@ -3316,10 +3875,11 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     }
 
     const common_fit_extra_model extra = {
-        /*.paths_model  =*/ params_dft.model.get_paths(),
-        /*.mparams      =*/ &mparams_dft,
-        /*.cparams      =*/ &cparams_dft,
-        /*.shares_model =*/ !has_draft, // an MTP context runs on the weights of the main model
+        /*.paths_model    =*/ params_dft.model.get_paths(),
+        /*.mparams        =*/ &mparams_dft,
+        /*.cparams        =*/ &cparams_dft,
+        /*.shares_model   =*/ !has_draft, // an MTP context runs on the weights of the main model
+        /*.shares_compute =*/ params.speculative.draft.ctx_paired,
     };
 
     // --moe kv-tail=1 without -c: the KV memory is not reserved at load (it lives at the tail of the pool or in the arena, grown per request), so the fit must not count it
@@ -3422,9 +3982,25 @@ static bool common_gpus_in_use_fork(const common_params & params) {
 
 common_init_result::common_init_result(common_params & params, bool model_only) :
     pimpl(new impl{}) {
+    // fork (2026-12-18): a draft model (DSpark/DFlash, EAGLE3, Gemma 4 assistant) given as the main model cannot run alone: it reads the target's embeddings
+    // and output. Said once here; before, the fit and the placement retries reported "out of memory" three times.
+    if (!params.model.path.empty()) {
+        gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        if (gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp)) {
+            const int64_t k = gguf_find_key(g, "general.architecture");
+            const std::string arch = k >= 0 ? gguf_get_val_str(g, k) : "";
+            gguf_free(g);
+            if (common_arch_draft_only_fork(arch)) {
+                LOG_ERR("%s: '%s' is a draft model (architecture %s): it runs only beside its target model. Give the target with -m and this file with -md\n",
+                        __func__, params.model.path.c_str(), arch.c_str());
+                return;
+            }
+        }
+    }
     common_refresh_ssd(params);
     common_moe_cache_auto(params);
     common_spec_auto(params);
+    common_features_pick(params);
     // fork: the server sized the target's outputs from the draft cap of its own common_spec_auto call, before the placement picked the cards. This call's
     // state key names the picked cards and can find a stored depth with a deeper cap (Inkling 2 Mini + DSpark, one 3090: max 5 there, 6 here): the draft
     // then offered 6 tokens, the verify call asked 7 outputs of a target built for 6 and failed (NaN logits at token 0, HTTP 500). Raised, never lowered
@@ -3435,16 +4011,18 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         if (params.n_outputs_max > 0)         { params.n_outputs_max         = std::max(params.n_outputs_max, lim.total); }
     }
     // the decode pool holds every CPU this process may run on, and the thread search (llama_context::thread_tune_feed) only lowers the count inside it. It
-    // starts at the computed count (below: the true cores with GPUs, every thread CPU only) or at the count an earlier server stored. Only for a count that
+    // starts at the computed count (below: the true cores) or at the count an earlier server stored. Only for a count that
     // came from the default; the batch count is not changed here.
     if (params.cpuparams.auto_threads && common_autotune_on(params)) {
         params.cpuparams.n_threads = common_cpu_allowed_count_fork();   // every CPU this process may run on: a taskset or container mask cuts it (the physical-core default can exceed it)
         if (!params.threads_batch_set) { params.cpuparams_batch.n_threads = std::min<int32_t>(params.cpuparams_batch.n_threads, params.cpuparams.n_threads); }
     }
+    common_moe_cache_fit(params);
+
     auto mparams = common_model_params_to_llama(params);
     auto cparams = common_context_params_to_llama(params);
     if (params.cpuparams.auto_threads && common_autotune_on(params)) {
-        cparams.n_threads = common_thread_start_fork(common_gpus_in_use_fork(params), common_cpu_physical_count_fork(), params.cpuparams.n_threads);
+        cparams.n_threads = common_thread_start_fork(common_cpu_physical_count_fork(), params.cpuparams.n_threads);
     }
 
     common_fit_apply(params, mparams, cparams);
@@ -3526,7 +4104,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
 
     // 0 is n_batch
     if ((decision_type == COMMON_DECISION_TYPE_LFM3_D1 || decision_type == COMMON_DECISION_TYPE_LFM3_D1_OMNI) && cparams.n_outputs_max != 0) {
-        cparams.n_outputs_max = std::max(cparams.n_outputs_max, (uint32_t) COMMON_DECISION_LFM3_D1_SET_SIZE);
+        cparams.n_outputs_max = std::max(cparams.n_outputs_max, (uint32_t) COMMON_DECISION_LFM3_D1_MAX_OUTPUTS);
     }
 
     if (llama_model_classifier_free_guidance(model)) {
@@ -3702,7 +4280,7 @@ std::vector<llama_adapter_lora_ptr> & common_init_result::lora() {
 
 // only for warmup and probe decodes, fill zeros as dummy input
 static void common_batch_set_zero_state(common_batch & batch, const llama_model * model, std::vector<float> & zeros) {
-    zeros.assign(llama_model_n_embd_out(model), 0.0f);
+    zeros.assign(llama_model_n_embd_nextn(model), 0.0f);
     for (int32_t i = 0; i < batch.size(); ++i) {
         batch.set_embd_state(i, { zeros.data(), 1, zeros.size() });
     }
@@ -3920,6 +4498,66 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
     return res;
 }
 
+// fork: the decode graphs of the sizes the first request will meet, built before the server reports ready (2026-12-14). Request 1 on a fresh server ran 14 graph shapes it
+// had not seen (1, 3, 4, 5, 6 tokens: fuser analysis, scratch plan, stream plan each) and its decode ramped 24 -> 108 o/s while request 2 ran at 133 from the first token
+// (Inkling 2 Mini + dspark: 1394 vs 1608 i/s prompt, 79 vs 113 o/s decode, same hot map, 100% expert hit). The generic warm-up above does not run with kv-tail (the KV record has
+// no memory before the expert pool starts), so the first real decode is the warm-up here: n_max tokens of sizes 1..n_max, one call each, then the KV is cleared. --moe warmup-graphs=0: off.
+void common_warmup_decode_fork(llama_context * lctx, int n_max) {
+    const char * o = llama_moe_get_opt("warmup-graphs");
+    if (o && atoi(o) == 0) { return; }
+    const llama_model * model = llama_get_model(lctx);
+    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model)) { return; }
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    llama_token tok = llama_vocab_bos(vocab);
+    if (tok == LLAMA_TOKEN_NULL) { tok = 0; }
+    const int64_t t0 = ggml_time_us();
+    int done = 0;
+    for (int n = 1; n <= std::max(1, n_max); ++n) {
+        std::vector<llama_token> tmp((size_t) n, tok);
+        common_batch batch = common_batch_get_one(lctx, tmp);
+        std::vector<float> zeros;
+        common_batch_set_zero_state(batch, model, zeros);
+        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { break; }
+        llama_synchronize(lctx);
+        llama_memory_clear(llama_get_memory(lctx), true);
+        ++done;
+    }
+    llama_memory_clear(llama_get_memory(lctx), true);
+    llama_synchronize(lctx);
+    llama_perf_context_reset(lctx);
+    LOG_INF("%s: warmed the decode graphs of 1..%d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), done, (ggml_time_us() - t0) / 1e6);
+}
+
+// fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none
+// inside a request). The context walks its counts on the tokens decoded here (llama_context::thread_tune_feed, src/llama-threadstart-fork.h): single tokens of
+// a pseudo-random stream, so the experts change from token to token and their weights come from RAM as in decode. --moe thr-at-start=0: off.
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat);
+LLAMA_API int  llama_thread_start_left_fork(void);
+LLAMA_API void llama_thread_start_end_fork(void);
+void common_threads_at_start_fork(llama_context * lctx) {
+    const llama_model * model = llama_get_model(lctx);
+    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model) || !llama_thread_start_begin_fork(lctx, common_cpu_physical_count_fork(), common_cpu_topo_get_fork().plateau_threads)) { return; }
+    const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(llama_model_get_vocab(model)));
+    const int64_t t0 = ggml_time_us();
+    uint32_t r = 2463534242u;
+    int n = 0;
+    while (llama_thread_start_left_fork() > 0) {
+        if (llama_memory_seq_pos_max(llama_get_memory(lctx), 0) + 2 >= (llama_pos) llama_n_ctx(lctx)) { llama_memory_clear(llama_get_memory(lctx), true); }   // a small context: from position 0 again
+        r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+        std::vector<llama_token> tmp(1, (llama_token) (r % n_vocab));
+        common_batch batch = common_batch_get_one(lctx, tmp);
+        std::vector<float> zeros;
+        common_batch_set_zero_state(batch, model, zeros);
+        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { llama_thread_start_end_fork(); break; }
+        llama_synchronize(lctx);
+        ++n;
+    }
+    llama_memory_clear(llama_get_memory(lctx), true);
+    llama_synchronize(lctx);
+    llama_perf_context_reset(lctx);
+    LOG_INF("%s: %d warm-up tokens in %.2f s for the decode thread count, before the server is ready\n", __func__, n, (ggml_time_us() - t0) / 1e6);
+}
+
 common_init_result::~common_init_result() {
     // ini-fix (2026-10-22): nothing of the run is recorded for the placement (static rule), and no stale-state guard erases what the cache learned (strikes):
     // the state file is never deleted from the engine
@@ -4057,8 +4695,9 @@ done:
     return res;
 }
 
-// fork: the preheat (user 2026-12-15: "count only used kernels ... we need preheat to find them"): real calls of the shapes the run uses, each twice, before
-// request 1, so their kernels and CUDA graphs load now and the expert pool's tail area for CUDA shrinks to what CUDA then holds (room_area_shrink) instead
+// fork: the preheat (user 2026-12-15: "count only used kernels ... we need preheat to find them"): dry calls of the shapes the run uses before request 1
+// (2026-12-16: the GPU records each graph without running it, the CPU computes nothing, so request 1 finds the state of a run without the preheat; real
+// calls left qni4 12k 37% slower on every later request), so their kernels load now and the expert pool's tail area for CUDA shrinks to what CUDA then holds (room_area_shrink) instead
 // of the startup probe's "every kernel of the build" (W10 Qwen3.8: 961 MiB kept, 38 used). The sizes come from the expert cache (none without its tail area).
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap);   // llama-moecache-fork.cpp (no header edit)
 LLAMA_API void llama_moe_preheat_quiet_fork(bool on);   // llama-moecache-fork.cpp: the calls' token-0 routing is not counted as heat

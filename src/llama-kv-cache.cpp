@@ -1,8 +1,10 @@
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "llama-kv-cache.h"
 #include "llama-fork.h"   // fork API
+#include "llama-kvzone-fork.h"   // KVZ_LEAST_PASS
 #include "ggml-backend-fork.h"   // fork API
 #include "llama-moecache-fork.h"
+#include "../ggml/src/ggml-op-slots-fork.h"   // fork: the cache tags its layer tensors (GGML_FORK_SLOT_KV_ROT)
 #include "llama-kvrot-fork.h"   // fork: who rotates a KV row and who turns it back (tests/test-kvrot-fork.cpp)
 #include <algorithm>
 #include <cstdint>
@@ -67,7 +69,6 @@ static size_t tm_unit_fork(ggml_type t) { return ggml_is_quantized(t) ? std::lcm
 // layers marked in `mask` (in host memory) take no room in the row; 0: the types cannot hold a layer's rows. All layers out: one unit (the record keeps a row)
 bool llama_moe_cache_kv_any_host_fork();   // llama-moecache-fork.cpp: a layer's KV lies in host memory (the RAM tier): its attention may run off the card, on kernels with whole masks
 void llama_moe_cache_mask_tail_fork();     // llama-moecache-fork.cpp: masks cover the pass's own cells: a pass's lend no longer grows with the cells (need_at_cells)
-bool llama_rel_fa_bias_opt_fork();         // llama-graph.cpp: --moe ink-fa-bias=1, a relative bias goes to flash attention as its indexed bias
 const char * moe_opt(const char * key);     // llama-moestate-fork.cpp
 // fork: --moe ring-low=0: the ring as before (a pass's cells in order from cell 0, cells out of the window kept until they are taken again)
 static bool kv_ring_low_fork() {
@@ -602,7 +603,7 @@ llama_kv_cache::llama_kv_cache(
             // (DSA lightning indexer: one head of indexer_head_size; k-pool indexers: the "idx_" cache): its reads are the indexer's own kernels, not the attention.
             reg.type_k      = type_k;
             reg.type_v      = type_v;
-            reg.convertible = !idx_cache;
+            reg.convertible = !idx_cache && model.arch != LLM_ARCH_ERNIE5_5;   // ERNIE 5.5's MLA layers read their K rows unquantized (build_mla_out asserts it)
             reg.gather      = hparams.indexer_top_k > 0;
             reg.rot = [this, ents = r.ents](int32_t lay, bool is_v) -> ggml_tensor * {   // (made by init_rotation, after this)
                 if (!(is_v ? n_rot_v_tier : n_rot_k_tier)) { return nullptr; }
@@ -721,6 +722,7 @@ llama_kv_cache::llama_kv_cache(
 
         bool attn_rot_k =
             !attn_rot_disable &&
+            !g_kv_no_tier_rot_fork &&   // fork: rows its graph keeps plain in every type (DSV4.1 compressed rows) are stored plain: no base rotation either
             n_embd_head_k_all > 0 &&
             ggml_is_quantized(type_k) &&
             hparams.n_embd_head_k() % 64 == 0;
@@ -775,6 +777,9 @@ llama_kv_cache::llama_kv_cache(
 
     LLAMA_LOG_INFO("%s: n_rot_k = %u, n_embd_head_k_all = %d\n", __func__, n_rot_k, n_embd_head_k_all);
     LLAMA_LOG_INFO("%s: n_rot_v = %u, n_embd_head_k_all = %d\n", __func__, n_rot_v, n_embd_head_v_all);
+    // fork: trace at warning level (the server log keeps warnings only), so a run shows whether its K/V rows are stored rotated
+    LLAMA_LOG_WARN("%s: kv rotation: K %s head %u rotation %u tier %u, V %s head %u rotation %u tier %u\n", __func__,
+            ggml_type_name(type_k), hparams.n_embd_head_k(), n_rot_k, n_rot_k_tier, ggml_type_name(type_v), hparams.n_embd_head_v(), n_rot_v, n_rot_v_tier);
 
     // fork: a tbq3_0 block (64 values, ggml-tbq-fork.h) must not span two heads, and its codebook assumes rotated rows (attn_rot needs head % 64 too)
     for (const auto & [tq, head, rot] : { std::tuple<ggml_type, uint32_t, uint32_t>{ type_k, hparams.n_embd_head_k(), n_rot_k },
@@ -1488,7 +1493,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
         const auto & cells = v_cells[seq_to_stream[seq_id]];
         uint32_t csize = kv_tail_cap(cells.size());   // kv-tail: the cells the expert pool can hold (with a floor of experts kept), else all
-        if (kv_tail_on && n_tokens >= 64 && !g_kv_restoring) {   // a prompt ubatch: its pass also needs a prompt graph's lend in front of the KV (llama_moe_cache_kv_tail_cap_n_fork)
+        if (kv_tail_on && n_tokens >= KVZ_LEAST_PASS && !g_kv_restoring) {   // a prompt ubatch (the least prompt pass, llama-kvzone-fork.h): its pass also needs a prompt graph's lend in front of the KV (llama_moe_cache_kv_tail_cap_n_fork)
             csize = (uint32_t) std::min<size_t>(csize, llama_moe_cache_kv_tail_cap_n_fork((void *) this, n_tokens));
         }
 
@@ -1937,10 +1942,17 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
     return std::min(std::max(n_pad_cur, GGML_PAD(n_max, n_pad_cur)), get_size());
 }
 
+// fork: tag a layer tensor with how its rows are stored (the scheduler's rotation trace checks every read and write against it)
+static void kv_tag_rot_fork(ggml_tensor * t, bool base, bool tier, bool is_v) {
+    if (t) { t->op_params[GGML_FORK_SLOT_KV_ROT] = (is_v ? 2 : 0) + (kvrot_stored_rotated(base, tier, ggml_is_quantized(t->type)) ? 2 : 1); }   // op-slot: NONE (a layer tensor; kv-tail: VIEW)
+}
+
 ggml_tensor * llama_kv_cache::get_k(ggml_context * ctx, int32_t il, uint32_t n_kv, const slot_info & sinfo, uint32_t part) const {
     const int32_t ikv = entry_of(il, part);
 
     auto * k = layers[ikv].k;
+
+    kv_tag_rot_fork(k, n_rot_k != 0, n_rot_k_tier != 0, false);
 
     const uint64_t kv_size      = get_size();
     const uint64_t n_embd_k_gqa = k->ne[0];
@@ -1961,6 +1973,8 @@ ggml_tensor * llama_kv_cache::get_v(ggml_context * ctx, int32_t il, uint32_t n_k
     const int32_t ikv = entry_of(il, part);
 
     auto * v = layers[ikv].v;
+
+    kv_tag_rot_fork(v, n_rot_v != 0, n_rot_v_tier != 0, true);
 
     const uint64_t kv_size      = get_size();
     const uint64_t n_embd_v_gqa = v->ne[0];
@@ -2016,6 +2030,8 @@ ggml_tensor * llama_kv_cache::cpy_k(ggml_context * ctx, ggml_tensor * k_cur, ggm
 
     ggml_tensor * k = layers[ikv].k;
 
+    kv_tag_rot_fork(k, n_rot_k != 0, n_rot_k_tier != 0, false);
+
     const int64_t n_embd_head = k_cur->ne[0];
     const int64_t n_head      = k_cur->ne[1];
     const int64_t n_tokens    = k_cur->ne[2];
@@ -2050,6 +2066,8 @@ ggml_tensor * llama_kv_cache::cpy_v(ggml_context * ctx, ggml_tensor * v_cur, ggm
     const int32_t ikv = entry_of(il, part);
 
     auto * v = layers[ikv].v;
+
+    kv_tag_rot_fork(v, n_rot_v != 0, n_rot_v_tier != 0, true);
 
     const int64_t n_embd_head = v_cur->ne[0];
     const int64_t n_head      = v_cur->ne[1];
@@ -2555,7 +2573,7 @@ uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) cons
     static const bool on = [] { const char * e = llama_moe_get_opt("mask-tail"); return !e || atoi(e) != 0; }();
     if (!on || !kv_tail_on || kv_rev || v_cells.size() != 1 || n_seq_max != 1 || swa_type != LLAMA_SWA_TYPE_NONE ||
             hparams.f_max_alibi_bias != 0.0f || hparams.indexer_top_k > 0 || hparams.indexer_head_size > 0 || llama_moe_cache_kv_any_host_fork() ||
-            !llama_kq_mask_trim_ok_fork(hparams.n_relative_extent > 0, llama_rel_fa_bias_opt_fork())) {
+            !llama_kq_mask_trim_ok_fork(hparams.n_relative_extent > 0, true /* kv-tail runs with flash attention only, so a relative bias is the indexed one */)) {
         return 0;
     }
     if (sinfo.idxs.empty() || sinfo.idxs[0].empty()) {
@@ -2571,7 +2589,8 @@ uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) cons
     // with several positions per token (M-RoPE) the tokens of one image share a position, and the mask of a tie depends on the token: the mask starts before them
     while (first > 0 && cells.pos_get(first - 1) >= p_min) { --first; }
     uint32_t k0 = first / 256 * 256;
-    if (sinfo.idxs[0].size() == 1) { k0 = llama_kv_decode_k0_fork(k0, n_kv, llama_kv_decode_pad_get_fork()); }   // one start for as long as the decode graph keeps its cells
+    // one start for as long as the decode graph keeps its cells (a one-token pass, and the few tokens of a draft window's verify call)
+    if (llama_kv_decode_sized_fork((uint32_t) sinfo.idxs[0].size())) { k0 = llama_kv_decode_k0_n_fork(k0, n_kv, llama_kv_decode_pad_get_fork(), (uint32_t) sinfo.idxs[0].size()); }
     if (k0 == 0 || k0 >= n_kv) {
         return 0;
     }
@@ -3167,6 +3186,13 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
     }
 
     io.write(&n_stream, sizeof(n_stream));
+
+    if (io.layout_only()) {
+        io.write(&n_swa, sizeof(n_swa));
+        io.write(&swa_type, sizeof(swa_type));
+        state_write_data(io, { 0, {} });
+        return;
+    }
 
     for (uint32_t s = 0; s < n_stream; ++s) {
         cell_ranges_t cr { s, {} };
@@ -4055,7 +4081,8 @@ const llama_ubatch & llama_kv_cache_context::get_ubatch() const {
 uint32_t llama_kv_cache_context::get_n_kv() const {
     // fork: a one-token pass reads further cells while the cache backs them, so its graph lasts for more tokens (llama-kvpad-fork.h). Worked out at every
     // use, not kept from apply(): the pass's lend may move the zone before its graph is built, and the graph must read what the zone backs then.
-    if (i_cur >= ubatches.size() || ubatches[i_cur].n_tokens != 1) { return n_kv; }
+    // (a decode-sized call: one token, or the few of a draft window's verify call, llama_kv_decode_sized_fork)
+    if (i_cur >= ubatches.size() || !llama_kv_decode_sized_fork(ubatches[i_cur].n_tokens)) { return n_kv; }
     return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv));
 }
 

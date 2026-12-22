@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <map>
+#include <set>
 #include <cstdlib>
 #include <random>
 #include <string>
@@ -200,6 +202,44 @@ static void test_capacity_and_host() {
     }
     report("host buffer: inside the budget, at most the context, all arrays fit it", bad == 0, first);
     report("a budget below the padding slack holds no cells", kvx_host_cells(100, 10, 50, 1000) == 0);
+
+    // never the whole context: Llama 4 Scout (10485760 cells, 2026-12-19) pinned 67.5 GB for a 1085-cell request; the old rule sized by cmax alone
+    const size_t ctx = 10485760, need = 1085, r_all = 3456, n_seg = 96, budget = (size_t) 110 << 30;
+    const size_t old_hc = kvx_host_cells(budget, n_seg, r_all, ctx);
+    const size_t new_hc = kvx_host_cells(budget, n_seg, r_all, std::min(ctx, kvx_host_grow(need)));
+    report("host buffer: sized by the cells needed, not the context (old rule held the whole budget)", new_hc >= need && new_hc <= 4096 && old_hc > 100000,
+            fmt("new %zu, old %zu cells", new_hc, old_hc));
+    bool grow_ok = true;
+    for (size_t n : { (size_t) 1, (size_t) 4096, (size_t) 4097, (size_t) 100000, (size_t) 10485760 }) {
+        const size_t g = kvx_host_grow(n);
+        grow_ok = grow_ok && g >= n && g >= 4096 && (g <= 4096 || g < 2 * n);
+    }
+    report("host buffer growth: holds the request, at least 4096, under 2x past it", grow_ok);
+    report("size alarm: the old 67.5 GB buffer for 1085 cells rings", size_unreasonable(kvx_host_size(old_hc, r_all, n_seg), kvx_host_size(need, r_all, n_seg), budget));
+    report("size alarm: the new buffer does not ring", !size_unreasonable(kvx_host_size(new_hc, r_all, n_seg), kvx_host_size(need, r_all, n_seg), budget));
+    report("size alarm: a graph bigger than its card rings", size_unreasonable((size_t) 28 << 30, (size_t) 28 << 30, (size_t) 24 << 30));
+    {   // Llama 4 under the pipeline: the line through the 512- and 1024-token probes rules out the 16384-token probe before it is asked for
+        const size_t MiB = (size_t) 1 << 20, card = 24118 * MiB;
+        const double p16k = probe_predict_fork(512, 14000 * MiB, 1024, 15900 * MiB, 16384);
+        report("probe line: 16384 tokens predicted above a 24 GB card (skipped, no SIZE ALARM)", p16k > (double) card);
+        report("probe line: 1536 tokens predicted inside the card (probed)", probe_predict_fork(512, 14000 * MiB, 1024, 15900 * MiB, 1536) < (double) card);
+        report("probe line: a falling line stays flat", probe_predict_fork(512, 9000 * MiB, 1024, 8000 * MiB, 16384) == (double) (8000 * MiB));
+    }
+    {   // Llama 4: the pipeline's start-up estimate of 64.5 GB at 16384 tokens must not survive the retry without it; a graph that ran stays
+        std::map<int32_t, size_t> tok { { 512, (size_t) 28 << 30 }, { 16384, (size_t) 64 << 30 }, { 2048, (size_t) 300 << 20 } };
+        std::map<int32_t, size_t> cells { { 512, 2048 }, { 16384, 2048 }, { 2048, 1024 } };
+        std::set<int32_t> est { 512, 16384 };
+        auto keep_max = [&](int32_t n, size_t b) { size_t & v = tok[n]; v = std::max(v, b); };
+        auto old_tok = tok; auto old_est = est;
+        keep_max(16384, (size_t) 4242 << 20);   // the old rule: the re-measured smaller graph cannot replace the stale one
+        report("old rule: the stale 64 GB estimate stays after the retry", tok[16384] == ((size_t) 64 << 30));
+        tok = old_tok; est = old_est;
+        const size_t n = need_drop_estimates(tok, cells, est);
+        keep_max(16384, (size_t) 4242 << 20);
+        report("retry: both estimates dropped", n == 2 && est.empty() && !cells.count(512));
+        report("retry: the re-measured graph stands", tok[16384] == ((size_t) 4242 << 20) && !tok.count(512));
+        report("retry: a graph that ran is kept", tok[2048] == ((size_t) 300 << 20) && cells[2048] == 1024);
+    }
 }
 
 // the tier beside a prompt pass of the wanted size: quant tiers before the passes shrink, RAM last
@@ -459,6 +499,14 @@ int main(int argc, char ** argv) {
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
+    }
+    {   // kvx_miss_us: 1 MB at the CPU's measured 8 GB/s, not at the link's 13.4; the link when the CPU computes no miss; the drive when it is slower
+        if (std::fabs(kvx_miss_us(1e6, 13.4, 8.0, 0.0, 3.0) - 125.0) > 1e-9 || std::fabs(kvx_miss_us(1e6, 10.0, 0.0, 0.0, 3.0) - 100.0) > 1e-9 ||
+            std::fabs(kvx_miss_us(1e6, 13.4, 8.0, 1e6, 2.0) - 500.0) > 1e-9) { printf("FAIL kvx_miss_us\n"); return 1; }
+    }
+    {   // kvx_fill_ms: room for two blocks takes the two hottest missing experts, a block that does not fit ends it, no room saves nothing
+        std::vector<kvx_blk> b = { { 0.1, 100, 10 }, { 0.5, 100, 10 }, { 0.3, 100, 10 } };   // a miss: 1 ms
+        if (std::fabs(kvx_fill_ms(b, 250) - 0.8) > 1e-9 || kvx_fill_ms(b, 50) != 0.0 || std::fabs(kvx_fill_ms(b, 1e9) - 0.9) > 1e-9) { printf("FAIL kvx_fill_ms\n"); return 1; }
     }
     printf("All tests passed (seed %lu, %ld iterations)\n", g_seed, g_iters);
     return 0;

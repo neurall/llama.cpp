@@ -1,5 +1,6 @@
 // Unit tests of the prompt planner's strategy estimators (src/llama-estimate-fork.h): each strategy's time from hand-made metrics. CPU only, no model.
 #include "../src/llama-estimate-fork.h"
+#include "../src/llama-threadstart-fork.h"
 #include "../src/llama-place-fork.h"
 #include "../src/llama-passplan-fork.h"
 #include "../src/llama-pipe-fork.h"
@@ -16,6 +17,25 @@
 static int g_fail = 0;
 static void near(const char * what, double got, double want) {
     if (std::fabs(got - want) > 1e-6 * std::max(1.0, std::fabs(want))) { printf("FAIL %s: got %.6f, want %.6f\n", what, got, want); g_fail++; }
+}
+
+// One server's thread search before its first request (src/llama-threadstart-fork.h): a token costs ms(n) on n threads; while the threads of a higher count before
+// still spin (spin_ms after the change), a token costs `beside` times that; on all the threads `spike_p` of the tokens take `spike_ms` more.
+struct start_run { int count = 0, tokens = 0; double ms = 0.0; };
+template <typename F> static start_run run_start(int sat, int cores, int all, F ms, double spike_p, double spike_ms, double spin_ms, double beside, double sd, unsigned seed) {
+    std::mt19937 rng(seed); std::normal_distribution<double> g(0.0, 1.0); std::uniform_real_distribution<double> u01(0.0, 1.0);
+    thread_ladder lad; lad.start(thread_start_counts(sat, cores, all));
+    start_run r; int cur = 0; double spin_left = 0.0;
+    while (!lad.done() && r.tokens < 100000) {
+        const int n = lad.now();
+        if (n < cur) { spin_left = spin_ms; } else if (n > cur) { spin_left = 0.0; }
+        cur = n;
+        const double t = ms(n) * (spin_left > 0.0 ? beside : 1.0) * (1.0 + sd * g(rng)) + (n == all && u01(rng) < spike_p ? spike_ms : 0.0);
+        spin_left -= t; r.ms += t; r.tokens++;
+        lad.feed(1000.0 * t);
+    }
+    r.count = lad.best();
+    return r;
 }
 
 int main() {
@@ -519,10 +539,9 @@ int main() {
 
     {   // the decode thread search's start (common_thread_start_fork, user 2026-11-18): with GPUs the true cores (PC1 CUDA: 32 of 64 threads within 1% of the best,
         // 64 22-30% slower), CPU only every thread the process may use; under run.py simjoe (one chiplet: 8 cores, 16 CPUs) the same rule on the mask
-        check("thread start: GPUs start on the true cores", common_thread_start_fork(true, 32, 64) == 32);
-        check("thread start: CPU only starts on every thread", common_thread_start_fork(false, 32, 64) == 64);
-        check("thread start: a masked process counts its own cores", common_thread_start_fork(true, 8, 16) == 8 && common_thread_start_fork(false, 8, 16) == 16);
-        check("thread start: no core count found keeps every thread", common_thread_start_fork(true, 0, 64) == 64);
+        check("thread start: the true cores, with and without a card", common_thread_start_fork(32, 64) == 32);
+        check("thread start: a masked process counts its own cores", common_thread_start_fork(8, 16) == 8 && common_thread_start_fork(16, 16) == 16);
+        check("thread start: no core count found keeps every thread", common_thread_start_fork(0, 64) == 64);
     }
 
     {   // a model that fits one card runs on it (Inkling 2 Mini UD-IQ4_XS 14.6 GiB, two 3090s, 12k chat prompt 2026-11-23: two cards by layers 1074 i/s
@@ -804,6 +823,10 @@ int main() {
         check("--moe draft-pipe=0: off", !llama_pipe_ctx_on(true, true, 0));
         q = p; q.opt = 0;
         check("--moe pipe-stock=0: off", !llama_pipe_on(q));
+        q = p; q.shared_bufs = true;
+        check("a draft shares the compute buffers: off (the scheduler may not be replaced)", !llama_pipe_on(q));
+        q.opt = 1;
+        check("a draft shares the compute buffers: off even with --moe pipe-stock=1", !llama_pipe_on(q));
         q = p; q.opt = 1; q.at_home = 0; q.cards_short = 1;
         check("--moe pipe-stock=1: on whatever the cache holds", llama_pipe_on(q));
         q = p; q.stock_ok = false; q.opt = 1;
@@ -839,6 +862,57 @@ int main() {
         check("eviction: half of the evicted are needed again", estimate_eviction_cost(100.0, 0.0, 0.5, 2.0) == 100.0);
         check("eviction: no reuse measured, no cost", estimate_eviction_cost(100.0, 0.0, 0.0, 2.0) == 0.0);
         check("eviction: a reuse above 1 counts as 1", estimate_eviction_cost(10.0, 0.0, 3.0, 1.0) == 10.0);
+    }
+    {   // the lookup tables' A/B inside decode (kernel_ab): tokens of 10 ms rising with the context, +-1% noise; tables 7% slower a token (the OLMoE iq1_s
+        // finding) end on the dots as lost, 7% quicker stay, no difference ends on the dots as undecided (not as lost), no table rows: nothing starts
+        auto run = [](double tables, bool rows, int n, int * used) {
+            kernel_ab ab; uint32_t r = 2463534242u; int i = 0;
+            for (; i < n && (ab.verdict == 0); ++i) {
+                if (i % 100 == 0) { ab.resume(); }   // answers of 100 tokens
+                const bool d = ab.dots();
+                r ^= r << 13; r ^= r >> 17; r ^= r << 5;
+                const double t = 10000.0 * (1.0 + 0.0005 * i) * (d ? 1.0 : tables) * (1.0 + 0.01 * ((double) (r % 2001u) / 1000.0 - 1.0));
+                ab.feed(t, d || !rows ? 0 : 4096);
+            }
+            *used = i;
+            return ab;
+        };
+        int n = 0;
+        kernel_ab a = run(1.07, true, 400, &n);
+        check("kernel A/B: tables 7% slower a token: the dots, as lost, within 20 tokens", a.verdict == -1 && a.dots() && n <= 20);
+        a = run(0.93, true, 400, &n);
+        check("kernel A/B: tables 7% quicker a token: they stay, within 20 tokens", a.verdict == 1 && !a.dots() && n <= 20);
+        a = run(1.0, true, 400, &n);
+        check("kernel A/B: no difference: the dots as undecided, not as lost", a.verdict == -2 && a.dots());
+        a = run(1.07, false, 400, &n);
+        check("kernel A/B: no rows from tables: nothing starts, the pick stays", a.verdict == 0 && !a.dots() && !a.sampling());
+        kernel_ab v; v.feed(1.0, 1); v.abort();
+        check("kernel A/B: voided samples: the pick's arm until tables run again", !v.dots() && !v.sampling());
+    }
+    {   // the thread search before the first request (thread_ladder)
+        auto check = [](const char * what, bool ok) { if (!ok) { printf("FAIL %s\n", what); g_fail++; } };
+        check("thread start: PC1 visits 32, 48, 64 and the 24 that saturate the RAM", thread_start_counts(24, 32, 64) == std::vector<int>({ 32, 48, 64, 24 }));
+        check("thread start: 8 cores, 16 threads, RAM saturated by 2", thread_start_counts(2, 8, 16) == std::vector<int>({ 8, 12, 16, 2 }));
+        check("thread start: no SMT, no probe: the cores and three quarters", thread_start_counts(0, 8, 8) == std::vector<int>({ 8, 6 }));
+        check("thread start: one thread has nothing to compare", thread_start_counts(1, 1, 1).size() == 1 && run_start(1, 1, 1, [](int) { return 10.0; }, 0, 0, 0, 1, 0, 1).tokens == 0);
+        // PC1 OLMoE IQ2_XXS without a card, 2026-12-21: 32 threads 8.04 ms a token in answers, 48 9.2, 64 10.07 with spikes, 24 9.6; 32 read 10.45 while the
+        // 16 threads that 48 had more still spun (KMP_BLOCKTIME 200 ms): 1.3 x
+        const auto olmoe = [](int n) { return n >= 64 ? 10.07 : n >= 48 ? 9.2 : n >= 32 ? 8.04 : 9.6; };
+        int right = 0; double worst = 0.0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { const start_run r = run_start(24, 32, 64, olmoe, 0.125, 20.0, 200.0, 1.3, 0.03, seed); right += r.count == 32; worst = std::max(worst, r.ms); }
+        check("thread start: OLMoE IQ2_XXS with spinning threads beside: 32 threads in 200 of 200 starts, under 3.5 s", right == 200 && worst < 3500.0);
+        const auto smt = [](int n) { return 320.0 / (std::min(n, 32) + 0.25 * std::max(0, n - 32)); };   // compute-bound: 64 threads 8.0 ms, 32 threads 10.0
+        int kept = 0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { kept += run_start(24, 32, 64, smt, 0.0, 0.0, 200.0, 1.3, 0.03, seed).count == 64; }
+        check("thread start: 64 threads 20% quicker than 32 on a quiet machine: every thread in 190 of 200 starts or more", kept >= 190);
+        const auto small = [](int n) { return n >= 16 ? 30.0 : n >= 12 ? 27.0 : n >= 8 ? 24.0 : 40.0; };   // 8 cores, 16 threads
+        int at8 = 0;
+        for (unsigned seed = 1; seed <= 200; ++seed) { at8 += run_start(2, 8, 16, small, 0.125, 20.0, 200.0, 1.3, 0.03, seed).count == 8; }
+        check("thread start: 16 threads on 8 cores, 8 threads quickest: 8 in 190 of 200 starts or more", at8 >= 190);
+        const start_run slow = run_start(24, 32, 64, [](int n) { return n == 32 ? 1000.0 : 1100.0; }, 0.0, 0.0, 200.0, 1.3, 0.01, 1);
+        check("thread start: a token a second: 3 tokens a visit, 23 at most", slow.count == 32 && slow.tokens <= 23);
+        thread_ladder cut; cut.start({ 32, 48 });
+        check("thread start: no visit finished: the computed start", cut.best() == 32);
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;

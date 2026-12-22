@@ -187,6 +187,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-pool-fork.cpp)
     llama_build_and_test(test-spec-types-fork.cpp)   # draft auto-pick: an mmproj beside the model has no block_count (common/speculative.cpp)
     llama_build_and_test(test-kfile-neutral-fork.cpp)   # kernel names: a Windows host library matches the Linux kernel files (ggml-cuda/kfile-neutral-fork.h)
+    llama_build_and_test(test-draft-arch-fork.cpp)   # a draft model given with -m: one clear error, not out of memory (common/draft-arch-fork.h)
+    llama_build_and_test(test-spec-mtp-fork.cpp)     # an asked MTP draft on a model without MTP layers leaves the types before the target context (common/spec-mtp-fork.h)
     llama_build_and_test(test-splithead-fork.cpp)   # a split named by its cut node, not by its first node after a reorder (2026-12-17 NaN class)
     llama_build_and_test(test-poolv2-fork.cpp)    # pool v2: one byte heap in heat order, no size classes (src/llama-poolv2-fork.h); --sim replays recorded heat
     llama_build_and_test(test-mapsync-fork.cpp)   # pool v2: expert-table entries to the card through a mapped ring (src/llama-mapsync-fork.h)
@@ -202,6 +204,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-draft-ubatch-fork.cpp)   # the draft context's ubatch, shared by the runtime and fit (common/draft-ubatch-fork.h), no GPU
     llama_build_and_test(test-vk-staging-split-fork.cpp) # Vulkan host copies land in a staging buffer of at most 32 MiB (ggml/src/ggml-vulkan/vk-staging-split-fork.h), no GPU
     llama_build_and_test(test-rows-copy-fork.cpp)       # the CUDA rows copy pitch of a single-row view (ggml/src/ggml-cuda/rows-copy-fork.h), no GPU
+    llama_build_and_test(test-chunk-ramp-fork.cpp)      # the first CUDA-graph chunks of a graph are short: the card starts sooner (ggml/src/ggml-cuda/chunk-ramp-fork.h), no GPU
     llama_build_and_test(test-fuse-deps-fork.cpp)       # fork fusions that read inputs of skipped nodes: what graph_optimize keeps alive (ggml/src/ggml-cuda/mix-match-fork.h), no GPU
     llama_build_and_test(test-opoffload-fork.cpp)       # op offload off when the graph's fixed part does not fit, the micro-batch without it (src/llama-opoffload-fork.h), no GPU
     llama_build_and_test(test-fa-set-fork.cpp)          # the flash-attention instances a run can call, for CUDA's tail area (ggml/src/ggml-cuda/fa-set-fork.h), no GPU
@@ -209,12 +212,17 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-hotship-fork.cpp)         # where the shipped hot map is read: beside the program, or --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h), no GPU
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
     llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
+    llama_build_and_test(test-spec-trigram-fork.cpp)    # the lookup draft on/off: right guesses from the trigram before each generated token vs the spec path cost (common/spec-trigram-fork.h), no GPU
     llama_build_and_test(test-spec-nprev-fork.cpp)     # the nprev lookup draft (common/spec-nprev-fork.h) against a search of the whole history, no GPU
     if (NOT GGML_BACKEND_DL)   # it computes a graph with the CPU backend directly (ggml_graph_compute_with_ctx): not linkable when the CPU backends load at run time
     llama_build_and_test(test-msa-gather-fork.cpp)       # the MSA decode gather reads cells by their own stride (src/llama-msa-gather-fork.h), CPU only
     endif()
     llama_build_and_test(test-spec-auto-fork.cpp)       # the draft a start uses: draft files beside the target and the measured pick (common/spec-auto-fork.h), no GPU
+    llama_build_and_test(test-dsv41-prune-fork.cpp)     # DeepSeek 4.1 prompt pruning: which passes stop after the last KV-source layer (src/llama-dsv41-prune-fork.h), no GPU
     llama_build_and_test(test-park-fork.cpp)            # target park start rule: no call of a run without a draft starts it (src/llama-park-fork.h), no GPU
+    llama_build_and_test(test-sched-reuse-fork.cpp)     # a re-reserve keeps the scheduler and its pinned buffers when its shape holds (src/llama-schedreuse-fork.h), no GPU
+    llama_build_and_test(test-sched-grow-fork.cpp)      # the scheduler table grows in place with its entries (ggml-backend.cpp set_graph_size), CPU only
+    llama_build_and_test(test-fa-tiled-quant-fork.cpp)  # CPU flash attention over a quantized cache: tiled path against the vec path (ggml-cpu/ops.cpp), CPU only
     llama_build_and_test(test-kvrot-fork.cpp)           # KV conversion round trip over every cache kind (src/llama-kvrot-fork.h), no GPU
     llama_build_and_test(test-run2d-fork.cpp)           # 2D copy runs: pitch at least the width (bug-log 28, class strided-copy), no GPU
     llama_build_and_test(test-xstage-piece-fork.cpp)    # cross-card staging piece within the RAM over the floor (bug-log #470), no GPU
@@ -233,6 +241,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-moetopic-fork.cpp)
     llama_build_and_test(test-pass-fork.cpp)
     llama_build_and_test(test-nextnrows-fork.cpp)
+    llama_build_and_test(test-spec-cum-fork.cpp)   # the cumulative draft-length rule (common/spec-cum-fork.h), no GPU
     llama_build_and_test(test-layermajor-fork.cpp)   # the layer-major prompt plan: groups, chunks, time against the passes (src/llama-layermajor-fork.h), no GPU
     llama_build_and_test(test-lmhalf-fork.cpp)   # layer-major half dense: which matrices split in row halves, the slots (src/llama-lmhalf-fork.h), no GPU
     llama_build_and_test(test-read-fork.cpp)   # the read wrapper's several drives (--multissd): holders, issue order as a schedule, no I/O
@@ -242,6 +251,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-split-fork.cpp)
     llama_build_and_test(test-layerinp-fork.cpp)   # the layer-input buffer's touched rows the RAM pool is asked for (src/llama-layerinp-fork.h), no GPU
     llama_build_and_test(test-rls-fork.cpp)   # the planner's estimator (src/llama-rls-fork.h)
+    llama_build_and_test(test-featbid-fork.cpp)   # the planner's feature bids (src/llama-featbid-fork.h)
     llama_build_and_test(test-bugreplay-fork.cpp)   # the known bad splits, passes and paths of fork/docs/bug-log.md replayed (a known failure stays printed), no GPU
     llama_build_and_test(test-planner-replay-fork.cpp)   # the planner's replay gate (built-in GLM 12k medians; fork/planner_events.py for the logs)
     llama_build_and_test(test-planner-ppdi-fork.cpp)     # the planner replay on the live decision code: PPDI records of every known model (tools/planner_fixtures.py)
@@ -259,6 +269,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
         llama_build_and_test(test-slab-fork.cpp)       # the slabs of the pool heap: per-thread pages, foreign frees, adoption, class table at compile time (ggml/src/ggml-slab-fork.h)
     endif()
     llama_build_and_test(test-idring-fork.cpp)          # the MoE cache window of expert ids: counts equal a plain window through wraparound, changes, reset (src/llama-idring-fork.h)
+    llama_build_and_test(test-ring-wide-fork.cpp)       # the ring reserve on ds at 8 GB: no cut of 1..8 chunks fits, 12 and 16 do (cs_cand_wide, src/llama-passplan-fork.h ppx_ring_floor)
     llama_build_and_test(test-kvborder-fork.cpp)        # --moe kv-border: a KV row changed outside its graph's cells, between graphs, a dirty pad row (src/llama-kvborder-fork.h)
     llama_build_and_test(test-outside-hooks-fork.cpp)    # its hooks in a real process: mmap, partial munmap, mremap, memfd, driver notes, asked-first (ggml-malloc-track-fork.cpp)
     llama_build_and_test(test-fence-ledger-fork.cpp)     # the fence ledger: a graph waits for another scheduler's last graph on bytes they share (ggml/src/ggml-fence-ledger-fork.h), no GPU
@@ -267,6 +278,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-bellwait-fork.cpp)         # the host's wait for a bell ends when the graph's launch failed, each node waits for its own ring (src/llama-bellwait-fork.h), no GPU
     llama_build_and_test(test-relaxed-fork.cpp)          # statistics read without their writers' lock: counters lose nothing, rates are never torn (src/llama-relaxed-fork.h)
     llama_build_and_test(test-oomretry-fork.cpp)         # a kernel-load guard trip is run again also with CUDA's room at its most (src/llama-oomretry-fork.h), no GPU
+    llama_build_and_test(test-recr-takeback-fork.cpp)   # a pass taken back before its graph ran restores the replay counters (src/llama-recr-takeback-fork.h), no GPU
     llama_build_and_test(test-bell-ops-fork.cpp)         # the bell's two ops on the CPU backend and every GPU found (ggml_moe_bell, ggml_moe_rows)
     llama_build_and_test(test-queue-order-fork.cpp)      # uploads keep stream order with kernels and copies, every GPU (Vulkan transfer queue forced)
     llama_build_and_test(test-sched-mixed-fork.cpp)      # a graph split between GPUs of two backends (CUDA + Vulkan): cross-card copies, no copy events
@@ -286,6 +298,11 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-hooks-fork.cpp)   # every scheduler hook call behind its NULL test (bug-log 52: mode=stock null call), source lint, no GPU
     llama_build_and_test(test-scratch-lint-fork.cpp)   # every CUDA source taking pool memory has a scratch mirror the lend calls (bug-log 53), source lint, no GPU
     llama_build_and_test(test-cuda-device-fork.cpp)   # every CUDA backend entry point makes its card current before its stream (bug-log 54), source lint, no GPU
+    llama_build_and_test(test-backend-dry-fork.cpp)   # the preheat's dry switch: a CPU backend computes nothing while it is on
+    # a fused gate/up/GLU MMQ gives gate and up no memory of their own (views of the GLU, ggml-cuda/fusion.cu); needs a CUDA card, skipped without one
+    llama_build_and_test(test-fuse-alias-cuda-fork.cpp)
+    # the stream plan of a decode graph and the q8_1 copy a norm writes for its matvecs (ggml-cuda.cu, ggml_cuda_stream_unit_fork); needs a CUDA card, skipped without one
+    llama_build_and_test(test-streams-cuda-fork.cpp)
     # Vulkan's temporaries in a region of a lent buffer (needs a Vulkan card, skipped without one)
     llama_build_and_test(test-vk-scratch-fork.cpp)
     # Vulkan copies a gappy view (a layer's K or V in the token-major KV record) row by row into a compact tensor, as CUDA does (skipped without a card)
@@ -302,7 +319,9 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     if (NOT GGML_BACKEND_DL)   # it computes a graph with the CPU backend directly (ggml_graph_compute_with_ctx): not linkable when the CPU backends load at run time (release recipe)
         llama_build_and_test(test-op-slots-fork.cpp)
     endif()
-    llama_build_and_test(test-unicode.cpp  LABEL behavior  LINK llama)
+    # the rotation pair check (ggml/src/ggml-rotpair-fork.h) on hand-built graphs: right orders pass, each 2026-12-19 rotation bug fails (no compute, no model)
+    llama_build_and_test(test-rotpair-fork.cpp)
+    llama_build_and_test(test-unicode.cpp  LABEL behavior  LINK llama  ARGS ${PROJECT_SOURCE_DIR}/tests/pre-tokenizer)
     llama_build_and_test(test-sampling.cpp  LABEL behavior  LINK llama)
     llama_build_and_test(test-reasoning-budget.cpp  LABEL behavior)
     llama_build_and_test(test-grammar-parser.cpp  LABEL behavior  LINK llama)
@@ -476,7 +495,7 @@ llama_build_and_test(test-thread-safety.cpp  LABEL "main backend"  ARGS -m "${MO
 set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-download-model)
 
 llama_build_and_test(test-arg-parser.cpp  LABEL behavior)
-llama_build_and_test(test-quantize-target.cpp  LABEL "main behavior backend"  LINK llama)
+llama_build_and_test(test-quantize-target.cpp  LABEL quantize  LINK llama)
 llama_build_and_test(test-model-resolution.cpp  LABEL behavior)
 # the test serves its repos from an httplib server, and the library links it privately
 target_link_libraries(test-model-resolution PRIVATE cpp-httplib)
@@ -491,12 +510,25 @@ if (GGML_METAL AND NOT GGML_BACKEND_DL)
     target_include_directories(test-metal-graph-optimize PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-metal)
 endif()
 
-llama_build(test-backend-ops.cpp LINK ggml Threads::Threads)
+set(LLAMA_TEST_NAME test-backend-ops)
+llama_build(test-backend-ops/main.cpp
+            test-backend-ops/common.cpp
+            test-backend-ops/gemm.cpp
+            test-backend-ops/conv.cpp
+            test-backend-ops/attention.cpp
+            test-backend-ops/recurrent.cpp
+            test-backend-ops/fusion.cpp
+            test-backend-ops/other.cpp
+            test-backend-ops/example.cpp
+            LINK ggml Threads::Threads)
+# every test case must be registered from the file of its group
+llama_test(test-backend-ops NAME test-backend-ops-groups ARGS --check-groups)
+unset(LLAMA_TEST_NAME)
+llama_build(test-backend-allreduce.cpp LINK ggml)
 
-# the internal ops of the MoE expert cache, on the devices that have them
-llama_build_and_test(test-moe-cache-ops.cpp LINK ggml)
+# MoE cache internal ops and compute buffer borrowing
+llama_build_and_test(test-moe-cache-ops.cpp)
 
-llama_build_and_test(test-backend-tensor.cpp LINK ggml)
 llama_build_and_test(test-sleep.cpp LINK ggml)
 llama_build_and_test(test-backend-sched.cpp LINK ggml)
 
@@ -563,15 +595,48 @@ add_executable(${TEST_TARGET} test-c.c)
 target_link_libraries(${TEST_TARGET} PRIVATE llama)
 
 if (NOT LLAMA_USE_SYSTEM_GGML)
-    # Needs non-public ggml-impl.h
+    # Need non-public ggml{,-backend}-impl.h
     llama_build_and_test(test-gguf.cpp  LABEL behavior  LINK ggml)
-
-    # Needs non-public ggml{,-backend}-impl.h
     llama_build_and_test(test-alloc.cpp  LABEL "behavior backend"  LINK ggml)
+    llama_build_and_test(test-backend-tensor.cpp LINK ggml)
 endif()
 
 llama_build(test-export-graph-ops.cpp)
 if (TARGET gguf-model-data)
     target_link_libraries(test-export-graph-ops PRIVATE gguf-model-data)
     target_compile_definitions(test-export-graph-ops PRIVATE LLAMA_HF_FETCH)
+endif()
+
+# lookup-table matvec kernels against ggml's dots (exactness and timing per type and variant, any machine: W10 sweep)
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    set(LUT_TEST_DOTS)
+    set(LUT_TEST_STANDALONE_ON OFF)
+    if (WIN32 OR GGML_BACKEND_DL)   # the CPU backend DLL exports none of the dots, and a CPU backend module cannot be linked: they are compiled into the test (LUT_TEST_STANDALONE)
+        set(LUT_TEST_STANDALONE_ON ON)
+    endif()
+    if (LUT_TEST_STANDALONE_ON)
+        set(LUT_TEST_DOTS ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/quants.c ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants.c
+                          ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants-avx2-form.c ${PROJECT_SOURCE_DIR}/src/llama-belldots-avx2-fork.cpp
+                          ${PROJECT_SOURCE_DIR}/src/llama-belllut-avx512-fork.cpp)
+        # as in ggml/src/ggml-cpu/CMakeLists.txt (source file properties do not leave their directory)
+        set_source_files_properties(${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu/arch/x86/quants-avx2-form.c PROPERTIES
+            COMPILE_OPTIONS "-mno-avx512f;-mno-avxvnni;-mno-bmi2" COMPILE_DEFINITIONS "GGML_CPU_AVX2_FORM")
+        # as in src/CMakeLists.txt: the AVX-512 tables' own flags (the file hands its kernels out only on a CPU that has them)
+        if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            set_source_files_properties(${PROJECT_SOURCE_DIR}/src/llama-belllut-avx512-fork.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl;-mavx512vbmi;-mavx512vnni;-mavx2;-mfma;-mf16c")
+        else()
+            set_source_files_properties(${PROJECT_SOURCE_DIR}/src/llama-belllut-avx512-fork.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        endif()
+    endif()
+    llama_build(test-lut-matvec-fork.cpp ${LUT_TEST_DOTS})
+    target_include_directories(test-lut-matvec-fork PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-cpu ${PROJECT_SOURCE_DIR}/src)
+    if (LUT_TEST_STANDALONE_ON)
+        target_compile_definitions(test-lut-matvec-fork PRIVATE LUT_TEST_STANDALONE)
+    endif()
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+        target_compile_options(test-lut-matvec-fork PRIVATE -mavx2 -mfma -mf16c -mbmi2)
+    else()
+        target_compile_options(test-lut-matvec-fork PRIVATE /arch:AVX2)
+    endif()
 endif()

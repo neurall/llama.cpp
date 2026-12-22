@@ -37,6 +37,8 @@ struct swapsim_knobs {
                              // 5 "lru" (the time of the last use), 6 "slru" (upstream's cache from #30637 to #31233: a hit moves an expert to the protected half of
                              // what its layer holds, whose oldest goes back; LRU inside each half); both as the engine's policy=lru|slru, no margin
     double payback = 5.0;    // reads a stay must serve to pay for its upload (the upload's cost over a CPU miss's: CPU GB/s / link GB/s)
+    int    rows    = 0;      // a round of several rows (a draft is verified): 0 every row counts for admission, 1 a round counts once (the engine's admit-round), 2 only
+                             // its first row, the sure token, enters the counts and may bring an expert in: the drafts' misses stay with the CPU
     int    spend   = 0;      // the budget between tokens: 0 by layer in turn (the engine), 1 best first: the hottest newcomers of any layer
 };
 
@@ -45,6 +47,8 @@ struct swapsim_layer {
     double bytes = 0;                    // one expert (up + gate + down)
     std::vector<uint8_t>  in, coming;    // cached; queued between tokens (serves from the next token)
     std::vector<uint32_t> win, glob;     // uses in the window, lifetime uses
+    std::vector<uint32_t> again, seen;   // uses in the window that repeat a row of their own round; the round of the last use
+    std::deque<std::vector<uint8_t>> rep;   // beside `recent`: which of its uses repeat
     uint64_t gmax = 1;                   // the layer's busiest expert's lifetime uses
     std::vector<float>    crf;           // policy crf: the use count, halving every 128 tokens, as of crf_t
     std::vector<uint32_t> crf_t;         // the layer's token of the last use
@@ -101,7 +105,7 @@ struct swapsim {
 
     void add_layer(int n, int cls, int link, double bytes) {
         swapsim_layer l; l.n = n; l.cls = cls; l.link = link; l.bytes = bytes;
-        l.in.assign(n, 0); l.coming.assign(n, 0); l.win.assign(n, 0); l.glob.assign(n, 0); l.crf.assign(n, 0.0f); l.crf_t.assign(n, 0); l.h.assign(n, hist10()); l.prot.assign(n, 0);
+        l.in.assign(n, 0); l.coming.assign(n, 0); l.win.assign(n, 0); l.again.assign(n, 0); l.seen.assign(n, 0); l.glob.assign(n, 0); l.crf.assign(n, 0.0f); l.crf_t.assign(n, 0); l.h.assign(n, hist10()); l.prot.assign(n, 0);
         L.push_back(std::move(l));
         if ((int) free_blocks.size() <= cls) { free_blocks.resize(cls + 1, 0); }
     }
@@ -123,10 +127,10 @@ struct swapsim {
     void note(swapsim_layer & l, const std::vector<int32_t> & cur) const {
         l.tok++;
         if ((int) l.recent.size() >= k.window) {
-            for (int32_t o : l.recent.front()) { l.win[o]--; }
-            l.recent.pop_front();
+            for (size_t i = 0; i < l.recent.front().size(); ++i) { const int32_t o = l.recent.front()[i]; l.win[o]--; l.again[o] -= l.rep.front()[i]; }
+            l.recent.pop_front(); l.rep.pop_front();
         }
-        l.recent.emplace_back();
+        l.recent.emplace_back(); l.rep.emplace_back();
         for (int32_t e : cur) {
             if (e < 0 || e >= l.n) { continue; }
             l.win[e]++; l.gmax = std::max<uint64_t>(l.gmax, ++l.glob[e]);
@@ -141,7 +145,9 @@ struct swapsim {
                 }
             }
             hist_recall(l.h[e], clock);
-            l.recent.back().push_back(e);
+            const bool a = k.rows == 1 && l.seen[e] == clock;
+            l.seen[e] = clock; l.again[e] += a;
+            l.recent.back().push_back(e); l.rep.back().push_back(a);
         }
     }
     // a prompt token: counted, nothing swapped or priced (prompt passes have their own paths)
@@ -151,23 +157,33 @@ struct swapsim {
     }
 
     // one decode token: picks[layer] = the experts its router chose
-    void token(const std::vector<std::vector<int32_t>> & picks) {
+    void token(const std::vector<std::vector<int32_t>> & picks) { const std::vector<std::vector<int32_t>> * r = &picks; round(&r, 1); }
+    // one decode round: the sure token's picks, then the drafts' (n_rows rows in one graph)
+    void round(const std::vector<std::vector<int32_t>> * const * rows, size_t n_rows) {
         out.tokens++;
         tick();
         for (auto & l : L) {   // what was queued between the last two tokens serves now
             for (int e = 0; e < l.n; ++e) { if (l.coming[e]) { l.coming[e] = 0; l.in[e] = 1; } }
         }
         std::vector<std::vector<int32_t>> pending(L.size());
-        for (size_t li = 0; li < L.size() && li < picks.size(); ++li) {
+        for (size_t li = 0; li < L.size(); ++li) {
             swapsim_layer & l = L[li];
-            const std::vector<int32_t> & cur = picks[li];
-            note(l, cur);
-            std::vector<int32_t> miss;
-            for (int32_t e : cur) {
-                if (e < 0 || e >= l.n) { continue; }
-                out.picks++;
-                if (l.in[e]) { out.hits++; } else if (std::find(miss.begin(), miss.end(), e) == miss.end()) { miss.push_back(e); }
+            std::vector<int32_t> cur, miss;   // the round's experts, each once; those not cached that may come in
+            double drafts = 0;                // misses of the drafts' rows beyond one a missed expert: rows the CPU computes more
+            for (size_t r = 0; r < n_rows; ++r) {
+                if (li >= rows[r]->size()) { continue; }
+                const bool counts = r == 0 || k.rows != 2;
+                if (counts) { note(l, (*rows[r])[li]); }
+                for (int32_t e : (*rows[r])[li]) {
+                    if (e < 0 || e >= l.n) { continue; }
+                    out.picks++;
+                    if (std::find(cur.begin(), cur.end(), e) == cur.end()) { cur.push_back(e); }
+                    if (l.in[e]) { out.hits++; continue; }
+                    if (counts && std::find(miss.begin(), miss.end(), e) == miss.end()) { miss.push_back(e); } else { drafts++; }
+                }
             }
+            // shortcut: such rows cost the CPU also when their expert is uploaded in the token (the split by rows is the engine's; right for jit 0)
+            out.cpu_bytes += drafts * l.bytes; if (cpu_bytes_us > 0) { out.us += drafts * l.bytes / cpu_bytes_us; }
             if (miss.empty()) { continue; }
             pending[li] = miss;
             const int    m  = (int) miss.size();
@@ -221,7 +237,7 @@ struct swapsim {
             for (size_t li = 0; li < L.size(); ++li) {
                 for (int32_t id : pending[li]) {
                     if (L[li].in[id] || L[li].coming[id]) { continue; }
-                    if (by_window() && L[li].win[id] < k.admit) { out.d_admit++; continue; }
+                    if (by_window() && L[li].win[id] - L[li].again[id] < k.admit) { out.d_admit++; continue; }
                     cand.push_back({ score(L[li], id, ga), { li, id } });
                 }
             }
@@ -250,7 +266,7 @@ struct swapsim {
             for (size_t i = 0; i < p.size(); ++i) {
                 const int32_t id = p[i];
                 if (l.in[id] || l.coming[id]) { continue; }
-                if (by_window() && l.win[id] < k.admit) { out.d_admit++; continue; }
+                if (by_window() && l.win[id] - l.again[id] < k.admit) { out.d_admit++; continue; }
                 if (free_blocks[l.cls] > 0) { free_blocks[l.cls]--; l.coming[id] = 1; admitted(l, id); out.bg_bytes += l.bytes; continue; }
                 swapsim_layer * lo; int32_t victim; double best;
                 coldest(l, lo, victim, best);

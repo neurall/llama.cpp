@@ -839,3 +839,256 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | unfixed kf_off_ptq1 NaN 4/4 (rows 50005-06); split_head_never_moved rows 50060-61 ok, guard line 0 times; full regress on sched_keeps_split_head 23 cells 0 failed |
 | class | position-identity (a correctness wait found by a node's place in the graph; a lookup miss skips the wait instead of waiting) |
 | hardening | open (todo Hardening 11): fail closed on a lookup miss; one position-free marker function for every split lookup; the wait tied to the layer's upload event; reorder fuzz test and a source check against new nodes[0] identity lookups |
+
+## 2026-12-22 log: a draft's area gives its blocks back when it shrinks, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 (Nano at 8 GB simulated, `--moe draft-area=0`: expert cache 1.80 GiB against 1.76 with the area held, 914 of 1739 blocks lent) |
+| symptom | the area went 1076 -> 5 MiB when the answer starts, 457 blocks (1.05 GiB) stayed lent to the end |
+| where | `src/llama-poolalloc-fork.h` poolx_zone_take, caller llama_moe_cache_draft_area_fork |
+| cause | the area's blocks were marked lent without raising the class's lend mark (`blocked`); the release walks only up to that mark. The old test passed no mark, so it could not see it |
+| solved | poolx_zone_take raises the mark for a lend from the start |
+| verified | tests/test-pool-fork.cpp "what a grown area took comes back when it shrinks": FAILED on the old rule, OK now |
+| class | pool-owner |
+
+## 2026-12-22 log: the draft held its whole prompt area for the answer on every card it fits, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 (Nano 1058 MiB, Flash on one card 1609 MiB; W10 fell back to 5 MiB because it did not fit) |
+| symptom | expert hits 37% with the draft against 62% without it at 8 GB simulated |
+| where | `src/llama-context.cpp` draft_area_fork, `--moe draft-area` |
+| cause | default 100 (the first version of 11-26) kept the size of the largest prompt pass; decode calls need 5 MiB |
+| solved | default 0: grown for a prompt pass, shrunk when the answer starts |
+| verified | nano-draft-area-grid, rows 53937-53940: expert cache 2.77 GiB against 1.71 with the area held, hits 52 against 33 %; Flash on one card, rows 53936 and 53941: 4.71 GiB, hits about 60 % (46-48 before); no unit test of its own (a default) |
+| class | stale-number |
+
+## 2026-12-22 log: the unload verdict kept a draft that loses (W10 Nano), FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 (rows 53904/53905: "44 ms once it is gone: the draft pays"; without a draft 36 ms) |
+| symptom | 20.6-21.0 o/s with the draft, 23.4-25.3 without, not unloaded |
+| where | `tools/server/server-context.cpp` around common_speculative_draft; `common/spec-depth-fork.h` base_us |
+| cause | a round without drafts still makes the first guess and drops it (about 10.5 ms); only the draft's catch-up call was taken off. Earlier parts of the same bug: the catch-up call itself, and the freed VRAM priced at the link's rate where the CPU serves the misses |
+| solved | own time = catch-up + guess; missed experts priced at the CPU's measured rate (kvx_miss_us) |
+| verified | rows 53933/53934: 34.8 ms expected without the draft, about 34 measured after the unload (670 ms); 21.4 o/s with it, 27.0 after. tests/test-spec-window-fork.cpp with W10's numbers (kept without the guess, dropped with it), tests/test-kvtier-fork.cpp kvx_miss_us |
+| class | stale-number |
+
+## 2026-12-22 log: the draft's verdict was not logged for a slot already idle, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 (W10 rows 53847/53848: no unload and no line why) |
+| symptom | no "draft check" line in the log |
+| where | `tools/server/server-context.cpp` spec_unload_fork |
+| cause | the line asked for tokens of the running answer, which are cleared by the time the idle loop runs |
+| solved | said once per state of the measurement |
+| verified | rows 53904/53905 have the line; source check in tests/test-pool-fork.cpp |
+| class | silent-fallback |
+
+## 2026-12-22 log: 0% of the draft's guesses accepted with its weights in the pool, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-21 (Nano 2 cards: 0/19, 0/7) |
+| symptom | every guess wrong, answers fine |
+| where | `src/llama-model.cpp` llama_model_dev_weights_out_fork |
+| cause | the weights were copied off the card while the asynchronous loader still wrote them |
+| solved | wait_loaded() before the copy |
+| verified | rows 53836/53837 (sync) against 53838/53839 (async), then 145/208 and 133/228; guard in tests/test-pool-fork.cpp |
+| class | estimate-before-measure |
+
+## 2026-12-22 log: the dense split's copies overwrote the draft's weights, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-21 |
+| symptom | the draft's weights damaged when a split ran before the area changed |
+| where | `src/llama-dsplit-fork.cpp` llama_dsplit_mirror_place_fork |
+| cause | the copies were placed at the pool's start, where the draft's weights are |
+| solved | placed behind the draft's area |
+| verified | area check clean 66 of 66 and 64 of 64; source check in tests/test-pool-fork.cpp |
+| class | pool-owner |
+
+## 2026-12-22 log: a growing draft area was counted twice, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-21 (Flash on one card, 7.5 GB of draft weights) |
+| symptom | the pool refused an area it had room for |
+| where | `src/llama-poolalloc-fork.h` poolx_lend_end_behind |
+| cause | the lend's old end already held the old area |
+| solved | the target's graph keeps its length behind the new area |
+| verified | tests/test-pool-fork.cpp "a grown draft area is counted once" |
+| class | stale-number |
+
+## 2026-12-22 log: NemoChonk with MTP: NaN from the shared expert on, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-21 |
+| symptom | NaN logits, '!!!!' answers |
+| where | `ggml/src/ggml-cuda/ggml-cuda.cu` ggml_cuda_stream_unit_fork |
+| cause | a norm's launch writes a q8_1 copy for its matvecs that is no output and no source of any node; the stream plan did not know it and ran a launch beside it whose output lay in the same memory |
+| solved | the note holds the copy as written and read |
+| verified | tests/test-streams-cuda-fork.cpp (GPU); source check in tests/test-pool-fork.cpp |
+| class | pool-owner |
+
+## 2026-12-22 log: the routed experts' sum read its rows later than the stream plan said, FIXED, no failing run known
+
+| | |
+|---|---|
+| found | 2026-12-21 (found by reading, same kind as the q8_1 copy) |
+| symptom | rows could be overwritten before the gated add read them |
+| where | `ggml/src/ggml-cuda/gated-add-fork.cu`, `fusion.cu` |
+| cause | the sum is computed a few launches later than the node it was noted at |
+| solved | the later launch's note holds the rows |
+| verified | source check in tests/test-pool-fork.cpp |
+| class | pool-owner |
+
+## 2026-12-22 log: every synchronous tensor upload ran twice, the first beside the check for unmapped chunks, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-21 |
+| symptom | crash at start with MTP on W10; bytes copied twice |
+| where | `ggml/src/ggml-cuda/ggml-cuda.cu` ggml_backend_cuda_buffer_set_tensor |
+| cause | the merge kept upstream's plain copy beside the fork's paced one |
+| solved | one copy, behind the check |
+| verified | W10 rows 53810 (aborts) and 53811 (starts); source check in tests/test-pool-fork.cpp |
+| class | twin-path |
+
+## 2026-12-22 log: `--moe poison` crashed before the first request, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-21 |
+| symptom | segfault inside libcuda |
+| where | `src/llama-moecache-fork.cpp` llama_moe_cache_init_fork |
+| cause | the fill ran over chunks the driver had not backed |
+| solved | filled after CUDA's room is set, mapped bytes only |
+| verified | source check in tests/test-pool-fork.cpp |
+| class | harness |
+
+## 2026-12-22 log: Vulkan's K/V scratch grew on every ubatch, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-21 |
+| symptom | a wait for the GPU at every growth |
+| where | `ggml/src/ggml-vulkan/ggml-vulkan.cpp` ggml_vk_flash_attn |
+| cause | the fork's exact-size growth stood in front of upstream's 16 MiB steps after the merge |
+| solved | one growth, in steps |
+| verified | source check in tests/test-pool-fork.cpp |
+| class | twin-path |
+
+## 2026-12-22 log: the draft's decode calls miss their area, HTTP 500, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 (Nano at 8 GB simulated, `--moe draft-area=0`, row 53928) |
+| symptom | "draft scratch: does not fit, CUDA's room", then "CUDA out of memory (memory pool, 2 MiB more asked for)" in a 4-row draft call, "failed to process speculative batch", HTTP 500 |
+| where | `src/llama-context.cpp` draft_area_fork, draft_area_grow_fork |
+| cause | the area was sized by the graph of the largest decode call alone (4.8 MiB). A 4-row call takes a 2.0 MiB graph and 5.5 MiB of CUDA scratch; the scratch went to CUDA's own memory, which had no VRAM left |
+| solved | the area holds graph and scratch of every decode size (poolx_draft_need); a growing area holds the scratch too when the pool can |
+| verified | tests/test-pool-fork.cpp "a draft's area holds the graph and the scratch of every shape it runs"; rows 53938 and 53940: no call missed the area, answers good |
+| class | stale-number |
+
+## 2026-12-22 log: the draft computes accepted tokens again, OPEN
+
+| | |
+|---|---|
+| found | 2026-12-22 (W10 Nano) |
+| symptom | up to 14% of a round |
+| where | `tools/server/server-context.cpp` TAG_SPEC_AVOID_DRAFT_REEVAL |
+| cause | the catch-up pass runs over tokens the draft already made |
+| solved | - |
+| verified | - |
+| class | other |
+
+## 2026-12-22 log: NemoChonk Flash loops on the 4k edit test with MTP, OPEN, known issue of this release
+
+| | |
+|---|---|
+| found | 2026-12-21 (row 53862) |
+| symptom | request 2 repeats itself |
+| where | not located |
+| cause | not known: nothing measured names a cause; stock was not run on it |
+| solved | - |
+| verified | - |
+| class | other |
+
+## 2026-12-22 log: a server with two cards starts 20 s later than the last release, FIXED, run pending
+
+| | |
+|---|---|
+| found | 2026-12-22 (relgate1k at 100 W: GLM 3.0 loaded in 96 s, rel_b18871 in 49 s; every model on PC1 since rc4) |
+| symptom | "dry run at 32768 cells: model 7.00 s" where the last release took 1.01 s; a machine with one card is not hit |
+| where | `src/llama-gpu-probe-fork.cpp` llama_gpu_probe_fork, called by every model load (`src/llama.cpp`) |
+| cause | the cards' compute rate was read back from the state file at every later load; when it was no longer stored (measured at every start), it was measured again at every LOAD, and a start loads the model 3-4 times (dry runs for the context and the pinned buffer) |
+| solved | the probe's results are kept for the process |
+| verified | source check in tests/test-pool-fork.cpp "the cards' probe runs once a process"; the start time of the final build pending |
+| class | stale-number |
+
+## 2026-12-22 log: ggml-cuda.cu did not compile with CUDA 12 (Volta kernels of the release), FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 06:15 (`run.py build kernels`, the first since the kernels' VRAM is measured inside the process) |
+| symptom | "too many arguments in function call" at cuCtxCreate, sm70 only; the release zip cannot be packed |
+| where | `ggml/src/ggml-cuda/ggml-cuda.cu` ggml_cuda_kmeasure_once_fork |
+| cause | CUDA 13's cuCtxCreate takes the context's options as its second argument, CUDA 12's does not; development builds only use CUDA 13 |
+| solved | the call by CUDART_VERSION |
+| verified | sm70 compiled by `run.py build kernels`; source check in tests/test-pool-fork.cpp |
+| class | other |
+
+## 2026-12-22 log: ggml-cuda.cu did not compile for AMD, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 06:39 (`run.py build kernels`, all 13 AMD targets) |
+| symptom | "use of undeclared identifier 'ggml_cuda_should_use_mmvq'"; no HIP module and no release zip |
+| where | `ggml/src/ggml-cuda/ggml-cuda.cu` supports_op, the part under GGML_USE_HIP |
+| cause | upstream #34513 (2026-12-14) took mmvq.cuh out of ggml-cuda.cu's includes; the fork's AMD-only code still calls it, and no development build compiles that code |
+| solved | mmvq.cuh is included for AMD |
+| verified | the file compiled for gfx1100 and the host with the release image; source check in tests/test-pool-fork.cpp |
+| class | twin-path |
+| hardening | open: compile ggml-cuda.cu once for CUDA 12 and once for AMD (15 s each) after every upstream merge; both breaks of this release were 3-8 days old |
+
+## 2026-12-22 log: the release build compiled all 2601 CUDA kernels again, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 07:05 (`run.py build NAME --release --kernel-files` right after `build kernels` of the same commit: "2601 to compile, 0 kept") |
+| symptom | hours of nvcc for files that exist |
+| where | `scripts/kernel-files.py` file_key |
+| cause | the kernel set is ordered by a Makefile tree, the release by a Ninja tree; the Makefile's nvcc commands hold the word --options-file, which the key counted |
+| solved | the word is left out of the key; the set's keys rewritten after all 2601 commands were compared (they differ in that word only) |
+| verified | the release build keeps the set; source check in tests/test-pool-fork.cpp |
+| class | harness |
+
+## 2026-12-22 log: the release's CUDA module ran its built-in fallback code for every MMQ file, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 07:10 (unit test test-bw-probe-fork of the release build, before anything was published) |
+| symptom | "no kernel file for ... no source in kernels.idx defines all its kernels: the embedded image", then "CUDA error: the provided PTX was compiled with an unsupported toolchain" on driver 580; a newer driver would run prompts several times slower |
+| where | `ggml/src/ggml-cuda/kfile-fork.cpp` source_of |
+| cause | two MMQ kernels a type exist for GB10 only; with the kernels of all card types beside the module the index names them for GB10's folder alone, without a common source, and an empty list emptied the choice for the whole file. Development builds and W10 use a set of one card type, whose index has no such entry |
+| solved | such a kernel stays out of the choice, as one no file has (ggml_kf_common_source) |
+| verified | tests/test-kfile-neutral-fork.cpp; the release build's own GPU unit tests |
+| class | card-asymmetry |
+
+## 2026-12-22 log: MUL_MAT_ID's scratch is computed up to 328 KiB too large, OPEN
+
+| | |
+|---|---|
+| found | 2026-12-20 (release build of global_batch3), again 2026-12-22 (test-scratch-fork: 330 of 7419 cases, 0 of them too small) |
+| symptom | the pool lends up to 328 KiB more than the op takes; no wrong result, no memory outside the pool |
+| where | `ggml/src/ggml-cuda/mm.cu` (the scratch function of MUL_MAT_ID against ggml_cuda_mul_mat_id) |
+| cause | the upstream merge of 2026-12-19 split the op's work anew; the function still computes the old split's upper bound |
+| solved | not yet; the test accepts a surplus of at most 512 KiB, a shortage still fails |
+| verified | - |
+| class | twin-path |

@@ -1,6 +1,8 @@
 #include "models.h"
 #include "llama-fork.h"   // fork API
 #include "../llama-dsplit-fork.h"
+#include "../llama-dsv41-prune-fork.h"
+#include <atomic>
 #include "llama-impl.h"
 
 #include "llama-kv-cache-dsv4.h"
@@ -49,7 +51,7 @@ static bool dsv41_env_on(const char * name) {
 void llama_model_deepseek41::load_arch_hparams(llama_model_loader & ml) {
     llama_model_deepseek4::load_arch_hparams(ml);
 
-    hparams.n_embd_out_impl = hparams.n_embd; // no hc_head
+    hparams.n_embd_nextn_impl = 0; // no hc_head
     if (hparams.indexer_top_k == 0) {
         throw std::runtime_error("DeepSeek-V4.1 indexer top_k must be > 0");
     }
@@ -305,6 +307,48 @@ void llama_model_deepseek41::engram_hash(int e, const llama_ubatch & ubatch, con
     }
 }
 
+// fork (prompt pruning, llama-dsv41-prune-fork.h): this ubatch writes all its tokens and none lies within the last window of its sequence's output
+// returns the rows at the end of the ubatch the upper layers run (ubatch.n_tokens: no pruning, 0: the whole pass stops after prune_layer)
+static std::atomic<int>     g_dsv41_prune_layer{-1};
+static std::atomic<int>     g_dsv41_prune_n_layer{0};
+static std::atomic<int64_t> g_dsv41_prune_window{0};
+void llama_dsv41_prune_set_fork(int prune_layer, int n_layer, int64_t keep_window) {
+    g_dsv41_prune_n_layer = n_layer; g_dsv41_prune_window = keep_window; g_dsv41_prune_layer = prune_layer;
+}
+bool llama_dsv41_prune_get_fork(int * prune_layer, int * n_layer, int64_t * keep_window) {
+    *prune_layer = g_dsv41_prune_layer; *n_layer = g_dsv41_prune_n_layer; *keep_window = g_dsv41_prune_window;
+    return *prune_layer >= 0;
+}
+
+static int dsv41_ubatch_keep_rows_fork(const llama_hparams & hparams, int prune_layer, const llama_ubatch & ubatch, const llama_kv_cache_dsv4_context * mctx) {
+    const auto & output_pos = mctx->get_output_pos();
+    if (!ubatch.pos || output_pos.empty() || mctx->get_raw()->get_n_write() != ubatch.n_tokens) {
+        return (int) ubatch.n_tokens;
+    }
+    // a pass the planner splits over the cards keeps every row: the stream planner prices each layer as a split of the whole pass, and an upper half
+    // trimmed or left out kept those layers' home entries off the pass order while their blocks stayed held (cstream abort "layer 0 finds too few
+    // blocks", DeepSeek 12k 2026-12-20; shortcut: one-card passes only, until the split planner prices a pruned pass)
+    if (llama_dsplit_cur_fork() != 0) {
+        return (int) ubatch.n_tokens;
+    }
+    for (uint32_t t = 0; t < ubatch.n_tokens; ++t) {   // one sequence: one stream, its rows in position order
+        if (ubatch.n_seq_id[t] != 1 || ubatch.seq_id[t][0] != ubatch.seq_id[0][0]) {
+            return (int) ubatch.n_tokens;
+        }
+    }
+    std::vector<int32_t> out_pos(ubatch.n_tokens, INT32_MAX);
+    for (uint32_t t = 0; t < ubatch.n_tokens; ++t) {
+        for (int k = 0; k < ubatch.n_seq_id[t]; ++k) {
+            const llama_seq_id s = ubatch.seq_id[t][k];
+            if (s >= 0 && (size_t) s < output_pos.size() && output_pos[s] != INT32_MAX) {
+                out_pos[t] = out_pos[t] == INT32_MAX ? output_pos[s] : std::min(out_pos[t], output_pos[s]);
+            }
+        }
+    }
+    const int64_t keep_window = dsv41_keep_window_fork(prune_layer, (int) hparams.n_layer(), hparams.n_swa, mctx->get_n_rs_seq());
+    return dsv41_keep_rows_fork(ubatch.pos, out_pos.data(), (int) ubatch.n_tokens, keep_window);
+}
+
 // cand_pin: +1e30 on the block with the newest compressed row of each query, so a partly filled block is always kept; the reference uses +inf, but a finite pin keeps fully masked blocks at -inf instead of NaN
 class llm_graph_input_dsv41 : public llm_graph_input_i {
 public:
@@ -327,6 +371,9 @@ public:
     ggml_tensor * engram_keep = nullptr;    // 0 for embedding (image) tokens; only in mixed ubatches
     ggml_tensor * cand_pin = nullptr;
     bool cand_csa = false;
+    bool prune_ok   = false;   // fork (prompt pruning): this graph could prune rows in the layers after the last KV-source layer
+    int  keep_rows  = 0;       // the rows at the end of the ubatch those layers run
+    int  prune_layer = -1;
 
     const llama_model_deepseek41 & model;
     const llama_kv_cache_dsv4_context * mctx;
@@ -469,6 +516,7 @@ bool llm_graph_input_dsv41::can_reuse(const llm_graph_params & params) {
         res &= plan.n_kv > 0 && cand_pin->ne[0] == (plan.n_kv + bs - 1)/bs;
         res &= cand_pin->ne[1]*cand_pin->ne[3] == (int64_t) params.ubatch.n_tokens;
     }
+    res &= keep_rows == (prune_ok ? dsv41_ubatch_keep_rows_fork(model.hparams, prune_layer, params.ubatch, mctx) : (int) params.ubatch.n_tokens);   // pruned rows change the graph
     return res;
 }
 
@@ -1071,15 +1119,36 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
     const bool lm_layers = lm_lo < lm_hi;   // a head-only group reads no positions, attention or Engram inputs (an unread input asserts in set_input)
     ggml_tensor * inp = lm_lo == 0 ? build_inp_embd(model.tok_embd) : nullptr;
     ggml_tensor * inp_pos = lm_layers ? build_inp_pos() : nullptr;
-    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 ? build_inp_out_ids() : nullptr;
     llm_graph_input_dsv4 * inp_dsv4 = lm_layers ? build_inp_dsv4() : nullptr;
     if (inp_dsv4) {
         ggml_build_forward_expand(gf, inp_dsv4->get_raw()->self_attn_mask.raw);
     }
+
+    // fork: prompt pruning (port of upstream efa8709c54, the whole-pass case, llama-dsv41-prune-fork.h): a pass with no token within the last
+    // window of its sequence's output stops after the last layer that writes its own KV; the layers after it only read the shared KV
+    int  prune_layer = -1;
+    bool prune_ok    = false;
+    int  keep_rows   = (int) n_tokens;
+    if (inp_dsv4 && lm_lo == 0 && lm_hi == n_layer && lm_phase == 0 && !cparams.embeddings && !cparams.embeddings_nextn) {
+        prune_layer = dsv41_prune_layer_fork(hparams.dsv41_kv_src.data(), n_layer);
+        std::vector<bool> ple(n_layer);
+        for (int il = 0; il < n_layer; ++il) { ple[il] = hparams.is_ple(il); }
+        bool ok = dsv41_prune_allowed_fork(prune_layer, n_layer, hparams.dsv41_cand_src, ple);
+        for (int il = prune_layer + 1; ok && il < (int) cparams.embeddings_layer_inp.size(); ++il) {
+            ok = !cparams.embeddings_layer_inp[il];   // a draft's read-outs of the upper layers need every token
+        }
+        prune_ok  = ok;
+        llama_dsv41_prune_set_fork(ok ? prune_layer : -1, n_layer, dsv41_keep_window_fork(prune_layer, n_layer, hparams.n_swa, inp_dsv4->mctx->get_n_rs_seq()));
+        keep_rows = ok ? dsv41_ubatch_keep_rows_fork(hparams, prune_layer, ubatch, inp_dsv4->mctx) : (int) n_tokens;
+    }
+    const bool skip_upper = keep_rows == 0;
+    const bool trim_upper = keep_rows > 0 && keep_rows < (int) n_tokens;
+    ggml_tensor * inp_out_ids = lm_hi == n_layer && lm_phase == 0 && !skip_upper ? build_inp_out_ids() : nullptr;
     bool lm_eng = false;   // an Engram layer in this group
     for (int il = lm_lo; il < lm_hi; ++il) { lm_eng = lm_eng || model.engram_index(il) >= 0; }
 
     std::unique_ptr<llm_graph_input_dsv41> inp41 = lm_layers ? std::make_unique<llm_graph_input_dsv41>(model, inp_dsv4->mctx) : nullptr;
+    if (inp41) { inp41->prune_ok = prune_ok; inp41->keep_rows = keep_rows; inp41->prune_layer = prune_layer; }
     // embedding input has no token ids: it skips Engram, like the reference's masked (image) positions
     // the gathers go right after the token embeddings, so they share the first graph split (the table stays on the host)
     std::vector<ggml_tensor *> engram_rows;
@@ -1152,13 +1221,13 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
     // again; the routed experts are shared by id range (build_moe_ffn in range mode). Not in a layer-major window, for embeddings or a draft's read-outs.
     bool ds_done = false;
     const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
-    if (!lm_win && !ubatch.embd && !cparams.embeddings_nextn &&
-            std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; }) && ds_plan(64)) {
+    // a draft's layer-input read-outs (DSpark) are taken in the ranges too: the ranges' hc means joined on the layer's card (below)
+    if (!lm_win && !ubatch.embd && !cparams.embeddings_nextn && ds_plan(64)) {
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
         std::vector<ggml_tensor *> x(NR), pre(NR, nullptr), h(NR), apre(NR), cc(NR), lg(NR), fpost(NR), fcomb(NR);
         for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
-        for (int il = 0; il < n_layer; ++il) {
+        for (int il = 0; il < (skip_upper || trim_upper ? prune_layer + 1 : n_layer); ++il) {
             const auto & layer = model.layers[il];
             std::vector<llama_layer> L;
             for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
@@ -1186,6 +1255,19 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
                     x[r] = build_engram(model, x[r], ggml_cont(ctx0, ds_rows(engram_rows[e], r)), engram_keep ? ggml_cont(ctx0, ds_rows(engram_keep, r)) : nullptr, il);
                     ds_pin(ds_r[r].b);
                 }
+            }
+            // DSpark target features in ranges: each range's mean over the hc copies of its layer input, joined in token order on the layer's card (the
+            // one-card path's build_hc_mean(inpL) below)
+            if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+                std::vector<ggml_tensor *> mr(NR);
+                for (size_t r = 0; r < NR; ++r) { ds_skip(); mr[r] = build_hc_mean(x[r]); ds_pin(ds_r[r].b); }
+                ds_skip();
+                ggml_tensor * m = mr[0];
+                for (size_t r = 1; r < NR; ++r) { m = ggml_concat(ctx0, m, mr[r], 1); }
+                ds_pin(bl);
+                res->t_layer_inp[il] = m;
+                cb(res->t_layer_inp[il], "layer_inp", il);
+                ggml_build_forward_expand(gf, res->t_layer_inp[il]);
             }
 
             std::vector<ggml_tensor *> post(NR), comb(NR);
@@ -1244,7 +1326,37 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
         ds_done  = true;
     }
 
-    for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
+    std::unique_ptr<llm_graph_input_dsv4> inp_dsv4_trim;   // fork (prompt pruning): the upper layers' views of the attention inputs
+    const int il_first = ds_done ? prune_layer + 1 : lm_lo;   // fork (prompt pruning): after the dense split's lower layers the upper ones run here
+    if (ds_done && trim_upper) { ds_done = false; }
+    for (int il = il_first; il < (skip_upper ? prune_layer + 1 : lm_hi) && !ds_done; ++il) {
+        if (trim_upper && il == prune_layer + 1) {
+            // fork (prompt pruning): the upper layers run only the last keep_rows rows (one stream): views of the token-shaped inputs, the
+            // per-layer caches built for all rows dropped; the pruned rows' window cells stay unwritten, beyond the output's window chain
+            const int64_t off = (int64_t) n_tokens - keep_rows;
+            auto tail = [&](ggml_tensor * t) -> ggml_tensor * {   // rows [off, n_tokens) of a [ne0, tokens, 1, 1] tensor
+                return t ? ggml_cont(ctx0, ggml_view_4d(ctx0, t, t->ne[0], keep_rows, t->ne[2], t->ne[3], t->nb[1], t->nb[2], t->nb[3], off*t->nb[1])) : nullptr;
+            };
+            auto raw_t = std::make_unique<llm_graph_input_dsv4_raw>(*inp_dsv4->get_raw());
+            raw_t->self_attn_mask.raw = tail(raw_t->self_attn_mask.raw);
+            raw_t->self_k_idxs = ggml_view_1d(ctx0, raw_t->self_k_idxs, keep_rows, off*raw_t->self_k_idxs->nb[0]);
+            inp_dsv4_trim = std::make_unique<llm_graph_input_dsv4>(inp_dsv4->cparams, std::move(raw_t), inp_dsv4->mctx);
+            inp_dsv4_trim->inp_csa = inp_dsv4->inp_csa;
+            inp_dsv4_trim->inp_hca = inp_dsv4->inp_hca;
+            inp_dsv4_trim->inp_lid = inp_dsv4->inp_lid;
+            inp_dsv4_trim->inp_csa.kq_mask = tail(inp_dsv4->inp_csa.kq_mask);
+            inp_dsv4_trim->inp_hca.kq_mask = tail(inp_dsv4->inp_hca.kq_mask);
+            inp_dsv4 = inp_dsv4_trim.get();
+            for (auto *& t : topk_of) { t = tail(t); }
+            cand_sel = tail(cand_sel);
+            gather_k_of.clear();
+            gather_sel_of.clear();
+            gather_mask_of.clear();
+            inpL     = ggml_cont(ctx0, ggml_view_3d(ctx0, inpL, n_embd, inpL->ne[1], keep_rows, inpL->nb[1], inpL->nb[2], off*inpL->nb[2]));
+            pre_prev = ggml_cont(ctx0, ggml_view_2d(ctx0, pre_prev, pre_prev->ne[0], keep_rows, pre_prev->nb[1], off*pre_prev->nb[1]));
+            inp_pos  = ggml_view_1d(ctx0, inp_pos, keep_rows, off*inp_pos->nb[0]);
+            LLAMA_LOG_DEBUG("%s: prompt pruning: layers %d-%d run the last %d of %d rows\n", __func__, prune_layer + 1, n_layer - 1, keep_rows, (int) n_tokens);
+        }
         const auto & layer = model.layers[il];
 
         const int e = model.engram_index(il);
@@ -1300,6 +1412,20 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
         inpL = ffn_sub(inpL, attn_mix.pre, il, pre_prev);
     }
 
+    if (skip_upper) {   // fork (prompt pruning): the upper layers' compressed-KV mirrors still take the source's new rows, nothing else runs
+        for (int jl = prune_layer + 1; jl < n_layer; ++jl) {
+            const int64_t ratio  = hparams.dsv4_compress_ratios[jl];
+            const int32_t kv_src = hparams.dsv41_kv_src[jl];
+            if (ratio != 0 && kv_src >= 0 && kv_src != jl && inp_dsv4->mctx->get_comp_read_layer(jl) == jl && comp_row_of[kv_src]) {
+                const auto & ci       = ratio == 2 ? inp_dsv4->get_csa()       : inp_dsv4->get_hca();
+                const auto * comp_ctx = ratio == 2 ? inp_dsv4->mctx->get_csa() : inp_dsv4->mctx->get_hca();
+                ggml_build_forward_expand(gf, comp_ctx->cpy_k(ctx0, comp_row_of[kv_src], ci.state_write_idxs, jl));
+            }
+        }
+        LLAMA_LOG_DEBUG("%s: prompt pruning: %d tokens stop after layer %d of %d\n", __func__, (int) n_tokens, prune_layer, n_layer);
+        return;
+    }
+
     if (lm_hi < n_layer || lm_phase == 1) {   // fork (layer-major): a group before the head (or an attention half): the state rows are its output
         ggml_tensor * st = st_join(inpL, pre_prev);
         ggml_set_output(st);
@@ -1309,6 +1435,11 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
         return;
     }
 
+    if (trim_upper) {   // fork (prompt pruning): back to all rows (the pruned ones zero) so the output ids index as before
+        const int64_t off = (int64_t) n_tokens - keep_rows;
+        inpL     = ggml_pad_ext(ctx0, inpL,     0, 0, 0, 0, (int) off, 0, 0, 0);
+        pre_prev = ggml_pad_ext(ctx0, pre_prev, 0, 0, (int) off, 0, 0, 0, 0, 0);
+    }
     // no hc_head: collapse with the last FFN's pre-mix
     if (inp_out_ids) {
         inpL     = ggml_reshape_3d(ctx0, ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, inpL, n_embd*hc, n_tokens), inp_out_ids), n_embd, hc, inp_out_ids->ne[0]);

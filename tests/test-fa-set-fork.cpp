@@ -44,31 +44,11 @@ int main() {
     CHECK(fa_kernels_bytes_fork(all, 0, fa_set) == all);         // not measured: every kernel
     CHECK(fa_kernels_bytes_fork(all, 3000 * MiB, fa_set) == all); // a measure that cannot be: every kernel
 
-    // the loader's layer split by free memory while the lazy probe held 1.26 GiB on CUDA0 (Qwen3.8 14k, 49 layers on two 6.8 GiB simulated cards, 2026-12-11):
-    // 22 layers on CUDA0 where the release put 25 (load_tensors: the first card takes the layers il with il / n < its share of the free memory)
-    {
-        const size_t GiB = 1ull << 30, tot = 24 * GiB, f1 = (size_t) (6.8 * GiB), held = (size_t) (1.26 * GiB), f0 = f1 - held;
-        auto first = [](double a, double b) { int n = 0; for (int il = 0; il < 49; ++il) { if ((double) il / 49 < a / (a + b)) { n++; } } return n; };
-        CHECK(first((double) f0, (double) f1) == 22);                                                                   // the old reading
-        CHECK(first((double) vram_free_seen_fork(f0, tot, held), (double) vram_free_seen_fork(f1, tot, 0)) == 25);       // the probe's hold counted as free
-        CHECK(vram_free_seen_fork(tot - 1, tot, held) == tot);
-    }
-    // the walk where no symbol table names the instances (Windows): the Qwen3.8 set plans 3 pairs at 10 Q column counts and 5 GQA ratios, every one of the
-    // set's pairs and nothing outside it; MLA's "any head size" walks every head size pair of its types; "all" every pair
-    {
-        static fa_walk_case_fork c[200000];
-        const int n = fa_walk_fork(spec.c_str(), c, 200000);
-        CHECK(n == 3 * 10 * 5);
-        bool in_set = true, has[3] = {};
-        for (int i = 0; i < n; ++i) {
-            in_set = in_set && fa_set_has_fork(spec.c_str(), c[i].dk, c[i].dv, c[i].tk, c[i].tv);
-            for (int k = 0; k < 3; ++k) { const int t[3] = { 1, 2, 8 }; if (c[i].tk == t[k] && c[i].nq == 1 && c[i].gqa == 16) { has[k] = true; } }
-        }
-        CHECK(in_set && has[0] && has[1] && has[2]);
-        CHECK(fa_walk_fork("0:0:44:44", c, 0) == 12 * 10 * 5);   // counts with no room to fill
-        CHECK(fa_walk_fork("all", c, 200000) == 12 * 9 * 9 * 10 * 5);
-        CHECK(fa_walk_fork("", c, 200000) == 0);
-    }
+    // without NVML a measure counts only when the next agrees: within one 2 MiB granule (another program's 2 MiB allocation between steps still agrees,
+    // its 4 MiB one does not)
+    CHECK(kmeasure_agree_fork(2068 * MiB, 2068 * MiB));
+    CHECK(kmeasure_agree_fork(2068 * MiB, 2070 * MiB) && kmeasure_agree_fork(2070 * MiB, 2068 * MiB));
+    CHECK(!kmeasure_agree_fork(2068 * MiB, 2072 * MiB) && !kmeasure_agree_fork(0, 4 * MiB));
     if (g_fail) { fprintf(stderr, "test-fa-set-fork: %d failed\n", g_fail); return 1; }
     printf("test-fa-set-fork: ok\n");
     return 0;

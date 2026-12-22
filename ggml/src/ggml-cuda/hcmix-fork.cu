@@ -10,6 +10,8 @@
 // The input stays f32 (no q8_1 quantize): the dot reads Q8_0 weights against f32 activations.
 // Matched in ggml_cuda_try_fuse on the MUL_MAT of W_down (on by default, GGML_CUDA_HC_FUSE=0 turns it off; decode perplexity against unquantized HC weights -0.16 +- 0.03%, the unfused graph -0.51 +- 0.08%: f32 activations stay closer than q8_1 ones; 9 us a layer less, 2026-11-19); any other shape or type runs the graph as before.
 #include "common.cuh"
+#include "common-context.cuh"
+#include "common-reduce.cuh"
 #include "q8-store-fork.cuh"
 #include "cp-async.cuh"
 #include "hcmix-pick-fork.h"
@@ -373,8 +375,8 @@ static __global__ void __launch_bounds__(32 * NWB, 1024 / (32 * NWB)) hcf2_up_q6
             float amax = fabsf(x), sum = x;
 #pragma unroll
             for (int o = 16; o > 0; o >>= 1) { amax = fmaxf(amax, ggml_cuda_shfl_xor(amax, o, 32)); sum += ggml_cuda_shfl_xor(sum, o, 32); }
-            const float d = amax / 127.0f;
-            loq[t][b].qs[lane] = amax == 0.0f ? 0 : (int8_t) roundf(x / d);
+            const float d = __fdiv_rn(amax, 127.0f);   // the IEEE division of quantize_q8_1 (30e6fc8981)
+            loq[t][b].qs[lane] = amax == 0.0f ? 0 : (int8_t) roundf(__fdiv_rn(x, d));
             if (lane == 0) { loq[t][b].ds = make_half2(d, sum); }
         }
         __syncthreads();

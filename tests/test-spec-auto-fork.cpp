@@ -35,6 +35,13 @@ int main() {
     // all measured: the lowest time per token (a draft slower than none loses)
     CHECK(spec_auto_pick(names, { { 10.0, 2 }, { 12.0, 1 }, { 9.0, 3 } }) == 2);
     CHECK(spec_auto_pick(names, { { 8.0, 2 }, { 12.0, 1 }, { 9.0, 3 } }) == 0);
+    // a free draft (the target's own MTP layers) before an unmeasured none: the start drafts per request, request 1 measures none
+    const std::vector<std::string> nm = { "none", "head.gguf", "mtp" };
+    CHECK(spec_auto_pick(nm, { {}, {}, {} }, { false, false, true }) == 2);
+    CHECK(spec_auto_pick(nm, { {}, {}, {} }, { false, false, false }) == 0);           // no free draft: none first, as before
+    CHECK(spec_auto_pick(nm, { {}, {}, {} }) == 0);
+    CHECK(spec_auto_pick(nm, { { 18.0, 1 }, {}, { 15.9, 1 } }, { false, false, true }) == 1);   // none measured: the file draft's turn
+    CHECK(spec_auto_pick(nm, { { 18.0, 1 }, { 19.0, 1 }, { 15.9, 1 } }, { false, false, true }) == 2);
 
     // records
     spec_auto_rec r = spec_auto_rec_parse("10.5 3");
@@ -59,6 +66,7 @@ int main() {
     CHECK(!spec_auto_room_ok(q38w, (uint64_t) (120166.0 * q38w.row_f16 * (double) q38w.f16 / (double) q38w.k4), 262144));
     CHECK(spec_auto_room_ok(pc1, 0, 0));                              // the target's own MTP layers: no extra bytes
     CHECK(!spec_auto_room_ok(spec_auto_cap{}, 1, 262144));             // none never measured: no draft yet
+    CHECK(spec_auto_room_ok(spec_auto_cap{}, 0, 262144));              // the target's own MTP layers: no measurement needed
     CHECK(spec_auto_cap_parse(spec_auto_cap_str(pc1).c_str()).k4 == 900000);
     CHECK(spec_auto_room_ok(spec_auto_cap_parse("nopool"), 1808ull << 20, 262144));   // no expert pool: the load's fit decides
     CHECK(spec_auto_room_lost(q38, 1808ull << 20) > 50000);
@@ -92,6 +100,23 @@ int main() {
         spec_req_add(g, true, 90000, 100, 100, 5.0, &k); CHECK(k == 2); // drafted in a bracket with no pace: not judged
         std::string why; spec_req_decide(g, 12000, 1000, &why);
         CHECK(why.find("median without the draft 28.000") != std::string::npos && why.find("won") != std::string::npos);
+    }
+    {   // drafting source runs by token position: a change is reported once, runs close at the token before the change, the end closes the last
+        spec_src_track t;
+        CHECK(t.step("off", 0));
+        CHECK(!t.step("off", 5));
+        CHECK(t.step("ngram", 120));
+        CHECK(!t.step("ngram", 124));
+        CHECK(t.step("mtp", 302));
+        CHECK(t.done(1023) == "off 0-119, ngram 120-301, mtp 302-1023");
+        CHECK(t.done(10).empty());                       // a new request starts empty
+        CHECK(t.step("off", 0) && t.done(0) == "off 0-0");
+        spec_src_track u;                                // a request with no generated token: nothing
+        CHECK(u.done(-1).empty());
+        spec_src_track v;                                // the first drafting round late in the reply: the tokens before it were off
+        CHECK(!v.step("off", 875));
+        CHECK(v.step("ngram-mod", 987));
+        CHECK(v.done(1023) == "off 0-986, ngram-mod 987-1023");
     }
     if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;

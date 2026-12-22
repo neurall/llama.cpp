@@ -68,6 +68,9 @@ namespace {
 
 enum : uint8_t { RP_OUT = 0, RP_READING = 1, RP_IN = 2 };
 
+// one tier per expert (user 2026-12-04, 2026-12-18 "make sure vram move works so ssd dont need to be revisited"): an element the run had in RAM or on a card is
+// never read from the drive again. left = why it last left RAM; a drive read of an element with left != RP_LEFT_NEVER is a revisit, counted by that reason
+enum { RP_LEFT_NEVER = 0, RP_LEFT_HERE, RP_LEFT_CARD, RP_LEFT_EVICTED, RP_LEFT_REHOT, RP_LEFT_N };
 struct rp_rec {
     int32_t  slot    = -1;      // block of its class, -1: out
     uint32_t graph   = 0;       // the graph that last asked for it
@@ -76,8 +79,15 @@ struct rp_rec {
     bool     claimed = false;   // a reader has it (the queue can hold a second job for it)
     bool     prob    = false;   // on probation: it came in without passing the admission rule (rp_take_block), asked again in a later graph it stays (rp_promote)
     bool     ahead   = false;   // read ahead for a predicted later layer (ggml_rampool_ahead_fork), not asked for yet
+    uint8_t  exit    = 0;       // diag: the card path that dropped it last (ggml_rampool_card_exit_fork), for a lost revisit's count
+    uint8_t  left    = 0;       // why it last left RAM (RP_LEFT_*): a drive read after that is a revisit of bytes this run had (rp_revisit)
     uint16_t rd_ep   = 0;       // the epoch of its last drive read (ggml_rampool_epoch_fork): read again in the same epoch = evicted and revisited (churn)
+    uint32_t hist    = 0;       // diag: its last 8 events (RH_*, 4 bits each, newest lowest), printed at a lost revisit (2026-12-18: 3 slices lost in Inkling request 2)
 };
+enum { RH_FREE_ASK = 1, RH_FREE_DONE, RH_PUT_IN, RH_PUT_READING, RH_PUT_TOOK, RH_PUT_OK, RH_PUT_FAIL, RH_READ, RH_EVICT, RH_REHOT, RH_CARD_EXIT, RH_FILL, RH_PUT_NOBLOCK };
+static inline void rp_hist(rp_rec & r, int ev) { r.hist = (r.hist << 4) | (uint32_t) (ev & 15); }
+static const char * const RH_NAME[16] = { "-", "free asked", "free done", "give-back: in RAM", "give-back: being read", "give-back: block taken", "give-back copied",
+                                          "give-back failed", "drive read", "pool evicted", "reheat swap", "card dropped", "boot fill", "give-back: no block", "?", "?" };
 
 struct rp_tensor {
     const void * key  = nullptr;
@@ -156,6 +166,9 @@ struct rp_pool {
     size_t                  rq = 0;      // bytes of one read request (the device's own limit, see rp_request_bytes)
     bool                    evict = false;   // ggml_rampool_evict_fork: blocks change owner during the run; off: the fill's set stays, a slice out of it is read the old way
 
+    std::atomic<uint64_t> st_rev_n[RP_LEFT_N] = {}, st_rev_b[RP_LEFT_N] = {};   // drive re-reads by why the element left (RP_LEFT_*); [RP_LEFT_HERE] unused
+    uint8_t               drop_why = RP_LEFT_EVICTED;
+    std::atomic<uint64_t> st_exit[16] = {};                                     // lost revisits (a card took them, none holds them) by the card exit that dropped them                          // what rp_drop_owner records (the caller sets it around the call, lock held)
     std::atomic<uint64_t> st_asked{0}, st_hit{0}, st_cold{0}, st_refused{0}, st_evicted{0}, st_cold_b{0}, st_wait_us{0}, st_pp_hit{0}, st_pp_miss{0}, st_on_card_freed{0}, st_from_card{0}, st_shrink_moved{0}, st_shrink_drop{0}, st_heap_b{0}, st_churn_b{0};
     std::atomic<uint32_t> ep{1};   // read epoch (ggml_rampool_epoch_fork; 0 in a record: never read)
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
@@ -321,6 +334,8 @@ void rp_drop_owner(rp_pool * p, rp_class & c, uint32_t s) {
     t.rec[o.e].slot  = -1;
     t.rec[o.e].state = RP_OUT;
     t.rec[o.e].ahead = false;   // read ahead and never asked for: a wasted read
+    rp_hist(t.rec[o.e], p->drop_why == RP_LEFT_CARD ? RH_FREE_DONE : p->drop_why == RP_LEFT_REHOT ? RH_REHOT : RH_EVICT);
+    if (t.rec[o.e].left == RP_LEFT_HERE) { t.rec[o.e].left = p->drop_why; }   // a free_fork already marked it RP_LEFT_CARD: keep that
     c.owner[s] = rp_owner();
     if (s < c.left.size()) { c.left[s] = 1; }
     p->st_evicted++;
@@ -586,6 +601,24 @@ void rp_reader(rp_pool * p) {
             if (ok) {
                 t.ptr[jj.e].store(dst, std::memory_order_release);
                 r.state = RP_IN;
+                if (r.left != RP_LEFT_NEVER) {   // read before: a revisit (rp_rec::left)
+                    // a card took it: is it still on a card (the CPU read it beside the card's copy) or gone (lost on the card)? [RP_LEFT_HERE] holds the first
+                    const bool on_card = r.left == RP_LEFT_CARD && p->heat && p->heat(t.key, jj.e, p->ud) == HUGE_VAL;
+                    const int k = on_card ? RP_LEFT_HERE : r.left;
+                    if (k == RP_LEFT_CARD) {
+                        p->st_exit[r.exit & 15]++;
+                        static int n_said = 0;
+                        if (n_said < 24) {   // diag: the lost slice's story, oldest event first
+                            n_said++;
+                            std::string h;
+                            for (int i = 7; i >= 0; --i) { const int ev = (r.hist >> (4 * i)) & 15; if (ev) { h += " > "; h += RH_NAME[ev]; } }
+                            GGML_LOG_WARN("rampool: lost slice: tensor %d element %lld, card path %d; its events:%s\n", t.idx, (long long) jj.e, r.exit, h.c_str());
+                        }
+                    }
+                    p->st_rev_n[k]++; p->st_rev_b[k] += t.esz;
+                }
+                r.left = RP_LEFT_HERE;
+                rp_hist(r, RH_READ);
                 (pfd.on ? p->bw_ahead_b : p->bw_dem_b) += t.esz;   // the decode ledger (ahead_ok)
                 p->st_cold_b += t.esz;
                 p->rd_cold_b += t.esz;
@@ -938,6 +971,8 @@ void ggml_rampool_fill_fork(void) {
                 continue;
             }
             r.state = RP_IN;
+            r.left = RP_LEFT_HERE;
+            rp_hist(r, RH_FILL);
             t.ptr[e].store(c.at((uint32_t) r.slot), std::memory_order_release);
         }
     }
@@ -1079,7 +1114,9 @@ static void rp_free_on_card(rp_pool * p) {
         if (!rp_evictable(p, r)) { v[k++] = x; continue; }                     // a graph may still read it: next time
         rp_class & c = p->cls[t.cls];
         const uint32_t s = (uint32_t) r.slot;
+        p->drop_why = RP_LEFT_CARD;
         rp_drop_owner(p, c, s);
+        p->drop_why = RP_LEFT_EVICTED;
         c.free.push_back(s);
         p->st_on_card_freed++;
     }
@@ -1089,21 +1126,52 @@ void ggml_rampool_free_fork(const void * key, int64_t e) {
     rp_tensor * t = rp_find(key);
     if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return; }
     std::lock_guard<std::mutex> lk(g_rp->mu);
+    rp_hist(t->rec[e], RH_FREE_ASK);
+    t->rec[e].left = RP_LEFT_CARD;   // a card holds it now: its eviction must bring it back (evict_to_ram), a drive read of it later is a lost copy
     g_rp->on_card.emplace_back(t, e);
     rp_free_on_card(g_rp);
 }
 // a card gives an element back (its VRAM block goes to another expert): the bytes move into a RAM block, never dropped (one tier per expert, user 2026-12-04).
 // begin: a block for it (a free one, else the coldest evictable), NULL when it is in already or no block can be had; the caller copies esz bytes in, then end.
+// diag: a card dropped element e (site: the moe-cache path); a later drive read of it is counted by this site when no card holds it then
+GGML_FORK_API void ggml_rampool_card_exit_fork(const void * key, int64_t e, int site) {
+    rp_tensor * t = rp_find(key);
+    if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return; }
+    std::lock_guard<std::mutex> lk(g_rp->mu);
+    t->rec[e].exit = (uint8_t) (site & 15);
+    rp_hist(t->rec[e], RH_CARD_EXIT);
+}
+GGML_FORK_API void ggml_rampool_exit_stats_fork(uint64_t * out16, bool reset) {
+    if (g_rp == nullptr) { return; }
+    for (int i = 0; i < 16; ++i) { out16[i] = reset ? g_rp->st_exit[i].exchange(0) : g_rp->st_exit[i].load(); }
+}
+// diag: an element's pool state (0 out, 1 reading, 2 in, -1 unknown), for the card -> RAM moves' refusal reasons (2026-12-18)
+GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e) {
+    rp_tensor * t = rp_find(key);
+    if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return -1; }
+    std::lock_guard<std::mutex> lk(g_rp->mu);
+    const rp_rec & r = t->rec[e];
+    return r.state == RP_OUT ? 0 : r.state == RP_IN ? 2 : 1;
+}
 char * ggml_rampool_put_begin_fork(const void * key, int64_t e) {
     rp_tensor * t = rp_find(key);
     if (t == nullptr || e < 0 || e >= t->n || g_rp == nullptr) { return nullptr; }
     std::lock_guard<std::mutex> lk(g_rp->mu);
     rp_rec & r = t->rec[e];
-    if (r.state != RP_OUT) { return nullptr; }
+    if (r.state != RP_OUT) {
+        // in RAM still because its free after the upload waits for the graphs reading it (ggml_rampool_free_fork, on_card): the card gives it back now, so the
+        // free is cancelled and RAM keeps it. Kept pending, it went free after this eviction and the expert was nowhere (W10 Inkling 2026-12-18: 84 slices in request 2)
+        auto & v = g_rp->on_card;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const std::pair<rp_tensor *, int64_t> & x) { return x.first == t && x.second == e; }), v.end());
+        if (r.state == RP_IN) { r.left = RP_LEFT_HERE; }
+        rp_hist(r, r.state == RP_IN ? RH_PUT_IN : RH_PUT_READING);
+        return nullptr;
+    }
     rp_class & c = g_rp->cls[t->cls];
     bool prob = false;
     const int32_t s = rp_take_block(g_rp, c, true, false, *t, e, prob);
-    if (s < 0) { return nullptr; }
+    if (s < 0) { rp_hist(r, RH_PUT_NOBLOCK); return nullptr; }
+    rp_hist(r, RH_PUT_TOOK);
     r.slot = s; r.state = RP_READING; r.claimed = true; r.prob = false; r.ahead = false;
     c.owner[s] = { t->idx, (int32_t) e };
     rp_tin(c, s);
@@ -1120,7 +1188,8 @@ void ggml_rampool_put_end_fork(const void * key, int64_t e, bool ok) {
     rp_class & c = g_rp->cls[t->cls];
     if (ok) {
         t->ptr[e].store(c.at((uint32_t) r.slot), std::memory_order_release);
-        r.state = RP_IN; r.claimed = false;
+        r.state = RP_IN; r.claimed = false; r.left = RP_LEFT_HERE;
+        rp_hist(r, RH_PUT_OK);
         r.graph = g_rp->graph.load(std::memory_order_relaxed);
         g_rp->st_from_card++;
         g_rp->done_cv.notify_all();   // a reader may wait for it (rp_need)
@@ -1128,6 +1197,7 @@ void ggml_rampool_put_end_fork(const void * key, int64_t e, bool ok) {
         const uint32_t s = (uint32_t) r.slot;
         c.owner[s] = rp_owner(); c.free.push_back(s);
         r.slot = -1; r.state = RP_OUT; r.claimed = false;
+        rp_hist(r, RH_PUT_FAIL);
     }
 }
 uint64_t ggml_rampool_from_card_fork(bool reset) { return !g_rp ? 0 : reset ? g_rp->st_from_card.exchange(0) : g_rp->st_from_card.load(); }
@@ -1631,7 +1701,9 @@ GGML_API size_t ggml_rampool_rehot_fork(double (*score)(const void * key, int64_
         const size_t n = rp_rehot_pairs(oh.data(), oh.size(), ih.data(), ih.size());
         for (size_t i = 0; i < n; ++i) {
             const uint32_t s = (uint32_t) in[i].t->rec[in[i].e].slot;
+            p->drop_why = RP_LEFT_REHOT;
             rp_drop_owner(p, c, s);
+            p->drop_why = RP_LEFT_EVICTED;
             c.free.push_back(s);
             *queued += rp_start(p, *out[i].t, out[i].e, true, false, true) ? 1 : 0;   // force: the pool's heat gate would refuse what the decode order wants
         }
@@ -1998,6 +2070,7 @@ void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset) {
     if (p == nullptr) { return; }
     s->asked = p->st_asked; s->hit = p->st_hit; s->cold = p->st_cold; s->refused = p->st_refused; s->evicted = p->st_evicted;
     s->churn_bytes = p->st_churn_b;
+    for (int i = 0; i < 4; ++i) { s->rev_n[i] = p->st_rev_n[i + 1]; s->rev_bytes[i] = p->st_rev_b[i + 1]; }
     s->cold_bytes = p->st_cold_b; s->wait_us = p->st_wait_us; s->pp_hit = p->st_pp_hit; s->pp_miss = p->st_pp_miss;
     s->bytes = p->pool_bytes; s->classes = (int) p->cls.size();
     {
@@ -2008,7 +2081,7 @@ void ggml_rampool_stats_fork(struct ggml_rampool_stats * s, bool reset) {
         if (const std::string d = sr_drive_bytes(); !d.empty()) {   // after the fill, at each request's end and at exit: the split so far (--multissd)
             GGML_LOG_WARN("rampool: read by drive since the pool opened: %s\n", d.c_str());
         }
-        p->st_asked = 0; p->st_hit = 0; p->st_cold = 0; p->st_refused = 0; p->st_evicted = 0; p->st_cold_b = 0; p->st_churn_b = 0; p->st_wait_us = 0; p->st_pp_hit = 0; p->st_pp_miss = 0;
+        for (int i = 0; i < RP_LEFT_N; ++i) { p->st_rev_n[i] = 0; p->st_rev_b[i] = 0; } p->st_asked = 0; p->st_hit = 0; p->st_cold = 0; p->st_refused = 0; p->st_evicted = 0; p->st_cold_b = 0; p->st_churn_b = 0; p->st_wait_us = 0; p->st_pp_hit = 0; p->st_pp_miss = 0;
     }
 }
 

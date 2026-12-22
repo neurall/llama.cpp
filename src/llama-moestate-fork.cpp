@@ -170,6 +170,15 @@ struct state_file_lock {
 
 } // namespace
 
+// the kernel-memory probe processes (started at placement = cache, below): 0 never started, 1 running, 2 done. They load every kernel on each card, and
+// the fat all-arch library kept CUDA0 at 99% for seconds, so a compute probe timed beside them read CUDA0 at 0.91 of 8.4 TFLOP/s and the dense split
+// turned off (12k prompt 170 vs 226 t/s GLM 3.5, 248 vs 330 MiMo, 2026-12-19): the GPU compute probe waits for them (llama_moe_kernel_probe_wait_fork)
+static std::atomic<int> g_kprobe_fork{0};
+void llama_moe_kernel_probe_wait_fork() {
+    while (g_kprobe_fork.load() == 1) { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+}
+
+
 static std::string g_place_prefix;
 
 void moe_state_set_place(const std::string & prefix) {
@@ -486,8 +495,10 @@ live_param g_live[] = {
     { "def_out_len",    256,  1,    65536, "tokens a request is expected to generate when it sets no limit: the room kept for the answer when an over-long prompt is cut" },
     { "prompt_overflow",1,    0,    1,     "1: a prompt longer than the context is cut (start and end kept) and run; 0: refused with an error" },
     { "cut_head_frac",  0.5,  0.05, 0.95,  "share of the kept prompt that is its start when the middle is cut (the rest is the end)" },
+    { "split_min_win",  0.03, 0.0,  0.5,   "the split's last word: two cards must be predicted this much faster than one card, else one card (the second card serves another model or saves power; user 2026-12-21)" },
     { "split_min_gain", 0.08, 0.0,  0.5,   "the dense split needs to be predicted this much faster than one card (fraction of the one-card time) to be used" },
     { "refill_weight",  1.0,  0.0,  10.0,  "scale of the planner's charge for refilling the cache blocks a split pass lends (0 = not charged)" },
+    { "feature_noise",  0.03, 0.0,  0.5,   "the spread between repeats of one request, as a fraction of its time: a feature's bid has to stand out of it to be switched on (the planner's feature bids; 3% is the floor the same-build pairs of the run database gave)" },
 };
 }
 double llama_moe_live_get(const char * name) {
@@ -899,7 +910,8 @@ void llama_moe_decision_fork(const char * name, const char * value, const char *
             for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
                 ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_dev_get(i));
                 if (auto kb = reg ? (kbytes_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_kernels_bytes_fork") : nullptr) {
-                    std::thread([kb] { (void) kb(0); }).detach();
+                    g_kprobe_fork = 1;
+                    std::thread([kb] { (void) kb(0); g_kprobe_fork = 2; }).detach();
                     return;
                 }
             }

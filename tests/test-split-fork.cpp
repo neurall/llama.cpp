@@ -488,6 +488,12 @@ static void test_ctx_can_range() {
     report("a plain context: yes", llama_dsplit_ctx_refusal_fork(0, 0, false) == nullptr);
     report("recurrent state kept per sequence (an MTP draft's rollback): no (the failure)", llama_dsplit_ctx_refusal_fork(1, 0, false) != nullptr);
     report("an adapter loaded: no", llama_dsplit_ctx_refusal_fork(0, 1, false) != nullptr);
+    // the state count planner and builder weigh (llama_dsplit_rs_seq_fork): DeepSeek-V4.1 with DSpark (2026-12-21) was refused although its compressors run
+    // joined on the layer's card
+    report("replay rollback, recurrent parts joined (Qwen4 / Qwen3.5 MoE with MTP): yes", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, true, true, false), 0, false) == nullptr);
+    report("replay rollback, a builder that does not join them: no", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, true, false, false), 0, false) != nullptr);
+    report("snapshot rollback, state only in the joined attention (DeepSeek-V4.1 with DSpark): yes", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, false, false, true), 0, false) == nullptr);
+    report("snapshot rollback, any other builder: no", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, false, true, false), 0, false) != nullptr);
     report("the attention in parts on several cards: no", llama_dsplit_ctx_refusal_fork(0, 0, true) != nullptr);
     std::string dsp, gr;
     for (auto pr : { std::make_pair("../src/llama-dsplit-fork.cpp", &dsp), std::make_pair("../src/llama-graph.cpp", &gr) }) {
