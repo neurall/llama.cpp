@@ -762,6 +762,28 @@ static void test_range_async() {
             return body.substr(q, p - q);
         };
         const std::string mc = slurp("../src/llama-moecache-fork.cpp"), gb = slurp("../ggml/src/ggml-backend.cpp");
+        {   // bugs of the 12-21 merge and the draft in the pool that only a run on a card showed: what each fix put in place is still there (fork/docs/bug-log.md)
+            const std::string cu = slurp("../ggml/src/ggml-cuda/ggml-cuda.cu"), ga = slurp("../ggml/src/ggml-cuda/gated-add-fork.cu"), vk = slurp("../ggml/src/ggml-vulkan/ggml-vulkan.cpp"),
+                              ds = slurp("../src/llama-dsplit-fork.cpp"), sv = slurp("../tools/server/server-context.cpp");
+            const auto count = [](const std::string & t, const char * w) { int n = 0; for (size_t at = t.find(w); at != std::string::npos; at = t.find(w, at + 1)) { n++; } return n; };
+            const auto fn = [&](const std::string & src, const char * def) { std::string b; const size_t at = src.find(def); if (at != std::string::npos) { fn_at(src, at + strlen(def), b); } return b; };
+            std::string b = fn(cu, "static void ggml_backend_cuda_buffer_set_tensor(");
+            const size_t hip = b.find("#endif // GGML_USE_HIP"), dma = b.find("ggml_cuda_dma("), cp = b.find("cudaMemcpyAsync(", hip == std::string::npos ? 0 : hip);
+            report("a tensor upload copies its bytes once, inside the check for unmapped pool chunks", hip != std::string::npos && dma != std::string::npos && cp > dma && count(b.substr(hip), "cudaMemcpyAsync(") == 1);
+            b = fn(vk, "void ggml_vk_flash_attn(");
+            report("Vulkan's K/V scratch is sized in one place, in steps", count(b, "ctx->prealloc_size_x < dequant_kv_sz") == 1 && b.find("ctx->prealloc_size_x = std::min(ROUNDUP_POW2(dequant_kv_sz, step)") != std::string::npos);
+            b = fn(mc, "void llama_moe_cache_init_fork(");
+            report("poison fills the pool once CUDA's room is set, up to what is mapped", count(b, "pool_fill(") == 1 && b.find("pool_fill(") > b.find("room_u = u == SIZE_MAX") && b.find("room_vsz - room_u") != std::string::npos);
+            b = fn(ds, "void llama_dsplit_mirror_place_fork(");
+            report("the dense split's copies are placed behind the draft's area", b.find("ggml_backend_buffer_get_base(pb->buf) + llama_moe_cache_draft_area_fork(") != std::string::npos);
+            b = fn(cu, "static ggml_stream_unit ggml_cuda_stream_unit_fork(");
+            report("a launch's stream note holds the q8_1 copy it writes or reads and the rows of an earlier launch's work it does", b.find("ggml_cuda_convert_scratch(t)") != std::string::npos &&
+                   b.find("ggml_cuda_convert_read_fork(t)") != std::string::npos && b.find("for (int m : also)") != std::string::npos && count(ga, "g_ga_wr.dst && ") == 1 && count(ga, "= ga_take_wr(") >= 2);
+            const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
+            report("the draft's verdict is logged for an idle slot too", v0 != std::string::npos && v1 != std::string::npos && sv.substr(v0, v1 - v0).find("stats.n_gen") == std::string::npos);
+            const size_t d0 = sv.find("common_speculative_draft(spec.get());");
+            report("the guess counts as the draft's own time", d0 != std::string::npos && sv.substr(d0, 200).find("spec_win_mtp.own += ") != std::string::npos);
+        }
         std::string bad, body;
         int n_get = 0, n_use = 0, n_ptr = 0, n_ring = 0, n_take = 0;
         for (size_t at = mc.find("ggml_rampool_get_fork("); at != std::string::npos; at = mc.find("ggml_rampool_get_fork(", at + 1)) {
