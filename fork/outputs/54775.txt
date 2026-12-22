@@ -1,0 +1,55 @@
+run 54775 | nemochonk_sparse_attention_limit | pf12k | NemoChonk-Flash-422B-A24B-Preview-IQ1_S-00001-of-00003.gguf | decode 36.39 o/s | prompt 1204.0 i/s | 1024 tokens | args: -np 1 --jinja --chat-template-file /m3/n/nemochonk-flash/chat_template.jinja --special --moe spec-auto=0 | power 280+280 W | 2026-12-22 19:14:11
+
+[THINK][/THINK]I can review this code, but the source is written in a nonstandard dialect of C++ with many invented syntax and semantic conventions. It will be difficult to review it as standard C++ because many constructs are invalid or undefined. I can still identify some specific issues.
+
+Key problems:
+
+1. **Invalid standard C++ syntax**
+   - `static` used for functions, variables, and class members
+   - Lambdas with capture-less syntax `[&](...)`
+   - Nonstandard operators such as `<<` used to append strings, `+` used to concatenate strings, and `find()`/`end()` used as if they were container methods
+   - Constructs like `std::string::const_iterator`, `std::smatch`, `std::regex_search`, `std::regex_replace`, `std::to_string`, `std::stoll`, `std::stoi`, `std::istringstream`, `std::ifstream`, `std::initializer_list<enum ...>`, and `[[noreturn]]`
+   - `#ifdef LLAMA_USE_LLGUIDANCE` followed by `#else` rather than conventional preprocessor conditional compilation
+   - `using std::runtime_error::runtime_error;` and `struct unsupported_pattern : public std::runtime_error`
+   - `for (const auto & [cpt, child] : node.children)` and `for (const auto & p : PRIMITIVE_RULES)` with `p.first` and `p.second`
+   - `std::map<std::string, std::string>` and `std::unordered_map<std::string, BuiltinRule>` are not standard container types
+   - `std::numeric_limits<int>::max()` and `std::numeric_limits<int64_t>::min()` are not standard
+   - `std::function<void(const std::string_view &, const std::string_view &)> uniform_range = [&](...) { ... };` is not a valid lambda or function declaration
+   - `std::vector<std::string> rules; rules.reserve(alt_schemas.size());` is misuse: `reserve` is not a standard vector method
+   - `std::string::size_type pos = override.find('=');` is not standard
+   - `std::istreambuf_iterator<char>` and `std::istringstream` are not standard
+   - `std::getline(iss, line)` is not standard
+   - `ss.tellp()` is not standard
+   - `std::string(leading_spaces.size() - ss.tellp(), ' ')` is not standard
+   - `std::string arg` and `std::string(arg)` conversions are not standard
+   - `std::getenv(neg_env.c_str())` and `std::getenv(env)` are not standard
+   - `std::list<std::string> buft_overrides;` and `buft_overrides.back().c_str()` are not standard
+   - `ggml_backend_load_all()`, `ggml_backend_dev_count()`, `ggml_backend_dev_get(i)`, `ggml_backend_dev_buffer_type(dev)`, `ggml_backend_buft_name(buft)` are external calls, not standard C++ API
+   - `string_split<std::string>(value, ',')` is not standard
+   - `std::string::npos` is not standard
+   - `std::regex` is not standard
+   - `std::smatch` is not standard
+   - `std::regex_search` is not standard
+   - `std::regex_replace` is not standard
+   - `std::to_string` is not standard
+   - `std::stoll` and `std::stoi` are not standard
+   - `std::logic_error` is not standard
+   - `std::invalid_argument` is not standard
+   - `std::runtime_error` is not standard
+   - `std::string_view` is not standard
+   - `std::pair<std::string, bool>` is not standard
+   - `std::make_pair` is not standard
+   - `std::string_join` is not standard
+   - `std::string_split` is not standard
+   - `std::string_repeat` is not standard
+   - `std::string_format` is not standard
+   - `std::string_replace_all` is not standard
+   - `std::max` and `std::min` are not standard
+   - `std::numeric_limits` is not standard
+   - `std::function` is not standard
+   - `std::map` and `std::unordered_map` are not standard
+   - `std::unordered_set` is not standard
+   - `std::vector` is not standard
+   - `std::list` is not standard
+   - `std::set` is not standard
+   - `std::regex`

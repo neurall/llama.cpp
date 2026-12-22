@@ -1,9 +1,8 @@
 # Rocket LLama
 
-<img width="1894" height="621" alt="image" src="https://github.com/user-attachments/assets/d85bf61f-fda9-4bed-9865-d8c07e71b9e7" />
 
 
-A fork of llama.cpp for MoE models larger than your VRAM. The free VRAM of every GPU becomes a cache of the experts that are in use, the CPU computes the rest in parallel, and long prompts stream the missing experts to the GPUs in large passes. On the same machine with the same request: up to **44x the prompt speed** (Kimi K3.1 with 1 SSD; 57x with 2 SSDs) and **10.4x the decode speed** (DeepSeek 4.1 Flash) of stock llama.cpp.
+A fork of llama.cpp for MoE models larger than your VRAM. The free VRAM of every GPU becomes a cache of the experts that are in use, the CPU computes the rest in parallel, and long prompts stream the missing experts to the GPUs in large passes. On the same machine with the same request: up to **58x the prompt speed** (Kimi K3.1 with 2 SSDs; 45x with 1 SSD) and **10.4x the decode speed** (DeepSeek 4.1 Flash) of stock llama.cpp.
 
 ```sh
 llama-server -m MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf
@@ -19,8 +18,8 @@ One row per model and machine: our best valid run against the official stock bin
 
 | model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ours | stock | answers |
 |---|---|---|---|---|---|---|---|
-| Kimi K3.1 Pro IQ1_S, 2 SSDs | TR | 13k/1k§ | 1.5 → 86.0 (**57x**, the model on both drives, `--multissd`) | 0.31 → 2.74 (8.8x) | b16028 | b12426 | [31951](fork/outputs/31951.txt), [29437s](fork/outputs/29437s.txt) |
-| Kimi K3.1 Pro IQ1_S | TR | 13k/1k§ | 1.5 → 66.6 (**44x** with 1 SSD, max read 5.93 GB/s measured at start) | 0.31 → 2.20 (7.1x) | b19606 | b12426 | [54522](fork/outputs/54522.txt), [54523](fork/outputs/54523.txt), [29437s](fork/outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S, 2 SSDs | TR | 13k/1k§ | 1.49 → 86.0 (**58x**, the model on both drives, `--multissd`) | 0.31 → 2.74 (8.8x) | b16028 | b12426 | [31951](fork/outputs/31951.txt), [29437s](fork/outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S, 1 SSD | TR | 13k/1k§ | 1.49 → 67.5 (**45x**) | 0.31 → 2.88 (**9.3x**) | b16019 | b12426 | [31920](fork/outputs/31920.txt), [29437s](fork/outputs/29437s.txt) |
 | Kimi K3.1 Pro IQ1_S | TR | 4k edit/1k§§ | 1.58 → 48.1 (**30x** with 1 SSD) | 0.30 → 2.70 (**9.0x**) | b19611 | b13171 | [54624](fork/outputs/54624.txt), [47887s](fork/outputs/47887s.txt) |
 | MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | b14965 | b11829 | [24369](fork/outputs/24369.txt), [18221s](fork/outputs/18221s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | b14939 | b11887 | [24094](fork/outputs/24094.txt), [19818s](fork/outputs/19818s.txt) |
@@ -31,6 +30,7 @@ One row per model and machine: our best valid run against the official stock bin
 | Ergo IQ2_XXS (265 GiB) | TR | 12k/1k | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | b18088 | b13086 | [44325](fork/outputs/44325.txt), [44313s](fork/outputs/44313s.txt) |
 | MiMo 2.6 Flash 3-bit | TR | 12k/1k | 115.6 → 1699.9 (**14.7x**) | 30.01 → 47.90 (1.6x) | b15463, b17365 | b12317 | [28397](fork/outputs/28397.txt), [38640](fork/outputs/38640.txt), [26475s](fork/outputs/26475s.txt) |
 | Qwen3.8 Flash Next IQ4_XS | R7 | 15k/1k | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | b13845, b14705 | b12131 | [23477](fork/outputs/23477.txt), [23510](fork/outputs/23510.txt), [23452s](fork/outputs/23452s.txt) |
+| NemoChonk Flash 422B IQ1_S, 2 cards | TR | 12k/1k (stock 16k) | 145.9 → 1204.0 (8.3x) | 3.43 → 36.39 (**10.6x**) | b19618 | b13515 | [54775](fork/outputs/54775.txt), [53669s](fork/outputs/53669s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | TR | 2k/1k | 81.0 → 427.2 (5.3x) | 5.02 → 52.09 (**10.4x**) | b18613 | b12317 | [46069](fork/outputs/46069.txt), [26797s](fork/outputs/26797s.txt) |
 | Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | b18096, b18077 | b12833 | [44066](fork/outputs/44066.txt), [43879](fork/outputs/43879.txt), [37377s](fork/outputs/37377s.txt) |
 | Qwen3-Next 80B IQ4_XS, 1 card at 370 W | TR | 12k/1k | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | b19611 | b13515 | [54683](fork/outputs/54683.txt), [54679s](fork/outputs/54679s.txt) |
@@ -38,6 +38,7 @@ One row per model and machine: our best valid run against the official stock bin
 | Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2769.1 (**6.2x**) | 50.42 → 80.67 (1.6x) | b17509 | b12499 | [40135](fork/outputs/40135.txt), [30903s](fork/outputs/30903s.txt) |
 | Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
 | ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
+| NemoChonk Nano 95B IQ2_M | 4060L | 12k/1k | 122.2 → 484.8 (**4.0x**) | 17.63 → 24.73 (1.4x) | b19611 | b13515 | [54754](fork/outputs/54754.txt), [54750s](fork/outputs/54750s.txt) |
 | NemoChonk Nano 95B IQ2_M, 1 card at 370 W | TR | 12k/1k | 631.6 → 2425.0 (**3.8x**) | 61.26 → 72.60 (1.2x) | b19611 | b13515 | [54677](fork/outputs/54677.txt), [54675s](fork/outputs/54675s.txt) |
 | Qwen3.8 Flash Next IQ3_S | TR | 16k/1k (stock 14k) | 754.5 → 2797.3 (**3.7x**) | 58.22 → 89.36 (1.5x) | b16851 | b12499 | [35023](fork/outputs/35023.txt), [30905s](fork/outputs/30905s.txt) |
 | Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1104.6 (**3.4x**) | 28.2 → 39.37 (1.4x) | b16907, b16923 | b12804 | [36108](fork/outputs/36108.txt), [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
@@ -63,16 +64,18 @@ One row per model and machine: our best valid run against the official stock bin
 
 ## Against Strata on an 8 GB laptop
 
-Same session, 2026-12-18, **4060L** (ASUS GA403UV: RTX 4060 Laptop 8 GB, Ryzen 9 8945HS, 32 GB RAM, Windows), Qwen4-35B-A3B UD-IQ4_XS (about twice the card), 13.8k-token code-review prompt, 1024 tokens out, two runs each. Ours is a dev build of the next release (layer_time_w10).
+Same session, 2026-12-18, **4060L** (ASUS GA403UV: RTX 4060 Laptop 8 GB, Ryzen 9 8945HS, 32 GB RAM, Windows), Qwen4-35B-A3B UD-IQ4_XS (about twice the card), 13.8k-token code-review prompt, 1024 tokens out, two runs each. Ours is b18904, a development build (layer_time_w10).
 
 | engine | drafting | prompt i/s | decode o/s | answers |
 |---|---|---|---|---|
-| **this fork** | MTP (`--spec-type draft-mtp`) | 1714 / 1747 | **65.2 / 68.8** | [50894](fork/outputs/50894.txt), [50895](fork/outputs/50895.txt) |
-| **this fork** | none | **1470 / 1828** | 54.9 / 54.5 | [50890](fork/outputs/50890.txt), [50891](fork/outputs/50891.txt) |
+| **ours b18904** | MTP (`--spec-type draft-mtp`) | 1714 / 1747 | **65.2 / 68.8** | [50894](fork/outputs/50894.txt), [50895](fork/outputs/50895.txt) |
+| **ours b18904** | none | **1470 / 1828** | 54.9 / 54.5 | [50890](fork/outputs/50890.txt), [50891](fork/outputs/50891.txt) |
 | Strata 0.2.29 | its default | 1222 / 1297 | 54.5 / 60.3 | [50885](fork/outputs/50885.txt), [50886](fork/outputs/50886.txt) |
-| Strata 0.2.29 | off (`--plain`) | 758 / 950 | 52.7 / 52.3 | [50887](fork/outputs/50887.txt), [50888](fork/outputs/50888.txt) |
+| Strata 0.2.29 | no draft model, its suffix copying still on (`--drafting off --mtp off`) | 758 / 950 | 52.7 / 52.3 | [50887](fork/outputs/50887.txt), [50888](fork/outputs/50888.txt) |
 
 With drafting on in both: prompt +35-43%, decode +8-26%.
+
+Strata also drafts by copying repeats from the text (suffix drafts), in both of its rows. Ours ran without any copying.
 
 ## Quick start
 
