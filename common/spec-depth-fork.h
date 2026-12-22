@@ -376,6 +376,7 @@ struct spec_window_fork {
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
     void round(int64_t now_us, int n_gen) {
+        if (t0 != 0 && n_gen > n0) { all_tok += n_gen - n0; since++; }
         if (cur_t > 0 && t0 != 0 && n_gen > n0) {
             const double dt  = (double) (now_us - t0);
             const int    acc = std::min(n_gen - n0 - 1, cur_t - 1);
@@ -395,6 +396,7 @@ struct spec_window_fork {
             for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; }
             for (int b = 0; b < NPB; ++b) { ptested[b] *= DECAY; ptaken[b] *= DECAY; }
             const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
+            if (!stall && since > 16) { on_us += dt; on_tok += n_gen - n0; on_n++; }
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
             // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
             // without drafts). Under one round's weight a size counts as not measured: best() measures the 1-row round again
@@ -426,7 +428,7 @@ struct spec_window_fork {
     // W10 Nano, 2026-12-22: the guess left out put the round without the draft at 44 ms, real 36: a draft that lost was kept
     double own = 0.0, own1 = 0.0;   // of the round that runs; summed over the 1-row rounds, weighed as cost[1]
     double own_us() const { return cw[1] > 1e-9 ? own1 / cw[1] : 0.0; }
-    void begin() { t0 = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round
+    void begin() { t0 = 0; since = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round
 
     // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
     // has (drafts of one proposal hold about alike), else a prior of one taken of two (draft 1 not offered for long falls back to it: it is offered again)
@@ -546,13 +548,24 @@ struct spec_window_fork {
         }
         return b;
     }
+    // what the answers really took with the draft: every round it had, the trials and the rounds it left out too, past an answer's first 16 rounds (its cold start).
+    // all_tok: every token, copies too: the prompts' extra time is spread over them
+    double on_us = 0.0, on_tok = 0.0, all_tok = 0.0;
+    int    on_n = 0, since = 0;
     // does drafting pay by the rounds measured so far (user 2026-12-21: a draft is on or off: measured once against no draft, unloaded once when it does not
     // pay)? 1: the best drafting window gives more tokens per time than the 1-row round, -1: none does, 0: not known (the 1-row round, or the 2-row round past
     // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round was timed with the draft's VRAM taken and its own call in it
     // (W10 Nano 2026-12-22: 52.8 ms, 11.5 of them that call, against 36-40 without the draft):
     // save_us is what a round would gain with the experts back in it (llama_draft_price_ms_fork), at most half the round is believed
     double base_us(double save_us) const { const double c1 = cost[1] / cw[1]; return std::max(0.5 * c1, c1 - own_us() - std::max(0.0, save_us)); }   // a round once the draft is gone; needs a timed 1-row round
-    int pays(double save_us = 0.0) const {
+    // prompt_us: what the draft added to the prompts so far. The best window's rate is a promise: Glimmer + DFlash at 100 W (2026-12-23) "paid" by it at 92.0 ms a
+    // token without the draft, took 92.4 with it, and its prompts ran at 228 i/s against 335. The draft has to win 3% over all it cost
+    int pays(double save_us = 0.0, double prompt_us = 0.0) const {
+        const int best = pays_best(save_us);
+        if (best <= 0 || on_n < 64 || on_tok < 1.0) { return best; }
+        return (on_us / on_tok + prompt_us / std::max(1.0, all_tok)) * 1.03 < base_us(save_us) ? 1 : -1;
+    }
+    int pays_best(double save_us) const {
         if (cw[1] <= 1e-9 || n_off[1] == 0) { return 0; }
         const double r1 = 1.0 / base_us(save_us);
         double t = 1.0, p = 1.0;

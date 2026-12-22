@@ -393,6 +393,14 @@ int main() {
         const double cheap[7] = { 0, 50000, 60000, 70000, 80000, 90000, 100000 }, dear[7] = { 0, 50000, 110000, 170000, 230000, 290000, 350000 };
         const double good[6] = { 0, 0.85, 0.8, 0.75, 0.7, 0.65 }, bad[6] = { 0, 0.08, 0.05, 0.05, 0.05, 0.05 };
         spec_window_fork none; assert(none.pays() == 0);
+        {   // Glimmer 30B + DFlash, two cards at 100 W, 2026-12-23, two answers of 794 tokens: the best window promises more than the 92.0 ms round once the draft is
+            // gone, the answers took 91.9 ms a token, the prompts 9.4 s more. At full power a draft that wins the answers by a third carries the same share of a prompt
+            spec_window_fork o; o.cost[1] = 130200.0; o.cw[1] = 1.0; o.own1 = 38200.0; o.cost[2] = 150000.0; o.cw[2] = 1.0; o.seen[2] = 1000; o.n_off[1] = 500; o.n_acc[1] = 390;
+            o.on_n = 380; o.on_tok = 760.0; o.on_us = 760.0 * 91900.0; o.all_tok = 794.0;
+            assert(o.pays_best(0.0) == 1 && o.pays(0.0, 9.4e6) == -1 && o.pays(0.0, 0.0) == -1);
+            o.on_us = 760.0 * 60000.0; assert(o.pays(0.0, 9.4e6) == 1 && o.pays(0.0, 30e6) == -1);
+            o.on_n = 40; assert(o.pays(0.0, 9.4e6) == 1);   // too few rounds past the cold start: no verdict from them
+        }
         {   // 1-row rounds of 50 ms with 11 ms of the draft's own call in each; a round of 2 rows does not count into it
             spec_window_fork o; o.begin(); int64_t t = 1000000; int n = 0;
             o.round(t, n);

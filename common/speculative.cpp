@@ -25,6 +25,7 @@ void llama_draft_lend_ok_fork(bool on);   // src/llama-context.cpp (no header ed
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
 bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.cpp (no header edit): the draft's KV is the target's (Gemma4Assistant)
 
+#include <atomic>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -196,6 +197,22 @@ using common_speculative_draft_params_vec = std::vector<common_speculative_draft
 //
 // each implementation has a unique type and a state that is implementation-specific
 // in a subclass of common_speculative_impl
+// fork: what the draft adds to the prompts (us, over the process): its passes over the prompt's rows, each timed alone, after the target's own work and to its end
+// (the target waits for that read anyway). spec_window_fork::pays weighs it. Calls of up to 16 rows are answer steps, which the rounds time
+static std::atomic<int64_t> g_spec_prompt_us{0};
+struct spec_prompt_timer_fork {
+    llama_context * dft = nullptr;
+    int64_t         t0  = 0;
+    spec_prompt_timer_fork(llama_context * tgt, llama_context * dft, int32_t n_rows) {
+        if (!tgt || !dft || n_rows <= 16) { return; }
+        llama_synchronize(tgt);
+        this->dft = dft;
+        t0 = ggml_time_us();
+    }
+    ~spec_prompt_timer_fork() { if (dft) { llama_synchronize(dft); g_spec_prompt_us += ggml_time_us() - t0; } }
+};
+int64_t common_speculative_prompt_us_fork() { return g_spec_prompt_us.load(); }
+
 struct common_speculative_impl {
     const common_speculative_type type;
 
@@ -1313,6 +1330,7 @@ protected:
             return;   // an M-RoPE image pins its rows to one position (process() skips it too)
         }
         auto * ctx_dft = this->params.ctx_dft;
+        const spec_prompt_timer_fork timer(this->params.ctx_tgt, ctx_dft, n_rows);
         const int32_t n_ubatch = (int32_t) llama_n_ubatch(ctx_dft);
         dft_cache_ends_before(seq_id, pos[0]);
         for (int32_t offset = 0; offset < n_rows; offset += n_ubatch) {
@@ -3733,6 +3751,8 @@ struct common_speculative {
     std::vector<common_speculative_impl *> impl_last;
 
     std::vector<double> synth_probs;
+
+    llama_context * ctx_tgt = nullptr, * ctx_dft = nullptr;   // fork: for spec_prompt_timer_fork
 };
 
 // fork: 0 no lookup drafter, 1 only lookup drafters, 2 lookup and model drafters (the server's lookup gate: with lookups only, a closed gate skips the round's drafting)
@@ -4433,6 +4453,8 @@ common_speculative * common_speculative_init(common_params_speculative & params,
                 rates.size(), acceptance_length, string_join(rates_str, ", ").c_str());
     }
 
+    result->ctx_tgt = params.draft.ctx_tgt;
+    result->ctx_dft = params.draft.ctx_dft;
     return result.release();
 }
 
@@ -4472,6 +4494,7 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
         return result;
     }
 
+    const spec_prompt_timer_fork timer(spec->ctx_tgt, spec->ctx_dft, (int32_t) batch.size());
     for (auto & impl : spec->impls) {
         result = result && impl->process(batch);
     }
