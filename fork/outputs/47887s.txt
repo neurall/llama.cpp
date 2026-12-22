@@ -1,0 +1,26 @@
+run 47887 | stock-b13171-official | pf5k | Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf | decode 0.3 o/s | prompt 1.6 i/s | 1024 tokens | args: -np 1 -c 6656 | power 280+280 W | 2026-12-14 12:51:58
+
+I need respond code review of source file. User pasted truncated file ending mid code `results.reserve(ret.size(` likely source file incomplete. Should review visible code, identify bugs, correctness, security, performance, maintainability. Should be careful not assume rest. Should mention file truncated so review limited. Should analyze deeply. Should likely expected code review findings with line refs approximate. Should inspect all visible code. Should identify concrete issues, not generic. Should understand grammar conversion. Should scrutinize build_repetition, build_min_max_int, regex escaping, pattern parser, primitive rules, formats, _add_rule, _visit_pattern, etc. Should find bugs.
+
+I'll parse.
+
+Includes no <functional>, <cstdint>, <stdexcept>, <string_view>? They rely transitive includes. `std::function`, `int64_t`, `std::runtime_error`, `std::string_view`, `std::move` used. Header may include but source should include directly. `common_json` alias unused? using json = common_json; unused. Includes algorithm limits map regex sstream string unordered_map unordered_set vector. Should have <functional>, <cstdint>, <stdexcept>, <string_view>, <utility>? `std::pair` perhaps utility. `std::to_string`, etc. `std::numeric_limits<int>::max`. `std::stoll`. `std::regex_replace` algorithm? std::regex_replace in regex. Fine.
+
+build_repetition:
+```
+auto has_max = max_items != INT_MAX;
+if max_items == 0 return "";
+if min_items==0 && max_items==1 return item_rule+"?";
+if separator_rule.empty():
+ if min_items==1 && !has_max return item_rule+"+";
+ if min_items==0 && !has_max return item_rule+"*";
+ return item_rule+"{min,max...}";
+auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+if min_items==0 result="("+result+")?";
+return result;
+```
+Potential invalid min/max not validated: min_items negative, max_items negative, min > max. If max=0 and min>0 returns empty silently. If max=INT_MAX and min=0 separator: recursive call with min=0 max=INT_MAX, item+ " " + build_repetition(...,0,INT_MAX) yields item_rule + " " + (sep item)*? I'll compute: separator nonempty, min=0 max=unbounded: result = item + " " + build_repetition("(sep item)",0,INT_MAX). Recursive separator empty? It passes default separator_rule = "" because only 3 args? Call has 4? `build_repetition("("...")", min..., max...)` no separator argument, so default empty. Then recursive returns `(sep item)*`. result item (sep item)*, then `(item (sep item)*)?` for min=0. Good. For min=1 max=unbounded: item + " " + build_repetition("(sep item)",0,INT_MAX) = item (sep item)*. Good. For min=0 max=1 separator: initial special case returns item_rule+"?" before separator handling, correct optional single item no sep. For min=0 max=2: result item + " " + build_repetition("(sep item)",0,1) = item (sep item)? ; wrap optional => `(item (sep item)?)?`. This allows 0,1,2. Fine. For min=2 max=2: item + repetition("(sep item)",1,1) = item (sep item){1,1}; okay. For min=0 max=0 returns "" (correct empty array? likely caller adds brackets). For min>max e.g. 2,1: recursive max-1=0 returns "", result item + " " + "" -> trailing space, invalid semantics. Should validate. max_items negative other than 0 leads has_max true and repetition weird. Could mention caller precondition or add checks.
+
+Potential int overflow `max_items - 1` if max_items = INT_MIN? has_max true, max_items-1 overflows if INT_MIN. But invalid negative. min_items -1 if min_items = INT_MIN? conditional min==0 else min-1, could overflow. Not likely JSON lengths. More important grammar syntax repetition `{0,}`? For separator empty min=0 max finite not 1: item_rule + "{0,max}" okay. For min=1 max=1 yields `{1,1}` okay. For min=0 max=INT_MAX special star. For min>0 max=INT_MAX and min !=1 yields `{min,}` okay. Good.
+
+build_min_max_int complex. Should inspect correctness and potential crashes/overflow. It converts

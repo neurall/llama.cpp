@@ -1,0 +1,28 @@
+run 54523 | kimi_stream_leaves_ram_alone | pf13k | Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf | decode 2.2 o/s | prompt 55.3 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0 | power 280+280 W | 2026-12-22 13:10:22
+
+I need respond to user code review of following source file. User pasted two files? Header says // file common/json-schema-to-grammar.cpp then huge full file and // file common/arg.cpp partial ending build_url_tasks. Should review likely focus source file? User says following source file singular but includes two. Should identify bugs, correctness, security, performance, tests. Should be rigorous, not overdo. Should inspect deeply. I have lots token budget but need produce useful prioritized findings with line references (no line numbers given, can use function names and snippets). Should avoid speculative false positives. Should analyze code carefully.
+
+I need review json-schema-to-grammar.cpp primarily and arg.cpp visible portion. Should find concrete issues. I'll parse.
+
+Includes: uses std::function but no <functional> include; std::runtime_error, invalid_argument but no <stdexcept>; int64_t no <cstdint>; fprintf no <cstdio>; regex_replace unqualified in _add_rule likely std::regex_replace? They call regex_replace(name, INVALID_RULE_CHARS_RE, "-"); no using namespace std. Could be common utility regex_replace? Should check. In _resolve_ref uses std::regex_replace. Potential compile depending headers. common.h may include. Review can mention missing direct includes but low priority.
+
+build_repetition:
+has_max max != INT_MAX.
+if max_items==0 return "";
+if min=0 max=1 item?
+separator empty:
+min=1 no max item+
+min=0 no max item*
+else item{min,max}
+with separator:
+result = item + " " + build_repetition("(" + separator + " " + item + ")", min==0 ?0:min-1, has_max?max-1:max)
+if min=0 result=(result)?
+return.
+Potential invalid min > max or negative min not checked. If min_items negative? arr.min_items likely nonnegative. max=0 and min>0 returns "" silently, producing array rule "\"[\" space  space \"]\"" allowing empty despite min. If min>max e.g min=2 max=1 gives item{2,0}? separator recursion max_items-1=0 returns "" resulting item " " (no repetition) -> allows one only. Schema validation should catch. Could note invariant.
+
+build_min_max_int complex. Should inspect for integer overflow and grammar errors. int64 min/max sentinel. has_min = min != INT64_MIN, has_max = max != INT64_MAX. Negative bounded both: if min<0 && max<0 out "\"-\" (" build_min_max_int(-max,-min)... If min=INT64_MIN? has_min false so not both. If max=-1 and min=... bounded min maybe -? -max safe unless max=INT64_MIN but has_max false if max=INT64_MAX only, so max could INT64_MIN? Schema max less? If max_value = INT64_MIN and has_min? has_max true (since != INT64_MAX), -max_value overflows. Similarly min_value<0 bounded both and -min_value if min=INT64_MIN but has_min false so not. In has_min branch min<0, min cannot INT64_MIN due has_min false. In has_max branch max<0, max can INT64_MIN, -max overflows. Also negative both max<0, max can INT64_MIN with has_min true? min must <= max so min=INT64_MIN => has_min false, so has_max only. So possible max=INT64_MIN with no min sentinel -> overflow. More common min=INT64_MIN? Treat as no min, okay. max=INT64_MAX treated no max. Asymmetric sentinels means actual constraints exactly INT64_MIN or INT64_MAX ignored. Schema likely uses these as absence. Fine.
+
+Critical build_min_max_int logic for min>9:
+min_s length len, c first digit.
+if c>'1': digit_range(top_level?'1':'0', c-1); out " "; more_digits(len, less_decimals); out "|";
+This branch for leading digits smaller than c should have total digits len? more_digits(len, less_decimals) after first digit means at least len additional digits -> total len+1, not len. Should be len-1? I'll test min=20: min_s "20", len=2 c='2'. c>'1' => digit_range('1','1') then more_digits(2,15) => [0-9]{2,15}, representing 100... not 10-19? Then digit_range(c,c) [2] ( build_min_max_int(stoll(substr(1))=0, no max, less_decimals,false)) ; if c<'9' digit_range('3','9') more_digits(len-1=1, less) => 30-999...? For numbers below min with same digit count should leading digit 1 followed exactly 1 digit (10-19), but code more_digits(len

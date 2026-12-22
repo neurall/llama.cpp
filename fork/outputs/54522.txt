@@ -1,0 +1,106 @@
+run 54522 | kimi_stream_leaves_ram_alone | pf13k | Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf | decode 1.97 o/s | prompt 66.6 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0 | power 280+280 W | 2026-12-22 12:55:58
+
+I’ll review the supplied C++ for correctness, safety, and maintainability, with particular attention to grammar generation, schema handling, and argument parsing. I’ll distinguish definite defects from limitations or assumptions where the surrounding declarations are not visible.## Review findings
+
+### 1. Integer bounds can overflow during negation
+
+**Severity: high**
+
+`build_min_max_int()` negates signed values in several places:
+
+```cpp
+build_min_max_int(-max_value, -min_value, ...);
+build_min_max_int(0, -min_value, ...);
+build_min_max_int(std::numeric_limits<int64_t>::min(), -min_value, ...);
+build_min_max_int(-max_value, std::numeric_limits<int64_t>::max(), ...);
+```
+
+If `min_value` or `max_value` is `INT64_MIN`, `-value` overflows signed arithmetic. The initial `has_min`/`has_max` checks do not prevent this: a one-sided minimum of `INT64_MIN` is treated as “no minimum,” but a two-sided range such as `[INT64_MIN, -1]` reaches the negation path.
+
+This can produce undefined behavior and incorrect grammars for extreme schema bounds. Handle `INT64_MIN` explicitly, or perform the magnitude conversion using an unsigned representation rather than signed negation.
+
+### 2. Bounded repetition can overflow `max_items - 1`
+
+**Severity: medium**
+
+In `build_repetition()`:
+
+```cpp
+has_max ? max_items - 1 : max_items
+```
+
+is evaluated whenever a separator is supplied. If `max_items == 0`, the earlier `return ""` avoids this particular path, but other boundary combinations should still be checked carefully. More importantly, the function silently returns an empty rule for `max_items == 0`, even when `min_items > 0`.
+
+That can turn an impossible schema into a syntactically incomplete grammar rather than reporting an invalid schema. Validate `min_items`, `max_items`, and their relationship before constructing the rule.
+
+### 3. Pattern repetition accepts invalid bounds and can throw unexpected exceptions
+
+**Severity: medium**
+
+The curly-bracket parser accepts values using `std::stoi()` without fully validating the syntax:
+
+```cpp
+min_times = max_times = std::stoi(nums[0]);
+...
+min_times = std::stoi(nums[0]);
+max_times = std::stoi(nums[1]);
+```
+
+There is no check that:
+
+- the entire token was consumed;
+- values are nonnegative;
+- `min_times <= max_times`;
+- malformed forms such as `{,}` are rejected according to the intended regex dialect.
+
+`std::stoi()` can also throw `std::out_of_range`, which derives from `std::logic_error`, so the current catch covers that case, but partial parses such as `2x` may still be accepted. Use an explicit parser with full-token consumption and range validation.
+
+### 4. Character-class parsing does not implement normal regex semantics
+
+**Severity: medium**
+
+The parser copies character classes almost verbatim:
+
+```cpp
+square_brackets += sub_pattern[i];
+```
+
+It does not appear to handle several important regex constructs, including:
+
+- `]` as the first literal character in a class;
+- class-intersection or dialect-specific syntax;
+- invalid ranges such as `[z-a]`;
+- unsupported escapes consistently between classes and literals;
+- newline and other characters that may require grammar escaping.
+
+Because the generated class is inserted directly into the grammar, malformed or differently interpreted regex classes can produce invalid or overly permissive grammars. Either implement the supported class grammar explicitly or reject constructs outside that subset.
+
+### 5. Literal escaping is inconsistent between pattern literals and ordinary literals
+
+**Severity: medium**
+
+`format_literal()` escapes only characters matched by `GRAMMAR_LITERAL_ESCAPE_RE`, while `_pattern_to_rule()` builds literal strings manually and later wraps them with:
+
+```cpp
+return is_literal ? "\"" + s + "\"" : s;
+```
+
+The manual literal path handles quotes and selected escapes, but it is not obviously equivalent to `format_literal()`. In particular, raw carriage returns/newlines and other grammar-sensitive characters need a consistent policy. Centralize literal construction and escaping so all literal paths produce valid grammar output.
+
+### 6. `_not_strings()` appears to mishandle excluded strings that end at a trie branch
+
+**Severity: high, subject to trie semantics**
+
+The documentation says the rule should match a JSON string that is none of the supplied strings. However, the visitor emits `char+` only when a child has no children:
+
+```cpp
+if (!trie.nodes[child].children.empty()) {
+    ...
+} else {
+    out << " " << char_rule << "+";
+}
+```
+
+If an excluded string ends at a node that also has children—for example, excluding both `"a"` and `"ab"`—the `"a"` termination case is not represented by that branch. The generated alternatives may therefore accept `"a"` or otherwise fail the intended exclusion semantics.
+
+The trie node’s `pattern`
