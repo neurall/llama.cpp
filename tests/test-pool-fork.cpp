@@ -1960,6 +1960,12 @@ static void test_draft_weight_area() {
         typedef std::vector<std::pair<int32_t, int32_t>> sw;
         report("the most used draft expert takes the least used one's place", llama_draft_exps_swaps_fork({ 1, 5, 0, 9, 1 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 } }));
         report("two newcomers, two places", llama_draft_exps_swaps_fork({ 1, 2, 7, 9, 0 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 }, { 2, 1 } }));
+        const size_t M = (size_t) 1 << 20;
+        report("a draft under half of the room keeps all its experts", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 4000 * M) == 0);
+        report("a bigger one keeps what fits in that half", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M) == 250);
+        report("two expert layers share the half", llama_draft_exps_auto_fork(512, 2, 2 * M, 100 * M, 1200 * M) == 125);
+        report("an eighth stays at least", llama_draft_exps_auto_fork(512, 1, 2 * M, 900 * M, 1200 * M) == 64);
+        report("no pool on the card: nothing is split", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 0) == 0);
         std::vector<int64_t> hot = { 9, 1, 0, 4 }, back(4, 0);
         report("a draft's hot map comes back from its text", llama_draft_exps_parse_fork(llama_draft_exps_text_fork(hot), back) && back == hot);
         report("a hot map of another size or a broken one is not taken", !llama_draft_exps_parse_fork("1 2 3", back) && !llama_draft_exps_parse_fork("1 x 3 4", back) &&

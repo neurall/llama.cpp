@@ -10364,6 +10364,11 @@ void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes) {
     if (!g_cache) { return; }
     for (auto & a : g_cache->alias) { if (a.dev == dev) { a.draft_w = bytes; } }
 }
+// what the pool on dev can lend at most (0: no pool there)
+size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev) {
+    if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return a.span_full; } } }
+    return 0;
+}
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
     moe_cache * mc = g_cache;
     if (!mc || !alias_on()) { return 0; }

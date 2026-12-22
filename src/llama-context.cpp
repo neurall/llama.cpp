@@ -5049,13 +5049,20 @@ const llama_draft_exps_fork * llama_draft_exps_lookup_fork(const ggml_tensor * u
 static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws) {
     g_draft_exps.clear();
     static const char * opt = moe_opt("draft-exps");
-    const int n = opt ? atoi(opt) : 0;
-    if (n <= 0) { return; }
+    const bool by_room = opt && strcmp(opt, "auto") == 0;
+    const int n_opt = opt && !by_room ? atoi(opt) : 0;
+    if (n_opt <= 0 && !by_room) { return; }
+    std::map<ggml_backend_dev_t, std::pair<size_t, int64_t>> on;   // by_room: the draft's bytes on each card and its expert layers there
+    for (const auto & w : ws) { on[w.dev].first += w.data.size(); }
+    for (const auto & l : draft.layers) {
+        const auto w = std::find_if(ws.begin(), ws.end(), [&](const auto & w) { return w.t == l.ffn_up_exps; });
+        if (w != ws.end()) { on[w->dev].second++; }
+    }
     const auto entry = [&](const ggml_tensor * t) { return std::find_if(ws.begin(), ws.end(), [&](const auto & w) { return w.t == t; }); };
     for (size_t il = 0; il < draft.layers.size(); ++il) {
         const auto & l = draft.layers[il];
         ggml_tensor * ts[3] = { l.ffn_up_exps, l.ffn_gate_exps, l.ffn_down_exps };
-        if (!ts[0] || !ts[2] || l.ffn_gate_up_exps || l.ffn_up_exps_b || l.ffn_gate_exps_b || l.ffn_down_exps_b || n >= ts[0]->ne[2]) { continue; }
+        if (!ts[0] || !ts[2] || l.ffn_gate_up_exps || l.ffn_up_exps_b || l.ffn_gate_exps_b || l.ffn_down_exps_b) { continue; }
         const int64_t E = ts[0]->ne[2];
         bool ok = true;
         size_t bytes = E * sizeof(int32_t) + 4096;
@@ -5067,6 +5074,16 @@ static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_we
             bytes += ggml_nbytes(t) + 4096;
         }
         if (!ok) { continue; }
+        int n = n_opt;
+        if (by_room) {
+            size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp
+            const size_t room = llama_moe_cache_draft_span_fork(dev), each = ts[0]->nb[2] + ts[2]->nb[2] + (ts[1] ? ts[1]->nb[2] : 0);
+            const auto & [all, nl] = on[dev];
+            n = llama_draft_exps_auto_fork(E, nl, each, all - std::min(all, (size_t) (E * nl) * each), room);
+            LLAMA_LOG_WARN("DECISION draft_exps_auto: layer %zu: the draft takes %.1f MiB on %s, half of the pool's room is %.1f MiB: %s\n", il, all / 1048576.0,
+                    ggml_backend_dev_name(dev), room / 2 / 1048576.0, n > 0 ? "its most used experts only" : "all its experts stay on the card");
+        }
+        if (n <= 0 || n >= E) { continue; }
         if (host_avail_fork() < bytes + ram_margin_bytes()) {
             LLAMA_LOG_WARN("%s: no %.1f MiB of free RAM for the draft's experts of layer %zu: all of them stay on the card\n", __func__, bytes / 1048576.0, il);
             continue;

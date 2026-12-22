@@ -1,7 +1,7 @@
 #pragma once
 // fork: a draft's experts on a card that keeps only part of them. The draft's area in the pool holds the most used ones in `n_slots` places (one more place of
 // zeros behind them), all of them are in host memory. A pick the card holds is computed there, the others on the CPU; each side gives zeros for the other's picks
-// and the two are added. Built by draft_exps_split (llama-context.cpp), read by build_moe_ffn. --moe draft-exps=N: the places a layer (0 or all: every expert)
+// and the two are added. Built by draft_exps_split (llama-context.cpp), read by build_moe_ffn. --moe draft-exps=N: the places a layer (0: every expert), auto: llama_draft_exps_auto_fork
 #include "ggml-backend.h"
 #include <algorithm>
 #include <cstdint>
@@ -32,6 +32,16 @@ const llama_draft_exps_fork * llama_draft_exps_lookup_fork(const ggml_tensor * u
 static inline bool llama_draft_lend_wanted_fork(int32_t n_left, int32_t pass, bool measured, int32_t chain) {
     if (n_left <= std::max(chain, 1)) { return false; }
     return !measured || (pass > 0 && pass < n_left);
+}
+
+// --moe draft-exps=auto (user 2026-12-23): a draft that takes at most half of the pool's room on its card keeps all its experts there (0), a bigger one the most
+// used that fit in that half beside its other weights, an eighth of them at least. n_layer: the draft's expert layers on the card, each: one expert's bytes
+static inline int32_t llama_draft_exps_auto_fork(int64_t n_expert, int64_t n_layer, size_t each, size_t other, size_t room) {
+    if (n_expert <= 0 || n_layer <= 0 || each == 0 || room == 0) { return 0; }
+    const size_t half = room / 2;
+    if (other + (size_t) (n_expert * n_layer) * each <= half) { return 0; }
+    const int64_t n = other < half ? (int64_t) ((half - other) / each) / n_layer : 0;
+    return (int32_t) std::min(n_expert, std::max<int64_t>({ n, n_expert / 8, 1 }));
 }
 
 // the experts that should have a place after these counts: (expert, place) of each newcomer. A newcomer takes the place of the least used expert, and only when it
