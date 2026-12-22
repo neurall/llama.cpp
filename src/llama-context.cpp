@@ -1920,9 +1920,9 @@ uint32_t llama_context::draft_area_fork(uint32_t n_tokens, uint32_t n_seqs, uint
     std::vector<size_t> tg(backend_ptrs.size(), 0);
     graph_reserve(dt, n_seqs, dout, mctx, true, tg.data());   // the decode calls: what the area holds from the start
     // --moe draft-area=P (user 2026-11-26): the area holds P% of the draft's largest graph from the start, a prompt catch-up pass of a full micro-batch
-    // (one output). 100 (default, "first version prealloc 100% to focus on perf"): it never grows or shrinks, so the pool's layout never moves for it;
-    // 0: its decode calls only, grown while a bigger graph runs and shrunk back when the answer starts
-    static const uint32_t pct = [] { const char * o = llama_moe_get_opt("draft-area"); return o ? (uint32_t) std::min(100, std::max(0, atoi(o))) : 100u; }();
+    // (one output). 0 (default): its decode calls only, grown while a bigger graph runs and shrunk back when the answer starts; 100: it never grows or shrinks
+    // (the first version). Held for the answer it kept 1.06 GiB (NemoChonk Nano) and 1.6 GiB (Flash, one card) from the experts for decode calls of 5 MiB
+    static const uint32_t pct = [] { const char * o = llama_moe_get_opt("draft-area"); return o ? (uint32_t) std::min(100, std::max(0, atoi(o))) : 0u; }();
     std::vector<size_t> tm(backend_ptrs.size(), 0);
     if (pct > 0 && n_tokens > dt) { graph_reserve(n_tokens, n_seqs, 1, mctx, true, tm.data()); }
     cparams.ctx_other->synchronize();   // the area's blocks are taken from the target's pool: its graphs are done with them
