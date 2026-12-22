@@ -1056,3 +1056,15 @@ Commits of these three days whose message did not say whether they fix a fault (
 | verified | the file compiled for gfx1100 and the host with the release image; source check in tests/test-pool-fork.cpp |
 | class | twin-path |
 | hardening | open: compile ggml-cuda.cu once for CUDA 12 and once for AMD (15 s each) after every upstream merge; both breaks of this release were 3-8 days old |
+
+## 2026-12-22 log: the release build compiled all 2601 CUDA kernels again, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 07:05 (`run.py build NAME --release --kernel-files` right after `build kernels` of the same commit: "2601 to compile, 0 kept") |
+| symptom | hours of nvcc for files that exist |
+| where | `scripts/kernel-files.py` file_key |
+| cause | the kernel set is ordered by a Makefile tree, the release by a Ninja tree; the Makefile's nvcc commands hold the word --options-file, which the key counted |
+| solved | the word is left out of the key; the set's keys rewritten after all 2601 commands were compared (they differ in that word only) |
+| verified | the release build keeps the set; source check in tests/test-pool-fork.cpp |
+| class | harness |
