@@ -3333,7 +3333,7 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     // --moe spec-nprev=2: every copy found votes for what followed it, weighed by the acceptance its match length earned (spec_nprev_fork::vote)
     const bool vote = [] { const char * o = llama_moe_get_opt("spec-nprev"); return o && std::atoi(o) >= 2; }();
     std::vector<spec_nprev_fork> lookup;
-    spec_nprev_fork past;   // what earlier requests of every slot had and the current ones do not (--moe spec-copy-past=0: off, each slot reads its own text only)
+    spec_nprev_fork past, past_older;   // what earlier requests of every slot had and the current ones do not (--moe spec-copy-past=0: off, each slot reads its own text only)
 
     // shared across all sequences
     common_ngram_mod mod;
@@ -3380,9 +3380,12 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         const char * op = llama_moe_get_opt("spec-copy-past");
         if (longest && !(op && std::atoi(op) == 0)) {
             past.configure(this->params.n_match, 64);
+            past_older.configure(this->params.n_match, 64);
+            past.older = &past_older;
             for (auto & x : lookup) {
                 x.past = &past;
                 x.others.push_back(&past);
+                x.others.push_back(&past_older);
                 for (auto & y : lookup) { if (&y != &x) { x.others.push_back(&y); } }
             }
         }

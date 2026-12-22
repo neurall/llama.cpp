@@ -1,6 +1,7 @@
 // the nprev lookup draft (common/spec-nprev-fork.h): its proposals against a search of the whole history, and the cases the index must get right
 #include "../common/spec-nprev-fork.h"
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <random>
 static int unbuf = (setvbuf(stdout, nullptr, _IONBF, 0), 0);
@@ -161,8 +162,9 @@ int main() {
         assert(k == 1 && out[0] == len + 1 && m == len);
     }
     {   // text of earlier requests: a new request drops it, a copy of it is still found; so is the text of another slot; pieces do not run into each other
-        spec_nprev_fork past, a, b;
-        for (auto * x : { &a, &b }) { x->past = &past; x->others.push_back(&past); }
+        spec_nprev_fork past, older, a, b;
+        past.older = &older;
+        for (auto * x : { &a, &b }) { x->past = &past; x->others.push_back(&past); x->others.push_back(&older); }
         a.others.push_back(&b); b.others.push_back(&a);
         std::vector<int32_t> r1, r2 = { 1, 2, 3, 900, 901, 902, 903 };
         for (int i = 1; i <= 40; ++i) { r1.push_back(i); }
@@ -177,12 +179,17 @@ int main() {
         b.sync(r3.data(), r3.size());
         k = b.propose(902, 4, out, &m);
         assert(k == 4 && out[0] == 903 && out[1] == 20 && m == 3);   // from slot a's own text
-        std::vector<int32_t> big(spec_nprev_fork::KEEP / 3, 5);
-        for (int i = 0; i < 9; ++i) { for (size_t j = 0; j < big.size(); ++j) { big[j] = 1000 + (int) j * 7 + i; } past.add(big.data(), big.size()); assert(past.hist.size() <= spec_nprev_fork::KEEP); }
+        std::vector<int32_t> big(spec_nprev_fork::KEEP / 7, 5);
+        double worst = 0.0, all = 0.0;
+        for (int i = 0; i < 9; ++i) { for (size_t j = 0; j < big.size(); ++j) { big[j] = 1000 + (int) j * 7 + i; } const auto t0 = std::chrono::steady_clock::now(); past.add(big.data(), big.size()); const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            worst = std::max(worst, ms); all += ms; assert(past.hist.size() + older.hist.size() <= spec_nprev_fork::KEEP); }
+        const auto mb = [](const spec_nprev_fork & x) { return (x.hist.capacity() * 4 + (x.table.size() + 3 * x.tlong[0].size()) * sizeof(spec_nprev_fork::slot)) / 1e6; };
+        printf("store: %zu + %zu tokens, %.0f MB, %zu tokens added in %.0f ms on average, %.0f ms at most\n", past.hist.size(), older.hist.size(), mb(past) + mb(older), big.size(), all / 9, worst);
+        assert(past.hist.size() + older.hist.size() > spec_nprev_fork::KEEP / 2);
         std::vector<int32_t> r4 = { 50, 1000 + 70 + 8, 1000 + 77 + 8, 1000 + 84 + 8 };
         b.sync(r4.data(), r4.size());
         k = b.propose(1000 + 91 + 8, 2, out, &m);
-        assert(k == 2 && out[0] == 1000 + 98 + 8 && m == 4);   // the newest piece is still there after the store dropped its older half
+        assert(k == 2 && out[0] == 1000 + 98 + 8 && m == 4);   // the newest piece is still there after the store dropped its oldest half
         spec_nprev_fork c;   // no store: as before
         c.sync(r1.data(), r1.size()); c.sync(r2.data(), r2.size());
         assert(c.propose(26, 16, out, &m) == 0);
@@ -218,6 +225,20 @@ int main() {
         const int k = s.propose(t[110], 7, out, &m);
         printf("200k tokens: %d tokens, match %d, table %zu slots\n", k, m, s.table.size());
         assert(k == 7 && out[0] == t[111] && m == 11);
+        // a chat turn: the last 1000 tokens go, others come. The index holds none of the dropped ones, and the request does not wait for a rebuild
+        std::vector<int32_t> u(t.begin(), t.end() - 1000);
+        const std::vector<int32_t> gone(t.end() - 1000, t.end() - 900);
+        for (int i = 0; i < 300; ++i) { u.push_back(200000 + i); }
+        for (int i = 0; i < 8; ++i) { u.push_back(gone[i]); }
+        const auto t0 = std::chrono::steady_clock::now();
+        s.sync(u.data(), u.size());
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const int kg = s.propose(gone[8], 7, out, &m);
+        for (int i = 0; i < 6; ++i) { u.push_back(200100 + i); }
+        s.sync(u.data(), u.size());
+        const int kn = s.propose(200106, 4, out, &m);
+        printf("a chat turn at 200k tokens: %.1f ms, dropped text proposed: %d tokens, new text: %d (%d), match %d\n", ms, kg, kn, out[0], m);
+        assert(kg == 0 && kn == 4 && out[0] == 200107 && m == 7 && ms < 60.0);
     }
     printf("ok\n");
     return 0;
