@@ -1,0 +1,27 @@
+run 47926 | autofuser_hoistgate_rel | pf13k | Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf | decode 1.97 o/s | prompt 58.1 i/s | 1024 tokens | args: -np 1 --moe spec-auto=0,pin-budget=243739394048 -lm mmap | power 280+280 W | 2026-12-14 16:55:40
+
+I need respond to user code review of following source file. User pasted two files? Header says // file common/json-schema-to-grammar.cpp then huge full file, then // file common/arg.cpp partial ending build_url_tasks. Should review likely focus source file? User says following source file singular but includes two. Should identify bugs, correctness, security, performance, tests. Should be rigorous, not overdo. Should inspect deeply. I have no tools. Should analyze code thoroughly and produce findings prioritized with line references approximate via function names since no line numbers. Should avoid false positives. Should understand llama.cpp code context. Should review both? User likely expects code review of json-schema-to-grammar.cpp, but pasted arg.cpp too perhaps truncation. I should mention reviewed supplied code, focus on converter and note arg incomplete. Should find concrete issues.
+
+I'll parse json-schema-to-grammar.cpp carefully.
+
+Includes <functional>? It uses std::function but not include functional. Perhaps header includes. <cstdint>, <stdexcept>, <cstdio>? Could be transitive. Not main.
+
+build_repetition:
+auto has_max = max_items != INT_MAX.
+if max_items==0 return "";
+if min_items==0 && max_items==1 return item_rule+"?";
+if separator empty:
+ if min=1 no max item+
+ if min=0 no max item*
+ return item + "{" + min + "," + (hasmax?max:"") + "}";
+Potential grammar repetition syntax: for exact min=max? outputs {n,n} perhaps accepted? For min=0 max=0 returns empty. For min>max not checked. If min_items negative? arr.min_items likely nonnegative. max=-? handled.
+Separator:
+result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items==0?0:min_items-1, has_max?max_items-1:max_items);
+if min_items==0 result = "(" + result + ")?";
+For min=0 max=1: initial item + repetition(sep item,0,0) => item + " " + "" ; then "(item )?" -> trailing space okay. For min=0 max=unbounded: item + " " + build rep(...,0,INT_MAX) => item + " " + "(sep item)*" ; then optional. Good. For min=1 max=1: item + repetition(...,0,0) => item + " " -> no optional. Fine. For min=0 max=0 returns "" before. For min>max e.g min2 max1: recursive min1 max0 returns "" => item only, violates min. Schema validation perhaps elsewhere.
+
+build_min_max_int complex. Should inspect for integer overflow and grammar bugs. It handles min/max int64 sentinels. has_min = min != INT64_MIN, has_max = max != INT64_MAX. This conflates actual schema bounds equal to sentinel with absence. Likely design. If both no bounds throws but caller avoids only both exact sentinels. Negative bound negation can overflow: if has_min && has_max and min<0 max<0: build(-max,-min). If min=INT64_MIN but has_min false so not in both. If max? max<0 so not sentinel. -min when min could INT64_MIN? has_min false if min==min, so branch only has_min true => min != INT64_MIN, safe. If min<0 branch build(0,-min) safe since has_min true. In has_min only min<0: build(INT64_MIN, -min) safe. has_max only max<0: -max safe since has_max true means max != INT64_MAX but could max==INT64_MIN? Then has_min false and has_max true, max negative INT64_MIN, -max overflow. Can maximum==INT64_MIN realistically? Schema max less than min? If only maximum = -9223372036854775808, then min default INT64_MIN, has_min false, has_max true, max<0, -max overflows. Also if both? min no, max yes. This is concrete. Similarly has_min && has_max with max? max<0 and max perhaps INT64_MIN, min must <= max and has_min? min could > INT64_MIN impossible if max==INT64_MIN except min==INT64_MIN => has_min false. So only max-only case. -max used elsewhere max negative safe except INT64_MIN. Should mention.
+
+More serious build_min_max_int logic perhaps wrong for arbitrary bounds. Should test mentally.
+
+uniform_range(from,to) assumes same length? Called with same lengths mostly. It finds common prefix i. If i>0 output literal prefix. If i < from.length && i < to.length then if i>0 space. sub_len = from.length()-i-1. from_sub = from.substr(i+1), to_sub same. If sub_len
