@@ -1861,6 +1861,12 @@ static void test_regress_draft_area() {
     bool kept = true; for (int b = 0; b < 4; ++b) { kept = kept && ps.owner[b] == -2; }
     bool back = true; for (int b = 4; b < 10; ++b) { back = back && ps.owner[b] == -1; }
     report("a release keeps the area's blocks lent, gives the rest back", kept && back);
+    // the area grows for a prompt pass (blocks 4..19) on a released pool, then shrinks back to 4 blocks when the answer starts: all it grew by comes back
+    sg.blocked = 4; take.clear(); for (int b = 4; b < 20; ++b) { take.push_back(b); }
+    poolx_zone_take(ps, take, &sg.blocked, [](int32_t, int32_t) {}, [](int32_t) {}, -2);
+    poolx_release(ps, poolx_release_keep(sg, 4 * B, 4 * B), sg.blocked);
+    int lent = 0; for (int32_t o : ps.owner) { lent += o == -2; }
+    report("what a grown area took comes back when it shrinks", lent == 4 && ps.free.size() == 60);
 }
 
 // --moe draft-check: the draft's weight area as it must be, and which part a stray byte lies in (its edges and gaps hold poison)

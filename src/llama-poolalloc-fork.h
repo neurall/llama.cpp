@@ -337,6 +337,9 @@ template <class PS, class F, class G> static void poolx_zone_take(PS & ps, const
         } else if (o == -2 && blocked) { *blocked = std::min(*blocked, b); }
         ps.owner[b] = tag;
     }
+    // a lend from the start (the draft's area): the release walks up to *blocked, what lies past it never came back. A draft's prompt pass grew the area on a
+    // released pool: 457 blocks (1.05 GiB) stayed lent for the whole answer (NemoChonk Nano at 8 GB, draft-area=0, 2026-12-22)
+    if (tag == -2 && blocked && !take.empty()) { *blocked = std::max(*blocked, take.back() + 1); }
     if (!free_mark.empty()) {
         ps.free.erase(std::remove_if(ps.free.begin(), ps.free.end(), [&](int32_t b) { return free_mark[b] != 0; }), ps.free.end());
     }
