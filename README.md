@@ -71,9 +71,11 @@ Same session, 2026-12-18, **4060L** (ASUS GA403UV: RTX 4060 Laptop 8 GB, Ryzen 9
 | **ours b18904** | MTP (`--spec-type draft-mtp`) | 1714 / 1747 | **65.2 / 68.8** | [50894](fork/outputs/50894.txt), [50895](fork/outputs/50895.txt) |
 | **ours b18904** | none | **1470 / 1828** | 54.9 / 54.5 | [50890](fork/outputs/50890.txt), [50891](fork/outputs/50891.txt) |
 | Strata 0.2.29 | its default | 1222 / 1297 | 54.5 / 60.3 | [50885](fork/outputs/50885.txt), [50886](fork/outputs/50886.txt) |
-| Strata 0.2.29 | off (`--plain`) | 758 / 950 | 52.7 / 52.3 | [50887](fork/outputs/50887.txt), [50888](fork/outputs/50888.txt) |
+| Strata 0.2.29 | no draft model, its suffix copying still on (`--drafting off --mtp off`) | 758 / 950 | 52.7 / 52.3 | [50887](fork/outputs/50887.txt), [50888](fork/outputs/50888.txt) |
 
 With drafting on in both: prompt +35-43%, decode +8-26%.
+
+Strata also drafts by copying repeats from the text (suffix drafts), in both of its rows. Ours ran without any copying.
 
 ## Quick start
 
