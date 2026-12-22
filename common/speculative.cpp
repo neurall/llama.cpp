@@ -1151,6 +1151,7 @@ protected:
             prompt_dft0.assign(n_seq, 0);
             if (n_keep > 0) {
                 llama_set_embeddings_layer_inp_last(ctx_tgt, (uint32_t) n_keep);   // before the layers are switched on below
+                llama_draft_lend_ok_fork(n_seq == 1);   // the draft sits out the prompt: its part of the pool serves the prompt's passes (DeepSeek's DSpark: 4.9 GB)
             }
         }
 
@@ -1335,6 +1336,7 @@ protected:
 
 public:
     ~common_speculative_impl_draft_dflash() override {
+        llama_draft_lend_ok_fork(false);
         overlap_join();
         if (per_pass) {
             llama_layer_inp_per_pass_fork(this->params.ctx_tgt, nullptr, nullptr);
