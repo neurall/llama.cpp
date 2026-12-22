@@ -1,6 +1,5 @@
 # Rocket LLama
 
-<img width="1894" height="621" alt="image" src="https://github.com/user-attachments/assets/d85bf61f-fda9-4bed-9865-d8c07e71b9e7" />
 
 
 A fork of llama.cpp for MoE models larger than your VRAM. The free VRAM of every GPU becomes a cache of the experts that are in use, the CPU computes the rest in parallel, and long prompts stream the missing experts to the GPUs in large passes. On the same machine with the same request: up to **44x the prompt speed** (Kimi K3.1 with 1 SSD; 57x with 2 SSDs) and **10.4x the decode speed** (DeepSeek 4.1 Flash) of stock llama.cpp.
