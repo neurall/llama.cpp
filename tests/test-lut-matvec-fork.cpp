@@ -799,6 +799,12 @@ int main(int argc, char ** argv) {
         if (!r) { printf("lut_copy_wanted: FAILED\n"); }
         ok &= r;
     }
+    // IQ2_S keeps stock's one-row dot, every other type may take a quicker one of this library
+    {
+        const bool r = !bell_dot1_replaceable(GGML_TYPE_IQ2_S) && bell_dot1_replaceable(GGML_TYPE_IQ2_XXS) && bell_dot1_replaceable(GGML_TYPE_IQ1_M);
+        if (!r) { printf("bell_dot1_replaceable: FAILED\n"); }
+        ok &= r;
+    }
     // a copy fits under the cap and above the RAM floor: the Ergo case (cap 116715 MiB, 0.95 GiB available, floor 3.77 GiB, 10 MB copy) is refused
     {
         const size_t M = (size_t) 1 << 20, G = (size_t) 1 << 30;
