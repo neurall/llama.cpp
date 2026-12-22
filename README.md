@@ -39,6 +39,7 @@ One row per model and machine: our best valid run against the official stock bin
 | Qwen3.8 Flash Next IQ4_XS | TR | 14k/1k | 443.2 → 2769.1 (**6.2x**) | 50.42 → 80.67 (1.6x) | b17509 | b12499 | [40135](fork/outputs/40135.txt), [30903s](fork/outputs/30903s.txt) |
 | Qwen3.8 Flash Next IQ3_S | R7 | 3k/1k | 387.2 → 1777.2 (**4.6x**) | 44.59 → 56.18 (1.3x) | b14939 | b11829 | [24122](fork/outputs/24122.txt), [18270s](fork/outputs/18270s.txt) |
 | ERNIE 5.5 Flash IQ3_XXS/IQ4_XS | TR | 12k/1k | 116.3 → 466.3 (**4.0x**) | 18.05 → 32.22 (1.8x) | b17365 | stock + PR‡ | [37968](fork/outputs/37968.txt), [37969](fork/outputs/37969.txt), [36687s](fork/outputs/36687s.txt) |
+| NemoChonk Nano 95B IQ2_M | 4060L | 12k/1k | 122.2 → 484.8 (**4.0x**) | 17.63 → 24.73 (1.4x) | b19611 | b13515 | [54754](fork/outputs/54754.txt), [54750s](fork/outputs/54750s.txt) |
 | NemoChonk Nano 95B IQ2_M, 1 card at 370 W | TR | 12k/1k | 631.6 → 2425.0 (**3.8x**) | 61.26 → 72.60 (1.2x) | b19611 | b13515 | [54677](fork/outputs/54677.txt), [54675s](fork/outputs/54675s.txt) |
 | Qwen3.8 Flash Next IQ3_S | TR | 16k/1k (stock 14k) | 754.5 → 2797.3 (**3.7x**) | 58.22 → 89.36 (1.5x) | b16851 | b12499 | [35023](fork/outputs/35023.txt), [30905s](fork/outputs/30905s.txt) |
 | Hy4 Flash IQ2_AH | TR | 4k edit | 329.4 → 1104.6 (**3.4x**) | 28.2 → 39.37 (1.4x) | b16907, b16923 | b12804 | [36108](fork/outputs/36108.txt), [36465](fork/outputs/36465.txt), [36475s](fork/outputs/36475s.txt) |
