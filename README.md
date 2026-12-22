@@ -65,12 +65,12 @@ One row per model and machine: our best valid run against the official stock bin
 
 ## Against Strata on an 8 GB laptop
 
-Same session, 2026-12-18, **4060L** (ASUS GA403UV: RTX 4060 Laptop 8 GB, Ryzen 9 8945HS, 32 GB RAM, Windows), Qwen4-35B-A3B UD-IQ4_XS (about twice the card), 13.8k-token code-review prompt, 1024 tokens out, two runs each. Ours is a dev build of the next release (layer_time_w10).
+Same session, 2026-12-18, **4060L** (ASUS GA403UV: RTX 4060 Laptop 8 GB, Ryzen 9 8945HS, 32 GB RAM, Windows), Qwen4-35B-A3B UD-IQ4_XS (about twice the card), 13.8k-token code-review prompt, 1024 tokens out, two runs each. Ours is b18904, a development build (layer_time_w10).
 
 | engine | drafting | prompt i/s | decode o/s | answers |
 |---|---|---|---|---|
-| **this fork** | MTP (`--spec-type draft-mtp`) | 1714 / 1747 | **65.2 / 68.8** | [50894](fork/outputs/50894.txt), [50895](fork/outputs/50895.txt) |
-| **this fork** | none | **1470 / 1828** | 54.9 / 54.5 | [50890](fork/outputs/50890.txt), [50891](fork/outputs/50891.txt) |
+| **ours b18904** | MTP (`--spec-type draft-mtp`) | 1714 / 1747 | **65.2 / 68.8** | [50894](fork/outputs/50894.txt), [50895](fork/outputs/50895.txt) |
+| **ours b18904** | none | **1470 / 1828** | 54.9 / 54.5 | [50890](fork/outputs/50890.txt), [50891](fork/outputs/50891.txt) |
 | Strata 0.2.29 | its default | 1222 / 1297 | 54.5 / 60.3 | [50885](fork/outputs/50885.txt), [50886](fork/outputs/50886.txt) |
 | Strata 0.2.29 | off (`--plain`) | 758 / 950 | 52.7 / 52.3 | [50887](fork/outputs/50887.txt), [50888](fork/outputs/50888.txt) |
 
