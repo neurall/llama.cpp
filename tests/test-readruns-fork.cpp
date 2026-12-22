@@ -29,6 +29,14 @@ int main() {
     r = rr_build_runs(off, len, 1, A, 0, 4096);
     assert(r.size() == 1 && r[0].count == 1);
     assert(rr_build_runs(off, len, 0, A, 0, 4096).empty());
+    // cstream's reads in flight: the 32 MiB landing limit over one run's limit, 4 to 8
+    assert(rr_slots(4u << 20) == 8 && rr_slots(16u << 20) == 4 && rr_slots(1u << 20) == 8 && rr_slots(6u << 20) == 5);
+    {   // started in the order the copies touch them: copy 0 needs (0,0) (1,0), copy 1 needs (1,1), copy 2 (0,1); a run is started once, a copy without a run is skipped
+        const auto o = rr_touch_order({ { 0, 0, 1 }, { 0, 1, 1 }, { -1, -1 } }, { 2, 2, 0 });
+        const std::vector<std::pair<int, int>> want = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+        assert(o == want);
+        assert(rr_touch_order({ {}, {}, {} }, { 0, 0, 0 }).empty());
+    }
     // the pool reader's neighbours: queue up e, gate e, down e, up e+1 ... (tensors 0, 1, 2)
     {
         std::vector<rr_cand> q;

@@ -3,6 +3,7 @@
 // (ggml-read-fork.h: sr_blk x sr_qd in flight) instead of one small synchronous read per slice (W10 4060, 0.7 MiB slices: 0.6 GB/s against 2.0 GB/s for 4 MiB x 8).
 #pragma once
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 struct rr_run { size_t beg, end; size_t first, count; };   // file bytes [beg, end) on the direct-read grid; slices first .. first + count - 1 lie inside
@@ -30,6 +31,27 @@ static inline std::vector<rr_run> rr_build_runs(const size_t * off, const size_t
 static inline size_t rr_run_cap(size_t blk, int qd) {
     const size_t q = blk * (size_t) (qd > 0 ? qd : 1), lo = (size_t) 4 << 20, hi = (size_t) 32 << 20;
     return q < lo ? lo : q > hi ? hi : q;
+}
+
+// cstream's landing slots per link: as many runs in flight as fit the 32 MiB landing limit, 4 to 8 (three tensors are open at once, one more reads ahead).
+static inline int rr_slots(size_t run_cap) {
+    const size_t n = run_cap > 0 ? ((size_t) 32 << 20) / run_cap : 8;
+    return n < 4 ? 4 : n > 8 ? 8 : (int) n;
+}
+// The order in which the copies first touch each run: copy i takes tensor 0, 1, 2 in turn. slice_run[k][i]: the run of copy i in tensor k, -1 none; n_runs[k]: tensor k's runs.
+// Reads started in this order never leave the run a copy waits for behind one that is needed later. Returns (tensor, run).
+static inline std::vector<std::pair<int, int>> rr_touch_order(const std::vector<std::vector<int>> & slice_run, const std::vector<size_t> & n_runs) {
+    std::vector<std::pair<int, int>> o;
+    std::vector<std::vector<char>> seen;
+    size_t n = 0;
+    for (size_t k = 0; k < slice_run.size(); ++k) { seen.emplace_back(n_runs[k], 0); if (slice_run[k].size() > n) { n = slice_run[k].size(); } }
+    for (size_t i = 0; i < n; ++i) {
+        for (size_t k = 0; k < slice_run.size(); ++k) {
+            const int r = i < slice_run[k].size() ? slice_run[k][i] : -1;
+            if (r >= 0 && !seen[k][(size_t) r]) { seen[k][(size_t) r] = 1; o.push_back({ (int) k, r }); }
+        }
+    }
+    return o;
 }
 
 // At pool 0 (no RAM pool, low RAM) the CPU kernels must get their expert bytes through the expert-pointer hook whenever an expert tensor has no host bytes:

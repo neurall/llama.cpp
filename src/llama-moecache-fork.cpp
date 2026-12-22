@@ -18605,34 +18605,73 @@ static void cs_release_pool(moe_cache * mc, int link, size_t keep) {
 // cstream's reads of the experts the RAM pool refused: ONE async read per run of neighbouring slices (rr_build_runs) at the drive's probed shape into a pinned slot, then
 // each slice is copied from it. Per link (each link's copy worker has its own slots); a slot is free again once the copies that read it are done (its event).
 // W10 4060 8 GB, Qwen3.8 87 GB: one 0.7 MiB synchronous read per slice gave 0.6 GB/s, the drive does 2.0 GB/s at 4 MiB x 8 in flight.
-struct bat_slot { ggml_backend_buffer_t buf = nullptr; ggml_backend_event_t ev = nullptr; ggml_backend_t be = nullptr; bool busy = false; };
+// Several runs are read at once (2026-12-22): since 2026-12-05 a declined upload takes no RAM block, so most of a pass comes through here, and one read at a time gave
+// Kimi K3.1 1.8-2.3 GB/s of the drive's 6 (4k edit 45.8 -> 19.0 i/s); the RAM pool's readers, which read these slices before, had up to 32 reads going.
+struct bat_slot {
+    ggml_backend_buffer_t buf = nullptr; ggml_backend_event_t ev = nullptr; ggml_backend_t be = nullptr; bool busy = false;
+    uint64_t freed = 0;                                                       // when it was given back (bat_free): the oldest goes first
+    int fd = -1; uint8_t * dst = nullptr; size_t beg = 0, n = 0, need = 0;   // the read
+    int64_t t0 = 0, t1 = 0;                                                   // when it was queued and done
+    int rd = 0;                                                               // bat_readers::mu: 0 none, 1 queued or reading, 2 done, 3 failed
+};
+struct bat_readers {   // never destroyed: its threads wait on it until the process ends
+    std::mutex mu; std::condition_variable work, done; std::deque<bat_slot *> q; int n_th = 0;
+    void start(bat_slot * s, int want) {
+        std::lock_guard<std::mutex> lk(mu);
+        for (; n_th < want; ++n_th) { std::thread([this] { run(); }).detach(); }
+        s->rd = 1; s->t0 = ggml_time_us(); q.push_back(s); work.notify_one();
+    }
+    bool wait(bat_slot * s) { std::unique_lock<std::mutex> lk(mu); done.wait(lk, [&] { return s->rd != 1; }); return s->rd == 2; }
+    void run() {
+        std::unique_lock<std::mutex> lk(mu);
+        for (;;) {
+            work.wait(lk, [&] { return !q.empty(); });
+            bat_slot * s = q.front(); q.pop_front();
+            lk.unlock();
+            const bool ok = sr_read(s->fd, (char *) s->dst, s->beg, s->n, s->need);
+            lk.lock();
+            s->rd = ok ? 2 : 3; s->t1 = ggml_time_us();
+            done.notify_all();
+        }
+    }
+};
+static bat_readers & bat_rd() { static bat_readers * r = new bat_readers; return *r; }
+static uint64_t g_bat_freed[MAX_LINKS];
+static void bat_free(int link, bat_slot * s) { s->freed = ++g_bat_freed[link]; s->busy = false; }
 static std::vector<bat_slot> g_bat[MAX_LINKS];
 static size_t                g_bat_cap[MAX_LINKS];
 static bool                  g_bat_off[MAX_LINKS];
-static size_t bat_max_run() { return rr_run_cap(sr_blk(), sr_qd()); }
-static bat_slot * bat_take(int link, ggml_backend_t be, size_t need) {   // a free slot with room for need bytes (4 KiB grid slack included), nullptr: read the old way
+// one run's limit: 4 MiB, more only for a larger measured block or a larger expert slice; the drive's queue is filled by the runs in flight, not by one long run
+static size_t bat_max_run(const moe_cache * mc) {
+    static const size_t cap = [mc] {
+        size_t m = std::max<size_t>((size_t) 4 << 20, sr_blk());
+        for (const auto & x : mc->rd_src) { if (x.first->ne[2] > 1) { m = std::max(m, x.first->nb[2] + ((size_t) 64 << 10)); } }
+        return m;
+    }();
+    return cap;
+}
+static bat_slot * bat_take(const moe_cache * mc, int link, ggml_backend_t be, size_t need) {   // a free slot with room for need bytes (4 KiB grid slack included), nullptr: read the old way
     if (g_bat_off[link]) { return nullptr; }
     auto & ring = g_bat[link];
     if (ring.empty()) {
-        g_bat_cap[link] = bat_max_run() + 3 * 4096;
+        g_bat_cap[link] = bat_max_run(mc) + 3 * 4096;
         ggml_backend_buffer_type_t buft = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(be));
-        for (int i = 0; i < 4 && buft; ++i) {   // 3 tensors read at once, one more to read ahead
+        for (int i = 0; i < rr_slots(bat_max_run(mc)) && buft; ++i) {
             ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer(buft, g_bat_cap[link]);
             if (!b) { break; }
-            ring.push_back({ b, nullptr, nullptr, false });
+            ring.emplace_back(); ring.back().buf = b;
         }
         if (ring.size() < 4) { for (auto & x : ring) { ggml_backend_buffer_free(x.buf); } ring.clear(); g_bat_off[link] = true; return nullptr; }
         LLAMA_LOG_WARN("moe-cache: cstream reads: link %d: %zu pinned slots of %.1f MiB for runs of neighbouring experts (blk %zu KiB, qd %d, gap %zu KiB)\n", link, ring.size(),
                 g_bat_cap[link] / 1048576.0, sr_blk() >> 10, sr_qd(), sr_gap() >> 10);
     }
     if (need > g_bat_cap[link]) { return nullptr; }
-    for (auto & x : ring) {
-        if (x.busy) { continue; }
-        if (x.ev) { ggml_backend_event_synchronize(x.ev); if (x.be != be) { ggml_backend_event_free(x.ev); x.ev = nullptr; } }
-        x.busy = true;
-        return &x;
-    }
-    return nullptr;
+    bat_slot * s = nullptr;
+    for (auto & x : ring) { if (!x.busy && (!s || x.freed < s->freed)) { s = &x; } }
+    if (!s) { return nullptr; }
+    if (s->ev) { ggml_backend_event_synchronize(s->ev); if (s->be != be) { ggml_backend_event_free(s->ev); s->ev = nullptr; } }
+    s->busy = true;
+    return s;
 }
 // the slices of one tensor in this call that must be read: file offsets and bytes (cps index in idx), their runs, and where each run was read to
 struct bat_t {
@@ -18776,11 +18815,41 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
                 b.run_of[i] = (int32_t) b.off.size();
                 b.off.push_back(o); b.len.push_back(sz + (past_next ? pb0 : 0)); b.idx.push_back(i);
             }
-            b.runs = rr_build_runs(b.off.data(), b.len.data(), b.off.size(), direct_align(), sr_gap(), bat_max_run());
+            b.runs = rr_build_runs(b.off.data(), b.len.data(), b.off.size(), direct_align(), sr_gap(), bat_max_run(mc));
             b.got.assign(b.runs.size(), nullptr); b.slot.assign(b.runs.size(), nullptr); b.bad.assign(b.runs.size(), 0); b.left.resize(b.runs.size()); b.slice_run.resize(b.off.size());
             for (size_t r = 0; r < b.runs.size(); ++r) { b.left[r] = b.runs[r].count; for (size_t q = 0; q < b.runs[r].count; ++q) { b.slice_run[b.runs[r].first + q] = (int32_t) r; } }
         }
     }
+    std::vector<std::pair<int, int>> rd_order;   // the runs in the order the copies below touch them
+    {
+        std::vector<std::vector<int>> sr(3); std::vector<size_t> nr(3, 0);
+        for (int k = 0; k < 3; ++k) {
+            nr[(size_t) k] = bt[k].runs.size();
+            for (const int32_t q : bt[k].run_of) { sr[(size_t) k].push_back(q >= 0 ? bt[k].slice_run[(size_t) q] : -1); }
+        }
+        rd_order = rr_touch_order(sr, nr);
+    }
+    size_t   rd_next = 0, rd_bytes = 0;
+    int64_t  rd_seen = 0, rd_us = 0;   // the time with a read in flight (they overlap), never the waits for the card
+    // reads started up to and with run (k, r), then further ones while slots are free. A run without a slot is marked bad: its slices go the old way
+    const auto rd_start = [&](int k, int32_t r) {
+        bool past = bt[k].slot[(size_t) r] || bt[k].bad[(size_t) r];
+        for (; rd_next < rd_order.size(); ++rd_next) {
+            const auto [k1, r1] = rd_order[rd_next];
+            bat_t & b = bt[k1];
+            const rr_run & R = b.runs[(size_t) r1];
+            bat_slot * sl = bat_take(mc, link, rb, R.end - R.beg + 2 * direct_align());
+            if (!sl) { if (past) { return; } b.bad[(size_t) r1] = 1; }
+            else {
+                const size_t last = R.first + R.count - 1;
+                sl->fd = b.dfd; sl->beg = R.beg; sl->n = R.end - R.beg; sl->need = b.off[last] + b.len[last] - R.beg;
+                sl->dst = (uint8_t *) (((uintptr_t) ggml_backend_buffer_get_base(sl->buf) + direct_align() - 1) & ~(uintptr_t) (direct_align() - 1));
+                b.slot[(size_t) r1] = sl;
+                bat_rd().start(sl, 2 * rr_slots(bat_max_run(mc)));   // two links' slots
+            }
+            past = past || (k1 == k && r1 == r);
+        }
+    };
     // a slot's bytes from the views' start: its block (pool-v2 stage 1: tbl_mul units of nb[2]), or the heap's start of the expert; a run's pitch: the block, or the
     // expert's bytes up to its unit (pool-v2: experts packed back to back)
     const auto off_of = [&](int32_t b, size_t B) { return ls.v2u ? (size_t) ls.at[(size_t) b] * ls.v2u : (size_t) b * B; };
@@ -18800,20 +18869,17 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
                 bat_t & b = bt[k];
                 const size_t q = (size_t) b.run_of[i]; srn = b.slice_run[q];
                 const rr_run & R = b.runs[(size_t) srn];
-                if (!b.got[(size_t) srn] && !b.bad[(size_t) srn]) {   // the run's first slice: read it all, one async call
-                    const size_t last = R.first + R.count - 1, need = b.off[last] + b.len[last] - R.beg;
-                    if (bat_slot * sl = bat_take(link, rb, R.end - R.beg + 2 * direct_align())) {
-                        uint8_t * ab = (uint8_t *) (((uintptr_t) ggml_backend_buffer_get_base(sl->buf) + direct_align() - 1) & ~(uintptr_t) (direct_align() - 1));
-                        const int64_t t0 = ggml_time_us();
-                        if (sr_read(b.dfd, (char *) ab, R.beg, R.end - R.beg, need)) {
-                            const int64_t dt = ggml_time_us() - t0;
-                            std::lock_guard<std::mutex> sl2(mc->jit_mu);
-                            mc->jit_rd_n += R.count; mc->jit_rd_b += R.end - R.beg; mc->jit_rd_us += (uint64_t) dt;
-                            ssd_note(mc, srcs[k], R.end - R.beg);
-                            if (dt > 0) { const double g = (double) (R.end - R.beg) / (double) dt / 1e3; mc->jit_rd_gbs = mc->jit_rd_gbs > 0 ? 0.9 * mc->jit_rd_gbs + 0.1 * g : g; }
-                            b.got[(size_t) srn] = ab; b.slot[(size_t) srn] = sl;
-                        } else { sl->busy = false; b.bad[(size_t) srn] = 1; }   // failed: its slices go the old way below
-                    } else { b.bad[(size_t) srn] = 1; }
+                if (!b.got[(size_t) srn] && !b.bad[(size_t) srn]) {   // the run's first slice: its read is under way or starts now, with the next ones behind it
+                    rd_start(k, srn);
+                    if (bat_slot * sl = b.slot[(size_t) srn]) {
+                        if (bat_rd().wait(sl)) {
+                            rd_us += std::max<int64_t>(0, sl->t1 - std::max(sl->t0, rd_seen)); rd_seen = std::max(rd_seen, sl->t1);
+                            rd_bytes += sl->n;
+                            { std::lock_guard<std::mutex> sl2(mc->jit_mu); mc->jit_rd_n += R.count; mc->jit_rd_b += sl->n; }
+                            ssd_note(mc, srcs[k], sl->n);
+                            b.got[(size_t) srn] = sl->dst;
+                        } else { bat_free(link, sl); b.slot[(size_t) srn] = nullptr; b.bad[(size_t) srn] = 1; }   // failed: its slices go the old way below
+                    }
                 }
                 if (b.got[(size_t) srn]) {
                     sdr = (const char *) b.got[(size_t) srn] + (b.off[q] - R.beg);
@@ -18867,7 +18933,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
                 if (--b.left[(size_t) srn] == 0) {
                     if (!ssl->ev) { ssl->ev = ggml_backend_event_new(ggml_backend_get_device(rb)); }
                     if (ssl->ev) { ggml_backend_event_record(ssl->ev, rb); }
-                    ssl->be = rb; ssl->busy = false;
+                    ssl->be = rb; bat_free(link, ssl);
                 }
             } else if (dr) { jit_direct_done(mc, rb); }
             up_bytes += sz*n;
@@ -18879,10 +18945,17 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
         for (size_t r = 0; r < b.runs.size(); ++r) {
             bat_slot * sl = b.slot[r];
             if (!sl || b.left[r] == 0) { continue; }
+            bat_rd().wait(sl);   // read ahead, then taken by the pool: no reader may still write into it
             if (!sl->ev) { sl->ev = ggml_backend_event_new(ggml_backend_get_device(rb)); }
             if (sl->ev) { ggml_backend_event_record(sl->ev, rb); }
-            sl->be = rb; sl->busy = false;
+            sl->be = rb; bat_free(link, sl);
         }
+    }
+    if (rd_bytes > 0 && rd_us > 0) {
+        std::lock_guard<std::mutex> jl(mc->jit_mu);
+        const double g = (double) rd_bytes / (double) rd_us / 1e3;
+        mc->jit_rd_us += (uint64_t) rd_us;
+        mc->jit_rd_gbs = mc->jit_rd_gbs > 0 ? 0.9 * mc->jit_rd_gbs + 0.1 * g : g;
     }
     ggml_backend_sched_upload_add_fork(mc->link_dev[link], up_bytes);   // the pass statistics' "link GB: experts" (staged uploads count there too)
     mc->cs_b_cp[link] += up_bytes;
