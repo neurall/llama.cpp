@@ -1068,3 +1068,15 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | the word is left out of the key; the set's keys rewritten after all 2601 commands were compared (they differ in that word only) |
 | verified | the release build keeps the set; source check in tests/test-pool-fork.cpp |
 | class | harness |
+
+## 2026-12-22 log: the release's CUDA module ran its built-in fallback code for every MMQ file, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 07:10 (unit test test-bw-probe-fork of the release build, before anything was published) |
+| symptom | "no kernel file for ... no source in kernels.idx defines all its kernels: the embedded image", then "CUDA error: the provided PTX was compiled with an unsupported toolchain" on driver 580; a newer driver would run prompts several times slower |
+| where | `ggml/src/ggml-cuda/kfile-fork.cpp` source_of |
+| cause | two MMQ kernels a type exist for GB10 only; with the kernels of all card types beside the module the index names them for GB10's folder alone, without a common source, and an empty list emptied the choice for the whole file. Development builds and W10 use a set of one card type, whose index has no such entry |
+| solved | such a kernel stays out of the choice, as one no file has (ggml_kf_common_source) |
+| verified | tests/test-kfile-neutral-fork.cpp; the release build's own GPU unit tests |
+| class | card-asymmetry |

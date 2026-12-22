@@ -23,5 +23,12 @@ int main() {
     const bool distinct = ggml_kf_neutral("_Z7acc_f32PKfS0_Pflllllllll") != ggml_kf_neutral("_Z7acc_f16PKfS0_Pflllllllll");
     printf("%s two kernels stay apart\n", distinct ? "ok  " : "FAIL");
     fails += !distinct;
+    {   // the source of a .cu file: the kernels only GB10's folder has (no common source) and those in no file stay out of the choice
+        const std::vector<std::string> iq1 = { "mmq-instance-iq1_s" }, two = { "mmvq", "mmq-instance-iq1_s" }, gb10, other = { "mmvq" };
+        int absent = 0;
+        const bool ok = ggml_kf_common_source({ &iq1, &gb10, &two, nullptr }, absent) == "mmq-instance-iq1_s" && absent == 2 &&
+                        ggml_kf_common_source({ &iq1, &other }, absent).empty() && ggml_kf_common_source({ &gb10 }, absent).empty();
+        if (!ok) { printf("FAIL: the source of a file with kernels of one card type only\n"); return 1; }
+    }
     return fails ? EXIT_FAILURE : EXIT_SUCCESS;
 }

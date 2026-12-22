@@ -265,37 +265,20 @@ struct kfiles {
 
     // a source that defines every kernel of this .cu file; empty when the index misses one or no source holds them all
     std::string source_of(const tu & t) const {
-        std::vector<std::string> common;
-        bool first = true;
+        std::vector<const std::vector<std::string> *> srcs;
         for (const fn_reg & f : t.fns) {
             const entry * e = find(f.device_name);
             if (!e) {
                 if (const char * d = getenv("GGML_CUDA_KERNEL_FILES"); d && strcmp(d, "debug") == 0) {   // the name no index entry matches (neutral form)
                     fprintf(stderr, KF_LOG ": not in kernels.idx: %s (neutral %s)\n", f.device_name, neutral(f.device_name).c_str());
                 }
-                // a kernel no source's file has: an instance the host's architecture list asks for and the files' compile does not (mmq.cuh's JIWZ
-                // order only where the list holds GB10: every MMQ file of W10's host-only module had 2 such of 34 and ran the embedded compute_75
-                // code, prompt 162 against 597 i/s, 2026-12-20). It stays out of the choice; launched, it fails by name (on GB10 only, for that one)
-                ++absent;
-                continue;
             }
-            if (first) {
-                common = e->srcs;
-                first  = false;
-            } else {
-                std::vector<std::string> keep;
-                for (const std::string & c : common) {
-                    if (std::find(e->srcs.begin(), e->srcs.end(), c) != e->srcs.end()) {
-                        keep.push_back(c);
-                    }
-                }
-                common.swap(keep);
-            }
-            if (common.empty()) {
-                return "";
-            }
+            // a kernel no source's file has: an instance the host's architecture list asks for and the files' compile does not (mmq.cuh's JIWZ
+            // order only where the list holds GB10: every MMQ file of W10's host-only module had 2 such of 34 and ran the embedded compute_75
+            // code, prompt 162 against 597 i/s, 2026-12-20). It stays out of the choice; launched, it fails by name (on GB10 only, for that one)
+            srcs.push_back(e ? &e->srcs : nullptr);
         }
-        return common.empty() ? "" : common[0];
+        return ggml_kf_common_source(srcs, absent);
     }
 
 #ifdef GGML_USE_HIP

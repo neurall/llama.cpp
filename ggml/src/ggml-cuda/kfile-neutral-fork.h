@@ -1,6 +1,8 @@
 // fork: the compiler-neutral form of mangled kernel names, shared by the loader (kfile-fork.cpp) and the load check (kfile-check-fork.cpp: ggml-kfile-check)
 #pragma once
 
+#include <vector>
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <string>
@@ -76,4 +78,22 @@ static inline std::string ggml_kf_neutral(const std::string & n) {
         i++;
     }
     return o;
+}
+
+// the source file that holds every kernel of one .cu file: srcs, per kernel, the sources the index names for it (nullptr: not in the index). A kernel without a
+// source is left out of the choice: one no file has, or one only a single card type's folder has (the index then names "<folder>/<source>" alone: mmq.cuh's JIWZ
+// order for GB10). The second kind emptied the choice: with the release's kernels for all card types every MMQ file ran the embedded compute_75 PTX, on a 580
+// driver "unsupported toolchain" and the end of the process (2026-12-22). absent: the kernels left out. "": no source holds the others
+static inline std::string ggml_kf_common_source(const std::vector<const std::vector<std::string> *> & srcs, int & absent) {
+    std::vector<std::string> common;
+    bool first = true;
+    for (const auto * s : srcs) {
+        if (!s || s->empty()) { ++absent; continue; }
+        if (first) { common = *s; first = false; continue; }
+        std::vector<std::string> keep;
+        for (const std::string & c : common) { if (std::find(s->begin(), s->end(), c) != s->end()) { keep.push_back(c); } }
+        common.swap(keep);
+        if (common.empty()) { return ""; }
+    }
+    return common.empty() ? "" : common[0];
 }
