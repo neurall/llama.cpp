@@ -20,7 +20,7 @@ One row per model and machine: our best valid run against the official stock bin
 | model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ours | stock | answers |
 |---|---|---|---|---|---|---|---|
 | Kimi K3.1 Pro IQ1_S | TR | 13k/1k | 1.5 → 67.9 (**45x** when read from2 ssd 2x7g/s) | 0.31 → 5.19 (16.7x) | b15843, b17466 | b12426 | [31918](fork/outputs/31918.txt), [39433](fork/outputs/39433.txt), [29437s](fork/outputs/29437s.txt) |
-| Kimi K3.1 Pro IQ1_S, one SSD | TR | 13k/1k§ | 1.5 → 58.1 (**39x**) | 0.31 → 1.97 (6.4x) | b18685 | b12426 | [47926](fork/outputs/47926.txt), [29437s](fork/outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S | TR | 13k/1k§ | 1.5 → 58.1 (**39x** with 1 SSD, max read 4.27 GB/s measured at start) | 0.31 → 1.97 (6.4x) | b18685 | b12426 | [47926](fork/outputs/47926.txt), [29437s](fork/outputs/29437s.txt) |
 | MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | b14965 | b11829 | [24369](fork/outputs/24369.txt), [18221s](fork/outputs/18221s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | b14939 | b11887 | [24094](fork/outputs/24094.txt), [19818s](fork/outputs/19818s.txt) |
 | Ling 3.2 Flash 189G | TR | 12k/1k | 36.6 → 781.9 (**21.4x**) | 5.51 → 19.17 (3.5x) | b18571 | b13146 | [45432](fork/outputs/45432.txt), [45118s](fork/outputs/45118s.txt), [45125s](fork/outputs/45125s.txt) |
