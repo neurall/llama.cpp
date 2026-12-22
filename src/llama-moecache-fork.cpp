@@ -26679,6 +26679,42 @@ void llama_cpu_rows_hook_fork(const llama_model * model, ggml_backend_t cpu, int
 // The picks, timed after the first decode: the server's thread search before its first request ended on n_threads (llama_context::thread_tune_feed, which
 // installed the hook without picks), so they are timed on the count that runs. Until 2026-12-21 they were timed at the first decode, on the computed start
 // (every thread without a card), where the same op read 76.7 and 86.9 us in two servers and 226.7 and 236.1 in two others (PC1 OLMoE, dots 1024x2048).
+// GB/s of weights one thread computes with the CPU backend's dot product on rows in cache (about 1 ms), for the type that makes most of a token's bytes (an expert
+// tensor counts with its used share). type: its name. 0: no quantized matrix
+double llama_cpu_row_gbs_fork(const llama_model & model, std::string & type);
+double llama_cpu_row_gbs_fork(const llama_model & model, std::string & type) {
+    std::map<ggml_type, std::pair<double, int64_t>> by;   // bytes a token, a row's length
+    for (const auto & kv : model.tensors_by_name) {
+        const ggml_tensor * t = kv.second;
+        if (!t || !ggml_is_quantized(t->type) || t->ne[1] < 2 || kv.first.rfind("token_embd", 0) == 0) { continue; }
+        auto & b = by[t->type];
+        b.first += (double) ggml_nbytes(t) * (t->ne[2] > 1 ? std::min(1.0, (double) model.hparams.n_expert_used() / (double) t->ne[2]) : 1.0);
+        b.second = std::max(b.second, t->ne[0]);
+    }
+    if (by.empty()) { type = "unknown"; return 0.0; }
+    const auto top = std::max_element(by.begin(), by.end(), [](const auto & a, const auto & b) { return a.second.first < b.second.first; });
+    const ggml_type ty = top->first;
+    const int n = (int) top->second.second, rows = 16;
+    type = ggml_type_name(ty);
+    if (auto tune = (void (*)(ggml_type)) cpu_proc_fork("ggml_cpu_tune_vec_dot")) { tune(ty); }
+    const ggml_type_traits_cpu * tr = bell_traits(ty), * act = tr ? bell_traits(tr->vec_dot_type) : nullptr;
+    if (!tr || !tr->vec_dot || !act || !act->from_float) { return 0.0; }
+    const size_t row = ggml_row_size(ty, n);
+    std::vector<float> x((size_t) n);
+    for (int i = 0; i < n; ++i) { x[(size_t) i] = 0.001f * (float) ((i * 37) % 201 - 100); }
+    std::vector<uint8_t> q(ggml_row_size(tr->vec_dot_type, n)), w(row * rows);
+    act->from_float(x.data(), q.data(), n);
+    uint32_t z = 2463534242u;
+    for (auto & b : w) { z ^= z << 13; z ^= z >> 17; z ^= z << 5; b = (uint8_t) z; }
+    int64_t best = INT64_MAX;
+    for (int turn = 0; turn < 20; ++turn) {
+        const int64_t t0 = bellpool::now_ns();
+        float s;
+        for (int r = 0; r < rows; ++r) { tr->vec_dot(n, &s, 0, w.data() + (size_t) r * row, 0, q.data(), 0, 1); }
+        best = std::min(best, bellpool::now_ns() - t0);
+    }
+    return best > 0 ? (double) (row * rows) / (double) best : 0.0;
+}
 LLAMA_API void llama_cpu_rows_pick_now_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts);
 void llama_cpu_rows_pick_now_fork(const llama_model * model, ggml_backend_t cpu, int n_threads, bool experts) {
     if (!model || g_cpu_rows_n_picks.load() > 0) { return; }

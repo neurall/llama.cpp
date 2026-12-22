@@ -22,6 +22,14 @@
 #include <cstring>
 #include <type_traits>
 
+#ifndef BELL_UNROLL4   // before the loop over a block's four pairs: nothing here, unrolled in src/llama-belldots-avx2-unrolled-fork.cpp (which is quicker depends on the CPU)
+#ifdef LLAMA_BELL_UNROLL
+#define BELL_UNROLL4 _Pragma("GCC unroll 4")
+#else
+#define BELL_UNROLL4
+#endif
+#endif
+
 #if !defined(GGML_COMMON_DECL)
 #define GGML_COMMON_DECL_CPP
 #endif

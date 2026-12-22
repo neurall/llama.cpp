@@ -12,14 +12,22 @@
 #include <cmath>
 #include <vector>
 
-// The counts worth a visit, the computed start first. Under the count that saturates the RAM read rate (sat, the start-up probe; 0: unknown) every token waits for
-// memory longer; from there: sat, the true cores, all threads, and two counts between those (a second thread on half and on three quarters of the cores: 14 of 16
-// gave 54.8 o/s against 50.6 on the 12 picked without it, Ryzen 9 8945HS, OLMoE IQ2_S, 2026-12-22).
-static inline std::vector<int> thread_start_counts(int sat, int cores, int all) {
+// The threads that fill the memory: a thread reads a byte in 1/read1 (the start-up probe's rate of one thread) and computes on it in 1/kernel (its dot product on rows
+// in cache), so bw * (1/read1 + 1/kernel) threads would do if none waited for another's reads. The rate bends there and is flat at twice that count: measured on a
+// Threadripper 3975WX (one thread reads 19 of 128 GB/s), Q8_0 24 threads (computed 24), Q6_K 32 (25), Q4_K 40 (29), IQ4_XS 32 (35), Q3_K 32 (36), MXFP4 48 (40), and
+// every IQ1 to IQ3 kernel wants all its threads (62 and more). All rates in GB/s of weights; 0: unknown.
+static inline int thread_need(double bw, double read1, double kernel) {
+    return bw > 0.0 && read1 > 0.0 && kernel > 0.0 ? (int) std::ceil(2.0 * bw * (1.0 / read1 + 1.0 / kernel)) : 0;
+}
+// The counts worth a visit, the computed start first. need (thread_need) within the true cores: memory is the limit, so that count and the cores; second threads on
+// the cores add nothing. Above: compute is the limit. A second thread on three quarters of the cores first, which leaves CPUs to the system (14 of 16 gave 54.8 o/s
+// against 50.6 on 12 and 46 on 16, Ryzen 9 8945HS, OLMoE IQ2_S, 2026-12-22), then the cores, a second thread on half of them, all threads.
+static inline std::vector<int> thread_start_counts(int need, int cores, int all) {
     cores = cores > 0 ? std::min(cores, all) : all;
-    sat   = sat > 0 ? std::min(sat, cores) : (3 * cores + 2) / 4;
     std::vector<int> v;
-    for (int n : { cores, (cores + all) / 2, cores + (3 * (all - cores)) / 4, all, sat }) { if (n >= 1 && std::find(v.begin(), v.end(), n) == v.end()) { v.push_back(n); } }
+    auto add = [&](int n) { if (n >= 1 && std::find(v.begin(), v.end(), n) == v.end()) { v.push_back(n); } };
+    if (need > 0 && need <= cores) { add(need); add(cores); return v; }
+    for (int n : { cores + (3 * (all - cores)) / 4, cores, (cores + all) / 2, all }) { add(n); }
     return v;
 }
 

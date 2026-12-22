@@ -4531,12 +4531,15 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max) {
 // fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none
 // inside a request). The context walks its counts on the tokens decoded here (llama_context::thread_tune_feed, src/llama-threadstart-fork.h): single tokens of
 // a pseudo-random stream, so the experts change from token to token and their weights come from RAM as in decode. --moe thr-at-start=0: off.
-LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat);
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, double read1, double bw);
 LLAMA_API int  llama_thread_start_left_fork(void);
 LLAMA_API void llama_thread_start_end_fork(void);
 void common_threads_at_start_fork(llama_context * lctx) {
     const llama_model * model = llama_get_model(lctx);
-    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model) || !llama_thread_start_begin_fork(lctx, common_cpu_physical_count_fork(), common_cpu_topo_get_fork().plateau_threads)) { return; }
+    if (!llama_model_has_decoder(model) || llama_model_has_encoder(model)) { return; }
+    const auto & topo = common_cpu_topo_get_fork();
+    const double read1 = !topo.bw.empty() && topo.bw[0].first == 1 ? topo.bw[0].second : 0.0;
+    if (!llama_thread_start_begin_fork(lctx, common_cpu_physical_count_fork(), read1, topo.plateau_gbs)) { return; }
     const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(llama_model_get_vocab(model)));
     const int64_t t0 = ggml_time_us();
     uint32_t r = 2463534242u;

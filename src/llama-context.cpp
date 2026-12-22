@@ -4088,7 +4088,7 @@ struct thread_walk { int start = 0, n = 0, starts = 0; char st = 'w'; std::strin
 static thread_walk g_thr_walk;   // one decoding context per process (as the search's own state)
 // The thread search before the first request (llama_thread_start_begin_fork, src/llama-threadstart-fork.h). can: the context `ctx` may run it (set_thread_autotune);
 // on: its tokens are running; fresh: the next token is its first (it ran on the count of before)
-struct thread_start_state { const llama_context * ctx = nullptr; bool can = false, on = false, fresh = false; int tokens = 0, cores = 0, sat = 0; thread_ladder lad; };
+struct thread_start_state { const llama_context * ctx = nullptr; bool can = false, on = false, fresh = false; int tokens = 0, cores = 0, need = 0; thread_ladder lad; };
 static thread_start_state g_thr_start;
 // this context's thread search will run before the first request: the server is still before it (llama_kernel_pick_in_warmup_fork) and nothing switched it off
 static bool thread_start_due(const llama_context * ctx) {
@@ -4316,7 +4316,7 @@ void llama_context::thread_tune_feed(int64_t dt_us) {
         g_thr_start.tokens++;
         if (g_thr_start.fresh) {
             g_thr_start.fresh = false;
-            lad.start(thread_start_counts(g_thr_start.sat, g_thr_start.cores, llama_cpu_allowed_count_fork()));
+            lad.start(thread_start_counts(g_thr_start.need, g_thr_start.cores, llama_cpu_allowed_count_fork()));
             g_thr_walk = thread_walk(); g_thr_walk.start = g_thr_walk.n = thr.base0;
         } else {
             lad.feed((double) dt_us);
@@ -11385,16 +11385,21 @@ void llama_set_thread_autotune(llama_context * ctx, bool on) {
 }
 
 // fork: the decode thread count measured before the first request, on tokens the caller decodes one at a time (common_threads_at_start_fork). begin: true when
-// this context runs it (no card computes, the count was not given by hand); cores, sat: the true cores and the count that saturates the RAM read rate (common/cpu-topo-fork.h); left: 1 while it wants another token, 0 once the count is decided; end: the caller's
+// this context runs it (no card computes, the count was not given by hand); cores: the true cores; read1, bw: GB/s one thread and all of them read from RAM (common/cpu-topo-fork.h); left: 1 while it wants another token, 0 once the count is decided; end: the caller's
 // decode failed. --moe thr-at-start=0: the search inside the answers, as until 2026-12-21.
 // shortcut: after end() the search inside the answers goes on with the comparison the start left open, and the CPU backend's kernel picks are never timed (the
 // dots); upgrade to a fresh walk and a pick on the count in use if a start ever fails mid-way.
-LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat);
+LLAMA_API bool llama_thread_start_begin_fork(llama_context * ctx, int cores, double read1, double bw);
 LLAMA_API int  llama_thread_start_left_fork(void);
 LLAMA_API void llama_thread_start_end_fork(void);
-bool llama_thread_start_begin_fork(llama_context * ctx, int cores, int sat) {
+bool llama_thread_start_begin_fork(llama_context * ctx, int cores, double read1, double bw) {
     if (!thread_start_due(ctx)) { return false; }
-    g_thr_start.cores = cores; g_thr_start.sat = sat;
+    double llama_cpu_row_gbs_fork(const llama_model &, std::string &);
+    std::string type;
+    const double kernel = llama_cpu_row_gbs_fork(*llama_get_model(ctx), type);
+    g_thr_start.cores = cores; g_thr_start.need = thread_need(bw, read1, kernel);
+    LLAMA_LOG_WARN("%s: RAM %.1f GB/s, %.1f by one thread, the %s kernel computes %.1f GB/s a thread: %d threads fill the memory (%d cores), the search starts at %d\n", __func__,
+                   bw, read1, type.c_str(), kernel, g_thr_start.need, cores, thread_start_counts(g_thr_start.need, cores, llama_cpu_allowed_count_fork())[0]);
     g_thr_start.on = g_thr_start.fresh = true;
     g_thr_start.tokens = 0;
     return true;
