@@ -1,0 +1,41 @@
+run 54663 | stock-latest | pf12k | NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_M.gguf | decode 82.47 o/s | prompt 1655.7 i/s | 1024 tokens | args: -np 1 --jinja --chat-template-file /p/models/nemochonk-nano/chat_template.jinja --special -c 0 -fitc 32768 | power 280+280 W | 2026-12-22 17:19:31
+
+[THINK][/THINK]I'll do a code review of the provided source file. The user pasted a large C++ source file: `common/json-schema-to-grammar.cpp` plus part of `common/arg.cpp`. I should produce a thorough code review: correctness bugs, edge cases, security/robustness, performance, maintainability, and suggestions. Should be careful and specific, referencing code snippets and line-ish locations. I don't have tools to compile/run, so I should reason statically and note where verification is needed. I should not invent too much. I'll analyze deeply.
+
+I'll parse the code.
+
+File json-schema-to-grammar.cpp:
+
+Includes etc. `using json = common_json;`
+
+`build_repetition`:
+```
+static std::string build_repetition(const std::string & item_rule, int min_items, int max_items, const std::string & separator_rule = "") {
+    auto has_max = max_items != std::numeric_limits<int>::max();
+
+    if (max_items == 0) {
+        return "";
+    }
+    if (min_items == 0 && max_items == 1) {
+        return item_rule + "?";
+    }
+
+    if (separator_rule.empty()) {
+        if (min_items == 1 && !has_max) {
+            return item_rule + "+";
+        }
+        if (min_items == 0 && !has_max) {
+            return item_rule + "*";
+        }
+        return item_rule + "{" + std::to_string(min_items) + "," + (has_max ? std::to_string(max_items) : "") + "}";
+    }
+
+    auto result = item_rule + " " + build_repetition("(" + separator_rule + " " + item_rule + ")", min_items == 0 ? 0 : min_items - 1, has_max ? max_items - 1 : max_items);
+    if (min_items == 0) {
+        result = "(" + result + ")?";
+    }
+    return result;
+}
+```
+Potential bugs:
+- If max_items == 0 returns "" even when min_items > 0 (invalid schema min>max perhaps). For arrays with maxItems=0, this returns empty rule, e.g. `"[" space  space "]"` perhaps invalid grammar. Actually in visit array: `return _add_rule(rule_name, "\"[\" space " + build_repetition(...) + " space \"]\"");` If maxItems=0, build_repetition returns "", yielding `"[" space  space "]"` (double spaces but grammar whitespace ignored? GBNF spaces are ignored unless quoted? In GBNF, whitespace between tokens is ignored, so `"[" space  space "]"` means "[" space space "]"? Actually `space` is a rule reference, so two spaces separate tokens; it becomes `"[" space space "]"`, requiring two spaces? Wait `space` rule is `SPACE_RULE = "| \" \" | \"\\n\"{1,2} [ \\t]{0,20}"`. This rule itself is weird: alternatives empty, literal space, newline etc. So `space` can be empty. In object rules they use `"{" space ... space "}"`. If maxItems=0, build_repetition returns "" and the array rule becomes `"[" space  space "]"`, which has `space space` (two rule references) but no item. Since `space` can be empty, it's okay? It requires two `space` rule references, each can be empty, so effectively allows empty array. But if `space` can be empty, no issue. However if maxItems=0 and minItems>0, invalid schema; should perhaps handle. More importantly, `build_repetition` with separator and maxItems=0: returns "" before recursion, so array with maxItems=0 yields empty string, causing malformed rule as above. Could be a bug: should return a rule matching empty array, not empty string. I'll examine: For maxItems=0, desired array `[]` with optional space. The code returns `""`, then array rule `"[" space  space "]"`. Because `space` can be empty, it still matches `[]`? I'll test mentally: rule = `"[" space  space "]"`. Tokens: literal "[", rule space, rule space, literal "]". Since `space` can be empty, yes matches "[]" (with zero or one whitespace? Actually two space rules can each match one space or newline etc; could allow weird). It might be okay but not clean. If `space` rule can be empty, two spaces don't require anything. So not a correctness bug for matching, but generated grammar has redundant `space space`. Could be simplified. However if maxItems=0 and minItems=0, build_repetition returns "" and array rule still works due to space being optional. But if `space` rule were different, could break. Since `space` is built-in and

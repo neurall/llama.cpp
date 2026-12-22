@@ -1,0 +1,82 @@
+run 54665 | threads_computed_from_ram_and_kernel | pf12k | NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_M.gguf | decode 83.94 o/s | prompt 2530.8 i/s | 1024 tokens | args: -np 1 --jinja --chat-template-file /p/models/nemochonk-nano/chat_template.jinja --special --moe spec-auto=0 | power 280+280 W | 2026-12-22 17:21:10
+
+[THINK][/THINK]I'll do a thorough code review of the provided source files. The main file is `common/json-schema-to-grammar.cpp`, with a partial inclusion of `common/arg.cpp` at the end. I'll focus on correctness, edge cases, grammar generation, regex conversion, and C++ issues.
+
+## Summary
+
+The code is a substantial JSON Schema-to-GBNF grammar converter. It is generally well structured, but there are several correctness bugs, unsafe edge cases, and maintainability concerns. The most important issues are:
+
+1. **Incorrect handling of `additionalProperties` and optional object properties** in some cases.
+2. **Regex-to-grammar conversion is incomplete and can generate invalid or overly permissive grammars.**
+3. **Integer range generation has likely correctness bugs**, especially around negative ranges and unbounded values.
+4. **Rule-name collision handling can produce incorrect references.**
+5. **Several functions have unsafe or questionable C++ patterns.**
+
+Below are detailed findings.
+
+---
+
+## Critical / High-severity findings
+
+### 1. `_add_rule()` can return a name whose rule was never actually added
+
+```cpp
+std::string _add_rule(const std::string & name, const std::string & rule) {
+    std::string esc_name = regex_replace(name, INVALID_RULE_CHARS_RE, "-");
+    if (_rules.find(esc_name) == _rules.end() || _rules[esc_name] == rule) {
+        _rules[esc_name] = rule;
+        return esc_name;
+    }
+    int i = 0;
+    while (_rules.find(esc_name + std::to_string(i)) != _rules.end() && _rules[esc_name + std::to_string(i)] != rule) {
+        i++;
+    }
+    std::string key = esc_name + std::to_string(i);
+    _rules[key] = rule;
+    return key;
+}
+```
+
+If a rule with the same escaped name already exists with a different definition, the function tries to find a suffix. However, the loop condition is problematic:
+
+- If `_rules[esc_name + i]` exists and has the **same** rule, the loop stops, and the function returns that existing name. That is fine.
+- If the name does not exist, the loop stops and the new rule is added. That is also fine.
+- But if the name exists with a **different** rule, the loop increments `i`. Eventually, it should find an unused name or a matching rule.
+
+The bigger issue is that **rule names are sanitized**, and different original names can map to the same escaped name. For example:
+
+```cpp
+_add_rule("foo bar", "a");
+_add_rule("foo@bar", "b");
+```
+
+Both become `foo-bar`. The second call will create `foo-bar0` or similar. This is handled, but the generated names can become ambiguous or confusing. More importantly, **references to rules are not always updated consistently**, because many call sites use the original `name` rather than the returned sanitized name.
+
+For example:
+
+```cpp
+std::string prop_rule_name = visit(*prop_schema, name + ... + prop_name);
+prop_kv_rule_names[prop_name] = _add_rule(
+    name + ... + prop_name + "-kv",
+    format_literal(json(prop_name).dump()) + " space \":\" space " + prop_rule_name
+);
+```
+
+Here, `prop_rule_name` is the return value of `visit()`, so it should be correct. But in other places, names are constructed manually and may not match the sanitized names.
+
+**Recommendation:** Always use the return value of `_add_rule()` / `visit()` when referencing a rule, and avoid manually constructing rule names that might not match the sanitized version.
+
+---
+
+### 2. `_pattern_to_rule()` does not properly handle many regex constructs
+
+The function attempts to convert a regex pattern into a GBNF grammar, but it only supports a small subset of regex syntax. It throws `unsupported_pattern` for many valid regexes, and the caller then falls back to accepting any string.
+
+Examples of unsupported or incorrectly handled constructs:
+
+- **Lookaround, named groups, inline flags** are explicitly unsupported.
+- **Character classes** are parsed, but the code does not validate or normalize them. For example, `[^a]` is treated as a literal character class string, but it is not clear whether the resulting GBNF rule is correct.
+- **Quantifiers** `*`, `+`, `?` are applied to the last sequence item, but if the last item is a literal, the code may produce incorrect repetition.
+- **Curly-bracket quantifiers** are parsed, but the code does not handle all valid forms, such as `{,n}` or `{n,}` correctly in all cases.
+- **Escapes** are handled inconsistently. Some escapes are converted to literals, while others are rejected.
+- **Anchors** inside the

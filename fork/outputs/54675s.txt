@@ -1,0 +1,73 @@
+run 54675 | stock-latest | pf12k | NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_M.gguf | decode 61.26 o/s | prompt 631.6 i/s | 1024 tokens | args: -np 1 --jinja --chat-template-file /p/models/nemochonk-nano/chat_template.jinja --special -c 0 -fitc 32768 | power 370+280 W | 2026-12-22 17:30:53
+
+[THINK][/THINK]I'll do a thorough code review of the provided source files. The main file is `common/json-schema-to-grammar.cpp`, with a partial inclusion of `common/arg.cpp` at the end. I'll focus on correctness, security, performance, and maintainability issues.
+
+## Summary
+
+The code is a JSON Schema to GBNF grammar converter for llama.cpp, plus argument parsing utilities. It is complex and handles many edge cases, but there are several bugs, potential security issues, and maintainability concerns.
+
+## Critical Issues
+
+### 1. Regex-based parsing of regex patterns (json-schema-to-grammar.cpp)
+`_pattern_to_rule` manually parses regex patterns using character-by-character logic. This is error-prone and incomplete:
+- **Unsupported regex features**: The code explicitly throws `unsupported_pattern` for lookaround, named groups, inline flags, etc. However, it doesn't handle many other valid regex constructs correctly.
+- **Character class parsing**: The `[` handling doesn't validate the content properly. For example, `[a-z]` is treated as a literal string rather than a range.
+- **Quantifier handling**: The `{` handling has issues with invalid patterns and doesn't properly validate the quantifier syntax.
+
+**Recommendation**: Use a proper regex parsing library or explicitly document the supported subset and validate patterns upfront.
+
+### 2. Potential buffer overflow in `build_min_max_int` (json-schema-to-grammar.cpp)
+The `uniform_range` lambda uses `from[i] + 1` and `to[i] - 1` for character arithmetic. This assumes ASCII digits, which is fine for the intended use case, but:
+- **No bounds checking**: If `from` or `to` strings have different lengths, the logic may access out-of-bounds characters.
+- **Character arithmetic**: `from[i] + 1` and `to[i] - 1` could produce unexpected results if the characters aren't digits.
+
+**Recommendation**: Add explicit bounds checking and validate that the strings contain only digits.
+
+### 3. Memory leak in `parse_tensor_buffer_overrides` (arg.cpp)
+```cpp
+static std::list<std::string> buft_overrides;
+buft_overrides.push_back(tensor_name);
+overrides.push_back({buft_overrides.back().c_str(), buft_list.at(buffer_type)});
+```
+The comment says "keep strings alive and avoid leaking memory by storing them in a static vector", but:
+- **Static list grows indefinitely**: Each call to this function adds to the static list, which will grow without bound.
+- **Potential memory leak**: The `c_str()` pointers are stored in `overrides`, but the static list is never cleaned up.
+
+**Recommendation**: Use a proper ownership model (e.g., `std::shared_ptr` or a dedicated cleanup mechanism) or ensure the list is cleared appropriately.
+
+### 4. Missing error handling in `json_schema_to_grammar` (json-schema-to-grammar.cpp)
+The function catches `std::runtime_error` but not other potential exceptions:
+- **No catch for `std::invalid_argument`**: If `common_chat_schema_from_json` throws this, it won't be caught.
+- **Inconsistent error handling**: Some functions throw `std::invalid_argument`, others `std::runtime_error`.
+
+**Recommendation**: Catch all relevant exception types and provide consistent error messages.
+
+### 5. Hardcoded limits and magic numbers
+Several places use magic numbers without explanation:
+- `decimals_left = 16` in `build_min_max_int`
+- `MAX_PATTERN_DEPTH = 100`
+- `LLAMA_MAX_URL_LENGTH 2084`
+
+**Recommendation**: Use named constants with comments explaining the rationale.
+
+## Major Issues
+
+### 6. Inefficient rule name generation (json-schema-to-grammar.cpp)
+`_add_rule` has a complex naming scheme that can lead to:
+- **Name collisions**: The while loop to find a unique name could be slow for large rule sets.
+- **Poor readability**: Generated names like `name0`, `name1` are hard to debug.
+
+**Recommendation**: Use a more systematic naming scheme (e.g., with counters or hashes) and improve debuggability.
+
+### 7. Lack of input validation (json-schema-to-grammar.cpp)
+Several functions don't validate inputs:
+- `_not_strings`: Doesn't check if `strings` is empty or contains invalid UTF-8.
+- `_build_object_rule`: Doesn't validate property names.
+- `format_literal`: Doesn't handle all possible escape sequences.
+
+**Recommendation**: Add input validation and provide clear error messages for invalid inputs.
+
+### 8. Performance concerns (json-schema-to-grammar.cpp)
+- **Regex compilation**: Static regexes are compiled each time they're used (though `std::regex` may cache them).
+- **String copying**: Many string copies in the pattern parsing logic.
+- **Trie construction**: `common_trie` is built for each
