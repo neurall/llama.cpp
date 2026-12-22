@@ -21,6 +21,7 @@
 bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
 llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);     // src/llama-context.cpp: the folded MTP layer's draft behind tok
 void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user);   // src/llama-context.cpp (no header edit): the target hands each pass's features to the draft
+void llama_draft_lend_ok_fork(bool on);   // src/llama-context.cpp (no header edit): a prompt may take the draft's part of the pool
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
 bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.cpp (no header edit): the draft's KV is the target's (Gemma4Assistant)
 
@@ -2616,6 +2617,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 kept_rows.assign(n_seq, {});
                 mtp_answering.assign(n_seq, 0);
                 mtp_answer_pos0.assign(n_seq, 0);
+                llama_draft_lend_ok_fork(true);
                 LOG_INF("%s: MTP draft: a prompt pass runs no draft and keeps its last %d rows (%s), they go into the draft when the answer starts\n",
                         __func__, n_keep_prompt, o ? "--moe draft-prompt-rows" : "the draft's catch-up pass, n_ubatch");
             }
@@ -2639,6 +2641,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     }
 
     ~common_speculative_impl_draft_mtp() override {
+        llama_draft_lend_ok_fork(false);
         auto * ctx_dft = this->params.ctx_dft;
         if (dev_rows) {
             llama_set_ctx_state_src(ctx_dft, nullptr);

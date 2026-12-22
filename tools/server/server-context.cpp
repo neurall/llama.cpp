@@ -5458,6 +5458,11 @@ private:
                     // at an empty KV: the call it cut off no longer fit one pass once the KV had grown and ran as two (Qwen3.8 --moe staging=0, 13.7k tokens:
                     // calls of 8312 + 5408 ran as 5408 + 2904 + 2720 + 2688 tokens, four passes where three fit; every pass uploads all experts again).
                     // Planned once per call from the tokens left, so a cap that moved after the first call's graphs still gives equal passes. 0: no plan.
+                    if (spec) {   // the draft's weights leave the pool for a prompt that needs more than one pass beside them: before the passes are planned
+                        void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_t n_total, int32_t n_ubatch);   // src/llama-context.cpp
+                        const int n_total = slot.task->n_tokens();
+                        llama_draft_lend_fork(ctx_tgt, n_total - slot.prompt.n_tokens() - (do_checkpoint ? 4 : 0), n_total, n_ubatch);
+                    }
                     int n_pass_plan = 0;
                     if (do_checkpoint) {
                         const int n_total = slot.task->n_tokens(), n_left = n_total - slot.prompt.n_tokens() - 4;

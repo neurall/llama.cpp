@@ -796,6 +796,13 @@ static void test_range_async() {
                 report("a draft's area holds the graph and the scratch of every shape it runs", need == (size_t) (2048 + 5632) << 10 && da.find("t <= dt; t += n_seqs") != std::string::npos &&
                        count(da, "poolx_draft_need(") == 1 && count(da, "graph_reserve(") == 1 && gr.find("poolx_draft_need(") != std::string::npos);
             }
+            {
+                const std::string cx = slurp("../src/llama-context.cpp");
+                const size_t f = cx.find("static bool draft_restore_fork("), dn = cx.find("    llama_moe_cache_lend_down_fork();", f), up = cx.find("llama_moe_cache_draft_area_fork(dev, dw.area", f);
+                report("the restore ends the prompt's lend before it takes the area", f != std::string::npos && dn < up && up != std::string::npos);
+                const size_t le = sv.find("llama_draft_lend_fork(ctx_tgt,"), pl = sv.find("llama_moe_request_pass_fork((int32_t) m");
+                report("the draft's weights leave before the prompt's passes are planned", le != std::string::npos && pl != std::string::npos && le < pl);
+            }
             const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
             report("the draft's verdict is logged for an idle slot too", v0 != std::string::npos && v1 != std::string::npos && sv.substr(v0, v1 - v0).find("stats.n_gen") == std::string::npos);
             const size_t d0 = sv.find("common_speculative_draft(spec.get());");
@@ -1888,6 +1895,11 @@ static void test_regress_draft_area() {
         struct { size_t draft_c, want_b; } g = { 7489 * MiB, 7489 * MiB }, h = { 100 * MiB, 700 * MiB }, z = { 0, 700 * MiB };
         report("a grown draft area is counted once", poolx_lend_end_behind(g, 7579 * MiB) == 7579 * MiB);
         report("the target's graph keeps its length behind it", poolx_lend_end_behind(h, 300 * MiB) == 900 * MiB && poolx_lend_end_behind(z, 300 * MiB) == 1000 * MiB);
+    }
+    {   // NemoChonk Flash, CUDA1 (2026-12-22): the draft's 7928 MiB were lent to a prompt down to the target's 88 MiB of rows, its last pass lent up to 16180 of 16943 MiB
+        struct { size_t draft_c, want_b; } g = { 88 * MiB, 16180 * MiB }, d = { 88 * MiB, 88 * MiB };
+        report("back behind the prompt's lend, the draft's area does not fit the pool", poolx_lend_end_behind(g, 7928 * MiB) > 16943 * MiB);
+        report("with the prompt's lend ended first it ends at its own size", poolx_lend_end_behind(d, 7928 * MiB) == 7928 * MiB);
     }
     // the ledger: the area's blocks stay lent when a smaller graph's lend is released
     tps ps; ps.owner.assign(64, -1); for (int b = 63; b >= 0; --b) { ps.free.push_back(b); }
