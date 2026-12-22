@@ -9,6 +9,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <system_error>
 #include <vector>
 
 struct spec_nprev_fork {
@@ -269,3 +274,57 @@ struct spec_nprev_fork {
         for (size_t e = 2; e < hist.size(); ++e) { index(e); }
     }
 };
+
+// The store of earlier requests in a file (--moe spec-copy-file=PATH): the texts only, 4 bytes a token; the tables are built again at load. `vocab` names the
+// tokenizer, a file of another one is refused. The texts are users' prompts and answers: the file is its owner's to read. Returns the tokens written, -1: failed
+static inline int64_t spec_nprev_save_fork(const std::string & path, uint64_t vocab, const std::vector<const std::vector<int32_t> *> & texts) {
+    namespace fs = std::filesystem;
+    const fs::path to = fs::u8path(path), tmp = fs::u8path(path + ".tmp");   // a server killed while it writes leaves the old file whole
+    int64_t n_all = 0;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        std::error_code ec;
+        fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write, ec);   // before the first text goes in
+        if (!f || ec) { return -1; }
+        const uint64_t head[2] = { 0x31305950434b5053ull, vocab };   // "SPKCPY01"
+        f.write((const char *) head, sizeof(head));
+        for (const auto * t : texts) {
+            const uint64_t n = t->size();
+            if (n == 0) { continue; }
+            f.write((const char *) &n, sizeof(n));
+            f.write((const char *) t->data(), (std::streamsize) (n * sizeof(int32_t)));
+            n_all += (int64_t) n;
+        }
+        f.flush();
+        if (!f) { return -1; }
+    }
+    std::error_code ec;
+    fs::rename(tmp, to, ec);
+    return ec ? -1 : n_all;
+}
+
+// the texts of such a file go into the store; the tokens read, 0: no file, -1: refused (another tokenizer, a damaged file: nothing is taken from it)
+static inline int64_t spec_nprev_load_fork(const std::string & path, uint64_t vocab, int32_t n_vocab, spec_nprev_fork & store) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path from = fs::u8path(path);
+    const uint64_t size = fs::exists(from, ec) ? (uint64_t) fs::file_size(from, ec) : 0;
+    if (size == 0 || ec) { return ec ? -1 : 0; }
+    std::ifstream f(from, std::ios::binary);
+    uint64_t head[2] = {}, at = sizeof(head);
+    if (!f.read((char *) head, sizeof(head)) || head[0] != 0x31305950434b5053ull || head[1] != vocab) { return -1; }
+    std::vector<std::vector<int32_t>> texts;
+    int64_t n_all = 0;
+    while (at < size) {
+        uint64_t n = 0;
+        if (!f.read((char *) &n, sizeof(n)) || n == 0 || n > (size - at - sizeof(n)) / sizeof(int32_t)) { return -1; }
+        std::vector<int32_t> t(n);
+        if (!f.read((char *) t.data(), (std::streamsize) (n * sizeof(int32_t)))) { return -1; }
+        for (int32_t x : t) { if (x >= n_vocab) { return -1; } }
+        at += sizeof(n) + n * sizeof(int32_t);
+        n_all += (int64_t) n;
+        texts.push_back(std::move(t));
+    }
+    for (const auto & t : texts) { store.add(t.data(), t.size()); }
+    return n_all;
+}

@@ -37,6 +37,29 @@ static int brute(const std::vector<int32_t> & h0, int32_t id_last, int min_match
 
 int main() {
     int32_t out[16]; int m = 0;
+    {   // the store of earlier requests goes through a file: a new server copies from it; another tokenizer's file and a cut file give nothing
+        const std::string path = (std::filesystem::temp_directory_path() / ("spec-copy-test-" + std::to_string(std::random_device{}()) + ".bin")).string();
+        std::vector<int32_t> a, b;
+        for (int i = 0; i < 1000; ++i) { a.push_back(100 + i); b.push_back(5000 + i); }
+        spec_nprev_fork none;
+        assert(spec_nprev_load_fork(path, 7, 9000, none) == 0);   // no file yet
+        assert(spec_nprev_save_fork(path, 7, { &a, &b }) == 2000);
+        spec_nprev_fork store, older, s;
+        store.older = &older;
+        assert(spec_nprev_load_fork(path, 7, 9000, store) == 2000);
+        s.others = { &store, &older };
+        const std::vector<int32_t> t = { 1, 2, 5500, 5501, 5502 };
+        s.sync(t.data(), t.size());
+        const int k = s.propose(5503, 4, out, &m);
+        printf("file: %d tokens (%d ...), match %d\n", k, out[0], m);
+        assert(k == 4 && out[0] == 5504 && out[3] == 5507 && m == 4);
+        spec_nprev_fork e;
+        assert(spec_nprev_load_fork(path, 8, 9000, e) == -1 && e.hist.empty());   // another tokenizer
+        assert(spec_nprev_load_fork(path, 7, 5100, e) == -1 && e.hist.empty());   // a token past the vocabulary
+        std::filesystem::resize_file(path, std::filesystem::file_size(path) - 2);
+        assert(spec_nprev_load_fork(path, 7, 9000, e) == -1 && e.hist.empty());
+        std::filesystem::remove(path);
+    }
     {   // a passage of the prompt comes again: its next tokens are proposed, the match is as long as the copy
         spec_nprev_fork s;
         const std::vector<int32_t> t = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 50, 51, 3, 4, 5 };

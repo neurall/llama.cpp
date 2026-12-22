@@ -3335,6 +3335,8 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     // --moe spec-nprev=2: every copy found votes for what followed it, weighed by the acceptance its match length earned (spec_nprev_fork::vote)
     const bool vote = [] { const char * o = llama_moe_get_opt("spec-nprev"); return o && std::atoi(o) >= 2; }();
     std::vector<spec_nprev_fork> lookup;
+    std::string copy_file;      // --moe spec-copy-file
+    uint64_t    vocab_hash = 0;
     spec_nprev_fork past, past_older;   // what earlier requests of every slot had and the current ones do not (--moe spec-copy-past=0: off, each slot reads its own text only)
 
     // shared across all sequences
@@ -3391,8 +3393,35 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
                 for (auto & y : lookup) { if (&y != &x) { x.others.push_back(&y); } }
             }
         }
+        // --moe spec-copy-file=PATH: that store lives on over a restart (4 bytes a token). Off unless named: it writes the users' prompts and answers to disk
+        if (const char * f = llama_moe_get_opt("spec-copy-file"); f && *f && past.older && params.draft.ctx_tgt) {
+            const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(params.draft.ctx_tgt));
+            copy_file  = f;
+            vocab_hash = 1469598103934665603ull;
+            for (llama_token i = 0; i < llama_vocab_n_tokens(vocab); ++i) {
+                for (const char * c = llama_vocab_get_text(vocab, i); c && *c; ++c) { vocab_hash = (vocab_hash ^ (uint8_t) *c) * 1099511628211ull; }
+                vocab_hash = (vocab_hash ^ 0xff) * 1099511628211ull;
+            }
+            const int64_t t0 = ggml_time_us();
+            const int64_t n  = spec_nprev_load_fork(copy_file, vocab_hash, llama_vocab_n_tokens(vocab), past);
+            if (n < 0) {
+                SPC_WRN("ngram-mod: %s is not a copy store of this model's tokenizer or is damaged: left as it is, nothing is saved\n", copy_file.c_str());
+                copy_file.clear();
+            } else {
+                SPC_WRN("ngram-mod: %lld tokens of earlier requests read from %s in %.1f ms\n", (long long) n, copy_file.c_str(), (ggml_time_us() - t0) / 1e3);
+            }
+        }
         if (g_spec_match_fork.size() < n_seq) { g_spec_match_fork.resize(n_seq, 0); }
         if (longest) { SPC_WRN("ngram-mod: proposals from the longest earlier copy of the text's end (match of %d tokens or more)\n", lookup.empty() ? 0 : lookup[0].min_match); }
+    }
+
+    ~common_speculative_impl_ngram_mod() override {
+        if (copy_file.empty()) { return; }
+        std::vector<const std::vector<int32_t> *> texts = { &past_older.hist, &past.hist };   // oldest first
+        for (const auto & x : lookup) { texts.push_back(&x.hist); }
+        const int64_t n = spec_nprev_save_fork(copy_file, vocab_hash, texts);
+        if (n < 0) { SPC_WRN("ngram-mod: could not write %s\n", copy_file.c_str()); }
+        else       { SPC_WRN("ngram-mod: %lld tokens of earlier requests saved to %s\n", (long long) n, copy_file.c_str()); }
     }
 
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
