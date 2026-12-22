@@ -1,0 +1,28 @@
+run 31920 | topk_one_block | pf13k | Kimi-K3.1-Pro-IQ1_S-00001-of-00031.gguf | decode 2.88 t/s | prompt 67.5 t/s | 1024 tokens | args: -np 1 | power 280+280 W | 2026-11-20 13:28:56
+
+I need respond to user "Do a code review of following source file." User pasted huge file common/json-schema-to-grammar.cpp then starts common/arg.cpp truncated at static bool spec_types_is_default. Should review likely focus source file? Should identify bugs, correctness, security, performance, style. Should be careful thorough. Should not assume tests. Should analyze code deeply. I have plenty token but need produce useful concise-ish review with findings prioritized, file/line references approximate snippets. Should inspect actual code for real issues. Should distinguish arg.cpp appended perhaps user asks source file singular but two file markers. I should mention review covers json-schema-to-grammar.cpp and visible arg.cpp portion, truncation. Should find concrete bugs.
+
+I'll analyze json-schema-to-grammar.cpp extensively.
+
+Includes: uses std::function but no <functional> include; std::runtime_error, invalid_argument but no <stdexcept>; std::stoll/stoi etc included string. fprintf stderr needs <cstdio>; int64_t needs <cstdint>; string_view needs <string_view>; regex_replace unqualified in _add_rule: std::regex_replace? They call regex_replace(name, INVALID_RULE_CHARS_RE, "-"); likely common.h using namespace? Could be custom? In _resolve_ref uses std::regex_replace. Potential missing includes relying transitive. common_json etc.
+
+build_repetition:
+has_max max != INT_MAX.
+if max_items == 0 return "";
+if min==0 max==1 item?.
+if separator empty:
+min=1 no max item+
+min=0 no max item*
+else item{min,max}
+Potential invalid min > max not checked. If max=0 and min>0 returns "" silently. If min negative? arr.min_items likely int. Could produce {-1,...}. Separator case:
+result = item + " " + build_repetition("(" + separator + " " + item + ")", min==0 ?0:min-1, has_max?max-1:max)
+if min==0 result=(result)?
+For min=0 max=INT_MAX: item + " " + build_repetition(group,0,INT_MAX) => group* ; (item group*)? correct zero or more.
+min=1 max=INT_MAX: item + " " + group* (no outer ?) correct one or more.
+min=0 max=1 handled earlier item? (for separator, item? correct no separator).
+min=1 max=1: separator nonempty, result item + " " + build_repetition(group,0,0) => item + " " + "" = "item " trailing space. Grammar whitespace separator between rules is fine, trailing space harmless. min=2 max=2: item + " " + build_repetition(group,1,1) => item + " " + group{1,1} correct. min=0 max=2: item + " " + build_repetition(group,0,1) => item + " " + group? then ( ... )? correct 0,1,2. Good.
+But max_items negative other than arr conversion? build repetition string lengths max_len etc. min max constraints not validated. Could be okay schema parser validates.
+
+build_min_max_int complex. Should inspect numeric bugs especially INT64_MIN negation overflow. has_min = min != INT64_MIN, has_max = max != INT64_MAX. This treats actual bound equal to sentinel as absent. Schema uses these sentinels. If has_min&&has_max and min<0 max<0: build_min_max_int(-max_value,-min_value). If min_value=INT64_MIN but has_min false so not in both. If max_value negative and equals? -max safe unless max=INT64_MIN but has_max false if max==INT64_MAX only, so max could INT64_MIN with has_min? min must <= max. If min=INT64_MIN => has_min false, has_max true if max=INT64_MIN? max != INT64_MAX yes. Then has_max branch max<0: build_min_max_int(-max_value, INT64_MAX...) => -INT64_MIN overflow. Also if min_value<0 in has_min branch: -min_value overflow if min=INT64_MIN but has_min false, so not. In both has_min&&has_max, min can't INT64_MIN due has_min false. max could INT64_MIN only if min=INT64_MIN, so has_min false. So has_max negative branch can overflow for max=INT64_MIN. But realistic JSON min max int64 full range. Also max_value=-? -max safe except MIN. In has_min branch min<0 and min>INT64_MIN so safe. In has_max branch max<0 and max can INT64_MIN => overflow. Also if has_min&&has_max min<0 max<0, max >? min has_min true means min>MIN, max>=min so safe. Good.
+
+More serious build_min_max_int

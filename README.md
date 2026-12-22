@@ -2,7 +2,7 @@
 
 
 
-A fork of llama.cpp for MoE models larger than your VRAM. The free VRAM of every GPU becomes a cache of the experts that are in use, the CPU computes the rest in parallel, and long prompts stream the missing experts to the GPUs in large passes. On the same machine with the same request: up to **44x the prompt speed** (Kimi K3.1 with 1 SSD; 57x with 2 SSDs) and **10.4x the decode speed** (DeepSeek 4.1 Flash) of stock llama.cpp.
+A fork of llama.cpp for MoE models larger than your VRAM. The free VRAM of every GPU becomes a cache of the experts that are in use, the CPU computes the rest in parallel, and long prompts stream the missing experts to the GPUs in large passes. On the same machine with the same request: up to **58x the prompt speed** (Kimi K3.1 with 2 SSDs; 45x with 1 SSD) and **10.4x the decode speed** (DeepSeek 4.1 Flash) of stock llama.cpp.
 
 ```sh
 llama-server -m MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf
@@ -18,8 +18,8 @@ One row per model and machine: our best valid run against the official stock bin
 
 | model | machine | test | prompt i/s: stock → ours | decode o/s: stock → ours | ours | stock | answers |
 |---|---|---|---|---|---|---|---|
-| Kimi K3.1 Pro IQ1_S, 2 SSDs | TR | 13k/1k§ | 1.5 → 86.0 (**57x**, the model on both drives, `--multissd`) | 0.31 → 2.74 (8.8x) | b16028 | b12426 | [31951](fork/outputs/31951.txt), [29437s](fork/outputs/29437s.txt) |
-| Kimi K3.1 Pro IQ1_S | TR | 13k/1k§ | 1.5 → 66.6 (**44x** with 1 SSD, max read 5.93 GB/s measured at start) | 0.31 → 2.20 (7.1x) | b19606 | b12426 | [54522](fork/outputs/54522.txt), [54523](fork/outputs/54523.txt), [29437s](fork/outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S, 2 SSDs | TR | 13k/1k§ | 1.49 → 86.0 (**58x**, the model on both drives, `--multissd`) | 0.31 → 2.74 (8.8x) | b16028 | b12426 | [31951](fork/outputs/31951.txt), [29437s](fork/outputs/29437s.txt) |
+| Kimi K3.1 Pro IQ1_S, 1 SSD | TR | 13k/1k§ | 1.49 → 67.5 (**45x**) | 0.31 → 2.88 (**9.3x**) | b16019 | b12426 | [31920](fork/outputs/31920.txt), [29437s](fork/outputs/29437s.txt) |
 | Kimi K3.1 Pro IQ1_S | TR | 4k edit/1k§§ | 1.58 → 48.1 (**30x** with 1 SSD) | 0.30 → 2.70 (**9.0x**) | b19611 | b13171 | [54624](fork/outputs/54624.txt), [47887s](fork/outputs/47887s.txt) |
 | MiMo 2.6 Flash 3-bit | R7 | 12k/1k | 49.4 → 1241.1 (**25.1x**) | 13.99 → 25.71 (1.8x) | b14965 | b11829 | [24369](fork/outputs/24369.txt), [18221s](fork/outputs/18221s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | R7 | short/1k | - | 1.47 → 32.95 (**22.4x**) | b14939 | b11887 | [24094](fork/outputs/24094.txt), [19818s](fork/outputs/19818s.txt) |
