@@ -783,6 +783,7 @@ static void test_range_async() {
                 const size_t v = cu.find("#if CUDART_VERSION >= 13000\n    const auto ctx_create"), e = v == std::string::npos ? v : cu.find("#endif", v);
                 report("a CUDA context is created by either toolkit's call", v != std::string::npos && cu.substr(v, e - v).find("cuCtxCreate(&ctx, 0, dev)") != std::string::npos && count(cu, "cuCtxCreate(") == 2);
             }
+            report("the AMD-only code of ggml-cuda.cu includes what it calls", count(cu, "ggml_cuda_should_use_mmvq(") == 0 || cu.find("#include \"ggml-cuda/mmvq.cuh\"") != std::string::npos);
             {   // a start loads the model several times: the cards are measured in the first load only
                 const std::string gp = slurp("../src/llama-gpu-probe-fork.cpp"), pb = fn(gp, "std::vector<llama_gpu_probe_fork_result> llama_gpu_probe_fork(");
                 const size_t hit = pb.find("probed == gpus"), run = pb.find("max_gbs(");

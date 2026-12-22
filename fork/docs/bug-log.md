@@ -1043,3 +1043,16 @@ Commits of these three days whose message did not say whether they fix a fault (
 | solved | the call by CUDART_VERSION |
 | verified | sm70 compiled by `run.py build kernels`; source check in tests/test-pool-fork.cpp |
 | class | other |
+
+## 2026-12-22 log: ggml-cuda.cu did not compile for AMD, FIXED
+
+| | |
+|---|---|
+| found | 2026-12-22 06:39 (`run.py build kernels`, all 13 AMD targets) |
+| symptom | "use of undeclared identifier 'ggml_cuda_should_use_mmvq'"; no HIP module and no release zip |
+| where | `ggml/src/ggml-cuda/ggml-cuda.cu` supports_op, the part under GGML_USE_HIP |
+| cause | upstream #34513 (2026-12-14) took mmvq.cuh out of ggml-cuda.cu's includes; the fork's AMD-only code still calls it, and no development build compiles that code |
+| solved | mmvq.cuh is included for AMD |
+| verified | the file compiled for gfx1100 and the host with the release image; source check in tests/test-pool-fork.cpp |
+| class | twin-path |
+| hardening | open: compile ggml-cuda.cu once for CUDA 12 and once for AMD (15 s each) after every upstream merge; both breaks of this release were 3-8 days old |

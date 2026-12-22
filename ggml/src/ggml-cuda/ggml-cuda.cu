@@ -20,6 +20,9 @@
 #include "ggml-impl.h"
 #include "ggml-backend-impl.h"
 
+#ifdef GGML_USE_HIP
+#include "ggml-cuda/mmvq.cuh"   // ggml_cuda_should_use_mmvq: what a GPU without rocBLAS kernels may run
+#endif
 #include "ggml-cuda/allreduce.cuh"
 #include "ggml-cuda/common-arch.cuh"
 #include "ggml-cuda/common-context.cuh"
