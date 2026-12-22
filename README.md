@@ -11,7 +11,7 @@ llama-server -m MiMo-V2.6-Flash-RL-GSQ-RCO-3bit.gguf
 
 No `-c`, `-ub`, `-ngl` or `--moe` flags: the context, the micro-batch, the expert placement and the threads are sized per request.
 
-**Download:** the [latest release](https://github.com/neurall/llama.cpp/releases/latest) has one package per OS with CPU, CUDA, Vulkan and HIP backends (Linux `tar.gz`, Windows `zip`). NVIDIA cards also need the `cudart-` archive if CUDA 13 is not installed.
+**Download:** the [latest release](https://github.com/neurall/llama.cpp/releases/latest) is one zip for Linux and Windows x64 with the CPU, CUDA, Vulkan and HIP backends. NVIDIA cards also need the `cudart-` archive for their system if CUDA 13 is not installed.
 
 ## Best gains against stock llama.cpp
 
@@ -49,7 +49,8 @@ One row per model and machine: our best valid run against the official stock bin
 - **Same as stock:** models that fit in VRAM, and dense models.
 - **8 GB cards:** Qwen3.8 Flash Next and Inkling 2 Mini run on 8 GB GPUs from b17211 (on b17220 both failed there).
 - **Little free RAM (Windows laptops):** the RAM pool fills at the SSD's speed (Inkling 2 Mini on a 31 GiB laptop with 12 GB left for the pool: 5.2 GiB in 3.4 s, decode 20-28 o/s; before: 65 s and 5-6 o/s). Needs the release after b17488.
-- **MiniMax M3.1 Flash** (block-sparse attention with indexers) loads and answers right; stock llama.cpp has no support for it yet (upstream PR #33111 is still open).
+- **MiniMax M3.1 Flash** (block-sparse attention with an indexer in every layer) loads and answers; stock llama.cpp b13515 refuses the file (it expects no indexer in the first three layers).
+- **Draft models (MTP heads, DSpark)** take their VRAM from the expert cache, never beside it. A draft that does not pay is unloaded once after a request, and its VRAM goes back to the experts: NemoChonk Nano on the 8 GB laptop, 22.0 o/s with its draft in the first request, 26.8 o/s in the second.
 
 <img src="fork/docs/img/vram-layout.svg" alt="One VRAM buffer per GPU: compute graph, KV and expert cache share it" width="100%">
 
