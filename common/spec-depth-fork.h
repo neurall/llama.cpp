@@ -422,7 +422,8 @@ struct spec_window_fork {
         }
         t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1; own = 0.0;
     }
-    // the draft computes the tokens a round kept, in a round without drafts too: that time (us) ends with the draft (pays)
+    // a round without drafts still makes the first guess (dropped by pick) and has the draft compute the token it kept: that time (us) ends with the draft (pays).
+    // W10 Nano, 2026-12-22: the guess left out put the round without the draft at 44 ms, real 36: a draft that lost was kept
     double own = 0.0, own1 = 0.0;   // of the round that runs; summed over the 1-row rounds, weighed as cost[1]
     double own_us() const { return cw[1] > 1e-9 ? own1 / cw[1] : 0.0; }
     void begin() { t0 = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round

@@ -351,6 +351,10 @@ int main() {
             for (int i = 0; i < 40; ++i) { const int rows = i % 8 == 7 ? 2 : 1; o.cur_t = rows; o.own += rows == 1 ? 11000.0 : 40000.0; t += 50000; n += 1; o.round(t, n); }
             assert(std::fabs(o.own_us() - 11000.0) < 1.0 && std::fabs(o.base_us(0.0) - 39000.0) < 1.0);
         }
+        for (const double own : { 6200.0, 16700.0 }) {   // W10 Nano, request 1: 54.2 and 73 ms rounds, draft 1 holds 0.77, the experts would save 4.1 ms: only the catch-up call counted kept the draft, the guess (10.5 ms) too drops it
+            spec_window_fork o; o.cost[1] = 54200.0; o.cost[2] = 73000.0; o.cw[1] = o.cw[2] = 1.0; o.own1 = own; o.seen[2] = 1000; o.n_off[1] = 100; o.n_acc[1] = 77;
+            assert(o.pays(4100.0) == (own < 10000.0 ? 1 : -1));
+        }
         for (unsigned sd = 200; sd < 220; ++sd) {
             spec_window_fork a; run_world(a, cheap, good, 400, sd); assert(a.pays() == 1);
             spec_window_fork b; run_world(b, cheap, bad,  400, sd); assert(b.pays() == -1);

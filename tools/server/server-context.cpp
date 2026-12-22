@@ -4741,7 +4741,9 @@ private:
             g_spec_rt.mark(spec_round_time_fork::REST);
             queue_tasks.yield_to_queue([&]() {
                 GGML_EV_SCOPE(GGML_EV_SERVER, "spec draft");   // dev
+                const int64_t t0 = ggml_time_us();
                 common_speculative_draft(spec.get());
+                for (auto * slot : drafting) { slot->spec_win_mtp.own += (double) (ggml_time_us() - t0); }   // the first guess is made in a round without drafts too
             });
             g_spec_rt.mark(spec_round_time_fork::DRAFT);
         }
