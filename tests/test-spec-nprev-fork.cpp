@@ -37,6 +37,42 @@ static int brute(const std::vector<int32_t> & h0, int32_t id_last, int min_match
 
 int main() {
     int32_t out[16]; int m = 0;
+    {   // the store keeps a passage it holds already once; what is new around it stays, and a copy over the edge of the dropped part is still found
+        std::mt19937 rng(5);
+        std::vector<int32_t> file(20000);
+        for (auto & x : file) { x = (int32_t) (rng() % 50000); }
+        spec_nprev_fork st, old; st.older = &old;
+        st.add(file.data(), file.size());
+        const size_t one = st.hist.size();
+        for (int r = 0; r < 10; ++r) { st.add(file.data(), file.size()); }
+        assert(st.hist.size() == one);                      // ten more times the same: nothing stored
+        std::vector<int32_t> ed(file.begin(), file.begin() + 9000);   // one edit in the middle, a new question at the end
+        for (int i = 0; i < 30; ++i) { ed.push_back(60000 + i); }
+        ed.insert(ed.end(), file.begin() + 9000, file.end());
+        for (int i = 0; i < 40; ++i) { ed.push_back(70000 + i); }
+        st.add(ed.data(), ed.size());
+        printf("dedupe: %zu tokens for the file, %zu more for its edited copy of %zu\n", one, st.hist.size() - one, ed.size());
+        assert(st.hist.size() - one < 400);
+        for (size_t at : { (size_t) 100, (size_t) 8990, (size_t) 9010, (size_t) 9035, (size_t) 15000, ed.size() - 45 }) {   // every place of the edited copy is found again, matched as long as before
+            spec_nprev_fork s; s.others = { &st, &old };
+            const std::vector<int32_t> q(ed.begin() + (at > 64 ? at - 64 : 0), ed.begin() + at);
+            s.sync(q.data(), q.size());
+            const int k = s.propose(ed[at], 4, out, &m);
+            assert(k == 4 && m == 64 && std::equal(out, out + 4, ed.begin() + at + 1));
+        }
+        std::vector<int32_t> fill(spec_nprev_fork::KEEP / 2 - 1000);   // the file ages into the older half: seen again, it is stored again
+        for (auto & x : fill) { x = (int32_t) (rng() % 50000); }
+        st.add(fill.data(), fill.size());
+        const size_t was = st.hist.size();
+        st.add(file.data(), file.size());
+        assert(st.hist.size() != was && std::search(st.hist.begin(), st.hist.end(), file.begin(), file.begin() + 200) != st.hist.end());
+        const auto t0 = std::chrono::steady_clock::now();   // the cost of a text of 150k new tokens
+        std::vector<int32_t> big(150000);
+        for (auto & x : big) { x = (int32_t) (rng() % 50000); }
+        const auto same = st.without_known(big.data(), big.size());
+        printf("dedupe: 150k new tokens looked up in %.1f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        assert(same == big);
+    }
     {   // the store of earlier requests goes through a file: a new server copies from it; another tokenizer's file and a cut file give nothing
         const std::string path = (std::filesystem::temp_directory_path() / ("spec-copy-test-" + std::to_string(std::random_device{}()) + ".bin")).string();
         std::vector<int32_t> a, b;

@@ -81,8 +81,39 @@ struct spec_nprev_fork {
     spec_nprev_fork * past = nullptr;               // where text cut from this history goes
     std::vector<const spec_nprev_fork *> others;    // the shared store and the other slots: searched for a longer copy than this history has
     spec_nprev_fork * older = nullptr;
+    // the text without the long passages this half holds already (the same source file sent again and again filled the store). Only this half counts: text the
+    // older half holds is stored again, so what comes back stays. CTX tokens of a dropped passage stay on both sides, so a match that runs over its edge still counts
+    static constexpr size_t CTX = 64;
+    std::vector<int32_t> without_known(const int32_t * tok, size_t n) const {
+        const std::vector<int32_t> v(tok, tok + n);
+        constexpr size_t K = 24;   // = LONG[0]
+        if (n < 3 * CTX || hist.size() < 3 * CTX) { return v; }
+        std::vector<int32_t> out;
+        size_t done = 0;   // v before this is in `out` or dropped
+        for (size_t i = 0; i + K <= n;) {
+            size_t len = 0;
+            const auto * s = find(tlong[0], keyn(v, i + K - 1, K));
+            for (int w = 0; s && w < s->n(); ++w) {
+                const size_t p = s->pos(w) + 1 - K;
+                size_t l = 0;
+                while (i + l < n && p + l < hist.size() && v[i + l] >= 0 && hist[p + l] == v[i + l]) { ++l; }
+                len = std::max(len, l);
+            }
+            if (len < 3 * CTX) { i += std::max<size_t>(1, len >= K ? len - K + 1 : 1); continue; }
+            const size_t a = i == 0 ? 0 : i + CTX, b = i + len == n ? n : i + len - CTX;   // nothing before or behind it: no edge to keep
+            out.insert(out.end(), v.begin() + done, v.begin() + a);
+            if (!out.empty() && b < n) { out.push_back(-1); }
+            done = b;
+            i += len;
+        }
+        out.insert(out.end(), v.begin() + done, v.end());
+        return out;
+    }
     void add(const int32_t * tok, size_t n) {
         if (n >= KEEP / 2) { tok += n - (KEEP / 2 - 1); n = KEEP / 2 - 1; }
+        const std::vector<int32_t> fresh = without_known(tok, n);
+        tok = fresh.data(); n = fresh.size();
+        if (n == 0) { return; }
         if (hist.size() + n + 1 > KEEP / 2) {
             if (older) { std::swap(hist, older->hist); std::swap(table, older->table); std::swap(tlong, older->tlong); std::swap(mask, older->mask); }
             reset();
