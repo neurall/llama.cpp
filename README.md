@@ -31,6 +31,7 @@ One row per model and machine: our best valid run against the official stock bin
 | Ergo IQ2_XXS (265 GiB) | TR | 12k/1k | 25.5 → 377.7 (**14.8x**) | 0.84 → 10.54 (12.5x) | b18088 | b13086 | [44325](fork/outputs/44325.txt), [44313s](fork/outputs/44313s.txt) |
 | MiMo 2.6 Flash 3-bit | TR | 12k/1k | 115.6 → 1699.9 (**14.7x**) | 30.01 → 47.90 (1.6x) | b15463, b17365 | b12317 | [28397](fork/outputs/28397.txt), [38640](fork/outputs/38640.txt), [26475s](fork/outputs/26475s.txt) |
 | Qwen3.8 Flash Next IQ4_XS | R7 | 15k/1k | 176.8 → 1934.1 (**10.9x**) | 29.14 → 52.31 (1.8x) | b13845, b14705 | b12131 | [23477](fork/outputs/23477.txt), [23510](fork/outputs/23510.txt), [23452s](fork/outputs/23452s.txt) |
+| NemoChonk Flash 422B IQ1_S, 2 cards | TR | 12k/1k (stock 16k) | 145.9 → 1204.0 (8.3x) | 3.43 → 36.39 (**10.6x**) | b19618 | b13515 | [54775](fork/outputs/54775.txt), [53669s](fork/outputs/53669s.txt) |
 | DeepSeek 4.1 Flash IQ2_XXS | TR | 2k/1k | 81.0 → 427.2 (5.3x) | 5.02 → 52.09 (**10.4x**) | b18613 | b12317 | [46069](fork/outputs/46069.txt), [26797s](fork/outputs/26797s.txt) |
 | Inkling 2 Mini IQ4_XS | 4060L | 12k/1k | 196.7 → 556.2 (2.8x) | 3.78 → 36.59 (**9.7x**) | b18096, b18077 | b12833 | [44066](fork/outputs/44066.txt), [43879](fork/outputs/43879.txt), [37377s](fork/outputs/37377s.txt) |
 | Qwen3-Next 80B IQ4_XS, 1 card at 370 W | TR | 12k/1k | 617.3 → 5207.9 (**8.4x**) | 83.58 → 146.69 (1.8x) | b19611 | b13515 | [54683](fork/outputs/54683.txt), [54679s](fork/outputs/54679s.txt) |
