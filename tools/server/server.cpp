@@ -14,6 +14,7 @@
 #include "fit.h"
 #include "llama.h"
 #include "log.h"
+#include "speculative.h"
 
 #include <algorithm>
 
