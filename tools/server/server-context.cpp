@@ -4829,6 +4829,9 @@ private:
                 const int by = common_speculative_get_draft_params(spec.get(), slot.id).drafted_by;
                 const bool lookup = by < 0 || by == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
                                     by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || by == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+                // nobody drafted: a 1-row round for the model draft's window too. best() holds that draft back until such a round is timed, and the time went to the lookup's
+                // window only: the draft stayed off for the rest of the answer (GLM 5.3, 2026-12-23: from token 12 of 1024 on)
+                if (by < 0 && slot.ctx_dft) { slot.spec_win_mtp.ran(0); }
                 auto & win = lookup ? slot.spec_win : slot.spec_win_mtp;
                 slot.spec_win.beside = spec_arbiter_on() ? &slot.spec_win_mtp : nullptr;   // without a model draft that window stays unmeasured: the copy's own times count
                 int common_speculative_last_match_fork(llama_seq_id seq_id);

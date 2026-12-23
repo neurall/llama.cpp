@@ -401,6 +401,22 @@ int main() {
             o.on_us = 760.0 * 60000.0; assert(o.pays(0.0, 9.4e6) == 1 && o.pays(0.0, 30e6) == -1);
             o.on_n = 40; assert(o.pays(0.0, 9.4e6) == 1);   // too few rounds past the cold start: no verdict from them
         }
+        {   // a model draft beside copies: held back to time a 1-row round again, it comes back once the rounds nobody drafted are booked on it (ran(0)), never without
+            for (const bool booked : { false, true }) {
+                spec_window_fork o; o.begin(); int64_t t = 1000000; int n = 0, held = 0;
+                o.round(t, n);
+                for (int i = 0; i < 12; ++i) { o.ran(i < 6 ? 0 : 1); t += i < 6 ? 114000 : 180000; n += i < 6 ? 1 : 2; o.round(t, n); }
+                o.cost[1] *= 0.05; o.cw[1] *= 0.05;   // aged: counts as not measured
+                assert(!o.measured(1));
+                for (int i = 0; i < 40; ++i) {
+                    const int b = o.best(4);
+                    held += b == 0;
+                    if (b > 0) { o.ran(1); } else if (booked) { o.ran(0); }
+                    t += b > 0 ? 180000 : 114000; n += b > 0 ? 2 : 1; o.round(t, n);
+                }
+                assert(booked ? held <= 2 * spec_window_fork::STEADY : held == 40);
+            }
+        }
         {   // GLM 5.3 on 8 GB with 30 % of its draft's experts: 127.1 ms a round without drafts, 18.4 of it the draft's call, 94.9 ms a token with them. The next
             // answer without the draft took 110 ms a token: by the measured times it pays, the forecast of 16.1 ms for the experts back unloaded it
             spec_window_fork o; o.cost[1] = 127100.0; o.cw[1] = 1.0; o.own1 = 18400.0; o.cost[2] = 171400.0; o.cw[2] = 1.0; o.seen[2] = 1000; o.n_off[1] = 100; o.n_acc[1] = 84;
