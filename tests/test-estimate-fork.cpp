@@ -576,6 +576,9 @@ int main() {
         check("dense pool: set by hand", dense_pool_on(false, 1, "1", 4, false) && !dense_pool_on(false, 1, "0", 1, false));
         check("dense pool: the default for one sequence, not for several slots or embeddings",
               dense_pool_on(false, 1, nullptr, 1, false) && !dense_pool_on(false, 1, nullptr, 4, false) && !dense_pool_on(false, 1, nullptr, 1, true));
+        check("dense pool: a small model takes its q8_0 KV, its graph and its mask; one that needs more, a draft or layers that come and go take the card",
+              dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096) == (size_t) (2.5 * G) && dense_pool_cap((size_t) (2 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096) == (size_t) (2 * G) &&
+              dense_pool_cap((size_t) (20 * G), true, (size_t) G, (size_t) (0.5 * G), 131072, 4096) == (size_t) (20 * G) && dense_pool_cap((size_t) (20 * G), false, (size_t) G, 0, 131072, 4096) == (size_t) (20 * G));
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
               kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&
               kv_ram_ctx_cap(262144, 32768, 8ull << 30, 2ull << 30) == 98304 && kv_ram_ctx_cap(262144, 32768, 1ull << 30, 2ull << 30) == 4096);

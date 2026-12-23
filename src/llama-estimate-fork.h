@@ -1197,6 +1197,13 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
     return o;
 }
 
+// The pool of a dense model takes no more of a card than the model can ever use there (user 2026-12-23: "a small dense model now also claims the whole card's free VRAM, do we want that?"):
+// its KV at the whole context in q8_0 ("calc max kv in q8 size"; f16 up to half of it), the largest pass's graph and that pass's mask over the whole context (f16, one row a token).
+// whole: a draft or layers that come and go use whatever there is
+static inline size_t dense_pool_cap(size_t room, bool whole, size_t kv_q8_b, size_t graph_b, size_t cells, size_t pass) {
+    return whole || kv_q8_b == 0 || graph_b == 0 ? room : std::min(room, kv_q8_b + graph_b + cells * pass * 2);
+}
+
 // The context a cache with layers in RAM may have: their K and V are allocated and cleared for all of it at the start (row_ram bytes a token), whatever a request uses. Half of the
 // RAM over the system's floor: the other half is the prompt's host buffers and the file cache. Bonsai 27B, 30 of 64 layers on a 4 GB card: 262144 tokens took 8 GiB of RAM (2026-12-23)
 static inline uint32_t kv_ram_ctx_cap(uint32_t n_ctx, uint64_t row_ram, uint64_t avail, uint64_t margin) {

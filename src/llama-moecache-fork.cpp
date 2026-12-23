@@ -14804,6 +14804,11 @@ bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched) {
 
 // The pool of a model without experts (user 2026-12-23): one class of plain blocks no layer owns on every card, so the lend, the KV zone, its growth and its
 // in-place Q8 run as they do for an expert model, and there is never an expert to evict. No worker, no preload, no ring. False: no card took a pool.
+// what the context knows of its graphs before their buffers go back to the cards (llama-context.cpp): the reserved bytes per card, the largest pass, a draft that will want an area
+std::map<ggml_backend_dev_t, size_t> g_dense_graph_b_fork;
+size_t g_dense_pass_fork  = 0;
+bool   g_dense_draft_fork = false;
+
 static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
     const std::string section = profile_path(model);
@@ -14816,7 +14821,30 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
         bool from_cold = false;
         // shortcut: what CUDA takes later stays free beside the pool (vram_margin); the tail area of the expert pools (room_apply) hands it over block by block
         const size_t margin = vram_margin(dev, section, true, &stored, &from_cold) + 4096;
-        const int32_t n = free > margin ? (int32_t) ((free - margin) / B) : 0;
+        const size_t room = free > margin ? free - margin : 0;
+        size_t kv_b = 0, cells = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_kvt_mtx);
+            for (const auto & r : g_kvt) {
+                if (r.dev != dev || r.row == 0) { continue; }
+                const size_t q8 = r.convertible && r.layout ? r.layout(GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, nullptr, nullptr) : 0;
+                kv_b += (q8 ? std::min(q8, r.row) : r.row) * (r.bytes / r.row); cells = std::max(cells, r.bytes / r.row);
+            }
+        }
+        bool whole = g_dense_draft_fork;
+        for (const auto & kv : model.tensors_by_name) {   // a layer of this card that waits in RAM comes and goes
+            int il = -1;
+            if (whole) { break; }
+            whole = kv.second && kv.second->buffer && sscanf(kv.first.c_str(), "blk.%d.", &il) == 1 && il >= 0 && il < (int) model.hparams.n_layer_all && model.dev_layer(il) == dev &&
+                    ggml_backend_buffer_is_host(kv.second->buffer);
+        }
+        const auto gb = g_dense_graph_b_fork.find(dev);
+        const size_t want = dense_pool_cap(room, whole, kv_b, gb == g_dense_graph_b_fork.end() ? 0 : gb->second, cells, g_dense_pass_fork);
+        if (want < room) {
+            LLAMA_LOG_WARN("dense-pool: %s: the pool takes %.0f of %.0f MiB free: the KV of all %zu tokens in q8_0 is %.0f MiB, the largest pass (%zu tokens) %.0f MiB; the rest stays free\n",
+                    ggml_backend_dev_name(dev), want / 1048576.0, room / 1048576.0, cells, kv_b / 1048576.0, g_dense_pass_fork, (want - kv_b) / 1048576.0);
+        }
+        const int32_t n = (int32_t) ((want + (want < room ? B - 1 : 0)) / B);
         ggml_backend_buffer_t buf = n >= 16 ? ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), (size_t) n * B + 4096) : nullptr;
         if (!buf) {
             LLAMA_LOG_WARN("dense-pool: %s: %.0f MiB free, %.0f MiB kept for CUDA: no pool on this card\n", ggml_backend_dev_name(dev), free / 1048576.0, margin / 1048576.0);

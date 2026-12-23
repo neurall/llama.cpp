@@ -7537,6 +7537,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // the predictor keeps the block pool, which lends as without it; --moe pred-pool=0: the old per-layer layout (pre_pool_alias_fork)
         const bool   alias     = pre_pool_alias_fork(cparams.moe_predict);
         { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("the cache's start, before the graphs' buffers go back"); }
+        extern std::map<ggml_backend_dev_t, size_t> g_dense_graph_b_fork; extern size_t g_dense_pass_fork; extern bool g_dense_draft_fork;   // llama-moecache-fork.cpp (dense_pool_start)
+        g_dense_pass_fork = cparams.n_ubatch;
+        for (auto & be : backends) { g_dense_graph_b_fork[ggml_backend_get_device(be.get())] = ggml_backend_sched_get_buffer_size(sched.get(), be.get()); }
         if (alias) {   // the compute buffers go back to the devices first: the pool is sized with that memory and lends it back to the graphs
             for (auto & be : backends) {
                 if (ggml_backend_dev_is_gpu(ggml_backend_get_device(be.get()))) {
@@ -7550,6 +7553,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             for (llama_context * o : g_live_ctx) {
                 if (o != this && o->get_cparams().ctx_other == this && !o->get_cparams().moe_cache) {
                     o->pool_release_fork();
+                    g_dense_draft_fork = true;
                     const llama_model * dm = &o->get_model();
                     if (alias && dm != &model && std::none_of(draft_ws.begin(), draft_ws.end(), [&](const auto & d) { return d.first == dm; })) {   // a draft file: its weights too
                         // shortcut: host memory for all of them at once until the pool stands (NemoChonk Flash 9 GB); load the draft after the pool if a box runs short
