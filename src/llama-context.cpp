@@ -5058,7 +5058,7 @@ static std::string draft_hot_section(const llama_model & draft) {
 static void draft_exps_split(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws) {
     g_draft_exps.clear();
     static const char * opt = moe_opt("draft-exps");
-    const bool by_room = opt && strcmp(opt, "auto") == 0;
+    const bool by_room = !opt || strcmp(opt, "auto") == 0;   // the default: a draft bigger than its share of the pool brings its most used experts only (0: all of them)
     const int n_opt = opt && !by_room ? atoi(opt) : 0;
     if (n_opt <= 0 && !by_room) { return; }
     std::map<ggml_backend_dev_t, std::pair<size_t, int64_t>> on;   // by_room: the draft's bytes on each card and its expert layers there
