@@ -811,6 +811,15 @@ int main() {
         check("every expert at home, room on every card: on", llama_pipe_on(p));
         llama_pipe_in q = p; q.at_home = 10240 - 256;
         check("one layer streamed: off", !llama_pipe_on(q) && llama_pipe_why_off(q).find("256 of 10240") == 0);
+        // NemoChonk Nano + MTP (2026-12-23): 760 of 14336 experts short behind 1716.6 MiB of draft that leaves for every prompt; the old rule turned the pipeline off
+        q = p; q.experts = 14336; q.at_home = 14336 - 760;
+        const std::vector<size_t> behind(760, (size_t) (2.25 * 1048576)), more(800, (size_t) (2.25 * 1048576));
+        const size_t draft = (size_t) 1717 << 20;
+        check("short by what the draft covers, not counted: off", !llama_pipe_on(q));
+        q.at_home += llama_pipe_behind_draft(behind, draft);
+        check("short by what the draft covers: on", llama_pipe_on(q));
+        check("more experts short than the draft gives back: none counted", llama_pipe_behind_draft(more, draft) == 0);
+        check("a draft that stays covers nothing", llama_pipe_behind_draft(behind, 0) == 0);
         q = p; q.cards_short = 1;
         check("a card without room for the whole context: off", !llama_pipe_on(q));
         q = p; q.cards_short = -1;

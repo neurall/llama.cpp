@@ -51,6 +51,7 @@ void llama_moe_cache_lm_group_fork(int il_lo, int il_hi);  // fork: layer-major 
 #include "llama-opoffload-fork.h"
 #include "llama-hostroom-fork.h"
 void llama_moe_set_opt(const char * key, const char * value);
+#include <functional>
 #include <climits>
 #include <fstream>
 #include <filesystem>
@@ -5543,13 +5544,13 @@ LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_
         for (auto & [dev, dw] : g_draft_w) { if (!dw.out) { dw.img.reset(); } }
         return;
     }
-    bool can = false;
-    for (const auto & [dev, dw] : g_draft_w) { can = can || (dw.img && !dw.out); }
-    if (!can) { return; }
+    bool can = false, gone = false;   // gone: out since the start's check (llama_draft_out_fork), the pass size still follows below
+    for (const auto & [dev, dw] : g_draft_w) { can = can || (dw.img && !dw.out); gone = gone || dw.out; }
+    if (!can && (!gone || g_ub_beside > 0 || n_left <= 16)) { return; }
     const int32_t pass = llama_moe_request_pass_fork(n_left, n_total, n_ubatch);
     bool llama_moe_cache_prompt_measured_fork();   // src/llama-moecache-fork.cpp (no header edit)
     const bool measured = llama_moe_cache_prompt_measured_fork();
-    if (!(g_draft_out_n > 0 && n_left > 16) && !llama_draft_lend_wanted_fork(n_left, pass, measured, (int32_t) llama_moe_cache_max_batch_fork())) { return; }
+    if (can && !(g_draft_out_n > 0 && n_left > 16) && !llama_draft_lend_wanted_fork(n_left, pass, measured, (int32_t) llama_moe_cache_max_batch_fork())) { return; }
     const int64_t t0 = ggml_time_us();
     {
         std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
@@ -5576,6 +5577,10 @@ LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_
 }
 // the server's start measures the target without its draft (server-context.cpp spec_start_check_fork): the weights leave the pool as for a prompt, the draft's next
 // call brings them back. false: they stay (not in the pool, or no copy to bring them back from)
+size_t llama_draft_leaves_fork(ggml_backend_dev_t dev) {
+    const auto it = g_draft_w.find(dev);
+    return it != g_draft_w.end() && it->second.img && !it->second.out ? it->second.W : 0;
+}
 LLAMA_API bool llama_draft_out_fork(llama_context * tgt) {
     if (!tgt || g_pool_front_owner != tgt || g_draft_w.empty()) { return false; }
     for (const auto & [dev, dw] : g_draft_w) { if (dw.W && (!dw.img || dw.out)) { return false; } }
@@ -7509,8 +7514,19 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             layer_inp_dev->buffer = nullptr;
             layer_inp_dev->data   = nullptr;
         }
+        extern std::function<void()> g_moe_pool_ready_fork;   // src/llama-moecache-fork.cpp
+        bool draft_placed = false, h_rows_in = false, f_rows_in = false;
+        const auto place_draft = [&]() {
+            if (draft_placed) { return; }
+            draft_placed = true;
+            for (auto & [dm, ws] : draft_ws) { draft_weights_place(*dm, ws, this); }
+            h_rows_in = h_rows_move && h_nextn_front_fork();
+            f_rows_in = f_rows_move && h_nextn_front_fork();
+        };
+        g_moe_pool_ready_fork = place_draft;
         llama_moe_cache_init_fork(model, cparams.moe_cache_slots, cparams.moe_cache_inserts, cparams.prefetch_experts_slots < 0 ? 3 : cparams.prefetch_experts_slots, cparams.moe_cache_window,
                 cparams.moe_predict, cparams.moe_predict_train);
+        g_moe_pool_ready_fork = nullptr;
         if (cparams.moe_cache && !llama_moe_cache_active_fork() && model.hparams.n_expert > 0) {   // a dense model (rg-q27 regress cell, 2026-12-06): no experts, no cache, nothing left unread
             // the experts were left unread for the cache to stream (no RAM copy, no mapping): without it every expert read faults. W10 4060 Ergo r1g_w10, r1h_w10
             // 2026-12-06: "cache disabled", then an access violation in ggml-cpu-zen4.dll at the first graph (the buffer is not NoAccess there). Stop with the reason
@@ -7519,12 +7535,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (alias) {
             moe_alias_bufs = llama_moe_cache_alias_buffers_fork();   // applied to every scheduler created from now on (sched_reserve makes a new one)
         }
-        for (auto & [dm, ws] : draft_ws) { draft_weights_place(*dm, ws, this); }
-        if (h_rows_move && !h_nextn_front_fork()) {   // no room at the pool's start: a buffer of their own again (said above)
+        place_draft();   // no pool came up: a buffer of their own
+        if (h_rows_move && !h_rows_in) {   // no room at the pool's start: a buffer of their own again (said above)
             buf_h_nextn_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_h_nextn_dev.get(), ggml_backend_dev_buffer_type(h_nextn_dev_dev)));
             GGML_ASSERT(buf_h_nextn_dev && "the h_nextn rows lost their buffer at the pool start");
         }
-        if (f_rows_move && !h_nextn_front_fork()) {
+        if (f_rows_move && !f_rows_in) {
             buf_layer_inp_dev.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_layer_inp_dev.get(), ggml_backend_dev_buffer_type(layer_inp_dev_dev)));
             GGML_ASSERT(buf_layer_inp_dev && "the draft's target features lost their buffer at the pool start");
         }

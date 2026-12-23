@@ -3713,6 +3713,7 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
 }
 
 moe_cache * g_cache = nullptr;
+std::function<void()> g_moe_pool_ready_fork;   // called once the pool stands and before its first expert is queued (llama-context.cpp, the draft's weights)
 static const llama_model * g_boot_model = nullptr;   // llama_moe_boot_wait_fork: the model whose load the server's ready waits for
 
 // the CPU/GPU split's A/B multiplier (ab_tune, llama-estimate-fork.h): the settled value, the one this decode token runs, the one it is compared against; set a layer that
@@ -9639,6 +9640,7 @@ std::vector<llama_kv_tail_stat_fork> llama_moe_cache_kv_tail_stats_fork(bool res
 // The cache's inputs of the micro-batch pipeline's rule (src/llama-pipe-fork.h): the experts of the cached layers and of them the ones held on their layer's own card;
 // with n_pass > 0 also the cards whose pool cannot hold, beside the experts it holds (cached or uploading), the KV of n_ctx cells and the lend of a pass of n_pass
 // tokens at n_ctx cells (its measured graph scaled by need_at_cells; a pass size never measured counts as short). Declared in llama-context.cpp (no header edit).
+size_t llama_draft_leaves_fork(ggml_backend_dev_t dev);   // src/llama-context.cpp: bytes of the draft's weights on dev that go out for a prompt
 void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why, uint32_t * max_pass) {
     if (max_pass) { *max_pass = 0; }
     *experts = 0; *at_home = 0; *cards_short = n_pass > 0 ? 0 : -1;
@@ -9651,9 +9653,24 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
         *experts += (int64_t) l.expert_slot.size();
         for (size_t e = 0; e < l.expert_slot.size(); ++e) { *at_home += l.expert_slot[e] >= 0 || (e < l.queued.size() && l.queued[e]); }
     }
+    // the draft leaves the pool for the prompts the pipeline runs: the experts that fit in its place count as held. NemoChonk Nano + MTP (2026-12-23): 760 of 14336 short
+    // behind 1.7 GiB of draft turned the pipeline off for the whole process, prompt 2122 -> 1672 i/s
+    std::vector<size_t> back(mc->alias.size(), 0);   // [card] bytes of those experts
+    for (size_t c = 0; c < mc->alias.size(); ++c) {
+        const auto & ap = mc->alias[c];
+        std::vector<size_t> miss;
+        for (const auto & l : mc->layers) {
+            if (std::none_of(ap.segs.begin(), ap.segs.end(), [&](const auto & sg) { return sg.pcls == l.pcls; })) { continue; }
+            size_t n = 0;
+            for (size_t e = 0; e < l.expert_slot.size(); ++e) { n += !(l.expert_slot[e] >= 0 || (e < l.queued.size() && l.queued[e])); }
+            miss.insert(miss.end(), n, l.pub.nb2_sum());
+        }
+        if (const int64_t n = llama_pipe_behind_draft(miss, llama_draft_leaves_fork(ap.dev))) { *at_home += n; back[c] = std::accumulate(miss.begin(), miss.end(), (size_t) 0); }
+    }
     if (n_pass == 0) { return; }
     for (auto & ap : mc->alias) {
-        size_t pool = 0, held = 0;
+        size_t pool = 0, held = back[&ap - mc->alias.data()];
+        const size_t draft = ap.draft_c - std::min(ap.draft_c, llama_draft_leaves_fork(ap.dev));   // what stays of it beside a prompt
         for (auto & sg : ap.segs) {
             const auto & ps = mc->pool[sg.pcls];
             for (int32_t b = 0; b < sg.n; ++b) { pool += sg.B; if (ps.owner[b] >= 0) { held += sg.B; } }
@@ -9667,15 +9684,15 @@ void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t *
         const bool line = ppx_lend_line(need_pts(ap, (size_t) n_ctx), l);
         if (lend == SIZE_MAX && line) { lend = (size_t) ppx_at_start(l.own((double) n_pass), front_b(ap)); }
         if (max_pass && line) {   // the largest pass this card's pool lends beside its experts and the KV of the whole context, in steps of 256 tokens (the copies in front with the draft)
-            const uint32_t mp = llama_pipe_max_pass((double) pool, (double) held, (double) kv, (double) (ap.draft_c + front_b(ap)), l.a, l.b);
+            const uint32_t mp = llama_pipe_max_pass((double) pool, (double) held, (double) kv, (double) (draft + front_b(ap)), l.a, l.b);
             *max_pass = *max_pass == 0 ? mp : std::min(*max_pass, mp);
         }
-        const bool   shrt = lend == SIZE_MAX || held + kv + lend + ap.draft_c > pool;
+        const bool   shrt = lend == SIZE_MAX || held + kv + lend + draft > pool;
         *cards_short += shrt;
         if (why) {
             *why += format("%s%s: experts %.0f MiB + KV of %u cells %.0f MiB + a %u-token pass %s + draft %.0f MiB %s the pool's %.0f MiB", why->empty() ? "" : "; ",
                     ggml_backend_dev_name(ap.dev), held / 1048576.0, n_ctx, kv / 1048576.0, n_pass, lend == SIZE_MAX ? "never measured" : format("%.0f MiB", lend / 1048576.0).c_str(),
-                    ap.draft_c / 1048576.0, shrt ? "over" : "within", pool / 1048576.0);
+                    draft / 1048576.0, shrt ? "over" : "within", pool / 1048576.0);
         }
     }
 }
@@ -16324,6 +16341,11 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         resource_probe(mc, model);
         numa_probe(mc);
         mc->ssd_lb.reset(new std::atomic<uint64_t>[mc->layers.size()]());   // before the boot fill: its uploads are the first reads
+        if (g_moe_pool_ready_fork) {   // a draft takes its part of the empty pool first and the experts fill around it: none is loaded twice (user 2026-12-23)
+            g_cache = mc;
+            g_moe_pool_ready_fork();
+            g_cache = nullptr;
+        }
         if (const size_t n = profile_preload(mc, model)) {
             LLAMA_LOG_WARN("moe-cache: preloading %zu experts (%s)\n", n, mc->profile_ready.load() ? "usage profile, then the unseen ones" : "no usage profile: every expert that fits, in id order");
         } else {

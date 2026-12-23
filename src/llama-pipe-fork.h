@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct llama_pipe_in {
     bool    stock_ok    = false;   // the stock conditions: cards holding layers, every layer on a GPU, layer split, KV on the GPUs, async compute and events
@@ -30,6 +31,13 @@ static inline std::string llama_pipe_why_off(const llama_pipe_in & p) {
     if (p.at_home < p.experts) { return std::to_string(p.experts - p.at_home) + " of " + std::to_string(p.experts) + " experts not on their layer's card (they stream)"; }
     if (p.cards_short != 0) { return p.cards_short < 0 ? "the room beside the experts is not known yet" : std::to_string(p.cards_short) + " card(s) cannot hold the whole context's KV and a full pass beside the experts"; }
     return "";
+}
+
+// of the experts a card does not hold (their bytes), how many go into the part of its pool a draft gives back for a prompt; all or none: one that streams turns the pipeline off
+static inline int64_t llama_pipe_behind_draft(const std::vector<size_t> & miss, size_t draft) {
+    size_t b = 0;
+    for (const size_t m : miss) { b += m; }
+    return b <= draft ? (int64_t) miss.size() : 0;
 }
 
 static inline bool llama_pipe_on(const llama_pipe_in & p) { return llama_pipe_why_off(p).empty(); }

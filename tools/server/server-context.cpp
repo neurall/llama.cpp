@@ -4446,8 +4446,8 @@ private:
         spec_drop_fork();
     }
     // The model draft against no draft, once at every start (user 2026-12-23: "in preheat once on server start", so no request pays for the choice; not stored, the
-    // hardware changes). A fixed text of prose and code is fed, so the experts change as in an answer: single tokens with the draft's weights out of the pool, then
-    // rounds of 2..4 rows with the draft's own calls. The text's own tokens are the "accepted" ones, the share accepted is counted beside it (spec_start_accept_fork). The check on real
+    // hardware changes). A fixed text of prose and code is fed, so the experts change as in an answer: rounds of 2..4 rows with the draft's own calls, then
+    // single tokens with its weights out of the pool, where they stay until an answer starts. The text's own tokens are the "accepted" ones, the share accepted is counted beside it (spec_start_accept_fork). The check on real
     // answers (spec_unload_fork) stays. --moe draft-start-check=0: off
     void spec_start_check_fork() {
         const char * o = llama_moe_get_opt("draft-start-check");
@@ -4478,35 +4478,17 @@ private:
             return !draft || common_speculative_process(spec.get(), b);
         };
         auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
-        bool llama_draft_out_fork(llama_context * tgt);   // src/llama-context.cpp
-        const bool out = llama_draft_out_fork(ctx_tgt);
-        std::vector<double> one;
-        bool ok = feed(n_head, false, false);
-        for (int i = 0; ok && i < n_one; ++i) {   // the first 4 meet the freed room empty
-            const int64_t t0 = ggml_time_us();
-            ok = feed(1, false);
-            if (i >= 4) { one.push_back((ggml_time_us() - t0) / 1e3); }
-            if (one.size() >= 6 && ggml_time_us() - t_all > 2500000) { break; }
-        }
-        const double base = median(one);
         double t[3] = { 0, 0, 0 };
         const int n_sizes = std::min(3, (int) params_base.speculative.draft.n_max);
-        const int reps    = base > 150.0 ? 3 : 5;   // of a size, its first round (a new graph) left out
-        clear();
-        pos = 0;
-        // the rounds read on where the single tokens stopped: the same words again found their experts on the card already (MiMo V2.6 Flash + MTP, 2026-12-23:
-        // 25.5 ms a 2-row round here, 33.8 in the answer)
-        toks.erase(toks.begin(), toks.begin() + n_head + n_one);
+        const int reps    = 5;   // of a size, its first round (a new graph) left out; 3 on a slow machine
         int n_first = 0, n_held = 0;   // first drafts the model itself would have written
         const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model_tgt));
         llama_tokens before(toks.begin(), toks.begin() + n_head), got;
-        if (ok) {
-            common_speculative_begin(spec.get(), 0, before);
-            ok = feed(n_head, true, false);
-        }
+        common_speculative_begin(spec.get(), 0, before);
+        bool ok = feed(n_head, true, false);
         for (int k = 1; ok && k <= n_sizes; ++k) {
             std::vector<double> r;
-            for (int i = 0; ok && i < reps && pos + k + 1 < (int) toks.size(); ++i) {
+            for (int i = 0; ok && i < (median(r) > 150.0 ? 3 : reps) && pos + k + 1 < (int) toks.size(); ++i) {
                 const int64_t t0 = ggml_time_us();
                 got.clear();
                 before.assign(toks.begin(), toks.begin() + pos);
@@ -4524,8 +4506,25 @@ private:
             }
             t[k - 1] = median(r);
         }
+        // then without it: its weights leave the pool, the experts still missing take their place, and the first request finds the pool as if no draft had been here
+        // (user 2026-12-23). The single tokens read on where the rounds stopped: the same words again found their experts on the card already (MiMo V2.6 Flash + MTP,
+        // 2026-12-23: 25.5 ms a 2-row round here, 33.8 in the answer)
         got.clear();
         common_speculative_get_draft_params(spec.get(), 0) = {};
+        clear();
+        toks.erase(toks.begin(), toks.begin() + pos);
+        pos = 0;
+        bool llama_draft_out_fork(llama_context * tgt);   // src/llama-context.cpp
+        const bool out = llama_draft_out_fork(ctx_tgt);
+        std::vector<double> one;
+        ok = ok && feed(n_head, false, false);
+        for (int i = 0; ok && i < n_one; ++i) {   // the first 4 meet the freed room empty
+            const int64_t t0 = ggml_time_us();
+            ok = feed(1, false);
+            if (i >= 4) { one.push_back((ggml_time_us() - t0) / 1e3); }
+            if (one.size() >= 6 && ggml_time_us() - t_all > 2500000) { break; }
+        }
+        const double base = median(one);
         clear();
         llama_perf_context_reset(ctx_tgt);
         llama_perf_context_reset(ctx_dft);
