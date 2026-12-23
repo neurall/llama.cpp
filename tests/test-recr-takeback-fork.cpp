@@ -1,3 +1,4 @@
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-recr-takeback-fork.h"
 #include <cassert>
 #include <cstdio>

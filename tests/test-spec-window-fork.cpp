@@ -1,5 +1,6 @@
 // the lookup draft's verify window (common/spec-depth-fork.h, spec_window_fork): a simulated slot with a per-row cost and a per-draft acceptance; the pick
 // must reach the window with the most tokens per time, and drop drafts that do not pay
+#undef NDEBUG   // a release build keeps the asserts
 #include "../common/spec-depth-fork.h"
 #include <cassert>
 #include <cmath>
@@ -224,6 +225,54 @@ int main() {
             if (i == 1) { assert(r[ARBITER] > 1.05 * r[FIRST]); }
         }
     }
+    // copies beside a model draft (Nano, long real source, 2026-12-22: 3 copies kept, 4066 dropped): the copy window timed the round without a draft first,
+    // was then worth just that round, lost to the model draft and never ran again. Its round times now start from the model draft's window (beside) and its
+    // chances from the match length. Long copies must run in most rounds, short ones that rarely hold must not
+    {
+        const auto share = [](bool beside, int match, double hold, unsigned seed, int n_copy_max = 8, double * per_ms = nullptr) {
+            spec_window_fork wl, wm; std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0, n_prop = 0, n_copy = 0;
+            for (int r = 0; r < 1500; ++r) {
+                wl.round(now, n_gen); wm.round(now, n_gen);
+                if (beside) { wl.beside = &wm; }
+                const bool prop = r >= 300 && u(rng) < 0.9;
+                bool copy = prop && spec_keep_lookup_fork(wl.rate(n_copy_max, match), wm.rate(5));
+                if (prop && !copy && beside) { wl.dropped(); }
+                int j, acc = 0; double dt;
+                if (copy) { j = wl.pick(n_copy_max, match); assert(wl.size_ok(j)); while (acc < j && u(rng) < hold) { ++acc; } dt = 15000 + 2500 * j; }
+                else      { j = wm.pick(5);        while (acc < j && u(rng) < 0.78) { ++acc; } dt = 15000 + 3300 * j; }
+                wl.why[0] = wm.why[0] = 0;
+                now += (int64_t) dt; n_gen += 1 + acc; n_prop += prop; n_copy += copy;
+            }
+            if (per_ms) { *per_ms = n_gen / ((now - 1000000) / 1e3); }
+            return (double) n_copy / n_prop;
+        };
+        // no model draft at all: the copy window runs on its own times. Long copies must bring speed, copies that never hold may cost at most 3 %
+        const auto solo = [](int match, double hold, unsigned seed) {
+            spec_window_fork wl, wm; std::mt19937 rng(seed); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000000; int n_gen = 0; wl.beside = &wm;
+            for (int r = 0; r < 1500; ++r) {
+                wl.round(now, n_gen); wm.round(now, n_gen);
+                int acc = 0; const int j = u(rng) < 0.6 ? wl.pick(16, match) : 0; while (acc < j && u(rng) < hold) { ++acc; }
+                wl.why[0] = 0; now += 15000 + 2500 * j; n_gen += 1 + acc;
+            }
+            return n_gen / ((now - 1000000) / 1e3) * 15.0;   // against a round without drafts
+        };
+        for (unsigned sd = 1; sd <= 3; ++sd) {
+            const double g = solo(40, 0.98, sd), l = solo(3, 0.0, sd);
+            printf("copies without a model draft: long ones x%.2f, ones that never hold x%.3f\n", g, l);
+            assert(g > 1.8 && l > 0.97);
+        }
+        for (unsigned sd = 1; sd <= 3; ++sd) {
+            const double alone = share(false, 40, 0.98, sd), now = share(true, 40, 0.98, sd), brief = share(true, 3, 0.2, sd);
+            printf("copies beside a model draft: long ones run in %.0f%% of the rounds that have one (%.0f%% without the model draft's times), short ones that miss in %.0f%%\n", now * 100, alone * 100, brief * 100);
+            assert(now >= 0.9 && alone >= 0.9 && brief <= 0.1);
+            double v8 = 0.0, v16 = 0.0, w8 = 0.0, w16 = 0.0;   // copies of up to 16 against up to 8: more where they hold, no loss where one in six fails
+            share(true, 40, 0.99, sd, 8, &v8); share(true, 40, 0.99, sd, 16, &v16); share(true, 9, 0.85, sd, 8, &w8); share(true, 9, 0.85, sd, 16, &w16);
+            printf("  copies up to 16 against 8 tokens: hold 0.99 x%.2f, hold 0.85 x%.2f\n", v16 / v8, w16 / w8);
+            assert(v16 > 1.1 * v8 && w16 > 0.96 * w8);
+        }
+    }
     // the answer's opening rounds are slow (the decode-start refill after the prompt): one 2-row sample from them must not keep drafting off for the ~90
     // rounds it takes to age. W10 Qwen4 + folded MTP (2026-12-18): 1 row 20.7 ms, 2 rows 24.1 ms, draft 1 holds 0.55; the first 2-row sample was 31.4 ms
     // and 95 of 355 rounds ran without a draft (+6.8% against +20% possible)
@@ -345,6 +394,45 @@ int main() {
         const double cheap[7] = { 0, 50000, 60000, 70000, 80000, 90000, 100000 }, dear[7] = { 0, 50000, 110000, 170000, 230000, 290000, 350000 };
         const double good[6] = { 0, 0.85, 0.8, 0.75, 0.7, 0.65 }, bad[6] = { 0, 0.08, 0.05, 0.05, 0.05, 0.05 };
         spec_window_fork none; assert(none.pays() == 0);
+        {   // Glimmer 30B + DFlash, two cards at 100 W, 2026-12-23, two answers of 794 tokens: the best window promises more than the 92.0 ms round once the draft is
+            // gone, the answers took 91.9 ms a token, the prompts 9.4 s more. At full power a draft that wins the answers by a third carries the same share of a prompt
+            spec_window_fork o; o.cost[1] = 130200.0; o.cw[1] = 1.0; o.own1 = 38200.0; o.cost[2] = 150000.0; o.cw[2] = 1.0; o.seen[2] = 1000; o.n_off[1] = 500; o.n_acc[1] = 390;
+            o.on_n = 380; o.on_tok = 760.0; o.on_us = 760.0 * 91900.0; o.all_tok = 794.0;
+            assert(o.pays_best(0.0) == 1 && o.pays(0.0, 9.4e6) == -1 && o.pays(0.0, 0.0) == -1);
+            o.on_us = 760.0 * 60000.0; assert(o.pays(0.0, 9.4e6) == 1 && o.pays(0.0, 30e6) == -1);
+            o.on_n = 40; assert(o.pays(0.0, 9.4e6) == 1);   // too few rounds past the cold start: no verdict from them
+        }
+        {   // MiniMax M3.1 with a DSpark draft, 3.2x the free VRAM: the old size guess started at 0 and did not load the draft at all
+            assert(spec_depth_start_fork(3.2, true) == 1 && spec_depth_start_fork(3.2, false) == 0);
+            assert(spec_depth_start_fork(1.9, true) == 2 && spec_depth_start_fork(1.0, true) == 3);
+        }
+        {   // GLM 5.3, MTP draft of 3 beside copies of up to 16: the 9 rows of a copied round are a step of the answer, a next turn's prompt is not
+            assert(!spec_answer_step_fork(true, 3182, 3182, 9, 3, 3));    // the old rule: the draft's own depth only
+            assert( spec_answer_step_fork(true, 3182, 3182, 9, 3, 16) && spec_answer_step_fork(true, 3182, 3182, 17, 3, 16));
+            assert(!spec_answer_step_fork(true, 3182, 3182, 18, 3, 16) && !spec_answer_step_fork(true, 3000, 3182, 4, 3, 16) && !spec_answer_step_fork(false, 3182, 3182, 1, 3, 16));
+        }
+        {   // a model draft beside copies: held back to time a 1-row round again, it comes back once the rounds nobody drafted are booked on it (ran(0)), never without
+            for (const bool booked : { false, true }) {
+                spec_window_fork o; o.begin(); int64_t t = 1000000; int n = 0, held = 0;
+                o.round(t, n);
+                for (int i = 0; i < 12; ++i) { o.ran(i < 6 ? 0 : 1); t += i < 6 ? 114000 : 180000; n += i < 6 ? 1 : 2; o.round(t, n); }
+                o.cost[1] *= 0.05; o.cw[1] *= 0.05;   // aged: counts as not measured
+                assert(!o.measured(1));
+                for (int i = 0; i < 40; ++i) {
+                    const int b = o.best(4);
+                    held += b == 0;
+                    if (b > 0) { o.ran(1); } else if (booked) { o.ran(0); }
+                    t += b > 0 ? 180000 : 114000; n += b > 0 ? 2 : 1; o.round(t, n);
+                }
+                assert(booked ? held <= 2 * spec_window_fork::STEADY : held == 40);
+            }
+        }
+        {   // GLM 5.3 on 8 GB with 30 % of its draft's experts: 127.1 ms a round without drafts, 18.4 of it the draft's call, 94.9 ms a token with them. The next
+            // answer without the draft took 110 ms a token: by the measured times it pays, the forecast of 16.1 ms for the experts back unloaded it
+            spec_window_fork o; o.cost[1] = 127100.0; o.cw[1] = 1.0; o.own1 = 18400.0; o.cost[2] = 171400.0; o.cw[2] = 1.0; o.seen[2] = 1000; o.n_off[1] = 100; o.n_acc[1] = 84;
+            o.on_n = 85; o.on_tok = 185.0; o.on_us = 185.0 * 94900.0; o.all_tok = 185.0;
+            assert(o.pays(0.0, 29000.0) == 1 && o.pays(16100.0, 29000.0) == -1);
+        }
         {   // 1-row rounds of 50 ms with 11 ms of the draft's own call in each; a round of 2 rows does not count into it
             spec_window_fork o; o.begin(); int64_t t = 1000000; int n = 0;
             o.round(t, n);
@@ -366,6 +454,22 @@ int main() {
             // the draft's own call in the 1-row round counts the same way as the experts' part
             spec_window_fork f = e; f.own1 = 20000.0 * f.cw[1]; assert(f.pays() != 1 && std::fabs(f.base_us(0.0) - (f.cost[1] / f.cw[1] - 20000.0)) < 1.0);
         }
+    }
+    {   // the draft's verdict at the start: measured cells (ms), 2026-12-23
+        const double glimmer[] = { 170.2, 222.5 }, ergo[] = { 420.1 }, glm24[] = { 150.0, 187.9, 227.4 }, glm8[] = { 170.6, 234.0, 288.1 }, ds4[] = { 199.5, 231.0, 266.8 }, none[] = { 0.0 };
+        assert(!spec_start_pays_fork(92.5, glimmer, 2));
+        assert(!spec_start_pays_fork(177.3, ergo, 1));
+        assert(spec_start_pays_fork(100.1, glm24, 3));
+        assert(spec_start_pays_fork(98.0, glm8, 3));
+        assert(spec_start_pays_fork(132.6, ds4, 3));
+        assert(!spec_start_pays_fork(100.0, none, 1));
+    }
+    {   // --prefer: NemoChonk Flash, 12.7k prompt, 280 W, 2026-12-23: 11.4 s without the draft, 15.2 with it; NemoChonk Nano on 8 GB: 25.2 s and 25.3 s
+        double flash = 3.8e6, nano = 0.1e6, none = 0.0, d = flash;
+        assert(spec_prefer_drops_fork(true, false, flash, 15.2e6) && flash == 3.8e6);
+        assert(!spec_prefer_drops_fork(true, false, nano, 25.3e6) && !spec_prefer_drops_fork(true, false, none, 0.0));
+        assert(!spec_prefer_drops_fork(false, false, d, 15.2e6) && d == 3.8e6 && !spec_prefer_drops_fork(true, true, d, 15.2e6) && d == 3.8e6);
+        assert(!spec_prefer_drops_fork(false, true, d, 15.2e6) && d == 0.0);
     }
     return 0;
 }

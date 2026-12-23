@@ -1,4 +1,5 @@
 // poolx_tail_give / poolx_class_gives (llama-poolalloc-fork.h): gapless classes giving tail blocks
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-poolalloc-fork.h"
 #include <cassert>
 #include <cstdio>

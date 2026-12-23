@@ -1,4 +1,5 @@
 // fork: bell_fetch_copies (src/llama-bellfetch-fork.h): a layer's fetch makes copies only when a slice of a miss is not read in place
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-bellfetch-fork.h"
 
 #include <cassert>

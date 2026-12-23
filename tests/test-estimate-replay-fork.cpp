@@ -10,6 +10,7 @@
 //                                              formula (math)? (user 2026-12-14: "workflows that identify bad planner choice and then bisect if data fed to
 //                                              estimators or estimator math was wrong")
 // Without arguments: the built-in checks below (the parser and one estimator case), so the test runs in the suite.
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-estimate-fork.h"
 
 #include <algorithm>

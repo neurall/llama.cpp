@@ -20,6 +20,13 @@
 #include <cstring>
 #include <string>
 
+// the depth the tuner starts at, from the model's size against the free VRAM (measured: Qwen3.8 Flash Next, 1.9x with 95% cache hits, is fastest at 2).
+// drafts: a model draft runs (an MTP head, a DSpark, DFlash or plain draft file). It starts at 1 at any model size: what a draft is worth is known only once
+// one is offered, and one that does not pay is unloaded and gives its room back
+static inline int spec_depth_start_fork(double ratio, bool drafts) {
+    return ratio <= 1 ? 3 : ratio <= 2 ? 2 : drafts ? 1 : 0;
+}
+
 // the deepest draft an MTP head may offer: its verify call of depth + 1 tokens has to fit the target's bell (bell_tok tokens) and the outputs the target
 // context was created for (n_out a sequence; 0: not known). n_max: the configured cap; unset: nobody set it, the bell's room replaces it.
 // Before, the room replaced the cap whatever the context could output: depth 4 and 5 asked a context created for 4 outputs (the default cap + 1) for 5
@@ -269,8 +276,30 @@ struct spec_depth_fork {
 // proposal. Before, the depth tuner above (made for an MTP head, where a change rebuilt the graph) held lookup drafts at 1-2 tokens.
 // The first round of a size captures its graph: not measured. A size with no measured time: its cost from the measured ones (the line through the two
 // nearest, never below the next smaller), and while fewer than two are measured the smallest unmeasured size within the proposal is tried.
+// does a model draft pay, by round times measured at the server's start (user 2026-12-23: decided once, before request 1, with 80% of the drafts assumed accepted)?
+// base: a 1-row round without the draft in VRAM; t[i]: a round of i + 2 rows with the draft's own calls. It has to win 3%
+static inline bool spec_start_pays_fork(double base, const double * t, int n) {
+    double tok = 1.0, p = 1.0;
+    for (int i = 0; i < n; ++i) {
+        p *= 0.8;
+        tok += p;
+        if (t[i] > 0.0 && t[i] / tok * 1.03 < base) { return true; }
+    }
+    return false;
+}
+
+// --prefer input | output on the model draft (user 2026-12-23: lost prompt speed is expensive). draft_us: what the draft's own passes added to the prompts so far,
+// all_us: what the prompts took with them. input: a draft that slows the prompts by over 10% goes and the copies stay, whatever its answers gain; one that costs
+// the prompts little stays. output: the prompts' time does not count, the draft goes only when the answers are slower with it. Neither or both: the whole
+// request, as measured. Returns true when the draft goes; draft_us is what spec_window_fork::pays gets
+static inline bool spec_prefer_drops_fork(bool in, bool out, double & draft_us, double all_us) {
+    if (in == out) { return false; }
+    if (out) { draft_us = 0.0; return false; }
+    return all_us > draft_us && draft_us > 0.10 * (all_us - draft_us);
+}
+
 struct spec_window_fork {
-    static constexpr int    T_MAX = spec_depth_fork::D_MAX + 1;   // rows of a window at most
+    static constexpr int    T_MAX = 17;   // rows of a window at most: a copy of 16 tokens and the token before it (GGML_BELL_WIDE_TOK)
     static constexpr double DECAY = spec_depth_fork::DECAY;
     double  cost[T_MAX + 1] = {}, cw[T_MAX + 1] = {};   // [t] decayed sum and weight of the round time (us) of windows of t rows
     int     seen[T_MAX + 1] = {};                       // [t] rounds run at t rows (measured from the STEADY-th in a row on)
@@ -376,6 +405,7 @@ struct spec_window_fork {
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
     void round(int64_t now_us, int n_gen) {
+        if (t0 != 0 && n_gen > n0) { all_tok += n_gen - n0; since++; }
         if (cur_t > 0 && t0 != 0 && n_gen > n0) {
             const double dt  = (double) (now_us - t0);
             const int    acc = std::min(n_gen - n0 - 1, cur_t - 1);
@@ -395,6 +425,7 @@ struct spec_window_fork {
             for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; }
             for (int b = 0; b < NPB; ++b) { ptested[b] *= DECAY; ptaken[b] *= DECAY; }
             const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
+            if (!stall && since > 16) { on_us += dt; on_tok += n_gen - n0; on_n++; }
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
             // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
             // without drafts). Under one round's weight a size counts as not measured: best() measures the 1-row round again
@@ -426,7 +457,7 @@ struct spec_window_fork {
     // W10 Nano, 2026-12-22: the guess left out put the round without the draft at 44 ms, real 36: a draft that lost was kept
     double own = 0.0, own1 = 0.0;   // of the round that runs; summed over the 1-row rounds, weighed as cost[1]
     double own_us() const { return cw[1] > 1e-9 ? own1 / cw[1] : 0.0; }
-    void begin() { t0 = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round
+    void begin() { t0 = 0; since = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round
 
     // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
     // has (drafts of one proposal hold about alike), else a prior of one taken of two (draft 1 not offered for long falls back to it: it is offered again)
@@ -440,6 +471,11 @@ struct spec_window_fork {
     double q_match(int match) const {
         if (match <= 0) { return -1.0; }
         const int b = bucket(match);
+        // beside a model draft (beside set) a length starts from what copies of it held in six recorded answers (Nano, Qwen3.8, real source, 2026-12-22:
+        // 3 tokens 0.5-0.6, 6+ 0.86, 12+ 0.97, 24+ 0.99, set a little lower here), weighed as 4 drafts: at one of two a 40-token match lost to the model
+        // draft and was never verified, so its chance was never learned
+        static const double M0[NB] = { 0.50, 0.65, 0.85, 0.95 };
+        if (beside) { return (mtaken[b] + 4.0 * M0[b]) / (mtested[b] + 4.0); }
         return mtested[b] >= 0.25 ? (mtaken[b] + 1.0) / (mtested[b] + 2.0) : -1.0;   // as measured(): a verified draft counts for about 90 rounds
     }
     // the chance draft k of THIS round holds when the ones before it did: learned for its confidence once that bucket has about a round's weight
@@ -455,8 +491,16 @@ struct spec_window_fork {
     }
     bool   measured(int t) const { return cw[t] >= 0.25; }   // a sample counts for about 90 rounds (0.985^92 = 0.25), then the size is measured again
     // round time of t rows: measured, or from the measured sizes; < 0: fewer than two sizes measured and t is not one of them
+    // the model draft's window beside this lookup window (set by the caller before rate() and pick()): it stands in for round times this one has not measured.
+    // Its rounds hold the draft's own steps too, so a copy is never priced too cheap
+    const spec_window_fork * beside = nullptr;
+    // a copy's window comes in a few lengths: each keeps a graph of its own on the card and has to be timed. A proposal between two takes the shorter
+    bool size_ok(int j) const { return !beside || j <= 4 || j == 6 || j == 8 || j == 12 || j == 16; }
+    // a proposal of this window lost to the model draft: what it learned of matches fades, so a length that failed once is tried again
+    void dropped() { for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; } }
     double cost_est(int t) const {
         if (measured(t)) { return cost[t] / cw[t]; }
+        if (beside) { const double c = beside->cost_est(t); if (c > 0.0) { return c; } }
         if (t > 1 && prior_ratio[t] > 0.0 && measured(1)) {   // an earlier run's ratio on the 1-row round measured now, never under a smaller size's time
             double c = cost[1] / cw[1] * prior_ratio[t];
             for (int s = t - 1; s >= 1; --s) { if (measured(s)) { c = std::max(c, cost[s] / cw[s]); break; } }
@@ -477,6 +521,8 @@ struct spec_window_fork {
     }
     // drafts to verify of a proposal of n_prop (0: none, the round runs one row); best() only says it, pick() also starts that window's round
     // match: tokens the proposal's source agreed with the text's end (0: not known)
+    // a round of j drafts that another rule picked: only its time and acceptance are measured
+    void ran(int j) { cur_t = std::min(std::max(j, 0), T_MAX - 1) + 1; cur_c = cls; cur_nc = 0; n_conf = 0; cur_b = -1; }
     int pick(int n_prop, int match = 0) {
         const int b = best(n_prop, match);
         cur_t = b + 1; cur_c = cls; cur_nc = n_conf; for (int i = 0; i < n_conf; ++i) { cur_conf[i] = conf[i]; } n_conf = 0; cur_b = b > 0 && match > 0 ? bucket(match) : -1;
@@ -493,6 +539,7 @@ struct spec_window_fork {
         }
         bool trying = false;   // a size picked to be measured: no rate to weigh it by
         for (int j = 0; j <= n_prop; ++j) {
+            if (!size_ok(j)) { continue; }
             const double c = cost_est(j + 1);
             if (c < 0.0) {   // not enough measured: try the smallest size not measured yet
                 b = j; trying = true;
@@ -507,7 +554,7 @@ struct spec_window_fork {
         if (!trying && r_best > 0.0) {
             int x = -1; double r_x = 0.0;
             for (int j = 0; j <= n_prop; ++j) {
-                if (measured(j + 1)) { continue; }
+                if (measured(j + 1) || !size_ok(j)) { continue; }
                 const double c = cost_est(j + 1);
                 if (c <= 0.0) { continue; }
                 const double r = tokens(j, match) / (c * (1.0 - (xerr < 0.0 ? 0.5 : std::min(xerr, 0.5))));   // the price at most halved: a size the line puts at under half the best rate is never run
@@ -530,13 +577,24 @@ struct spec_window_fork {
         }
         return b;
     }
+    // what the answers really took with the draft: every round it had, the trials and the rounds it left out too, past an answer's first 16 rounds (its cold start).
+    // all_tok: every token, copies too: the prompts' extra time is spread over them
+    double on_us = 0.0, on_tok = 0.0, all_tok = 0.0;
+    int    on_n = 0, since = 0;
     // does drafting pay by the rounds measured so far (user 2026-12-21: a draft is on or off: measured once against no draft, unloaded once when it does not
     // pay)? 1: the best drafting window gives more tokens per time than the 1-row round, -1: none does, 0: not known (the 1-row round, or the 2-row round past
     // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round was timed with the draft's VRAM taken and its own call in it
     // (W10 Nano 2026-12-22: 52.8 ms, 11.5 of them that call, against 36-40 without the draft):
     // save_us is what a round would gain with the experts back in it (llama_draft_price_ms_fork), at most half the round is believed
     double base_us(double save_us) const { const double c1 = cost[1] / cw[1]; return std::max(0.5 * c1, c1 - own_us() - std::max(0.0, save_us)); }   // a round once the draft is gone; needs a timed 1-row round
-    int pays(double save_us = 0.0) const {
+    // prompt_us: what the draft added to the prompts so far. The best window's rate is a promise: Glimmer + DFlash at 100 W (2026-12-23) "paid" by it at 92.0 ms a
+    // token without the draft, took 92.4 with it, and its prompts ran at 228 i/s against 335. The draft has to win 3% over all it cost
+    int pays(double save_us = 0.0, double prompt_us = 0.0) const {
+        const int best = pays_best(save_us);
+        if (best <= 0 || on_n < 64 || on_tok < 1.0) { return best; }
+        return (on_us / on_tok + prompt_us / std::max(1.0, all_tok)) * 1.03 < base_us(save_us) ? 1 : -1;
+    }
+    int pays_best(double save_us) const {
         if (cw[1] <= 1e-9 || n_off[1] == 0) { return 0; }
         const double r1 = 1.0 / base_us(save_us);
         double t = 1.0, p = 1.0;
@@ -552,11 +610,12 @@ struct spec_window_fork {
     double rate(int n_prop, int match = 0) const {
         n_prop = std::max(0, std::min(n_prop, T_MAX - 1));
         double r = -1.0;
+        bool drafts = n_prop == 0;   // only the round without a draft is timed: nothing is known of this source yet (Nano, 2026-12-22: 3 copies kept, 4066 dropped)
         for (int j = 0; j <= n_prop; ++j) {
-            const double c = cost_est(j + 1);
-            if (c > 0.0) { r = std::max(r, tokens(j, match) / c); }
+            const double c = size_ok(j) ? cost_est(j + 1) : -1.0;
+            if (c > 0.0) { r = std::max(r, tokens(j, match) / c); drafts = drafts || j > 0; }
         }
-        return r;
+        return drafts ? r : -1.0;
     }
 };
 
@@ -570,6 +629,14 @@ struct spec_window_fork {
 static inline int32_t spec_dft_drop_from_fork(int32_t p_end, int32_t first) {
     if (p_end >= first) { return first; }
     return p_end >= 0 && p_end + 1 < first ? -1 : -2;
+}
+
+// fork: is this batch of the target a step of the running answer (the sampled token and a round's drafts), or a prompt pass, whose rows a draft keeps for the next answer's
+// start? n_max: the draft's own depth, n_round: the longest proposal of any drafter beside it. By n_max alone a copy of 8 tokens beside an MTP draft of 3 was a prompt pass: the
+// draft's KV missed its rows, every call after it failed ("inconsistent sequence positions") and the answer went on without the draft (GLM 5.3 row 54963: 47 drafts in 228
+// tokens; Nano with copies, 2026-12-22: 1884 failed calls in one log)
+static inline bool spec_answer_step_fork(bool answering, int64_t p0, int64_t answer_pos0, int32_t n_rows, int32_t n_max, int32_t n_round) {
+    return answering && p0 >= answer_pos0 && n_rows <= std::max(n_max, n_round) + 1;
 }
 
 // fork: one policy over two draft sources. The lookup drafter runs first and costs nothing to ask; before, any proposal it had ended the round's drafting,

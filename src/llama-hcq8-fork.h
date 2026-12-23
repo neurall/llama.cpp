@@ -26,6 +26,12 @@ static inline bool llama_hcq8_wanted_fork(bool on, const char * name, bool bf16,
     return on && bf16 && !host && ne0 % 32 == 0 && llama_hcq8_name_fork(name);
 }
 
+// A vector (norm, bias, a one-row matrix) stored as BF16 becomes F32 at load: no backend adds or multiplies F32 by BF16, and the file did not load
+// (the published Ergo DSpark draft, "failed to find a compatible buffer type for tensor conf_proj.bias", 2026-12-23). Not where the file's bytes are mapped in place.
+static inline bool llama_bf16_vector_wanted_fork(const ggml_tensor * t, bool host, bool mapped) {
+    return t->type == GGML_TYPE_BF16 && ggml_is_vector(t) && !(host && mapped);
+}
+
 // fork: --moe dense-q8=1: the dense matrices a file keeps as BF16 (ERNIE 5.5 Flash: 16.5 GiB of attention, shared-expert, latent and output
 // matrices, read every decode token) become Q8_0 at load. ERNIE, 2 x 3090 at 280 W, same session (2026-11-29, as a side file): decode 30.1 -> 41.7 o/s
 // (the dense reads halve and the freed 6.9 GiB go to the expert cache: hit 88.8 -> 90.2%), perplexity 1.6024 -> 1.6078 (12 x 1024).

@@ -1764,6 +1764,11 @@ struct llama_model_dflash : public llama_model_base {
         graph_dsv41(const llm_graph_params & params);
     };
 
+    // fork: ERNIE 5.5 DSpark (upstream PR 33875): three full ERNIE blocks (q norm, head mix, output gate, latent MoE), their own hc_head, MultiMax last.
+    // The block math is the target's own (llama_model_ernie5_5::graph), so the class is defined beside it in models-fork.h
+    bool stage_ernie = false;   // 'dflash.stage_variant' = ernie5_5
+    struct graph_ernie;
+
     // Mistral Large 4 DSpark: dense MLA stages, non-causal, rnn markov head
     struct graph_mistral_large4 : public llm_graph_context {
         graph_mistral_large4(const llm_graph_params & params);
@@ -1793,7 +1798,7 @@ struct llama_model_nemochonk : public llama_model_base {
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
         ggml_tensor * build_trunk(llm_graph_input_mem_hybrid * inp);
-        ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp);
+        ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp, ggml_tensor * ids);
         ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
         ggml_tensor * build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);

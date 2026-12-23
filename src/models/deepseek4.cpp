@@ -184,6 +184,10 @@ void llama_model_deepseek4::load_arch_tensors(llama_model_loader & ml) {
             layer.nextn.embed_tokens     = create_tensor(tn(LLM_TENSOR_NEXTN_EMBED_TOKENS,     "weight", i), {n_embd, n_vocab},    TENSOR_NOT_REQUIRED | flags);
             layer.nextn.shared_head_head = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD, "weight", i), {n_embd, n_vocab},    TENSOR_NOT_REQUIRED | flags);
             layer.nextn.shared_head_norm = create_tensor(tn(LLM_TENSOR_NEXTN_SHARED_HEAD_NORM, "weight", i), {n_embd},             TENSOR_NOT_REQUIRED | flags);
+            // the MTP block's own mHC head; a file without it uses the main model's
+            layer.nextn.hc_head_fn       = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_FN,       "weight", i), {hc_dim, hc_mult},    TENSOR_NOT_REQUIRED | flags);
+            layer.nextn.hc_head_base     = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_BASE,     "weight", i), {hc_mult},            TENSOR_NOT_REQUIRED | flags);
+            layer.nextn.hc_head_scale    = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_SCALE,    "weight", i), {1},                  TENSOR_NOT_REQUIRED | flags);
         }
     }
 }
@@ -1644,7 +1648,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     ggml_tensor * flat = ggml_reshape_2d(ctx0, inpL, n_embd*hc, n_tokens);
     ggml_tensor * flat_out = inp_out_ids ? ggml_get_rows(ctx0, flat, inp_out_ids) : flat;
 
-    ggml_tensor * h_nextn = cparams.embeddings_nextn_masked ? flat_out : inpL;
+    ggml_tensor * h_nextn = cparams.embeddings_nextn_masked ? flat_out : flat;   // one row a token: the device copy of the rows takes no 3D stack
     cb(h_nextn, "h_nextn", -1);
     res->t_h_nextn = h_nextn;
 
@@ -1791,7 +1795,9 @@ llama_model_deepseek4::graph_mtp::graph_mtp(const llm_graph_params & params) :
 
     inpL = ggml_reshape_3d(ctx0, h_nextn, n_embd, hc, n_outputs);
 
-    cur = build_hc_head(inpL, model.hc_head_fn, model.hc_head_scale, model.hc_head_base);
+    const bool own_hc = layer.nextn.hc_head_fn && layer.nextn.hc_head_scale && layer.nextn.hc_head_base;
+    cur = own_hc ? build_hc_head(inpL, layer.nextn.hc_head_fn, layer.nextn.hc_head_scale, layer.nextn.hc_head_base) :
+                   build_hc_head(inpL, model.hc_head_fn, model.hc_head_scale, model.hc_head_base);
     cb(cur, "mtp_hc_head", -1);
 
     ggml_tensor * head_norm_w = layer.nextn.shared_head_norm ? layer.nextn.shared_head_norm : model.output_norm;

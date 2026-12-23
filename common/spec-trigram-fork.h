@@ -5,6 +5,7 @@
 // repeat of the trigram is not enough: answers with many repeated trigrams but other continuations lost (2026-12-18 gainers, word trigrams: wins at
 // 0.61-0.72 right guesses, losses at 0.35 and under) (user 2026-12-18: "monitor recurrence of token triplets, if frequent planner enable"; "enable only when
 // the estimator test is cheap and we are super sure it gains"). Pure rules, no model or GPU: tests/test-spec-trigram-fork.cpp.
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -58,4 +59,53 @@ private:
         }
         t0 = t1; t1 = t2; t2 = tok; ++n_seen;
     }
+};
+
+// fork: how many tokens a model draft (MTP head) offers this round, from the repetition of the text (user 2026-12-22: "keep track of repeated triplets last
+// n tokens and rise on each encountered with decay"): every token that ends a triplet seen within the last `window` tokens lifts the level by 1 / `reps`
+// (`reps` repeats for one more draft), every other token multiplies it by `decay`. The depth is d_min plus the whole part of the level: more with each
+// repeat, back down when repeats stop. The defaults follow a text whose
+// share of repeated triplets climbs from 0 to 0.9 and falls back over 1000 and 4000 tokens: mean distance to the wanted length 0.35 drafts on streams they
+// were not tuned on, 0.71 with one repeat a draft and decay 0.5 (2026-12-22).
+struct spec_repeat_fork {
+    explicit spec_repeat_fork(int window = 8192, double decay = 0.97, int d_max = 5, double reps = 8.0, int d_min = 0)
+        : window(window), decay(decay), d_max(d_max), rise(1.0 / std::max(reps, 0.01)), d_min(d_min) {}
+
+    void push(int32_t tok) {
+        if (n >= 2) {
+            const uint64_t h = (((uint64_t) (uint32_t) t1 * 0x9E3779B97F4A7C15ull) ^ ((uint64_t) (uint32_t) t2 << 21) ^ (uint32_t) tok) * 0xD6E8FEB86659FD93ull;
+            slot & e = last[h >> 48];
+            const uint32_t check = (uint32_t) h | 1u;   // never 0: an empty slot matches no triplet
+            const bool hit = e.check == check && n - e.pos <= window;
+            e.check = check; e.pos = n;
+            level = hit ? std::min((double) d_max, level + rise) : level * decay;
+        }
+        t1 = t2; t2 = tok; ++n;
+    }
+    int depth() const { return std::min(d_max, d_min + (int) (level + 1e-9)); }   // three thirds are one
+
+private:
+    int window; double decay; int d_max; double rise; int d_min;
+    double level = 0.0;
+    int32_t t1 = -1, t2 = -1;
+    int n = 0;
+    struct slot { uint32_t check = 0; int32_t pos = 0; };
+    std::vector<slot> last = std::vector<slot>(1u << 16);   // triplet -> where it was seen last; a collision overwrites: a repeat can be missed, not invented
+};
+
+// fork: the draft length from the draft's own recent hit rate: every checked draft counts 1 (held) or 0 (the first one that did not), older ones fade by
+// `decay`; the length is the one with the most expected tokens per round time: 1 + r + r^2 + .. against the measured time of a round of k drafts (`ms`),
+// or 1 + cost * k while it is not known. While nothing is drafted, the token that
+// followed the same triplet last time stands in for the draft (spec_trigram_fork's guess), so the rate can rise again.
+struct spec_hitrate_fork {
+    explicit spec_hitrate_fork(double decay = 0.95, double cost = 0.15, int d_max = 5, int d_min = 0) : decay(decay), cost(cost), d_max(d_max), d_min(d_min) {}
+    void round(int offered, int held) { for (int k = 0; k < offered && k <= held; ++k) { guess(k < held); } }
+    void guess(bool hit) { r = r * decay + (hit ? 1.0 - decay : 0.0); }
+    int depth(const double * ms = nullptr) const {
+        int b = 0; double e = 1.0, p = 1.0, best = 1.0;
+        for (int k = 1; k <= d_max; ++k) { p *= r; e += p; const double v = e / (ms && ms[0] > 0.0 && ms[k] > 0.0 ? ms[k] / ms[0] : 1.0 + cost * k); if (v > best) { best = v; b = k; } }
+        return b < d_min ? d_min : b;
+    }
+private:
+    double decay, cost; int d_max, d_min; double r = 0.7;
 };

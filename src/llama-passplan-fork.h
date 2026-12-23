@@ -214,12 +214,58 @@ static inline double ppx_stream_pass_us(double up_us, double ssd_b, double ssd_g
 }
 
 // What a prompt of n tokens takes as equal stream passes of at most cap tokens (us): a pass uploads every expert beside its compute (up_us) and computes its tokens
-// (comp_us_tok each): the longer of the two. *pass: the pass size.
-static inline double ppx_stream_us(uint32_t n, uint32_t cap, double up_us, double comp_us_tok, uint32_t * pass = nullptr) {
+// (comp_us_tok each): the longer of the two. *pass: the pass size. wait: the share of the layers whose upload cannot run beside the compute (ppx_upload_waits): theirs
+// adds up.
+static inline double ppx_stream_us(uint32_t n, uint32_t cap, double up_us, double comp_us_tok, uint32_t * pass = nullptr, double wait = 0.0) {
     if (n == 0 || cap == 0) { if (pass) { *pass = 0; } return 0.0; }
     const uint32_t k = (n + cap - 1) / cap, p = (n + k - 1) / k;
     if (pass) { *pass = p; }
-    return (double) k * std::max(up_us, comp_us_tok * (double) p);
+    return (double) k * (std::max(up_us, comp_us_tok * (double) p) + wait * std::min(up_us, comp_us_tok * (double) p));
+}
+// Does an entry's upload wait for the kernels of the one before it? The next entry is placed as a whole while this one computes, so a card needs room for two behind the
+// graph (free_b bytes; entry_b: one entry's blocks). GLM 5.3 on 8 GB, 3178 tokens, 2026-12-23: 2 chunks, 3 passes priced 13.6 s with the upload hidden, took 27.0 s;
+// 6 chunks, 1 pass priced 18.5 s, took 18.9 s: the 2 chunks were picked
+static inline bool ppx_upload_waits(double free_b, double entry_b) { return free_b < 2.0 * entry_b; }
+
+// What calls of about this size (3 %) really took, by chunks a layer and passes: the time measured stands in for the estimate. miss[i]: candidate i's measured time over its
+// estimate est[i]; one that never ran takes the miss of the last run with as many passes, else 1. GLM 5.3 on 8 GB, 3178 tokens, 2026-12-23: 6 chunks in 1 pass 18.9 s (priced
+// 18.8), 3 chunks in 2 passes 24.2 s and 32.5 s (priced 16.0 and 18.9): without this every later request took the 2 passes.
+// A pass count with no run at this size takes the miss of its last run at up to twice or half the size, that run priced by today's figures (c): prompts are
+// rarely of one size, and each new size tried the slow 2 passes again (rows 54955, 54956: 164 and 136 i/s)
+struct ppx_costs { const int * extra; double up_us, comp_us_tok, entry_us_tok; const double * wait; };
+struct ppx_run { uint32_t n; int chunks; uint32_t passes; double us; };
+static inline bool ppx_run_near(uint32_t a, uint32_t b) { return std::abs((double) a - (double) b) <= 0.03 * (double) b; }
+static inline void ppx_run_add(std::vector<ppx_run> & runs, const ppx_run & r) {   // the last at the back; one per size, chunks and passes, at most 64
+    runs.erase(std::remove_if(runs.begin(), runs.end(), [&](const ppx_run & x) { return x.chunks == r.chunks && x.passes == r.passes && ppx_run_near(x.n, r.n); }), runs.end());
+    if (runs.size() >= 64) { runs.erase(runs.begin()); }
+    runs.push_back(r);
+}
+static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, const uint32_t * cap, const int * chunks, const double * est, int n_cand, double * miss,
+                                const ppx_costs * c = nullptr) {
+    const auto own = [&](int i, const ppx_run & r) {   // this candidate's run at this size
+        return cap[i] > 0 && est[i] > 0.0 && r.n > 0 && ppx_run_near(r.n, n) && r.chunks == chunks[i] && r.passes == (n + cap[i] - 1) / cap[i];
+    };
+    for (int i = 0; i < n_cand; ++i) {
+        miss[i] = 1.0;
+        if (cap[i] == 0 || est[i] <= 0.0) { continue; }
+        bool mine = false;
+        for (const auto & r : runs) {
+            for (int j = 0; j < n_cand && !mine; ++j) {
+                if (!own(j, r) || r.passes != (n + cap[i] - 1) / cap[i]) { continue; }
+                miss[i] = r.us * (double) n / (double) r.n / est[j];
+                mine = j == i;
+            }
+        }
+        if (c == nullptr || miss[i] != 1.0) { continue; }
+        for (const auto & r : runs) {
+            if (r.n == 0 || r.passes != (n + cap[i] - 1) / cap[i] || r.n > 2 * n || n > 2 * r.n) { continue; }
+            for (int j = 0; j < n_cand; ++j) {
+                if (chunks[j] != r.chunks) { continue; }
+                const double e = ppx_stream_us(r.n, (r.n + r.passes - 1) / r.passes, c->up_us, c->comp_us_tok + c->entry_us_tok * (double) c->extra[j], nullptr, c->wait ? c->wait[j] : 0.0);
+                if (e > 0.0) { miss[i] = r.us / e; }
+            }
+        }
+    }
 }
 
 // The chunk count of a stream call: candidate i (listed by rising chunk count) leaves passes of at most cap[i] tokens (0: it cannot run) and costs extra[i] entries
@@ -230,7 +276,7 @@ static inline double ppx_stream_us(uint32_t n, uint32_t cap, double up_us, doubl
 // counts that much less, so a candidate whose passes fill its estimate is priced with the pass it may need. Kimi K3.1, 2026-11-20: 6 chunks estimated 4416,
 // measured 4160, 8 chunks 4544 and 4352; both planned 3 passes of 4186 at one time, the 6 picked ran 4. Not for caps from measured graphs.
 static inline int ppx_pick_chunks(uint32_t n, const uint32_t * cap_in, const int * extra, int n_cand, double up_us, double comp_us_tok, double entry_us_tok, double * us = nullptr,
-                                  const double * cap_err = nullptr) {
+                                  const double * cap_err = nullptr, const double * wait = nullptr, const double * miss = nullptr) {   // wait[i]: ppx_stream_us' (nullptr: every upload is hidden); miss[i]: ppx_run_miss
     uint32_t cap[16];
     n_cand = std::min(n_cand, 16);
     for (int i = 0; i < n_cand; ++i) {
@@ -239,7 +285,7 @@ static inline int ppx_pick_chunks(uint32_t n, const uint32_t * cap_in, const int
     }
     double t_min = -1.0;
     for (int i = 0; i < n_cand; ++i) {
-        const double t = cap[i] > 0 ? ppx_stream_us(n, cap[i], up_us, comp_us_tok + entry_us_tok * (double) extra[i]) : -1.0;
+        const double t = cap[i] > 0 ? ppx_stream_us(n, cap[i], up_us, comp_us_tok + entry_us_tok * (double) extra[i], nullptr, wait ? wait[i] : 0.0) * (miss ? miss[i] : 1.0) : -1.0;
         if (us) { us[i] = t; }
         if (t >= 0.0 && (t_min < 0.0 || t < t_min)) { t_min = t; }
     }
@@ -247,7 +293,7 @@ static inline int ppx_pick_chunks(uint32_t n, const uint32_t * cap_in, const int
     uint32_t kb = 0;
     for (int i = 0; i < n_cand; ++i) {
         if (cap[i] == 0) { continue; }
-        const double   t = ppx_stream_us(n, cap[i], up_us, comp_us_tok + entry_us_tok * (double) extra[i]);
+        const double   t = ppx_stream_us(n, cap[i], up_us, comp_us_tok + entry_us_tok * (double) extra[i], nullptr, wait ? wait[i] : 0.0) * (miss ? miss[i] : 1.0);
         const uint32_t k = (n + cap[i] - 1) / cap[i];
         if (t <= 1.01 * t_min && (best < 0 || k < kb)) { best = i; kb = k; }
     }

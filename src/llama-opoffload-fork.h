@@ -88,6 +88,19 @@ static inline size_t ub_fit_gap_fork(size_t s0, size_t room0, size_t short_b) {
     return short_b ? short_b + (room0 > s0 ? room0 - s0 : 0) : 0;
 }
 
+// do token pieces (--moe cs-pieces) let a larger pass fit? plain, pieces: each card's need at hi tokens without and with them (by the line through the origin on the
+// tightest card, at least one 32-token step more). GLM 5.3 on 2 x 8 GB, 2026-12-23: 3936 tokens needed 1981 MiB on the tight card either way, and the pieces, on because the plain
+// pass did not fit, made its experts' work 4.1 s of 19.4 s slower (four calls of 794 columns instead of one of 3178)
+static inline bool ub_pieces_help_fork(uint32_t hi, const size_t * plain, const size_t * pieces, const size_t * gap, const size_t * room, size_t n) {
+    double a = 0, b = 0;
+    for (size_t k = 0; k < n; ++k) {
+        const double r = (double) std::max<size_t>(1, room[k]);
+        a = std::max(a, (double) (plain[k]  + gap[k]) / r);
+        b = std::max(b, (double) (pieces[k] + gap[k]) / r);
+    }
+    return a > 0 && b > 0 && hi / b >= hi / a + 32;
+}
+
 // the first size above hi the fit tries after the free-VRAM cut (which runs before the pools exist and can sit below what they hold): hi scaled by the
 // tightest card's room / (graph + scratch + gap) at hi, at most asked, on 32 tokens; 0 when that is not 32 tokens above hi. asked 0: no free-VRAM cut to
 // back up from (and after a real reserve refused a size: the fit then only steps down, merge_rel Qwen3.8 14k on 2 x 8 GB, 2026-12-11: the back-up

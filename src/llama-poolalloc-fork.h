@@ -187,9 +187,11 @@ static inline int poolx_k_ahead_max(int32_t class_blocks, int32_t held, int32_t 
 static inline bool poolx_late_yields(bool is_stream, int32_t q, size_t p) { return !is_stream && q >= 0 && (size_t) q > p; }
 // the tier of a cached expert's block for the entry at pass position p, -1 when the entry may not take it. q: the position of the layer (or shadow) holding it;
 // done: the card's entries queued; up_now: streamed in this pass; mix_home: a mix home's (its shadow left those out); cheap: poolx_ring_cheap
-static inline int poolx_ring_tier(size_t q, size_t done, size_t p, bool up_now, bool mix_home, bool cheap) {
+// spare: the entry's own layer holds it, but for another chunk of the layer: this entry's kernels do not read it (GLM 5.3 on 8 GB, 2026-12-23: a layer in 2 chunks
+// of 144 experts, 155 blocks for them, the layer's cached experts of the other chunk kept theirs, the server aborted). Taken last, like a layer's still to come
+static inline int poolx_ring_tier(size_t q, size_t done, size_t p, bool up_now, bool mix_home, bool cheap, bool spare = false) {
     if (q < done) { return q + 1 == done ? 8 : up_now ? 2 : 3; }
-    if (q > p && !mix_home) { return cheap ? -1 : 4; }
+    if ((q > p || spare) && !mix_home) { return cheap ? -1 : 4; }
     return -1;   // uploaded for in this pass and not queued yet, or the entry's own
 }
 // The parts a cached expert's victim rank is built from, shared by the decode cache's prompt misses (prompt_victim_rank) and the staging=0 ring (cs_plan), each
@@ -277,14 +279,18 @@ template <class S> static int32_t poolx_lend_blocks(const S & sg, size_t need_b)
 // (a graph planned for the old size still fits). 0: the area would take more than half of what the pool lends (the target's graphs and the KV need the rest).
 // Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
 // fixed: the draft's weights at the area's start (llama_moe_cache_draft_fixed_fork). They were beside the pool before, so the half counts what is left without them.
+static inline size_t poolx_draft_most(size_t lendable, size_t fixed) { return fixed < lendable ? fixed + (lendable - fixed) / 2 : 0; }   // the biggest area
 template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable, size_t fixed = 0) {
     if (need == 0) { return ap.draft_c; }
     const size_t c = std::max(ap.draft_c, poolx_lend_round(ap, need));
-    return fixed < lendable && c <= fixed + (lendable - fixed) / 2 ? c : 0;
+    return c <= poolx_draft_most(lendable, fixed) ? c : 0;
 }
 // what a draft's area holds: for every shape the draft runs, the graph and the CUDA scratch behind it. The biggest graph and the biggest scratch belong to different shapes:
 // NemoChonk Nano, 2026-12-22: 3.3 + 1.7 MiB at 1 row, 2.0 + 5.5 at 4; an area of the graphs alone (4.8) sent the scratch to CUDA's own memory: out of it, HTTP 500
 static inline size_t poolx_draft_need(size_t have, size_t graph, size_t scratch) { return std::max(have, (graph + 255) / 256 * 256 + scratch); }
+// the share of a refused draft pass that does fit: `front` of the area is taken (weights, the target's rows), the pass wants `want` bytes behind it. GLM 5.3 with half of its
+// draft on 8 GB (2026-12-23): 868 MiB wanted, 550 left: the catch-up of 2048 rows was given up and the draft never saw the prompt
+static inline double poolx_draft_share(size_t most, size_t front, size_t want) { return want == 0 || most <= front ? 0.0 : std::min(1.0, (double) (most - front) / (double) want); }
 // where the lend ends once the draft's area is c: the target's last graph keeps its length and moves behind the area. want_b is the old end, the old area in it:
 // c + want_b counted that area twice, and with 7.5 GB of weights in it a card with room was refused (NemoChonk Flash on one card, 2026-12-21)
 template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) { return c + (ap.want_b > ap.draft_c ? ap.want_b - ap.draft_c : 0); }

@@ -1,5 +1,6 @@
 // The predictor's ordered fetch list (src/llama-moe-fetchlist-fork.h): rank order, vote order, one entry per expert, cached entries dropped, the budget cut.
 // CPU only, no model.
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-moe-fetchlist-fork.h"
 
 #include <cassert>

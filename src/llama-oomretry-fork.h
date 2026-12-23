@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cstdint>
 // fork: after a CUDA out-of-memory inside a decode call, is the call taken back and run again (llama_context::decode)?
 //   inst        the error carries no byte count: not an allocation the pool could not make, but a CUDA graph that could not be instantiated or CUDA's own memory
 //   own         ... CUDA's own memory (a kernel loaded on its first use, cuBLAS, a CUDA graph): fit < 0
@@ -17,4 +19,11 @@ static inline bool oom_shrinks_pass_fork(bool own, bool room, bool guard, bool s
 static inline bool oom_take_back_fork(bool inst, bool own, bool room, bool shrink, bool guard, bool splittable) {
     if (!inst) { return splittable; }
     return !own || room || shrink || guard;
+}
+// The tokens a pass may have under the ceiling tc (tokens x cells). The failure counted the call's last position + 1 as its cells, so the same is counted here: a draft that
+// takes only the prompt's last rows holds fewer cells than that. GLM 5.3's draft on 8 GB, 2048 rows up to position 3181: the ceiling 4798687 allowed 2343 tokens at the
+// 2048 cells it held, the same pass ran out of memory nine times (2026-12-23). cells_held: before the call; granule: the smallest pass
+static inline uint64_t oom_pass_cells_fork(uint64_t cells_held, uint64_t n_tokens, int64_t last_pos) { return std::max(cells_held + n_tokens, (uint64_t) (std::max<int64_t>(last_pos, -1) + 1)); }
+static inline uint32_t oom_pass_cap_fork(uint64_t tc, uint64_t cells, uint32_t granule, uint32_t lim) {
+    return (uint32_t) std::min<uint64_t>(lim, std::max<uint64_t>(granule, tc / std::max<uint64_t>(1, cells) / granule * granule));
 }

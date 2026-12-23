@@ -1547,6 +1547,7 @@ struct llama_model::impl {
 
     // contexts where the model tensors metadata is stored as well as the corresponding buffers:
     std::vector<std::pair<ggml_context_ptr, std::vector<ggml_backend_buffer_ptr>>> ctxs_bufs;
+    std::map<ggml_backend_buffer_t, ggml_backend_dev_t> ram_first;   // fork: a draft's weights read into host memory because their card had no room, and that card
 
     // bytes of the tensors that are read on demand from the mapped file
     size_t lazy_size = 0;
@@ -2501,6 +2502,19 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 #if defined(__linux__)
                 if (host_cache) { host_cache(0, nullptr); }
 #endif
+                // fork: a draft bigger than what the card has left ended the server (GLM 5.3's 4.4 GB draft on 8 GB, 2026-12-23), though its weights leave the card
+                // for host memory anyway before the target's pool takes them (llama_model_dev_weights_out_fork): read there at once
+                const char * dl = llama_moe_get_opt("draft-loading");
+                ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
+                if (buf == nullptr && dl && atoi(dl) != 0 && dev && !ggml_backend_buft_is_host(buft)) {
+                    ggml_backend_buffer_type_t hb = ggml_backend_dev_host_buffer_type(dev);
+                    buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, hb ? hb : ggml_backend_cpu_buffer_type());
+                    if (buf) {
+                        pimpl->ram_first[buf] = dev;
+                        LLAMA_LOG_WARN("%s: %s has no room for the draft's weights as a whole (%.1f MiB): read into host memory until the pool places them\n", __func__,
+                                ggml_backend_dev_name(dev), ggml_backend_buffer_get_size(buf) / 1048576.0);
+                    }
+                }
             }
             if (buf == nullptr) {
                 throw std::runtime_error(format("unable to allocate %s buffer", ggml_backend_buft_name(buft)));
@@ -2853,7 +2867,12 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
             return false;
         };
 
+        // fork: a file with only the MTP layers keeps its target's lists: the weights it leaves out are the target's, and so are their rotations (draft_borrow_fork)
+        const bool head = ml.load_mtp && !ml.get_weight("token_embd.weight");
+        hdmd.tied_output = hdmd.tied_output && !head;
+
         for (const auto & weight_name : weight_names) {
+            if (head && !ml.get_weight(weight_name.c_str())) { continue; }
             if (!is_foldable_weight(weight_name)) {
                 throw std::runtime_error(format(
                     "prism.hadamard: weight '%s' is not on a verified Hadamard-aware matmul path", weight_name.c_str()));
@@ -2867,6 +2886,7 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
         std::vector<std::string> inverse_names;
         ml.get_arr(LLM_KV_PRISM_HADAMARD_INVERSE_WEIGHT_NAMES, inverse_names, false);
         for (const auto & name : inverse_names) {
+            if (head && !ml.get_weight(name.c_str())) { continue; }
             // the graph applies the inverse only after the token-embedding lookup, other latent tables stay rotated
             if (name != "token_embd.weight") {
                 throw std::runtime_error(format(
@@ -3060,6 +3080,18 @@ void llama_model_base::load_tensors_hadamard() {
 }
 
 ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+    // fork: a file with only the MTP layers may leave out the embeddings and the output layer, on every architecture: the draft reads its target's
+    // (llama_context, draft_borrow_fork). Loaded for anything but a draft it still fails here
+    if (tn.bid == -1 && (tn.tensor == LLM_TENSOR_TOKEN_EMBD || tn.tensor == LLM_TENSOR_OUTPUT) && ml.load_mtp && ml.get_tensor_meta(tn.str().c_str()) == nullptr) {
+        const auto nf = nextn_flags(ml);
+        if (nf.trunk != 0 && nf.mtp == 0) {
+            LLAMA_LOG_WARN("%s: this MTP file has no %s: the draft reads its target's\n", __func__, tn.str().c_str());
+            return nullptr;
+        }
+        if (nf.trunk != 0) {   // e.g. ERNIE 5.5 heads with nextn.feature_proj: another kind of drafter
+            throw std::runtime_error(format("this file has no main layers, and its draft layer is of a kind that is not supported here (no blk.%d.nextn.eh_proj)", (int) hparams.n_layer()));
+        }
+    }
     const buft_list_t * buft_list_layer = nullptr;
     if (tn.bid != -1) {
         // blocks that are not model layers (e.g. the blocks of a head) go with the output
@@ -3197,8 +3229,10 @@ void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<lla
     const bool   check = co && atoi(co) != 0;
     int n_cmp = 0, n_bad = 0;
     for (auto & [ctx, bufs] : model.pimpl->ctxs_bufs) {
-        if (bufs.empty() || ggml_backend_buffer_is_host(bufs[0].get())) { continue; }
-        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bufs[0].get()));
+        const auto rf = bufs.empty() ? model.pimpl->ram_first.end() : model.pimpl->ram_first.find(bufs[0].get());
+        const bool ram = rf != model.pimpl->ram_first.end();
+        if (bufs.empty() || (!ram && ggml_backend_buffer_is_host(bufs[0].get()))) { continue; }
+        ggml_backend_dev_t dev = ram ? rf->second : ggml_backend_buft_get_device(ggml_backend_buffer_get_type(bufs[0].get()));
         if (!dev || (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_IGPU)) { continue; }
         bool views = false;   // a view keeps its own pointer into the buffer: such a context stays where it is
         for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t; t = ggml_get_next_tensor(ctx.get(), t)) { views = views || t->view_src; }
@@ -3218,6 +3252,7 @@ void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<lla
             out.push_back(std::move(w));
         }
         for (auto & w : out) { if (w.dev == dev) { w.t->buffer = nullptr; w.t->data = nullptr; } }
+        if (ram) { model.pimpl->ram_first.erase(rf); }
         bufs.clear();
     }
     if (check) { LLAMA_LOG_WARN("draft weights check: before: %d of %zu weights compared with the file, %d differ\n", n_cmp, out.size(), n_bad); }

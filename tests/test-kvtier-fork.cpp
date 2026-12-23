@@ -452,6 +452,29 @@ static void test_keep_cases() {
         kvx_ring_weights(none, 18642, 4096, wi, wo);
         report("empty ring: the request's prompt and max_tokens", kvx_ring_answer(none, 4096) == 4096 && std::abs(wi - 18642.0 / 22738.0) < 1e-12);
     }
+    {   // --prefer
+        kvx_prefer p;
+        std::string bad;
+        report("prefer: speed,output parses", kvx_prefer_parse("speed,output", p) && p.set && p.speed && p.out && !p.in && !p.quality);
+        report("prefer: Quality+Input parses", kvx_prefer_parse("Quality+Input", p) && p.quality && p.in);
+        report("prefer: empty is unset", kvx_prefer_parse("", p) && !p.set);
+        report("prefer: an unknown word is refused and named", !kvx_prefer_parse("speed,fast", p, &bad) && bad == "fast" && !p.set);
+        report("prefer: speed and quality together are refused", !kvx_prefer_parse("speed,quality", p, &bad));
+        kvx_prefer_parse("quality", p);
+        const std::vector<int> all = { 0, 1, 2, 3 }, q = kvx_prefer_allowed(p, all);
+        report("quality allows f16 and q8_0 only", q == std::vector<int>({ 0, 1 }));
+        report("quality keeps f16 where W10 would take q8_0", kvx_keep_prefer(p, 0, true, 3117, 2837, 2613, 365) == 0);
+        kvx_prefer_parse("speed", p);
+        report("speed allows every tier", kvx_prefer_allowed(p, all) == all);
+        // the same request priced by its parts: f16 cheaper in the prompt, q8_0 in the answer
+        kvx_prefer_parse("input", p);
+        const int pin = kvx_keep_prefer(p, 0, true, 50, 2800, 140, 360);
+        kvx_prefer_parse("output", p);
+        const int pout = kvx_keep_prefer(p, 0, true, 50, 2800, 140, 360);
+        kvx_prefer_parse("", p);
+        const int pnone = kvx_keep_prefer(p, 0, true, 50, 2800, 140, 360);
+        report("input: f16, output: q8_0, unset: the whole request (q8_0)", pin == 0 && pout == 1 && pnone == 1);
+    }
     report("q8_0 not holding the request: f16 stays", kvx_keep_by_time(0, false, 1e9, 0.0) == 0);
     report("a quant tier is never moved", kvx_keep_by_time(1, true, 0.0, 1e9) == 1 && kvx_keep_by_time(2, true, 0.0, 1e9) == 2);
 }

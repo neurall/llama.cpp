@@ -1,3 +1,4 @@
+#undef NDEBUG   // a release build keeps the asserts
 #include "ggml-pheap-fork.h"
 #include <cassert>
 #include <cstdio>

@@ -24,6 +24,7 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "fit.h"
 #include "llama.h"
 #include "llama-fork-hooks.h"
+#include "../../src/llama-kvtier-fork.h"     // --prefer (kvx_prefer_parse)
 #include "../../src/llama-passplan-fork.h"   // ppx_cut_last: the checkpoint cut (pure, tests/test-pass-fork.cpp)
 #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
 #include "log.h"
@@ -403,6 +404,12 @@ struct spec_round_time_fork {
 };
 static spec_round_time_fork g_spec_rt;
 
+// fork: every copy of the text is weighed by its match length, against the model draft where there is one (--moe spec-arbiter, set by common_spec_copies_fork)
+static bool spec_arbiter_on() {
+    static const bool on = [] { const char * o = llama_moe_get_opt("spec-arbiter"); return o && atoi(o) > 0; }();
+    return on;
+}
+
 struct server_slot {
     int id;
 
@@ -460,6 +467,40 @@ struct server_slot {
     mutable spec_trigram_fork spec_tri{0.17};
     mutable size_t spec_tri_fed = 0;
     mutable bool spec_tri_was = false;
+    // fork: --moe spec-repeat=1: a model draft's length follows the repeated triplets of the text (spec_repeat_fork) instead of the measured window
+    mutable spec_repeat_fork spec_rep;
+    mutable size_t spec_rep_fed = 0;
+    static bool spec_repeat_on() { static const bool v = llama_moe_get_opt("spec-repeat") && atoi(llama_moe_get_opt("spec-repeat")) > 0; return v; }
+    // --moe spec-repeat-reps=N (repeats for one more draft), -decay=F, -window=N, -min=N (drafts on text without repeats)
+    static spec_repeat_fork repeat_make(int d_max) {   // d_max: the longest draft this model offers; a higher level would only delay the fall
+        auto num = [](const char * k, double d) { const char * o = llama_moe_get_opt(k); return o ? atof(o) : d; };
+        return spec_repeat_fork((int) num("spec-repeat-window", 8192), num("spec-repeat-decay", 0.97), d_max, num("spec-repeat-reps", 8.0), (int) num("spec-repeat-min", 0));
+    }
+    // --moe spec-hitrate=1: the draft's own recent hit rate is the signal instead (spec_hitrate_fork; spec-hitrate-decay=F, -min=N)
+    static bool spec_hitrate_on() { static const bool v = llama_moe_get_opt("spec-hitrate") && atoi(llama_moe_get_opt("spec-hitrate")) > 0; return v; }
+    static spec_hitrate_fork hitrate_make(int d_max) {
+        auto num = [](const char * k, double d) { const char * o = llama_moe_get_opt(k); return o ? atof(o) : d; };
+        return spec_hitrate_fork(num("spec-hitrate-decay", 0.95), 0.2, d_max, (int) num("spec-hitrate-min", 0));
+    }
+    mutable spec_hitrate_fork spec_hit;
+    mutable spec_trigram_fork spec_hit_tri{0.17, 1};   // window 1: did the triplet before the last token guess it?
+    mutable int spec_offered = 0;                          // drafts verified in the round that just ended
+    static bool spec_signal_on() { return spec_repeat_on() || spec_hitrate_on(); }
+    int signal_depth() const {
+        const size_t n = prompt.tokens.size(), was = std::min(spec_rep_fed, n);
+        if (spec_hitrate_on() && was > 0 && n > was && spec_offered > 0) { spec_hit.round(spec_offered, std::min((int) (n - was) - 1, spec_offered)); }
+        for (spec_rep_fed = was; spec_rep_fed < n; ++spec_rep_fed) {
+            const llama_token t = prompt.tokens[spec_rep_fed];
+            if (spec_repeat_on()) { spec_rep.push(t); continue; }
+            if (was == 0) { spec_hit_tri.history(t); continue; }
+            spec_hit_tri.gen(t);
+            if (spec_offered == 0) { spec_hit.guess(spec_hit_tri.rate() > 0.5); }
+        }
+        if (spec_repeat_on()) { return spec_rep.depth(); }
+        double ms[spec_window_fork::T_MAX + 1] = {};
+        for (int k = 0; k < spec_window_fork::T_MAX; ++k) { ms[k] = std::max(0.0, spec_win_mtp.cost_est(k + 1)); }
+        return spec_hit.depth(ms);
+    }
     mutable spec_src_track spec_src;   // fork: the drafting source by generated token position (common/spec-auto-fork.h), logged at changes and at the end
     // feeds the tokens added since the last call (generated ones are scored) and returns the gate; logs each change
     bool lookup_live() const {
@@ -842,7 +883,7 @@ struct server_slot {
         }
         // fork: only lookup drafters and their gate is closed: a plain decode round, the spec path's own cost is not paid
         { int common_speculative_lookup_kind_fork(const common_speculative * spec);
-          if (common_speculative_lookup_kind_fork(spec) == 1 && !lookup_live()) { return 0; } }
+          if (common_speculative_lookup_kind_fork(spec) == 1 && !spec_arbiter_on() && !lookup_live()) { return 0; } }
 
         // determine the max draft that fits the current slot state
         // note: slot.prompt is not yet expanded with the `id` token sampled above
@@ -868,6 +909,11 @@ struct server_slot {
             n_draft_max = std::min(n_draft_max, common_speculative_n_max(spec));
         } else if (spec) {
             n_draft_max = std::min(n_draft_max, spec_depth(stats.n_gen, common_speculative_n_max(spec)));
+        }
+
+        if (spec && ctx_dft && spec_signal_on()) {
+            n_draft_max = std::min(n_draft_max, signal_depth());
+            spec_offered = 0; spec_win_mtp.ran(0);   // until this round has verified drafts
         }
 
         SLT_DBG(*this, "max possible draft: %d\n", n_draft_max);
@@ -1123,6 +1169,13 @@ struct server_slot {
         const int32_t n_draft_verif_steps = stats.n_draft_verif_steps;
 
         if (n_draft_total > 0) {
+            if (spec_round_time_fork::on()) {   // dev (--moe spec-log=1): the text's tokens beside the rounds' accepted counts, for a replay of draft length rules
+                std::string ids;
+                for (size_t i = 0; i < prompt.tokens.size(); ++i) {
+                    ids += " " + std::to_string(prompt.tokens[i]);
+                    if (i % 512 == 511 || i + 1 == prompt.tokens.size()) { SLT_INF(*this, "spec trace tokens:%s\n", ids.c_str()); ids.clear(); }
+                }
+            }
             const float  draft_ratio  = (float) n_draft_accepted / n_draft_total;
             const double mean_acc_len = n_draft_verif_steps > 0 ? 1.0 + (double) n_draft_accepted / (double) n_draft_verif_steps : 1.0;
 
@@ -1660,6 +1713,11 @@ private:
 
         { void common_spec_auto_pick_fork(common_params &); if (!is_resume) { common_spec_auto_pick_fork(params); } }   // fork: drafts beside the model, measured pick
         common_spec_auto(params); // may skip drafting where it would be slower
+        { void common_spec_copies_fork(common_params &); if (!is_resume) { common_spec_copies_fork(params); } }
+        {   // the draft's own section for its hot map (src/llama-context.cpp draft_exps_split): its file, whatever model it drafts for
+            const std::string & p = params.speculative.draft.mparams.path;
+            llama_moe_set_opt("draft-file", p.substr(p.find_last_of("/\\") + 1).c_str());
+        }   // fork: copies of the text in front of any drafter
         params_base = params;
         const auto output_limits = server_output_limits(params_base);
         params_base.n_outputs_max = output_limits.total;
@@ -1679,8 +1737,12 @@ private:
         }
         // fork: no draft model and no mmproj: only this model's attention runs, so CUDA's tail area of the expert pool holds the flash-attention instances of its
         // head sizes and KV types only, not all of the build's (1982 of 2068 MiB on a 3090: Qwen3.8 14k ran 5 passes where 2 fit, 2026-12-11)
-        if (!has_mmproj && !has_draft && llama_moe_get_opt("fa-set") == nullptr) {
-            llama_moe_set_opt("fa-set", "model");
+        // A draft model's attention is counted beside it ("draft"), its KV types being f16 (each K/V type is a kernel of its own; another one keeps the room for all):
+        // GLM 5.3 on 8 GB kept 794 MiB a card for every instance where its set takes 522, and the first prompt ran two passes where one fits (2026-12-23)
+        const auto & sdft = params.speculative.draft;
+        const bool draft_f16 = sdft.cache_type_k == GGML_TYPE_F16 && sdft.cache_type_v == GGML_TYPE_F16;
+        if (!has_mmproj && (!has_draft || draft_f16) && llama_moe_get_opt("fa-set") == nullptr) {
+            llama_moe_set_opt("fa-set", has_draft ? "draft" : "model");
         }
 
         if (callback_state) {
@@ -1986,12 +2048,14 @@ private:
                     void common_speculative_set_lookup_gate_fork(bool (*f)(void *, llama_seq_id), void * ud);
                     common_speculative_set_lookup_gate_fork([](void * ud, llama_seq_id seq) -> bool {
                         auto * self = (server_context_impl *) ud;
-                        return seq < 0 || (size_t) seq >= self->slots.size() || self->slots[seq].lookup_live();
+                        const bool arbiter = spec_arbiter_on();
+                        // the arbiter weighs every proposal by its match: the gate over the last 100 tokens only opened late
+                        return arbiter || seq < 0 || (size_t) seq >= self->slots.size() || self->slots[seq].lookup_live();
                     }, this);
                 }   // fork: the target park runs only beside a speculative decoder (llama-park-fork.h, bug-log 24/32)
                 // fork: --moe spec-arbiter=1: a lookup proposal is kept only when its window is expected to give at least the model draft's tokens per
                 // time (spec_keep_lookup_fork); else the model drafts this round. Off: the first source with a proposal ends the round's drafting
-                if (spec && [] { const char * o = llama_moe_get_opt("spec-arbiter"); return o && atoi(o) > 0; }()) {
+                if (spec && spec_arbiter_on()) {
                     void common_speculative_set_keep_fork(bool (*f)(void *, llama_seq_id, int, int), void * ud);
                     common_speculative_set_keep_fork([](void * ud, llama_seq_id seq, int n_prop, int match) -> bool {
                         auto * self = (server_context_impl *) ud;
@@ -1999,7 +2063,10 @@ private:
                         server_slot & slot = self->slots[seq];
                         if (!slot.spec_window_on()) { return true; }
                         const int n_max = common_speculative_get_draft_params(self->spec.get(), seq).n_max;
+                        slot.spec_win.beside = &slot.spec_win_mtp;
+                        slot.spec_win_mtp.n_conf = 0;   // the confidences of the last round's drafts say nothing about this one
                         const bool keep = spec_keep_lookup_fork(slot.spec_win.rate(n_prop, match), slot.spec_win_mtp.rate(n_max));
+                        if (!keep) { slot.spec_win.dropped(); }
                         slot.spec_arb[keep ? 1 : 0]++;
                         return keep;
                     }, this);
@@ -2013,7 +2080,7 @@ private:
             }
         }
 
-        if (ctx_dft) {
+        if (ctx_dft && spec) {   // fork: a draft whose setup failed is dropped below; its probe decode threw and ended the server
             ctx_dft_seq_rm_type = common_context_can_seq_rm(ctx_dft);
         }
 
@@ -4267,24 +4334,127 @@ private:
         double llama_draft_price_ms_fork(size_t * bytes);   // src/llama-context.cpp
         size_t bytes = 0;
         const double price = llama_draft_price_ms_fork(&bytes);   // ms a round the experts would save in the draft's VRAM
+        int64_t common_speculative_prompt_us_fork();   // common/speculative.cpp
+        double prompt_us = (double) common_speculative_prompt_us_fork();
+        const double draft_us = prompt_us, prompts_us = (double) metrics.prompt.time;
+        kvx_prefer pref;   // --prefer input | output
+        { const char * e = llama_moe_get_opt("prefer"); if (e) { kvx_prefer_parse(e, pref); } }
+        const bool slow_prompts = spec_prefer_drops_fork(pref.in, pref.out, prompt_us, prompts_us);
         const server_slot * lost = nullptr;
+        // a draft the pool has no room for would run on the CPU, its graphs beside the pool: GLM 5.3 on 8 GB made 8.1 o/s with it, 8.7 without, and the next prompt
+        // found no VRAM for its graph (2026-12-23). It goes before it runs, if every slot is idle
+        bool llama_draft_no_room_fork();   // src/llama-context.cpp
+        const bool no_room = llama_draft_no_room_fork();
         for (const auto & slot : slots) {
             if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
+            if (no_room || slow_prompts) { lost = &slot; continue; }
             const auto & sw = slot.spec_win_mtp;
-            const int p = sw.pays(price * 1e3);
+            // measured times only: the price of the experts its VRAM keeps off the cards is a forecast (GLM 5.3 on 8 GB, 2026-12-23: 92.7 ms a token promised without
+            // the draft, 94.9 with it, so it went; the next answer took 110). It is said below, it does not decide
+            const int p = sw.pays(0.0, prompt_us);
             static double said = -1.0;   // the idle loop asks again and again: said once per state of the measurement
             if (sw.cw[1] > 1e-9 && sw.cost[1] + sw.cost[2] != said) {
                 said = sw.cost[1] + sw.cost[2];
-                SRV_WRN("draft check: a round without drafts %.1f ms, %.1f ms of it the draft's own call, %.1f ms for the experts its %.2f GiB keep off the cards: %.1f ms once it is gone: the draft %s\n",
-                        sw.cost[1] / sw.cw[1] / 1e3, sw.own_us() / 1e3, price, bytes / 1073741824.0, sw.base_us(price * 1e3) / 1e3, p > 0 ? "pays" : p < 0 ? "does not pay" : "is not judged yet");
+                SRV_WRN("draft check: a round without drafts %.1f ms, %.1f ms of it the draft's own call, %.1f ms for the experts its %.2f GiB keep off the cards: %.1f ms once it is gone; with it %.1f ms a token over %d rounds, and %.0f ms of the prompts over %.0f tokens: the draft %s\n",
+                        sw.cost[1] / sw.cw[1] / 1e3, sw.own_us() / 1e3, price, bytes / 1073741824.0, sw.base_us(price * 1e3) / 1e3, sw.on_us / std::max(1.0, sw.on_tok) / 1e3, sw.on_n, prompt_us / 1e3, sw.all_tok, p > 0 ? "pays" : p < 0 ? "does not pay" : "is not judged yet");
             }
             if (p > 0) { return; }
             if (p < 0) { lost = &slot; }
         }
         if (!lost) { return; }
         const auto & w = lost->spec_win_mtp;
-        SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
+        if (no_room) { SRV_WRN("%s", "DECISION draft_unload: the pool has no room for the draft's weights: unloaded, the answers run without it\n"); }
+        else if (slow_prompts) {
+            SRV_WRN("DECISION draft_unload: --prefer input: the draft took %.0f ms of the prompts' %.0f ms: unloaded, the answers go on with copies only (--prefer output keeps it)\n", draft_us / 1e3, prompts_us / 1e3);
+        }
+        else SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
                 w.cost[1] / w.cw[1] / 1e3, price, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
+        spec_drop_fork();
+    }
+    // The model draft against no draft, once at every start (user 2026-12-23: "in preheat once on server start", so no request pays for the choice; not stored, the
+    // hardware changes). A fixed text of prose and code is fed, so the experts change as in an answer: single tokens with the draft's weights out of the pool, then
+    // rounds of 2..4 rows with the draft's own calls. The text's own tokens are the "accepted" ones, the verdict assumes 80% (spec_start_pays_fork). The check on real
+    // answers (spec_unload_fork) stays. --moe draft-start-check=0: off
+    void spec_start_check_fork() {
+        const char * o = llama_moe_get_opt("draft-start-check");
+        bool llama_draft_no_room_fork();   // src/llama-context.cpp
+        if ((o && atoi(o) == 0) || !spec_unload_can_fork() || slots.empty() || llama_draft_no_room_fork() ||
+            ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO || ctx_dft_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_PART) { return; }
+        static const char * text =
+            "The harbour was quiet when the last ferry came in. Two men carried a wooden crate up the steps, and nobody asked them what was inside. "
+            "Later that week the newspaper wrote about a storm which had never reached the coast, and the old captain laughed at every line of it.\n\n"
+            "```python\ndef merge_ranges(ranges):\n    result = []\n    for start, end in sorted(ranges):\n        if result and start <= result[-1][1]:\n"
+            "            result[-1][1] = max(result[-1][1], end)\n        else:\n            result.append([start, end])\n    return result\n```\n";
+        const llama_tokens toks = common_tokenize(ctx_tgt, text, true, false);
+        const int n_head = 16;
+        if ((int) toks.size() < n_head + 64 || n_ctx_slot() < (int) toks.size() + 8) { return; }
+        const int64_t t_all = ggml_time_us();
+        auto clear = [&]() {
+            llama_synchronize(ctx_tgt); llama_synchronize(ctx_dft);
+            llama_memory_clear(llama_get_memory(ctx_tgt), true);
+            llama_memory_clear(llama_get_memory(ctx_dft), true);
+        };
+        common_batch b(ctx_tgt);
+        int pos = 0;
+        auto feed = [&](int n, bool draft, bool round = true) {   // the text's next n tokens; the opening asks for its last output only, like a prompt: the context has room for one draft round's
+            b.clear();
+            for (int i = 0; i < n; ++i, ++pos) { b.add(toks[pos], pos, 0, round || i == n - 1); }
+            if (llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, b.get()) != 0) { return false; }
+            llama_synchronize(ctx_tgt);
+            return !draft || common_speculative_process(spec.get(), b);
+        };
+        auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
+        bool llama_draft_out_fork(llama_context * tgt);   // src/llama-context.cpp
+        const bool out = llama_draft_out_fork(ctx_tgt);
+        std::vector<double> one;
+        bool ok = feed(n_head, false, false);
+        for (int i = 0; ok && i < 24; ++i) {   // the first 4 meet the freed room empty
+            const int64_t t0 = ggml_time_us();
+            ok = feed(1, false);
+            if (i >= 4) { one.push_back((ggml_time_us() - t0) / 1e3); }
+            if (one.size() >= 6 && ggml_time_us() - t_all > 2500000) { break; }
+        }
+        const double base = median(one);
+        double t[3] = { 0, 0, 0 };
+        const int n_sizes = std::min(3, (int) params_base.speculative.draft.n_max);
+        const int reps    = base > 150.0 ? 3 : 5;   // of a size, its first round (a new graph) left out
+        clear();
+        pos = 0;
+        llama_tokens before(toks.begin(), toks.begin() + n_head), got;
+        if (ok) {
+            common_speculative_begin(spec.get(), 0, before);
+            ok = feed(n_head, true, false);
+        }
+        for (int k = 1; ok && k <= n_sizes; ++k) {
+            std::vector<double> r;
+            for (int i = 0; ok && i < reps && pos + k + 1 < (int) toks.size(); ++i) {
+                const int64_t t0 = ggml_time_us();
+                got.clear();
+                before.assign(toks.begin(), toks.begin() + pos);
+                auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+                dp = {};
+                dp.drafting = true; dp.n_max = k; dp.n_max_model = k; dp.pos0 = pos; dp.id_last = toks[pos]; dp.prompt = &before; dp.result = &got;
+                common_speculative_draft(spec.get());
+                dp.drafting = false;
+                llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, pos, -1);
+                ok = feed(k + 1, true);
+                if (ok && !got.empty()) { common_speculative_accept(spec.get(), 0, (uint16_t) std::min(k, (int) got.size())); }
+                if (i > 0) { r.push_back((ggml_time_us() - t0) / 1e3); }
+            }
+            t[k - 1] = median(r);
+        }
+        got.clear();
+        common_speculative_get_draft_params(spec.get(), 0) = {};
+        clear();
+        llama_perf_context_reset(ctx_tgt);
+        llama_perf_context_reset(ctx_dft);
+        if (!ok || base <= 0.0 || t[0] <= 0.0) { SRV_WRN("%s", "draft start check: a call failed, the answers decide\n"); return; }
+        const bool pays = spec_start_pays_fork(base, t, n_sizes);
+        SRV_WRN("DECISION draft_start: a token without the draft %.1f ms%s; rounds of 2, 3, 4 rows with it %.1f, %.1f, %.1f ms: at 80%% accepted the draft %s (%.1f s)\n",
+                base, out ? "" : " (its weights still on the card)", t[0], t[1], t[2], pays ? "pays, kept" : "does not pay, unloaded before the first request", (ggml_time_us() - t_all) / 1e6);
+        if (!pays) { spec_drop_fork(); }
+    }
+    void spec_drop_fork() {
         const int64_t t0 = ggml_time_us();
         llama_synchronize(ctx_tgt);
         llama_synchronize(ctx_dft);
@@ -4714,7 +4884,7 @@ private:
 
                         const bool spec_reject = slot.use_spec_rejection();
 
-                        const int n_max_model = slot.spec_window_on() && slot.ctx_dft ? slot.spec_win_mtp.best(n_draft_max) : -1;
+                        const int n_max_model = slot.spec_window_on() && slot.ctx_dft && !slot.spec_signal_on() ? slot.spec_win_mtp.best(n_draft_max) : -1;
                         if (slot.spec_win_mtp.why[0]) { SLT_INF(slot, "%s (model draft, before drafting)\n", slot.spec_win_mtp.why); slot.spec_win_mtp.why[0] = 0; }
                         common_speculative_get_draft_params(spec.get(), slot.id) = {
                             /* .drafting = */ true,
@@ -4757,7 +4927,11 @@ private:
                 const int by = common_speculative_get_draft_params(spec.get(), slot.id).drafted_by;
                 const bool lookup = by < 0 || by == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K ||
                                     by == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V || by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || by == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+                // nobody drafted: a 1-row round for the model draft's window too. best() holds that draft back until such a round is timed, and the time went to the lookup's
+                // window only: the draft stayed off for the rest of the answer (GLM 5.3, 2026-12-23: from token 12 of 1024 on)
+                if (by < 0 && slot.ctx_dft) { slot.spec_win_mtp.ran(0); }
                 auto & win = lookup ? slot.spec_win : slot.spec_win_mtp;
+                slot.spec_win.beside = spec_arbiter_on() ? &slot.spec_win_mtp : nullptr;   // without a model draft that window stays unmeasured: the copy's own times count
                 int common_speculative_last_match_fork(llama_seq_id seq_id);
                 const int match = by == COMMON_SPECULATIVE_TYPE_NGRAM_MOD ? common_speculative_last_match_fork(slot.id) : 0;   // 0: the drafter does not say
                 if (!lookup) {   // fork: the model draft's own confidence of each drafted token: the window is weighed with this round's drafts (spec_window_fork::conf)
@@ -4765,7 +4939,9 @@ private:
                     const auto & cf = common_speculative_last_conf_fork(slot.id);
                     win.set_conf(cf.data(), (int) std::min(cf.size(), draft.size()));
                 }
-                const size_t j = (size_t) win.pick((int) draft.size(), match);
+                const bool signal = !lookup && slot.spec_signal_on();
+                const size_t j = signal ? draft.size() : (size_t) win.pick((int) draft.size(), match);
+                if (signal) { win.ran((int) j); slot.spec_offered = (int) j; }
                 if (win.why[0]) { SLT_INF(slot, "%s (%s)\n", win.why, lookup ? "lookup" : "model draft"); win.why[0] = 0; }
                 if (draft.size() > j) { draft.resize(j); }
                 if (slot.spec_draft_q.size() > j) { slot.spec_draft_q.resize(j); }
@@ -5458,6 +5634,12 @@ private:
                     // at an empty KV: the call it cut off no longer fit one pass once the KV had grown and ran as two (Qwen3.8 --moe staging=0, 13.7k tokens:
                     // calls of 8312 + 5408 ran as 5408 + 2904 + 2720 + 2688 tokens, four passes where three fit; every pass uploads all experts again).
                     // Planned once per call from the tokens left, so a cap that moved after the first call's graphs still gives equal passes. 0: no plan.
+                    if (spec) {   // the draft's weights leave the pool for a prompt that needs more than one pass beside them: before the passes are planned
+                        void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_t n_total, int32_t n_ubatch);   // src/llama-context.cpp
+                        const int n_total = slot.task->n_tokens();
+                        llama_draft_lend_fork(ctx_tgt, n_total - slot.prompt.n_tokens() - (do_checkpoint ? 4 : 0), n_total, n_ubatch);
+                        n_ubatch = llama_n_ubatch(ctx_tgt);   // more while the draft's weights are out
+                    }
                     int n_pass_plan = 0;
                     if (do_checkpoint) {
                         const int n_total = slot.task->n_tokens(), n_left = n_total - slot.prompt.n_tokens() - 4;
@@ -6009,6 +6191,11 @@ private:
                     for (size_t i = 0; i < slot.prompt.tokens.size(); ++i) { slot.spec_tri.history(slot.prompt.tokens[i]); }
                     slot.spec_tri_fed = slot.prompt.tokens.size();
                     slot.spec_tri_was = false;
+                    slot.spec_rep = server_slot::repeat_make(common_speculative_n_max(spec.get()));   // the prompt's tokens are fed at the first round
+                    slot.spec_hit     = server_slot::hitrate_make(common_speculative_n_max(spec.get()));
+                    slot.spec_hit_tri = spec_trigram_fork(0.17, 1);
+                    slot.spec_rep_fed = 0;
+                    slot.spec_offered = 0;
                 }
             } else if (slot.state != SLOT_STATE_GENERATING) {
                 return;
@@ -6393,6 +6580,8 @@ void server_context::terminate() {
     impl->queue_tasks.terminate();
     impl->queue_results.terminate();
 }
+
+void server_context::spec_start_check_fork() { impl->spec_start_check_fork(); }
 
 llama_context * server_context::get_llama_context() const {
     return impl->ctx_tgt;

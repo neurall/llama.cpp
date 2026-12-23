@@ -298,6 +298,19 @@ static void test_stream_chunks() {
         report("13.7k tokens, upload-bound at 1 chunk (4 passes): 2 chunks (3 passes) picked", b == 1, fmt("pick %d: %.1f %.1f %.1f %.1f s", b, us[0] / 1e6, us[1] / 1e6, us[2] / 1e6, us[3] / 1e6));
         const uint32_t cap2[3] = { 3300, 5300, 6300 }; const int extra2[3] = { 0, 0, 1 };   // the expert split: half layers, 2 chunks cost no entry
         report("expert split: 2 chunks (no further entry, 3 passes for 5) picked", ppx_pick_chunks(13720, cap2, extra2, 3, 1.3e6, 425.0, 85.0) == 1);
+        {   // GLM 5.3 on 8 GB, the second request's own numbers: 3178 tokens, 4039 ms an upload, 3881 us a token, 388 a further entry
+            const uint32_t c8[] = { 1088, 3200 };
+            const int      x8[] = { 1, 5 };
+            const double   w8[] = { 1.0, 3.0 / 17.0 };
+            double u8[2];
+            const int old8 = ppx_pick_chunks(3178, c8, x8, 2, 4039e3, 3881.0, 388.1, u8);
+            const double o0 = u8[0], o1 = u8[1];
+            const int new8 = ppx_pick_chunks(3178, c8, x8, 2, 4039e3, 3881.0, 388.1, u8, nullptr, w8);
+            report("no room for two entries: the upload adds to the compute (took 27.0 and 18.9 s), 1 pass picked", old8 == 0 && new8 == 1 && u8[0] > 25e6 && u8[0] < 28e6 && u8[1] > 18e6 && u8[1] < 20e6,
+                   fmt("hidden %.1f / %.1f s, now %.1f / %.1f s", o0 / 1e6, o1 / 1e6, u8[0] / 1e6, u8[1] / 1e6));
+            report("288 experts of 7.88 MiB: 2 chunks wait behind a 580 MiB graph, 6 chunks do not behind 1781 MiB",
+                   ppx_upload_waits((2702.8 - 580.0), 144 * 7.88) && !ppx_upload_waits((2702.8 - 1781.0), 48 * 7.88));
+        }
         report("a prompt that fits one pass at 1 chunk keeps 1 chunk", ppx_pick_chunks(3000, cap, extra, 4, 2.5e6, 470.0, 47.0) == 0);
         report("compute not measured yet (0): the fewest passes, then the fewest chunks", ppx_pick_chunks(13720, cap, extra, 4, 2.5e6, 0.0, 0.0) == 2);
         {   // a compute read too high makes 5 small passes and 3 big ones look alike: the 3 win (the links never beat their rates, a pass under the upload bound costs more than planned)
@@ -740,6 +753,45 @@ static void test_first_wait_copies() {
     if (!ok) { printf("FAIL test_first_wait_copies\n"); n_failed++; } else { printf("ok   test_first_wait_copies\n"); }
 }
 
+// GLM 5.3 on 8 GB, 3178 tokens (2026-12-23): the chunk and pass counts that ran keep their measured times
+static void test_run_miss() {
+    const uint32_t cap[5] = { 1088, 2272, 2784, 3200, 3264 };
+    const int chunks[5] = { 2, 3, 4, 6, 8 }, extra[5] = { 1, 2, 3, 5, 7 };
+    const double wait[5] = { 1.0, 0.14, 0.07, 0.07, 0.0 };
+    double us[5], miss[5];
+    std::vector<ppx_run> runs;
+    const auto pick = [&] {
+        (void) ppx_pick_chunks(3178, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait);
+        ppx_run_miss(runs, 3178, cap, chunks, us, 5, miss);
+        return ppx_pick_chunks(3178, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait, miss);
+    };
+    ppx_run_add(runs, { 3178, 6, 1, 18.9e6 });
+    const int b2 = pick();
+    ppx_run_add(runs, { 3178, 3, 2, 24.2e6 });
+    const int b3 = pick();
+    const bool other = miss[2] > 1.4 && miss[0] == 1.0;   // 4 chunks, 2 passes as well: the same miss; 3 passes never ran
+    ppx_run_add(runs, { 3170, 3, 2, 12.0e6 });            // run again at about this size: the new time counts
+    const int b4 = pick();
+    // a prompt of another length: without the costs it tried the 2 passes again, with them it takes their miss at 3178; far off (6400) nothing carries over
+    std::vector<ppx_run> seen;
+    ppx_run_add(seen, { 3178, 6, 1, 18.9e6 });
+    ppx_run_add(seen, { 3178, 3, 2, 22.6e6 });
+    const ppx_costs costs = { extra, 4041e3, 3887, 389, wait };
+    int bo[2];
+    for (int k = 0; k < 2; ++k) {
+        (void) ppx_pick_chunks(2900, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait);
+        ppx_run_miss(seen, 2900, cap, chunks, us, 5, miss, k ? &costs : nullptr);
+        bo[k] = ppx_pick_chunks(2900, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait, miss);
+    }
+    ppx_run_miss(seen, 6400, cap, chunks, us, 5, miss, &costs);
+    if (bo[0] != 1 || bo[1] != 3 || miss[3] != 1.0) { printf("test_run_miss: other size: picks %d %d, far miss %.2f\n", bo[0], bo[1], miss[3]); n_failed++; }
+    ppx_run_miss(runs, 6000, cap, chunks, us, 5, miss);   // another size: the estimates alone
+    if (b2 != 1 || b3 != 3 || !other || b4 != 1 || runs.size() != 2 || miss[1] != 1.0) {
+        printf("test_run_miss: picks %d %d %d, runs %zu, miss %.2f\n", b2, b3, b4, runs.size(), miss[1]);
+        n_failed++;
+    }
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -770,6 +822,7 @@ int main(int argc, char ** argv) {
     test_call_lend_keep();
     test_ssd_rate();
     test_first_wait_copies();
+    test_run_miss();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

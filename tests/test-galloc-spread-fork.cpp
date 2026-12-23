@@ -71,12 +71,34 @@ static int run(int n_first, int first_branches) {
     return bad;
 }
 
+// one allocator, three graphs of the same shape: small, wide (a node over the limit: planned as stock), small again; the last one's false pairs
+static int run_after_wide() {
+    ggml_init_params ip = { 16u << 20, nullptr, true };
+    ggml_context * c[4];
+    for (auto & x : c) { x = ggml_init(ip); }
+    ggml_gallocr_t ga = ggml_gallocr_new(ggml_backend_cpu_buffer_type());
+    assert(ggml_gallocr_reserve(ga, build(c[0], 100000, 12)));
+    ggml_cgraph * gf = build(c[1], 256, 10);
+    assert(ggml_gallocr_alloc_graph(ga, gf));
+    assert(false_pairs(gf) == 0);
+    ggml_cgraph * wide = build(c[2], 300000, 10);
+    assert(ggml_gallocr_alloc_graph(ga, wide));
+    assert(false_pairs(wide) > 0);
+    gf = build(c[3], 256, 10);
+    assert(ggml_gallocr_alloc_graph(ga, gf));
+    const int bad = false_pairs(gf);
+    ggml_gallocr_free(ga);
+    for (auto & x : c) { ggml_free(x); }
+    return bad;
+}
+
 int main() {
     const int stock = run(100000, 12);
     assert(stock > 0);   // stock: the second branch takes the first one's buffer
     ggml_gallocr_set_spread_fork(1024, (size_t) 1 << 20, true);
     const int spread = run(100000, 12);
     assert(spread == 0);   // the buffer the bigger graph left holds every branch apart
+    assert(run_after_wide() == 0);   // it fits the wide graph's plan and must not keep it (Glimmer with copies, 2026-12-23: 105 ms a token, 91 before the wide round)
     const int tight = run(256, 1);
     assert(tight > 0);   // a buffer that holds one branch only: the plan as stock makes it, nothing grows for the spread
     ggml_gallocr_set_spread_fork(0, 0, false);

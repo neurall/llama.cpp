@@ -232,7 +232,8 @@ llama_model_nemochonk::graph::graph(const llm_graph_params & params) :
     const int lm_phase = draft ? 0 : llama_lm_phase_fork();
     auto * inp = draft || (lm_lo < lm_hi && lm_phase != 2) ? build_inp_mem_hybrid() : nullptr;
     auto * ids = draft || (lm_hi == n_layer && lm_phase == 0) ? build_inp_out_ids() : nullptr;
-    auto * x = draft ? build_mtp(inp) : build_trunk(inp);
+    auto * x = draft ? build_mtp(inp, ids) : build_trunk(inp);
+    if (draft && crop_before_nextn(ids)) { ids = nullptr; }   // build_mtp took the rows
     if (x == nullptr) { return; }   // a group before the head: its state rows are the output
     if (crop_before_nextn(ids)) {
         x = ggml_get_rows(ctx0, x, ids);
@@ -566,7 +567,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
     return read(streams, model.hc_head_read, model.output_norm, -1);
 }
 
-ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid * inp) {
+ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid * inp, ggml_tensor * ids) {
     const int il = hparams.n_layer();
     const auto & l = model.layers[il];
     ggml_build_forward_expand(gf, inp->get_recr()->s_copy);
@@ -587,6 +588,10 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
     auto * x = build_lora_mm(l.nextn.eh_proj, ggml_concat(ctx0, e, h, 0));
     auto * cur = build_norm(x, l.attn_norm, nullptr, LLM_NORM_RMS, il);
     auto * residual = ggml_add(ctx0, x, build_mqa(inp, cur, il));
+    if (crop_before_nextn(ids)) {   // a catch-up of thousands of rows only fills the KV: the experts run for the output rows alone
+        residual = ggml_get_rows(ctx0, residual, ids);
+        x        = ggml_get_rows(ctx0, x, ids);
+    }
     cur = build_norm(residual, l.ffn_norm, nullptr, LLM_NORM_RMS, il);
     auto * routed = l.ffn_pre_exp_norm ? build_norm(x, l.ffn_pre_exp_norm, nullptr, LLM_NORM_RMS, il) : cur;
     cur = ggml_add(ctx0, residual, build_moe(cur, routed, il));

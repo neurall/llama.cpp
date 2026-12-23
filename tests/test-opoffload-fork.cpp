@@ -98,7 +98,18 @@ int main() {
         CHECK(ub_up_fork(8000, 0, s, none, room, 2) == 0);               // no free-VRAM cut (or a refused size): no back-up
         CHECK(ub_up_fork(8000, 16384, s, none, room, 2) <= 16384);
         const size_t big[2] = { M(9000), M(9000) };
+        {   // GLM 5.3 on 8 GB: 1984 tokens found beside 709 MiB of draft weights on the second card; with them lent out a 3178-token prompt is one pass
+            const size_t M = 1024 * 1024, gs[2] = { 1029 * M, 1015 * M }, with[2] = { 1878 * M, 1018 * M }, without[2] = { 1878 * M, 1727 * M };
+            CHECK(ub_up_fork(1984, 3840, gs, none, with, 2) == 0);
+            const uint32_t up = ub_up_fork(1984, 3840, gs, none, without, 2);
+            CHECK(up >= 3178 && up <= 3840);
+        }
         CHECK(ub_up_fork(8000, 16384, s, none, big, 2) == 16384);        // the pools hold the asked size: back up to it, no further
+        {   // token pieces: GLM 5.3 with a draft (MiB at 3936 tokens; the second card is the tight one), then a graph they cut to 60 %
+            const size_t plain[2] = { 1979, 1981 }, same[2] = { 2041, 1981 }, less[2] = { 1300, 1200 }, no_gap[2] = { 0, 0 }, rooms[2] = { 2130, 1971 };
+            CHECK(!ub_pieces_help_fork(3936, plain, same, no_gap, rooms, 2));
+            CHECK( ub_pieces_help_fork(3936, plain, less, no_gap, rooms, 2));
+        }
     }
     if (g_fail) { fprintf(stderr, "test-opoffload-fork: %d failed\n", g_fail); return 1; }
     printf("test-opoffload-fork: ok\n");

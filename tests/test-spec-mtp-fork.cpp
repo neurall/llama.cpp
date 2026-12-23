@@ -1,4 +1,5 @@
 // common/spec-mtp-fork.h: when an asked MTP draft leaves the speculative types before the target context is made
+#undef NDEBUG   // a release build keeps the asserts
 #include "../common/spec-mtp-fork.h"
 #include <cassert>
 #include <cstdio>

@@ -1683,12 +1683,10 @@ void common_spec_auto_pick_fork(common_params & params) {
         types.push_back({ d.dflash ? COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH : COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(d.bytes);
     }
     if (tgt.mtp) { names.push_back("mtp"); paths.push_back(""); types.push_back({ COMMON_SPECULATIVE_TYPE_DRAFT_MTP }); dbytes.push_back(0); }   // the target's own MTP layers
-    // the lookup draft (ngram-mod) is no candidate: it goes in front of whatever is picked, none included, and drafts only while the trigram gate
-    // (common/spec-trigram-fork.h) says it pays, per window of generated tokens; before the gate it lost to no draft on most answers (2026-12-18).
+    // copies of the text (ngram-mod) are no candidate: they go in front of whatever is picked, none included (common_spec_copies_fork).
     // User 2026-12-20: ngram and MTP are picked by the planner when they pay, no forced cells; the server logs the source per token position.
     if (names.size() == 1) {   // only none: the lookup alone
-        params.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_MOD };
-        LOG_WRN("DECISION spec_auto: none, with the lookup draft behind its gate (no draft file or MTP layers beside the model; --moe spec-auto=0: off)\n");
+        LOG_WRN("DECISION spec_auto: none (no draft file or MTP layers beside the model; --moe spec-auto=0: off)\n");
         return;
     }
     const std::string gpus = common_spec_state_key(params).second.substr(6);   // "depth.<GPUs>"
@@ -1731,10 +1729,9 @@ void common_spec_auto_pick_fork(common_params & params) {
     g_spec_auto_key = { sect, names[k] + "." + gpus };
     g_spec_auto_picked = names[k] != "none";
     g_spec_auto_none = free[k] ? "none." + gpus : std::string();
-    params.speculative.types = { COMMON_SPECULATIVE_TYPE_NGRAM_MOD };   // the lookup first, behind its gate; the picked model draft drafts when it does not
-    if (types[k][0] != COMMON_SPECULATIVE_TYPE_NONE) { params.speculative.types.push_back(types[k][0]); }
+    params.speculative.types = types[k];   // copies of the text go in front of it (common_spec_copies_fork)
     if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
-    LOG_WRN("DECISION spec_auto: %s, with the lookup draft behind its gate (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
+    LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
             recs[k].n == 0 ? "never measured on these GPUs: this start measures it" : "the fastest measured", said.c_str(), room.c_str());
 }
 
@@ -1780,6 +1777,28 @@ void common_spec_auto_record_fork(double ms_tok, bool drafted) {
     }
 }
 
+// copies of the text in front of any model draft (MTP, DSpark, DFlash, Eagle, a draft model) and of none, on every model: a round takes a copy when its
+// match length says it brings more tokens per time than the draft (spec-arbiter), and the draft otherwise. The user's own n-gram drafter stays as given.
+// --moe spec-copy=0: off. --moe spec-auto=0 only stops the automatic pick of a model draft: copies stay on
+void common_spec_copies_fork(common_params & params) {
+    const char * o = llama_moe_get_opt("spec-copy");
+    auto & ts = params.speculative.types;
+    const bool own = std::any_of(ts.begin(), ts.end(), [](auto t) {
+        return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
+               t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
+    });
+    if (own || (o && atoi(o) == 0)) { return; }
+    ts.erase(std::remove(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_NONE), ts.end());
+    ts.insert(ts.begin(), COMMON_SPECULATIVE_TYPE_NGRAM_MOD);
+    params.speculative.ngram_mod.n_match = 3;
+    params.speculative.ngram_mod.n_min   = 1;
+    params.speculative.ngram_mod.n_max   = 16;
+    if (!llama_moe_get_opt("spec-nprev"))   { llama_moe_set_opt("spec-nprev", "1"); }
+    if (!llama_moe_get_opt("spec-arbiter")) { llama_moe_set_opt("spec-arbiter", "1"); }
+    LOG_WRN("DECISION spec_copy: copies of up to 16 tokens from the longest earlier match, weighed every round against %s (--moe spec-copy=0: off)\n",
+            ts.size() > 1 ? common_speculative_type_to_str(ts.back()).c_str() : "no draft");
+}
+
 void common_spec_auto(common_params & params) {
     auto & dft = params.speculative.draft;
     {   // fork: an MTP draft on a model without MTP layers leaves the types here, before the target context (common/spec-mtp-fork.h)
@@ -1805,6 +1824,7 @@ void common_spec_auto(common_params & params) {
                      [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; })) {
         return;
     }
+    if (params.speculative.has_dft()) { llama_moe_set_opt("target-file", params.model.path.c_str()); }   // fork: a draft file without a tokenizer reads its target's (llama-model-loader.cpp)
     if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring (common_spec_draft_room_fork)
         const double d  = (double) common_model_file_size(dft.mparams.path);
         const double de = (double) common_model_expert_bytes(dft.mparams.path);
@@ -1830,16 +1850,11 @@ void common_spec_auto(common_params & params) {
     int    n_gpu;
     common_gpu_free(vram, vram_max, n_gpu, params.devices);
     const double ratio = vram ? (double) common_model_file_size(params.model.path) / vram : 1e9;
-    // measured: Qwen3.8-Flash-Next (1.9x VRAM, 95% cache hits) is fastest at 2, GLM-5.3-Flash (2.3x) at 0
-    dft.n_start = ratio <= 1 ? 3 : ratio <= 2 ? 2 : 0;
     const bool mtp_head = std::find(params.speculative.types.begin(), params.speculative.types.end(),
                                     COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
-    // fork: an MTP head starts at depth 1 at any model size: its draft step is one layer, and what a draft is worth is known only once one is offered.
     // From depth 0 the first comparison ran while the expert cache refilled after the prompt (Qwen3.8 Flash Next IQ4_XS, 3.6x free VRAM, 12k prompt,
     // 2026-11-28: depth 1 pinned 57-63 o/s, depth 2 62-68, no draft 56; MiMo-V2.6, 2.8x: +9% with its MTP layers)
-    if (mtp_head && dft.n_start == 0) {
-        dft.n_start = 1;
-    }
+    dft.n_start = spec_depth_start_fork(ratio, mtp_head || params.speculative.has_dft());
     // fork: an MTP draft keeps the default cap: the draft then takes the room of the target's bell (common_speculative_impl_draft_mtp) and the server's
     // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2, 2026-11-28)
     if (!dft.n_max_user && !mtp_head) {
@@ -1857,19 +1872,6 @@ void common_spec_auto(common_params & params) {
                     key.first.c_str(), key.second.c_str(), dft.n_max);
             return;
         }
-    }
-    // an MTP head loaded with -md (one layer, shares the target's embeddings: Qwen3.8 shared 1.9 GB) is kept like built-in MTP:
-    // measured 1 GPU, Qwen3.8 IQ4_XS 3.7x free VRAM, MTP 104-109 o/s vs 69 without; the depth tuner measures from 0
-    if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft() && !mtp_head && !g_spec_auto_picked) {   // fork: a measured pick (common_spec_auto_pick_fork) is not dropped by the size guess
-        // measured (GLM-5.3-Flash, 2.3x VRAM, separate -md draft with MoE experts): the draft's VRAM
-        // costs the expert cache more than drafting gains, even at depth 0; --spec-draft-n-max N
-        // loads it anyway. Built-in MTP (no -md) is kept: MiMo-V2.6 (2.8x VRAM, 3 dense MTP layers)
-        // measured +9% with it, so the depth tuner starts at 0 and measures instead.
-        LOG_WRN("%s: model is %.1fx free VRAM: speculative decoding would be slower here, not loading it "
-                "(--spec-draft-n-max N to force)\n", __func__, ratio);
-        params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
-        dft.mparams = {};
-        return;
     }
     LOG_INF("%s: model %.1fx free VRAM: draft depth starts at %d, max %d\n", __func__, ratio, dft.n_start, dft.n_max);
 }
@@ -4845,6 +4847,11 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.n_seq_max         = params.n_parallel;
     // fork: at least the deepest draft an active type may offer: an MTP head's cap grows to the target's bell once the target exists (spec_rs_seq_fork)
     cparams.n_rs_seq          = spec_rs_seq_fork(params.speculative.need_n_rs_seq(), common_speculative_n_max(&params.speculative));
+    {   // fork: copies of the text are verified in calls longer than a model draft's: the bell gets room for them (ggml_bell_wide_tok)
+        const auto & ty = params.speculative.types;
+        const bool copies = std::find(ty.begin(), ty.end(), COMMON_SPECULATIVE_TYPE_NGRAM_MOD) != ty.end();
+        if (copies) { llama_moe_set_opt("bell-tok", std::to_string(std::max(0, params.speculative.ngram_mod.n_max) + 1).c_str()); }
+    }
     cparams.n_outputs_max     = std::max(params.n_outputs_max, 0);
     cparams.n_outputs_max_per_seq = std::max(params.n_outputs_max_per_seq, 0);
     cparams.n_batch           = params.n_batch;

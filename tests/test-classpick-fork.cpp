@@ -1,3 +1,4 @@
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-classpick-fork.h"
 #include <cstdio>
 #include <cassert>

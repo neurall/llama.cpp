@@ -721,6 +721,8 @@ llama_model_loader::llama_model_loader(
         }
         if (gguf_compat_sidecar_fork(metadata_ptr.get(), fname)) {   // fork: no tokenizer in the file: tokenizer.gguf beside it
             LLAMA_LOG_WARN("%s: tokenizer and chat template read from tokenizer.gguf beside the model\n", __func__);
+        } else if (const char * target = llama_moe_get_opt("target-file"); target && fname != target && gguf_compat_target_vocab_fork(metadata_ptr.get(), target)) {
+            LLAMA_LOG_WARN("%s: this draft file has no tokenizer: its target's is used\n", __func__);
         }
         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
 
@@ -1899,7 +1901,18 @@ struct ggml_tensor * llama_model_loader::create_tensor(
 
     GGML_ASSERT(ggml_nbytes(&t_meta) == ggml_nbytes(cur));
 
+    const ggml_tensor t_file = t_meta;
+    const bool widen = !is_lazy && llama_bf16_vector_wanted_fork(&t_file, false, use_mmap);   // fork: load_all_data converts the file's bytes
+    if (widen) {
+        t_meta.type  = GGML_TYPE_F32;
+        t_meta.nb[0] = sizeof(float);
+        for (int d = 1; d < GGML_MAX_DIMS; ++d) { t_meta.nb[d] = t_meta.nb[d-1]*t_meta.ne[d-1]; }
+    }
     ggml_backend_buffer_type_t buft = buft_for_tensor(&t_meta);
+    if (widen && buft && !llama_bf16_vector_wanted_fork(&t_file, ggml_backend_buft_is_host(buft), use_mmap)) {
+        t_meta = t_file;
+        buft   = buft_for_tensor(&t_meta);
+    }
     if (buft == nullptr) {
         return nullptr;
     }
@@ -2533,6 +2546,18 @@ bool llama_model_loader::load_all_data(
         }
 
         size_t n_size = ggml_nbytes(cur);
+
+        if (cur->type == GGML_TYPE_F32 && weight->tensor->type == GGML_TYPE_BF16 && cur->data) {   // fork: a BF16 vector (llama_bf16_vector_wanted_fork)
+            std::vector<ggml_bf16_t> half((size_t) ggml_nelements(cur));
+            std::vector<float>       full(half.size());
+            const auto & f = files.at(weight->idx);
+            f->seek(weight->offs, SEEK_SET);
+            f->read_raw(half.data(), half.size()*sizeof(ggml_bf16_t));
+            ggml_bf16_to_fp32_row(half.data(), full.data(), (int64_t) half.size());
+            ggml_backend_tensor_set(cur, full.data(), 0, n_size);
+            size_done += ggml_nbytes(weight->tensor);
+            continue;
+        }
 
         if (conv_wanted(cur)) {   // read, converted, set; none of the paths below
             const int64_t n_el = ggml_nelements(cur);

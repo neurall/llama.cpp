@@ -251,6 +251,15 @@ static inline void rls_prior_cal(double * mu, double * var, const int * n_sample
     for (int i = 0; i < n; ++i) { if (n_samples[i] == 0 && (!built || built[i] == cal_built)) { mu[i] *= cal; var[i] *= cal * cal; } }
 }
 
+// The arms built again since (the miss above does not price them) against the arm that did run: its prior by today's formula and inputs (ran_prior) misses its measured time
+// (ran_took) too, and the same miss is in theirs. 3 % on top: two arms priced alike are a tie, and the one that ran is known. fresh[i]: the arm rests on that formula alone.
+// GLM 5.3 on 8 GB, request 2 (2026-12-23): layer parallel ran in 18.9 s, its formula says 16.2 s now, the mix never ran and was priced 16.2 s by it: the mix ran, 24.2 s
+static inline void rls_prior_anchor(double * mu, double * var, const bool * fresh, int n, double ran_took, double ran_prior) {
+    if (!(ran_took > 0.0) || !(ran_prior > 0.0)) { return; }
+    const double r = 1.03 * ran_took / ran_prior;
+    for (int i = 0; i < n; ++i) { if (fresh[i]) { mu[i] *= r; var[i] *= r * r; } }
+}
+
 // The pick. Among the arms known here: the lowest mean (a learned estimate is never overruled: no tie margin, no veto). Any other arm (a prior, or a
 // model extrapolated far from where it ran) is a trial, run only when its stake pays: expected gain over the calls of this size so far against its
 // expected loss, EI x R >= EL - all three learned. With no arm known here the lowest mean stands (nothing better is known).

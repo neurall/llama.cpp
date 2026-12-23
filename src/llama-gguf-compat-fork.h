@@ -129,3 +129,26 @@ static inline bool gguf_compat_sidecar_fork(gguf_context * g, const std::string 
     gguf_free(s);
     return true;
 }
+
+// a draft file without a tokenizer (Ergo's published DSpark draft): the tokenizer.* keys it lacks come from its target, or from tokenizer.gguf beside the
+// target. Its own keys stay (the mask token)
+static inline bool gguf_compat_target_vocab_fork(gguf_context * g, const std::string & target_path) {
+    if (target_path.empty() || gguf_find_key(g, "tokenizer.ggml.model") >= 0) { return false; }
+    const size_t sl = target_path.find_last_of("/\\");
+    const std::string beside = (sl == std::string::npos ? std::string() : target_path.substr(0, sl + 1)) + "tokenizer.gguf";
+    for (const std::string & f : { target_path, beside }) {
+        gguf_init_params p = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        gguf_context * s = gguf_init_from_file(f.c_str(), p);
+        const bool has = s && gguf_find_key(s, "tokenizer.ggml.model") >= 0;
+        if (has) {
+            for (int64_t i = gguf_get_n_kv(s) - 1; i >= 0; --i) {
+                const std::string k = gguf_get_key(s, i);
+                if (k.compare(0, 10, "tokenizer.") != 0 || gguf_find_key(g, k.c_str()) >= 0) { gguf_remove_key(s, k.c_str()); }
+            }
+            gguf_set_kv(g, s);
+        }
+        if (s) { gguf_free(s); }
+        if (has) { return true; }
+    }
+    return false;
+}

@@ -21,9 +21,11 @@
 bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
 llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);     // src/llama-context.cpp: the folded MTP layer's draft behind tok
 void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user);   // src/llama-context.cpp (no header edit): the target hands each pass's features to the draft
+void llama_draft_lend_ok_fork(bool on);   // src/llama-context.cpp (no header edit): a prompt may take the draft's part of the pool
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
 bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.cpp (no header edit): the draft's KV is the target's (Gemma4Assistant)
 
+#include <atomic>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -195,11 +197,28 @@ using common_speculative_draft_params_vec = std::vector<common_speculative_draft
 //
 // each implementation has a unique type and a state that is implementation-specific
 // in a subclass of common_speculative_impl
+// fork: what the draft adds to the prompts (us, over the process): its passes over the prompt's rows, each timed alone, after the target's own work and to its end
+// (the target waits for that read anyway). spec_window_fork::pays weighs it. Calls of up to 16 rows are answer steps, which the rounds time
+static std::atomic<int64_t> g_spec_prompt_us{0};
+struct spec_prompt_timer_fork {
+    llama_context * dft = nullptr;
+    int64_t         t0  = 0;
+    spec_prompt_timer_fork(llama_context * tgt, llama_context * dft, int32_t n_rows) {
+        if (!tgt || !dft || n_rows <= 16) { return; }
+        llama_synchronize(tgt);
+        this->dft = dft;
+        t0 = ggml_time_us();
+    }
+    ~spec_prompt_timer_fork() { if (dft) { llama_synchronize(dft); g_spec_prompt_us += ggml_time_us() - t0; } }
+};
+int64_t common_speculative_prompt_us_fork() { return g_spec_prompt_us.load(); }
+
 struct common_speculative_impl {
     const common_speculative_type type;
 
     uint32_t n_seq;
     int32_t n_max; // maximum draft length after implementation-specific limits
+    int32_t n_round = 0; // fork: the longest proposal of any implementation beside this one: a round's batch has up to n_round + 1 rows (spec_answer_step_fork)
 
     size_t n_call_begin  = 0; // number of times this implementation was called for refresh.
     size_t n_call_draft  = 0; // number of times this implementation was called for generation.
@@ -1150,6 +1169,7 @@ protected:
             prompt_dft0.assign(n_seq, 0);
             if (n_keep > 0) {
                 llama_set_embeddings_layer_inp_last(ctx_tgt, (uint32_t) n_keep);   // before the layers are switched on below
+                llama_draft_lend_ok_fork(n_seq == 1);   // the draft sits out the prompt: its part of the pool serves the prompt's passes (DeepSeek's DSpark: 4.9 GB)
             }
         }
 
@@ -1311,6 +1331,7 @@ protected:
             return;   // an M-RoPE image pins its rows to one position (process() skips it too)
         }
         auto * ctx_dft = this->params.ctx_dft;
+        const spec_prompt_timer_fork timer(this->params.ctx_tgt, ctx_dft, n_rows);
         const int32_t n_ubatch = (int32_t) llama_n_ubatch(ctx_dft);
         dft_cache_ends_before(seq_id, pos[0]);
         for (int32_t offset = 0; offset < n_rows; offset += n_ubatch) {
@@ -1334,6 +1355,7 @@ protected:
 
 public:
     ~common_speculative_impl_draft_dflash() override {
+        llama_draft_lend_ok_fork(false);
         overlap_join();
         if (per_pass) {
             llama_layer_inp_per_pass_fork(this->params.ctx_tgt, nullptr, nullptr);
@@ -1452,10 +1474,10 @@ public:
 
             const int32_t beg = i_batch_beg[seq_id];
             if (n_keep > 0) {
-                // an answer step (the target checked the sampled token and the drafts: at or after the answer's first position, at most n_max + 1
+                // an answer step (the target checked the sampled token and the drafts: at or after the answer's first position, at most a round's
                 // rows) goes into the draft's cache at once, as before. Anything else is a prompt pass: no draft work, its last rows wait in the ring
                 const llama_pos p0 = batch_in.tokens[beg].pos[0];
-                if (!(answering[seq_id] && p0 >= answer_pos0[seq_id] && n_rows <= this->n_max + 1)) {
+                if (!spec_answer_step_fork(answering[seq_id], p0, answer_pos0[seq_id], n_rows, this->n_max, this->n_round)) {
                     answering[seq_id] = 0;
                     if (prompt_passes[seq_id]++ == 0) {
                         prompt_dft0[seq_id] = n_dft_calls;
@@ -2616,6 +2638,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 kept_rows.assign(n_seq, {});
                 mtp_answering.assign(n_seq, 0);
                 mtp_answer_pos0.assign(n_seq, 0);
+                llama_draft_lend_ok_fork(true);
                 LOG_INF("%s: MTP draft: a prompt pass runs no draft and keeps its last %d rows (%s), they go into the draft when the answer starts\n",
                         __func__, n_keep_prompt, o ? "--moe draft-prompt-rows" : "the draft's catch-up pass, n_ubatch");
             }
@@ -2639,6 +2662,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     }
 
     ~common_speculative_impl_draft_mtp() override {
+        llama_draft_lend_ok_fork(false);
         auto * ctx_dft = this->params.ctx_dft;
         if (dev_rows) {
             llama_set_ctx_state_src(ctx_dft, nullptr);
@@ -2706,7 +2730,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         const int32_t   end    = i_batch_end[0];
         const int32_t   n_rows = end - beg + 1;
         const llama_pos p0     = batch_in.tokens[beg].pos[0];
-        if (mtp_answering[0] && p0 >= mtp_answer_pos0[0] && n_rows <= this->n_max + 1) {
+        if (spec_answer_step_fork(mtp_answering[0], p0, mtp_answer_pos0[0], n_rows, this->n_max, this->n_round)) {
             return false;
         }
         for (int32_t k = beg; k <= end; ++k) {
@@ -2933,6 +2957,18 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 if (d >= 0) { dp.result->push_back(d); }
             }
             return;
+        }
+
+        // rows kept as a prompt's although the answer went on: into the draft now, else its KV has a hole and every call fails until the next answer
+        for (llama_seq_id seq_id = 0; n_keep_prompt > 0 && seq_id < (llama_seq_id) std::min<size_t>(n_seq, kept_rows.size()); ++seq_id) {
+            auto & kp = kept_rows[seq_id];
+            const llama_pos pos0 = dparams[seq_id].pos0;
+            if (!dparams[seq_id].drafting || kp.empty()) { continue; }
+            kp.erase(std::remove_if(kp.begin(), kp.end(), [&](const kept_row & r) { return r.pos >= pos0; }), kp.end());   // drafts the target refused
+            SPC_WRN("%zu rows of the answer were kept as a prompt's: they go into the draft now\n", kp.size());
+            mtp_answering[seq_id]   = 1;
+            mtp_answer_pos0[seq_id] = pos0;
+            (void) inject_kept_rows(seq_id, pos0);
         }
 
         batch.clear();
@@ -3330,6 +3366,9 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
     // --moe spec-nprev=2: every copy found votes for what followed it, weighed by the acceptance its match length earned (spec_nprev_fork::vote)
     const bool vote = [] { const char * o = llama_moe_get_opt("spec-nprev"); return o && std::atoi(o) >= 2; }();
     std::vector<spec_nprev_fork> lookup;
+    std::string copy_file;      // --moe spec-copy-file
+    uint64_t    vocab_hash = 0;
+    spec_nprev_fork past, past_older;   // what earlier requests of every slot had and the current ones do not (--moe spec-copy-past=0: off, each slot reads its own text only)
 
     // shared across all sequences
     common_ngram_mod mod;
@@ -3373,8 +3412,46 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
         sinfos.resize(n_seq);
         lookup.resize(n_seq);
         for (auto & x : lookup) { x.configure(this->params.n_match, 64); x.vote = vote; }
+        const char * op = llama_moe_get_opt("spec-copy-past");
+        if (longest && !(op && std::atoi(op) == 0)) {
+            past.configure(this->params.n_match, 64);
+            past_older.configure(this->params.n_match, 64);
+            past.older = &past_older;
+            for (auto & x : lookup) {
+                x.past = &past;
+                x.others.push_back(&past);
+                x.others.push_back(&past_older);
+                for (auto & y : lookup) { if (&y != &x) { x.others.push_back(&y); } }
+            }
+        }
+        // --moe spec-copy-file=PATH: that store lives on over a restart (4 bytes a token). Off unless named: it writes the users' prompts and answers to disk
+        if (const char * f = llama_moe_get_opt("spec-copy-file"); f && *f && past.older && params.draft.ctx_tgt) {
+            const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(params.draft.ctx_tgt));
+            copy_file  = f;
+            vocab_hash = 1469598103934665603ull;
+            for (llama_token i = 0; i < llama_vocab_n_tokens(vocab); ++i) {
+                for (const char * c = llama_vocab_get_text(vocab, i); c && *c; ++c) { vocab_hash = (vocab_hash ^ (uint8_t) *c) * 1099511628211ull; }
+                vocab_hash = (vocab_hash ^ 0xff) * 1099511628211ull;
+            }
+            const int64_t t0 = ggml_time_us();
+            const int64_t n  = spec_nprev_load_fork(copy_file, vocab_hash, llama_vocab_n_tokens(vocab), past);
+            if (n < 0) {
+                SPC_WRN("ngram-mod: %s is not a copy store of this model's tokenizer or is damaged: left as it is, nothing is saved\n", copy_file.c_str());
+                copy_file.clear();
+            } else {
+                SPC_WRN("ngram-mod: %lld tokens of earlier requests read from %s in %.1f ms\n", (long long) n, copy_file.c_str(), (ggml_time_us() - t0) / 1e3);
+            }
+        }
         if (g_spec_match_fork.size() < n_seq) { g_spec_match_fork.resize(n_seq, 0); }
         if (longest) { SPC_WRN("ngram-mod: proposals from the longest earlier copy of the text's end (match of %d tokens or more)\n", lookup.empty() ? 0 : lookup[0].min_match); }
+    }
+
+    ~common_speculative_impl_ngram_mod() override {
+        if (copy_file.empty()) { return; }
+        for (const auto & x : lookup) { if (!x.hist.empty()) { past.add(x.hist.data(), x.hist.size()); } }   // the texts still open go in too, what is known once
+        const int64_t n = spec_nprev_save_fork(copy_file, vocab_hash, { &past_older.hist, &past.hist });   // oldest first
+        if (n < 0) { SPC_WRN("ngram-mod: could not write %s\n", copy_file.c_str()); }
+        else       { SPC_WRN("ngram-mod: %lld tokens of earlier requests saved to %s\n", (long long) n, copy_file.c_str()); }
     }
 
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
@@ -3687,6 +3764,8 @@ struct common_speculative {
     std::vector<common_speculative_impl *> impl_last;
 
     std::vector<double> synth_probs;
+
+    llama_context * ctx_tgt = nullptr, * ctx_dft = nullptr;   // fork: for spec_prompt_timer_fork
 };
 
 // fork: 0 no lookup drafter, 1 only lookup drafters, 2 lookup and model drafters (the server's lookup gate: with lookups only, a closed gate skips the round's drafting)
@@ -4109,7 +4188,9 @@ common_speculative_init_result::common_speculative_init_result(
         model_path = params.speculative.draft.mparams.path;
         LOG_INF("%s: loading draft model '%s'\n", __func__, model_path.c_str());
 
+        llama_moe_set_opt("draft-loading", "1");   // no room on the card for the whole draft: its weights go to host memory first (src/llama-model.cpp)
         llama_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
+        llama_moe_set_opt("draft-loading", "0");
         if (model_dft == NULL) {
             LOG_ERR("%s: failed to load draft model, '%s'\n", __func__, model_path.c_str());
             return;
@@ -4355,6 +4436,12 @@ common_speculative * common_speculative_init(common_params_speculative & params,
                 __func__, (double) params.draft.p_min);
     }
 
+    {   // fork: a round's batch is as long as the longest proposal of any of them
+        int32_t n_round = 0;
+        for (const auto & impl : impls) { n_round = std::max(n_round, impl->n_max); }
+        for (auto & impl : impls) { impl->n_round = n_round; }
+    }
+
     common_speculative_ptr result(new common_speculative {
         /* .dparams     = */ common_speculative_draft_params_vec(n_seq),
         /* .impls       = */ std::move(impls),
@@ -4387,6 +4474,8 @@ common_speculative * common_speculative_init(common_params_speculative & params,
                 rates.size(), acceptance_length, string_join(rates_str, ", ").c_str());
     }
 
+    result->ctx_tgt = params.draft.ctx_tgt;
+    result->ctx_dft = params.draft.ctx_dft;
     return result.release();
 }
 
@@ -4426,6 +4515,7 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
         return result;
     }
 
+    const spec_prompt_timer_fork timer(spec->ctx_tgt, spec->ctx_dft, (int32_t) batch.size());
     for (auto & impl : spec->impls) {
         result = result && impl->process(batch);
     }

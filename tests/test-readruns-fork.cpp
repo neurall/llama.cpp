@@ -1,5 +1,6 @@
 // fork: cstream's expert reads from the SSD form big runs (src/llama-readruns-fork.h), not one read per slice.
 // g++ -std=c++17 -O1 tests/test-readruns-fork.cpp -o test-readruns-fork && ./test-readruns-fork
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-readruns-fork.h"
 
 #include <cassert>

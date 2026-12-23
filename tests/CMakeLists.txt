@@ -212,6 +212,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-hotship-fork.cpp)         # where the shipped hot map is read: beside the program, or --moe hot-ship=FILE|DIR|0 (src/llama-hotship-fork.h), no GPU
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
     llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
+    llama_build_and_test(test-gguf-compat-fork.cpp)     # a draft file without a tokenizer takes its target's (src/llama-gguf-compat-fork.h), no GPU
     llama_build_and_test(test-spec-trigram-fork.cpp)    # the lookup draft on/off: right guesses from the trigram before each generated token vs the spec path cost (common/spec-trigram-fork.h), no GPU
     llama_build_and_test(test-spec-nprev-fork.cpp)     # the nprev lookup draft (common/spec-nprev-fork.h) against a search of the whole history, no GPU
     if (NOT GGML_BACKEND_DL)   # it computes a graph with the CPU backend directly (ggml_graph_compute_with_ctx): not linkable when the CPU backends load at run time

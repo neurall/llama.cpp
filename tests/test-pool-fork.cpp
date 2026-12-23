@@ -18,6 +18,7 @@
 #include "../src/llama-kvzone-fork.h"
 #include "../src/llama-poolguard-fork.h"
 #include "../src/llama-draftw-fork.h"
+#include "../src/llama-draftexp-fork.h"
 
 #include <atomic>
 #include <cctype>
@@ -796,9 +797,22 @@ static void test_range_async() {
                 report("a draft's area holds the graph and the scratch of every shape it runs", need == (size_t) (2048 + 5632) << 10 && da.find("t <= dt; t += n_seqs") != std::string::npos &&
                        count(da, "poolx_draft_need(") == 1 && count(da, "graph_reserve(") == 1 && gr.find("poolx_draft_need(") != std::string::npos);
             }
+            {
+                const std::string cx = slurp("../src/llama-context.cpp");
+                const size_t f = cx.find("static bool draft_restore_fork("), dn = cx.find("    llama_moe_cache_lend_down_fork();", f), up = cx.find("llama_moe_cache_draft_area_fork(dev, dw.area", f);
+                report("the restore ends the prompt's lend before it takes the area", f != std::string::npos && dn < up && up != std::string::npos);
+                const size_t le = sv.find("llama_draft_lend_fork(ctx_tgt,"), pl = sv.find("llama_moe_request_pass_fork((int32_t) m");
+                const size_t sf = cx.find("bool llama_context::moe_alias_shrink_fork("), lv = cx.find("if (draft_weights_out_fork(this) || draft_weights_leave(this))", sf), dr = cx.find("llama_moe_cache_alias_drop_fork();", sf);
+                report("a draft whose target does not fit beside it leaves the pool wherever the alias would be dropped", sf != std::string::npos && lv < dr && dr != std::string::npos);
+                const size_t as = cx.find("ub_asked = g_ub_found.asked;", lv);
+                report("a pass refused beside the draft is measured up again once the draft is out", as != std::string::npos && as < dr);
+                report("a draft whose setup failed is not probed", sv.find("if (ctx_dft && spec) {") != std::string::npos);
+                report("DeepSeek V4 hands its hidden state over as one row a token", slurp("../src/models/deepseek4.cpp").find("embeddings_nextn_masked ? flat_out : flat;") != std::string::npos);
+                report("the draft's weights leave before the prompt's passes are planned", le != std::string::npos && pl != std::string::npos && le < pl);
+            }
             const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
             report("the draft's verdict is logged for an idle slot too", v0 != std::string::npos && v1 != std::string::npos && sv.substr(v0, v1 - v0).find("stats.n_gen") == std::string::npos);
-            const size_t d0 = sv.find("common_speculative_draft(spec.get());");
+            const size_t d0 = sv.find("common_speculative_draft(spec.get());", sv.find("// generate the actual drafts (if any)"));   // not the start-up check's
             report("the guess counts as the draft's own time", d0 != std::string::npos && sv.substr(d0, 200).find("spec_win_mtp.own += ") != std::string::npos);
         }
         std::string bad, body;
@@ -1330,6 +1344,13 @@ static void test_regress_ring_costly() {
     report("tiers: computed 2/3, still computing 8, to come 4, queued or own -1",
            poolx_ring_tier(3, 9, 12, true, false, false) == 2 && poolx_ring_tier(3, 9, 12, false, false, false) == 3 && poolx_ring_tier(8, 9, 12, true, false, false) == 8 &&
            poolx_ring_tier(20, 9, 12, false, false, false) == 4 && poolx_ring_tier(10, 9, 12, true, false, false) == -1 && poolx_ring_tier(12, 9, 12, false, false, false) == -1);
+    report("the entry's own layer, an expert of another chunk: taken last by the entry needed now, never ahead, never a mix home's",
+           poolx_ring_tier(12, 9, 12, false, false, false, true) == 4 && poolx_ring_tier(12, 9, 12, false, false, true, true) == -1 && poolx_ring_tier(12, 9, 12, false, true, false, true) == -1);
+    {   // GLM 5.3 on 8 GB, 2026-12-23: 155 blocks for the first entry, experts 0 to 143 of 288; the layer holds 21 cached ones (how many of them were the entry's was not logged: 9 here)
+        int take = 0;
+        for (int b = 0; b < 155; ++b) { take += b >= 21 ? 1 : poolx_ring_tier(0, 0, 0, false, false, false, b >= 9) >= 0; }
+        report("a layer in 2 chunks fits beside its cached experts of the other chunk", take >= 144 - 9);
+    }
     report("an entry planned ahead of its need takes no layer to come's expert, nor a mix home's", poolx_ring_tier(20, 9, 12, false, false, true) == -1 && poolx_ring_tier(20, 9, 12, false, true, false) == -1);
     report("planned ahead: beyond the entry needed now and the card's next", !poolx_ring_cheap(5, 5, 6) && !poolx_ring_cheap(5, 6, 6) && poolx_ring_cheap(5, 7, 6) && poolx_ring_cheap(SIZE_MAX, 0, SIZE_MAX));
     // the shared parts (user 2026-11-14: "have adapted prefill copy sharing just same parts so both benefit"): next use, and the decode cache's score within a layer
@@ -1883,11 +1904,22 @@ static void test_regress_draft_area() {
     // the draft's weights in the area: the half is of what they leave
     report("weights over half of the lend are taken when they are named fixed", poolx_draft_area(q, lend2 / 2 + 2 * B, lend2, lend2 / 2 + B) >= lend2 / 2 + 2 * B);
     report("graphs over half of what the weights leave are refused", poolx_draft_area(q, lend2 - B, lend2, lend2 / 2) == 0);
+    {   // GLM 5.3, 75 of its draft's experts on 8 GB: a refused pass says what share of it fits
+        const size_t most = poolx_draft_most((size_t) 2331 * MiB, (size_t) 1167 * MiB);
+        const double sh = poolx_draft_share(most, (size_t) 1199 * MiB, (size_t) 869 * MiB);
+        report("a refused draft pass: 63 % of it fits", most == (size_t) 1749 * MiB && sh > 0.62 && sh < 0.64);
+        report("a draft with no room left: no share", poolx_draft_share(most, most, MiB) == 0.0 && poolx_draft_most(MiB, MiB) == 0);
+    }
     report("weights as big as the lend are refused", poolx_draft_area(q, lend2, lend2, lend2) == 0);
     {   // the area grows from 7489 to 7579 MiB in a pool of 12748: the lend ends at 7579 + the graph's length, not at 15 GB
         struct { size_t draft_c, want_b; } g = { 7489 * MiB, 7489 * MiB }, h = { 100 * MiB, 700 * MiB }, z = { 0, 700 * MiB };
         report("a grown draft area is counted once", poolx_lend_end_behind(g, 7579 * MiB) == 7579 * MiB);
         report("the target's graph keeps its length behind it", poolx_lend_end_behind(h, 300 * MiB) == 900 * MiB && poolx_lend_end_behind(z, 300 * MiB) == 1000 * MiB);
+    }
+    {   // NemoChonk Flash, CUDA1 (2026-12-22): the draft's 7928 MiB were lent to a prompt down to the target's 88 MiB of rows, its last pass lent up to 16180 of 16943 MiB
+        struct { size_t draft_c, want_b; } g = { 88 * MiB, 16180 * MiB }, d = { 88 * MiB, 88 * MiB };
+        report("back behind the prompt's lend, the draft's area does not fit the pool", poolx_lend_end_behind(g, 7928 * MiB) > 16943 * MiB);
+        report("with the prompt's lend ended first it ends at its own size", poolx_lend_end_behind(d, 7928 * MiB) == 7928 * MiB);
     }
     // the ledger: the area's blocks stay lent when a smaller graph's lend is released
     tps ps; ps.owner.assign(64, -1); for (int b = 63; b >= 0; --b) { ps.free.push_back(b); }
@@ -1923,6 +1955,51 @@ static void test_draft_weight_area() {
     llama_draftw_image_make_fork(a, off, W, [&](size_t i) { return bytes[i]; }, [&](size_t i) { return room[i]; }, [&](size_t i) { return names[i]; });
     for (size_t i = 0; i < 3; ++i) { memset(a.img.data() + off[i], (int) i + 1, bytes[i]); }
     std::vector<uint8_t> now = a.img;
+    {   // a draft's output layer against the target's (2026-12-22): another quant of the same rows is the same, one dead row does not decide, other weights are not
+        std::vector<float> x(5 * 64), q, o;
+        for (size_t i = 0; i < x.size(); ++i) { x[i] = std::sin(0.7f * i * i); }
+        q = x; o = x;
+        for (size_t i = 0; i < x.size(); ++i) { q[i] = std::round(x[i] * 64) / 64; o[i] = std::cos(1.3f * i * i + 1); }
+        for (size_t i = 0; i < 64; ++i) { q[i] = 0; }
+        report("the same output layer at another quant is shared", llama_draftw_same_rows_fork(x.data(), q.data(), 5, 64) > 0.99);
+        report("another output layer is not", llama_draftw_same_rows_fork(x.data(), o.data(), 5, 64) < 0.99);
+        report("no rows, no sharing", llama_draftw_same_rows_fork(x.data(), x.data(), 0, 64) == 0.0);
+    }
+    {
+        llama_draft_use_fork u;
+        for (int32_t e : { 7, 3, 7, 7, 5, 3 }) { u.add(e); }
+        report("a draft's expert picks are counted, most used first", u.picks == 6 && u.first == 3 && u.cover(0.5) == 1 && u.cover(0.8) == 2 && u.cover(1.0) == 3);
+        report("a smaller cache holds the picks of the last used experts", u.held(1) == 1.0 / 6 && u.held(2) == 2.0 / 6 && u.held(3) == 3.0 / 6);
+    }
+    report("a first long prompt takes the draft's part of the pool", llama_draft_lend_wanted_fork(12707, 12707, false, 64));
+    report("a measured prompt that fits one pass beside the draft does not", !llama_draft_lend_wanted_fork(12707, 12707, true, 64));
+    report("a prompt of several passes beside the draft does", llama_draft_lend_wanted_fork(12707, 4236, true, 64));
+    report("a draft beside which no pass fits goes out for the prompts, with a copy on every card", llama_draft_out_first_fork({ true, true }, { false, false }, 0));
+    report("without a copy, out already, or asked three times: for good", !llama_draft_out_first_fork({ true, false }, { false, false }, 0) &&
+            !llama_draft_out_first_fork({ true, true }, { true, false }, 1) && !llama_draft_out_first_fork({ true }, { false }, 3) && !llama_draft_out_first_fork({}, {}, 0));
+    report("a short prompt never does", !llama_draft_lend_wanted_fork(40, 0, false, 64) && !llama_draft_lend_wanted_fork(1, 0, false, 0));
+    {   // a card with 2 of a draft's 5 experts: the most used take the places, the least used leave first, equal counts move nothing
+        typedef std::vector<std::pair<int32_t, int32_t>> sw;
+        report("the most used draft expert takes the least used one's place", llama_draft_exps_swaps_fork({ 1, 5, 0, 9, 1 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 } }));
+        report("two newcomers, two places", llama_draft_exps_swaps_fork({ 1, 2, 7, 9, 0 }, { 0, 1, 2, 2, 2 }, 2) == sw({ { 3, 0 }, { 2, 1 } }));
+        const size_t M = (size_t) 1 << 20;
+        report("a draft under half of the room keeps all its experts", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 4000 * M) == 0);
+        report("a bigger one keeps what fits in that half", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M) == 250);
+        report("a bigger share keeps more, up to all of them", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 70) == 370 &&
+                llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 95) == 0);
+        report("two expert layers share the half", llama_draft_exps_auto_fork(512, 2, 2 * M, 100 * M, 1200 * M) == 125);
+        report("an eighth stays at least", llama_draft_exps_auto_fork(512, 1, 2 * M, 900 * M, 1200 * M) == 64);
+        report("the model keeps what it needs, whatever the share", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 70, 500 * M) == 300 &&
+                llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 50, 500 * M) == 250);
+        report("no pool on the card: nothing is split", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 0) == 0);
+        std::vector<int64_t> hot = { 9, 1, 0, 4 }, back(4, 0);
+        report("a draft's hot map comes back from its text", llama_draft_exps_parse_fork(llama_draft_exps_text_fork(hot), back) && back == hot);
+        report("a hot map of another size or a broken one is not taken", !llama_draft_exps_parse_fork("1 2 3", back) && !llama_draft_exps_parse_fork("1 x 3 4", back) &&
+                !llama_draft_exps_parse_fork("", back) && back == hot);
+        for (int i = 0; i < 4; ++i) { llama_draft_exps_halve_fork(hot); hot[2] += 8; }
+        report("an expert the last requests use passes one hot long ago", hot[2] == 15 && hot[0] == 0 && llama_draft_exps_swaps_fork(hot, { 0, 1, 2, 2 }, 2)[0].first == 2);
+        report("equal counts keep their places", llama_draft_exps_swaps_fork({ 3, 3, 3, 3, 3 }, { 0, 1, 2, 2, 2 }, 2).empty());
+    }
     report("an untouched area has no difference", llama_draftw_diffs_fork(a, now.data()).empty());
     struct { size_t at; const char * part; bool gap; } hit[] = {
         { 0, "the left edge", true }, { edge - 1, "the left edge", true }, { off[0], "w0", false }, { off[0] + bytes[0] - 1, "w0", false },

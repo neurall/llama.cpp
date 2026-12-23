@@ -6394,6 +6394,39 @@ static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgr
     throw ggml_cuda_oom{device, 0, "room for a kernel loaded on its first use", -2.0};   // -2: nothing of this graph ran (llama_context::decode takes the call back as never run)
 }
 
+#ifdef USE_CUDA_GRAPH
+// fork: recorded graphs live 10 s after their last use, and every draft length records its own: Inkling 2 Mini + DSpark took 475 of CUDA's 800 MiB with them,
+// 29 MiB without (2026-12-22). A graph that records or loads kernels first drops the longest unused ones until twice the guard's room is free, so the guard
+// does not trip for memory old graphs hold. Graphs used within the last second stay: on a card that is always short the ones in turn would be recorded again
+// at every call; there the guard trips and CUDA's room grows
+static void ggml_cuda_graphs_trim_fork(ggml_backend_cuda_context * cuda_ctx, const void * keep) {
+    static constexpr size_t want = 2 * GGML_CUDA_LOAD_ROOM_FORK;
+    const int64_t now = ggml_time_us();
+    const int device = cuda_ctx->device;
+    if (!g_cuda_room_on_fork[device].load(std::memory_order_relaxed)) { return; }
+    size_t f = 0, t = 0;
+    if (cudaMemGetInfo(&f, &t) != cudaSuccess) { (void) cudaGetLastError(); return; }
+    if (f >= want) { return; }
+    const size_t f0 = f;
+    std::vector<const void *> keys;
+    std::vector<int64_t>      used_at;
+    for (const auto & [key, g] : cuda_ctx->cuda_graphs) {
+        keys.push_back(key);
+        used_at.push_back(key == keep || g->instances.empty() || now - g->last_used_time < 1'000'000 ? -1 : g->last_used_time);
+    }
+    size_t n = 0;
+    for (int i; (i = ggml_cuda_graph_drop_pick(f, want, used_at)) >= 0; ++n) {
+        if (n == 0) { CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream())); }
+        cuda_ctx->cuda_graphs.erase(keys[i]);
+        used_at[i] = -1;
+        if (cudaMemGetInfo(&f, &t) != cudaSuccess) { (void) cudaGetLastError(); ++n; break; }
+    }
+    if (n > 0) {
+        GGML_LOG_WARN("%s: CUDA%d had %zu MiB free: the %zu longest unused recorded graphs dropped, %zu MiB free now\n", __func__, device, f0 >> 20, n, f >> 20);
+    }
+}
+#endif
+
 // fork: a dry call (the preheat, ggml_backend_dry_fork): the graph is captured on the stream and thrown away. Capture loads every kernel it records and runs
 // none (PC1 CUDA0 2026-12-16, CUDA_MODULE_LOADING=LAZY, 64 big kernels: capture +2 MiB of CUDA's own memory, the same as their real launch; a launch of the
 // captured graph afterwards +0), so the preheat loads exactly the kernels of the run's shapes and leaves no data, no CUDA graph and no stream note behind. A
@@ -6489,6 +6522,9 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
     }
 #endif // USE_CUDA_GRAPH
 
+#ifdef USE_CUDA_GRAPH
+    if (!use_cuda_graph || cuda_graph_update_required) { ggml_cuda_graphs_trim_fork(cuda_ctx, graph_key); }   // before the capture: it waits for the stream
+#endif
     if (use_cuda_graph && cuda_graph_update_required) {
         // Start CUDA graph capture
         {

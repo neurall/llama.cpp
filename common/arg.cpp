@@ -7,6 +7,7 @@
 #include "common.h"
 #include "cpu-topo-fork.h"   // fork: common_cpu_allowed_count_fork
 #include "../src/llama-moeopts-fork.h"   // fork: the --moe items, the engine's rule too
+#include "../src/llama-kvtier-fork.h"   // fork: --prefer (kvx_prefer_parse)
 #include "download.h"
 #include "http.h"
 #include "json-schema-to-grammar.h"
@@ -2644,6 +2645,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MULTISSD"));
     add_opt(common_arg(
+        {"--prefer"}, "speed|quality,input|output",
+        "what the planner serves (fork): speed (the fastest KV by time), quality (f16, q8_0 only when f16 does not fit, never q4_0), input (the prompt's time: a model draft that slows prompts by over 10% is unloaded, copies stay), "
+        "output (the answer's time: such a draft stays while the answers are faster with it), combinable: speed,output. Unset: priced by the last requests' real prompt and answer tokens. Same as --moe prefer=",
+        [](common_params &, const std::string & value) {
+            kvx_prefer p; std::string bad;
+            if (!kvx_prefer_parse(value, p, &bad)) { throw std::invalid_argument("--prefer: '" + bad + "' is not a preference: " + kvx_prefer_values()); }
+            llama_moe_set_opt("prefer", value.c_str());
+        }
+    ).set_env("LLAMA_ARG_PREFER"));
+    add_opt(common_arg(
         {"--moe"}, "on|off|KEY=VAL,...",
         "MoE expert cache options, comma separated. on (expert cache even when the model fits VRAM), off (no expert cache), slots=N (slots per expert layer, same as --moe-expert-cache: 0 = no cache, -1 = size from free VRAM, unset = automatic), pf-slots=N (H2D prefetch staging slots, same as --prefetch-experts-slots), up-max=N (max expert uploads per layer and decode step), recent=N (tokens of recent usage "
         "the cache scores by, default 64), pred-top=M (prefetch confident experts among the top M predicted for the next layers, 0 = off), "
@@ -2672,6 +2683,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                     else if (key == "slots" || key == "pf-slots" || key == "up-max" || key == "recent" || key == "pred-top" || key == "sim-vram" || key == "sim-ram" || key == "autotune" || key == "train-every") {
                         throw std::invalid_argument("--moe: " + key + " needs a number (autotune also on/off), got '" + val + "'");
                     }
+                }
+                if (key == "prefer") {   // fork: the same words as --prefer
+                    kvx_prefer p; std::string bad;
+                    if (!kvx_prefer_parse(val, p, &bad)) { throw std::invalid_argument("--moe prefer: '" + bad + "' is not a preference: " + kvx_prefer_values()); }
                 }
                 if (key == "staging" && v == 0) { params.prefetch_experts_slots = 0; }   // no prompt staging slots either (the engine reads the knob for its paths)
                 if      (key == "slots")   { params.n_moe_cache_slots       = v; } // = --moe-expert-cache

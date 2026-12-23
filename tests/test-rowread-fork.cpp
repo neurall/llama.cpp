@@ -1,5 +1,6 @@
 // fork: the pure parts of the lazy row tables (src/llama-rowread-fork.h): a pass's rows taken from a read-ahead, the rest named for a read of their own.
 // g++ -std=c++17 -O1 tests/test-rowread-fork.cpp -o test-rowread-fork && ./test-rowread-fork
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-rowread-fork.h"
 
 #include <cassert>
