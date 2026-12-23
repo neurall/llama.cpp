@@ -2458,6 +2458,12 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
             tier = t2;
         }
     }
+    bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
+    if ((tier < 0 || kvx_rank(tier) > kvx_rank(KVX_K8V8)) && llama_moe_cache_dense_make_room_fork(sched.get())) {
+        gf_res_prev_active = nullptr;   // a layer's weights moved
+        const int32_t r = kv_fit_select(n_tokens, min_tier, note, note_size);
+        return r >= 0 ? r | 256 : r;   // the room changed, the tier maybe not: the caller tries its batch again
+    }
     if (tier < 0) {
         say("kv-fit: %u tokens fit no enabled tier: f16 %zu, q8_0 %zu, k8v4 %zu, k8tq %zu, q4_0 %zu, tq %zu, RAM %zu tokens (list %s; --moe kv-fallback=f16,k8v8,k8v4,k8tq,k4v4,tq)",
             n_tokens, cp.f16, cp.k8v8, cp.k8v4, cp.k8tq, cp.k4v4, cp.tq, cp.ram, list.c_str());
@@ -8450,7 +8456,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         const uint32_t need = (uint32_t) (std::max<llama_pos>(hist, -1) + 1) + n_tokens_all;
                         const int32_t r = kv_fit_select(need, -1, note, sizeof(note));
                         if (note[0]) { LLAMA_LOG_WARN("%s: %s\n", __func__, note); }
-                        if (r >= 0 && (r & 256)) { continue; }
+                        if (r >= 0 && (r & 256)) {
+                            if (model.hparams.n_expert == 0) { llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all); }   // a layer may have left: the zone takes its room
+                            continue;
+                        }
                     }
 
                     LLAMA_LOG_WARN("%s: failed to find a memory slot for batch of size %d\n", __func__, balloc->get_n_tokens());

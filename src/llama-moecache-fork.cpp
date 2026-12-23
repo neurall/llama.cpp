@@ -14630,12 +14630,12 @@ static void dense_cards_find(const llama_model & model) {
     }
 }
 
-// what lies in front of the layers during an answer: a token's graph, the draft and the KV with room for `more` tokens
+// what lies in front of the layers during an answer: a token's graph, the draft and the KV
 struct dense_front { size_t cells = 0, rows = 0, lend = 0, bytes = 0; };
-static dense_front dense_front_of(const moe_cache::alias_pool & ap, size_t more) {
+static dense_front dense_front_of(const moe_cache::alias_pool & ap) {
     dense_front f;
     size_t pad = 1, cmax = 0;
-    for (const auto & r : ap.kvt) { if (!r.fixed) { f.cells = std::max({ f.cells, (r.rows ? r.rows() : 0) + more - 1, r.plan }); pad = std::max<size_t>(pad, r.pad); cmax = std::max(cmax, r.cells_max); } }
+    for (const auto & r : ap.kvt) { if (!r.fixed) { f.cells = std::max({ f.cells, r.rows ? r.rows() : 0, r.plan }); pad = std::max<size_t>(pad, r.pad); cmax = std::max(cmax, r.cells_max); } }
     f.lend  = kv_lend_round(ap, std::max(ap.dec_need, ap.draft_c));
     f.rows  = kvz_read_cells(f.cells + 1, pad, cmax);
     f.bytes = f.lend + ap.kv_fixed + (ap.kv_row ? f.rows * ap.kv_row : 0) + kv_bmax(ap);
@@ -14659,7 +14659,7 @@ static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_c
         GGML_ASSERT(border(hi) && "dense-pool: the pool map refused a smaller layers' area");
         dc.in = want;
     } else if (want > dc.in) {
-        const dense_front f = dense_front_of(ap, 1);
+        const dense_front f = dense_front_of(ap);
         const size_t k = dense_layers_fit(dc.bytes, want, f.bytes, ap.tail_real, ap.B);
         if (k <= dc.in) { return false; }
         const size_t hi = ap.tail_end, lo = dense_layers_border(dc.bytes, k, ap.tail_real, ap.B);
@@ -14725,9 +14725,7 @@ bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_to
     for (auto & dc : g_dense_cards) {
         for (auto & ap : mc->alias) {
             if (ap.dev != dc.dev) { continue; }
-            // an answer whose KV grows into the layers sends as many of them to RAM as it needs (user 2026-12-23); with room again they come back
-            const size_t want = n_tokens < 64 ? (dc.in > 0 && dense_layers_border(dc.bytes, dc.in, ap.tail_real, ap.B) < dense_front_of(ap, n_tokens).bytes
-                                                    ? dense_layers_fit(dc.bytes, dc.in, dense_front_of(ap, n_tokens).bytes, ap.tail_real, ap.B) : dc.l.size()) : forced ? (size_t) atoi(opt) : dense_layers_for_prompt(ap, dc, n_tokens, ubatch);
+            const size_t want = n_tokens < 64 ? dc.l.size() : forced ? (size_t) atoi(opt) : dense_layers_for_prompt(ap, dc, n_tokens, ubatch);
             const size_t w = std::min(want, dc.l.size());
             if (n_tokens >= 64) { dc.refused = false; }
             if (w == dc.in || dc.refused) { continue; }
@@ -14736,6 +14734,25 @@ bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_to
         }
     }
     if (changed) { flush_tables(); }
+    return changed;
+}
+
+// The KV fits beside the layers in no tier up to q8_0 (llama_context::kv_fit_select, user 2026-12-23: "only after dequant to q8 and no space"): each card sends one layer
+// more to RAM. They come back when there is room (llama_moe_cache_dense_layers_fork). False: none left to send.
+bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched) {
+    moe_cache * mc = g_cache;
+    bool changed = false;
+    if (mc) {
+        for (auto & dc : g_dense_cards) {
+            for (auto & ap : mc->alias) {
+                if (ap.dev != dc.dev || dc.in == 0) { continue; }
+                if (!changed && sched) { ggml_backend_sched_synchronize(sched); }
+                changed = dense_layers_set(mc, ap, dc, dc.in - 1) || changed;
+            }
+        }
+        if (changed) { flush_tables(); }
+    }
     return changed;
 }
 
