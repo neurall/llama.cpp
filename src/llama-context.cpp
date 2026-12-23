@@ -12656,8 +12656,27 @@ bool llama_context::kv_grow(uint32_t n_ctx_seq, bool host) {
         sched_reserve();
     };
     const int64_t t0 = ggml_time_us();
+    // the text in the KV moves along (a chat's history, an answer that is running): saved to host memory, read back into the new KV
+    synchronize();
+    std::vector<std::vector<uint8_t>> kept(cparams.n_seq_max);
+    size_t kept_b = 0;
+    for (size_t s = 0; s < kept.size(); ++s) {
+        kept[s].resize(state_seq_get_size((llama_seq_id) s, 0));
+        if (state_seq_get_data((llama_seq_id) s, kept[s].data(), kept[s].size(), 0) != kept[s].size()) {
+            LLAMA_LOG_WARN("%s: the KV of sequence %zu could not be saved: the context stays at %u tokens\n", __func__, s, s_old);
+            return false;
+        }
+        kept_b += kept[s].size();
+    }
+    auto put_back = [&]() {
+        for (size_t s = 0; s < kept.size(); ++s) {
+            if (state_seq_set_data((llama_seq_id) s, kept[s].data(), kept[s].size(), 0) == 0) { return false; }
+        }
+        return true;
+    };
     try {
         build(n_ctx_seq * streams, n_ctx_seq, kqv_old && !host);
+        if (!put_back()) { throw std::runtime_error("the saved KV did not load"); }
         for (const llama_device & ld : model.devices) {   // Windows grants more than the card has and pages it to RAM: a card left (almost) full counts as no room
             ggml_backend_dev_t d = ld.dev;
             size_t f = 0, t = 0;
@@ -12667,10 +12686,11 @@ bool llama_context::kv_grow(uint32_t n_ctx_seq, bool host) {
     } catch (const std::exception & e) {
         LLAMA_LOG_WARN("%s: no room for a context of %u tokens with the KV %s (%s): back to %u\n", __func__, n_ctx_seq, host ? "in RAM" : "on the cards", e.what(), s_old);
         build(n_old, s_old, kqv_old);
+        GGML_ASSERT(put_back() && "the KV saved before a context growth does not load into the old size");
         return false;
     }
-    LLAMA_LOG_WARN("%s: DECISION ctx_grow: context %u -> %u tokens per sequence, KV of the card's layers %s, %.1f ms\n", __func__, s_old, n_ctx_seq,
-            cparams.offload_kqv ? "on the card" : "in RAM (slower: the attention runs on the CPU)", (ggml_time_us() - t0) / 1e3);
+    LLAMA_LOG_WARN("%s: DECISION ctx_grow: context %u -> %u tokens per sequence, KV of the card's layers %s, %.1f MiB of text kept, %.1f ms\n", __func__, s_old, n_ctx_seq,
+            cparams.offload_kqv ? "on the card" : "in RAM (slower: the attention runs on the CPU)", kept_b / 1048576.0, (ggml_time_us() - t0) / 1e3);
     return true;
 }
 
