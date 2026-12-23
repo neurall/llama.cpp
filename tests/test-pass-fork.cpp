@@ -298,6 +298,19 @@ static void test_stream_chunks() {
         report("13.7k tokens, upload-bound at 1 chunk (4 passes): 2 chunks (3 passes) picked", b == 1, fmt("pick %d: %.1f %.1f %.1f %.1f s", b, us[0] / 1e6, us[1] / 1e6, us[2] / 1e6, us[3] / 1e6));
         const uint32_t cap2[3] = { 3300, 5300, 6300 }; const int extra2[3] = { 0, 0, 1 };   // the expert split: half layers, 2 chunks cost no entry
         report("expert split: 2 chunks (no further entry, 3 passes for 5) picked", ppx_pick_chunks(13720, cap2, extra2, 3, 1.3e6, 425.0, 85.0) == 1);
+        {   // GLM 5.3 on 8 GB, the second request's own numbers: 3178 tokens, 4039 ms an upload, 3881 us a token, 388 a further entry
+            const uint32_t c8[] = { 1088, 3200 };
+            const int      x8[] = { 1, 5 };
+            const double   w8[] = { 1.0, 3.0 / 17.0 };
+            double u8[2];
+            const int old8 = ppx_pick_chunks(3178, c8, x8, 2, 4039e3, 3881.0, 388.1, u8);
+            const double o0 = u8[0], o1 = u8[1];
+            const int new8 = ppx_pick_chunks(3178, c8, x8, 2, 4039e3, 3881.0, 388.1, u8, nullptr, w8);
+            report("no room for two entries: the upload adds to the compute (took 27.0 and 18.9 s), 1 pass picked", old8 == 0 && new8 == 1 && u8[0] > 25e6 && u8[0] < 28e6 && u8[1] > 18e6 && u8[1] < 20e6,
+                   fmt("hidden %.1f / %.1f s, now %.1f / %.1f s", o0 / 1e6, o1 / 1e6, u8[0] / 1e6, u8[1] / 1e6));
+            report("288 experts of 7.88 MiB: 2 chunks wait behind a 580 MiB graph, 6 chunks do not behind 1781 MiB",
+                   ppx_upload_waits((2702.8 - 580.0), 144 * 7.88) && !ppx_upload_waits((2702.8 - 1781.0), 48 * 7.88));
+        }
         report("a prompt that fits one pass at 1 chunk keeps 1 chunk", ppx_pick_chunks(3000, cap, extra, 4, 2.5e6, 470.0, 47.0) == 0);
         report("compute not measured yet (0): the fewest passes, then the fewest chunks", ppx_pick_chunks(13720, cap, extra, 4, 2.5e6, 0.0, 0.0) == 2);
         {   // a compute read too high makes 5 small passes and 3 big ones look alike: the 3 win (the links never beat their rates, a pass under the upload bound costs more than planned)

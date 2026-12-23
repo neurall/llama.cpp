@@ -23336,6 +23336,24 @@ static uint32_t cs_cap(moe_cache * mc, uint32_t n, uint32_t ub, size_t cells_end
     return cap;
 }
 
+// the share of the layers whose next chunk finds no room beside the one computing, a layer in N chunks and passes of p tokens (ppx_upload_waits); the worst card's
+static double cs_wait_share(moe_cache * mc, uint32_t p, size_t cells_end, int N) {
+    double worst = 0.0;
+    for (const auto & a : mc->alias) {
+        ppx_own_line l;
+        if (a.rcls.empty() || !ppx_lend_line(need_pts(a, cells_end), l)) { continue; }   // no graph measured yet: as before
+        const double lend = ppx_at_start(l.a, front_b(a)) + (double) p * l.b;
+        double all = 0.0, wait = 0.0;
+        for (const auto & ly : mc->layers) {
+            if (ly.pub.n_sl <= 0 || (size_t) ly.pcls >= mc->pool.size()) { continue; }
+            const double entry = std::ceil((double) ly.expert_slot.size() / N) * (double) mc->pool[(size_t) ly.pcls].B;
+            all += 1.0; wait += ppx_upload_waits((double) a.tail_end - lend, entry);
+        }
+        if (all > 0.0) { worst = std::max(worst, wait / all); }
+    }
+    return worst;
+}
+
 static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     // cs_cand, then cs_cand_wide: a wider cut is a candidate only when no count of cs_cand ran (cap > 0), so a model that works at 8 chunks or fewer picks as before
     static const int cs_pick_cand[] = { 1, 2, 3, 4, 6, 8, 12, 16 };
@@ -23417,7 +23435,9 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     // each (13 t/s staged, 2026-11-13). Only with no figure at all (no probe): at most one further entry per layer (the fewest passes alone took 6 chunks)
     if (c_us <= 0.0) { c_us = llama_dsplit_compute_calc_us_fork(mc->link_dev[0]); }
     if (c_us <= 0.0) { for (int i = 0; i < NC; ++i) { if (extra[i] > 1) { cap[i] = 0; } } }
-    const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr);
+    double wait[NC] = {};
+    for (int i = 0; i < NC; ++i) { if (cap[i] > 0) { const uint32_t k = (n + cap[i] - 1) / cap[i]; wait[i] = cs_wait_share(mc, (n + k - 1) / k, cells_end, cs_pick_cand[i]); } }
+    const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait);
     if (b < 0 || !cs_apply(mc, cs_pick_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
         std::string why;
         for (int i = 0; i < NC; ++i) { why += format("%s%d: cap %u, extra %d", why.empty() ? "" : "; ", cs_pick_cand[i], cap[i], extra[i]); }
@@ -23436,7 +23456,8 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     std::string tab;
     for (int i = 0; i < NC; ++i) {
         if (cap[i] == 0) { tab += format("%s%d: %s", tab.empty() ? "" : "; ", cs_pick_cand[i], c_us <= 0.0 && extra[i] > 1 ? "not tried before the compute is measured" : "cannot run"); continue; }
-        tab += format("%s%d: %u passes of at most %u, %.1f s", tab.empty() ? "" : "; ", cs_pick_cand[i], (n + cap[i] - 1) / cap[i], cap[i], us[i] / 1e6);
+        tab += format("%s%d: %u passes of at most %u, %.1f s%s", tab.empty() ? "" : "; ", cs_pick_cand[i], (n + cap[i] - 1) / cap[i], cap[i], us[i] / 1e6,
+                      wait[i] > 0.0 ? format(" (upload waits in %.0f %% of the layers)", 100.0 * wait[i]).c_str() : "");
     }
     size_t ring_b = 0, cells_log = cells_end;
     for (const auto & a : mc->alias) { if (!a.rcls.empty()) { ring_b = std::max(ring_b, a.tail_end - poolx_floor(a)); } }
