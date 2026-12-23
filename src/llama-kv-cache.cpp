@@ -4091,7 +4091,7 @@ uint32_t llama_kv_cache_context::get_n_kv() const {
     // use, not kept from apply(): the pass's lend may move the zone before its graph is built, and the graph must read what the zone backs then.
     // (a decode-sized call: one token, or the few of a draft window's verify call, llama_kv_decode_sized_fork)
     if (i_cur >= ubatches.size() || !llama_kv_decode_sized_fork(ubatches[i_cur].n_tokens)) { return n_kv; }
-    return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv));
+    return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv->rows_owner_fork()));
 }
 
 uint32_t llama_kv_cache_context::get_n_kv_rows() const {
