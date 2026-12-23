@@ -10375,6 +10375,17 @@ size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev) {
     if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return a.span_full; } } }
     return 0;
 }
+// what the target needs of the pool on dev beside a draft: the smallest entry its stream can place (cs_ring_floor), and as much again for its smallest prompt graph
+size_t llama_moe_cache_draft_keep_fork(ggml_backend_dev_t dev) {
+    if (!g_cache || !alias_on()) { return 0; }
+    for (const auto & a : g_cache->alias) {
+        if (a.dev != dev) { continue; }
+        size_t least = 0;
+        for (const int c : cs_cand) { size_t fe = 0; if (cs_ring_floor(a, c, fe) && (least == 0 || a.tail_end - fe < least)) { least = a.tail_end - fe; } }
+        return 2 * least;
+    }
+    return 0;
+}
 // the biggest area a draft may have on dev
 size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev) {
     if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return poolx_draft_most(a.span_full, a.draft_w); } } }

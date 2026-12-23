@@ -1980,6 +1980,8 @@ static void test_draft_weight_area() {
                 llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 95) == 0);
         report("two expert layers share the half", llama_draft_exps_auto_fork(512, 2, 2 * M, 100 * M, 1200 * M) == 125);
         report("an eighth stays at least", llama_draft_exps_auto_fork(512, 1, 2 * M, 900 * M, 1200 * M) == 64);
+        report("the model keeps what it needs, whatever the share", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 70, 500 * M) == 300 &&
+                llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 1200 * M, 50, 500 * M) == 250);
         report("no pool on the card: nothing is split", llama_draft_exps_auto_fork(512, 1, 2 * M, 100 * M, 0) == 0);
         std::vector<int64_t> hot = { 9, 1, 0, 4 }, back(4, 0);
         report("a draft's hot map comes back from its text", llama_draft_exps_parse_fork(llama_draft_exps_text_fork(hot), back) && back == hot);

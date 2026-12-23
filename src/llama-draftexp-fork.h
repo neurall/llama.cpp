@@ -35,10 +35,11 @@ static inline bool llama_draft_lend_wanted_fork(int32_t n_left, int32_t pass, bo
 }
 
 // --moe draft-exps=auto (user 2026-12-23): a draft that takes at most its share of the pool's room on its card keeps all its experts there (0), a bigger one the most
-// used that fit in that share beside its other weights, an eighth of them at least. pct: the share, --moe draft-share=PCT; half is a first guess, to be learned. n_layer: the draft's expert layers on the card, each: one expert's bytes
-static inline int32_t llama_draft_exps_auto_fork(int64_t n_expert, int64_t n_layer, size_t each, size_t other, size_t room, int pct = 50) {
+// used that fit in that share beside its other weights, an eighth of them at least. keep: what the target needs of the room to run at all, whatever the share (GLM 5.3 on
+// 8 GB, 2026-12-23: 70 % left 152 MiB for a 512-token graph of 259, the start aborted). pct: the share, --moe draft-share=PCT; half is a first guess, to be learned. n_layer: the draft's expert layers on the card, each: one expert's bytes
+static inline int32_t llama_draft_exps_auto_fork(int64_t n_expert, int64_t n_layer, size_t each, size_t other, size_t room, int pct = 50, size_t keep = 0) {
     if (n_expert <= 0 || n_layer <= 0 || each == 0 || room == 0) { return 0; }
-    const size_t part = room / 100 * (size_t) std::min(std::max(pct, 1), 100);
+    const size_t part = std::min(room / 100 * (size_t) std::min(std::max(pct, 1), 100), room - std::min(room, keep));
     if (other + (size_t) (n_expert * n_layer) * each <= part) { return 0; }
     const int64_t n = other < part ? (int64_t) ((part - other) / each) / n_layer : 0;
     return (int32_t) std::min(n_expert, std::max<int64_t>({ n, n_expert / 8, 1 }));
