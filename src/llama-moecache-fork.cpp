@@ -3713,7 +3713,6 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
 }
 
 moe_cache * g_cache = nullptr;
-std::function<void()> g_moe_pool_ready_fork;   // called once the pool stands and before its first expert is queued (llama-context.cpp, the draft's weights)
 static const llama_model * g_boot_model = nullptr;   // llama_moe_boot_wait_fork: the model whose load the server's ready waits for
 
 // the CPU/GPU split's A/B multiplier (ab_tune, llama-estimate-fork.h): the settled value, the one this decode token runs, the one it is compared against; set a layer that
@@ -3734,6 +3733,7 @@ static std::vector<const void *> g_hread;           // bases of the buffers mark
 static std::atomic<uint32_t>     g_hpend_gen{0};    // bumped on every change, before g_hpend_n
 static std::atomic<size_t>       g_hpend_n{0};
 }  // namespace (reopened below)
+std::function<void()> g_moe_pool_ready_fork;   // called once the pool stands and before its first expert is queued (llama-context.cpp, the draft's weights)
 static void tier_audit(struct moe_cache * mc, const char * when);   // below: slices per tier (diag)
 
 // the sparse gate's stored overlap (llama-dsplit-fork.cpp): hotmaps/<section>.ini beside the program

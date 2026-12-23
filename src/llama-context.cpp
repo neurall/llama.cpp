@@ -2168,6 +2168,9 @@ void llama_context::draft_unload_fork() {
         LLAMA_LOG_WARN("%s: micro-batch %u -> %u tokens in the draft's room\n", __func__, cparams.n_ubatch, up);
         cparams.n_ubatch = up;
     }
+    // the target's graphs lost the draft's rows: planned again here, not in the next request. MiMo V2.6 Flash (2026-12-23): 359 ms between request 1's start and its
+    // prompt pass, 938 -> 843 i/s, after the start check had dropped the draft
+    if (sched_need_reserve) { sched_reserve(); }
 }
 
 // fork: the target sizes its pool: this draft's compute buffers go back to the card first (the pool takes that memory; draft_area_fork lends it back)
