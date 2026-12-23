@@ -804,6 +804,8 @@ static void test_range_async() {
                 const size_t le = sv.find("llama_draft_lend_fork(ctx_tgt,"), pl = sv.find("llama_moe_request_pass_fork((int32_t) m");
                 const size_t sf = cx.find("bool llama_context::moe_alias_shrink_fork("), lv = cx.find("if (draft_weights_out_fork(this) || draft_weights_leave(this))", sf), dr = cx.find("llama_moe_cache_alias_drop_fork();", sf);
                 report("a draft whose target does not fit beside it leaves the pool wherever the alias would be dropped", sf != std::string::npos && lv < dr && dr != std::string::npos);
+                const size_t as = cx.find("ub_asked = g_ub_found.asked;", lv);
+                report("a pass refused beside the draft is measured up again once the draft is out", as != std::string::npos && as < dr);
                 report("a draft whose setup failed is not probed", sv.find("if (ctx_dft && spec) {") != std::string::npos);
                 report("DeepSeek V4 hands its hidden state over as one row a token", slurp("../src/models/deepseek4.cpp").find("embeddings_nextn_masked ? flat_out : flat;") != std::string::npos);
                 report("the draft's weights leave before the prompt's passes are planned", le != std::string::npos && pl != std::string::npos && le < pl);

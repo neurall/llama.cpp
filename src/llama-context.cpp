@@ -1855,6 +1855,9 @@ bool llama_context::moe_alias_shrink_fork(bool graph_fits, bool stage_fits, size
             synchronize();
             apply_moe_alias();
             ub_fitted = nullptr;   // measured again in the draft's room
+            // and up again to the size asked at the start: the refused sizes were refused beside the draft (MiniMax-M3.1 on 8 GB, 2026-12-23: 672-token passes with 600 MiB
+            // unused after the draft had left, prompt 65 i/s against 91)
+            if (g_ub_found.ctx == this && g_ub_found.asked > cparams.n_ubatch) { ub_asked_ctx = this; ub_asked = g_ub_found.asked; }
             sched_need_reserve = true;
             return true;
         }
