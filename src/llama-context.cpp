@@ -12630,7 +12630,8 @@ bool llama_context::kv_grow(uint32_t n_ctx_seq, bool host) {
     const int64_t t0 = ggml_time_us();
     try {
         build(n_ctx_seq * streams, n_ctx_seq, kqv_old && !host);
-        for (ggml_backend_dev_t d : model.devices) {   // Windows grants more than the card has and pages it to RAM: a card left (almost) full counts as no room
+        for (const llama_device & ld : model.devices) {   // Windows grants more than the card has and pages it to RAM: a card left (almost) full counts as no room
+            ggml_backend_dev_t d = ld.dev;
             size_t f = 0, t = 0;
             ggml_backend_dev_memory(d, &f, &t);
             if (!host && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU && f < (128u << 20)) { throw std::runtime_error(format("%.0f MiB left on %s", f / 1048576.0, ggml_backend_dev_name(d))); }
