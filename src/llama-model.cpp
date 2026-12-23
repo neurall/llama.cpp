@@ -4405,6 +4405,9 @@ size_t llama_model_lazy_size(const struct llama_model * model) {
     return model->lazy_size();
 }
 
+// fork: the card (or the CPU) layer il runs on (common/speculative.cpp, no header edit)
+LLAMA_API ggml_backend_dev_t llama_model_layer_dev_fork(const struct llama_model * model, int32_t il) { return model->dev_layer(il); }
+
 int32_t llama_model_n_devices(const struct llama_model * model) {
     return (int32_t)model->devices.size();
 }

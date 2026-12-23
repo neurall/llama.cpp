@@ -17,6 +17,7 @@
 #include "../src/llama-ext.h" // fork: llama_set_embeddings_layer_inp_last (DSpark prompt ring)
 #include "draft-ubatch-fork.h"
 #include "spec-auto-fork.h"   // spec_auto_all_mtp
+#include "draft-arch-fork.h"
 #include "../src/llama-nextnrows-fork.h"   // fork: h_nextn_tail_row (the target keeps the tail rows of a call)
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork
 bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
@@ -25,6 +26,7 @@ void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const
 bool llama_prompt_passes_overlap_fork(const llama_context * ctx);   // src/llama-context.cpp (no header edit)
 void llama_draft_lend_ok_fork(bool on);   // src/llama-context.cpp (no header edit): a prompt may take the draft's part of the pool
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
+ggml_backend_dev_t llama_model_layer_dev_fork(const llama_model * model, int32_t il);   // src/llama-model.cpp (no header edit): the card of a layer
 bool llama_kv_shared_fork(const llama_context * ctx);      // src/llama-context.cpp (no header edit): the draft's KV is the target's (Gemma4Assistant)
 
 #include <atomic>
@@ -4199,6 +4201,24 @@ common_speculative_init_result::common_speculative_init_result(
     if (has_draft) {
         model_path = params.speculative.draft.mparams.path;
         LOG_INF("%s: loading draft model '%s'\n", __func__, model_path.c_str());
+
+        std::string arch;
+        {
+            gguf_context_ptr g(gguf_init_from_file(model_path.c_str(), { /* .no_alloc = */ true, /* .ctx = */ nullptr }));
+            const int64_t id = g ? gguf_find_key(g.get(), "general.architecture") : -1;
+            if (id >= 0 && gguf_get_kv_type(g.get(), id) == GGUF_TYPE_STRING) { arch = gguf_get_val_str(g.get(), id); }
+        }
+        const int nl = llama_model_n_layer(model_tgt);
+        ggml_backend_dev_t one[2] = { nullptr, nullptr };   // read while the draft loads
+        if (common_arch_shares_kv_fork(arch) && nl >= 2) {
+            one[0] = (ggml_backend_dev_t) common_draft_card_fork(arch, !params.speculative.draft.devices.empty(), llama_model_n_devices(model_tgt),
+                                                                llama_model_layer_dev_fork(model_tgt, nl - 2), llama_model_layer_dev_fork(model_tgt, nl - 1));
+        }
+        if (one[0] && ggml_backend_dev_type(one[0]) != GGML_BACKEND_DEVICE_TYPE_CPU && mparams.split_mode != LLAMA_SPLIT_MODE_TENSOR) {
+            mparams.devices      = one;
+            mparams.tensor_split = nullptr;
+            LOG_INF("%s: the draft reads the target's KV: all of it goes to %s, the card that holds those layers\n", __func__, ggml_backend_dev_name(one[0]));
+        }
 
         llama_moe_set_opt("draft-loading", "1");   // no room on the card for the whole draft: its weights go to host memory first (src/llama-model.cpp)
         llama_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
