@@ -4376,8 +4376,30 @@ private:
         // not the folded MTP layer (part of the target's graph) and not with a disk prompt cache (its files are keyed by the draft)
         return on && spec && ctx_dft && !params_base.speculative.has_synth() && !llama_mtp_fold_on_fork(model_tgt) && !(prompt_cache && prompt_cache->disk);
     }
+    // With other requests running the draft cannot go at once (user 2026-12-23: "unload on all req end and dont start new ones until unload"): new requests wait
+    // in SLOT_STATE_STARTED, the running ones end, the draft goes at the top of update_slots, the waiting ones start
+    bool draft_drain      = false;
+    bool draft_drain_room = false;   // a request needs the draft's room: it goes whatever it measures then
+    static bool slot_runs_fork(const server_slot & s) {
+        return s.state != SLOT_STATE_IDLE && s.state != SLOT_STATE_WAIT_OTHER && s.state != SLOT_STATE_STARTED;
+    }
+    bool slots_run_fork(const server_slot * but = nullptr) const {
+        return std::any_of(slots.begin(), slots.end(), [&](const server_slot & s) { return &s != but && slot_runs_fork(s); });
+    }
+    // an audio stream has no end to wait for
+    bool slots_stream_fork() const {
+        return std::any_of(slots.begin(), slots.end(), [](const server_slot & s) { return s.is_processing() && s.task && s.task->type == SERVER_TASK_TYPE_TRANSCRIBE_RT; });
+    }
+    void draft_drain_fork() {
+        if (!draft_drain || slots_run_fork()) { return; }
+        const bool room = draft_drain_room;
+        draft_drain = draft_drain_room = false;
+        if (!room) { spec_unload_fork(); }
+        else if (spec_unload_can_fork()) { spec_drop_fork(); }
+    }
     void spec_unload_fork() {
-        if (!spec_unload_can_fork()) { return; }
+        if (!spec_unload_can_fork() || slots_stream_fork()) { return; }
+        bool busy = false;
         double llama_draft_price_ms_fork(size_t * bytes);   // src/llama-context.cpp
         size_t bytes = 0;
         const double price = llama_draft_price_ms_fork(&bytes);   // ms a round the experts would save in the draft's VRAM
@@ -4393,7 +4415,7 @@ private:
         bool llama_draft_no_room_fork();   // src/llama-context.cpp
         const bool no_room = llama_draft_no_room_fork();
         for (const auto & slot : slots) {
-            if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
+            if (slot_runs_fork(slot)) { busy = true; continue; }
             if (no_room || slow_prompts) { lost = &slot; continue; }
             const auto & sw = slot.spec_win_mtp;
             // measured times only: the price of the experts its VRAM keeps off the cards is a forecast (GLM 5.3 on 8 GB, 2026-12-23: 92.7 ms a token promised without
@@ -4409,6 +4431,11 @@ private:
             if (p < 0) { lost = &slot; }
         }
         if (!lost) { return; }
+        if (busy) {
+            draft_drain = true;
+            SRV_WRN("%s", "the draft does not pay: new requests wait until the running ones end and it is unloaded\n");
+            return;
+        }
         const auto & w = lost->spec_win_mtp;
         if (no_room) { SRV_WRN("%s", "DECISION draft_unload: the pool has no room for the draft's weights: unloaded, the answers run without it\n"); }
         else if (slow_prompts) {
@@ -4580,6 +4607,8 @@ private:
             SRV_INF("avg t_sampl       = %f ms\n", (double) t_sampl / n_sampl / 1000.0);
         }
 #endif
+
+        draft_drain_fork();
 
         // check if all slots are idle
         // a realtime slot waiting for audio has no work, the next audio control task wakes the loop
@@ -5127,6 +5156,8 @@ private:
 
                     // TODO: maybe move branch to outside of this loop in the future
                     if (slot.state == SLOT_STATE_STARTED) {
+                        if (slots.size() > 1 && !draft_drain) { spec_unload_fork(); }   // under load the slots are never all idle
+                        if (draft_drain) { return; }
                         slot.stats.update_prompt_start();
                         { llama_tuning_info ti; llama_get_tuning_info(ctx_tgt, &ti); slot.stats.tuning_begin(ti); }
 
@@ -5184,8 +5215,19 @@ private:
                             }
                             llama_kv_fit_out_fork((uint32_t) std::max(0, n_out));   // fork: kv-keep-experts prices the prompt and the answer apart
                             int32_t r = llama_kv_fit_select(ctx_tgt, (uint32_t) (input_tokens.size() + n_out), 0, note, sizeof(note));
-                            if (r == -1 && spec_unload_can_fork() &&
-                                std::none_of(slots.begin(), slots.end(), [&](const server_slot & o) { return &o != &slot && o.is_processing(); })) {
+                            size_t dft_bytes = 0;
+                            if (r == -1 && spec_unload_can_fork() && !slots_stream_fork()) {
+                                double llama_draft_price_ms_fork(size_t * bytes);   // src/llama-context.cpp
+                                llama_draft_price_ms_fork(&dft_bytes);
+                            }
+                            if (r == -1 && spec_unload_can_fork() && !slots_stream_fork() &&
+                                spec_auto_room_after(spec_auto_cap_parse(llama_moe_get_opt("kv-caps")), dft_bytes, input_tokens.size() + n_out, llama_model_n_ctx_train(model_tgt))) {
+                                if (slots_run_fork(&slot)) {
+                                    SRV_WRN("a request of %d tokens does not fit beside the draft: it and new requests wait until the running ones end and the draft is unloaded\n", (int) input_tokens.size() + n_out);
+                                    draft_drain = draft_drain_room = true;
+                                    slot.state = SLOT_STATE_STARTED;
+                                    return;
+                                }
                                 SRV_WRN("DECISION draft_unload: a request of %d tokens does not fit beside the draft: unloaded, asked again\n", (int) input_tokens.size() + n_out);
                                 spec_drop_fork();
                                 note[0] = 0;

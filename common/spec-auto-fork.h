@@ -117,6 +117,15 @@ static inline bool spec_auto_room_ok(const spec_auto_cap & none, uint64_t draft_
     return with >= std::min(none.f16, cap);
 }
 
+// a request no KV tier holds beside the draft: does it fit once the draft is gone? cap: the capacity measured with the draft loaded. false: it is refused and
+// the draft stays, the other requests need not lose it. Nothing measured yet: true, tried
+static inline bool spec_auto_room_after(const spec_auto_cap & cap, uint64_t draft_bytes, uint64_t need, uint64_t n_ctx_train) {
+    if (n_ctx_train > 0 && need > n_ctx_train) { return false; }
+    const uint64_t back = spec_auto_room_lost(cap, draft_bytes);
+    if (draft_bytes == 0 || back == UINT64_MAX || cap.k4 > UINT64_MAX - back) { return true; }
+    return need <= cap.k4 + back;
+}
+
 // ---- drafting per request (user 2026-12-07) -------------------------------------------------------------------------------------------------------------
 // "keep last 10 winning and last 10 losing decisions; losing = we used the draft and were slower than the median for that in/out ratio + context length
 // bracket", "keep last 10 fastest without too", "ie 12k1k 10% faster than nondraft median". Memory only, nothing stored.

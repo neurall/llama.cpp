@@ -86,6 +86,12 @@ int main() {
     CHECK(spec_auto_room_ok(spec_auto_cap_parse("nopool"), 1808ull << 20, 262144));   // no expert pool: the load's fit decides
     CHECK(spec_auto_room_lost(q38, 1808ull << 20) > 50000);
 
+    // a request too long for the KV beside the draft: the draft goes only when that makes it fit
+    CHECK(spec_auto_room_after(q38, 1808ull << 20, 100000, 262144));       // 65000 beside the draft, 50000+ more without it
+    CHECK(!spec_auto_room_after(q38, 1808ull << 20, 200000, 262144));      // too long either way
+    CHECK(!spec_auto_room_after(q38, 1808ull << 20, 300000, 262144));      // over the model's context
+    CHECK(spec_auto_room_after(spec_auto_cap{}, 1808ull << 20, 100000, 262144));   // nothing measured: tried
+
     // drafting per request: winners and losers against the median without the draft, by bracket (context length, in/out ratio)
     {
         spec_req_ring g; int k = 9;
