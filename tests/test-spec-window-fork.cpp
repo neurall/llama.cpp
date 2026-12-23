@@ -455,6 +455,15 @@ int main() {
             spec_window_fork f = e; f.own1 = 20000.0 * f.cw[1]; assert(f.pays() != 1 && std::fabs(f.base_us(0.0) - (f.cost[1] / f.cw[1] - 20000.0)) < 1.0);
         }
     }
+    {   // MiMo V2.6 Flash + MTP, two requests (2026-12-23): 18.3 ms a token with the draft, 19.3 without it; the 1-row round 22.4 ms, 4.0 of them the draft's own call
+        spec_window_fork m;
+        m.cw[1] = m.cw[2] = 1.0; m.cost[1] = 22400.0; m.cost[2] = 28700.0; m.own1 = 4000.0; m.seen[2] = 100;
+        m.n_off[1] = 100; m.n_acc[1] = 79; m.on_n = 2315; m.on_tok = 3994.0; m.on_us = 3994.0 * 18300.0; m.all_tok = 3994.0;
+        assert(std::fabs(m.base_us(0.0) - 18400.0) < 1.0 && m.pays(0.0, 54000.0) == -1);   // the subtraction alone unloaded it
+        m.start1_us = 20300.0; assert(m.pays(0.0, 54000.0) == 1);
+        m.start1_us = 30000.0; assert(std::fabs(m.base_us(0.0) - 22400.0) < 1.0);          // a slow start check: never above the round timed with the draft
+        m.start1_us = 20300.0; m.on_us = 3994.0 * 21000.0; assert(m.pays(0.0, 54000.0) == -1);   // a draft that loses still goes
+    }
     {   // the draft's verdict at the start: measured cells (ms), 2026-12-23
         const double glimmer[] = { 170.2, 222.5 }, ergo[] = { 420.1 }, glm24[] = { 150.0, 187.9, 227.4 }, glm8[] = { 170.6, 234.0, 288.1 }, ds4[] = { 199.5, 231.0, 266.8 }, none[] = { 0.0 };
         assert(!spec_start_pays_fork(92.5, glimmer, 2));

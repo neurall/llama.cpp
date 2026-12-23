@@ -594,7 +594,11 @@ struct spec_window_fork {
     // its warm-up, not measured yet). Aged samples count: only the ratios matter. The 1-row round was timed with the draft's VRAM taken and its own call in it
     // (W10 Nano 2026-12-22: 52.8 ms, 11.5 of them that call, against 36-40 without the draft):
     // save_us is what a round would gain with the experts back in it (llama_draft_price_ms_fork), at most half the round is believed
-    double base_us(double save_us) const { const double c1 = cost[1] / cw[1]; return std::max(0.5 * c1, c1 - own_us() - std::max(0.0, save_us)); }   // a round once the draft is gone; needs a timed 1-row round
+    // start1_us: that round measured by the start check with the draft out of the pool (0: not measured). It beats the subtraction, which promised MiMo V2.6 Flash
+    // 18.4 ms where the start check had measured 20.3 and the answers without the draft took 19.3, so a draft that won 5% was unloaded (2026-12-23). Never above c1:
+    // the draft only adds to the round it was timed in
+    double start1_us = 0.0;
+    double base_us(double save_us) const { const double c1 = cost[1] / cw[1]; return std::max({ 0.5 * c1, c1 - own_us() - std::max(0.0, save_us), std::min(start1_us, c1) }); }   // a round once the draft is gone; needs a timed 1-row round
     // prompt_us: what the draft added to the prompts so far. The best window's rate is a promise: Glimmer + DFlash at 100 W (2026-12-23) "paid" by it at 92.0 ms a
     // token without the draft, took 92.4 with it, and its prompts ran at 228 i/s against 335. The draft has to win 3% over all it cost
     int pays(double save_us = 0.0, double prompt_us = 0.0) const {

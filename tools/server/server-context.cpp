@@ -4529,6 +4529,7 @@ private:
         llama_perf_context_reset(ctx_tgt);
         llama_perf_context_reset(ctx_dft);
         if (!ok || base <= 0.0 || t[0] <= 0.0) { SRV_WRN("%s", "draft start check: a call failed, the answers decide\n"); return; }
+        for (auto & slot : slots) { slot.spec_win_mtp.start1_us = base * 1e3; }   // the answers' check weighs the draft against it too
         const double q = spec_start_accept_fork(n_held, n_first);
         const bool replay = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
                            (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_sizes > (int) llama_n_rs_seq(ctx_tgt));   // as in the verify step
