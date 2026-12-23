@@ -1962,6 +1962,12 @@ void llama_dsplit_bench_fork(const llama_model & model) {
     std::vector<ggml_backend_dev_t> devs;
     for (const auto & d : model.devices) { if (dsplit_card(model, d.dev)) { devs.push_back(d.dev); } }
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
+    // the planner's figures are the target's: a draft's (its load, then its context) took their place, and every first prompt with a draft was planned without a compute
+    // figure (GLM 5.3 on 8 GB, 2026-12-23: 2 passes instead of 1, 107 against 164 i/s)
+    static std::set<const llama_model *> drafts;
+    const char * dl = llama_moe_get_opt("draft-loading");
+    if (dl && atoi(dl) != 0) { drafts.insert(&model); }
+    if (drafts.count(&model)) { return; }
     { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("weights read, before the split planner's probes"); }
     dsplit_mm_bench(model, devs);
     dsplit_xcopy_probe(devs);
