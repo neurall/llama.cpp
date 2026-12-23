@@ -21,3 +21,11 @@ static inline int ggml_cuda_graph_drop_pick(size_t free_b, size_t want_b, const 
     }
     return best;
 }
+
+// May a graph be recorded now? A recorded graph takes CUDA's own memory for good: dropping one gives nothing back to the card (353 of 353 drops, Inkling 2 Mini
+// with its draft, 2026-12-23), the driver only uses it for the next one. Recorded without a limit they filled the room, and the next 2 MiB of scratch or the
+// KV's conversion failed (HTTP 500, abort). So keep_b bytes stay free for kernels and scratch: with less a graph runs unrecorded, except in the place of a
+// dropped one, down to three quarters of keep_b
+static inline bool ggml_cuda_graph_may_record(size_t free_b, size_t keep_b, size_t n_dropped) {
+    return free_b >= keep_b || (n_dropped > 0 && free_b >= keep_b / 4 * 3);
+}

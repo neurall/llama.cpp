@@ -10201,6 +10201,10 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                 g_refuse_need.store(need_b);   // what the dense split's pass loop shrinks the pass by (llama_moe_cache_refusal_fork)
                 g_refuse_room.store(lr_max);
                 ap.refused_room = lr_max;
+                if (n_tokens < 64 && need_b > ap.dec_need) {   // the KV formats' room is counted from the largest small round (kv_prompt_lend0): this one counts from now on
+                    ap.dec_need = need_b; ap.dec_cells = 0;
+                    for (auto & r : ap.kvt) { if (!r.fixed) { ap.dec_cells = std::max(ap.dec_cells, r.rows ? r.rows() : (size_t) 0); } }
+                }
                 ap.refused_b = ap.refused_b ? std::min(ap.refused_b, need_b) : need_b;
                 break;   // not return: cards before this one may have lent blocks in this call, and the flush and sync below must still cover them
             }

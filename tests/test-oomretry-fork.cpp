@@ -39,6 +39,11 @@ int main() {
     CHECK(ggml_cuda_graph_drop_pick(20 * M, 32 * M, { 5, -1, 9 }) == 0);    // the running one and those in use are not dropped
     CHECK(ggml_cuda_graph_drop_pick(20 * M, 32 * M, { -1, -1 }) == -1);     // none left: the guard decides
     CHECK(ggml_cuda_graph_drop_pick(0, 32 * M, {}) == -1);
+    CHECK( ggml_cuda_graph_may_record(200 * M, 64 * M, 0));
+    CHECK(!ggml_cuda_graph_may_record(1 * M, 64 * M, 1));       // Inkling with its draft: one dropped, 1 MiB free before and after, recorded all the same until nothing fit
+    CHECK( ggml_cuda_graph_may_record(60 * M, 64 * M, 1));      // in the place of a dropped one
+    CHECK(!ggml_cuda_graph_may_record(60 * M, 64 * M, 0));
+    CHECK(!ggml_cuda_graph_may_record(47 * M, 64 * M, 9));      // never into the last three quarters
     // GLM 5.3's draft on 8 GB: 2048 rows at positions 1134 to 3181 ran out of memory, a share of their tokens x cells is the ceiling
     const uint64_t tc = 4798687 < 2048ull * 3182 ? 4798687 : 0;
     CHECK(oom_pass_cells_fork(0, 2048, 3181) == 3182 && oom_pass_cells_fork(3182, 4, 3185) == 3186);

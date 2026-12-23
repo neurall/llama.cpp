@@ -9094,6 +9094,30 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 return 1;
             }
         }
+        if (!res && (status == GGML_STATUS_FAILED || status == GGML_STATUS_ALLOC_FAILED) && memory && cparams.moe_cache && ubatch.n_tokens <= KVZ_LEAST_PASS && n_tokens_prev == 0 &&
+            llama_moe_cache_alias_err_fork()) {
+            // fork: a small round does not fit behind the KV, and it has no smaller pass: the KV goes to the next format in place and the same round runs again. The format was
+            // picked from the rounds measured before, a round the measure missed failed the request (Ternary-Bonsai with its draft on 8 GB, a 9-token copy at 13.8k cells:
+            // HTTP 500, 2026-12-23). The graph never ran: its cells go back on a recurrent model too
+            uint32_t cells = 0;
+            for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { cells = std::max(cells, (uint32_t) ubatch.pos[i] + 1); }
+            llama_memory_recurrent_no_compute_fork(true);
+            bool back = true;
+            for (size_t k = 0; back && k < call_pos_min.size(); ++k) { back = memory->seq_rm(call_pos_min[k].first, call_pos_min[k].second, -1); }
+            llama_memory_recurrent_no_compute_fork(false);
+            if (back) {
+                char note[512] = { 0 };
+                int32_t r = kv_fit_select(std::max(cells, g_request_tokens_fork), -1, note, sizeof(note));   // one change for the whole request, if a format holds it
+                if (!(r >= 0 && (r & 256)) && g_request_tokens_fork > cells) { r = kv_fit_select(cells, -1, note, sizeof(note)); }
+                LLAMA_LOG_WARN("%s: a %u-token round does not fit behind the KV: %s%s\n", __func__, ubatch.n_tokens, note[0] ? note : "no other KV format holds it",
+                               r >= 0 && (r & 256) ? "; the round runs again" : "");
+                if (r >= 0 && (r & 256)) {
+                    call_abandon();
+                    g_oom_retry = 1;
+                    return 1;
+                }
+            }
+        }
         if (!res && (status == GGML_STATUS_FAILED || status == GGML_STATUS_ALLOC_FAILED) && memory && ubatch.n_tokens > KVZ_LEAST_PASS && llama_moe_cache_alias_err_fork()) {   // a pool refusal, or a graph that outgrew the lent blocks (process_ubatch)
             // fork: the pool refused this pass (its graph and the KV do not fit): a smaller pass, the passes before it stay. Its graph never ran, so its cells go back, on a recurrent
             // hybrid too, and the rest of the call runs as a call of its own under the smaller limit. The server would halve the whole call instead, and could not take back
