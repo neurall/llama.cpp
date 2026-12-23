@@ -8067,6 +8067,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (n_tokens_all >= 64 && cparams.moe_cache && memory && !g_split_sub) { llama_dsplit_note_limit_fork(n_ubatch_lim); }
     // fork: the KV zone holds this call's cells before find_slot asks for them, in whole pads, nothing ahead (user 2026-11-11: no growth steps)
     bool llama_moe_cache_kv_tail_grow_fork(ggml_backend_sched_t sched, uint32_t n);   // llama-moecache-fork.cpp (no header edit)
+    bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_tokens, uint32_t ubatch);   // llama-moecache-fork.cpp (no header edit)
+    if (cparams.moe_cache && memory && !nested && llama_moe_cache_dense_layers_fork(sched.get(), n_tokens_all, cparams.n_ubatch)) { gf_res_prev_active = nullptr; }   // its weights moved
     if (cparams.moe_cache && memory) { llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all); }
     // a draft whose KV records sit in the target's zone (MTP own head) writes cells ahead of the target: grown only by the target's calls, the zone
     // refused the draft's cell at each pad edge ("does not cover cell 15872 of a 1-token ubatch", Qwen4 MTP, 4 draft calls lost in 1024 tokens, 2026-12-06)

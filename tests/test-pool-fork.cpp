@@ -2649,6 +2649,17 @@ int main(int argc, char ** argv) {
     test_bounds_one_record();
     test_gate_view();
     n_failed += test_ring_grows();
+    {   // layers of a model without experts at the pool's end: 3 of 5 MiB in a pool of 32 MiB, blocks of 2 MiB
+        const std::vector<size_t> l(3, (size_t) 5 << 20);
+        const size_t M = (size_t) 1 << 20;
+        GGML_ASSERT(dense_layers_border(l, 0, 32 * M, 2 * M) == 32 * M);
+        GGML_ASSERT(dense_layers_border(l, 1, 32 * M, 2 * M) == 26 * M);
+        GGML_ASSERT(dense_layers_border(l, 3, 32 * M, 2 * M) == 16 * M);
+        GGML_ASSERT(dense_layers_fit(l, 9, 16 * M, 32 * M, 2 * M) == 3);
+        GGML_ASSERT(dense_layers_fit(l, 9, 17 * M, 32 * M, 2 * M) == 2);
+        GGML_ASSERT(dense_layers_fit(l, 1, 0, 32 * M, 2 * M) == 1);
+        GGML_ASSERT(dense_layers_fit(l, 9, 0, 8 * M, 2 * M) == 1);
+    }
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

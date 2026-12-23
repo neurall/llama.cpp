@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -38,11 +39,29 @@ static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::st
     return { true, b };
 }
 
+// The weights of the layers the fit gave the card (the last n_gpu_layers - 1 of n_layer, the output is one more), as a tensor override pattern. Empty: the whole model is on
+// the card or none of it is, nothing has to move.
+static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers) {
+    if (n_layer <= 0 || n_gpu_layers <= 1 || n_gpu_layers > n_layer) { return ""; }
+    std::string p = "^blk\\.(";
+    for (int il = n_layer + 1 - n_gpu_layers; il < n_layer; ++il) { p += (p.back() == '(' ? "" : "|") + std::to_string(il); }
+    return p + ")\\.";
+}
+
 // A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
 // model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default
 static inline bool dense_pool_on(bool fork_off, int n_gpu, const char * opt) {
     const bool dflt = false;   // shortcut: off until its lists have run on 8 GB and 24 GB cards
     return !fork_off && n_gpu > 0 && (opt ? atoi(opt) != 0 : dflt);
+}
+// Its largest prompt pass. The layer fit keeps the pass's graph free on the card, so a larger pass costs layers in RAM, which every answer token pays.
+// Glimmer 30B, 12.7k prompt, simulated 8 GB (2026-12-23), pass: layers on the card, i/s, o/s: 512: 24, 703, 10.0; 1024: 23, 870, 10.1; 2048: 22, 995, 9.6;
+// 4096: 1020, 8.5. A 24 GB card that holds the model: 1334, 1327, 1352, 1366 i/s, one pass of 12.7k 1276 (a sliding-window layer compares each token with
+// window + pass). --prefer input|output moves one step to the larger or the smaller pass.
+// shortcut: measured on one model and one card, price it from the link and the card's rate when another model wants a different size
+static inline uint32_t dense_pool_ubatch(uint32_t n_ctx, bool prefer_in, bool prefer_out) {
+    const uint32_t n = prefer_in == prefer_out ? 2048 : prefer_in ? 4096 : 1024;
+    return std::max<uint32_t>(512, std::min(n, n_ctx));
 }
 
 // One card or the layer split on the cache path, estimated for this start (no stored verdicts). The stock path's estimate (place_start_pick) priced only

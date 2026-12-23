@@ -26,7 +26,7 @@
 static inline size_t poolx_up(size_t x, size_t a) { return (x + a - 1) / a * a; }
 // Owner tags below -4 (bug 2026-11-16: the room took -5, the first stream shadow's tag too, and the shadows' reset swept unmapped room blocks back to free):
 static constexpr int32_t POOLX_ROOM    = -5;   // CUDA's room: a tail-area block whose memory CUDA holds (unmapped), never a cache, ring, lend or KV block
-static constexpr int32_t POOLX_DENSE   = -6;   // --moe lm-dense-stream: bytes of the card's dense weights (llama-lmdense-fork.h), never a cache, ring, lend or KV block
+static constexpr int32_t POOLX_DENSE   = -6;   // --moe lm-dense-stream: bytes of the card's dense weights (llama-lmdense-fork.h), or a layer of a model without experts (dense_layers_fit); never a cache, ring, lend or KV block
 static constexpr int32_t POOLX_SHADOW0 = -7;   // the first stream shadow's tag; shadow k owns its blocks as POOLX_SHADOW0 - k
 
 // ---- block sizing ----------------------------------------------------------------------------------------------------------------------------
@@ -673,6 +673,22 @@ template <class R, class S> static const char * poolx_bounds_check(const std::ve
 template <class R> static int32_t poolx_bounds_ring_hi(const R & rc, const poolx_bounds & b) { return poolx_ring_end(rc.gbase, rc.B, b.tail_end, rc.gn); }
 template <class R> static int32_t poolx_bounds_tail_lo(const R & rc, const poolx_bounds & b) {
     return rc.members == 0 ? INT32_MAX : b.floor_end > rc.gbase ? (int32_t) std::min<size_t>((size_t) rc.gn, (b.floor_end - rc.gbase + rc.B - 1) / rc.B) : 0;
+}
+// Layers of a model without experts in the pool (user 2026-12-23): layer j's weights end where layer j-1's start, the first one at the pool's end. dense_layers_border: where
+// the first k of them start, on a block edge (the lend and the KV zone stop there); dense_layers_fit: the most that fit behind the front (a token's graph, the KV in use).
+static inline size_t dense_layers_border(const std::vector<size_t> & bytes, size_t k, size_t pool_b, size_t B) {
+    size_t sum = 0;
+    for (size_t j = 0; j < k && j < bytes.size(); ++j) { sum += bytes[j]; }
+    return sum > pool_b ? 0 : (pool_b - sum) / B * B;
+}
+static inline size_t dense_layers_fit(const std::vector<size_t> & bytes, size_t want, size_t front_b, size_t pool_b, size_t B) {
+    size_t k = 0;
+    while (k < want && k < bytes.size()) {
+        const size_t at = dense_layers_border(bytes, k + 1, pool_b, B);
+        if (at == 0 || at < front_b) { break; }
+        ++k;
+    }
+    return k;
 }
 // The gate every write into an expert block consults first: nullptr when [lo, hi) is clear, else "zone" (and the region in *rlo / *rhi). No allocation.
 template <class P> static const char * poolx_gate_kind(const P & ap, size_t lo, size_t hi, size_t * rlo, size_t * rhi) {

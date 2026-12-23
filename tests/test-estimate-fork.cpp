@@ -574,6 +574,27 @@ int main() {
         check("dense pool: --fork off wins over --moe dense-pool=1", !dense_pool_on(true, 1, "1"));
         check("dense pool: no GPU", !dense_pool_on(false, 0, "1"));
         check("dense pool: set by hand", dense_pool_on(false, 1, "1") && !dense_pool_on(false, 1, "0"));
+        check("dense pool: passes of 2048, one step up for the prompt, one down for the answer", dense_pool_ubatch(1048576, false, false) == 2048 &&
+              dense_pool_ubatch(1048576, true, true) == 2048 && dense_pool_ubatch(1048576, true, false) == 4096 && dense_pool_ubatch(1048576, false, true) == 1024);
+        check("dense pool: the card's layers move, the output does not", dense_movable_pattern(5, 3) == "^blk\\.(3|4)\\.");
+        check("dense pool: nothing moves when the whole model or none of it is on the card", dense_movable_pattern(5, 6).empty() && dense_movable_pattern(5, 1).empty() && dense_movable_pattern(0, 3).empty());
+        check("dense pool: two card layers are the output and the last layer", dense_movable_pattern(2, 2) == "^blk\\.(1)\\.");
+        {   // layers that leave for the prompt: Glimmer on 8 GB (24 card layers of 288 MB, 25 GB/s, 0.37 MiB of graph a token, room for 22 layers and 1856 tokens)
+            dense_req_fork r;
+            r.n_layer = r.n_card = 24; r.layer_b = 288e6; r.link_bps = 25e9; r.graph_tok_b = 0.369 * 1048576; r.room_b = 22 * r.layer_b + 1856 * r.graph_tok_b; r.pass_max = 4096;
+            r.n_in = 100;
+            const dense_plan_fork a = dense_plan_calc_fork(r, true);
+            r.n_in = 12685;
+            const dense_plan_fork b = dense_plan_calc_fork(r, true);
+            check("layers come and go: a short prompt moves none", a.n_in_layers == a.n_out_layers && a.move_s == 0);
+            check("layers come and go: a long prompt sends some away and all come back", b.n_in_layers < b.n_out_layers && b.n_out_layers == a.n_out_layers);
+            check("layers come and go: the pass fits the room", b.pass <= 4096 && b.n_in_layers * r.layer_b + b.pass * r.graph_tok_b <= r.room_b);
+            for (int k = 0; k <= b.n_out_layers; ++k) {   // no other count is faster
+                const double pass = std::min({ r.n_in, r.pass_max, std::floor((r.room_b - k * r.layer_b) / r.graph_tok_b) });
+                if (pass >= 512) { check("layers come and go: the pick is the fastest", b.total() <= dense_in_s_fork(r, k, pass) + (b.n_out_layers - k) * r.layer_b / r.link_bps + 1e-9); }
+            }
+        }
+        check("dense pool: never above the context, never under 512", dense_pool_ubatch(1500, false, false) == 1500 && dense_pool_ubatch(256, false, false) == 512);
         const moe_place fits = moe_place_pick(2, false, "", true, need(11.4 * G, 8.4 * G, 2), free2);
         check("a model that fits the VRAM runs the cache (Qwen3.6)", fits.cache && fits.why.find("the pool always") == 0);
         check("a model 1.1x the free VRAM runs the cache (stock before: under 1.25x)", moe_place_pick(2, false, "", true, need(1.1 * free2, 0.9 * 1.1 * free2, 2), free2).cache);

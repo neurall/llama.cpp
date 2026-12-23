@@ -2852,6 +2852,7 @@ static void common_kv_tail_default(const common_params & params) {
     }
 }
 
+static int g_dense_movable_fork = 0;   // the layer count of a dense model whose card layers may come and go in the pool, 0: none do
 static void common_moe_cache_auto_impl(common_params & params) {
     if (params.n_moe_cache_slots != -2) {
         COM_DBG("expert cache set by user (%d), no auto setup\n", params.n_moe_cache_slots);
@@ -2909,7 +2910,14 @@ static void common_moe_cache_auto_impl(common_params & params) {
             llama_moe_set_opt("kv-budget-ctx", std::to_string(c).c_str());
             params.n_ctx = c ? c : 17408;
         }
-        if (!params.ubatch_user) { params.n_ubatch = std::min<uint32_t>(std::max<uint32_t>(512, params.n_ctx), 16384); }
+        if (!params.ubatch_user) {
+            const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
+            params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf.find("input") != std::string::npos, pf.find("output") != std::string::npos);
+        }
+        if (llama_moe_get_opt("dense-layers")) {
+            g_dense_movable_fork = n_phys;
+            if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it
+        }
         params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);
         decide_fork("placement", "pool without experts", "a dense model: the KV and the graphs live in the pool, the context grows per request");
         return;
@@ -3969,6 +3977,9 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     const uint32_t n_ctx_before_fit = cparams.n_ctx;
     const bool ts_before_fit = std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });
     if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = std::max<uint32_t>(params.fit_params_min_ctx, 4096); }
+    // layers that come and go: the fit counts the layers an answer can hold, so beside a small pass's graph; a prompt's larger graph takes the room of layers that leave
+    const uint32_t n_ubatch_before_fit = cparams.n_ubatch;
+    if (g_dense_movable_fork > 0) { cparams.n_ubatch = std::min<uint32_t>(cparams.n_ubatch, 512); }
     common_fit_params(params.model.get_paths(), &mparams, &cparams,
         params.tensor_split,
         params.tensor_buft_overrides.data(),
@@ -3977,6 +3988,29 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         has_draft || spec_mtp ? &extra : nullptr,
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
+    cparams.n_ubatch = n_ubatch_before_fit;
+    // layers that come and go in the pool (llama-moecache-fork.cpp, dense_layers_set): the layers the fit gave the card stay card layers, their weights are loaded to pinned RAM
+    if (const std::string pat = dense_movable_pattern(g_dense_movable_fork, mparams.n_gpu_layers); !pat.empty()) {
+        ggml_backend_buffer_type_t host = nullptr;
+        for (size_t i = 0; i < ggml_backend_dev_count() && !host; ++i) {
+            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+            if (ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU) { host = ggml_backend_dev_host_buffer_type(d); }
+        }
+        auto & tbo = params.tensor_buft_overrides;
+        const auto end = std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; });
+        const size_t copy_b = common_model_file_size(params.model.path) / g_dense_movable_fork * (mparams.n_gpu_layers - 1), ram_b = common_ram_available();
+        if (ram_b > 0 && ram_b < copy_b + copy_b / 10) {
+            LOG_WRN("dense-pool: %.1f GiB of RAM free, the card's layers need a copy of %.1f GiB there: no layer comes and goes\n", ram_b / 1073741824.0, copy_b / 1073741824.0);
+            host = nullptr;
+        }
+        if (host && tbo.end() - end >= 2) {   // room for this one and the list's end
+            static std::string keep;   // the override keeps a pointer to its pattern
+            keep = pat;
+            *end = { keep.c_str(), host };
+            mparams.tensor_buft_overrides = tbo.data();
+            LOG_WRN("dense-pool: the weights of the card's %d layers are loaded to pinned RAM, they come and go in the pool\n", mparams.n_gpu_layers - 1);
+        }
+    }
     g_fit_made_ts_fork = !ts_before_fit && std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });
 }
 

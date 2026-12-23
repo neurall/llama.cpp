@@ -14597,6 +14597,135 @@ void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
     rp_repay(released, dec_buf, released);
 }
 
+// ---- Layers of a model without experts that come and go in the pool (user 2026-12-23) ----
+// A movable layer runs on the card (its KV too) and its weights have a pinned copy in RAM all the time. In the pool: its tensors point at the pool's copy. Out: they
+// point at RAM, and the scheduler sends them once per prompt pass. Leaving copies nothing. The caller has synchronized the scheduler and builds a new graph after a change.
+struct dense_layer {
+    size_t bytes = 0;
+    struct part { ggml_tensor * t; void * ram; ggml_backend_buffer_t ram_buf; size_t off; };
+    std::vector<part> parts;
+};
+struct dense_card { ggml_backend_dev_t dev = nullptr; std::vector<dense_layer> l; std::vector<size_t> bytes; size_t in = 0; };
+static std::vector<dense_card> g_dense_cards;
+
+static void dense_cards_find(const llama_model & model) {
+    g_dense_cards.clear();
+    for (const auto & md : model.devices) {
+        dense_card dc;
+        dc.dev = md.dev;
+        const size_t al = ggml_backend_buft_get_alignment(ggml_backend_dev_buffer_type(md.dev));
+        for (int il = (int) model.hparams.n_layer_all - 1; il >= 0; --il) {
+            if (model.dev_layer(il) != md.dev) { continue; }
+            const std::string pre = "blk." + std::to_string(il) + ".";
+            dense_layer l;
+            for (const auto & kv : model.tensors_by_name) {
+                ggml_tensor * t = kv.second;
+                if (!t || !t->buffer || t->view_src || t->extra || kv.first.compare(0, pre.size(), pre) != 0 || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
+                l.parts.push_back({ t, t->data, t->buffer, l.bytes });
+                l.bytes += (ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(md.dev), t) + al - 1) / al * al;
+            }
+            if (!l.parts.empty()) { dc.bytes.push_back(l.bytes); dc.l.push_back(std::move(l)); }
+        }
+        if (!dc.l.empty()) { g_dense_cards.push_back(std::move(dc)); }
+    }
+}
+
+// the card's first `want` movable layers in the pool, as many as fit; true when a tensor moved
+static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_card & dc, size_t want) {
+    const int64_t t0 = ggml_time_us();
+    const size_t was = dc.in;
+    size_t nt = 0, ng = 0, ne = 0;
+    const auto border = [&](size_t at) {
+        poolx_bounds b = pool_map_bounds(ap);
+        b.floor_end = b.tail_end = b.vol_lo = at;
+        return pool_map_set(mc, ap, b, "the layers' area");
+    };
+    if (want < dc.in) {
+        const size_t lo = ap.tail_end, hi = dense_layers_border(dc.bytes, want, ap.tail_real, ap.B);
+        for (size_t j = want; j < dc.in; ++j) { for (auto & p : dc.l[j].parts) { p.t->data = p.ram; p.t->buffer = p.ram_buf; } }
+        kv_blocks_apply(mc, ap, lo, hi, false, true, nt, ng, ne, POOLX_DENSE);
+        GGML_ASSERT(border(hi) && "dense-pool: the pool map refused a smaller layers' area");
+        dc.in = want;
+    } else if (want > dc.in) {
+        size_t cells = 0, pad = 1, cmax = 0;
+        for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max({ cells, r.rows ? r.rows() : 0, r.plan }); pad = std::max<size_t>(pad, r.pad); cmax = std::max(cmax, r.cells_max); } }
+        const size_t lend = kv_lend_round(ap, std::max(ap.dec_need, ap.draft_c));
+        const size_t front = lend + ap.kv_fixed + (ap.kv_row ? kvz_read_cells(cells + 1, pad, cmax) * ap.kv_row : 0) + kv_bmax(ap);
+        const size_t k = dense_layers_fit(dc.bytes, want, front, ap.tail_real, ap.B);
+        if (k <= dc.in) { return false; }
+        const size_t hi = ap.tail_end, lo = dense_layers_border(dc.bytes, k, ap.tail_real, ap.B);
+        ap.want_b = ap.dec_need;   // the prompt's lend ends here: a token's graph borrows again
+        alias_release(mc);
+        if (!border(lo)) { return false; }
+        if (ap.kv_h > 0) { kv_layout(mc, ap, kvz_read_cells(cells + 1, pad, cmax), lend, cells, false, lend); }
+        for (int32_t b = (int32_t) (lo / ap.B); b < (int32_t) (hi / ap.B); ++b) {
+            if (mc->pool[ap.pcls].owner[b] != -1) {   // a lend or the KV still lies there: the layers stay in RAM, slower and right
+                LLAMA_LOG_WARN("dense-pool: %s: block %d is still in use (owner %d), %zu layers stay in RAM\n", ggml_backend_dev_name(ap.dev), (int) b, (int) mc->pool[ap.pcls].owner[b], k - dc.in);
+                GGML_ASSERT(border(hi) && "dense-pool: the pool map refused its old bounds");
+                return ap.kv_h > 0;
+            }
+        }
+        kv_blocks_apply(mc, ap, lo, hi, true, false, nt, ng, ne, POOLX_DENSE);
+        uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(ap.buf);
+        size_t end = ap.tail_real;
+        for (size_t j = 0; j < k; ++j) {
+            end -= dc.bytes[j];
+            if (j < dc.in) { continue; }
+            for (auto & p : dc.l[j].parts) {
+                p.t->data = base + end + p.off; p.t->buffer = ap.buf;
+                ggml_backend_tensor_set(p.t, p.ram, 0, ggml_nbytes(p.t));
+            }
+        }
+        dc.in = k;
+    } else {
+        return false;
+    }
+    LLAMA_LOG_WARN("dense-pool: %s: %zu -> %zu of %zu layers in the pool, %.0f MiB for the KV and the graphs, %.1f ms\n", ggml_backend_dev_name(ap.dev), was, dc.in, dc.l.size(),
+            ap.tail_end / 1048576.0, (ggml_time_us() - t0) / 1e3);
+    return true;
+}
+
+double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);
+// The layers one card keeps for a prompt of n_tokens (user 2026-12-23: "per req calculated"). Every layer that fits comes back for the answer whatever is picked here, so the
+// answer's time is the same for each choice: only the passes, the layers each pass sends and the way back are weighed (dense_plan_calc_fork).
+static size_t dense_layers_for_prompt(const moe_cache::alias_pool & ap, const dense_card & dc, uint32_t n_tokens, uint32_t ubatch) {
+    size_t cells = 0, sum = 0;
+    for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); } }
+    for (size_t b : dc.bytes) { sum += b; }
+    const double kv = (double) ap.kv_fixed + (double) (cells + n_tokens) * ap.kv_row, link = llama_moe_cache_link_gbs_fork(ap.dev) * 1e9;
+    if (ap.graph_tok == 0 || link <= 0 || (double) ap.tail_real <= kv + ap.draft_c) { return dc.in; }   // nothing measured yet: as it is
+    dense_req_fork r;
+    r.n_in = n_tokens; r.n_layer = r.n_card = (int32_t) dc.l.size();   // shortcut: the CPU layers' transfers are left out (a pass sends them too), it leans to small passes a little
+    r.pass_max = ubatch; r.layer_b = (double) sum / dc.l.size(); r.room_b = (double) ap.tail_real - kv - ap.draft_c;
+    r.graph_tok_b = (double) (ap.graph_tok + ap.scr_tok); r.link_bps = link;
+    const dense_plan_fork p = dense_plan_calc_fork(r, true);
+    llama_moe_decision_fork("dense_layers", std::to_string(p.n_in_layers).c_str(), tr_fmt("a prompt of %u tokens in passes of %.0f: %d of %zu layers stay on %s, %.2f s to send the others, "
+            "%.2f s to bring them back (link %.1f GB/s, %.0f KB of graph a token)", n_tokens, p.pass, p.n_in_layers, dc.l.size(), ggml_backend_dev_name(ap.dev), p.in_s, p.move_s, link / 1e9, r.graph_tok_b / 1024).c_str());
+    return (size_t) std::max(0, p.n_in_layers);
+}
+
+// Before a call is sized: a prompt runs with the layers calculated for it (--moe dense-layers=N: N a card), an answer with all that fit. True: the caller's graphs are void.
+bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_tokens, uint32_t ubatch);   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_tokens, uint32_t ubatch) {
+    moe_cache * mc = g_cache;
+    if (!mc || g_dense_cards.empty()) { return false; }
+    static const char * opt = moe_opt("dense-layers");
+    const bool forced = opt && isdigit((unsigned char) opt[0]);
+    bool changed = false, synced = false;
+    for (auto & dc : g_dense_cards) {
+        for (auto & ap : mc->alias) {
+            if (ap.dev != dc.dev) { continue; }
+            const size_t want = n_tokens < 64 ? dc.l.size() : forced ? (size_t) atoi(opt) : dense_layers_for_prompt(ap, dc, n_tokens, ubatch);
+            const size_t w = std::min(want, dc.l.size());
+            if (w == dc.in) { continue; }
+            if (!synced && sched) { ggml_backend_sched_synchronize(sched); synced = true; }
+            changed = dense_layers_set(mc, ap, dc, w) || changed;
+        }
+    }
+    if (changed) { flush_tables(); }
+    return changed;
+}
+
 // The pool of a model without experts (user 2026-12-23): one class of plain blocks no layer owns on every card, so the lend, the KV zone, its growth and its
 // in-place Q8 run as they do for an expert model, and there is never an expert to evict. No worker, no preload, no ring. False: no card took a pool.
 static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
@@ -14652,6 +14781,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     mc->profile = section;
     mc->ssd_lb.reset(new std::atomic<uint64_t>[1]());
     g_cache = mc;
+    dense_cards_find(model);
     if (g_moe_pool_ready_fork) { g_moe_pool_ready_fork(); }   // a draft takes its area
     g_init_done = true;
     llama_moe_decision_fork("stage", "pool without experts ready", "");

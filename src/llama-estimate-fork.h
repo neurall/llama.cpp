@@ -1196,3 +1196,41 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
     o.path = o.pk.pick < 0 ? PP_RING : pp_after_overrides(o.pk.pick, in.v2, in.all_resident, in.no_fetch_override, &o.why);
     return o;
 }
+
+// ---- A model without experts in the pool: how many layers stay on the card for a request's prompt, and its pass size (user 2026-12-23: "per req calculated") ----
+// A layer in RAM is sent over the link once per prompt pass and computed by the CPU for every answer token; a layer on the card takes the room of the pass's graph.
+struct dense_req_fork {
+    double  n_in = 0, n_out = 0;          // the prompt's new tokens, the answer's expected tokens
+    int32_t n_layer = 0;
+    double  layer_b = 0;                  // bytes of one layer's weights
+    int32_t n_card = INT32_MAX;           // the most layers the card may hold (the others are the CPU's, their KV is in RAM)
+    double  pass_max = 1e18;              // the largest pass the context was made for
+    double  room_b = 0;                   // the card's bytes for layers and the pass's graph (the KV is taken off)
+    double  graph_tok_b = 0;              // graph bytes per token of a pass
+    double  link_bps = 0;                 // RAM -> card
+    double  in_tok_s = 0;                 // the card's time per prompt token, all layers
+    double  out_gpu_s = 0, out_cpu_s = 0; // the time of one layer per answer token, on the card and on the CPU
+};
+struct dense_plan_fork { int32_t n_in_layers = 0, n_out_layers = 0; double pass = 0, in_s = 0, move_s = 0, out_s = 0; double total() const { return in_s + move_s + out_s; } };
+static inline double dense_in_s_fork(const dense_req_fork & r, int32_t on_card, double pass) {
+    return std::ceil(r.n_in / std::max(1.0, pass)) * (r.n_layer - on_card) * r.layer_b / r.link_bps + r.n_in * r.in_tok_s;
+}
+static inline double dense_out_s_fork(const dense_req_fork & r, int32_t on_card) {
+    return r.n_out * (on_card * r.out_gpu_s + (r.n_layer - on_card) * r.out_cpu_s);
+}
+// moves: the layers that left for the prompt come back for the answer (their transfer is in the sum); false: one placement for both, as at a model's load
+static inline dense_plan_fork dense_plan_calc_fork(const dense_req_fork & r, bool moves, double pass_min = 512) {
+    const int32_t most = (int32_t) std::min<double>(std::min(r.n_layer, r.n_card), std::max(0.0, std::floor((r.room_b - r.graph_tok_b) / r.layer_b)));   // beside a one-token graph
+    dense_plan_fork best;
+    for (int32_t k = most; k >= 0; --k) {
+        const double pass = std::min({ r.n_in, r.pass_max, std::floor((r.room_b - k * r.layer_b) / r.graph_tok_b) });
+        if (pass < std::min(pass_min, r.n_in) && k > 0) { continue; }
+        dense_plan_fork p;
+        p.n_in_layers = k; p.n_out_layers = moves ? most : k; p.pass = pass;
+        p.in_s   = dense_in_s_fork(r, k, pass);
+        p.move_s = (p.n_out_layers - k) * r.layer_b / r.link_bps;
+        p.out_s  = dense_out_s_fork(r, p.n_out_layers);
+        if (best.pass <= 0 || p.total() < best.total()) { best = p; }
+    }
+    return best;
+}
