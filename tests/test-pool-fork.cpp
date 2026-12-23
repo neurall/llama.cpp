@@ -804,6 +804,7 @@ static void test_range_async() {
                 const size_t le = sv.find("llama_draft_lend_fork(ctx_tgt,"), pl = sv.find("llama_moe_request_pass_fork((int32_t) m");
                 const size_t lv = cx.find("if (draft_weights_leave(this))"), sh = cx.find("if (moe_alias_shrink_fork(false, true, 0, 0))");
                 report("a draft whose target does not fit beside it leaves the pool before the alias is dropped", lv != std::string::npos && sh != std::string::npos && lv < sh);
+                report("DeepSeek V4 hands its hidden state over as one row a token", slurp("../src/models/deepseek4.cpp").find("embeddings_nextn_masked ? flat_out : flat;") != std::string::npos);
                 report("the draft's weights leave before the prompt's passes are planned", le != std::string::npos && pl != std::string::npos && le < pl);
             }
             const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
