@@ -1,0 +1,197 @@
+run 55149 | drafters_in_the_pool_and_copying | prosecodesrc | Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf | decode 110.33 o/s | prompt 1664.0 i/s | 3000 tokens | args: -np 1 -md /m/q/4/mtp-Qwen3.8-Flash-Next-shared-Q4_K_M.gguf --spec-type draft-mtp --moe spec-copy=0 | power 280+280 W | 2026-12-23 10:13:12
+
+
+---
+# Part 1
+
+Welcome to the team. This C++ module serves as a foundational parsing utility for handling grammar definitions, likely within a larger language model inference engine. Its primary responsibility is to interpret low-level character streams into structured data types that the rest of the system can understand. The code is designed with performance and strict validation in mind, operating directly on raw character pointers rather than higher-level string objects to minimize overhead. At the heart of this module lies the UTF-8 decoding mechanism. The `decode_utf8` function inspects the leading byte of a character sequence to determine its length using a lookup table. It then iterates through the subsequent bytes, shifting and combining their lower six bits to reconstruct the full Unicode code point. This approach is efficient but relies heavily on the input being well-formed. If the input contains invalid continuation bytes or ends prematurely, the function might read past the intended boundary, although it does check for null terminators to prevent infinite loops.
+
+Character classification is handled by simple predicate functions. `is_digit_char` checks for numeric digits, while `is_word_char` extends this to include alphabetic characters and hyphens. These predicates are crucial for the higher-level parsing functions that need to distinguish between different token types. The `parse_hex` function is responsible for converting hexadecimal strings into unsigned integers. It iterates through a specified number of characters, validating each one against the set of valid hexadecimal digits. If it encounters an invalid character or reaches the end of the string before consuming the required number of digits, it throws a runtime error. This strictness ensures that malformed data does not silently propagate through the system, which is critical for maintaining the integrity of the grammar rules.
+
+Whitespace handling is managed by `parse_space`. This function skips over spaces, tabs, and comments. Comments are identified by the hash symbol and continue until a newline or carriage return is encountered. The function accepts a boolean flag to determine whether newlines should be treated as whitespace, allowing for flexible parsing depending on the context. This is particularly useful when parsing grammar rules where line breaks might be significant or insignificant depending on the specific syntax being processed.
+
+The module also includes utility functions for naming and debugging. `llm_type_name` maps internal enumeration values representing different model sizes to human-readable strings. This is primarily used for logging and error reporting, allowing developers to quickly identify which model configuration is being processed. The `print_rule_binary` function provides a detailed dump of grammar rules to a file. It iterates through each element of a rule, printing its type and value in a structured format. This function is invaluable for debugging complex grammar definitions, as it allows developers to visualize the internal representation of the rules and verify that they have been parsed correctly.
+
+Finally, the module provides functions for parsing specific syntactic elements. `parse_name` uses the word character predicate to extract identifiers, throwing an error if no valid name is found. `parse_int` similarly extracts integer values, ensuring that at least one digit is present. The `parse_char` function is perhaps the most complex, as it handles both literal characters and escape sequences. It recognizes standard escape sequences like newline and tab, as well as hexadecimal and Unicode escapes. If an unknown escape sequence is encountered, it throws an error. This function acts as the gateway for character-level parsing, ensuring that all characters are correctly interpreted before being passed to higher-level parsers.
+
+Potential failure points in this module are primarily related to input validation and memory safety. The `decode_utf8` function could potentially overrun the input buffer if the length calculation is incorrect or if the input is truncated in a specific way. While it checks for null terminators, it does not explicitly check against a known buffer size, relying on the caller to provide a valid, null-terminated string. The `parse_hex` function throws exceptions on invalid input, which is good for error detection but requires careful handling by the caller to prevent crashes. The `parse_char` function also throws exceptions for unknown escapes, which could be a source of runtime errors if the input contains unexpected characters. Additionally, the reliance on raw pointers means that memory management is manual, and any errors in pointer arithmetic could lead to undefined behavior. Developers must ensure that all input strings are properly null-terminated and that buffer sizes are respected to avoid these issues.
+
+# Part 2
+
+```cpp
+// Decodes a UTF-8 character from the source pointer, returning the code point and the new position.
+static std::pair<uint32_t, const char *> decode_utf8(const char * src) {
+    static const int lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4 };
+    uint8_t  first_byte = static_cast<uint8_t>(*src);
+    uint8_t  highbits   = first_byte >> 4;
+    int      len        = lookup[highbits];
+    uint8_t  mask       = (1 << (8 - len)) - 1;
+    uint32_t value      = first_byte & mask;
+    const char * end    = src + len; // may overrun!
+    const char * pos    = src + 1;
+    for ( ; pos < end && *pos; pos++) {
+        value = (value << 6) + (static_cast<uint8_t>(*pos) & 0x3F);
+    }
+    return std::make_pair(value, pos);
+}
+
+// Checks if the character is a decimal digit.
+static bool is_digit_char(char c) {
+    return '0' <= c && c <= '9';
+}
+
+// Checks if the character is a letter, digit, hyphen, or dot.
+static bool is_word_char(char c) {
+    return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '-' || c == '.' || is_digit_char(c);
+}
+
+// Parses a fixed-size hexadecimal string into an unsigned integer, reporting the error position if invalid.
+static std::pair<uint32_t, const char *> parse_hex(const char * src, int size) {
+    const char * pos   = src;
+    const char * end   = src + size;
+    uint32_t     value = 0;
+    for ( ; pos < end && *pos; pos++) {
+        value <<= 4;
+        char c = *pos;
+        if ('a' <= c && c <= 'f') {
+            value += c - 'a' + 10;
+        } else if ('A' <= c && c <= 'F') {
+            value += c - 'A' + 10;
+        } else if ('0' <= c && c <= '9') {
+            value += c - '0';
+        } else {
+            throw std::runtime_error("expecting " + std::to_string(size) + " hex chars, bad digit at position " + std::to_string(pos - src));
+        }
+    }
+    if (pos != end) {
+        throw std::runtime_error("expecting " + std::to_string(size) + " hex chars at " + src);
+    }
+    return std::make_pair(value, pos);
+}
+
+// Skips whitespace and comments, optionally including newlines.
+static const char * parse_space(const char * src, bool newline_ok) {
+    const char * pos = src;
+    while (*pos == ' ' || *pos == '\t' || *pos == '#' ||
+            (newline_ok && (*pos == '\r' || *pos == '\n'))) {
+        if (*pos == '#') {
+            while (*pos && *pos != '\r' && *pos != '\n') {
+                pos++;
+            }
+        } else {
+            pos++;
+        }
+    }
+    return pos;
+}
+
+// Returns the human-readable name for a given LLM type enum.
+const char * llm_type_name(llm_type type) {
+    switch (type) {
+        case LLM_TYPE_14M:           return "14M";
+        case LLM_TYPE_17M:           return "17M";
+        case LLM_TYPE_22M:           return "22M";
+        case LLM_TYPE_33M:           return "33M";
+        case LLM_TYPE_47M:           return "47M";
+        case LLM_TYPE_60M:           return "60M";
+        case LLM_TYPE_70M:           return "70M";
+        case LLM_TYPE_80M:           return "80M";
+        case LLM_TYPE_109M:          return "109M";
+        case LLM_TYPE_137M:          return "137M";
+        case LLM_TYPE_140M:          return "140M";
+        case LLM_TYPE_149M:          return "149M";
+        case LLM_TYPE_160M:          return "160M";
+        case LLM_TYPE_190M:          return "190M";
+        case LLM_TYPE_220M:          return "220M";
+        case LLM_TYPE_230M:          return "230M";
+        case LLM_TYPE_250M:          return "250M";
+        case LLM_TYPE_256M:          return "256M";
+        case LLM_TYPE_270M:          return "270M";
+        case LLM_TYPE_335M:          return "335M";
+        case LLM_TYPE_350M:          return "350M";
+        case LLM_TYPE_360M:          return "360M";
+        default:                     return "?B";
+    }
+}
+
+// Prints a binary grammar rule to a file for debugging purposes.
+static void print_rule_binary(FILE * file, const llama_grammar_rule & rule) {
+    for (auto elem : rule) {
+        switch (elem.type) {
+            case LLAMA_GRETYPE_END:             fprintf(file, "END");             break;
+            case LLAMA_GRETYPE_ALT:             fprintf(file, "ALT");             break;
+            case LLAMA_GRETYPE_RULE_REF:        fprintf(file, "RULE_REF");        break;
+            case LLAMA_GRETYPE_CHAR:            fprintf(file, "CHAR");            break;
+            case LLAMA_GRETYPE_CHAR_NOT:        fprintf(file, "CHAR_NOT");        break;
+            case LLAMA_GRETYPE_CHAR_RNG_UPPER:  fprintf(file, "CHAR_RNG_UPPER");  break;
+            case LLAMA_GRETYPE_CHAR_ALT:        fprintf(file, "CHAR_ALT");        break;
+            case LLAMA_GRETYPE_CHAR_ANY:        fprintf(file, "CHAR_ANY");        break;
+            case LLAMA_GRETYPE_TOKEN:           fprintf(file, "TOKEN");           break;
+            case LLAMA_GRETYPE_TOKEN_NOT:       fprintf(file, "TOKEN_NOT");       break;
+            case LLAMA_GRETYPE_TOKEN_RNG_UPPER: fprintf(file, "TOKEN_RNG_UPPER"); break;
+            case LLAMA_GRETYPE_TOKEN_ALT:       fprintf(file, "TOKEN_ALT");       break;
+        }
+        switch (elem.type) {
+            case LLAMA_GRETYPE_END:
+            case LLAMA_GRETYPE_ALT:
+            case LLAMA_GRETYPE_RULE_REF:
+                fprintf(file, "(%u) ", elem.value);
+                break;
+            case LLAMA_GRETYPE_CHAR:
+            case LLAMA_GRETYPE_CHAR_NOT:
+            case LLAMA_GRETYPE_CHAR_RNG_UPPER:
+            case LLAMA_GRETYPE_CHAR_ALT:
+            case LLAMA_GRETYPE_CHAR_ANY:
+                fprintf(file, "(\"");
+                print_grammar_char(file, elem.value);
+                fprintf(file, "\") ");
+                break;
+            case LLAMA_GRETYPE_TOKEN:
+                fprintf(file, "<[");
+                fprintf(file, "%u", elem.value);
+                fprintf(file, "]> ");
+                break;
+            case LLAMA_GRETYPE_TOKEN_NOT:
+                fprintf(file, "!");
+                fprintf(file, "<[");
+                fprintf(file, "%u", elem.value);
+                fprintf(file, "]> ");
+                break;
+            case LLAMA_GRETYPE_TOKEN_RNG_UPPER:
+            case LLAMA_GRETYPE_TOKEN_ALT:
+                fprintf(file, "(%u) ", elem.value);
+                break;
+        }
+    }
+    fprintf(file, "\n");
+}
+
+// Parses a name consisting of word characters, throwing an error if none are found.
+static const char * parse_name(const char * src) {
+    const char * pos = src;
+    while (is_word_char(*pos)) {
+        pos++;
+    }
+    if (pos == src) {
+        throw std::runtime_error(std::string("expecting name at ") + src);
+    }
+    return pos;
+}
+
+// Parses an integer consisting of digit characters, throwing an error if none are found.
+static const char * parse_int(const char * src) {
+    const char * pos = src;
+    while (is_digit_char(*pos)) {
+        pos++;
+    }
+    if (pos == src) {
+        throw std::runtime_error(std::string("expecting integer at ") + src);
+    }
+    return pos;
+}
+
+// Parses a single character, handling escape sequences and UTF-8 decoding.
+static std::pair<uint32_t, const char *> parse_char(const char * src) {
+    if (*src == '\\') {
+        switch (src[1]) {
+            case 'x': return

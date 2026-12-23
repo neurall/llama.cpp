@@ -1,0 +1,231 @@
+run 55146 | drafters_in_the_pool_and_copying | prosecodesrc | NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-IQ2_M.gguf | decode 115.37 o/s | prompt 1671.9 i/s | 3000 tokens | args: -np 1 -md /p/models/nemochonk-nano/mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf --spec-type draft-mtp --jinja --chat-template-file /p/models/nemochonk-nano/chat_template.jinja --special --moe spec-copy=0 | power 280+280 W | 2026-12-23 10:06:06
+
+
+---
+## Part 1
+
+This C++ file is a collection of low-level parsing and formatting helpers used by a grammar system for language models. It begins with `decode_utf8`, which reads a UTF-8 encoded character from a null-terminated string and returns both the decoded numeric value and a pointer to the next position. It uses a lookup table based on the high bits of the first byte to determine how many bytes make up the character, then masks and shifts the bits together. The function can fail in a dangerous way because it calculates an end pointer that may run past the actual end of the input, and it stops early if it encounters a null byte, which can leave the result incomplete or incorrect. Several small helper functions follow, including `is_digit_char`, which checks whether a character is a decimal digit, and `is_word_char`, which recognizes letters, digits, and hyphens for use in names. The `parse_hex` function reads a fixed number of hexadecimal digits and builds a 32-bit value, throwing an error if it cannot consume exactly the requested size. The `parse_space` function skips whitespace and comments, optionally including newlines, and it returns a pointer to the first meaningful character. The `llm_type_name` function maps model size constants to human-readable strings, returning a fallback question mark for unknown values. The `print_rule_binary` function writes a readable representation of grammar rules to a file, handling different element types such as end markers, alternatives, rule references, character classes, and token patterns. The `parse_name` and `parse_int` functions scan for names and integers, throwing errors when no valid input is found. Finally, `parse_char` handles escape sequences and UTF-8 characters, delegating to `parse_hex` for hexadecimal escapes and to `decode_utf8` for ordinary characters, while raising errors for unknown escapes or unexpected endings. Together, these functions form a toolkit for reading grammar definitions, converting characters, and producing diagnostic output, but they rely on careful pointer handling and can fail when input is malformed or truncated.
+
+## Part 2
+
+```cpp
+// file: grammar-parts.cpp
+```cpp
+// Decodes a UTF-8 character from a null-terminated string and returns its value and next position.
+static std::pair<uint32_t, const char *> decode_utf8(const char * src) {
+    static const int lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4 };
+    uint8_t  first_byte = static_cast<uint8_t>(*src);
+    uint8_t  highbits   = first_byte >> 4;
+    int      len        = lookup[highbits];
+    uint8_t  mask       = (1 << (8 - len)) - 1;
+    uint32_t value      = first_byte & mask;
+    const char * end    = src + len; // may overrun!
+    const char * pos    = src + 1;
+    for ( ; pos < end && *pos; pos++) {
+        value = (value << 6) + (static_cast<uint8_t>(*pos) & 0x3F);
+    }
+    return std::make_pair(value, pos);
+}
+
+// Checks whether a character is a decimal digit.
+static bool is_digit_char(char c) {
+    return '0' <= c && c <= '9';
+}
+
+// Checks whether a character is valid in a word, including letters, digits, hyphens, and dots.
+static bool is_word_char(char c) {
+    return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '-' || c == '.' || is_digit_char(c);
+}
+
+// Parses a fixed-size hexadecimal value and reports the position of any bad digit.
+static std::pair<uint32_t, const char *> parse_hex(const char * src, int size) {
+    const char * pos   = src;
+    const char * end   = src + size;
+    uint32_t     value = 0;
+    for ( ; pos < end && *pos; pos++) {
+        value <<= 4;
+        char c = *pos;
+        if ('a' <= c && c <= 'f') {
+            value += c - 'a' + 10;
+        } else if ('A' <= c && c <= 'F') {
+            value += c - 'A' + 10;
+        } else if ('0' <= c && c <= '9') {
+            value += c - '0';
+        } else {
+            break;
+        }
+    }
+    if (pos != end) {
+        throw std::runtime_error("expecting " + std::to_string(size) + " hex chars at " + src + ", bad digit at position " + std::to_string(pos - src));
+    }
+    return std::make_pair(value, pos);
+}
+
+// Skips whitespace and comments, optionally allowing newlines.
+static const char * parse_space(const char * src, bool newline_ok) {
+    const char * pos = src;
+    while (*pos == ' ' || *pos == '\t' || *pos == '#' ||
+            (newline_ok && (*pos == '\r' || *pos == '\n'))) {
+        if (*pos == '#') {
+            while (*pos && *pos != '\r' && *pos != '\n') {
+                pos++;
+            }
+        } else {
+            pos++;
+        }
+    }
+    return pos;
+}
+
+// Returns a human-readable name for a language model type.
+const char * llm_type_name(llm_type type) {
+    switch (type) {
+        case LLM_TYPE_14M:           return "14M";
+        case LLM_TYPE_17M:           return "17M";
+        case LLM_TYPE_22M:           return "22M";
+        case LLM_TYPE_33M:           return "33M";
+        case LLM_TYPE_47M:           return "47M";
+        case LLM_TYPE_60M:           return "60M";
+        case LLM_TYPE_70M:           return "70M";
+        case LLM_TYPE_80M:           return "80M";
+        case LLM_TYPE_109M:          return "109M";
+        case LLM_TYPE_137M:          return "137M";
+        case LLM_TYPE_140M:          return "140M";
+        case LLM_TYPE_149M:          return "149M";
+        case LLM_TYPE_160M:          return "160M";
+        case LLM_TYPE_190M:          return "190M";
+        case LLM_TYPE_220M:          return "220M";
+        case LLM_TYPE_230M:          return "230M";
+        case LLM_TYPE_250M:          return "250M";
+        case LLM_TYPE_256M:          return "256M";
+        case LLM_TYPE_270M:          return "270M";
+        case LLM_TYPE_335M:          return "335M";
+        case LLM_TYPE_350M:          return "350M";
+        case LLM_TYPE_360M:          return "360M";
+        default:                     return "?B";
+    }
+}
+
+// Prints a readable representation of a grammar rule to a file.
+static void print_rule_binary(FILE * file, const llama_grammar_rule & rule) {
+    for (auto elem : rule) {
+        switch (elem.type) {
+            case LLAMA_GRETYPE_END:             fprintf(file, "END");             break;
+            case LLAMA_GRETYPE_ALT:             fprintf(file, "ALT");             break;
+            case LLAMA_GRETYPE_RULE_REF:        fprintf(file, "RULE_REF");        break;
+            case LLAMA_GRETYPE_CHAR:            fprintf(file, "CHAR");            break;
+            case LLAMA_GRETYPE_CHAR_NOT:        fprintf(file, "CHAR_NOT");        break;
+            case LLAMA_GRETYPE_CHAR_RNG_UPPER:  fprintf(file, "CHAR_RNG_UPPER");  break;
+            case LLAMA_GRETYPE_CHAR_ALT:        fprintf(file, "CHAR_ALT");        break;
+            case LLAMA_GRETYPE_CHAR_ANY:        fprintf(file, "CHAR_ANY");        break;
+            case LLAMA_GRETYPE_TOKEN:           fprintf(file, "TOKEN");           break;
+            case LLAMA_GRETYPE_TOKEN_NOT:       fprintf(file, "TOKEN_NOT");       break;
+            case LLAMA_GRETYPE_TOKEN_RNG_UPPER: fprintf(file, "TOKEN_RNG_UPPER"); break;
+            case LLAMA_GRETYPE_TOKEN_ALT:       fprintf(file, "TOKEN_ALT");       break;
+        }
+        switch (elem.type) {
+            case LLAMA_GRETYPE_END:
+            case LLAMA_GRETYPE_ALT:
+            case LLAMA_GRETYPE_RULE_REF:
+                fprintf(file, "(%u) ", elem.value);
+                break;
+            case LLAMA_GRETYPE_CHAR:
+            case LLAMA_GRETYPE_CHAR_NOT:
+            case LLAMA_GRETYPE_CHAR_RNG_UPPER:
+            case LLAMA_GRETYPE_CHAR_ALT:
+            case LLAMA_GRETYPE_CHAR_ANY:
+                fprintf(file, "(\"");
+                print_grammar_char(file, elem.value);
+                fprintf(file, "\") ");
+                break;
+            case LLAMA_GRETYPE_TOKEN:
+                fprintf(file, "<[");
+                fprintf(file, "%u", elem.value);
+                fprintf(file, "]> ");
+                break;
+            case LLAMA_GRETYPE_TOKEN_NOT:
+                fprintf(file, "!");
+                fprintf(file, "<[");
+                fprintf(file, "%u", elem.value);
+                fprintf(file, "]> ");
+                break;
+            case LLAMA_GRETYPE_TOKEN_RNG_UPPER:
+            case LLAMA_GRETYPE_TOKEN_ALT:
+                fprintf(file, "(%u) ", elem.value);
+                break;
+        }
+    }
+    fprintf(file, "\n");
+}
+
+// Parses a name from the input and returns a pointer to the next position.
+static const char * parse_name(const char * src) {
+    const char * pos = src;
+    while (is_word_char(*pos)) {
+        pos++;
+    }
+    if (pos == src) {
+        throw std::runtime_error(std::string("expecting name at ") + src);
+    }
+    return pos;
+}
+
+// Parses an integer from the input and returns a pointer to the next position.
+static const char * parse_int(const char * src) {
+    const char * pos = src;
+    while (is_digit_char(*pos)) {
+        pos++;
+    }
+    if (pos == src) {
+        throw std::runtime_error(std::string("expecting integer at ") + src);
+    }
+    return pos;
+}
+
+// Parses a character, handling escape sequences and UTF-8 input.
+static std::pair<uint32_t, const char *> parse_char(const char * src) {
+    if (*src == '\\') {
+        switch (src[1]) {
+            case 'x': return parse_hex(src + 2, 2);
+            case 'u': return parse_hex(src + 2, 4);
+            case 'U': return parse_hex(src + 2, 8);
+            case 't': return std::make_pair('\t', src + 2);
+            case 'r': return std::make_pair('\r', src + 2);
+            case 'n': return std::make_pair('\n', src + 2);
+            case '\\':
+            case '"':
+            case '[':
+            case ']':
+            case '-':
+                      return std::make_pair(src[1], src + 2);
+            default:
+                      throw std::runtime_error(std::string("unknown escape at ") + src);
+        }
+    } else if (*src) {
+        return decode_utf8(src);
+    }
+    throw std::runtime_error("unexpected end of input");
+}
+```
+
+## Part 3
+
+This Python file provides utilities for generating model filenames and human-readable size labels. The `fill_templated_filename` function takes a filename template and an output type, then substitutes lowercase and uppercase versions of that type into placeholders such as `{ftype}` and `{FTYPE}`. If the output type is missing, it uses empty strings instead. The `model_weight_count_rounded_notation` function converts a parameter count into a compact notation using suffixes like K, M, B, or T, scaling the number and rounding it to a specified number of digits. It chooses the suffix based on thresholds and calculates how many decimal places are needed to keep the result readable. The `size_label` function combines shared and expert parameter counts when an expert count is present, producing labels such as `8x70B`, and otherwise uses the total parameter count. The `naming_convention` function builds a standardized model name by cleaning up base or model names, replacing spaces and slashes with hyphens, and appending optional size, finetune, version, encoding, and model type components. It defaults to `ggml-model` when no name is provided. These functions work together to produce consistent filenames for different model variants, but they can fail if the filename template contains invalid placeholders, if numeric inputs are negative or zero, or if optional strings are not properly stripped. The code assumes valid types and does not perform extensive validation, so unexpected inputs may lead to formatting errors or misleading labels.
+
+## Part 4
+
+```python
+# file: utility.py
+```python
+def fill_templated_filename(filename: str, output_type: str | None) -> str:
+    """Fills type templates in a filename with lowercase and uppercase output type strings."""
+    ftype_lowercase: str = output_type.lower() if output_type is not None else ""
+    ftype_uppercase: str = output_type.upper() if output_type is not None else ""
+    return filename.format(ftype_lowercase,
+                           outtype=ftype_lowercase, ftype=ftype_lowercase,
+                           OUTTYPE=ftype_uppercase, FTYPE=ftype_uppercase)
+
+
+def model_weight_count_rounded_notation(model_params_count: int, min_digits: int = 2) -> str:
+    """Converts a parameter count into a rounded notation with a scale suffix."""
+    if model_params_count > 1e12
