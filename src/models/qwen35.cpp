@@ -1,4 +1,5 @@
 #include "models.h"
+#include "../llama-dsplit-fork.h"
 #include "llama-memory-recurrent.h"
 
 void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
@@ -160,6 +161,10 @@ llama_memory_i * llama_model_qwen35::create_memory(const llama_memory_params & p
 std::unique_ptr<llm_graph_context> llama_model_qwen35::build_arch_graph(const llm_graph_params & params) const {
     if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
         return std::make_unique<graph_mtp>(params);
+    }
+    // fork: with weight copies on a second card the expert version builds the graph: the same layers, and the one place that cuts a pass into token ranges (ds_plan)
+    if (!cls_out && llama_dsplit_ready_fork(*this)) {
+        return std::make_unique<llama_model_qwen35moe::graph>(params);
     }
     return std::make_unique<graph>(params);
 }

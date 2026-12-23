@@ -146,6 +146,15 @@ bool dsplit_opt_auto() {
 
 }  // namespace
 
+// the bytes dev's pool holds for its copies while a prompt pass splits (the pool of a dense model is sized with them)
+size_t llama_dsplit_copy_bytes_fork(const llama_model & model, ggml_backend_dev_t dev) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const auto it = g_sets.find(&model);
+    if (it == g_sets.end()) { return 0; }
+    const auto c = it->second.copies.find(dev);
+    return c == it->second.copies.end() ? 0 : c->second.bytes;
+}
+
 int g_climb_nlayer = 0;   // the model's layers (set with the split plan): one layer's clean time is the threshold
 void llama_dsplit_mirror_build_fork(llama_model & model) {
     uint32_t llm_arch_caps_fork(llm_arch arch);   // llama-arch.cpp: what the model's graph file has code for (1 token ranges, 2 layer by layer)
@@ -281,6 +290,24 @@ void llama_dsplit_mirror_build_fork(llama_model & model) {
                 const auto sc = dm.second.find(it->second);
                 ggml_tensor * s = sc != dm.second.end() ? sc->second : it->second;
                 (*mp)[pr.second] = s;
+            }
+        }
+    }
+    // a copy of a weight that reads a rotated input (prism.hadamard) needs its own entry, with the rotation and signs of its card: without one the graph multiplies the
+    // plain input, a wrong answer and no error (Bonsai 27B). A card that holds a layer has them; else the original's, over the link
+    if (!model.hdmd.rot.empty()) {
+        const auto on = [](const ggml_tensor * t, ggml_backend_dev_t d) { return t && t->buffer && ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer)) == d; };
+        const llama_hadamard_rotations rot = model.hdmd.rot;
+        for (auto & dm : S.mirror) {
+            for (const auto & pr : dm.second) {
+                const auto it = rot.find(pr.first);
+                if (it == rot.end()) { continue; }
+                llama_hadamard_transform t = it->second;
+                for (const auto & e : rot) {
+                    if (on(e.second.rot, dm.first) && e.second.rot->ne[0] == t.rot->ne[0]) { t.rot = e.second.rot; }
+                    if (t.signs && on(e.second.signs, dm.first) && e.second.signs->ne[0] == t.signs->ne[0]) { t.signs = e.second.signs; }
+                }
+                model.hdmd.rot[pr.second] = t;
             }
         }
     }

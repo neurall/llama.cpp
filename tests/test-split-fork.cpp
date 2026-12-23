@@ -529,6 +529,7 @@ static void test_arch_caps() {
         if (e.path().extension() != ".cpp") { continue; }
         std::string src = read_src("../src/models/" + e.path().filename().string());
         if (e.path().filename() == "inkling2-loop.cpp") { src += read_src("../src/models/inkling2.cpp"); }   // its graph derives from that file's
+        if (e.path().filename() == "qwen35.cpp" && src.find("std::make_unique<llama_model_qwen35moe::graph>(params)") != std::string::npos) { src += read_src("../src/models/qwen35moe.cpp"); }   // its split graph is that file's
         // the declaration line has "(int n_layer": only a call counts
         const bool ranges = src.find("ds_plan(") != std::string::npos;
         bool layers = false;
@@ -553,6 +554,7 @@ static void test_arch_caps() {
     report("graph files compared with the table", n_files > 100, fmt("%d files", n_files));
     const size_t b0 = dsp.find("void llama_dsplit_mirror_build_fork("), g0 = dsp.find("g_sets[&model]", b0), c0 = dsp.find("!(caps & 1)) {\n        return;", b0);
     report("no planner entry before the table is asked", b0 != std::string::npos && c0 != std::string::npos && c0 < g0);
+    report("a rotated weight's copy gets its rotation (Bonsai 27B: wrong answers without)", dsp.find("model.hdmd.rot[pr.second] = t;") != std::string::npos);
     report("a model without the code is told so at load", dsp.find("the two-card split is not implemented for") != std::string::npos);
 }
 

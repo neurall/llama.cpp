@@ -14839,10 +14839,12 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
                     ggml_backend_buffer_is_host(kv.second->buffer);
         }
         const auto gb = g_dense_graph_b_fork.find(dev);
-        const size_t want = dense_pool_cap(room, whole, kv_b, gb == g_dense_graph_b_fork.end() ? 0 : gb->second, cells, g_dense_pass_fork, g_dense_draft_b_fork[dev]);
+        size_t llama_dsplit_copy_bytes_fork(const llama_model & model, ggml_backend_dev_t dev);   // llama-dsplit-fork.cpp
+        const size_t copies = llama_dsplit_copy_bytes_fork(model, dev);
+        const size_t want = dense_pool_cap(room, whole, kv_b, gb == g_dense_graph_b_fork.end() ? 0 : gb->second, cells, g_dense_pass_fork, g_dense_draft_b_fork[dev] + copies);
         {
-            LLAMA_LOG_WARN("dense-pool: %s: the pool takes %.0f of %.0f MiB free: the KV of all %zu tokens in q8_0 is %.0f MiB, the largest pass (%zu tokens) %.0f MiB, a draft %.0f MiB; %s\n",
-                    ggml_backend_dev_name(dev), want / 1048576.0, room / 1048576.0, cells, kv_b / 1048576.0, g_dense_pass_fork, ((gb == g_dense_graph_b_fork.end() ? 0 : gb->second) + cells * g_dense_pass_fork * 2) / 1048576.0, g_dense_draft_b_fork[dev] / 1048576.0,
+            LLAMA_LOG_WARN("dense-pool: %s: the pool takes %.0f of %.0f MiB free: the KV of all %zu tokens in q8_0 is %.0f MiB, the largest pass (%zu tokens) %.0f MiB, a draft %.0f MiB, the two-card split's weight copies %.0f MiB; %s\n",
+                    ggml_backend_dev_name(dev), want / 1048576.0, room / 1048576.0, cells, kv_b / 1048576.0, g_dense_pass_fork, ((gb == g_dense_graph_b_fork.end() ? 0 : gb->second) + cells * g_dense_pass_fork * 2) / 1048576.0, g_dense_draft_b_fork[dev] / 1048576.0, copies / 1048576.0,
                     want < room ? "the rest stays free" : whole ? "all of it: layers come and go" : "all of it: the model can use it");
         }
         const int32_t n = (int32_t) ((want + (want < room ? B - 1 : 0)) / B);

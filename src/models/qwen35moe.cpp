@@ -316,6 +316,10 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
         }
         const auto pos_r = ds_pos(inp_pos);
         for (int il = 0; il < n_layer; ++il) {
+            if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {   // a draft reads this layer's input (as muse-glimmer.cpp)
+                res->t_layer_inp[il] = ds_join(x, 1, ds_backend(model.dev_layer(il)));
+                ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+            }
             std::vector<llama_layer> L;
             for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
             for (size_t r = 0; r < NR; ++r) { ds_skip(); cr[r] = build_norm(x[r], L[r].attn_norm, nullptr, LLM_NORM_RMS, il); ds_pin(ds_r[r].b); }
@@ -838,8 +842,10 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn_linear(
 }
 
 ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
-    // Check if this is an MoE layer
-    GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
+    // fork: a dense layer (Qwen3.5 without experts, whose two-card split this graph builds)
+    if (model.layers[il].ffn_gate_inp == nullptr) {
+        return build_ffn(cur, model.layers[il].ffn_up, NULL, model.layers[il].ffn_gate, NULL, model.layers[il].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+    }
 
     ggml_tensor * moe_out =
         build_moe_ffn(cur,

@@ -1199,7 +1199,7 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
 
 // The pool of a dense model takes no more of a card than the model can ever use there (user 2026-12-23: "a small dense model now also claims the whole card's free VRAM, do we want that?"):
 // its KV at the whole context in q8_0 ("calc max kv in q8 size"; f16 up to half of it), the largest pass's graph and that pass's mask over the whole context (f16, one row a token).
-// and a draft's weights and graphs ("take just what draft needs no need for all. some gpus are 80g vram"). whole: layers that come and go use whatever there is
+// and draft_b: a draft's weights and graphs and the two-card split's weight copies ("take just what draft needs no need for all. some gpus are 80g vram"). whole: layers that come and go use whatever there is
 static inline size_t dense_pool_cap(size_t room, bool whole, size_t kv_q8_b, size_t graph_b, size_t cells, size_t pass, size_t draft_b) {
     return whole || kv_q8_b == 0 || graph_b == 0 ? room : std::min(room, kv_q8_b + graph_b + cells * pass * 2 + draft_b);
 }
