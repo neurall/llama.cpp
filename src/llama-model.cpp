@@ -2867,7 +2867,12 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
             return false;
         };
 
+        // fork: a file with only the MTP layers keeps its target's lists: the weights it leaves out are the target's, and so are their rotations (draft_borrow_fork)
+        const bool head = ml.load_mtp && !ml.get_weight("token_embd.weight");
+        hdmd.tied_output = hdmd.tied_output && !head;
+
         for (const auto & weight_name : weight_names) {
+            if (head && !ml.get_weight(weight_name.c_str())) { continue; }
             if (!is_foldable_weight(weight_name)) {
                 throw std::runtime_error(format(
                     "prism.hadamard: weight '%s' is not on a verified Hadamard-aware matmul path", weight_name.c_str()));
@@ -2881,6 +2886,7 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
         std::vector<std::string> inverse_names;
         ml.get_arr(LLM_KV_PRISM_HADAMARD_INVERSE_WEIGHT_NAMES, inverse_names, false);
         for (const auto & name : inverse_names) {
+            if (head && !ml.get_weight(name.c_str())) { continue; }
             // the graph applies the inverse only after the token-embedding lookup, other latent tables stay rotated
             if (name != "token_embd.weight") {
                 throw std::runtime_error(format(

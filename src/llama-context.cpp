@@ -536,8 +536,12 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
 static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
     if (!tgt || !tgt->tok_embd || !tgt->output) { throw std::runtime_error("the MTP file has no embeddings or output layer: load it with -md beside its target"); }
     if (tgt->hparams.n_embd != draft.hparams.n_embd) { throw std::runtime_error("the MTP file and its target disagree on the embedding size"); }
-    if (!draft.tok_embd) { draft.tok_embd = tgt->tok_embd; }
-    if (!draft.output)   { draft.output   = tgt->output; }
+    // a Hadamard-folded table or output layer (Bonsai) comes with its rotation: without it the draft would read rotated rows
+    const auto rot = [](const llama_hadamard_rotations & from, llama_hadamard_rotations & to, const ggml_tensor * t) {
+        if (const auto it = from.find(t); it != from.end()) { to.insert(*it); }
+    };
+    if (!draft.tok_embd) { draft.tok_embd = tgt->tok_embd; rot(tgt->hdmd.inv, draft.hdmd.inv, draft.tok_embd); }
+    if (!draft.output)   { draft.output   = tgt->output;   rot(tgt->hdmd.rot, draft.hdmd.rot, draft.output); }
 }
 
 llama_context::llama_context(
