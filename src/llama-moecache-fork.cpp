@@ -14605,7 +14605,7 @@ struct dense_layer {
     struct part { ggml_tensor * t; void * ram; ggml_backend_buffer_t ram_buf; size_t off; };
     std::vector<part> parts;
 };
-struct dense_card { ggml_backend_dev_t dev = nullptr; std::vector<dense_layer> l; std::vector<size_t> bytes; size_t in = 0; bool refused = false; };
+struct dense_card { ggml_backend_dev_t dev = nullptr; std::vector<dense_layer> l; std::vector<size_t> bytes; size_t in = 0; bool refused = false; size_t cpu_b = 0; int32_t n_cpu = 0; };   // cpu_b, n_cpu: the CPU's layers, sent to this card at every prompt pass
 static std::vector<dense_card> g_dense_cards;
 
 static void dense_cards_find(const llama_model & model) {
@@ -14626,7 +14626,19 @@ static void dense_cards_find(const llama_model & model) {
             }
             if (!l.parts.empty()) { dc.bytes.push_back(l.bytes); dc.l.push_back(std::move(l)); }
         }
-        if (!dc.l.empty()) { g_dense_cards.push_back(std::move(dc)); }
+        if (dc.l.empty()) { continue; }
+        if (g_dense_cards.empty()) {   // the scheduler sends the CPU's layers to the first card
+            std::set<int> il_cpu;
+            for (const auto & kv : model.tensors_by_name) {
+                int il = -1;
+                if (!kv.second || sscanf(kv.first.c_str(), "blk.%d.", &il) != 1 || il < 0 || il >= (int) model.hparams.n_layer_all || ggml_backend_dev_is_gpu(model.dev_layer(il))) { continue; }
+                il_cpu.insert(il); dc.cpu_b += ggml_nbytes(kv.second);
+            }
+            dc.n_cpu = (int32_t) il_cpu.size();
+        }
+        LLAMA_LOG_INFO("dense-pool: %s: %zu layers come and go, %d are the CPU's (%.0f MiB), link %.1f GB/s\n", ggml_backend_dev_name(dc.dev), dc.l.size(), dc.n_cpu, dc.cpu_b / 1048576.0,
+                early_link_gbs(dc.dev));   // measured here: a model without experts has no other probe of it, and without it no layer ever left (2026-12-23)
+        g_dense_cards.push_back(std::move(dc));
     }
 }
 
@@ -14703,10 +14715,13 @@ static size_t dense_layers_for_prompt(const moe_cache::alias_pool & ap, const de
     for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); } }
     for (size_t b : dc.bytes) { sum += b; }
     const double kv = (double) ap.kv_fixed + (double) (cells + n_tokens) * ap.kv_row, link = llama_moe_cache_link_gbs_fork(ap.dev) * 1e9;
-    if (ap.graph_tok == 0 || link <= 0 || (double) ap.tail_real <= kv + ap.draft_c) { return dc.in; }   // nothing measured yet: as it is
+    if (ap.graph_tok == 0 || link <= 0 || (double) ap.tail_real <= kv + ap.draft_c) {
+        LLAMA_LOG_WARN("dense-pool: %s: the layers stay as they are: graph %zu B a token, link %.1f GB/s, KV %.0f MiB\n", ggml_backend_dev_name(ap.dev), ap.graph_tok, link / 1e9, kv / 1048576.0);
+        return dc.in;
+    }
     dense_req_fork r;
-    r.n_in = n_tokens; r.n_layer = r.n_card = (int32_t) dc.l.size();   // shortcut: the CPU layers' transfers are left out (a pass sends them too), it leans to small passes a little
-    r.pass_max = ubatch; r.layer_b = (double) sum / dc.l.size(); r.room_b = (double) ap.tail_real - kv - ap.draft_c;
+    r.n_in = n_tokens; r.n_card = (int32_t) dc.l.size(); r.n_layer = r.n_card + dc.n_cpu;
+    r.pass_max = ubatch; r.layer_b = (double) (sum + dc.cpu_b) / r.n_layer; r.room_b = (double) ap.tail_real - kv - ap.draft_c;
     r.graph_tok_b = (double) (ap.graph_tok + ap.scr_tok); r.link_bps = link;
     const dense_plan_fork p = dense_plan_calc_fork(r, true);
     llama_moe_decision_fork("dense_layers", std::to_string(p.n_in_layers).c_str(), tr_fmt("a prompt of %u tokens in passes of %.0f: %d of %zu layers stay on %s, %.2f s to send the others, "
@@ -14735,6 +14750,31 @@ bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_to
     }
     if (changed) { flush_tables(); }
     return changed;
+}
+
+// The layers a card keeps beside the KV of a request of n_tokens (prompt and answer) in f16 and in q8_0 (user 2026-12-23: q8_0 from the start "in models where kv grows
+// huge fast"): q8_0 pays when it keeps a layer more on some card. False: no movable layer, or f16 keeps as many.
+bool llama_moe_cache_dense_q8_pays_fork(uint32_t n_tokens);   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_dense_q8_pays_fork(uint32_t n_tokens) {
+    moe_cache * mc = g_cache;
+    if (!mc) { return false; }
+    bool pays = false;
+    for (const auto & dc : g_dense_cards) {
+        for (const auto & ap : mc->alias) {
+            if (ap.dev != dc.dev || ap.kv_row == 0) { continue; }
+            size_t keep[2] = { 0, 0 };
+            for (int t : { KVX_F16, KVX_K8V8 }) {
+                kvt_runs v; size_t F = 0, R = 0, pc = 0, pcd = 0;
+                if (!kv_records_as(ap.kvt, t, v, F, R, n_tokens)) { return false; }
+                kv_lend_pc_of(v, pc, pcd);
+                const size_t front = kv_lend_round(ap, std::max(ap.dec_need + pcd * n_tokens, ap.draft_c)) + F + n_tokens * R + kv_bmax(ap);
+                keep[t == KVX_K8V8] = dense_layers_fit(dc.bytes, dc.l.size(), front, ap.tail_real, ap.B);
+            }
+            LLAMA_LOG_INFO("dense-pool: %s: beside the KV of %u tokens %zu of %zu layers stay in f16, %zu in q8_0\n", ggml_backend_dev_name(ap.dev), n_tokens, keep[0], dc.l.size(), keep[1]);
+            pays = pays || keep[1] > keep[0];
+        }
+    }
+    return pays;
 }
 
 // The KV fits beside the layers in no tier up to q8_0 (llama_context::kv_fit_select, user 2026-12-23: "only after dequant to q8 and no space"): each card sends one layer

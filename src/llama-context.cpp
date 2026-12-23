@@ -2384,6 +2384,9 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
             LLAMA_LOG_WARN("%s: KV start tier %s is not in --moe kv-fallback=%s: starting at %s, the nearest listed tier\n", __func__, KVX_WORD[st], list.c_str(), sa >= 0 ? KVX_WORD[sa] : "(none)");
         }
         if (sa > 0) { min_tier = kvx_rank(sa) > kvx_rank(min_tier) ? sa : min_tier; }   // by rank, not id (llama-kvtier-fork.h)
+        bool llama_moe_cache_dense_q8_pays_fork(uint32_t n_tokens);   // llama-moecache-fork.cpp (no header edit)
+        if (kvx_rank(min_tier) < kvx_rank(KVX_K8V8) && !llama_moe_get_opt("kv-start") && std::find(allowed.begin(), allowed.end(), (int) KVX_K8V8) != allowed.end() &&
+            llama_moe_cache_dense_q8_pays_fork(n_tokens)) { min_tier = KVX_K8V8; }
     }
     const uint32_t n_pass = llama_moe_cache_pp_even_pass_fork(n_tokens);
     const llama_kv_fit_caps cw = n_pass > 64 ? llama_moe_cache_kv_fit_caps_fork((int32_t) n_pass) : cp;

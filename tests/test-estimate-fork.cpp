@@ -587,6 +587,11 @@ int main() {
             r.n_in = 12685;
             const dense_plan_fork b = dense_plan_calc_fork(r, true);
             check("layers come and go: a short prompt moves none", a.n_in_layers == a.n_out_layers && a.move_s == 0);
+            // Glimmer on 8 GB, row 55308: 29 more layers are the CPU's and every pass sends them too; without them in the sum all 23 stayed (1024 i/s, 12 stay: 1046)
+            dense_req_fork c;
+            c.n_in = 11264; c.n_card = 23; c.n_layer = 23 + 29; c.layer_b = 260 * 1048576.0; c.link_bps = 25e9; c.graph_tok_b = 0.44 * 1048576; c.room_b = 6700 * 1048576.0; c.pass_max = 4096;
+            const dense_plan_fork d = dense_plan_calc_fork(c, true);
+            check("layers come and go: with the CPU's layers in the sum fewer passes win", d.n_in_layers < d.n_out_layers && std::ceil(c.n_in / d.pass) == 3 && d.n_out_layers == 23);
             check("layers come and go: a long prompt sends some away and all come back", b.n_in_layers < b.n_out_layers && b.n_out_layers == a.n_out_layers);
             check("layers come and go: the pass fits the room", b.pass <= 4096 && b.n_in_layers * r.layer_b + b.pass * r.graph_tok_b <= r.room_b);
             for (int k = 0; k <= b.n_out_layers; ++k) {   // no other count is faster
