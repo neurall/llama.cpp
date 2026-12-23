@@ -1875,8 +1875,44 @@ struct draft_w_place {
     bool   out = false;
 };
 static std::map<ggml_backend_dev_t, draft_w_place> g_draft_w;
-static bool g_draft_lend_ok = false;                         // a prompt pass runs no draft (common/speculative.cpp, the kept rows)
 static const void * g_pool_front_owner = nullptr;            // the target whose rows they are: cleared when it is freed (its pool goes with it)
+static std::atomic<bool> g_draft_no_room{false};             // the pool held no place for a draft's weights, or none for its target beside them: they sit in host memory
+static std::vector<ggml_backend_buffer_ptr> g_draft_w_host;  // that memory, for weights that left the pool (draft_weights_leave), until the draft is unloaded
+// The target's smallest pass does not fit beside the draft's weights: they leave the pool for good, and the server unloads the draft before it runs
+// (llama_draft_no_room_fork). MiniMax-M3.1 with its 2 GB Q8 DSpark draft on two 8 GB cards, 2026-12-23: 1363 MiB of graph at 512 tokens, 762 left beside the
+// draft: the alias was dropped, the graphs went beside a pool that owns the card, and the server did not start. false: no draft's weights in the pool
+size_t llama_moe_cache_draft_area_set_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf);   // src/llama-moecache-fork.cpp
+void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes);
+static bool draft_weights_leave(const void * owner) {
+    if (g_pool_front_owner != owner) { return false; }
+    for (const auto & [dev, dw] : g_draft_w) { if (dw.out) { return false; } }   // lent to a prompt: not in the pool now
+    bool left = false;
+    for (auto & [dev, dw] : g_draft_w) {
+        if (dw.W == 0) { continue; }
+        if (!dw.img) {   // no copy for a prompt's lend: read back
+            ggml_backend_buffer_type_t hb = ggml_backend_dev_host_buffer_type(dev);
+            dw.img.reset(ggml_backend_buft_alloc_buffer(hb ? hb : ggml_backend_cpu_buffer_type(), dw.W));
+            GGML_ASSERT(dw.img && "no host memory for the draft's weights");
+            for (const auto & [t, off] : dw.t) { ggml_backend_tensor_get(t, (char *) ggml_backend_buffer_get_base(dw.img.get()) + off, 0, ggml_nbytes(t)); }
+        }
+        ggml_backend_buffer_set_usage(dw.img.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        for (const auto & [t, off] : dw.t) {
+            t->buffer = nullptr;
+            t->data   = nullptr;
+            const ggml_status st = ggml_backend_tensor_alloc(dw.img.get(), t, (char *) ggml_backend_buffer_get_base(dw.img.get()) + off);
+            GGML_ASSERT(st == GGML_STATUS_SUCCESS);
+        }
+        LLAMA_LOG_WARN("%s: the target's smallest pass does not fit beside the draft: its weights (%.1f MiB) left the pool on %s\n", __func__, dw.W / 1048576.0, ggml_backend_dev_name(dev));
+        llama_moe_cache_draft_area_set_fork(dev, dw.at, nullptr);
+        llama_moe_cache_draft_fixed_fork(dev, 0);
+        { std::lock_guard<std::mutex> lk(g_draft_need_mtx); g_pool_front[dev] = dw.at; g_pool_weights.erase(dev); }
+        g_draft_w_host.push_back(std::move(dw.img));
+        left = true;
+    }
+    if (left) { g_draft_w.clear(); g_draft_w_ref.clear(); g_draft_no_room = true; }
+    return left;
+}
+static bool g_draft_lend_ok = false;                         // a prompt pass runs no draft (common/speculative.cpp, the kept rows)
 static size_t pool_front_locked(ggml_backend_dev_t dev) { auto it = g_pool_front.find(dev); return it == g_pool_front.end() ? 0 : it->second; }
 static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mutex> lk(g_draft_need_mtx); return pool_front_locked(dev); }
 
@@ -2082,6 +2118,7 @@ static uint32_t ub_without_draft_fork(const llama_context * tgt);   // below
 void llama_context::draft_unload_fork() {
     synchronize();
     g_draft_w_ref.clear();
+    g_draft_w_host.clear();
     {
         std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
         for (llama_context * o : g_live_ctx) { GGML_ASSERT(!(o != this && o->get_cparams().ctx_other == this) && "the draft's context must be freed before its pool area"); }
@@ -3255,6 +3292,14 @@ void llama_context::sched_reserve() {
                 const uint32_t u = n_tokens > 512 ? fit_ub(std::max<uint32_t>(512, n_tokens - std::max<uint32_t>(32, n_tokens / 32 / 32 * 32)), 0) : 0;
                 if (u >= 512) {
                     cparams.n_ubatch = u;
+                    sched_need_reserve = true;
+                    sched_reserve();
+                    return;
+                }
+                if (draft_weights_leave(this)) {
+                    synchronize();
+                    apply_moe_alias();
+                    ub_fitted = nullptr;   // measured again in the draft's room
                     sched_need_reserve = true;
                     sched_reserve();
                     return;
@@ -5248,7 +5293,6 @@ static void draft_exps_refresh(llama_context * draft, int64_t n_tokens) {
                 all ? 100.0 * held / all : 0.0, sw.size(), all ? 100.0 * (held + gain) / all : 0.0, (ggml_time_us() - t0) / 1e3);
     }
 }
-static std::atomic<bool> g_draft_no_room{false};   // the pool held no place for a draft's weights: they sit in host memory
 LLAMA_API bool llama_draft_no_room_fork() { return g_draft_no_room.load(); }
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
     draft_exps_split(draft, ws);

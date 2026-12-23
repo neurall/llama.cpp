@@ -802,6 +802,8 @@ static void test_range_async() {
                 const size_t f = cx.find("static bool draft_restore_fork("), dn = cx.find("    llama_moe_cache_lend_down_fork();", f), up = cx.find("llama_moe_cache_draft_area_fork(dev, dw.area", f);
                 report("the restore ends the prompt's lend before it takes the area", f != std::string::npos && dn < up && up != std::string::npos);
                 const size_t le = sv.find("llama_draft_lend_fork(ctx_tgt,"), pl = sv.find("llama_moe_request_pass_fork((int32_t) m");
+                const size_t lv = cx.find("if (draft_weights_leave(this))"), sh = cx.find("if (moe_alias_shrink_fork(false, true, 0, 0))");
+                report("a draft whose target does not fit beside it leaves the pool before the alias is dropped", lv != std::string::npos && sh != std::string::npos && lv < sh);
                 report("the draft's weights leave before the prompt's passes are planned", le != std::string::npos && pl != std::string::npos && le < pl);
             }
             const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
