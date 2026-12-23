@@ -3342,8 +3342,12 @@ void llama_context::sched_reserve() {
         // not fit the lent blocks: the fit stepped down 32 tokens per failed reserve, from 7936 to the plain graph's 4704)
         if (!moe_alias_bufs.empty()) { llama_moe_cache_measure_stream_fork(true); }
         // a draft in its area: the prompt reserve only measures (the area grows to a graph when it runs)
+        extern std::map<ggml_backend_dev_t, size_t> g_dense_graph_b_fork;   // llama-moecache-fork.cpp: the pool of a dense model is sized with it (dense_pool_start)
+        const bool dense_sz = pre_pool && model.hparams.n_expert == 0;
+        std::vector<size_t> pp_sz(backend_ptrs.size(), 0);
         auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(),
-                model.no_alloc() || draft_in_area || pre_pool, model.no_alloc() ? backend_buf_exp_size.data() : nullptr);
+                model.no_alloc() || draft_in_area || pre_pool, model.no_alloc() ? backend_buf_exp_size.data() : dense_sz ? pp_sz.data() : nullptr);
+        if (dense_sz) { for (size_t i = 0; i < pp_sz.size(); ++i) { size_t & g = g_dense_graph_b_fork[ggml_backend_get_device(backend_ptrs[i])]; g = std::max(g, pp_sz[i]); } }
         { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("after the first prompt reserve"); }
         if (!gf) {
             if (cparams.pipeline_parallel) {
@@ -7541,7 +7545,6 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         g_dense_pass_fork = cparams.n_ubatch;
         g_dense_draft_b_fork.clear();
         if (buf_h_nextn_dev) { g_dense_draft_b_fork[ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf_h_nextn_dev.get()))] += ggml_backend_buffer_get_size(buf_h_nextn_dev.get()); }   // the rows an MTP draft reads
-        for (auto & be : backends) { g_dense_graph_b_fork[ggml_backend_get_device(be.get())] = ggml_backend_sched_get_buffer_size(sched.get(), be.get()); }
         if (alias) {   // the compute buffers go back to the devices first: the pool is sized with that memory and lends it back to the graphs
             for (auto & be : backends) {
                 if (ggml_backend_dev_is_gpu(ggml_backend_get_device(be.get()))) {
