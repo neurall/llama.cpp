@@ -1,6 +1,7 @@
 // --moe hc-q8 decision (src/llama-hcq8-fork.h): pure.
 //   clang++ -std=c++17 -I src tests/test-hcq8-fork.cpp -o test-hcq8-fork && ./test-hcq8-fork
 #include "llama-hcq8-fork.h"
+#include "llama-draftw-fork.h"
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
@@ -50,6 +51,30 @@ int main() {
     assert(!llama_bf16_vector_wanted_fork(&v, false, false));
     v.ne[1] = 1; v.type = GGML_TYPE_F16;
     assert(!llama_bf16_vector_wanted_fork(&v, false, false));
+    // --moe draft-type (2026-12-23): a draft over its share of the pool gets smaller weights at load
+    const auto mat = [](ggml_type ty, int64_t ne0, int64_t ne1) {
+        ggml_tensor m {}; m.type = ty; m.ne[0] = ne0; m.ne[1] = ne1; m.ne[2] = m.ne[3] = 1;
+        m.nb[0] = ggml_type_size(ty); m.nb[1] = ggml_row_size(ty, ne0); m.nb[2] = m.nb[3] = m.nb[1] * ne1;
+        return m;
+    };
+    const ggml_tensor q8 = mat(GGML_TYPE_Q8_0, 6144, 64), q4 = mat(GGML_TYPE_Q4_0, 6144, 64), bf = mat(GGML_TYPE_BF16, 6144, 64), one = mat(GGML_TYPE_BF16, 6144, 1), odd = mat(GGML_TYPE_Q8_0, 6176, 64);
+    assert(llama_draft_requant_type_fork(&q8, "blk.0.attn_q.weight", GGML_TYPE_Q3_K) == GGML_TYPE_Q3_K);
+    assert(llama_draft_requant_type_fork(&bf, "blk.0.attn_q.weight", GGML_TYPE_Q4_K) == GGML_TYPE_Q4_K);
+    assert(llama_draft_requant_type_fork(&q8, "blk.0.ffn_down.weight", GGML_TYPE_Q3_K) == GGML_TYPE_Q4_K);
+    assert(llama_draft_requant_type_fork(&q8, "output.weight", GGML_TYPE_Q2_K) == GGML_TYPE_Q4_K);
+    assert(llama_draft_requant_type_fork(&q4, "blk.0.attn_q.weight", GGML_TYPE_Q3_K, 6) == GGML_TYPE_COUNT);     // a draft with experts: 4 bits stay
+    assert(llama_draft_requant_type_fork(&q4, "blk.0.attn_q.weight", GGML_TYPE_Q3_K) == GGML_TYPE_Q3_K);
+    assert(llama_draft_requant_type_fork(&q4, "blk.0.attn_q.weight", GGML_TYPE_Q6_K) == GGML_TYPE_COUNT);        // never a bigger type
+    assert(llama_draft_requant_type_fork(&one, "blk.0.attn_norm.weight", GGML_TYPE_Q3_K) == GGML_TYPE_COUNT);    // a vector
+    assert(llama_draft_requant_type_fork(&odd, "blk.0.attn_q.weight", GGML_TYPE_Q3_K) == GGML_TYPE_COUNT);       // not whole blocks of 256
+    assert(llama_draft_requant_type_fork(&bf, "conf_proj.bias", GGML_TYPE_Q3_K) == GGML_TYPE_COUNT);
+    const std::vector<ggml_type> ty = { GGML_TYPE_Q4_K, GGML_TYPE_Q3_K };
+    const std::vector<size_t> own = { 633, 1352 };   // MiniMax's Q8 draft on two 8 GB cards, MiB
+    assert(llama_draft_requant_pick_fork(own, { 1400, 1400 }, ty, { { 340, 730 }, { 270, 613 } }) == GGML_TYPE_COUNT);   // fits its share
+    assert(llama_draft_requant_pick_fork(own, { 1200, 1200 }, ty, { { 340, 730 }, { 270, 613 } }) == GGML_TYPE_Q4_K);
+    assert(llama_draft_requant_pick_fork(own, { 700, 700 },   ty, { { 340, 730 }, { 270, 613 } }) == GGML_TYPE_Q3_K);
+    assert(llama_draft_requant_pick_fork(own, { 200, 200 },   ty, { { 340, 730 }, { 270, 613 } }) == GGML_TYPE_Q3_K);     // none fits: the smallest
+    assert(llama_draft_requant_pick_fork(own, { 200, 200 },   ty, { own, own }) == GGML_TYPE_COUNT);                      // nothing to shrink
     printf("ok: hc-q8 decision\n");
     return 0;
 }

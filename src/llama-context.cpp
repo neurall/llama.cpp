@@ -61,6 +61,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 
 #include "llama-moecache-fork.h"
 #include "llama-draftw-fork.h"
+#include "llama-hcq8-fork.h"   // llama_dense_threads_fork: the threads of a load-time conversion
 #include "llama-draftexp-fork.h"
 #include "llama-dsplit-fork.h"
 #include "llama-pipe-fork.h"
@@ -5295,7 +5296,89 @@ static void draft_exps_refresh(llama_context * draft, int64_t n_tokens) {
     }
 }
 LLAMA_API bool llama_draft_no_room_fork() { return g_draft_no_room.load(); }
+// --moe draft-type=auto (default): a draft over its share of a card's pool (--moe draft-share) becomes Q6_K, Q5_K, Q4_K, Q3_K or Q2_K, the first that fits; q6_k ... q2_k: that type
+// whatever the room; 0: the file's types. Runs on the bytes in host memory, before the experts are split and the weights placed
+static void draft_requant(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws) {
+    const char * opt = moe_opt("draft-type");
+    if ((opt && strcmp(opt, "0") == 0) || ws.empty()) { return; }
+    const bool by_room = !opt || strcmp(opt, "auto") == 0;
+    size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp
+    size_t llama_moe_cache_draft_keep_fork(ggml_backend_dev_t dev);
+    const int pct = moe_opt("draft-share") ? std::min(std::max(atoi(moe_opt("draft-share")), 1), 100) : 50;
+    std::vector<ggml_backend_dev_t> devs;
+    std::vector<size_t> own, part;
+    for (const auto & w : ws) {
+        size_t c = std::find(devs.begin(), devs.end(), w.dev) - devs.begin();
+        if (c == devs.size()) {
+            const size_t room = llama_moe_cache_draft_span_fork(w.dev);
+            if (by_room && room == 0) { return; }   // no pool on the card: nothing to share
+            devs.push_back(w.dev); own.push_back(0);
+            part.push_back(std::min(room / 100 * pct, room - std::min(room, llama_moe_cache_draft_keep_fork(w.dev))));
+        }
+        own[c] += w.data.size();
+    }
+    double least = 0;   // auto on a draft with experts: 4-bit files stay, the cold experts leave instead (draft_exps_split)
+    if (by_room) { for (const auto & l : draft.layers) { if (l.ffn_up_exps) { least = 6; } } }
+    const auto type_of = [&](const llama_dev_weight_fork & w, ggml_type k) {
+        return draft.w_scales.get(w.t) ? GGML_TYPE_COUNT : llama_draft_requant_type_fork(w.t, ggml_get_name(w.t), k, least);
+    };
+    ggml_type to = GGML_TYPE_COUNT;
+    if (by_room) {
+        const std::vector<ggml_type> types = { GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_Q4_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K };
+        std::vector<std::vector<size_t>> size;
+        for (const ggml_type k : types) {
+            size.emplace_back(devs.size(), 0);
+            for (const auto & w : ws) {
+                const ggml_type n = type_of(w, k);
+                size.back()[std::find(devs.begin(), devs.end(), w.dev) - devs.begin()] += n == GGML_TYPE_COUNT ? w.data.size() : ggml_row_size(n, w.t->ne[0]) * ggml_nrows(w.t);
+            }
+        }
+        to = llama_draft_requant_pick_fork(own, part, types, size);
+    } else {
+        for (const ggml_type k : { GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_Q4_K, GGML_TYPE_Q3_K, GGML_TYPE_Q2_K }) { if (llama_dense_opt_is_fork(opt, ggml_type_name(k))) { to = k; } }
+        if (to == GGML_TYPE_COUNT) { LLAMA_LOG_ERROR("%s: --moe draft-type=%s: auto, 0, q6_K, q5_K, q4_K, q3_K or q2_K; the draft keeps its types\n", __func__, opt); }
+    }
+    if (to == GGML_TYPE_COUNT) { return; }
+    const int64_t t0 = ggml_time_us();
+    size_t before = 0, after = 0;
+    int n_conv = 0;
+    ggml_quantize_init(to);
+    for (auto & w : ws) {
+        before += w.data.size();
+        const ggml_type n = type_of(w, to);
+        if (n != GGML_TYPE_COUNT) {
+            const int64_t ne0 = w.t->ne[0], rows = ggml_nrows(w.t), n_thr = llama_dense_threads_fork(std::thread::hardware_concurrency(), rows);
+            const ggml_type from = w.t->type;
+            const size_t from_row = ggml_row_size(from, ne0), to_row = ggml_row_size(n, ne0);
+            std::vector<uint8_t> q(to_row * rows);
+            std::vector<std::thread> th;
+            for (int64_t k = 0; k < n_thr; ++k) {
+                th.emplace_back([&, k] {
+                    std::vector<float> f(ne0);
+                    for (int64_t r = rows * k / n_thr; r < rows * (k + 1) / n_thr; ++r) {
+                        const uint8_t * src = w.data.data() + r * from_row;
+                        if (from == GGML_TYPE_F32) { memcpy(f.data(), src, from_row); } else { ggml_get_type_traits(from)->to_float(src, f.data(), ne0); }
+                        ggml_quantize_chunk(n, f.data(), q.data() + r * to_row, 0, 1, ne0, nullptr);
+                    }
+                });
+            }
+            for (auto & t : th) { t.join(); }
+            w.data.swap(q);
+            w.t->type  = n;
+            w.t->nb[0] = ggml_type_size(n);
+            w.t->nb[1] = to_row;
+            for (int d = 2; d < GGML_MAX_DIMS; ++d) { w.t->nb[d] = w.t->nb[d - 1] * w.t->ne[d - 1]; }
+            n_conv++;
+        }
+        after += w.data.size();
+    }
+    std::string cards;
+    for (size_t c = 0; c < devs.size(); ++c) { cards += format("%s%s %.1f MiB, its share %.1f", c ? "; " : "", ggml_backend_dev_name(devs[c]), own[c] / 1048576.0, part[c] / 1048576.0); }
+    LLAMA_LOG_WARN("DECISION draft_type: the draft's weights to %s (%s; %s): %d of %zu tensors, %.1f -> %.1f MiB in %.0f ms\n", ggml_type_name(to), by_room ? "too big for its share" : "as asked",
+            cards.c_str(), n_conv, ws.size(), before / 1048576.0, after / 1048576.0, (ggml_time_us() - t0) / 1e3);
+}
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
+    draft_requant(draft, ws);
     draft_exps_split(draft, ws);
     std::map<ggml_backend_dev_t, std::vector<llama_dev_weight_fork *>> by;
     for (auto & w : ws) { by[w.dev].push_back(&w); }
