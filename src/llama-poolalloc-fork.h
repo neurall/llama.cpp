@@ -279,6 +279,9 @@ template <class S> static int32_t poolx_lend_blocks(const S & sg, size_t need_b)
 // (a graph planned for the old size still fits). 0: the area would take more than half of what the pool lends (the target's graphs and the KV need the rest).
 // Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
 // fixed: the draft's weights at the area's start (llama_moe_cache_draft_fixed_fork). They were beside the pool before, so the half counts what is left without them.
+// what of the pool a draft's area is measured against: up to the last layer's end when a dense model's layers can leave for it. Measured to the layers' edge, a draft of 1860 MiB
+// was refused beside 23 layers (864 MiB lent) without one of them being asked: Glimmer 30B on 8 GB, 2026-12-23, HTTP 500
+static inline size_t poolx_draft_room(size_t span_full, size_t tail_real, bool layers_in) { return layers_in ? std::max(span_full, tail_real) : span_full; }
 static inline size_t poolx_draft_most(size_t lendable, size_t fixed) { return fixed < lendable ? fixed + (lendable - fixed) / 2 : 0; }   // the biggest area
 template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable, size_t fixed = 0) {
     if (need == 0) { return ap.draft_c; }

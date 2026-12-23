@@ -10421,9 +10421,10 @@ void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes) {
     if (!g_cache) { return; }
     for (auto & a : g_cache->alias) { if (a.dev == dev) { a.draft_w = bytes; } }
 }
+static size_t draft_room(const moe_cache::alias_pool & ap) { return poolx_draft_room(ap.span_full, ap.tail_real, dense_layers_in(ap)); }
 // what the pool on dev can lend at most (0: no pool there)
 size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev) {
-    if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return a.span_full; } } }
+    if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return draft_room(a); } } }
     return 0;
 }
 // what the target needs of the pool on dev beside a draft: the smallest entry its stream can place (cs_ring_floor), and as much again for its smallest prompt graph
@@ -10439,7 +10440,7 @@ size_t llama_moe_cache_draft_keep_fork(ggml_backend_dev_t dev) {
 }
 // the biggest area a draft may have on dev
 size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev) {
-    if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return poolx_draft_most(a.span_full, a.draft_w); } } }
+    if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return poolx_draft_most(draft_room(a), a.draft_w); } } }
     return 0;
 }
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
@@ -10449,10 +10450,10 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
     for (auto & a : mc->alias) { if (a.dev == dev) { ap = &a; } }
     if (!ap) { return 0; }
     if (need == 0) { if (buf && ap->draft_c) { *buf = ap->buf; } return ap->draft_c; }
-    const size_t c = poolx_draft_area(*ap, need, ap->span_full, ap->draft_w);   // the lend's reach without the KV zone (the zone moves behind the area)
+    const size_t c = poolx_draft_area(*ap, need, draft_room(*ap), ap->draft_w);   // the lend's reach without the KV zone (the zone moves behind the area)
     if (c == 0) {
         LLAMA_LOG_WARN("moe-cache: draft: its graphs need %.1f MiB on %s, more than half of the %.1f MiB the pool lends: they keep a buffer of their own\n",
-                need / 1048576.0, ggml_backend_dev_name(dev), ap->span_full / 1048576.0);
+                need / 1048576.0, ggml_backend_dev_name(dev), draft_room(*ap) / 1048576.0);
         return 0;
     }
     if (buf) { *buf = ap->buf; }
@@ -14763,6 +14764,18 @@ static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t
         const size_t k = dense_layers_fit(dc.bytes, dc.in, f.bytes - f.lend + lend, ap.tail_real, ap.B);
         if (k < dc.in) { dense_layers_set(mc, ap, dc, k); }
     }
+}
+
+// A graph was refused in the pool: the last layer of each card leaves and the caller measures again. false: no layer is left. The caller has synchronized the target
+// shortcut: every card gives a layer though one refused, name the card when two-card models with layers in RAM lose speed by it
+bool llama_moe_cache_dense_layer_out_fork();   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_dense_layer_out_fork() {
+    bool left = false;
+    for (auto & dc : g_dense_cards) {
+        if (!g_cache || dc.in == 0) { continue; }
+        for (auto & ap : g_cache->alias) { if (ap.dev == dc.dev) { left = dense_layers_set(g_cache, ap, dc, dc.in - 1) || left; } }
+    }
+    return left;
 }
 
 double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);

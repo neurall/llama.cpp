@@ -6227,7 +6227,8 @@ private:
         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
         // fork: a request without the draft (--moe draft-req=0, set at its start) runs no draft context call; its tokens become the slot's dft_hole, which a
         // later drafting request evaluates again. shortcut: one flag for all slots (common_spec_req_start_fork), per slot when -np > 1 drafts per request
-        if (spec && [] { const char * o = llama_moe_get_opt("draft-req"); return !o || atoi(o) > 0; }()) {
+        if (spec && std::any_of(slots.begin(), slots.end(), [](const server_slot & s) { return s.draft_req; }) &&
+            [] { const char * o = llama_moe_get_opt("draft-req"); return !o || atoi(o) > 0; }()) {
             bool ok = true;
             queue_tasks.yield_to_queue([&]() {
                 GGML_EV_SCOPE(GGML_EV_SERVER, "spec process");   // dev
@@ -6236,6 +6237,13 @@ private:
                 for (auto & slot : slots) { slot.spec_win_mtp.own += (double) (ggml_time_us() - t0); }
             });
             g_spec_rt.mark(spec_round_time_fork::CATCHUP);
+
+            bool llama_draft_no_room_fork();   // src/llama-context.cpp
+            if (!ok && llama_draft_no_room_fork()) {   // fork: the target's batch is done, only the draft found no VRAM: the running answers go on without it
+                SRV_WRN("%s", "the draft has no room in the pool: the running answers go on without drafts\n");
+                for (auto & slot : slots) { slot.draft_req = false; slot.dft_hole = 0; }
+                ok = true;
+            }
 
             if (!ok) {
                 SRV_ERR("%s", "failed to process speculative batch\n");

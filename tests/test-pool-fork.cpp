@@ -803,8 +803,9 @@ static void test_range_async() {
                 const size_t f = cx.find("static bool draft_restore_fork("), dn = cx.find("    llama_moe_cache_lend_down_fork();", f), up = cx.find("llama_moe_cache_draft_area_fork(dev, dw.area", f);
                 report("the restore ends the prompt's lend before it takes the area", f != std::string::npos && dn < up && up != std::string::npos);
                 const size_t le = sv.find("llama_draft_lend_fork(ctx_tgt,"), pl = sv.find("llama_moe_request_pass_fork((int32_t) m");
-                const size_t sf = cx.find("bool llama_context::moe_alias_shrink_fork("), lv = cx.find("if (draft_weights_out_fork(this) || draft_weights_leave(this))", sf), dr = cx.find("llama_moe_cache_alias_drop_fork();", sf);
+                const size_t sf = cx.find("bool llama_context::moe_alias_shrink_fork("), lv = cx.find("if (llama_moe_cache_dense_layer_out_fork() || draft_weights_out_fork(this) || draft_weights_leave(this))", sf), dr = cx.find("llama_moe_cache_alias_drop_fork();", sf);
                 report("a draft whose target does not fit beside it leaves the pool wherever the alias would be dropped", sf != std::string::npos && lv < dr && dr != std::string::npos);
+                report("a draft without room ends no answer", cx.find("g_draft_no_room = true;", f) < cx.find("return false;", f) && sv.find("if (!ok && llama_draft_no_room_fork())") < sv.find("failed to process speculative batch"));
                 const size_t as = cx.find("ub_asked = g_ub_found.asked;", lv);
                 report("a pass refused beside the draft is measured up again once the draft is out", as != std::string::npos && as < dr);
                 report("a draft whose setup failed is not probed", sv.find("if (ctx_dft && spec) {") != std::string::npos);
@@ -2601,7 +2602,8 @@ static void test_gate_view() {
 // A request may fail only when nothing is left to free. Random small cards, dense models, drafts and requests run through the rules the engine uses: poolx_draft_area_moved,
 // dense_front_b + dense_layers_fit, kvz_slot_cells, kvx_refused_step, kvx_select. The KV in q8_0 or below takes the layers' blocks as it grows (g_kv_push). The formats' estimate may promise up to 40 % too many cells, as it does
 // when a small round needs more than those measured before. Written after Glimmer 30B on 8 GB found four faults in one request (2026-12-23), each of which this test finds.
-struct sc_pool { size_t draft_c = 0, dec_need = 0, refused_b = 0; };
+struct sc_seg  { size_t base = 0, B = (size_t) 2 << 20; int32_t n = 1 << 20; };
+struct sc_pool { size_t draft_c = 0, dec_need = 0, refused_b = 0; std::vector<sc_seg> segs = std::vector<sc_seg>(1); };
 struct sc_caps { size_t f16 = 0, k8v8 = 0, k4v4 = 0, ram = 0, k8v4 = 0, k8tq = 0, tq = 0; };
 static void test_small_card_never_stuck() {
     printf("small card: a request fails only when nothing is left to free\n");
@@ -2675,6 +2677,7 @@ static void test_small_card_never_stuck() {
                     if (p.draft_c) { break; }
                     const size_t k = std::min(in, dense_layers_fit(lay, in, front(lend), pool, B));
                     if (k == 0 && front(lend) > pool) { break; }   // no room even without layers: the answer runs without it
+                    if (k > 0 && poolx_draft_area(p, D, poolx_draft_room(dense_layers_border(lay, in, pool, B), pool, in > 0), D * 9 / 10) == 0) { bad = "a draft is refused while layers could leave for it"; }
                     in = k; n_draft++;
                     poolx_draft_area_moved(p, D);
                     if (p.dec_need < D + tok) { bad = "a token's graph would start inside the draft"; }

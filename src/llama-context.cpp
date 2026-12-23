@@ -1868,7 +1868,10 @@ bool llama_context::moe_alias_shrink_fork(bool graph_fits, bool stage_fits, size
         return true;
     }
     if (!graph_fits) {
-        if (draft_weights_out_fork(this) || draft_weights_leave(this)) {   // here, for both callers: a graph refused by the reserve, and one that fitted until its next measurement
+        bool llama_moe_cache_dense_layer_out_fork();   // src/llama-moecache-fork.cpp (no header edit)
+        synchronize();
+        // a dense model's layer goes before the draft does: it comes back when there is room, a draft that left for good does not
+        if (llama_moe_cache_dense_layer_out_fork() || draft_weights_out_fork(this) || draft_weights_leave(this)) {   // here, for both callers: a graph refused by the reserve, and one that fitted until its next measurement
             synchronize();
             apply_moe_alias();
             ub_fitted = nullptr;   // measured again in the draft's room
@@ -5700,6 +5703,7 @@ static bool draft_restore_fork(llama_context * tgt) {
         const size_t c = llama_moe_cache_draft_area_fork(dev, dw.area, &buf);
         if (c < dw.area || buf != dw.buf) {
             LLAMA_LOG_ERROR("%s: no room on %s for the draft's %.1f MiB after the prompt: this answer runs without drafts\n", __func__, ggml_backend_dev_name(dev), dw.area / 1048576.0);
+            g_draft_no_room = true;   // the server goes on without it and unloads it
             return false;
         }
         uint8_t * src = (uint8_t *) ggml_backend_buffer_get_base(dw.img.get());
