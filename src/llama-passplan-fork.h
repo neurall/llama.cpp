@@ -229,7 +229,10 @@ static inline bool ppx_upload_waits(double free_b, double entry_b) { return free
 
 // What calls of about this size (3 %) really took, by chunks a layer and passes: the time measured stands in for the estimate. miss[i]: candidate i's measured time over its
 // estimate est[i]; one that never ran takes the miss of the last run with as many passes, else 1. GLM 5.3 on 8 GB, 3178 tokens, 2026-12-23: 6 chunks in 1 pass 18.9 s (priced
-// 18.8), 3 chunks in 2 passes 24.2 s and 32.5 s (priced 16.0 and 18.9): without this every later request took the 2 passes
+// 18.8), 3 chunks in 2 passes 24.2 s and 32.5 s (priced 16.0 and 18.9): without this every later request took the 2 passes.
+// A pass count with no run at this size takes the miss of its last run at up to twice or half the size, that run priced by today's figures (c): prompts are
+// rarely of one size, and each new size tried the slow 2 passes again (rows 54955, 54956: 164 and 136 i/s)
+struct ppx_costs { const int * extra; double up_us, comp_us_tok, entry_us_tok; const double * wait; };
 struct ppx_run { uint32_t n; int chunks; uint32_t passes; double us; };
 static inline bool ppx_run_near(uint32_t a, uint32_t b) { return std::abs((double) a - (double) b) <= 0.03 * (double) b; }
 static inline void ppx_run_add(std::vector<ppx_run> & runs, const ppx_run & r) {   // the last at the back; one per size, chunks and passes, at most 64
@@ -237,7 +240,8 @@ static inline void ppx_run_add(std::vector<ppx_run> & runs, const ppx_run & r) {
     if (runs.size() >= 64) { runs.erase(runs.begin()); }
     runs.push_back(r);
 }
-static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, const uint32_t * cap, const int * chunks, const double * est, int n_cand, double * miss) {
+static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, const uint32_t * cap, const int * chunks, const double * est, int n_cand, double * miss,
+                                const ppx_costs * c = nullptr) {
     const auto own = [&](int i, const ppx_run & r) {   // this candidate's run at this size
         return cap[i] > 0 && est[i] > 0.0 && r.n > 0 && ppx_run_near(r.n, n) && r.chunks == chunks[i] && r.passes == (n + cap[i] - 1) / cap[i];
     };
@@ -250,6 +254,15 @@ static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, c
                 if (!own(j, r) || r.passes != (n + cap[i] - 1) / cap[i]) { continue; }
                 miss[i] = r.us * (double) n / (double) r.n / est[j];
                 mine = j == i;
+            }
+        }
+        if (c == nullptr || miss[i] != 1.0) { continue; }
+        for (const auto & r : runs) {
+            if (r.n == 0 || r.passes != (n + cap[i] - 1) / cap[i] || r.n > 2 * n || n > 2 * r.n) { continue; }
+            for (int j = 0; j < n_cand; ++j) {
+                if (chunks[j] != r.chunks) { continue; }
+                const double e = ppx_stream_us(r.n, (r.n + r.passes - 1) / r.passes, c->up_us, c->comp_us_tok + c->entry_us_tok * (double) c->extra[j], nullptr, c->wait ? c->wait[j] : 0.0);
+                if (e > 0.0) { miss[i] = r.us / e; }
             }
         }
     }

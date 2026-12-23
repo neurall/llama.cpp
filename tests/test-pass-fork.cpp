@@ -772,6 +772,19 @@ static void test_run_miss() {
     const bool other = miss[2] > 1.4 && miss[0] == 1.0;   // 4 chunks, 2 passes as well: the same miss; 3 passes never ran
     ppx_run_add(runs, { 3170, 3, 2, 12.0e6 });            // run again at about this size: the new time counts
     const int b4 = pick();
+    // a prompt of another length: without the costs it tried the 2 passes again, with them it takes their miss at 3178; far off (6400) nothing carries over
+    std::vector<ppx_run> seen;
+    ppx_run_add(seen, { 3178, 6, 1, 18.9e6 });
+    ppx_run_add(seen, { 3178, 3, 2, 22.6e6 });
+    const ppx_costs costs = { extra, 4041e3, 3887, 389, wait };
+    int bo[2];
+    for (int k = 0; k < 2; ++k) {
+        (void) ppx_pick_chunks(2900, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait);
+        ppx_run_miss(seen, 2900, cap, chunks, us, 5, miss, k ? &costs : nullptr);
+        bo[k] = ppx_pick_chunks(2900, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait, miss);
+    }
+    ppx_run_miss(seen, 6400, cap, chunks, us, 5, miss, &costs);
+    if (bo[0] != 1 || bo[1] != 3 || miss[3] != 1.0) { printf("test_run_miss: other size: picks %d %d, far miss %.2f\n", bo[0], bo[1], miss[3]); n_failed++; }
     ppx_run_miss(runs, 6000, cap, chunks, us, 5, miss);   // another size: the estimates alone
     if (b2 != 1 || b3 != 3 || !other || b4 != 1 || runs.size() != 2 || miss[1] != 1.0) {
         printf("test_run_miss: picks %d %d %d, runs %zu, miss %.2f\n", b2, b3, b4, runs.size(), miss[1]);
