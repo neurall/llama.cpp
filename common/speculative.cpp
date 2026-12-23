@@ -4175,7 +4175,9 @@ common_speculative_init_result::common_speculative_init_result(
         model_path = params.speculative.draft.mparams.path;
         LOG_INF("%s: loading draft model '%s'\n", __func__, model_path.c_str());
 
+        llama_moe_set_opt("draft-loading", "1");   // no room on the card for the whole draft: its weights go to host memory first (src/llama-model.cpp)
         llama_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
+        llama_moe_set_opt("draft-loading", "0");
         if (model_dft == NULL) {
             LOG_ERR("%s: failed to load draft model, '%s'\n", __func__, model_path.c_str());
             return;
