@@ -294,6 +294,9 @@ static inline double poolx_draft_share(size_t most, size_t front, size_t want) {
 // where the lend ends once the draft's area is c: the target's last graph keeps its length and moves behind the area. want_b is the old end, the old area in it:
 // c + want_b counted that area twice, and with 7.5 GB of weights in it a card with room was refused (NemoChonk Flash on one card, 2026-12-21)
 template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) { return c + (ap.want_b > ap.draft_c ? ap.want_b - ap.draft_c : 0); }
+// the most a token's graph needed is an end too, the draft's area in it: it moves with the area (was -> c). Kept as it was when a draft of 1784 MiB left, the KV zone stayed
+// behind 1840 MiB, the layers of a dense model came back up to there and the KV had 0 cells: HTTP 500 (Glimmer 30B + DFlash on 8 GB, 2026-12-23)
+static inline size_t poolx_dec_need_moved(size_t dec_need, size_t was, size_t c) { return dec_need > was ? dec_need - was + c : dec_need; }
 // where the target's graph starts in the pool buffer: behind the draft's area, and behind the dense split's copies too when the graph splits (they sit behind the area)
 static inline size_t poolx_graph_start(size_t draft_c, size_t copies) { return draft_c + copies; }
 // the blocks of a class the lend keeps at a release: what the last graph needed, and never fewer than the draft's area covers (it stays lent while the draft lives)
@@ -680,6 +683,11 @@ static inline size_t dense_layers_border(const std::vector<size_t> & bytes, size
     size_t sum = 0;
     for (size_t j = 0; j < k && j < bytes.size(); ++j) { sum += bytes[j]; }
     return sum > pool_b ? 0 : (pool_b - sum) / B * B;
+}
+// dense_front_b: that front. The sliding-window rings count at their full size, as the KV's slot limit counts them: counted as laid out (24 of 62 MiB) a layer took the
+// room and the slot limit left 0 cells (Glimmer 30B on 8 GB, 2026-12-23)
+static inline size_t dense_front_b(size_t lend, size_t rings_laid, size_t rings_full, size_t rows, size_t row_b, size_t block_b) {
+    return lend + std::max(rings_laid, rings_full) + rows * row_b + block_b;
 }
 static inline size_t dense_layers_fit(const std::vector<size_t> & bytes, size_t want, size_t front_b, size_t pool_b, size_t B) {
     size_t k = 0;

@@ -10416,6 +10416,7 @@ size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev) {
     if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return poolx_draft_most(a.span_full, a.draft_w); } } }
     return 0;
 }
+static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend);   // below
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
     moe_cache * mc = g_cache;
     if (!mc || !alias_on()) { return 0; }
@@ -10431,7 +10432,9 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
     }
     if (buf) { *buf = ap->buf; }
     if (c == ap->draft_c) { return c; }
+    const size_t was = ap->draft_c, dec_need = poolx_dec_need_moved(ap->dec_need, was, c);
     const size_t lr = kv_lend_round(*ap, poolx_lend_end_behind(*ap, c));
+    dense_layers_give(mc, *ap, std::max(lr, kv_lend_round(*ap, dec_need)));   // a dense model's layers make the room, they come back when the draft leaves
     if (!ap->kvt.empty() && lr > ap->kv_start) {
         // the zone moves behind the area and the target's lend as it is now (alias_fork's own move: the rows in use and their pad, on the lend's block edge)
         size_t cells = 0, pad = 1, cmx = 0;
@@ -10447,12 +10450,12 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
         kv_layout(mc, *ap, std::min(ap->kv_h, std::max(room, cells)), lr, cells, false, lr);
         poison_free_blocks(mc, *ap);
     }
-    const size_t was = ap->draft_c;
     size_t n_take = 0, n_give = 0, n_evict = 0;
     pool_move_begin(*ap, 0, c);
     kv_blocks_apply(mc, *ap, 0, c, true, false, n_take, n_give, n_evict, -2);   // lent blocks: experts out, uploads into them dropped or awaited
     pool_move_end(*ap);
     ap->draft_c = c;
+    ap->dec_need = dec_need;
     ap->want_b  = std::max(ap->want_b, c);
     flush_tables();   // the evicted experts leave the device tables before the draft's graphs write there
     llama_dsplit_mirror_shift_fork(dev, c);
@@ -10481,6 +10484,7 @@ size_t llama_moe_cache_draft_area_set_fork(ggml_backend_dev_t dev, size_t need, 
     {
         std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         ap->draft_c = c;
+        ap->dec_need = poolx_dec_need_moved(ap->dec_need, was, c);
     }
     llama_dsplit_mirror_shift_fork(dev, c);
     g_lend_epoch++;   // the target's graphs move to the new start: built again
@@ -14658,9 +14662,9 @@ static dense_front dense_front_of(const moe_cache::alias_pool & ap) {
     dense_front f;
     size_t pad = 1, cmax = 0;
     for (const auto & r : ap.kvt) { if (!r.fixed) { f.cells = std::max({ f.cells, r.rows ? r.rows() : 0, r.plan }); pad = std::max<size_t>(pad, r.pad); cmax = std::max(cmax, r.cells_max); } }
-    f.lend  = kv_lend_round(ap, std::max(ap.dec_need, ap.draft_c));
     f.rows  = kvz_read_cells(f.cells + 1, pad, cmax);
-    f.bytes = f.lend + ap.kv_fixed + (ap.kv_row ? f.rows * ap.kv_row : 0) + kv_bmax(ap);
+    f.lend  = kv_lend_round(ap, std::max(ap.dec_need + (f.rows > ap.dec_cells ? (f.rows - ap.dec_cells) * ap.kv_lend_pc_dec : 0), ap.draft_c));
+    f.bytes = dense_front_b(f.lend, ap.kv_fixed, kvz_fixed_at(ap, (size_t) -1), f.rows, ap.kv_row, kv_bmax(ap));
     return f;
 }
 
@@ -14717,6 +14721,16 @@ static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_c
     return true;
 }
 
+// a dense model's layers leave until `lend` bytes at the pool's start and the KV in use fit in front of them (a draft comes in). The caller has synchronized the target
+static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend) {
+    for (auto & dc : g_dense_cards) {
+        if (dc.dev != ap.dev || dc.in == 0) { continue; }
+        const dense_front f = dense_front_of(ap);
+        const size_t k = dense_layers_fit(dc.bytes, dc.in, f.bytes - f.lend + lend, ap.tail_real, ap.B);
+        if (k < dc.in) { dense_layers_set(mc, ap, dc, k); }
+    }
+}
+
 double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);
 // The layers one card keeps for a prompt of n_tokens (user 2026-12-23: "per req calculated"). Every layer that fits comes back for the answer whatever is picked here, so the
 // answer's time is the same for each choice: only the passes, the layers each pass sends and the way back are weighed (dense_plan_calc_fork).
@@ -14724,7 +14738,7 @@ static size_t dense_layers_for_prompt(const moe_cache::alias_pool & ap, const de
     size_t cells = 0, sum = 0;
     for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.rows ? r.rows() : 0); } }
     for (size_t b : dc.bytes) { sum += b; }
-    const double kv = (double) ap.kv_fixed + (double) (cells + n_tokens) * ap.kv_row, link = llama_moe_cache_link_gbs_fork(ap.dev) * 1e9;
+    const double kv = (double) std::max(ap.kv_fixed, kvz_fixed_at(ap, (size_t) -1)) + (double) (cells + n_tokens) * ap.kv_row, link = llama_moe_cache_link_gbs_fork(ap.dev) * 1e9;
     if (ap.graph_tok == 0 || link <= 0 || (double) ap.tail_real <= kv + ap.draft_c) {
         LLAMA_LOG_WARN("dense-pool: %s: the layers stay as they are: graph %zu B a token, link %.1f GB/s, KV %.0f MiB\n", ggml_backend_dev_name(ap.dev), ap.graph_tok, link / 1e9, kv / 1048576.0);
         return dc.in;

@@ -2478,6 +2478,8 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
     if ((tier < 0 || kvx_rank(tier) > kvx_rank(KVX_K8V8)) && llama_moe_cache_dense_make_room_fork(sched.get())) {
         gf_res_prev_active = nullptr;   // a layer's weights moved
+        // the format in force holds the request now: no lower one, and no further layer (Glimmer 30B on 8 GB lost all 19 layers and went to q4_0 for 2 tokens, 2026-12-23)
+        if ((min_tier < 0 || kvx_rank(kv_tier) >= kvx_rank(min_tier)) && n_tokens <= kvx_cap(llama_moe_cache_kv_fit_caps_fork(), kv_tier)) { return kv_tier | 256; }
         const int32_t r = kv_fit_select(n_tokens, min_tier, note, note_size);
         return r >= 0 ? r | 256 : r;   // the room changed, the tier maybe not: the caller tries its batch again
     }
@@ -8521,6 +8523,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                                         std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32), lm_groups.empty() ? "" : " (layer-major: the hold was sized for the refused pass)");
                                 n_ubatch_call = std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32);
                                 llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call);   // fork: the KV did not fit (a fact); the features follow the smaller pass
+                                continue;
+                            }
+                            // the format holds it, the slot does not: a dense model sends a layer to RAM and tries again, until none is left
+                            bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
+                            if (llama_moe_cache_dense_make_room_fork(sched.get())) {
+                                gf_res_prev_active = nullptr;   // a layer's weights moved
+                                llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all);
                                 continue;
                             }
                             LLAMA_LOG_WARN("%s: failed to find a memory slot for batch of size %d\n", __func__, balloc->get_n_tokens());

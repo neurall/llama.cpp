@@ -2659,6 +2659,16 @@ int main(int argc, char ** argv) {
         GGML_ASSERT(dense_layers_fit(l, 9, 17 * M, 32 * M, 2 * M) == 2);
         GGML_ASSERT(dense_layers_fit(l, 1, 0, 32 * M, 2 * M) == 1);
         GGML_ASSERT(dense_layers_fit(l, 9, 0, 8 * M, 2 * M) == 1);
+        {   // Glimmer 30B + DFlash on 8 GB (2026-12-23): the draft (1806 MiB) leaves, a token's graph is 34 MiB, rings 24 of 62.4 MiB laid out, layers of 260 MiB
+            GGML_ASSERT(poolx_dec_need_moved(1840 * M, 1806 * M, 0) == 34 * M && poolx_dec_need_moved(34 * M, 0, 1806 * M) == 1840 * M);
+            GGML_ASSERT(poolx_dec_need_moved(0, 0, 1806 * M) == 0);
+            const std::vector<size_t> g(23, 260 * M);
+            const size_t full = (size_t) (62.4 * M), row = 12 * 1024, pool = 6838 * M;
+            for (const size_t dec : { 34 * M, 1840 * M }) {
+                const size_t k = dense_layers_fit(g, 23, dense_front_b(dec, 24 * M, full, 256, row, 2 * M), pool, 2 * M);
+                GGML_ASSERT(dense_layers_border(g, k, pool, 2 * M) >= dec + full + 256 * row);   // what the slot limit asks for one pad of cells
+            }
+        }
         // 2 of 3 layers leave and come back: the range handed to the take/give rule is what stays (2026-12-23: the range that left was handed over, the layers
         // that stayed lost their blocks, the others kept theirs and nobody came back)
         struct { int32_t n = 16; size_t base = 0, B = (size_t) 2 << 20; } sg;
