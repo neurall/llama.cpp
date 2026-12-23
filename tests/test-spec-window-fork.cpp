@@ -401,6 +401,11 @@ int main() {
             o.on_us = 760.0 * 60000.0; assert(o.pays(0.0, 9.4e6) == 1 && o.pays(0.0, 30e6) == -1);
             o.on_n = 40; assert(o.pays(0.0, 9.4e6) == 1);   // too few rounds past the cold start: no verdict from them
         }
+        {   // GLM 5.3, MTP draft of 3 beside copies of up to 16: the 9 rows of a copied round are a step of the answer, a next turn's prompt is not
+            assert(!spec_answer_step_fork(true, 3182, 3182, 9, 3, 3));    // the old rule: the draft's own depth only
+            assert( spec_answer_step_fork(true, 3182, 3182, 9, 3, 16) && spec_answer_step_fork(true, 3182, 3182, 17, 3, 16));
+            assert(!spec_answer_step_fork(true, 3182, 3182, 18, 3, 16) && !spec_answer_step_fork(true, 3000, 3182, 4, 3, 16) && !spec_answer_step_fork(false, 3182, 3182, 1, 3, 16));
+        }
         {   // a model draft beside copies: held back to time a 1-row round again, it comes back once the rounds nobody drafted are booked on it (ran(0)), never without
             for (const bool booked : { false, true }) {
                 spec_window_fork o; o.begin(); int64_t t = 1000000; int n = 0, held = 0;

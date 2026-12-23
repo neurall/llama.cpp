@@ -602,6 +602,14 @@ static inline int32_t spec_dft_drop_from_fork(int32_t p_end, int32_t first) {
     return p_end >= 0 && p_end + 1 < first ? -1 : -2;
 }
 
+// fork: is this batch of the target a step of the running answer (the sampled token and a round's drafts), or a prompt pass, whose rows a draft keeps for the next answer's
+// start? n_max: the draft's own depth, n_round: the longest proposal of any drafter beside it. By n_max alone a copy of 8 tokens beside an MTP draft of 3 was a prompt pass: the
+// draft's KV missed its rows, every call after it failed ("inconsistent sequence positions") and the answer went on without the draft (GLM 5.3 row 54963: 47 drafts in 228
+// tokens; Nano with copies, 2026-12-22: 1884 failed calls in one log)
+static inline bool spec_answer_step_fork(bool answering, int64_t p0, int64_t answer_pos0, int32_t n_rows, int32_t n_max, int32_t n_round) {
+    return answering && p0 >= answer_pos0 && n_rows <= std::max(n_max, n_round) + 1;
+}
+
 // fork: one policy over two draft sources. The lookup drafter runs first and costs nothing to ask; before, any proposal it had ended the round's drafting,
 // so a 3-token match that holds 1 time in 10 kept the MTP head (0.85 a draft) from drafting at all. Now the lookup's proposal is kept only when its best
 // window is expected to give at least the model draft's best tokens per time; else it is dropped and the model drafts. A source with nothing measured yet is

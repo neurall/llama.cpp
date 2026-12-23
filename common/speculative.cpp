@@ -218,6 +218,7 @@ struct common_speculative_impl {
 
     uint32_t n_seq;
     int32_t n_max; // maximum draft length after implementation-specific limits
+    int32_t n_round = 0; // fork: the longest proposal of any implementation beside this one: a round's batch has up to n_round + 1 rows (spec_answer_step_fork)
 
     size_t n_call_begin  = 0; // number of times this implementation was called for refresh.
     size_t n_call_draft  = 0; // number of times this implementation was called for generation.
@@ -1473,10 +1474,10 @@ public:
 
             const int32_t beg = i_batch_beg[seq_id];
             if (n_keep > 0) {
-                // an answer step (the target checked the sampled token and the drafts: at or after the answer's first position, at most n_max + 1
+                // an answer step (the target checked the sampled token and the drafts: at or after the answer's first position, at most a round's
                 // rows) goes into the draft's cache at once, as before. Anything else is a prompt pass: no draft work, its last rows wait in the ring
                 const llama_pos p0 = batch_in.tokens[beg].pos[0];
-                if (!(answering[seq_id] && p0 >= answer_pos0[seq_id] && n_rows <= this->n_max + 1)) {
+                if (!spec_answer_step_fork(answering[seq_id], p0, answer_pos0[seq_id], n_rows, this->n_max, this->n_round)) {
                     answering[seq_id] = 0;
                     if (prompt_passes[seq_id]++ == 0) {
                         prompt_dft0[seq_id] = n_dft_calls;
@@ -2729,7 +2730,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         const int32_t   end    = i_batch_end[0];
         const int32_t   n_rows = end - beg + 1;
         const llama_pos p0     = batch_in.tokens[beg].pos[0];
-        if (mtp_answering[0] && p0 >= mtp_answer_pos0[0] && n_rows <= this->n_max + 1) {
+        if (spec_answer_step_fork(mtp_answering[0], p0, mtp_answer_pos0[0], n_rows, this->n_max, this->n_round)) {
             return false;
         }
         for (int32_t k = beg; k <= end; ++k) {
@@ -2956,6 +2957,18 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 if (d >= 0) { dp.result->push_back(d); }
             }
             return;
+        }
+
+        // rows kept as a prompt's although the answer went on: into the draft now, else its KV has a hole and every call fails until the next answer
+        for (llama_seq_id seq_id = 0; n_keep_prompt > 0 && seq_id < (llama_seq_id) std::min<size_t>(n_seq, kept_rows.size()); ++seq_id) {
+            auto & kp = kept_rows[seq_id];
+            const llama_pos pos0 = dparams[seq_id].pos0;
+            if (!dparams[seq_id].drafting || kp.empty()) { continue; }
+            kp.erase(std::remove_if(kp.begin(), kp.end(), [&](const kept_row & r) { return r.pos >= pos0; }), kp.end());   // drafts the target refused
+            SPC_WRN("%zu rows of the answer were kept as a prompt's: they go into the draft now\n", kp.size());
+            mtp_answering[seq_id]   = 1;
+            mtp_answer_pos0[seq_id] = pos0;
+            (void) inject_kept_rows(seq_id, pos0);
         }
 
         batch.clear();
@@ -4421,6 +4434,12 @@ common_speculative * common_speculative_init(common_params_speculative & params,
     if (params.draft.probabilistic && params.draft.p_min > 0.0f && uses_p_min) {
         LOG_WRN("%s: --spec-draft-p-min %.2f stops sampled drafts early, consider setting it to 0 with --spec-draft-sampling probabilistic\n",
                 __func__, (double) params.draft.p_min);
+    }
+
+    {   // fork: a round's batch is as long as the longest proposal of any of them
+        int32_t n_round = 0;
+        for (const auto & impl : impls) { n_round = std::max(n_round, impl->n_max); }
+        for (auto & impl : impls) { impl->n_round = n_round; }
     }
 
     common_speculative_ptr result(new common_speculative {
