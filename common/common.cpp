@@ -1859,9 +1859,10 @@ void common_spec_auto(common_params & params) {
     if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring (common_spec_draft_room_fork)
         const double d  = (double) common_model_file_size(dft.mparams.path);
         const double de = (double) common_model_expert_bytes(dft.mparams.path);
-        const int    r  = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min);
+        const char * sc = llama_moe_get_opt("draft-start-check");
+        const int    r  = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min, sc && atoi(sc) == 0 ? 1.0 : 0.5);
         if (r != SPEC_DRAFT_CARD) {
-            const std::string why = string_format("draft '%s' (%.1f GiB, experts %.1f GiB) does not fit beside the target (%.1f GiB of non-expert weights, KV and "
+            const std::string why = string_format("draft '%s' (%.1f GiB, experts %.1f GiB) does not fit, or leaves the experts under half of their room, beside the target (%.1f GiB of non-expert weights, KV and "
                     "compute) and one expert layer's ring (%.2f GiB) in the free VRAM %.1f GiB", dft.mparams.path.c_str(), d / 1073741824.0, de / 1073741824.0,
                     g_place_cache_need / 1073741824.0, g_place_ring_min / 1073741824.0, g_place_vram_free / 1073741824.0);
             if (r == SPEC_DRAFT_EXPS_RAM) {
@@ -1870,7 +1871,8 @@ void common_spec_auto(common_params & params) {
                 tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }), llm_ffn_exps_cpu_override());
                 if (tbo.back().pattern != nullptr) { tbo.push_back({nullptr, nullptr}); }
             } else {
-                LOG_WRN("%s: %s: serving without the draft\n", __func__, why.c_str());
+                LOG_WRN("%s: %s: serving without the draft (--moe draft-start-check=0 loads one that fits)\n", __func__, why.c_str());
+                if (!g_spec_auto_key.first.empty()) { g_spec_auto_key.second = "none." + common_spec_state_key(params).second.substr(6); }   // its answers are no record of the draft
                 params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
                 dft.mparams = {};
                 return;

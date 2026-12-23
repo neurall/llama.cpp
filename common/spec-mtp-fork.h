@@ -15,8 +15,16 @@ inline bool common_spec_mtp_drop_fork(bool mtp_asked, bool has_draft_file, int64
 // in ram on 8g"), and only when its other weights do not fit either does the target serve without it.
 // Returns 2: the whole draft on the card, 1: its experts in RAM, 0: no draft. 0 for cache_need or vram_free: not known (no expert cache), the draft is kept.
 enum { SPEC_DRAFT_DROP = 0, SPEC_DRAFT_EXPS_RAM = 1, SPEC_DRAFT_CARD = 2 };
-inline int common_spec_draft_room_fork(double draft_bytes, double draft_expert_bytes, double cache_need, double vram_free, double ring_min) {
-    if (cache_need <= 0 || vram_free <= 0 || cache_need + draft_bytes + ring_min <= vram_free) { return SPEC_DRAFT_CARD; }
-    if (draft_expert_bytes > 0 && cache_need + (draft_bytes - draft_expert_bytes) + ring_min <= vram_free) { return SPEC_DRAFT_EXPS_RAM; }
+//
+// most: the largest share of the room left for the target's experts a draft may take (user 2026-12-23: "prevent load and test in obvious not worth" cases). At 70%
+// accepted a round of 2, 3, 4 rows gives 1.70, 2.19, 2.53 tokens and misses at least 1.60, 2.14, 2.61 times the experts of one row (four recorded routings), so a
+// draft wins next to nothing on experts that are not on a card, and it takes their room. Past starts: over half of it lost or found no room (GLM 5.3 on two 8 GB
+// cards, NemoChonk Nano on the 8 GB laptop, NemoChonk Flash on one card), under half is loaded and tested. 1: no such limit (--moe draft-start-check=0)
+inline int common_spec_draft_room_fork(double draft_bytes, double draft_expert_bytes, double cache_need, double vram_free, double ring_min, double most = 1.0) {
+    if (cache_need <= 0 || vram_free <= 0) { return SPEC_DRAFT_CARD; }
+    const double room = most * (vram_free - cache_need);
+    if (cache_need + draft_bytes + ring_min <= vram_free) { return draft_bytes <= room ? SPEC_DRAFT_CARD : SPEC_DRAFT_DROP; }
+    const double rest = draft_bytes - draft_expert_bytes;
+    if (draft_expert_bytes > 0 && cache_need + rest + ring_min <= vram_free && rest <= room) { return SPEC_DRAFT_EXPS_RAM; }
     return SPEC_DRAFT_DROP;
 }

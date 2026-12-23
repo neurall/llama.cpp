@@ -15,6 +15,12 @@ int main() {
     assert(common_spec_draft_room_fork(3.3 * G, 2.9 * G, 5.8 * G, 22.0 * G, 0.1 * G) == SPEC_DRAFT_CARD);     // a 24 GB card keeps it whole
     assert(common_spec_draft_room_fork(3.3 * G, 2.9 * G, 0.0, 6.9 * G, 0.1 * G) == SPEC_DRAFT_CARD);          // no expert cache: not judged here
     assert(common_spec_draft_room_fork(3.3 * G, 0.0, 5.8 * G, 6.9 * G, 0.1 * G) == SPEC_DRAFT_DROP);         // a dense draft that does not fit: none
+    // over half of the experts' room: not loaded (most = 0.5)
+    assert(common_spec_draft_room_fork(4.6 * G, 0.0, 11.0 * G, 16.0 * G, 0.1 * G, 0.5) == SPEC_DRAFT_DROP);        // GLM 5.3 on two 8 GB cards
+    assert(common_spec_draft_room_fork(3.3 * G, 2.4 * G, 5.8 * G, 6.9 * G, 0.1 * G, 0.5) == SPEC_DRAFT_DROP);      // Nano on the 8 GB laptop: 0.9 of 1.1 GiB
+    assert(common_spec_draft_room_fork(3.3 * G, 2.4 * G, 6.1 * G, 16.0 * G, 0.1 * G, 0.5) == SPEC_DRAFT_CARD);     // Nano on two 8 GB cards: wins
+    assert(common_spec_draft_room_fork(8.8 * G, 7.0 * G, 12.2 * G, 46.6 * G, 0.1 * G, 0.5) == SPEC_DRAFT_CARD);    // NemoChonk Flash on two cards: wins
+    assert(common_spec_draft_room_fork(8.8 * G, 7.0 * G, 12.2 * G, 23.3 * G, 0.1 * G, 0.5) == SPEC_DRAFT_DROP && common_spec_draft_room_fork(8.8 * G, 7.0 * G, 12.2 * G, 23.3 * G, 0.1 * G) == SPEC_DRAFT_CARD);
     assert(common_spec_draft_room_fork(3.3 * G, 1.0 * G, 5.8 * G, 6.9 * G, 0.1 * G) == SPEC_DRAFT_DROP);     // 2.3 GiB left on the card is still too much
     printf("test-spec-mtp-fork: ok\n");
     return 0;
