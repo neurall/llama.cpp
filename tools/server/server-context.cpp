@@ -33,6 +33,7 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "spec-depth-fork.h"
 #include "spec-trigram-fork.h"
 #include "spec-auto-fork.h"
+#include "ctx-grow-fork.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 #include "base64.hpp"
@@ -2589,6 +2590,40 @@ private:
     }
 
     // call only when the task is sure to launch on the slot
+    // fork: a model without the expert pool starts with a small context; a longer request (prompt + answer) makes it grow, on the cards, else in RAM.
+    // The cached prompts go through the prompt cache. False: other slots are busy, try again when they are done. No growth possible: the prompt is cut as before.
+    bool ctx_grow_for(const server_task & task) {
+        if (params_base.ctx_old > 0 || params_base.kv_unified_per_slot > 0 || params_base.ctx_shift || !llama_get_memory(ctx_tgt)) { return true; }
+        const int64_t n_gen = task.params.n_predict > 0 ? task.params.n_predict : (int64_t) llama_moe_live_get("def_out_len");
+        uint32_t cap = llama_model_n_ctx_train(model_tgt);
+        if (params_base.ctx_cap > 0) { cap = std::min(cap, params_base.ctx_cap); }
+        const auto steps = ctx_grow_steps_fork(n_ctx_slot(), (uint64_t) task.tokens.size() + n_gen + 1, cap);
+        if (steps.empty()) { return true; }
+        llama_tuning_info ti;
+        llama_get_tuning_info(ctx_tgt, &ti);
+        if (ti.kvt_n > 0 || ti.moe_active) { return true; }   // the pool grows its KV by itself
+        for (const auto & slot : slots) {
+            if (slot.is_processing()) { return false; }
+        }
+        for (auto & slot : slots) {
+            if (prompt_cache) { slot.prompt_save(*prompt_cache); }
+            slot.prompt_clear();
+        }
+        bool ok = false;
+        for (const bool host : { false, true }) {
+            for (const uint32_t n : steps) {
+                if (!ok) { ok = llama_kv_grow(ctx_tgt, n, host); }
+            }
+        }
+        if (ctx_dft && ok && !llama_kv_grow(ctx_dft, llama_n_ctx_seq(ctx_tgt), false) && !llama_kv_grow(ctx_dft, llama_n_ctx_seq(ctx_tgt), true)) {
+            SRV_WRN("the draft's context stays at %u tokens\n", llama_n_ctx_seq(ctx_dft));
+        }
+        n_ctx = llama_n_ctx(ctx_tgt);
+        for (auto & slot : slots) { slot.n_ctx = n_ctx_slot(); }
+        if (prompt_cache) { prompt_cache->limit_tokens = n_ctx; }
+        return true;
+    }
+
     void update_prompt_cache(server_slot & slot, const server_task & task) {
         SRV_TRC("%s", "updating prompt cache\n");
 
@@ -3790,6 +3825,12 @@ private:
                     }
 
                     const int id_task = task.id;
+
+                    if (!ctx_grow_for(task)) {   // fork: the context must grow for this request, and other slots still use it
+                        SRV_DBG("the context grows once the other slots are done, defer task, id_task = %d\n", id_task);
+                        queue_tasks.defer(std::move(task));
+                        break;
+                    }
 
                     const auto plan = slot_sched.select(get_slot_infos(), task, get_task_lora(task), prompt_cache.get());
 

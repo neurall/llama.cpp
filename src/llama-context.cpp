@@ -12607,6 +12607,46 @@ void llama_perf_context_print(const llama_context * ctx) {
     llama_log_tuning(__func__, ctx);
 }
 
+bool llama_context::kv_grow(uint32_t n_ctx_seq, bool host) {
+    const char * kt = llama_moe_get_opt("kv-tail");
+    if (!memory || cparams.moe_cache || (kt && atoi(kt) != 0)) { return false; }   // the pool or the arena grows the KV itself
+    const uint32_t n_old = cparams.n_ctx, s_old = cparams.n_ctx_seq;
+    const bool     kqv_old = cparams.offload_kqv;
+    const uint32_t streams = std::max<uint32_t>(1, n_old / s_old);   // 1 with a unified KV
+    auto build = [&](uint32_t n_ctx, uint32_t n_seq, bool kqv) {
+        synchronize();
+        gf_res_prev_active = nullptr;   // graphs over the old KV
+        for (auto & res : gf_res_prev) { if (res) { res->reset(); } }
+        gf_res_reserve->reset();
+        memory.reset();   // first: the card may not hold both
+        cparams.n_ctx = n_ctx; cparams.n_ctx_seq = n_seq; cparams.offload_kqv = kqv;
+        params_mem.mem_other = llama_get_memory(cparams.ctx_other);
+        memory.reset(model.create_memory(params_mem, cparams));
+        sched_need_reserve = true;
+        sched_reserve();
+    };
+    const int64_t t0 = ggml_time_us();
+    try {
+        build(n_ctx_seq * streams, n_ctx_seq, kqv_old && !host);
+        for (ggml_backend_dev_t d : model.devices) {   // Windows grants more than the card has and pages it to RAM: a card left (almost) full counts as no room
+            size_t f = 0, t = 0;
+            ggml_backend_dev_memory(d, &f, &t);
+            if (!host && ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU && f < (128u << 20)) { throw std::runtime_error(format("%.0f MiB left on %s", f / 1048576.0, ggml_backend_dev_name(d))); }
+        }
+    } catch (const std::exception & e) {
+        LLAMA_LOG_WARN("%s: no room for a context of %u tokens with the KV %s (%s): back to %u\n", __func__, n_ctx_seq, host ? "in RAM" : "on the cards", e.what(), s_old);
+        build(n_old, s_old, kqv_old);
+        return false;
+    }
+    LLAMA_LOG_WARN("%s: DECISION ctx_grow: context %u -> %u tokens per sequence, KV of the card's layers %s, %.1f ms\n", __func__, s_old, n_ctx_seq,
+            cparams.offload_kqv ? "on the card" : "in RAM (slower: the attention runs on the CPU)", (ggml_time_us() - t0) / 1e3);
+    return true;
+}
+
+bool llama_kv_grow(struct llama_context * ctx, uint32_t n_ctx_seq, bool host) {
+    return ctx->kv_grow(n_ctx_seq, host);
+}
+
 int32_t llama_kv_fit_select(struct llama_context * ctx, uint32_t n_tokens, int32_t min_tier, char * note, size_t note_size) {
     return ctx->kv_fit_select(n_tokens, min_tier, note, note_size);
 }

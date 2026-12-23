@@ -71,6 +71,7 @@ struct llama_context {
 
     // qkv-ram-fallback (fork/docs/qkv-ram-fallback.md): the KV tier of a request; a change converts the KV in place inside the expert pool (no rebuild, no realloc)
     int32_t kv_fit_select(uint32_t n_tokens, int32_t min_tier, char * note, size_t note_size);
+    bool kv_grow(uint32_t n_ctx_seq, bool host);   // include/llama-fork.h, llama_kv_grow
     // fork: layers a and b trade GPUs in place (weights, memory tensors, expert caches); false: not possible, nothing changed
     bool swap_layers_fork(int a, int b);
     // fork: --moe alias=1: put the GPUs' compute graphs into the expert pool buffers of moe_alias_bufs (after every scheduler creation)

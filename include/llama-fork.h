@@ -75,6 +75,10 @@ extern "C" {
     // llama_decode does by itself when the KV of a tier is full). Returns the tier (0..2), with bit 8 set when the KV was converted; -1 when no enabled tier
     // (--moe kv-fallback=LIST) holds the request (note says why); -2 when the expert pool does not exist yet (nothing is changed).
     LLAMA_API int32_t llama_kv_fit_select(struct llama_context * ctx, uint32_t n_tokens, int32_t min_tier, char * note, size_t note_size);
+
+    // a context without the expert pool: rebuild its KV for n_ctx_seq tokens per sequence, the model stays loaded. The cells are lost (save the state first).
+    // host: the KV in RAM (attention on the CPU). False: no memory for it, the old size is back (or the KV grows in the pool by itself and nothing was done).
+    LLAMA_API bool llama_kv_grow(struct llama_context * ctx, uint32_t n_ctx_seq, bool host);
 #ifdef __cplusplus
 }
 #endif
