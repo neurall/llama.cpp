@@ -10,3 +10,10 @@ inline void llama_recr_take_back_fork(uint32_t & rs_pend, uint32_t & rs_max, uin
     rs_pend = rs_rep;
     rs_max  = 0;
 }
+
+// a pass that needs none of the undo data: longer than a rollback can take back (it stays pending for nobody), nothing pending before it, and every state in its
+// own cell. Its graph drops the reads and writes of the pending rows: about 6 launches a layer, which took a 512-token pass over two cards past the 1024
+// launches a stream queues, and the host blocked on one card while the other waited 22 ms a pass (Qwen3.8 27B with copying, 2280 against 2540 i/s)
+inline bool llama_rs_plain_pass_fork(bool in_place, uint32_t n_seq_tokens, uint32_t n_rs_seq, uint32_t n_rep_max) {
+    return in_place && n_seq_tokens > n_rs_seq + 1 && n_rep_max == 0;
+}

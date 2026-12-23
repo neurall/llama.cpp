@@ -1561,6 +1561,17 @@ bool llama_memory_recurrent_context::get_rs_replay() const {
     return mem->rs_replay;
 }
 
+bool llama_memory_recurrent_context::get_rs_plain() const {
+    if (!mem->rs_replay || !get_rs_in_place()) {
+        return false;
+    }
+    uint32_t n_rep = 0;
+    for (uint32_t i = 0; i < mem->n; ++i) {
+        n_rep = std::max(n_rep, get_rs_rep(i));
+    }
+    return llama_rs_plain_pass_fork(true, get_ubatch().n_seq_tokens, mem->n_rs_seq, n_rep);
+}
+
 bool llama_memory_recurrent_context::get_rs_snapshots() const {
     // rs_replay keeps one state plane, so its states can be in place like without rollback
     return mem->n_rs_seq != 0 && !mem->rs_replay;

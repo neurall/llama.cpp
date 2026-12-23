@@ -12,6 +12,14 @@ int main() {
     pend = 2; max = 1;
     llama_recr_take_back_fork(pend, max, 0);
     assert(pend == 0 && max == 0);   // the retry replays nothing (the old rule replayed 2 unwritten rows: NaN)
+    // Qwen3.8 27B with copying (n_rs_seq 16): a 512-token prompt pass builds without the pending rows, unless something is pending, its state is not in
+    // place (the first pass of a prompt clears it) or a rollback can take the whole pass back
+    assert( llama_rs_plain_pass_fork(true,  512, 16, 0));
+    assert(!llama_rs_plain_pass_fork(true,  512, 16, 3));
+    assert(!llama_rs_plain_pass_fork(false, 512, 16, 0));
+    assert(!llama_rs_plain_pass_fork(true,   17, 16, 0));
+    assert( llama_rs_plain_pass_fork(true,   18, 16, 0));
+    assert(!llama_rs_plain_pass_fork(true,    1, 16, 0));   // answer passes keep one graph shape
     printf("test-recr-takeback-fork: ok\n");
     return 0;
 }

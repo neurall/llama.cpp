@@ -374,6 +374,9 @@ public:
     // the states are read from the cache, see llama_memory_recurrent_context::get_rs_in_place
     bool rs_in_place;
 
+    // rs_replay: built without the pending rows, see llama_memory_recurrent_context::get_rs_plain
+    bool rs_plain = false;
+
     // rows to gather, shared by all layers; empty when rs_in_place
     ggml_tensor * s_copy_rows; // I32 [n_rs] or [0]
 };

@@ -1064,7 +1064,8 @@ void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
 }
 
 void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch) {
-    if (!has_rep) {
+    // a plain pass reads neither input, unless it runs in token ranges
+    if (!has_rep || (rs_plain && !rep_n->buffer && !rep_cols->buffer)) {
         return;
     }
 
@@ -1105,6 +1106,7 @@ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
     res &= head == mctx->get_head();
     res &= rs_z == mctx->get_rs_z();
     res &= rs_in_place == mctx->get_rs_in_place();
+    res &= rs_plain == mctx->get_rs_plain();
 
     if (strcmp(s_copy->name, "rs_s_copy_ip") == 0) {   // fork: built reading the states in place (llama_rs_inplace_fork)
         res &= llama_rs_inplace_fork(mctx, params.ubatch, params.cparams.n_rs_seq);
@@ -1873,6 +1875,7 @@ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
+    res &= inp_rs->rs_plain == mctx->get_recr()->get_rs_plain();
 
     return res;
 }
@@ -1921,6 +1924,7 @@ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
+    res &= inp_rs->rs_plain == mctx->get_recr()->get_rs_plain();
 
     return res;
 }
@@ -1995,6 +1999,7 @@ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params)
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
+    res &= inp_rs->rs_plain == mctx->get_recr()->get_rs_plain();
 
     return res;
 }
@@ -2112,6 +2117,7 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
     res &= inp_rs->head == mctx->get_recr()->get_head();
     res &= inp_rs->rs_z == mctx->get_recr()->get_rs_z();
     res &= inp_rs->rs_in_place == mctx->get_recr()->get_rs_in_place();
+    res &= inp_rs->rs_plain == mctx->get_recr()->get_rs_plain();
 
     return res;
 }
@@ -6597,6 +6603,8 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
 
     inp->rs_in_place = mctx_cur->get_rs_in_place();
     inp->s_copy_rows = ggml_view_1d(ctx0, inp->s_copy, inp->rs_in_place ? 0 : n_rs, 0);
+
+    inp->rs_plain = mctx_cur->get_rs_plain();
 
     inp->has_rep = mctx_cur->get_rs_replay();
     if (inp->has_rep) {

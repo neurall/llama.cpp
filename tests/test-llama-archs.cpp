@@ -1305,7 +1305,7 @@ static double check_draft_rollback(llama_model * model, const std::vector<llama_
     ctx_params.n_ctx           = 0;
     ctx_params.n_threads       = 4;
     ctx_params.n_threads_batch = 4;
-    ctx_params.n_ubatch        = 64;
+    ctx_params.n_ubatch        = 16; // fork: several long passes, those after the first leave the pending rows out (llama_rs_plain_pass_fork)
     ctx_params.n_rs_seq        = n_draft_max;
 
     llama_context_ptr lctx(llama_init_from_model(model, ctx_params));
@@ -1325,6 +1325,24 @@ static double check_draft_rollback(llama_model * model, const std::vector<llama_
     std::vector<float> ref;
     for (uint32_t pos = n_tokens/2; pos < n_tokens; pos++) {
         batch.clear();
+        // fork: two long passes in a row after drafts: the first replays the pending tokens, the second has none
+        const uint32_t n_long = 8;
+        if (pos == n_tokens/2 + 3 - (n_tokens/2)%3 && pos + 2*n_long <= n_tokens) {
+            for (int rep = 0; rep < 2; rep++, pos += n_long) {
+                batch.clear();
+                for (uint32_t i = 0; i < n_long; i++) {
+                    batch.add(tokens[pos + i], pos + i, 0, true);
+                }
+                if (llama_process(lctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+                    throw std::runtime_error("failed to decode batch");
+                }
+                const float * logits_all = llama_get_logits(lctx.get());
+                logits.insert(logits.end(), logits_all, logits_all + (size_t) n_long*n_vocab);
+                ref.insert(ref.end(), logits_ref.begin() + (size_t) pos*n_vocab, logits_ref.begin() + (size_t) (pos + n_long)*n_vocab);
+            }
+            pos--;
+            continue;
+        }
         batch.add(tokens[pos], pos, 0, true);
         const uint32_t n_draft = pos % (n_draft_max + 1);
         for (uint32_t i = 1; i <= n_draft; i++) {
