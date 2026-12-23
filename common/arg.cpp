@@ -1668,14 +1668,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_CTX_SIZE"));
     add_opt(common_arg(
         {"-ccap", "--ctx-cap"}, "N",
-        "fork: a cap on the automatic context, never a size: the context the engine picks from the memory is cut to N tokens at most (-c is ignored)",
+        "fork: a cap on the automatic context, never a size: the context the engine picks from the memory is cut to N tokens at most (-c works for models without experts, others ignore it)",
         [](common_params & params, int value) {
             params.ctx_cap = value > 0 ? (uint32_t) value : 0;
         }
     ).set_env("LLAMA_ARG_CTX_CAP"));
     add_opt(common_arg(
         {"-ubold", "--ubatch-old"}, "N",
-        "fork: the old -ub: a clamp of N tokens on the automatic micro-batch (the largest prompt pass); never raises it. -ub itself is ignored by the server: the pass size is chosen per prompt, and old guides' -ub 512 only cut prompt speed",
+        "fork: the old -ub: a clamp of N tokens on the automatic micro-batch (the largest prompt pass); never raises it. -ub itself works for models without experts, others ignore it: the pass size is chosen per prompt, and old guides' -ub 512 only cut prompt speed",
         [](common_params & params, int value) {
             params.ubatch_old = value > 0 ? value : 0;
         }

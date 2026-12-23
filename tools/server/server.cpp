@@ -1043,13 +1043,20 @@ int llama_server(int argc, char ** argv) {
     }
     // fork: -c is ignored. The server sizes the context itself (KV grows in the pool up to the model's maximum, or the fit picks it); a fixed -c only
     // took VRAM from the experts or refused long prompts (user 2026-11-30: "disable / ignore -c in our build, people will just hurt their perf")
-    if (params.n_ctx != 0) {
+    // A dense model has no expert pool that grows its KV: there -c and -ub work as in stock (user 2026-12-23)
+    bool common_model_dense_fork(const std::string & path);   // common.cpp
+    const bool dense = common_model_dense_fork(params.model.path);
+    if (dense && params.n_ctx != 0) {
+        params.ctx_cap = params.ctx_cap > 0 ? std::min<uint32_t>(params.ctx_cap, params.n_ctx) : params.n_ctx;   // the context does not grow past what the user set
+        SRV_INF("-c %d: used, the model has no experts\n", params.n_ctx);
+    }
+    if (!dense && params.n_ctx != 0) {
         SRV_WRN("-c %d ignored: this build sizes the context itself (up to the model's maximum, as the memory allows)\n", params.n_ctx);
         params.n_ctx = 0;
     }
     // fork: -ub is ignored as -c is: the micro-batch is chosen per prompt (equal passes up to what the pool can lend); an -ub from an old guide (512, 2048)
     // only cut prompt speed (user 2026-12-11: "we dont want users to hinder their perf with obsolete switches from old llama guides"). -ubold N: the old clamp.
-    if (params.ubatch_user) {
+    if (!dense && params.ubatch_user) {
         SRV_WRN("-ub %d ignored: this build sizes each prompt pass itself; to clamp it use -ubold %d\n", params.n_ubatch, params.n_ubatch);
         params.ubatch_user = false;
         params.n_ubatch    = common_params().n_ubatch;

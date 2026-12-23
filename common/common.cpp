@@ -1350,6 +1350,20 @@ static size_t common_model_expert_bytes(const std::string & path_model) {
     return common_model_tensor_bytes(path_model, [](const char * name) { return strstr(name, "_exps") != nullptr || strstr(name, "token_embd") != nullptr; });
 }
 
+// a model file without experts (expert_count 0 or none); false when there is no readable file (a router server has no model of its own)
+bool common_model_dense_fork(const std::string & path);
+bool common_model_dense_fork(const std::string & path) {
+    if (path.empty()) { return false; }
+    gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context * g = gguf_init_from_file(path.c_str(), gp);
+    if (!g) { return false; }
+    const int64_t ia = gguf_find_key(g, "general.architecture");
+    const int64_t ie = ia < 0 ? -1 : gguf_find_key(g, (std::string(gguf_get_val_str(g, ia)) + ".expert_count").c_str());
+    const bool dense = ia >= 0 && (ie < 0 || (gguf_get_kv_type(g, ie) == GGUF_TYPE_UINT32 && gguf_get_val_u32(g, ie) == 0));
+    gguf_free(g);
+    return dense;
+}
+
 // each layer's dense bytes (blk.N tensors that are not experts), over all splits; the vector's size is the layer count
 static std::vector<double> common_model_dense_per_layer(const std::string & path_model) {
     std::vector<double> v;
