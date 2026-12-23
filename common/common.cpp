@@ -4619,7 +4619,7 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 // had not seen (1, 3, 4, 5, 6 tokens: fuser analysis, scratch plan, stream plan each) and its decode ramped 24 -> 108 o/s while request 2 ran at 133 from the first token
 // (Inkling 2 Mini + dspark: 1394 vs 1608 i/s prompt, 79 vs 113 o/s decode, same hot map, 100% expert hit). The generic warm-up above does not run with kv-tail (the KV record has
 // no memory before the expert pool starts), so the first real decode is the warm-up here: n_max tokens of sizes 1..n_max, one call each, then the KV is cleared. --moe warmup-graphs=0: off.
-void common_warmup_decode_fork(llama_context * lctx, int n_max) {
+void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     const char * o = llama_moe_get_opt("warmup-graphs");
     if (o && atoi(o) == 0) { return; }
     const llama_model * model = llama_get_model(lctx);
@@ -4629,11 +4629,13 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max) {
     if (tok == LLAMA_TOKEN_NULL) { tok = 0; }
     const int64_t t0 = ggml_time_us();
     int done = 0;
-    for (int n = 1; n <= std::max(1, n_max); ++n) {
+    const std::vector<int> rounds = spec_warm_rounds_fork(n_max, std::min(n_widest, (int) std::min(llama_n_batch(lctx), llama_n_ctx_seq(lctx))));
+    for (int n : rounds) {
         std::vector<llama_token> tmp((size_t) n, tok);
         common_batch batch = common_batch_get_one(lctx, tmp);
         std::vector<float> zeros;
         common_batch_set_zero_state(batch, model, zeros);
+        if (n == n_widest) { for (auto & t : batch.tokens) { t.output = true; } }   // a copy's round reads the logits of every row; the context has room for exactly this one
         if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { break; }
         llama_synchronize(lctx);
         llama_memory_clear(llama_get_memory(lctx), true);
@@ -4642,7 +4644,7 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max) {
     llama_memory_clear(llama_get_memory(lctx), true);
     llama_synchronize(lctx);
     llama_perf_context_reset(lctx);
-    LOG_INF("%s: warmed the decode graphs of 1..%d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), done, (ggml_time_us() - t0) / 1e6);
+    LOG_INF("%s: warmed the decode graphs of 1..%d and %d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), rounds.back(), done, (ggml_time_us() - t0) / 1e6);
 }
 
 // fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none

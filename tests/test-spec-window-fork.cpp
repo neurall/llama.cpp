@@ -73,7 +73,16 @@ static double run_conf(spec_window_fork & w, const double * cost_t, int rounds, 
     return tok / (t / 1e3);
 }
 
+// the warm-up's rounds: the widest one a request can make is among them (Bonsai on 8 GB, 2026-12-23: a 13-token copy after 1 .. 4 had set the KV's room)
+static int test_warm_rounds() {
+    const auto r = spec_warm_rounds_fork(4, 17), alone = spec_warm_rounds_fork(1, 17), none = spec_warm_rounds_fork(1, 1), wide = spec_warm_rounds_fork(4, 200), deep = spec_warm_rounds_fork(9, 9);
+    const bool ok = r == std::vector<int>{1, 2, 3, 4, 17} && r.back() >= 13 && alone == std::vector<int>{1, 17} && none == std::vector<int>{1} && wide.back() == 63 && deep.size() == 9 && deep.back() == 9;
+    if (!ok) { printf("FAIL the warm-up's rounds\n"); }
+    return ok ? 0 : 1;
+}
+
 int main() {
+    if (test_warm_rounds() != 0) { return 1; }
     int pick = -1;
     // drafts that mostly hold and rows that cost little: the whole proposal (7 drafts) is worth verifying
     const double good_all = run(17000, 300, 0.9, 7, false, 1, nullptr), good_pol = run(17000, 300, 0.9, 7, true, 1, &pick);

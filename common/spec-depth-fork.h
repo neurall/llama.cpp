@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 // the depth the tuner starts at, from the model's size against the free VRAM (measured: Qwen3.8 Flash Next, 1.9x with 95% cache hits, is fastest at 2).
 // drafts: a model draft runs (an MTP head, a DSpark, DFlash or plain draft file). It starts at 1 at any model size: what a draft is worth is known only once
@@ -44,6 +45,17 @@ static inline int spec_depth_cap_fork(int n_max, bool unset, int bell_tok, int n
 // (Qwen3.8 Flash Next pinned at depth 4: 29 o/s where depth 3 gave 64, 2026-11-28)
 static inline uint32_t spec_rs_seq_fork(uint32_t need, int n_cap) {
     return need > 0 ? std::max(need, (uint32_t) std::max(0, n_cap)) : 0u;
+}
+
+// The rounds the server's warm-up runs before the first request: every size a draft makes (1 .. n_draft tokens) and the widest round of all, a copy's (n_widest:
+// the longest proposal and the token before it). The pool counts what the KV may take from the largest round that ran, the draft on the card: with 4 tokens as
+// the widest, Ternary-Bonsai on an 8 GB card got a Q8 KV for 14848 tokens in a pool of 906 MiB, and the first copy (13 tokens, 436 MiB with the draft's 238)
+// did not fit behind it: HTTP 500 (2026-12-23). A round of 64 tokens or more is sized as a prompt pass.
+static inline std::vector<int> spec_warm_rounds_fork(int n_draft, int n_widest) {
+    std::vector<int> r;
+    for (int n = 1; n <= std::max(1, n_draft); ++n) { r.push_back(n); }
+    if (std::min(n_widest, 63) > r.back()) { r.push_back(std::min(n_widest, 63)); }
+    return r;
 }
 
 struct spec_depth_fork {
