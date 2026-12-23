@@ -276,17 +276,21 @@ struct spec_depth_fork {
 // proposal. Before, the depth tuner above (made for an MTP head, where a change rebuilt the graph) held lookup drafts at 1-2 tokens.
 // The first round of a size captures its graph: not measured. A size with no measured time: its cost from the measured ones (the line through the two
 // nearest, never below the next smaller), and while fewer than two are measured the smallest unmeasured size within the proposal is tried.
-// does a model draft pay, by round times measured at the server's start (user 2026-12-23: decided once, before request 1, with 80% of the drafts assumed accepted)?
+// does a model draft pay, by round times measured at the server's start (user 2026-12-23: decided once, before request 1)?
 // base: a 1-row round without the draft in VRAM; t[i]: a round of i + 2 rows with the draft's own calls. It has to win 3%
-static inline bool spec_start_pays_fork(double base, const double * t, int n) {
+// q: the share of drafts accepted. replay: the state cannot be cut back, a round with a rejected draft decodes twice
+static inline bool spec_start_pays_fork(double base, const double * t, int n, double q = 0.8, bool replay = false) {
     double tok = 1.0, p = 1.0;
     for (int i = 0; i < n; ++i) {
-        p *= 0.8;
+        p *= q;
         tok += p;
-        if (t[i] > 0.0 && t[i] / tok * 1.03 < base) { return true; }
+        const double c = t[i] * (replay ? 2.0 - p : 1.0);
+        if (t[i] > 0.0 && c / tok * 1.03 < base) { return true; }
     }
     return false;
 }
+// the share accepted, from the few drafts checked at the start: 80% stands in as 8 of them, so one unlucky draft decides nothing
+static inline double spec_start_accept_fork(int held, int n) { return (0.8 * 8 + held) / (8.0 + n); }
 
 // --prefer input | output on the model draft (user 2026-12-23: lost prompt speed is expensive). draft_us: what the draft's own passes added to the prompts so far,
 // all_us: what the prompts took with them. input: a draft that slows the prompts by over 10% goes and the copies stay, whatever its answers gain; one that costs
@@ -405,6 +409,10 @@ struct spec_window_fork {
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
     void round(int64_t now_us, int n_gen) {
+        // no token yet: a model whose state cannot be cut back (recurrent layers) restores it after a rejected draft and decodes the accepted part again. That is
+        // one round, and the second decode is its price. Qwen3-Next 80B + MTP (2026-12-23): only the rounds without a rejection were counted, 137 of 871, 4.0 ms a
+        // token believed against 8.6 real, and the draft stayed at 117 o/s against 171 without it
+        if (cur_t > 0 && t0 != 0 && n_gen == n0) { return; }
         if (t0 != 0 && n_gen > n0) { all_tok += n_gen - n0; since++; }
         if (cur_t > 0 && t0 != 0 && n_gen > n0) {
             const double dt  = (double) (now_us - t0);

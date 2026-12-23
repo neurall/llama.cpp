@@ -463,6 +463,27 @@ int main() {
         assert(spec_start_pays_fork(98.0, glm8, 3));
         assert(spec_start_pays_fork(132.6, ds4, 3));
         assert(!spec_start_pays_fork(100.0, none, 1));
+        // Qwen3-Next 80B + MTP, 280 W: 171 o/s without the draft, 117 with it: every rejected draft costs a second decode
+        const double q3next[] = { 16.9, 11.8, 13.2 };
+        assert(spec_start_pays_fork(5.7, q3next, 3) && !spec_start_pays_fork(5.7, q3next, 3, 0.8, true));
+        // MiMo V2.6 Flash + MTP: its rounds in the answer, 64% accepted: 53.0 o/s against 52.4
+        const double mimo[] = { 33.8, 42.3 };
+        assert(!spec_start_pays_fork(18.7, mimo, 2, 0.64));
+        // drafts that won keep winning at 60%: NemoChonk Nano 1.33x, DeepSeek V4.1 Flash 1.18x
+        const double nano[] = { 19.0, 17.2, 24.9 }, ds41[] = { 32.0, 39.5, 63.3 };
+        assert(spec_start_pays_fork(10.9, nano, 3, 0.6) && spec_start_pays_fork(22.5, ds41, 3, 0.6));
+        assert(std::fabs(spec_start_accept_fork(0, 0) - 0.8) < 1e-9 && spec_start_accept_fork(3, 15) < 0.5 && spec_start_accept_fork(15, 15) > 0.9);
+    }
+    {   // a rejected draft on a state that cannot be cut back: a round boundary without a token, then the accepted part again. One round, both decodes
+        spec_window_fork w; w.begin(); int64_t now = 1000; int n_gen = 1;
+        w.round(now, n_gen);
+        for (int i = 0; i < 12; ++i) {
+            w.ran(2);
+            now += 12000; w.round(now, n_gen);   // rejected: nothing generated yet
+            now += 11000; n_gen += 2; w.round(now, n_gen);
+        }
+        assert(w.seen[3] == 12 && w.measured(3) && std::fabs(w.cost[3] / w.cw[3] - 23000.0) < 1.0);
+        assert(w.n_off[1] == 12 && w.n_acc[1] == 12 && w.n_off[2] == 12 && w.n_acc[2] == 0);
     }
     {   // --prefer: NemoChonk Flash, 12.7k prompt, 280 W, 2026-12-23: 11.4 s without the draft, 15.2 with it; NemoChonk Nano on 8 GB: 25.2 s and 25.3 s
         double flash = 3.8e6, nano = 0.1e6, none = 0.0, d = flash;
