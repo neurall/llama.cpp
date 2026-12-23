@@ -113,6 +113,17 @@ int main() {
         bool trial = false;
         check("the path that ran stays the pick", rls_voi_pick(mu, var, ok, 3, 3.0, &trial, known) == 0, mu[1]);
     }
+    {   // GLM 5.3 on 8 GB, request 2 (2026-12-23), 3178 tokens a pass: layer parallel (first) ran once, the stream, the mix and k x1 were built again from its compute
+        double mu[4] = { 18.893, 16.287, 16.182, 17.408 }, var[4] = { 0.879 * 0.879, 12.987 * 12.987, 12.955 * 12.955, 13.372 * 13.372 };
+        const bool ok[4] = { true, true, true, true }, known[4] = { false, false, false, false }, fresh[4] = { false, true, true, true };
+        bool trial = false;
+        check("without the anchor the plan that never ran wins (took 24.2 s)", rls_voi_pick(mu, var, ok, 4, 2.0, &trial, known) == 2, mu[2]);
+        rls_prior_anchor(mu, var, fresh, 4, 18.937, 16.181);
+        check("priced by the same formula's miss, the plan that ran stays", rls_voi_pick(mu, var, ok, 4, 2.0, &trial, known) == 0, mu[2]);
+        double m2[2] = { 18.9, 12.0 }, v2[2] = { 1.0, 1.0 }; const bool f2[2] = { false, true };
+        rls_prior_anchor(m2, v2, f2, 2, 18.937, 16.181);
+        check("a plan the formula prices well below it still wins", rls_voi_pick(m2, v2, ok, 2, 2.0, &trial, known) == 1, m2[1]);
+    }
     // one card against the split (dsf_pick, the split planner's pick): cases from logged calls (stats.db 2026-11-05..15), the engine's own PLN inputs, seconds.
     // Of 116 real one-vs-two losses with logged inputs: 63 lost trials (exploration), 33 estimates on the wrong side (GLM 3.0 cold one card ~ its upload alone:
     // 4.0 s against 5.5 measured at 2268 tokens), 2 coin flips (K3 995 cold, priors 0.1% apart); none a rule picking against estimates that were right.

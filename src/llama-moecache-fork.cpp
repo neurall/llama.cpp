@@ -24695,6 +24695,23 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         const double cal = pp_cal_at(n, &cal_c);
         rls_prior_cal(g_pp_pmu, g_pp_var, ns, PP_PATHS, cal, g_pp_rls_c, cal_c);
         for (int p = 0; p < PP_PATHS; ++p) { g_pp_cal_on[p] = ns[p] == 0 ? (cal > 0.0 && g_pp_rls_c[p] == cal_c ? cal : 1.0) : 0.0; }
+        // the stream's variants built again from the measured compute: priced by what the same formula says of the fastest variant that ran (rls_prior_anchor).
+        // Not once the plain stream ran: its posterior is their prior then (pp_rls)
+        int ran = -1;
+        for (int p = 0; p < PP_PATHS; ++p) {
+            const double t = (p == PP_MIX || p >= PP_K) && g_pp_phi[p][1] > 0.0 && ns[p] > 0 ? pp_took_us(p, n) : 0.0;
+            if (t > 0.0 && (ran < 0 || t < pp_took_us(ran, n))) { ran = p; }
+        }
+        if (ran >= 0 && g_pp_rls[PP_RING].n == 0) {
+            bool fresh[PP_PATHS];
+            const double c = pp_c_guess();
+            for (int p = 0; p < PP_PATHS; ++p) {
+                fresh[p] = (p == PP_RING || p == PP_MIX || p >= PP_K) && ns[p] == 0 && !g_pp_rls_own[p] && g_pp_cal_on[p] == 1.0 && g_pp_rls_c[p] == c;
+            }
+            const double prior = c * g_pp_phi[ran][1] + g_pp_phi[ran][2] + g_pp_phi[ran][3], took = pp_took_us(ran, n);
+            rls_prior_anchor(g_pp_pmu, g_pp_var, fresh, PP_PATHS, took, prior);
+            for (int p = 0; p < PP_PATHS; ++p) { if (fresh[p]) { g_pp_cal_on[p] = 1.03 * took / prior; } }
+        }
     }
     std::vector<std::vector<int32_t>> all_sl;   // the slot tables for the no-fetch override (read without mc->mtx: ints, a stale view only keeps the pick)
     for (const auto & l : mc->layers) { all_sl.push_back(l.expert_slot); }
