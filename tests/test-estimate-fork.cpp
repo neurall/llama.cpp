@@ -570,6 +570,10 @@ int main() {
         const double G = 1073741824.0, free2 = 46.6 * G;
         auto need = [&](double model, double experts, int n_gpu) { return model - experts + 1.5 * G + 0.25 * G * n_gpu; };   // cache_need as common.cpp counts it
         auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL moe place: %s\n", what); g_fail++; } };
+        // a dense model in the pool: --fork off is pure stock whatever --moe says (user 2026-12-23), no GPU no pool
+        check("dense pool: --fork off wins over --moe dense-pool=1", !dense_pool_on(true, 1, "1"));
+        check("dense pool: no GPU", !dense_pool_on(false, 0, "1"));
+        check("dense pool: set by hand", dense_pool_on(false, 1, "1") && !dense_pool_on(false, 1, "0"));
         const moe_place fits = moe_place_pick(2, false, "", true, need(11.4 * G, 8.4 * G, 2), free2);
         check("a model that fits the VRAM runs the cache (Qwen3.6)", fits.cache && fits.why.find("the pool always") == 0);
         check("a model 1.1x the free VRAM runs the cache (stock before: under 1.25x)", moe_place_pick(2, false, "", true, need(1.1 * free2, 0.9 * 1.1 * free2, 2), free2).cache);

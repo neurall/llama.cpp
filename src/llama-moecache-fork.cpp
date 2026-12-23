@@ -14597,6 +14597,66 @@ void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
     rp_repay(released, dec_buf, released);
 }
 
+// The pool of a model without experts (user 2026-12-23): one class of plain blocks no layer owns on every card, so the lend, the KV zone, its growth and its
+// in-place Q8 run as they do for an expert model, and there is never an expert to evict. No worker, no preload, no ring. False: no card took a pool.
+static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
+    const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
+    const std::string section = profile_path(model);
+    for (const auto & md : model.devices) {
+        ggml_backend_dev_t dev = md.dev;
+        if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+        size_t free = 0, total = 0;
+        ggml_backend_dev_memory(dev, &free, &total);
+        int64_t stored = -1;
+        bool from_cold = false;
+        // shortcut: what CUDA takes later stays free beside the pool (vram_margin); the tail area of the expert pools (room_apply) hands it over block by block
+        const size_t margin = vram_margin(dev, section, true, &stored, &from_cold) + 4096;
+        const int32_t n = free > margin ? (int32_t) ((free - margin) / B) : 0;
+        ggml_backend_buffer_t buf = n >= 16 ? ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), (size_t) n * B + 4096) : nullptr;
+        if (!buf) {
+            LLAMA_LOG_WARN("dense-pool: %s: %.0f MiB free, %.0f MiB kept for CUDA: no pool on this card\n", ggml_backend_dev_name(dev), free / 1048576.0, margin / 1048576.0);
+            continue;
+        }
+        ggml_backend_buffer_clear(buf, 0);
+        ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        mc->bufs.push_back(buf);
+        moe_cache::pool_state ps;
+        ps.dev = dev;
+        ps.B   = B;
+        ps.owner.assign(n, -1);
+        for (int32_t b = n - 1; b >= 0; --b) { ps.free.push_back(b); }
+        ps.home_hi = n;
+        mc->pool.push_back(std::move(ps));
+        moe_cache::alias_pool ap;
+        ap.buf  = buf;
+        ap.dev  = dev;
+        ap.pcls = (int32_t) mc->pool.size() - 1;
+        ap.B    = B;
+        ap.n    = n;
+        moe_cache::alias_pool::seg sg;
+        sg.pcls = ap.pcls; sg.B = B; sg.n = n;
+        ap.segs.push_back(sg);
+        ap.span = ap.tail_end = ap.tail_real = ap.vol_lo = ap.room_lo = ap.room_lo_want = ap.floor_end = (size_t) n * B;
+        poolx_bounds b0 = pool_map_bounds(ap);
+        b0.ring_n = 0;
+        GGML_ASSERT(pool_map_set(mc, ap, b0, "the dense pool's build") && "dense-pool: the pool map refused the build's bounds");
+        kv_tail_bind(mc, ap);
+        poolx_gate_publish(ap.gate, ap);
+        if (mc->n_links < MAX_LINKS) { mc->link_dev[mc->n_links++] = dev; }
+        LLAMA_LOG_WARN("dense-pool: %s: %d blocks of 2 MiB (%.0f MiB) for the KV, the graphs and a draft, %.0f MiB kept free for CUDA; no experts\n",
+                ggml_backend_dev_name(dev), n, ap.tail_end / 1048576.0, margin / 1048576.0);
+        mc->alias.push_back(std::move(ap));
+    }
+    if (mc->alias.empty()) { return false; }
+    mc->profile = section;
+    mc->ssd_lb.reset(new std::atomic<uint64_t>[1]());
+    g_cache = mc;
+    if (g_moe_pool_ready_fork) { g_moe_pool_ready_fork(); }   // a draft takes its area
+    g_init_done = true;
+    llama_moe_decision_fork("stage", "pool without experts ready", "");
+    return true;
+}
+
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
                           int32_t predict, int32_t predict_train) {
     std::lock_guard<std::mutex> init_lock(g_init_mtx);
@@ -14695,6 +14755,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         if (n_split > 0) {
             LLAMA_LOG_WARN("moe-cache: %zu layers keep gate and up experts in one tensor: split into two halves the cache can hold (their rows moved in RAM)\n", n_split);
         }
+        if (groups.empty() && model.hparams.n_expert == 0 && dense_pool_start(mc, model)) { return; }
         if (groups.empty()) {
             const std::string off = llama_cache_off_line_fork(n_skip);
             if (!off.empty()) {

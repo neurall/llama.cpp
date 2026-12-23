@@ -2893,7 +2893,25 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const uint32_t n_embd = get_uint(arch + ".embedding_length");
     gguf_free(gguf);
     if (n_expert == 0) {
-        COM_DBG("%s\n", "not a MoE model, no expert cache");
+        size_t vf = 0, vm = 0;
+        int    ng = 0;
+        common_gpu_free(vf, vm, ng, params.devices);
+        if (!dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"))) {
+            COM_DBG("%s\n", "not a MoE model, no expert cache");
+            return;
+        }
+        // the pool with no experts in it (llama-moecache-fork.cpp, dense_pool_start): the KV grows in it, the passes are as large as it can lend
+        params.n_moe_cache_slots = -1;
+        common_kv_tail_default(params);
+        llama_moe_set_opt("kv-ctx-given", params.n_ctx != 0 ? "1" : "0");
+        if (params.n_ctx == 0) {
+            const uint32_t c = common_auto_ctx(params);
+            llama_moe_set_opt("kv-budget-ctx", std::to_string(c).c_str());
+            params.n_ctx = c ? c : 17408;
+        }
+        if (!params.ubatch_user) { params.n_ubatch = std::min<uint32_t>(std::max<uint32_t>(512, params.n_ctx), 16384); }
+        params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);
+        decide_fork("placement", "pool without experts", "a dense model: the KV and the graphs live in the pool, the context grows per request");
         return;
     }
 

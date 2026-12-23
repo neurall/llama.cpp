@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,13 @@ static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::st
     }
     snprintf(b, sizeof b, "the pool always: %.1f GiB for non-expert weights, KV and compute buffers, the experts in the rest of the free VRAM %.1f GiB", cache_need / GiB, vram_free / GiB);
     return { true, b };
+}
+
+// A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
+// model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default
+static inline bool dense_pool_on(bool fork_off, int n_gpu, const char * opt) {
+    const bool dflt = false;   // shortcut: off until its lists have run on 8 GB and 24 GB cards
+    return !fork_off && n_gpu > 0 && (opt ? atoi(opt) != 0 : dflt);
 }
 
 // One card or the layer split on the cache path, estimated for this start (no stored verdicts). The stock path's estimate (place_start_pick) priced only
