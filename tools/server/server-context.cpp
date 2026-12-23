@@ -2609,12 +2609,7 @@ private:
         llama_tuning_info ti;
         llama_get_tuning_info(ctx_tgt, &ti);
         if (ti.kvt_n > 0 || ti.moe_active) { return true; }   // the pool grows its KV by itself
-        // --moe ctx-grow=0|1. Off on Windows: the first pass after the growth crashed there (Glimmer, W10 4060, 2026-12-23), the same case passes on Linux
-#ifdef _WIN32
-        static const bool on = llama_moe_get_opt("ctx-grow") && atoi(llama_moe_get_opt("ctx-grow")) != 0;
-#else
-        static const bool on = !llama_moe_get_opt("ctx-grow") || atoi(llama_moe_get_opt("ctx-grow")) != 0;
-#endif
+        static const bool on = !llama_moe_get_opt("ctx-grow") || atoi(llama_moe_get_opt("ctx-grow")) != 0;   // --moe ctx-grow=0: a fixed context
         if (!on) {
             if ((uint64_t) task.tokens.size() + n_min + 1 > (uint64_t) n_ctx_slot()) {
                 SRV_WRN("the request needs %u tokens, the context holds %d: start the server with -c %u\n", steps.back(), n_ctx_slot(), steps.back());
