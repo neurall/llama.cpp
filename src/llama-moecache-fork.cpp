@@ -23371,6 +23371,7 @@ static double cs_wait_share(moe_cache * mc, uint32_t p, size_t cells_end, int N)
 }
 
 static std::vector<ppx_run> g_cs_runs;   // the stream calls that ran, under g_pp_mu
+static std::atomic<int> g_cs_picked{0};   // the chunk count of the last pick (g_cs_n is back at rest when the call reports its time)
 static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     // cs_cand, then cs_cand_wide: a wider cut is a candidate only when no count of cs_cand ran (cap > 0), so a model that works at 8 chunks or fewer picks as before
     static const int cs_pick_cand[] = { 1, 2, 3, 4, 6, 8, 12, 16 };
@@ -23473,6 +23474,7 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
                        b < 0 ? "has a pass that fits" : "could be applied on every card", why.c_str(), map_why.empty() ? "" : "; the pool map refused ", map_why.c_str());
         return false;
     }
+    g_cs_picked = cs_pick_cand[b];
     std::string tab;
     for (int i = 0; i < NC; ++i) {
         if (cap[i] == 0) { tab += format("%s%d: %s", tab.empty() ? "" : "; ", cs_pick_cand[i], c_us <= 0.0 && extra[i] > 1 ? "not tried before the compute is measured" : "cannot run"); continue; }
@@ -24174,7 +24176,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         pp_pass_add((uint32_t) std::lround((double) n_tokens / P), (g_pp_built ? std::max(0.0, (double) us - chain_up) : (double) us) / P, g_pp_built);
     }
     if (mc && us > 0 && n_tokens >= 64 && (path == PP_RING || path == PP_MIX || path >= PP_K) && !g_lm_ended.load()) {
-        ppx_run_add(g_cs_runs, { (uint32_t) n_tokens, g_cs_n.load(std::memory_order_relaxed), (uint32_t) std::lround(P), (double) us });
+        ppx_run_add(g_cs_runs, { (uint32_t) n_tokens, g_cs_picked.load(std::memory_order_relaxed), (uint32_t) std::lround(P), (double) us });
     }
     if (mc && us > 0 && n_tokens > 1) {
         const int learned = g_pp_pass_learned;
@@ -24718,8 +24720,8 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         // Not once the plain stream ran: its posterior is their prior then (pp_rls)
         int ran = -1;
         for (int p = 0; p < PP_PATHS; ++p) {
-            const double t = (p == PP_MIX || p >= PP_K) && g_pp_phi[p][1] > 0.0 && ns[p] > 0 ? pp_took_us(p, n) : 0.0;
-            if (t > 0.0 && (ran < 0 || t < pp_took_us(ran, n))) { ran = p; }
+            // its learned mean: a server's first pass is in it, the times per size leave that one out as cold
+            if ((p == PP_MIX || p >= PP_K) && g_pp_phi[p][1] > 0.0 && ns[p] > 0 && (ran < 0 || g_pp_pmu[p] < g_pp_pmu[ran])) { ran = p; }
         }
         if (ran >= 0 && g_pp_rls[PP_RING].n == 0) {
             bool fresh[PP_PATHS];
@@ -24727,7 +24729,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
             for (int p = 0; p < PP_PATHS; ++p) {
                 fresh[p] = (p == PP_RING || p == PP_MIX || p >= PP_K) && ns[p] == 0 && !g_pp_rls_own[p] && g_pp_cal_on[p] == 1.0 && g_pp_rls_c[p] == c;
             }
-            const double prior = c * g_pp_phi[ran][1] + g_pp_phi[ran][2] + g_pp_phi[ran][3], took = pp_took_us(ran, n);
+            const double prior = c * g_pp_phi[ran][1] + g_pp_phi[ran][2] + g_pp_phi[ran][3], took = g_pp_pmu[ran];
             rls_prior_anchor(g_pp_pmu, g_pp_var, fresh, PP_PATHS, took, prior);
             for (int p = 0; p < PP_PATHS; ++p) { if (fresh[p]) { g_pp_cal_on[p] = 1.03 * took / prior; } }
         }
