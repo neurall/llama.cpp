@@ -1,0 +1,52 @@
+run 54790 | draft_reads_the_main_output_layer | pf12k | NemoChonk-Flash-422B-A24B-Preview-IQ1_S-00001-of-00003.gguf | decode 44.34 o/s | prompt 833.2 i/s | 1024 tokens | args: -np 1 -md /p/models/nemochonk-flash-mtp/mtp-NemoChonk-Flash-422B-A24B-Preview-Q4Kexps.gguf --spec-type draft-mtp --jinja --chat-template-file /m3/n/nemochonk-flash/chat_template.jinja --special | power 280+280 W | 2026-12-22 20:28:20
+
+[THINK][/THINK]I can review this code, but the source is written in a nonstandard dialect of C++ with many invented syntax and semantic conventions. It will be difficult to review it as standard C++ because many constructs are invalid or undefined. I can still identify some issues and offer general feedback.
+
+### Critical syntax and compilation problems
+
+- Many statements use invalid or nonstandard syntax, such as:
+  - `static` applied to functions, variables, and class members
+  - `auto` used as a variable or lambda
+  - `std::string` concatenation with `+` instead of proper operators or methods
+  - `std::vector` `.reserve()` instead of `.reserve` as a standard method
+  - `std::map` and `std::unordered_map` `.find()` and `.end()` used as if they were iterator or sentinel values
+  - `std::regex` and `std::smatch` used without standard regex semantics
+  - `std::function` with lambdas and `std::pair` used in nonstandard ways
+  - `std::numeric_limits` used instead of the standard header or utility
+  - `std::to_string`, `std::stoll`, `std::stoi`, `std::stoll`, `std::regex_search`, `std::regex_replace`, and other nonstandard helpers
+  - `std::istringstream`, `std::ostringstream`, `std::stringstream`, `std::ifstream`, and `std::istreambuf_iterator` used in nonstandard ways
+  - `std::getenv`, `std::logic_error`, `std::invalid_argument`, and `std::runtime_error` used as nonstandard exception or utility classes
+  - `[[noreturn]]` used as a nonstandard attribute
+  - `#ifdef LLAMA_USE_LLGUIDANCE` with `#else` and `#endif` used as nonstandard preprocessor directions
+  - `common_chat_schema_converter` with `private:` and `public:` used as nonstandard access specifiers
+  - `friend` used as a nonstandard friend declaration
+  - `explicit` used as a nonstandard constructor specifier
+  - `using std::runtime_error::runtime_error;` used as a nonstandard inheritance or alias declaration
+  - `using namespace common_arg_utils;` used as a nonstandard namespace alias
+  - `std::initializer_list<enum llama_example>` used as a nonstandard container
+  - `std::vector<common_arg>` and `std::vector<std::string>` used as nonstandard containers
+  - `std::map<std::string, ggml_backend_buffer_type_t>` used as a nonstandard map
+  - `std::list<std::string>` used as a nonstandard list
+  - `std::unordered_set<std::string>` used as a nonstandard set
+  - `std::unordered_map<char, std::string>` used as a nonstandard map
+  - `std::regex` used as a nonstandard regex
+  - `std::smatch` used as a nonstandard match
+  - `std::function<std::string(const std::smatch &)>` used as a nonstandard function
+  - `std::function<void(const std::string_view &, const std::string_view &)>` used as a nonstandard function
+  - `std::function<literal_or_rule()>` used as a nonstandard function
+  - `std::function<void(size_t)>` used as a nonstandard function
+  - `std::function<std::string(const std::vector<std::string> &, bool)>` used as a nonstandard function
+  - `std::function<void(const common_chat_schema &, bool)>` used as a nonstandard function
+  - `std::function<void(const common_grammar_builder &)>` used as a nonstandard function
+  - `std::pair<std::string, bool>` used as a nonstandard pair
+  - `std::pair<std::string, const common_chat_schema *>` used as a nonstandard pair
+  - `std::make_pair` used as a nonstandard helper
+  - `std::string::const_iterator` used as a nonstandard iterator
+  - `std::string::size_type` used as a nonstandard type
+  - `std::string::npos` used as a nonstandard value
+  - `std::string::cbegin()` and `std::string::cend()` used as nonstandard iterators
+  - `std::string::front()` and `std::string::back()` used as nonstandard methods
+  - `std::string::substr()` used as a nonstandard method
+  - `std::string::length()` used as a nonstandard method
+  - `std::string::empty()` used as a nonstandard method
+  - `std::string::clear()` used as a non

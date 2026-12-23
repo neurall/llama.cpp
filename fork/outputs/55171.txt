@@ -1,0 +1,127 @@
+run 55171 | drafters_in_the_pool_and_copying | prosecodesrc | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 219.61 o/s | prompt 4918.8 i/s | 2000 tokens | args: -np 1 -md /m/drafters/qwen36/mtp-Qwen3.6-35B-A3B-UD-IQ3_S.gguf --spec-type draft-mtp --moe spec-copy=0 | power 280+280 W | 2026-12-23 11:03:37
+
+
+---
+Part 1, prose
+
+The C++ source file implements a suite of low-level parsing utilities designed to interpret binary and textual grammar definitions for language model structures. The core mechanism relies on a series of static helper functions that traverse character streams to extract specific data types. The decode_utf8 function handles multi-byte character sequences by inspecting the high bits of the initial byte to determine length, then accumulates the value by shifting and masking subsequent bytes. This approach assumes valid UTF-8 encoding but risks buffer overruns if the pointer arithmetic exceeds the actual string bounds, potentially causing undefined behavior during iteration. The is_digit_char and is_word_char functions serve as simple predicate checks, validating ASCII ranges for numeric and alphanumeric characters respectively, with the latter also permitting hyphens to support identifier parsing. The parse_hex routine attempts to convert a fixed-length substring into a hexadecimal integer, iterating through characters and accumulating the result via bitwise shifts. If the input stream terminates before the expected count is reached, the function raises a runtime error indicating the mismatch, ensuring strict validation of hex-encoded values. The parse_space function skips whitespace and comments, advancing the pointer past spaces, tabs, and hash-based comments until a non-whitespace character is encountered or the newline flag permits line breaks. This logic is crucial for ignoring irrelevant formatting in grammar files. The llm_type_name function maps enumerated type constants to string labels, providing a lookup table for model size identifiers. The print_rule_binary function iterates through grammar rule elements, printing their types and associated values to a file stream, handling various grammar node types like characters, tokens, and references. The parse_name and parse_int functions extract identifiers and integers by scanning until non-matching characters are found, throwing errors if no valid content is detected. The parse_char function handles escape sequences and UTF-8 decoding, delegating hex parsing for specific escape codes and falling back to the UTF-8 decoder for raw characters. Potential failures include buffer overruns in decode_utf8, incorrect hex parsing if input is truncated, and runtime errors if expected tokens are missing. The code assumes valid input formats and does not handle malformed UTF-8 sequences gracefully, relying on the lookup table for byte length determination.
+
+Part 2, code
+
+```cpp
+static std::pair<uint32_t, const char *> decode_utf8(const char * src) {
+    static const int lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4 };
+    uint8_t  first_byte = static_cast<uint8_t>(*src);
+    uint8_t  highbits   = first_byte >> 4;
+    int      len        = lookup[highbits];
+    uint8_t  mask       = (1 << (8 - len)) - 1;
+    uint32_t value      = first_byte & mask;
+    const char * end    = src + len; // may overrun!
+    const char * pos    = src + 1;
+    for ( ; pos < end && *pos; pos++) {
+        value = (value << 6) + (static_cast<uint8_t>(*pos) & 0x3F);
+    }
+    return std::make_pair(value, pos);
+}
+
+static bool is_digit_char(char c) {
+    return '0' <= c && c <= '9';
+}
+
+static bool is_word_char(char c) {
+    return ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '-' || is_digit_char(c) || c == '.';
+}
+
+static std::pair<uint32_t, const char *> parse_hex(const char * src, int size) {
+    const char * pos   = src;
+    const char * end   = src + size;
+    uint32_t     value = 0;
+    for ( ; pos < end && *pos; pos++) {
+        value <<= 4;
+        char c = *pos;
+        if ('a' <= c && c <= 'f') {
+            value += c - 'a' + 10;
+        } else if ('A' <= c && c <= 'F') {
+            value += c - 'A' + 10;
+        } else if ('0' <= c && c <= '9') {
+            value += c - '0';
+        } else {
+            break;
+        }
+    }
+    if (pos != end) {
+        throw std::runtime_error("expecting " + std::to_string(size) + " hex chars at " + src + " bad digit at " + std::to_string(pos - src));
+    }
+    return std::make_pair(value, pos);
+}
+
+static const char * parse_space(const char * src, bool newline_ok) {
+    const char * pos = src;
+    while (*pos == ' ' || *pos == '\t' || *pos == '#' ||
+            (newline_ok && (*pos == '\r' || *pos == '\n'))) {
+        if (*pos == '#') {
+            while (*pos && *pos != '\r' && *pos != '\n') {
+                pos++;
+            }
+        } else {
+            pos++;
+        }
+    }
+    return pos;
+}
+
+const char * llm_type_name(llm_type type) {
+    switch (type) {
+        case LLM_TYPE_14M:           return "14M";
+        case LLM_TYPE_17M:           return "17M";
+        case LLM_TYPE_22M:           return "22M";
+        case LLM_TYPE_33M:           return "33M";
+        case LLM_TYPE_47M:           return "47M";
+        case LLM_TYPE_60M:           return "60M";
+        case LLM_TYPE_70M:           return "70M";
+        case LLM_TYPE_80M:           return "80M";
+        case LLM_TYPE_109M:          return "109M";
+        case LLM_TYPE_137M:          return "137M";
+        case LLM_TYPE_140M:          return "140M";
+        case LLM_TYPE_149M:          return "149M";
+        case LLM_TYPE_160M:          return "160M";
+        case LLM_TYPE_190M:          return "190M";
+        case LLM_TYPE_220M:          return "220M";
+        case LLM_TYPE_230M:          return "230M";
+        case LLM_TYPE_250M:          return "250M";
+        case LLM_TYPE_256M:          return "256M";
+        case LLM_TYPE_270M:          return "270M";
+        case LLM_TYPE_335M:          return "335M";
+        case LLM_TYPE_350M:          return "350M";
+        case LLM_TYPE_360M:          return "360M";
+        default:                     return "?B";
+    }
+}
+
+static void print_rule_binary(FILE * file, const llama_grammar_rule & rule) {
+    for (auto elem : rule) {
+        switch (elem.type) {
+            case LLAMA_GRETYPE_END:             fprintf(file, "END");             break;
+            case LLAMA_GRETYPE_ALT:             fprintf(file, "ALT");             break;
+            case LLAMA_GRETYPE_RULE_REF:        fprintf(file, "RULE_REF");        break;
+            case LLAMA_GRETYPE_CHAR:            fprintf(file, "CHAR");            break;
+            case LLAMA_GRETYPE_CHAR_NOT:        fprintf(file, "CHAR_NOT");        break;
+            case LLAMA_GRETYPE_CHAR_RNG_UPPER:  fprintf(file, "CHAR_RNG_UPPER");  break;
+            case LLAMA_GRETYPE_CHAR_ALT:        fprintf(file, "CHAR_ALT");        break;
+            case LLAMA_GRETYPE_CHAR_ANY:        fprintf(file, "CHAR_ANY");        break;
+            case LLAMA_GRETYPE_TOKEN:           fprintf(file, "TOKEN");           break;
+            case LLAMA_GRETYPE_TOKEN_NOT:       fprintf(file, "TOKEN_NOT");       break;
+            case LLAMA_GRETYPE_TOKEN_RNG_UPPER: fprintf(file, "TOKEN_RNG_UPPER"); break;
+            case LLAMA_GRETYPE_TOKEN_ALT:       fprintf(file, "TOKEN_ALT");       break;
+        }
+        switch (elem.type) {
+            case LLAMA_GRETYPE_END:
+            case LLAMA_GRETYPE_ALT:
+            case LLAMA_GRETYPE_RULE_REF:
+                fprintf(file, "(%u) ", elem.value);
+                break;
+            case LLAMA_GRETYPE_CHAR:
+            case LLAMA_GRETYPE_CHAR_NOT:
+            case LLAMA_GRETYPE_CHAR_RNG_UPPER:
+            case LLAMA_GRETYPE_CHAR_ALT:
+           
