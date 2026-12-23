@@ -2600,14 +2600,27 @@ private:
     // The cached prompts go through the prompt cache. False: other slots are busy, try again when they are done. No growth possible: the prompt is cut as before.
     bool ctx_grow_for(const server_task & task) {
         if (params_base.ctx_old > 0 || params_base.kv_unified_per_slot > 0 || params_base.ctx_shift || !llama_get_memory(ctx_tgt)) { return true; }
-        const int64_t n_gen = task.params.n_predict > 0 ? task.params.n_predict : (int64_t) llama_moe_live_get("def_out_len");
+        const int64_t n_gen = task.params.n_predict > 0 ? task.params.n_predict : CTX_GROW_ANSWER_FORK;
+        const int64_t n_min = task.params.n_predict > 0 ? n_gen : (int64_t) llama_moe_live_get("def_out_len");
         uint32_t cap = llama_model_n_ctx_train(model_tgt);
         if (params_base.ctx_cap > 0) { cap = std::min(cap, params_base.ctx_cap); }
-        const auto steps = ctx_grow_steps_fork(n_ctx_slot(), (uint64_t) task.tokens.size() + n_gen + 1, cap);
+        const auto steps = ctx_grow_steps_fork(n_ctx_slot(), (uint64_t) task.tokens.size() + n_gen + 1, cap, (uint64_t) task.tokens.size() + n_min + 1);
         if (steps.empty()) { return true; }
         llama_tuning_info ti;
         llama_get_tuning_info(ctx_tgt, &ti);
         if (ti.kvt_n > 0 || ti.moe_active) { return true; }   // the pool grows its KV by itself
+        // --moe ctx-grow=0|1. Off on Windows: the first pass after the growth crashed there (Glimmer, W10 4060, 2026-12-23), the same case passes on Linux
+#ifdef _WIN32
+        static const bool on = llama_moe_get_opt("ctx-grow") && atoi(llama_moe_get_opt("ctx-grow")) != 0;
+#else
+        static const bool on = !llama_moe_get_opt("ctx-grow") || atoi(llama_moe_get_opt("ctx-grow")) != 0;
+#endif
+        if (!on) {
+            if ((uint64_t) task.tokens.size() + n_min + 1 > (uint64_t) n_ctx_slot()) {
+                SRV_WRN("the request needs %u tokens, the context holds %d: start the server with -c %u\n", steps.back(), n_ctx_slot(), steps.back());
+            }
+            return true;
+        }
         for (const auto & slot : slots) {
             if (slot.is_processing()) { return false; }
         }
@@ -2616,7 +2629,9 @@ private:
             slot.prompt_clear();
         }
         bool ok = false;
+        const bool must = (uint64_t) task.tokens.size() + n_min + 1 > (uint64_t) n_ctx_slot();   // the wish for a longer answer alone never moves the KV to RAM
         for (const bool host : { false, true }) {
+            if (host && !must) { break; }
             for (const uint32_t n : steps) {
                 if (!ok) { ok = llama_kv_grow(ctx_tgt, n, host); }
             }
