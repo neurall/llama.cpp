@@ -8003,6 +8003,14 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
 // The lend in front of it is the most a graph of this size needed before (moe_alias remembers it), so a known size never moves the zone after its graph is built.
 static size_t cache_free_bytes(moe_cache * mc, const moe_cache::alias_pool & ap);   // below: the free blocks' bytes of a card's cache
 uint32_t llama_kv_decode_pad_get_fork(void);   // llama-kv-cache.cpp: the pad of a one-token pass (declared here, no header edit)
+// A dense model's layers are chunks behind the KV like the experts (user 2026-12-23: "growing kv evicting layers lends to it naturally"). push: the KV may take their room, set when
+// its format is chosen (llama_context::kv_fit_select): q8_0 or below, or no format below the one in force. kv_floor: where the KV has to stop
+static bool g_kv_push = false;
+static bool dense_layers_in(const moe_cache::alias_pool & ap);   // below
+static size_t kv_floor(const moe_cache::alias_pool & ap, bool push = g_kv_push) { return push && dense_layers_in(ap) ? ap.tail_real : poolx_floor(ap); }
+struct dense_front { size_t cells = 0, rows = 0, lend = 0, bytes = 0; };
+static dense_front dense_front_of(const moe_cache::alias_pool & ap, size_t cells = 0);   // below
+static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend, size_t cells = 0);   // below
 static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, bool allow_shrink, int32_t n_tokens, bool dry) {
     bool any = false;
     for (auto & ap : mc->alias) {
@@ -8063,6 +8071,10 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         }
         // the experts' floor is a hard limit (behind floor_end each size class keeps one layer's experts, past tail_end nothing is the KV's). When the cells this call
         // needs do not fit behind the lend, the lend shrinks (the call's passes get smaller: pp_cap_to_pool sees the zone), never below what a decode graph borrows.
+        if (g_kv_push && dense_layers_in(ap)) {   // the zone takes the last layers' blocks when these cells reach into them
+            if (!dry) { dense_layers_give(mc, ap, kv_lend_round(ap, ap.dec_need), eff); }
+            else if (dense_front_of(ap, eff).bytes > poolx_floor(ap)) { any = true; }
+        }
         const size_t fe = poolx_floor(ap);
         if (fe <= lr + F_call + eff * ap.kv_row) {
             const size_t floor_l = kv_lend_round(ap, ap.dec_need);   // what a decode graph borrows (measured), on its block edge
@@ -8492,8 +8504,8 @@ static size_t kv_prompt_lend0(const moe_cache::alias_pool & ap, int32_t n_pass =
 }
 // the cells a prompt's KV can grow to on this card with a zone of fixed part F and combined row R while the lend grows by pc per cell (not capped by the model's
 // context: the log shows what really fits)
-static size_t kv_prompt_cells(const moe_cache::alias_pool & ap, size_t F, size_t R, size_t pc, int32_t n_pass = 64) {
-    if (n_pass <= 64) { return kvx_cells(poolx_floor(ap), kv_prompt_lend0(ap, n_pass), F, R, pc); }
+static size_t kv_prompt_cells(const moe_cache::alias_pool & ap, size_t F, size_t R, size_t pc, int32_t n_pass = 64, bool push = g_kv_push) {
+    if (n_pass <= 64) { return kvx_cells(kv_floor(ap, push), kv_prompt_lend0(ap, n_pass), F, R, pc); }
     // beside a prompt pass: the terms the pass cap reads too (pp_cap_to_pool), the dense split's copies in front of the graph and the pass's own growth with the cells
     // (need_at_cells' line between the start-up probes), not only the f16 copies of quantized K/V. Without them f16 "held" 137078 tokens beside a 6436-token pass
     // (Qwen3.6 128k at 4.5 GiB a card, 720 / 798 MiB of copies) whose cap at the end cells was 2528: the KV stayed f16, 1790 prompt t/s against 3017 on q8_0
@@ -8594,7 +8606,7 @@ llama_kv_fit_caps llama_moe_cache_kv_fit_caps_fork(int32_t n_pass) {
             kv_lend_pc_of(v, pc, pcd);
             size_t pad = 1;   // the zone grows in whole pads (kv_tail_plan): a tier holds only whole pads, or the pick passes a request the growth then refuses
             for (const auto & q : ap.kvt) { if (!q.fixed) { pad = std::max<size_t>(pad, q.pad); } }
-            cap[t] = std::min(cap[t], kv_prompt_cells(ap, F, R, pc, n_pass) / pad * pad);
+            cap[t] = std::min(cap[t], kv_prompt_cells(ap, F, R, pc, n_pass, g_kv_push || kvx_rank(t) >= kvx_rank(KVX_K8V8)) / pad * pad);
             if (t == 0) { row0 += R; }
         }
     }
@@ -9238,8 +9250,17 @@ uint64_t llama_moe_cache_kv_backed_fork(void) {
     return res;
 }
 
+// ... with the dense model's layers out of the way: no expert blocks and no ring, one gap from the least lend to the pool's end
+static size_t kv_slot_cap_pushed(const moe_cache::alias_pool & ap, const moe_cache::alias_pool::kvt_run & r) {
+    const size_t dpc = ap.kv_lend_pc_dec * ap.dec_cells;
+    size_t pad = 1;
+    for (const auto & q : ap.kvt) { if (!q.fixed) { pad = std::max<size_t>(pad, q.pad); } }
+    const size_t cells = kvz_slot_cells(ap.tail_real - std::min(ap.tail_real, kv_bmax(ap)), kv_lend_round(ap, ap.dec_need > dpc ? ap.dec_need - dpc : 0), kvz_fixed_at(ap, (size_t) -1), ap.kv_row + ap.kv_lend_pc_dec, pad);
+    return std::min(kv_any_out(ap) ? std::min(cells, ap.host_cells) : cells, (size_t) r.cells_max);
+}
 // the cells of record r the card's zone can hold (the KV's slot limit)
-static size_t kv_slot_cap(const moe_cache::alias_pool & ap, const moe_cache::alias_pool::kvt_run & r) {
+static size_t kv_slot_cap(const moe_cache::alias_pool & ap, const moe_cache::alias_pool::kvt_run & r, bool push = g_kv_push) {
+    if (push && dense_layers_in(ap)) { return kv_slot_cap_pushed(ap, r); }
     const size_t bmax = kv_bmax(ap);
     const size_t dpc = ap.kv_lend_pc_dec * ap.dec_cells;   // a decode graph's lend at no cells (quantized K/V: its f16 copies grow per cell)
     // the zone lies in ONE gap between the class zero blocks and the attention reads its cells rounded up to the pad: what the pool can really hold is the
@@ -10191,6 +10212,10 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             // the zone moves behind exactly this graph's lend, its start on the block edge the lend ends on (no headroom: a bigger graph later moves it again, a
             // device copy of the rows in use, ~2.5 ms per GB; 25% headroom pushed MiMo's zone 3.4 GiB further back and the decode then found no room for its cells)
             const size_t keep = kvz_bytes(ap, std::max(cells, (size_t) 1));   // the zone as it is now must still fit behind the lend
+            if (n_tokens < 64 && g_kv_push && kv_lend_round(ap, need_b) + keep > poolx_floor(ap) && dense_layers_in(ap)) {   // a small round has no smaller pass: the last layers leave
+                ggml_backend_sched_synchronize(sched);
+                dense_layers_give(mc, ap, kv_lend_round(ap, need_b), cells);
+            }
             const size_t lr_max = poolx_floor(ap) > keep ? kvz_block_floor(ap, poolx_floor(ap) - keep) : 0;
             const size_t lr = kv_lend_round(ap, need_b);   // the zone starts where the lend really ends
             if (lr + keep > poolx_floor(ap)) {   // the zone behind this lend would reach into the experts' floor
@@ -10417,7 +10442,6 @@ size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev) {
     if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return poolx_draft_most(a.span_full, a.draft_w); } } }
     return 0;
 }
-static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend);   // below
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
     moe_cache * mc = g_cache;
     if (!mc || !alias_on()) { return 0; }
@@ -14656,9 +14680,9 @@ static void dense_cards_find(const llama_model & model) {
 }
 
 // what lies in front of the layers during an answer: a token's graph, the draft and the KV
-struct dense_front { size_t cells = 0, rows = 0, lend = 0, bytes = 0; };
-static dense_front dense_front_of(const moe_cache::alias_pool & ap) {
+static dense_front dense_front_of(const moe_cache::alias_pool & ap, size_t cells) {
     dense_front f;
+    f.cells = cells;
     size_t pad = 1, cmax = 0;
     for (const auto & r : ap.kvt) { if (!r.fixed) { f.cells = std::max({ f.cells, r.rows ? r.rows() : 0, r.plan }); pad = std::max<size_t>(pad, r.pad); cmax = std::max(cmax, r.cells_max); } }
     f.rows  = kvz_read_cells(f.cells + 1, pad, cmax);
@@ -14714,7 +14738,7 @@ static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_c
         dc.in = k;
         // the KV's own limit decides, not this count: where the two disagree a layer leaves again instead of a request failing on a KV without cells
         const auto holds = [&]() {
-            for (const auto & r : ap.kvt) { if (!r.fixed && kv_slot_cap(ap, r) < std::min(f.rows, (size_t) r.cells_max)) { return false; } }
+            for (const auto & r : ap.kvt) { if (!r.fixed && kv_slot_cap(ap, r, false) < std::min(f.rows, (size_t) r.cells_max)) { return false; } }
             return true;
         };
         while (dc.in > was && ap.kv_h > 0 && !kv_any_out(ap) && !holds()) {
@@ -14724,16 +14748,18 @@ static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_c
     } else {
         return false;
     }
+    g_lend_epoch++;   // the target's graphs are built again: the CPU computes a layer that left
     LLAMA_LOG_WARN("dense-pool: %s: %zu -> %zu of %zu layers in the pool, %.0f MiB for the KV and the graphs, %.1f ms\n", ggml_backend_dev_name(ap.dev), was, dc.in, dc.l.size(),
             ap.tail_end / 1048576.0, (ggml_time_us() - t0) / 1e3);
     return true;
 }
 
 // a dense model's layers leave until `lend` bytes at the pool's start and the KV in use fit in front of them (a draft comes in). The caller has synchronized the target
-static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend) {
+static bool dense_layers_in(const moe_cache::alias_pool & ap) { for (const auto & dc : g_dense_cards) { if (dc.dev == ap.dev && dc.in > 0) { return true; } } return false; }
+static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend, size_t cells) {
     for (auto & dc : g_dense_cards) {
         if (dc.dev != ap.dev || dc.in == 0) { continue; }
-        const dense_front f = dense_front_of(ap);
+        const dense_front f = dense_front_of(ap, cells);
         const size_t k = dense_layers_fit(dc.bytes, dc.in, f.bytes - f.lend + lend, ap.tail_real, ap.B);
         if (k < dc.in) { dense_layers_set(mc, ap, dc, k); }
     }
@@ -14809,24 +14835,14 @@ bool llama_moe_cache_dense_q8_pays_fork(uint32_t n_tokens) {
     return pays;
 }
 
-// The KV fits beside the layers in no tier up to q8_0 (llama_context::kv_fit_select, user 2026-12-23: "only after dequant to q8 and no space"): each card sends one layer
-// more to RAM. They come back when there is room (llama_moe_cache_dense_layers_fork). False: none left to send.
-size_t llama_moe_cache_dense_layers_in_fork() { size_t n = 0; for (const auto & dc : g_dense_cards) { n += dc.in; } return n; }   // the layers that could leave
-bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // declared where it is called (llama-context.cpp), no header edit
-bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched) {
-    moe_cache * mc = g_cache;
-    bool changed = false;
-    if (mc) {
-        for (auto & dc : g_dense_cards) {
-            for (auto & ap : mc->alias) {
-                if (ap.dev != dc.dev || dc.in == 0) { continue; }
-                if (!changed && sched) { ggml_backend_sched_synchronize(sched); }
-                changed = dense_layers_set(mc, ap, dc, dc.in - 1) || changed;
-            }
-        }
-        if (changed) { flush_tables(); }
-    }
-    return changed;
+// kv_fit_select chose the KV's format: may its zone take the layers' blocks? A change, with layers in the pool: true, the caller tries its batch again
+bool llama_moe_cache_kv_push_fork(bool on);   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_kv_push_fork(bool on) {
+    const bool was = g_kv_push;
+    g_kv_push = on;
+    bool in = false;
+    if (g_cache) { for (const auto & ap : g_cache->alias) { in = in || dense_layers_in(ap); } }
+    return on && !was && in;
 }
 
 // The pool of a model without experts (user 2026-12-23): one class of plain blocks no layer owns on every card, so the lend, the KV zone, its growth and its

@@ -2475,14 +2475,9 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
             tier = t2;
         }
     }
-    bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
-    if (kvx_refused_step(false, n_tokens, 0, 0, tier, true) == KVX_STEP_LAYER && llama_moe_cache_dense_make_room_fork(sched.get())) {
-        gf_res_prev_active = nullptr;   // a layer's weights moved
-        // the format in force holds the request now: no lower one, and no further layer (Glimmer 30B on 8 GB lost all 19 layers and went to q4_0 for 2 tokens, 2026-12-23)
-        if (kvx_keeps_format(kv_tier, min_tier, n_tokens, kvx_cap(llama_moe_cache_kv_fit_caps_fork(), kv_tier))) { return kv_tier | 256; }
-        const int32_t r = kv_fit_select(n_tokens, min_tier, note, note_size);
-        return r >= 0 ? r | 256 : r;   // the room changed, the tier maybe not: the caller tries its batch again
-    }
+    // a dense model's layers give their room to a KV in q8_0 or below, or when no format below this one holds the request (user 2026-12-23: "only after dequant to q8 and no space")
+    bool llama_moe_cache_kv_push_fork(bool on);   // llama-moecache-fork.cpp (no header edit)
+    if (llama_moe_cache_kv_push_fork(tier < 0 || kvx_rank(tier) >= kvx_rank(KVX_K8V8)) && tier < 0) { return kv_tier | 256; }
     if (tier < 0) {
         say("kv-fit: %u tokens fit no enabled tier: f16 %zu, q8_0 %zu, k8v4 %zu, k8tq %zu, q4_0 %zu, tq %zu, RAM %zu tokens (list %s; --moe kv-fallback=f16,k8v8,k8v4,k8tq,k4v4,tq)",
             n_tokens, cp.f16, cp.k8v8, cp.k8v4, cp.k8tq, cp.k4v4, cp.tq, cp.ram, list.c_str());
@@ -8518,21 +8513,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         const llama_kv_fit_caps cp = llama_moe_cache_kv_fit_caps_fork();
                         const size_t hold = kvx_cap(cp, kv_tier);
                         if (cp.valid && need <= hold) {
-                            size_t llama_moe_cache_dense_layers_in_fork();   // llama-moecache-fork.cpp (no header edit)
-                            const int next = did_retier ? -1 : kvx_rank(kv_tier) < kvx_rank(KVX_K8V8) ? KVX_K8V8 : KVX_RAM;   // up to q8_0, or below it: the list decides in kv_fit_select
-                            const kvx_step step = kvx_refused_step(true, n_tokens_all, n_ubatch_call, 64, next, llama_moe_cache_dense_layers_in_fork() > 0);
+                            const int next = did_retier ? -1 : KVX_RAM;   // which format: the list decides in kv_fit_select
+                            const kvx_step step = kvx_refused_step(n_tokens_all, n_ubatch_call, 64, next);
                             if (step == KVX_STEP_PASS) {
                                 LLAMA_LOG_WARN("%s: the KV slot refused a pass of %u tokens: passes of %u instead%s\n", __func__, n_ubatch_call,
                                         std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32), lm_groups.empty() ? "" : " (layer-major: the hold was sized for the refused pass)");
                                 n_ubatch_call = std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32);
                                 llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call);   // fork: the KV did not fit (a fact); the features follow the smaller pass
-                                continue;
-                            }
-                            // the format holds it, the slot does not: a dense model sends a layer to RAM and tries again
-                            bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
-                            if (step == KVX_STEP_LAYER && llama_moe_cache_dense_make_room_fork(sched.get())) {
-                                gf_res_prev_active = nullptr;   // a layer's weights moved
-                                llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all);
                                 continue;
                             }
                             if (step != KVX_STEP_FORMAT) {

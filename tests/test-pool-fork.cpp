@@ -2599,7 +2599,7 @@ static void test_gate_view() {
 }
 
 // A request may fail only when nothing is left to free. Random small cards, dense models, drafts and requests run through the rules the engine uses: poolx_draft_area_moved,
-// dense_front_b + dense_layers_fit, kvz_slot_cells, kvx_refused_step, kvx_keeps_format, kvx_select. The formats' estimate may promise up to 40 % too many cells, as it does
+// dense_front_b + dense_layers_fit, kvz_slot_cells, kvx_refused_step, kvx_select. The KV in q8_0 or below takes the layers' blocks as it grows (g_kv_push). The formats' estimate may promise up to 40 % too many cells, as it does
 // when a small round needs more than those measured before. Written after Glimmer 30B on 8 GB found four faults in one request (2026-12-23), each of which this test finds.
 struct sc_pool { size_t draft_c = 0, dec_need = 0, refused_b = 0; };
 struct sc_caps { size_t f16 = 0, k8v8 = 0, k4v4 = 0, ram = 0, k8v4 = 0, k8tq = 0, tq = 0; };
@@ -2625,9 +2625,10 @@ static void test_small_card_never_stuck() {
         int form = KVX_F16;
         const auto edge  = [&](size_t b) { return (b + B - 1) / B * B; };
         const auto real  = [&](int t, size_t k) { return kvz_slot_cells(dense_layers_border(lay, k, pool, B), edge(p.dec_need), rings, row_of(t) + pc[t], pad); };
-        const auto est   = [&]() { sc_caps c; c.f16 = (size_t) (lie * real(KVX_F16, in)); c.k8v8 = (size_t) (lie * real(KVX_K8V8, in)); c.k4v4 = (size_t) (lie * real(KVX_K4V4, in)); return c; };
+        const auto est   = [&]() { sc_caps c; c.f16 = (size_t) (lie * real(KVX_F16, in)); c.k8v8 = (size_t) (lie * real(KVX_K8V8, 0)); c.k4v4 = (size_t) (lie * real(KVX_K4V4, 0)); return c; };
         const auto round = [&](size_t b) { tok = std::max(tok, b); p.dec_need = std::max(p.dec_need, p.draft_c + b); };   // a token's graph is measured behind the draft
-        const auto front = [&](size_t lend) { return dense_front_b(edge(lend) + kvz_read_cells(cells + 1, pad) * pc[form], laid, rings, kvz_read_cells(cells + 1, pad), row_of(form), B); };
+        const auto front_at = [&](size_t lend, size_t n) { return dense_front_b(edge(lend) + kvz_read_cells(n + 1, pad) * pc[form], laid, rings, kvz_read_cells(n + 1, pad), row_of(form), B); };
+        const auto front = [&](size_t lend) { return front_at(lend, cells); };
         const auto back  = [&]() {   // the layers that fit come back
             const size_t k = dense_layers_fit(lay, lay.size(), front(std::max(p.dec_need, p.draft_c)), pool, B);
             if (k <= in) { return; }
@@ -2641,32 +2642,25 @@ static void test_small_card_never_stuck() {
             for (int guard = 0; ; ++guard) {
                 if (guard > 400) { bad = "no end"; return false; }
                 if (real(form, in) >= n) { break; }
+                if (kvx_rank(form) >= kvx_rank(KVX_K8V8) && in > 0) {   // the growing zone takes the last layers' blocks (kv_tail_plan)
+                    const size_t k = dense_layers_fit(lay, in, front_at(p.dec_need, n), pool, B);
+                    if (k == in) { bad = "the KV is refused and pushes no layer out"; return false; }
+                    n_layer += (long) (in - k); in = k;
+                    continue;
+                }
                 const sc_caps e = est();
                 const bool holds = n <= kvx_cap(e, form);
                 const int next = kvx_select(e, allowed, form, -1, n);
-                const kvx_step s = kvx_refused_step(holds, n_call, pass, 64, next, in > 0);
+                const kvx_step s = holds ? kvx_refused_step(n_call, pass, 64, next) : next >= 0 ? KVX_STEP_FORMAT : KVX_STEP_STOP;
                 if (s == KVX_STEP_PASS) { pass = std::max<uint32_t>(64, pass * 3 / 4); continue; }
-                if (s == KVX_STEP_LAYER) {
-                    in--; n_layer++;
-                    if (!holds) { for (;;) {   // kv_fit_select: asks again until a format holds it
-                        if (kvx_keeps_format(form, -1, n, kvx_cap(est(), form))) { break; }
-                        const int t = kvx_select(est(), allowed, form, -1, n);
-                        const kvx_step q = kvx_refused_step(false, n, 0, 0, t, in > 0);
-                        if (q == KVX_STEP_LAYER) { in--; n_layer++; continue; }
-                        if (q == KVX_STEP_FORMAT) { form = t; n_fmt++; }
-                        break;
-                    } }
-                    continue;
-                }
                 if (s == KVX_STEP_FORMAT) { form = next; n_fmt++; continue; }
                 if (n_call > 64) { n_call = pass = 64; continue; }   // the server sends it again in smaller calls
-                if (in > 0) { bad = "stopped with layers still on the card"; }
+                if (in > 0 && next < 0 && form == KVX_F16 && real(form, 0) >= n) { bad = "stopped with layers still on the card"; }
                 for (int t : allowed) { if (kvx_rank(t) >= kvx_rank(form) && real(t, 0) >= n) { bad = "stopped while a KV format still holds the request"; } }
                 n_fail_ok++;
                 return false;
             }
-            if (in < in0 && kvx_rank(form) <= kvx_rank(KVX_K8V8) && real(form, in + 1) >= n) { bad = "a layer left for nothing"; }
-            if (form != fmt0 && kvx_rank(form) > kvx_rank(KVX_K8V8) && in > 0) { bad = "a KV below q8_0 while layers could still leave"; }
+            if (in < in0 && kvx_rank(form) <= kvx_rank(KVX_K8V8) && dense_layers_border(lay, in + 1, pool, B) >= front_at(p.dec_need, n) + 2 * B) { bad = "a layer left for nothing"; }
             if (form != fmt0 && kvx_rank(form) > kvx_rank(KVX_K8V8) && real(KVX_K8V8, 0) >= n) { bad = "a KV below q8_0 where q8_0 holds the request"; }
             cells = n; n_served++;
             return true;
