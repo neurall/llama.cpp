@@ -3088,6 +3088,9 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
             LLAMA_LOG_WARN("%s: this MTP file has no %s: the draft reads its target's\n", __func__, tn.str().c_str());
             return nullptr;
         }
+        if (nf.trunk != 0) {   // e.g. ERNIE 5.5 heads with nextn.feature_proj: another kind of drafter
+            throw std::runtime_error(format("this file has no main layers, and its draft layer is of a kind that is not supported here (no blk.%d.nextn.eh_proj)", (int) hparams.n_layer()));
+        }
     }
     const buft_list_t * buft_list_layer = nullptr;
     if (tn.bid != -1) {
