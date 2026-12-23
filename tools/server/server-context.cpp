@@ -2597,34 +2597,46 @@ private:
 
     // call only when the task is sure to launch on the slot
     // fork: a model without the expert pool starts with a small context; a longer request (prompt + answer) makes it grow, on the cards, else in RAM.
-    // The cached prompts go through the prompt cache. False: other slots are busy, try again when they are done. No growth possible: the prompt is cut as before.
+    // The text in the KV is kept. False: other slots are busy, try again when they are done. No growth possible: the prompt is cut as before.
     bool ctx_grow_for(const server_task & task) {
-        if (params_base.ctx_old > 0 || params_base.kv_unified_per_slot > 0 || params_base.ctx_shift || !llama_get_memory(ctx_tgt)) { return true; }
         const int64_t n_gen = task.params.n_predict > 0 ? task.params.n_predict : CTX_GROW_ANSWER_FORK;
         const int64_t n_min = task.params.n_predict > 0 ? n_gen : (int64_t) llama_moe_live_get("def_out_len");
-        uint32_t cap = llama_model_n_ctx_train(model_tgt);
-        if (params_base.ctx_cap > 0) { cap = std::min(cap, params_base.ctx_cap); }
-        const auto steps = ctx_grow_steps_fork(n_ctx_slot(), (uint64_t) task.tokens.size() + n_gen + 1, cap, (uint64_t) task.tokens.size() + n_min + 1);
+        const auto steps = ctx_grow_steps((uint64_t) task.tokens.size() + n_gen + 1, (uint64_t) task.tokens.size() + n_min + 1);
         if (steps.empty()) { return true; }
-        llama_tuning_info ti;
-        llama_get_tuning_info(ctx_tgt, &ti);
-        if (ti.kvt_n > 0 || ti.moe_active) { return true; }   // the pool grows its KV by itself
-        static const bool on = !llama_moe_get_opt("ctx-grow") || atoi(llama_moe_get_opt("ctx-grow")) != 0;   // --moe ctx-grow=0: a fixed context
-        if (!on) {
-            if ((uint64_t) task.tokens.size() + n_min + 1 > (uint64_t) n_ctx_slot()) {
-                SRV_WRN("the request needs %u tokens, the context holds %d: start the server with -c %u\n", steps.back(), n_ctx_slot(), steps.back());
-            }
-            return true;
-        }
         for (const auto & slot : slots) {
             if (slot.is_processing()) { return false; }
         }
-        for (auto & slot : slots) {
-            if (prompt_cache) { slot.prompt_save(*prompt_cache); }
-            slot.prompt_clear();
-        }
+        ctx_grow(steps, (uint64_t) task.tokens.size() + n_min + 1 > (uint64_t) n_ctx_slot());   // the wish for a longer answer alone never moves the KV to RAM
+        ctx_grow_full = 0;   // a new request may find room again
+        return true;
+    }
+
+    // fork: an answer that comes near the end of the context makes it grow between two rounds, instead of being cut
+    int32_t ctx_grow_full = 0;   // the context size at which an answer found no room to grow (not tried again for every token)
+    void ctx_grow_answer(const server_slot & slot) {
+        const int32_t n = slot.prompt.n_tokens(), left = slot.n_remaining();
+        if (n + CTX_GROW_NEAR_FORK < slot.n_ctx || ctx_grow_full == slot.n_ctx) { return; }
+        const auto steps = ctx_grow_steps((uint64_t) n + (left >= 0 ? left : CTX_GROW_ANSWER_FORK) + 1, (uint64_t) n + 2 * CTX_GROW_NEAR_FORK);
+        if (!steps.empty() && !ctx_grow(steps, true)) { ctx_grow_full = slot.n_ctx; }
+    }
+
+    // the sizes to try; empty: nothing to grow, or the context is not ours to grow
+    std::vector<uint32_t> ctx_grow_steps(uint64_t n_need, uint64_t n_least) {
+        static const bool on = !llama_moe_get_opt("ctx-grow") || atoi(llama_moe_get_opt("ctx-grow")) != 0;   // --moe ctx-grow=0: a fixed context
+        if (!on || params_base.fork_off || params_base.ctx_old > 0 || params_base.kv_unified_per_slot > 0 || params_base.ctx_shift || !llama_get_memory(ctx_tgt)) { return {}; }
+        uint32_t cap = llama_model_n_ctx_train(model_tgt);
+        if (params_base.ctx_cap > 0) { cap = std::min(cap, params_base.ctx_cap); }
+        auto steps = ctx_grow_steps_fork(n_ctx_slot(), n_need, cap, n_least);
+        if (steps.empty()) { return steps; }
+        llama_tuning_info ti;
+        llama_get_tuning_info(ctx_tgt, &ti);
+        if (ti.kvt_n > 0 || ti.moe_active) { steps.clear(); }   // the pool grows its KV by itself
+        return steps;
+    }
+
+    // must: the KV may go to RAM when the cards have no room
+    bool ctx_grow(const std::vector<uint32_t> & steps, bool must) {
         bool ok = false;
-        const bool must = (uint64_t) task.tokens.size() + n_min + 1 > (uint64_t) n_ctx_slot();   // the wish for a longer answer alone never moves the KV to RAM
         for (const bool host : { false, true }) {
             if (host && !must) { break; }
             for (const uint32_t n : steps) {
@@ -2637,7 +2649,7 @@ private:
         n_ctx = llama_n_ctx(ctx_tgt);
         for (auto & slot : slots) { slot.n_ctx = n_ctx_slot(); }
         if (prompt_cache) { prompt_cache->limit_tokens = n_ctx; }
-        return true;
+        return ok;
     }
 
     void update_prompt_cache(server_slot & slot, const server_task & task) {
@@ -4861,6 +4873,7 @@ private:
                 // TTS and realtime conversation slots drive their own decode loop, never enter the shared batch
                 return;
             }
+            if (slot.state == SLOT_STATE_GENERATING) { ctx_grow_answer(slot); }
             if (slot.state == SLOT_STATE_GENERATING && slot.prompt.n_tokens() + 1 >= slot.n_ctx) {
                 if (!params_base.ctx_shift) {
                     // this check is redundant (for good)
