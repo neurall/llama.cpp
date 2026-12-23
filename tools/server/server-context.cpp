@@ -1711,6 +1711,7 @@ private:
         const bool is_resume = sleeping;
 
         { void common_spec_auto_pick_fork(common_params &); if (!is_resume) { common_spec_auto_pick_fork(params); } }   // fork: drafts beside the model, measured pick
+        { void common_spec_lost_skip_fork(common_params &); if (!is_resume) { common_spec_lost_skip_fork(params); } }   // fork: common/common.cpp
         common_spec_auto(params); // may skip drafting where it would be slower
         { void common_spec_copies_fork(common_params &); if (!is_resume) { common_spec_copies_fork(params); } }
         {   // the draft's own section for its hot map (src/llama-context.cpp draft_exps_split): its file, whatever model it drafts for
@@ -4361,6 +4362,7 @@ private:
         if (no_room) { SRV_WRN("%s", "DECISION draft_unload: the pool has no room for the draft's weights: unloaded, the answers run without it\n"); }
         else SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
                 w.cost[1] / w.cw[1] / 1e3, price, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
+        if (!no_room) { void common_spec_lost_record_fork(const common_params &, double); common_spec_lost_record_fork(params_base, w.on_tok); }
         const int64_t t0 = ggml_time_us();
         llama_synchronize(ctx_tgt);
         llama_synchronize(ctx_dft);

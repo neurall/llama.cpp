@@ -118,6 +118,19 @@ int main() {
         CHECK(v.step("ngram-mod", 987));
         CHECK(v.done(1023) == "off 0-986, ngram-mod 987-1023");
     }
+    {   // a draft that was unloaded because it did not pay: stored, and left out of the next starts (Glimmer + DFlash at 100 W, 2026-12-23: loaded and unloaded at every start)
+        spec_auto_lost l;
+        CHECK(!spec_auto_lost_out(l, 5));                       // never lost
+        l = spec_auto_lost_add(l, 100, 5);
+        CHECK(!spec_auto_lost_out(l, 5));                       // 100 tokens say little
+        l = spec_auto_lost_parse(spec_auto_lost_str(l).c_str());
+        CHECK(l.n == 1 && l.tok == 100 && l.build == 5);
+        CHECK(spec_auto_lost_out(spec_auto_lost_add(l, 20, 5), 5));    // a second loss does
+        CHECK(spec_auto_lost_out(spec_auto_lost_add({}, 256, 5), 5));  // so does one long one
+        CHECK(!spec_auto_lost_out(spec_auto_lost_add({}, 256, 5), 6)); // another build measures again
+        CHECK(spec_auto_lost_add(spec_auto_lost_add({}, 256, 5), 10, 6).n == 1);
+        CHECK(!spec_auto_lost_out(spec_auto_lost_parse("rubbish"), 0) && !spec_auto_lost_out(spec_auto_lost_parse(""), 0));
+    }
     if (g_fail == 0) { printf("test-spec-auto-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
 }
