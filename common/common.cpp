@@ -1648,47 +1648,6 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
     return m;
 }
 
-// the verdict on a draft that was unloaded (spec_auto_lost): [spec-auto <target>] <draft>.<GPUs>.lost. --moe draft-unload=0 ignores it
-static bool spec_is_copy(common_speculative_type t) {
-    return t == COMMON_SPECULATIVE_TYPE_NONE || t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
-           t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
-}
-static std::pair<std::string, std::string> spec_lost_key(const common_params & params, const std::string & name) {
-    const char * sim = llama_moe_get_opt("sim-vram");   // a test with less VRAM is another card
-    return { "spec-auto " + std::filesystem::path(params.model.path).filename().string(), name + "." + common_spec_state_key(params).second.substr(6) + (sim ? std::string(".") + sim : "") + ".lost" };
-}
-static std::string spec_draft_name(const common_params & params) {
-    const auto & p = params.speculative.draft.mparams.path;
-    return p.empty() ? "mtp" : std::filesystem::path(p).filename().string();
-}
-static bool spec_lost_out(const common_params & params, const std::string & name) {
-    const char * o = llama_moe_get_opt("draft-unload");
-    if (o && atoi(o) == 0) { return false; }
-    const auto k = spec_lost_key(params, name);
-    char b[64] = {0};
-    return llama_state_get(k.first.c_str(), k.second.c_str(), b, sizeof b) && spec_auto_lost_out(spec_auto_lost_parse(b), llama_build_number());
-}
-void common_spec_lost_record_fork(const common_params & params, double tok) {
-    const auto k = spec_lost_key(params, spec_draft_name(params));
-    char b[64] = {0};
-    const bool have = llama_state_get(k.first.c_str(), k.second.c_str(), b, sizeof b);
-    const spec_auto_lost r = spec_auto_lost_add(have ? spec_auto_lost_parse(b) : spec_auto_lost{}, tok, llama_build_number());
-    llama_state_set(k.first.c_str(), k.second.c_str(), spec_auto_lost_str(r).c_str());
-    LOG_WRN("DECISION draft_lost: %s did not pay over %.0f tokens on these cards (%d times): %s\n", spec_draft_name(params).c_str(), r.tok, r.n,
-            spec_auto_lost_out(r, r.build) ? "the next starts of this build leave it out (--moe draft-unload=0 brings it back)" : "too few to say, the next start measures it once more");
-}
-// a draft asked for by name (-md, --spec-type) that lost before on these cards: not loaded, copies of the text go on alone
-void common_spec_lost_skip_fork(common_params & params) {
-    auto & ts = params.speculative.types;
-    if (params.model.path.empty() || std::all_of(ts.begin(), ts.end(), spec_is_copy)) { return; }
-    const std::string name = spec_draft_name(params);
-    if (!spec_lost_out(params, name)) { return; }
-    ts.erase(std::remove_if(ts.begin(), ts.end(), [](auto t) { return !spec_is_copy(t); }), ts.end());
-    if (ts.empty()) { ts = { COMMON_SPECULATIVE_TYPE_NONE }; }
-    params.speculative.draft.mparams = {};
-    LOG_WRN("DECISION draft_lost: %s was slower than no draft on these cards with this build: not loaded, its VRAM stays with the model (--moe draft-unload=0 loads it)\n", name.c_str());
-}
-
 void common_spec_auto_pick_fork(common_params & params) {
     // on by default, behind the KV room check (spec_auto_room_ok): the start without a draft runs first and records the KV capacity it measured; a draft
     // runs only when its weights leave that capacity, capped at the model's context, unchanged (bug-log 31: W10 8 GB Qwen3.8, the 1.8 GiB MTP head left
@@ -1751,7 +1710,6 @@ void common_spec_auto_pick_fork(common_params & params) {
     {
         std::vector<std::string> n2, p2; std::vector<std::vector<common_speculative_type>> t2; std::vector<spec_auto_rec> r2;
         for (size_t i = 0; i < names.size(); ++i) {
-            if (i > 0 && spec_lost_out(params, names[i])) { room += (room.empty() ? "" : "; ") + names[i] + ": out, it lost on these cards"; continue; }
             const bool ok = i == 0 || spec_auto_room_ok(none_cap, dbytes[i], tgt.n_ctx_train);
             if (i > 0) {
                 char x[200];

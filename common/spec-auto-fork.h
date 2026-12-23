@@ -53,25 +53,6 @@ static inline spec_auto_rec spec_auto_rec_add(spec_auto_rec r, double ms_tok) {
     return r;
 }
 
-// a draft that was unloaded because it did not pay stays out of the next starts on the same cards (user 2026-12-23: "store in ini as not worth on this hw so each
-// req is not punished by draft load unload and moe flush"). One verdict over 256 or more tokens the draft had its chance at (copied ones not counted) is enough, a
-// shorter one needs a second. Another build measures again: it may be faster with the draft
-struct spec_auto_lost { int n = 0; double tok = 0; int build = 0; };
-static inline spec_auto_lost spec_auto_lost_parse(const char * s) {
-    spec_auto_lost r;
-    if (!s || sscanf(s, "%d %lf %d", &r.n, &r.tok, &r.build) != 3) { return {}; }
-    return r;
-}
-static inline spec_auto_lost spec_auto_lost_add(spec_auto_lost r, double tok, int build) {
-    if (r.build != build) { r = {}; r.build = build; }
-    r.n++; r.tok += tok;
-    return r;
-}
-static inline std::string spec_auto_lost_str(const spec_auto_lost & r) {
-    char b[64]; snprintf(b, sizeof b, "%d %.0f %d", r.n, r.tok, r.build); return b;
-}
-static inline bool spec_auto_lost_out(const spec_auto_lost & r, int build) { return r.n > 0 && r.build == build && (r.tok >= 256.0 || r.n >= 2); }
-
 // the pick: index into names. recs[i]: the record of names[i] (n == 0: never measured). free[i]: names[i] adds no bytes (the target's own MTP layers).
 // A free draft never measured is picked before an unmeasured "none" (names[0]): its start drafts per request (spec_req_*), the first request runs without
 // it and is recorded as none, the second with it. Was: none first, so a first start never drafted (W10 Qwen4 harness 2026-12-18: two requests 57.3 o/s
