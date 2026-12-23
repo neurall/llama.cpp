@@ -1860,9 +1860,9 @@ void common_spec_auto(common_params & params) {
         const double d  = (double) common_model_file_size(dft.mparams.path);
         const double de = (double) common_model_expert_bytes(dft.mparams.path);
         const char * sc = llama_moe_get_opt("draft-start-check");
-        const int    r  = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min, sc && atoi(sc) == 0 ? 1.0 : 0.5);
+        const int    r  = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min, sc && atoi(sc) == 0 ? 1.0 : 0.35);
         if (r != SPEC_DRAFT_CARD) {
-            const std::string why = string_format("draft '%s' (%.1f GiB, experts %.1f GiB) does not fit, or leaves the experts under half of their room, beside the target (%.1f GiB of non-expert weights, KV and "
+            const std::string why = string_format("draft '%s' (%.1f GiB, experts %.1f GiB) does not fit, or takes over 35%% of the experts' room, beside the target (%.1f GiB of non-expert weights, KV and "
                     "compute) and one expert layer's ring (%.2f GiB) in the free VRAM %.1f GiB", dft.mparams.path.c_str(), d / 1073741824.0, de / 1073741824.0,
                     g_place_cache_need / 1073741824.0, g_place_ring_min / 1073741824.0, g_place_vram_free / 1073741824.0);
             if (r == SPEC_DRAFT_EXPS_RAM) {

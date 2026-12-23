@@ -19,7 +19,8 @@ enum { SPEC_DRAFT_DROP = 0, SPEC_DRAFT_EXPS_RAM = 1, SPEC_DRAFT_CARD = 2 };
 // most: the largest share of the room left for the target's experts a draft may take (user 2026-12-23: "prevent load and test in obvious not worth" cases). At 70%
 // accepted a round of 2, 3, 4 rows gives 1.70, 2.19, 2.53 tokens and misses at least 1.60, 2.14, 2.61 times the experts of one row (four recorded routings), so a
 // draft wins next to nothing on experts that are not on a card, and it takes their room. Past starts: over half of it lost or found no room (GLM 5.3 on two 8 GB
-// cards, NemoChonk Nano on the 8 GB laptop, NemoChonk Flash on one card), under half is loaded and tested. 1: no such limit (--moe draft-start-check=0)
+// cards, NemoChonk Nano on the 8 GB laptop, NemoChonk Flash on one card), and so did 40% (Nano on one 8 GB card); the largest share that won was 33%. Close is not
+// loaded (user 2026-12-23), so the line is 35%; under it the start check decides. 1: no such limit (--moe draft-start-check=0)
 inline int common_spec_draft_room_fork(double draft_bytes, double draft_expert_bytes, double cache_need, double vram_free, double ring_min, double most = 1.0) {
     if (cache_need <= 0 || vram_free <= 0) { return SPEC_DRAFT_CARD; }
     const double room = most * (vram_free - cache_need);

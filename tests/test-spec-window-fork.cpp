@@ -469,7 +469,7 @@ int main() {
         assert(!spec_start_pays_fork(92.5, glimmer, 2));
         assert(!spec_start_pays_fork(177.3, ergo, 1));
         assert(spec_start_pays_fork(100.1, glm24, 3));
-        assert(spec_start_pays_fork(98.0, glm8, 3));
+        assert(!spec_start_pays_fork(98.0, glm8, 3));   // 8.1 o/s with it, 8.7 without
         assert(spec_start_pays_fork(132.6, ds4, 3));
         assert(!spec_start_pays_fork(100.0, none, 1));
         // Qwen3-Next 80B + MTP, 280 W: 171 o/s without the draft, 117 with it: every rejected draft costs a second decode
@@ -478,10 +478,13 @@ int main() {
         // MiMo V2.6 Flash + MTP: its rounds in the answer, 64% accepted: 53.0 o/s against 52.4
         const double mimo[] = { 33.8, 42.3 };
         assert(!spec_start_pays_fork(18.7, mimo, 2, 0.64));
+        const double close[] = { 34.6, 42.0, 57.9 }; assert(!spec_start_pays_fork(20.3, close, 3, 0.76));   // its start check: a close one goes
+        const double q3now[] = { 18.1, 11.0, 14.2 }; assert(spec_start_pays_fork(6.0, q3now, 3));
         // drafts that won keep winning at 60%: NemoChonk Nano 1.33x, DeepSeek V4.1 Flash 1.18x
         const double nano[] = { 19.0, 17.2, 24.9 }, ds41[] = { 32.0, 39.5, 63.3 };
         assert(spec_start_pays_fork(10.9, nano, 3, 0.6) && spec_start_pays_fork(22.5, ds41, 3, 0.6));
-        assert(std::fabs(spec_start_accept_fork(0, 0) - 0.8) < 1e-9 && spec_start_accept_fork(3, 15) < 0.5 && spec_start_accept_fork(15, 15) > 0.9);
+        assert(spec_start_accept_fork(0, 0) == 0.7 && spec_start_accept_fork(3, 15) < 0.25 && spec_start_accept_fork(6, 15) == 0.7 && spec_start_accept_fork(15, 15) == 0.7);
+        const double nano2[] = { 26.0, 18.0, 22.0 }; assert(spec_start_pays_fork(11.0, nano2, 3, spec_start_accept_fork(6, 15)) && !spec_start_pays_fork(11.0, nano2, 3, spec_start_accept_fork(4, 15)));
     }
     {   // a rejected draft on a state that cannot be cut back: a round boundary without a token, then the accepted part again. One round, both decodes
         spec_window_fork w; w.begin(); int64_t now = 1000; int n_gen = 1;

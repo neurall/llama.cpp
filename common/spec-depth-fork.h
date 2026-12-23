@@ -277,20 +277,24 @@ struct spec_depth_fork {
 // The first round of a size captures its graph: not measured. A size with no measured time: its cost from the measured ones (the line through the two
 // nearest, never below the next smaller), and while fewer than two are measured the smallest unmeasured size within the proposal is tried.
 // does a model draft pay, by round times measured at the server's start (user 2026-12-23: decided once, before request 1)?
-// base: a 1-row round without the draft in VRAM; t[i]: a round of i + 2 rows with the draft's own calls. It has to win 3%
+// base: a 1-row round without the draft in VRAM; t[i]: a round of i + 2 rows with the draft's own calls. It has to win 8% at no more than 70% accepted: a close one
+// goes (user 2026-12-23: "if it is close then rather not load", "assume 70"), its prompts cost more than its answers win (MiMo V2.6 Flash: answers +1 to 4%,
+// prompts -7 to 11%). Not more than 8%: Qwen3-Next 80B came out at 9% on one start and wins 25% in the answers
 // q: the share of drafts accepted. replay: the state cannot be cut back, a round with a rejected draft decodes twice
 static inline bool spec_start_pays_fork(double base, const double * t, int n, double q = 0.8, bool replay = false) {
     double tok = 1.0, p = 1.0;
+    q = std::min(q, 0.7);
     for (int i = 0; i < n; ++i) {
         p *= q;
         tok += p;
         const double c = t[i] * (replay ? 2.0 - p : 1.0);
-        if (t[i] > 0.0 && c / tok * 1.03 < base) { return true; }
+        if (t[i] > 0.0 && c / tok * 1.08 < base) { return true; }
     }
     return false;
 }
-// the share accepted, from the few drafts checked at the start: 80% stands in as 8 of them, so one unlucky draft decides nothing
-static inline double spec_start_accept_fork(int held, int n) { return (0.8 * 8 + held) / (8.0 + n); }
+// the share accepted: 70% (user 2026-12-23: "assume 70"; the answers of 2026-12-23 took 64 to 73%). The few drafts checked at the start say little: Nano had 6 of 15
+// right there and 70 to 73% in its answers, which it won by 32%. Only when under a third of them held does their own share count: such a draft does not fit its target
+static inline double spec_start_accept_fork(int held, int n) { return n > 0 && 3 * held < n ? (double) held / n : 0.7; }
 
 // --prefer input | output on the model draft (user 2026-12-23: lost prompt speed is expensive). draft_us: what the draft's own passes added to the prompts so far,
 // all_us: what the prompts took with them. input: a draft that slows the prompts by over 10% goes and the copies stay, whatever its answers gain; one that costs
