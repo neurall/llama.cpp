@@ -1503,6 +1503,7 @@ static void lm_carry_unpin_fork(const llama_context * ctx);   // below: the carr
 
 static void draft_exps_save(const llama_model & draft);
 llama_context::~llama_context() {
+    layer_inp_slots_empty();   // no copy may still run into the pinned slots
     { std::lock_guard<std::mutex> lk(lm_buf_mtx); lm_bufs.erase(this); }
     lm_carry_unpin_fork(this);
     llama_tokheat_dump_fork();   // --moe tokheat=DIR: whatever the last request left
@@ -4079,6 +4080,7 @@ const int32_t * llama_context::get_mtp_dsa_selection(size_t * size) {
 }
 
 float * llama_context::get_embeddings_layer_inp(uint32_t lid) {
+    layer_inp_slots_empty();
     output_reorder();
 
     GGML_ASSERT(lid < embd_layer_inp.size() && embd_layer_inp[lid].has_data());
@@ -9314,7 +9316,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
 
         // [TAG_EXTRACT_TARGET_EMBEDDINGS]
-        bool extract_all_idxs = extract_layer_inputs(res, n_tokens_prev, ubatch.n_tokens);
+        // fork: a pass without a row the draft reads leaves its layer inputs on the card (llama_layer_inp_pass_read_fork); its index rows are kept as before
+        if (n_tokens_prev == 0 && cparams.embeddings_layer_inp_last > 0) {
+            layer_inp_one_seq = true;
+            for (const auto & t : batch_inp.tokens) {
+                if (t.seq_ids.size() != 1 || *t.seq_ids.begin() != *batch_inp.tokens[0].seq_ids.begin()) { layer_inp_one_seq = false; break; }
+            }
+        }
+        bool extract_all_idxs = llama_layer_inp_pass_read_fork(layer_inp_one_seq, n_tokens_prev, ubatch.n_tokens, n_tokens_all, cparams.embeddings_layer_inp_last)
+            ? extract_layer_inputs(res, n_tokens_prev, ubatch.n_tokens) : !cparams.embeddings_layer_inp_dev;
 
         // extract nextn embeddings before
         // only meaningful in LLAMA_POOLING_TYPE_NONE (per-token); other pooling modes are ignored.
@@ -9701,6 +9711,7 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     const bool   layer_inp_lazy   = cparams.embeddings_layer_inp_last > 0 && embd_layer_inp_float_count > 0;
     const size_t layer_inp_pinned = layer_inp_lazy ? 0 : embd_layer_inp_float_count;
     if (layer_inp_lazy && embd_layer_inp_lazy_n < embd_layer_inp_float_count) {
+        layer_inp_slots_empty();   // the slots point into the buffer that goes
         // the RAM pool's account holds it (bug-log 63, one rule with the state rows: lm_host_ask_fork): the pool gives the touched rows' bytes first,
         // the lent mark keeps the whole mapping inside the account; untouched pages are never committed (Linux overcommit, Windows lazy commit)
         const size_t touched = llama_layer_inp_touched_floats_fork(embd_layer_inp_float_count, (uint32_t) n_batch, cparams.n_ubatch,
@@ -9836,10 +9847,61 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     return n_outputs_max;
 }
 
+void llama_context::layer_inp_slots_empty() {
+    layer_inp_slots.empty_all([&](size_t i) { for (auto & e : layer_inp_slot_ev[i]) { ggml_backend_event_synchronize(e.second.get()); } });
+}
+
 bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t token_offset, size_t n_tokens) {
     bool extracted = false;
     if (cparams.embeddings_layer_inp_dev) {
         return extracted;
+    }
+    // fork: the pipeline's passes overlap only if no copy waits for its pass (llama_layer_inp_slots_fork)
+    float * slot = nullptr;
+    size_t  slot_used = 0, slot_i = 0;
+    if (cparams.pipeline_parallel && cparams.embeddings_layer_inp_last > 0) {
+        size_t need = 0;
+        bool   events = true;
+        for (uint32_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
+            ggml_tensor * t = cparams.embeddings_layer_inp[il] ? res->get_layer_inp((int) il) : nullptr;
+            if (t) {
+                need += ggml_nbytes(t);
+                ggml_backend_dev_props props;
+                ggml_backend_dev_get_props(ggml_backend_get_device(ggml_backend_sched_get_tensor_backend(sched.get(), t)), &props);
+                events = events && props.caps.events;
+            }
+        }
+        const size_t n_slots = (size_t) std::max(2, ggml_backend_sched_get_n_copies(sched.get()));
+        if (events && need > 0 && (layer_inp_slot_buf.size() != n_slots || ggml_backend_buffer_get_size(layer_inp_slot_buf[0].get()) < need)) {
+            layer_inp_slots_empty();
+            layer_inp_slot_buf.clear();
+            layer_inp_slot_ev.clear();
+            layer_inp_slots = {};
+            // room for the pipeline's usual pass at once: the warm-up pass of a few rows makes the slots, not the first prompt
+            const size_t bytes = std::max(need, need / n_tokens * std::min<size_t>(512, cparams.n_ubatch));
+            ggml_backend_dev_t od = model.dev_output();
+            ggml_backend_buffer_type_t hb = od ? ggml_backend_dev_host_buffer_type(od) : nullptr;
+            for (size_t i = 0; hb && i < n_slots; ++i) {
+                if (cparams.moe_cache) { lm_host_ask_fork(bytes, "layer input slots", sched.get()); } else { ggml_pheap_lent_fork(true); }
+                ggml_backend_buffer_ptr b(ggml_backend_buft_alloc_buffer(hb, bytes));
+                ggml_pheap_lent_fork(false);
+                if (!b) { break; }
+                layer_inp_slot_buf.push_back(std::move(b));
+            }
+            if (layer_inp_slot_buf.size() == n_slots) {
+                layer_inp_slots.slot.resize(n_slots);
+                layer_inp_slot_ev.resize(n_slots);
+                LLAMA_LOG_WARN("%s: the draft's rows leave each pipeline pass through %zu pinned slots of %.1f MiB: no pass waits for the one before\n", __func__, n_slots, bytes / 1048576.0);
+            } else {
+                static bool said = false;
+                if (!said) { said = true; LLAMA_LOG_WARN("%s: no pinned memory for the draft's rows (%zu slots of %.1f MiB): the pipeline's passes run one after the other\n", __func__, n_slots, bytes / 1048576.0); }
+                layer_inp_slot_buf.clear();
+            }
+        }
+        if (events && need > 0 && !layer_inp_slots.slot.empty()) {
+            slot_i = layer_inp_slots.take([&](size_t i) { for (auto & e : layer_inp_slot_ev[i]) { ggml_backend_event_synchronize(e.second.get()); } });
+            slot   = (float *) ggml_backend_buffer_get_base(layer_inp_slot_buf[slot_i].get());
+        }
     }
     for (uint32_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
         if (!cparams.embeddings_layer_inp[il]) {
@@ -9867,9 +9929,18 @@ bool llama_context::extract_layer_inputs(const llm_graph_result * res, size_t to
         ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched.get(), t);
         GGML_ASSERT(backend != nullptr);
         // Tensor-split backends require a zero source offset.
-        ggml_backend_tensor_get_async(backend, t, embd_layer_inp[il].data + dst_offset, 0, nbytes);
+        if (slot) {
+            ggml_backend_tensor_get_async(backend, t, slot + slot_used, 0, nbytes);
+            layer_inp_slots.slot[slot_i].push_back({ slot + slot_used, embd_layer_inp[il].data + dst_offset, nfloats });
+            slot_used += nfloats;
+            auto & ev = layer_inp_slot_ev[slot_i][backend];
+            if (!ev) { ev.reset(ggml_backend_event_new(ggml_backend_get_device(backend))); }
+        } else {
+            ggml_backend_tensor_get_async(backend, t, embd_layer_inp[il].data + dst_offset, 0, nbytes);
+        }
         extracted = true;
     }
+    if (slot) { for (auto & e : layer_inp_slot_ev[slot_i]) { ggml_backend_event_record(e.second.get(), e.first); } }
     return extracted;
 }
 

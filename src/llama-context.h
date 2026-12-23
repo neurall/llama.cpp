@@ -1,5 +1,6 @@
 #pragma once
 
+#include "llama-layerinp-fork.h"
 #include "llama.h"
 #include "llama-fork.h"   // fork API
 #include "llama-ext.h"
@@ -444,6 +445,12 @@ private:
     // takes RAM only once a row is written to it (the last rows of each ubatch)
     std::unique_ptr<float[]> embd_layer_inp_lazy;
     size_t                   embd_layer_inp_lazy_n = 0;
+    // fork: pinned slots a pipeline pass's layer inputs go through on their way there (llama_layer_inp_slots_fork)
+    llama_layer_inp_slots_fork           layer_inp_slots;
+    std::vector<ggml_backend_buffer_ptr> layer_inp_slot_buf;
+    std::vector<std::map<ggml_backend_t, ggml_backend_event_ptr>> layer_inp_slot_ev;
+    void layer_inp_slots_empty();
+    bool layer_inp_one_seq = false;   // the running call's tokens all belong to one sequence
     std::vector<int32_t> embd_batch_idxs; // extracted index -> original batch index
 
     struct sampling_info {
