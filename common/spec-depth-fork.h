@@ -276,6 +276,18 @@ struct spec_depth_fork {
 // proposal. Before, the depth tuner above (made for an MTP head, where a change rebuilt the graph) held lookup drafts at 1-2 tokens.
 // The first round of a size captures its graph: not measured. A size with no measured time: its cost from the measured ones (the line through the two
 // nearest, never below the next smaller), and while fewer than two are measured the smallest unmeasured size within the proposal is tried.
+// does a model draft pay, by round times measured at the server's start (user 2026-12-23: decided once, before request 1, with 80% of the drafts assumed accepted)?
+// base: a 1-row round without the draft in VRAM; t[i]: a round of i + 2 rows with the draft's own calls. It has to win 3%
+static inline bool spec_start_pays_fork(double base, const double * t, int n) {
+    double tok = 1.0, p = 1.0;
+    for (int i = 0; i < n; ++i) {
+        p *= 0.8;
+        tok += p;
+        if (t[i] > 0.0 && t[i] / tok * 1.03 < base) { return true; }
+    }
+    return false;
+}
+
 struct spec_window_fork {
     static constexpr int    T_MAX = 17;   // rows of a window at most: a copy of 16 tokens and the token before it (GGML_BELL_WIDE_TOK)
     static constexpr double DECAY = spec_depth_fork::DECAY;

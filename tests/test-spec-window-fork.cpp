@@ -454,5 +454,14 @@ int main() {
             spec_window_fork f = e; f.own1 = 20000.0 * f.cw[1]; assert(f.pays() != 1 && std::fabs(f.base_us(0.0) - (f.cost[1] / f.cw[1] - 20000.0)) < 1.0);
         }
     }
+    {   // the draft's verdict at the start: measured cells (ms), 2026-12-23
+        const double glimmer[] = { 170.2, 222.5 }, ergo[] = { 420.1 }, glm24[] = { 150.0, 187.9, 227.4 }, glm8[] = { 170.6, 234.0, 288.1 }, ds4[] = { 199.5, 231.0, 266.8 }, none[] = { 0.0 };
+        assert(!spec_start_pays_fork(92.5, glimmer, 2));
+        assert(!spec_start_pays_fork(177.3, ergo, 1));
+        assert(spec_start_pays_fork(100.1, glm24, 3));
+        assert(spec_start_pays_fork(98.0, glm8, 3));
+        assert(spec_start_pays_fork(132.6, ds4, 3));
+        assert(!spec_start_pays_fork(100.0, none, 1));
+    }
     return 0;
 }

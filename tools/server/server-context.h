@@ -83,6 +83,9 @@ struct server_context {
     // not thread-safe, should only be used from the main thread
     llama_context * get_llama_context() const;
 
+    // fork: measures the model draft once, before the server is ready, and unloads it when it does not pay
+    void spec_start_check_fork();
+
     // get a new response reader, used by CLI application
     server_response_reader get_response_reader();
 

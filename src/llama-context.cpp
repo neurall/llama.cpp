@@ -5567,6 +5567,25 @@ LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_
                 llama_moe_request_pass_fork(n_left, n_total, (int32_t) up));
     }
 }
+// the server's start measures the target without its draft (server-context.cpp spec_start_check_fork): the weights leave the pool as for a prompt, the draft's next
+// call brings them back. false: they stay (not in the pool, or no copy to bring them back from)
+LLAMA_API bool llama_draft_out_fork(llama_context * tgt) {
+    if (!tgt || g_pool_front_owner != tgt || g_draft_w.empty()) { return false; }
+    for (const auto & [dev, dw] : g_draft_w) { if (dw.W && (!dw.img || dw.out)) { return false; } }
+    {
+        std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
+        for (llama_context * o : g_live_ctx) { if (o == tgt || o->get_cparams().ctx_other == tgt) { o->synchronize(); } }
+    }
+    for (auto & [dev, dw] : g_draft_w) {
+        if (dw.W == 0) { continue; }
+        dw.area = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
+        llama_moe_cache_draft_area_set_fork(dev, dw.at, nullptr);
+        dw.out = true;
+        std::lock_guard<std::mutex> lk(g_draft_need_mtx);
+        g_pool_front[dev] = dw.at;
+    }
+    return true;
+}
 // the draft is about to run: its weights back to where they were. false: the pool has no room for them, the draft must not run
 static bool draft_restore_fork(llama_context * tgt) {
     bool out = false;

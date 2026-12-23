@@ -4361,6 +4361,92 @@ private:
         if (no_room) { SRV_WRN("%s", "DECISION draft_unload: the pool has no room for the draft's weights: unloaded, the answers run without it\n"); }
         else SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
                 w.cost[1] / w.cw[1] / 1e3, price, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
+        spec_drop_fork();
+    }
+    // The model draft against no draft, once at every start (user 2026-12-23: "in preheat once on server start", so no request pays for the choice; not stored, the
+    // hardware changes). A fixed text of prose and code is fed, so the experts change as in an answer: single tokens with the draft's weights out of the pool, then
+    // rounds of 2..4 rows with the draft's own calls. The text's own tokens are the "accepted" ones, the verdict assumes 80% (spec_start_pays_fork). The check on real
+    // answers (spec_unload_fork) stays. --moe draft-start-check=0: off
+    void spec_start_check_fork() {
+        const char * o = llama_moe_get_opt("draft-start-check");
+        bool llama_draft_no_room_fork();   // src/llama-context.cpp
+        if ((o && atoi(o) == 0) || !spec_unload_can_fork() || slots.empty() || llama_draft_no_room_fork() ||
+            ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO || ctx_dft_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_PART) { return; }
+        static const char * text =
+            "The harbour was quiet when the last ferry came in. Two men carried a wooden crate up the steps, and nobody asked them what was inside. "
+            "Later that week the newspaper wrote about a storm which had never reached the coast, and the old captain laughed at every line of it.\n\n"
+            "```python\ndef merge_ranges(ranges):\n    result = []\n    for start, end in sorted(ranges):\n        if result and start <= result[-1][1]:\n"
+            "            result[-1][1] = max(result[-1][1], end)\n        else:\n            result.append([start, end])\n    return result\n```\n";
+        const llama_tokens toks = common_tokenize(ctx_tgt, text, true, false);
+        const int n_head = 16;
+        if ((int) toks.size() < n_head + 64 || n_ctx_slot() < (int) toks.size() + 8) { return; }
+        const int64_t t_all = ggml_time_us();
+        auto clear = [&]() {
+            llama_synchronize(ctx_tgt); llama_synchronize(ctx_dft);
+            llama_memory_clear(llama_get_memory(ctx_tgt), true);
+            llama_memory_clear(llama_get_memory(ctx_dft), true);
+        };
+        common_batch b(ctx_tgt);
+        int pos = 0;
+        auto feed = [&](int n, bool draft) {   // the text's next n tokens
+            b.clear();
+            for (int i = 0; i < n; ++i, ++pos) { b.add(toks[pos], pos, 0, true); }
+            if (llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, b.get()) != 0) { return false; }
+            llama_synchronize(ctx_tgt);
+            return !draft || common_speculative_process(spec.get(), b);
+        };
+        auto median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
+        bool llama_draft_out_fork(llama_context * tgt);   // src/llama-context.cpp
+        const bool out = llama_draft_out_fork(ctx_tgt);
+        std::vector<double> one;
+        bool ok = feed(n_head, false);
+        for (int i = 0; ok && i < 24; ++i) {   // the first 4 meet the freed room empty
+            const int64_t t0 = ggml_time_us();
+            ok = feed(1, false);
+            if (i >= 4) { one.push_back((ggml_time_us() - t0) / 1e3); }
+            if (one.size() >= 6 && ggml_time_us() - t_all > 2500000) { break; }
+        }
+        const double base = median(one);
+        double t[3] = { 0, 0, 0 };
+        const int n_sizes = std::min(3, (int) params_base.speculative.draft.n_max);
+        const int reps    = base > 150.0 ? 3 : 5;   // of a size, its first round (a new graph) left out
+        clear();
+        pos = 0;
+        llama_tokens before(toks.begin(), toks.begin() + n_head), got;
+        if (ok) {
+            common_speculative_begin(spec.get(), 0, before);
+            ok = feed(n_head, true);
+        }
+        for (int k = 1; ok && k <= n_sizes; ++k) {
+            std::vector<double> r;
+            for (int i = 0; ok && i < reps && pos + k + 1 < (int) toks.size(); ++i) {
+                const int64_t t0 = ggml_time_us();
+                got.clear();
+                before.assign(toks.begin(), toks.begin() + pos);
+                auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+                dp = {};
+                dp.drafting = true; dp.n_max = k; dp.n_max_model = k; dp.pos0 = pos; dp.id_last = toks[pos]; dp.prompt = &before; dp.result = &got;
+                common_speculative_draft(spec.get());
+                dp.drafting = false;
+                llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, pos, -1);
+                ok = feed(k + 1, true);
+                if (ok && !got.empty()) { common_speculative_accept(spec.get(), 0, (uint16_t) std::min(k, (int) got.size())); }
+                if (i > 0) { r.push_back((ggml_time_us() - t0) / 1e3); }
+            }
+            t[k - 1] = median(r);
+        }
+        got.clear();
+        common_speculative_get_draft_params(spec.get(), 0) = {};
+        clear();
+        llama_perf_context_reset(ctx_tgt);
+        llama_perf_context_reset(ctx_dft);
+        if (!ok || base <= 0.0 || t[0] <= 0.0) { SRV_WRN("%s", "draft start check: a call failed, the answers decide\n"); return; }
+        const bool pays = spec_start_pays_fork(base, t, n_sizes);
+        SRV_WRN("DECISION draft_start: a token without the draft %.1f ms%s; rounds of 2, 3, 4 rows with it %.1f, %.1f, %.1f ms: at 80%% accepted the draft %s (%.1f s)\n",
+                base, out ? "" : " (its weights still on the card)", t[0], t[1], t[2], pays ? "pays, kept" : "does not pay, unloaded before the first request", (ggml_time_us() - t_all) / 1e6);
+        if (!pays) { spec_drop_fork(); }
+    }
+    void spec_drop_fork() {
         const int64_t t0 = ggml_time_us();
         llama_synchronize(ctx_tgt);
         llama_synchronize(ctx_dft);
@@ -6486,6 +6572,8 @@ void server_context::terminate() {
     impl->queue_tasks.terminate();
     impl->queue_results.terminate();
 }
+
+void server_context::spec_start_check_fork() { impl->spec_start_check_fork(); }
 
 llama_context * server_context::get_llama_context() const {
     return impl->ctx_tgt;
