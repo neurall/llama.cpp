@@ -1166,6 +1166,10 @@ llama_context::llama_context(
             pipeline_parallel = false;
             LLAMA_LOG_WARN("%s: pipeline parallelism is decided at the expert cache's start (before it the graph reads the host expert weights)\n", __func__);
         }
+        if (pipeline_parallel && cparams.moe_cache && model.hparams.n_expert == 0) {   // a dense model in the pool: the pipeline or the split by tokens, not both
+            pipeline_parallel = llama_pipe_dense(pipeline_parallel, true, llama_moe_get_opt("dense-split"));
+            llama_dsplit_resident_fork(model, pipeline_parallel);   // before the pool starts: no room is kept for the split's copies
+        }
         cparams.pipeline_parallel = pipeline_parallel;
 
         if (cparams.pipeline_parallel) {
@@ -3298,6 +3302,16 @@ void llama_context::sched_reserve() {
     if (!moe_alias_bufs.empty() && !model.no_alloc() && ub_fitted != this && n_tokens > 512) {
         ub_fitted = this;
         const uint32_t u = fit_ub(n_tokens, 0);
+        if (const uint32_t p = llama_pipe_dense(cparams.pipeline_parallel && cparams.moe_cache, model.hparams.n_expert == 0, llama_moe_get_opt("dense-split")) ? llama_pipe_dense_pass(u) : 0; p > 0) {
+            llama_moe_decision_fork("pipeline", "on", format("a dense model on several cards: they overlap passes of %u tokens (%u fit)", p, u).c_str());
+            void llama_graph_cs_pieces_set_fork(bool on);   // llama-graph.cpp (no header edit)
+            llama_graph_cs_pieces_set_fork(false);
+            llama_moe_cache_pipe_set_fork(true);
+            cparams.n_ubatch = p;
+            sched_need_reserve = true;
+            sched_reserve();
+            return;
+        }
         // the pipeline's input copies (one set per card) leave room for a smaller pass than the configured one: its overlap then costs more than it gains
         // (Llama 4 Scout two-card dense split: 6624-token passes with it, 16384 without; 91 against 176 prompt t/s, 2026-12-19). Off, and measured again
         if (cparams.pipeline_parallel && u < n_tokens) {

@@ -83,9 +83,11 @@ static inline uint32_t ub_fit_nocache_fork(size_t lt, size_t lt2, uint32_t n_tok
 // The pools' fit (llama_context::sched_reserve, fit_ub) sizes a pass with measure-only probes against each card's room; the real reserve then checks the
 // graph it built against the pool (llama_moe_cache_alias_fit_fork). When the real one refuses a size the probe passed, the probe missed short_b (the real
 // reserve's shortfall over the pool) plus the slack it saw (room0 - s0 at that size). gap: what the fit adds to that card's probes from then on, so both rules
-// refuse the same size and the next fit is the last. 0 when the card fit for real.
+// refuse the same size and the next fit is the last. 0 when the card fit for real. A size the probe refused as well (s0 > room0): only what the real need is
+// above the probe's. The whole shortfall of 4096 tokens (2047 MiB) added to every size refused 512 tokens too (302 MiB in 1900): the graphs went outside the
+// pool and the start failed (Glimmer 30B + draft, 8 GB laptop card, 2026-12-23).
 static inline size_t ub_fit_gap_fork(size_t s0, size_t room0, size_t short_b) {
-    return short_b ? short_b + (room0 > s0 ? room0 - s0 : 0) : 0;
+    return short_b && short_b + room0 > s0 ? short_b + room0 - s0 : 0;
 }
 
 // do token pieces (--moe cs-pieces) let a larger pass fit? plain, pieces: each card's need at hi tokens without and with them (by the line through the origin on the

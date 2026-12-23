@@ -90,6 +90,8 @@ int main() {
         const size_t none[2] = { 0, 0 };
         CHECK(ub_up_fork(8000, 16384, s, none, room, 2) == 8032);        // the old rule: back to the refused size
         CHECK(ub_fit_gap_fork(s0[1], room[1], 0) == 0);                  // a card that fit for real learns nothing
+        CHECK(ub_fit_gap_fork(M(2216), M(114), M(2047)) == 0);           // the probe refused 4096 tokens as well (Glimmer + draft, 8 GB): nothing missed, 512 tokens (302 MiB) fit
+        CHECK(ub_fit_gap_fork(M(2216), M(1900), M(400)) == M(84));       // it refused, and the real graph is larger still: the difference
         for (double short_m : { 0.5, 4.0, 200.0 }) {                      // whatever the real reserve's shortfall on CUDA0
             const size_t gap[2] = { ub_fit_gap_fork(s0[0], room[0], M(short_m)), ub_fit_gap_fork(s0[1], room[1], 0) };
             CHECK(s0[0] + gap[0] > room[0]);                             // the probe now refuses what the real reserve refused

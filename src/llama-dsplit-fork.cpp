@@ -150,7 +150,7 @@ bool dsplit_opt_auto() {
 size_t llama_dsplit_copy_bytes_fork(const llama_model & model, ggml_backend_dev_t dev) {
     std::lock_guard<std::mutex> lk(g_mu);
     const auto it = g_sets.find(&model);
-    if (it == g_sets.end()) { return 0; }
+    if (it == g_sets.end() || it->second.resident) { return 0; }
     const auto c = it->second.copies.find(dev);
     return c == it->second.copies.end() ? 0 : c->second.bytes;
 }
@@ -491,6 +491,7 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         return;
     }
     dsplit_set & S = it->second;
+    if (S.resident) { return; }   // the pipeline has the passes: no copies
     for (auto & kv : S.copies) {
         dsplit_copies & c = kv.second;
         if (c.placed) {

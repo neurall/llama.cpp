@@ -69,3 +69,12 @@ static inline uint32_t llama_pipe_max_pass(double pool, double held, double kv, 
     if (room <= 0.0 || b <= 0.0) { return 0; }
     return (uint32_t) std::min(4294967295.0, room / b) / 256 * 256;
 }
+
+// A dense model over several cards, its whole weights on them: the pipeline beats the split of a pass by tokens. Glimmer 30B, two RTX 3090, 12k prompt: 2523 prompt t/s in the stock pipeline's
+// passes of 512, about 2040 split. A larger pass saves such a model nothing (no weights to stream; one card: 1339 at 512, 1327-1366 at 4096) and leaves the cards less to overlap. split_opt:
+// --moe dense-split (nullptr = auto); 1 and one ask for the split's own passes.
+static inline bool llama_pipe_dense(bool pipe_on, bool dense, const char * split_opt) {
+    return pipe_on && dense && !(split_opt && (std::string(split_opt) == "1" || std::string(split_opt) == "one"));
+}
+// its pass where passes of `fits` tokens fit beside the pipeline's input copies; 0: no pipeline
+static inline uint32_t llama_pipe_dense_pass(uint32_t fits) { return fits >= 512 ? 512 : 0; }
