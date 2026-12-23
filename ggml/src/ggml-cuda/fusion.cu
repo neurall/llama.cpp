@@ -560,7 +560,13 @@ bool ggml_cuda_should_fuse_mul_mat_vec_q(const ggml_tensor * tensor) {
 // fork: the gate + GLU (+ bias) fusion: a MUL_MAT of up to the compiled columns (mmvq.cu), so a draft's verify call keeps it
 static bool ggml_cuda_should_fuse_mul_mat_vec_q_gate(const ggml_tensor * tensor) {
     extern int ggml_cuda_mmvq_gate_max_cols_fork();
-    return ggml_cuda_should_fuse_mul_mat_vec_q_cols(tensor, ggml_cuda_mmvq_gate_max_cols_fork());
+    int max_cols = ggml_cuda_mmvq_gate_max_cols_fork();
+#if !defined(GGML_USE_HIP)
+    // PTQ1_0 from 2 columns: its own kernel (mmvq-ptq1_0.cuh) takes no fusion and decodes each weight once for all columns; the fused form costs a pass per column (Bonsai 27B on a
+    // 3090, 5120 x 17408: 31, 112, 157, 205 us at 1..4 columns, against 23, 24, 25, 26 us for a 10240 x 5120 that ran unfused: its MTP draft never paid, 2026-12-23)
+    if (tensor->op == GGML_OP_MUL_MAT && tensor->src[0]->type == GGML_TYPE_PTQ1_0 && tensor->src[0]->ne[0] % 128 == 0) { max_cols = 1; }
+#endif
+    return ggml_cuda_should_fuse_mul_mat_vec_q_cols(tensor, max_cols);
 }
 
 static bool ggml_cuda_match_shared_expert(const ggml_cgraph * graph, int routed_idx, int shared_idx) {

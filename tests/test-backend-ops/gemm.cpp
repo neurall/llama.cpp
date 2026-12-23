@@ -1383,6 +1383,8 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     }
     // PTQ1_0 dedicated mat-vec (CUDA): 1-8 columns, K below and above the 512 row padding, a partial last
     // row group, BF16 activations, and MUL_MAT_ID, which must keep the generic path.
+    // 5120 x 17408: Bonsai 27B's feed-forward down, the largest shape that must stay within the kernel's shared memory
+    for (int64_t n = 1; n <= 4; ++n) { test_cases.emplace_back(new test_mul_mat(GGML_TYPE_PTQ1_0, GGML_TYPE_F32, 5120, n, 17408, {1, 1}, {1, 1})); }
     for (int64_t k : {128, 640, 2560}) {
         for (int64_t m : {1, 17, 300}) {
             for (int64_t n = 1; n <= 8; ++n) {
