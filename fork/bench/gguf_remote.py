@@ -212,6 +212,8 @@ def fetch():
             assert rv is None or len(rv) in (n_layer, n_layer + n_mtp), f'{field.name}: {len(rv)} values in the remote file, {n_layer} layers here'
             if len(set(val)) == 1 and (rv is None or len(rv) == n_layer):   # one value for every layer (a clamp limit): the loader wants it for the added layers too (DeepSeek V4)
                 val = val + val[:1] * n_mtp
+            elif field.name.endswith('.attention.recurrent_layers') and (rv is None or len(rv) == n_layer):   # MTP layers have full attention (conversion/qwen.py)
+                val = val + [False] * n_mtp
             elif rv is not None:   # a key for the trunk only (indexer.types) stays that way
                 val = val + rv[n_layer:]
         writer.add_key_value(field.name, val, vt, sub_type=st)
