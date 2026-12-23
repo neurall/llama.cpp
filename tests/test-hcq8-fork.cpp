@@ -41,6 +41,15 @@ int main() {
     assert(llama_dense_threads_fork(64, 1024) == 64);   // rows / 64 gave 16
     assert(llama_dense_threads_fork(64, 7) == 7);
     assert(llama_dense_threads_fork(0, 1024) == 1);
+    // BF16 vectors become F32 (Ergo's DSpark draft, 2026-12-23), matrices and other types stay, and bytes mapped in place are never reinterpreted
+    ggml_tensor v {}; v.type = GGML_TYPE_BF16; v.ne[0] = 8192; v.ne[1] = v.ne[2] = v.ne[3] = 1;
+    assert(llama_bf16_vector_wanted_fork(&v, false, true));
+    assert(llama_bf16_vector_wanted_fork(&v, true, false));
+    assert(!llama_bf16_vector_wanted_fork(&v, true, true));
+    v.ne[1] = 256;
+    assert(!llama_bf16_vector_wanted_fork(&v, false, false));
+    v.ne[1] = 1; v.type = GGML_TYPE_F16;
+    assert(!llama_bf16_vector_wanted_fork(&v, false, false));
     printf("ok: hc-q8 decision\n");
     return 0;
 }
