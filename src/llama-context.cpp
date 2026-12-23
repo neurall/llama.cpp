@@ -3097,10 +3097,26 @@ void llama_context::sched_reserve() {
         llama_graph_cs_pieces_set_fork(false);
         // under the pipeline the scheduler's copies make the graph grow fast with the pass: two small probes first, so the line can rule out sizes no card holds
         if (cparams.pipeline_parallel && hi > 1024) { fits(512); fits(1024); }
+        int n_probe = probes;
         const bool hi_plain = fits(hi);
-        if (!hi_plain) { llama_graph_cs_pieces_set_fork(true); }
-        LLAMA_LOG_WARN("%s: token pieces %s (a %u-token pass %s without them)\n", __func__, hi_plain ? "off" : "on", hi, hi_plain ? "fits" : "does not fit");
-        if (hi_plain || fits(hi)) {
+        bool hi_ok = hi_plain, pieces_on = false;
+        if (!hi_plain) {
+            const bool measured = probes > n_probe;
+            const std::vector<size_t> s_plain = s;
+            n_probe = probes;
+            llama_graph_cs_pieces_set_fork(true);
+            hi_ok = fits(hi);
+            pieces_on = true;
+            if (!hi_ok && measured && probes > n_probe) {   // both measured: pieces that save nothing where the room is short only slow the experts
+                std::vector<size_t> pv, sv, gv, rv;
+                for (const auto & [i, d] : gi) { pv.push_back(s_plain[i]); sv.push_back(s[i]); gv.push_back(ub_gap[i]); rv.push_back(llama_moe_cache_alias_room_fork(d, hi)); }
+                pieces_on = ub_pieces_help_fork(hi, pv.data(), sv.data(), gv.data(), rv.data(), sv.size());
+                if (!pieces_on) { llama_graph_cs_pieces_set_fork(false); s = s_plain; }
+            }
+        }
+        LLAMA_LOG_WARN("%s: token pieces %s (a %u-token pass %s without them%s)\n", __func__, pieces_on ? "on" : "off", hi, hi_plain ? "fits" : "does not fit",
+                hi_plain || pieces_on ? "" : ", and they save nothing on the tightest card");
+        if (hi_ok) {
             // The free-VRAM cut of the first reserve is made before the pools lend anything and can sit well below what they hold (two cards, GLM 3.0: 10144 tokens where 13024 fit, so a
             // 12k prompt took two passes, each with the whole fixed cost of a pass). Back up along the line through the origin per card, at most to the size asked; a probe that does not fit steps down 1/32.
             const uint32_t asked = ub_asked_ctx == this ? ub_asked : 0;
