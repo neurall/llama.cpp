@@ -753,6 +753,32 @@ static void test_first_wait_copies() {
     if (!ok) { printf("FAIL test_first_wait_copies\n"); n_failed++; } else { printf("ok   test_first_wait_copies\n"); }
 }
 
+// GLM 5.3 on 8 GB, 3178 tokens (2026-12-23): the chunk and pass counts that ran keep their measured times
+static void test_run_miss() {
+    const uint32_t cap[5] = { 1088, 2272, 2784, 3200, 3264 };
+    const int chunks[5] = { 2, 3, 4, 6, 8 }, extra[5] = { 1, 2, 3, 5, 7 };
+    const double wait[5] = { 1.0, 0.14, 0.07, 0.07, 0.0 };
+    double us[5], miss[5];
+    std::vector<ppx_run> runs;
+    const auto pick = [&] {
+        (void) ppx_pick_chunks(3178, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait);
+        ppx_run_miss(runs, 3178, cap, chunks, us, 5, miss);
+        return ppx_pick_chunks(3178, cap, extra, 5, 4041e3, 3887, 389, us, nullptr, wait, miss);
+    };
+    ppx_run_add(runs, { 3178, 6, 1, 18.9e6 });
+    const int b2 = pick();
+    ppx_run_add(runs, { 3178, 3, 2, 24.2e6 });
+    const int b3 = pick();
+    const bool other = miss[2] > 1.4 && miss[0] == 1.0;   // 4 chunks, 2 passes as well: the same miss; 3 passes never ran
+    ppx_run_add(runs, { 3170, 3, 2, 12.0e6 });            // run again at about this size: the new time counts
+    const int b4 = pick();
+    ppx_run_miss(runs, 6000, cap, chunks, us, 5, miss);   // another size: the estimates alone
+    if (b2 != 1 || b3 != 3 || !other || b4 != 1 || runs.size() != 2 || miss[1] != 1.0) {
+        printf("test_run_miss: picks %d %d %d, runs %zu, miss %.2f\n", b2, b3, b4, runs.size(), miss[1]);
+        n_failed++;
+    }
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -783,6 +809,7 @@ int main(int argc, char ** argv) {
     test_call_lend_keep();
     test_ssd_rate();
     test_first_wait_copies();
+    test_run_miss();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

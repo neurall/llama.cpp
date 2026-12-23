@@ -23359,6 +23359,7 @@ static double cs_wait_share(moe_cache * mc, uint32_t p, size_t cells_end, int N)
     return worst;
 }
 
+static std::vector<ppx_run> g_cs_runs;   // the stream calls that ran, under g_pp_mu
 static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     // cs_cand, then cs_cand_wide: a wider cut is a candidate only when no count of cs_cand ran (cap > 0), so a model that works at 8 chunks or fewer picks as before
     static const int cs_pick_cand[] = { 1, 2, 3, 4, 6, 8, 12, 16 };
@@ -23442,7 +23443,10 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     if (c_us <= 0.0) { for (int i = 0; i < NC; ++i) { if (extra[i] > 1) { cap[i] = 0; } } }
     double wait[NC] = {};
     for (int i = 0; i < NC; ++i) { if (cap[i] > 0) { const uint32_t k = (n + cap[i] - 1) / cap[i]; wait[i] = cs_wait_share(mc, (n + k - 1) / k, cells_end, cs_pick_cand[i]); } }
-    const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait);
+    double miss[NC];
+    (void) ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait);   // the estimates alone
+    { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); ppx_run_miss(g_cs_runs, n, cap, cs_pick_cand, us, NC, miss); }
+    const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait, miss);
     if (b < 0 || !cs_apply(mc, cs_pick_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
         std::string why;
         for (int i = 0; i < NC; ++i) { why += format("%s%d: cap %u, extra %d", why.empty() ? "" : "; ", cs_pick_cand[i], cap[i], extra[i]); }
@@ -23462,7 +23466,8 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     for (int i = 0; i < NC; ++i) {
         if (cap[i] == 0) { tab += format("%s%d: %s", tab.empty() ? "" : "; ", cs_pick_cand[i], c_us <= 0.0 && extra[i] > 1 ? "not tried before the compute is measured" : "cannot run"); continue; }
         tab += format("%s%d: %u passes of at most %u, %.1f s%s", tab.empty() ? "" : "; ", cs_pick_cand[i], (n + cap[i] - 1) / cap[i], cap[i], us[i] / 1e6,
-                      wait[i] > 0.0 ? format(" (upload waits in %.0f %% of the layers)", 100.0 * wait[i]).c_str() : "");
+                      ((wait[i] > 0.0 ? format(" (upload waits in %.0f %% of the layers)", 100.0 * wait[i]) : std::string()) +
+                       (miss[i] != 1.0 ? format(" (measured: x%.2f of the estimate)", miss[i]) : std::string())).c_str());
     }
     size_t ring_b = 0, cells_log = cells_end;
     for (const auto & a : mc->alias) { if (!a.rcls.empty()) { ring_b = std::max(ring_b, a.tail_end - poolx_floor(a)); } }
@@ -24156,6 +24161,9 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
     const double P = n_tokens == g_pp_n && g_pp_P > 0 ? (double) g_pp_P : phi_n >= 1.0 && (double) n_tokens > phi_n ? std::ceil((double) n_tokens / phi_n) : 1.0;
     if (mc && us > 0 && n_tokens > 0 && path != PP_DENSE && !g_pp_dec_built) {
         pp_pass_add((uint32_t) std::lround((double) n_tokens / P), (g_pp_built ? std::max(0.0, (double) us - chain_up) : (double) us) / P, g_pp_built);
+    }
+    if (mc && us > 0 && n_tokens >= 64 && (path == PP_RING || path == PP_MIX || path >= PP_K) && !g_lm_ended.load()) {
+        ppx_run_add(g_cs_runs, { (uint32_t) n_tokens, g_cs_n.load(std::memory_order_relaxed), (uint32_t) std::lround(P), (double) us });
     }
     if (mc && us > 0 && n_tokens > 1) {
         const int learned = g_pp_pass_learned;
