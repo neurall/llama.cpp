@@ -506,6 +506,19 @@ static LONG WINAPI fork_win_seh(EXCEPTION_POINTERS * ep) {
             }
         }
     }
+    if (!mod && ep->ContextRecord) {   // a call through a dead pointer: no unwind data at that address, but the return addresses still lie on the stack (the first is the caller)
+        const NT_TIB * tib = (const NT_TIB *) NtCurrentTeb();
+        const void * const * sp = (const void * const *) ep->ContextRecord->Rsp;
+        for (int i = 0, n = 0; i < 512 && n < 24 && (const void *) (sp + i + 1) <= tib->StackBase; ++i) {
+            HMODULE m = nullptr;
+            char mn[MAX_PATH] = "?";
+            if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR) sp[i], &m)) { continue; }
+            GetModuleFileNameA(m, mn, MAX_PATH);
+            const char * sl = strrchr(mn, '\\');
+            fprintf(stderr, "FATAL:   on the stack at +%d: %s+0x%llx\n", i * 8, sl ? sl + 1 : mn, (unsigned long long) ((const char *) sp[i] - (const char *) m));
+            n++;
+        }
+    }
     {   // the throwing or faulting thread's stack (the filter runs on it before any unwind): module+offset per frame, for llvm-symbolizer with the build's PDB
         void * fr[32];
         const USHORT n = RtlCaptureStackBackTrace(0, 32, fr, nullptr);
