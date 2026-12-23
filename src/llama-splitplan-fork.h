@@ -22,6 +22,11 @@ struct dsx_in {
 };
 struct dsx_out { double t_one = 0.0, best_split = -1.0, best_s = 0.55; std::vector<double> best_f; };
 
+// may the split's weight copies (bytes) lie in a card's pool (cap)? Beside cached experts at most half of it; a dense model needs only its largest pass behind them
+static inline bool split_copies_fit_fork(size_t bytes, size_t cap, bool dense, size_t pass_b) {
+    return dense ? bytes <= cap && cap - bytes >= pass_b : bytes <= cap / 2;
+}
+
 // One split layer, as the graph runs it (build_moe_ffn, range mode). Times in us from the start of the layer:
 //   dense    both cards at once, each on its own tokens: the helper s x D / rel, the offload card (1 - s) x D
 //   hand-in  an expert chain reads the hidden state of ALL tokens, so it starts when its own card's dense part is done AND the other card's tokens

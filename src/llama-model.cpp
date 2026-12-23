@@ -2723,12 +2723,13 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
-    llama_dsplit_mirror_build_fork(*this);   // fork: --moe dense-split=1 copies the dense weights to the other GPUs once (llama-dsplit-fork.cpp)
     if (per_layer_tok_embd_s && !async_load) {   // fork: an asynchronous load reads it at the end of its thread, once the bytes are there
         ggml_backend_tensor_get(per_layer_tok_embd_s, &per_layer_tok_embd_scale, 0, sizeof(per_layer_tok_embd_scale));
     }
 
     load_tensors_hadamard();
+
+    llama_dsplit_mirror_build_fork(*this);   // fork: --moe dense-split=1 copies the dense weights to the other GPUs once (llama-dsplit-fork.cpp); after the rotations, which the copies take over
 
     return true;
 }

@@ -554,6 +554,11 @@ static void test_arch_caps() {
     report("graph files compared with the table", n_files > 100, fmt("%d files", n_files));
     const size_t b0 = dsp.find("void llama_dsplit_mirror_build_fork("), g0 = dsp.find("g_sets[&model]", b0), c0 = dsp.find("!(caps & 1)) {\n        return;", b0);
     report("no planner entry before the table is asked", b0 != std::string::npos && c0 != std::string::npos && c0 < g0);
+    const size_t rot = model.find("\n    load_tensors_hadamard();"), cop = model.find("\n    llama_dsplit_mirror_build_fork(*this);");
+    report("the rotations are loaded before the copies take them over (Bonsai 27B split: perplexity 99196 for 1.577)", rot != std::string::npos && cop != std::string::npos && rot < cop);
+    const size_t G = (size_t) 1 << 30;
+    report("copies of 7 in a pool of 12 GiB: beside experts no, a dense model with a pass of 2 yes, with one of 6 no",
+           !split_copies_fit_fork(7*G, 12*G, false, 0) && split_copies_fit_fork(7*G, 12*G, true, 2*G) && !split_copies_fit_fork(7*G, 12*G, true, 6*G) && split_copies_fit_fork(6*G, 12*G, false, 9*G));
     report("a rotated weight's copy gets its rotation (Bonsai 27B: wrong answers without)", dsp.find("model.hdmd.rot[pr.second] = t;") != std::string::npos);
     report("a model without the code is told so at load", dsp.find("the two-card split is not implemented for") != std::string::npos);
 }
