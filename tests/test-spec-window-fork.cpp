@@ -401,6 +401,12 @@ int main() {
             o.on_us = 760.0 * 60000.0; assert(o.pays(0.0, 9.4e6) == 1 && o.pays(0.0, 30e6) == -1);
             o.on_n = 40; assert(o.pays(0.0, 9.4e6) == 1);   // too few rounds past the cold start: no verdict from them
         }
+        {   // GLM 5.3 on 8 GB with 30 % of its draft's experts: 127.1 ms a round without drafts, 18.4 of it the draft's call, 94.9 ms a token with them. The next
+            // answer without the draft took 110 ms a token: by the measured times it pays, the forecast of 16.1 ms for the experts back unloaded it
+            spec_window_fork o; o.cost[1] = 127100.0; o.cw[1] = 1.0; o.own1 = 18400.0; o.cost[2] = 171400.0; o.cw[2] = 1.0; o.seen[2] = 1000; o.n_off[1] = 100; o.n_acc[1] = 84;
+            o.on_n = 85; o.on_tok = 185.0; o.on_us = 185.0 * 94900.0; o.all_tok = 185.0;
+            assert(o.pays(0.0, 29000.0) == 1 && o.pays(16100.0, 29000.0) == -1);
+        }
         {   // 1-row rounds of 50 ms with 11 ms of the draft's own call in each; a round of 2 rows does not count into it
             spec_window_fork o; o.begin(); int64_t t = 1000000; int n = 0;
             o.round(t, n);

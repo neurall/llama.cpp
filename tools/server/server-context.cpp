@@ -4340,7 +4340,9 @@ private:
             if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
             if (no_room) { lost = &slot; continue; }
             const auto & sw = slot.spec_win_mtp;
-            const int p = sw.pays(price * 1e3, prompt_us);
+            // measured times only: the price of the experts its VRAM keeps off the cards is a forecast (GLM 5.3 on 8 GB, 2026-12-23: 92.7 ms a token promised without
+            // the draft, 94.9 with it, so it went; the next answer took 110). It is said below, it does not decide
+            const int p = sw.pays(0.0, prompt_us);
             static double said = -1.0;   // the idle loop asks again and again: said once per state of the measurement
             if (sw.cw[1] > 1e-9 && sw.cost[1] + sw.cost[2] != said) {
                 said = sw.cost[1] + sw.cost[2];
