@@ -2625,13 +2625,14 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         // fork: a prompt pass keeps its last rows and runs no draft, by default (2026-11-28, Qwen3.8 12k one 3090, same session: the full catch-up
         // 1834/2123 i/s 54.9/57.8 o/s, accepted 78.5/76.1%; the last 512 rows 1929/2224 i/s 55.8/60.2 o/s, 82.0/69.3%). The rows kept: the draft's own
         // catch-up pass (its n_ubatch, the pass its compute area is sized for), so they go into the draft in one call. --moe draft-prompt-rows=N forces N
-        // (0: the full catch-up, the test arm). Not for shared memory, chained heads or several sequences: those keep the full catch-up.
+        // (0: the full catch-up, the test arm). Not for shared memory or several sequences: those keep the full catch-up. Chained heads read the kept rows once a head
+        // (MiMo V2.6 Flash, 2026-12-23: its three heads each read all 2905 rows of the prompt, 280 ms of a 3700 ms prompt)
         {
             const char * o   = llama_moe_get_opt("draft-prompt-rows");
-            const bool   can = !is_mem_shared && !chain_heads && n_seq == 1 && !fold;
+            const bool   can = !is_mem_shared && n_seq == 1 && !fold;
             const int32_t want = o ? std::atoi(o) : (int32_t) llama_n_ubatch(ctx_dft);
             if (o && want > 0 && !can) {
-                LOG_WRN("%s: --moe draft-prompt-rows is for one sequence and a single MTP head with its own KV: not used here\n", __func__);
+                LOG_WRN("%s: --moe draft-prompt-rows is for one sequence and an MTP draft with its own KV: not used here\n", __func__);
             }
             if (can && want > 0) {
                 n_keep_prompt = std::min<int32_t>(want, (int32_t) llama_n_batch(ctx_dft));
@@ -2790,7 +2791,15 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             const int32_t idx = batch.add(r.id, r.pos, seq_id, false);
             batch.set_embd_state(idx, { r.h.data(), 1, (size_t) n_embd });
         }
-        const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        int32_t rc = 0;
+        for (int head = 0; rc == 0 && head < (chain_heads ? n_mtp_layers : 1); ++head) {
+            if (chain_heads) {
+                llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, kp.front().pos, -1);
+                llama_set_nextn_layer_offset(ctx_dft, head);
+            }
+            rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        }
+        if (chain_heads) { llama_set_nextn_layer_offset(ctx_dft, 0); }
         kp.clear();
         return rc == 0;
     }
