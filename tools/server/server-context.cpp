@@ -4448,7 +4448,7 @@ private:
     // The model draft against no draft, once at every start (user 2026-12-23: "in preheat once on server start", so no request pays for the choice; not stored, the
     // hardware changes). A fixed text of prose and code is fed, so the experts change as in an answer: rounds of 2..4 rows with the draft's own calls, then
     // single tokens with its weights out of the pool, where they stay until an answer starts. The text's own tokens are the "accepted" ones, the share accepted is counted beside it (spec_start_accept_fork). The check on real
-    // answers (spec_unload_fork) stays. --moe draft-start-check=0: off
+    // answers (spec_unload_fork) stays. --moe draft-start-check=0: off, 2 (debug): dropped in any case
     void spec_start_check_fork() {
         const char * o = llama_moe_get_opt("draft-start-check");
         bool llama_draft_no_room_fork();   // src/llama-context.cpp
@@ -4532,7 +4532,8 @@ private:
         const double q = spec_start_accept_fork(n_held, n_first);
         const bool replay = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
                            (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_sizes > (int) llama_n_rs_seq(ctx_tgt));   // as in the verify step
-        const bool pays = spec_start_pays_fork(base, t, n_sizes, q, replay);
+        const bool drop = o && atoi(o) == 2;   // debug: measured and dropped whatever it says; the server must then run as one that never had a draft
+        const bool pays = !drop && spec_start_pays_fork(base, t, n_sizes, q, replay);
         SRV_WRN("DECISION draft_start: a token without the draft %.1f ms%s; rounds of 2, 3, 4 rows with it %.1f, %.1f, %.1f ms%s; %d of %d first drafts right: at %.0f%% accepted the draft %s (%.1f s)\n",
                 base, out ? "" : " (its weights still on the card)", t[0], t[1], t[2], replay ? ", twice after a rejected draft" : "", n_held, n_first, 100.0 * q, pays ? "pays, kept" : "does not pay, unloaded before the first request", (ggml_time_us() - t_all) / 1e6);
         if (!pays) { spec_drop_fork(); }
