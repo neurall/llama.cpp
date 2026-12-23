@@ -4332,8 +4332,13 @@ private:
         int64_t common_speculative_prompt_us_fork();   // common/speculative.cpp
         const double prompt_us = (double) common_speculative_prompt_us_fork();
         const server_slot * lost = nullptr;
+        // a draft the pool has no room for would run on the CPU, its graphs beside the pool: GLM 5.3 on 8 GB made 8.1 o/s with it, 8.7 without, and the next prompt
+        // found no VRAM for its graph (2026-12-23). It goes before it runs, if every slot is idle
+        bool llama_draft_no_room_fork();   // src/llama-context.cpp
+        const bool no_room = llama_draft_no_room_fork();
         for (const auto & slot : slots) {
             if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
+            if (no_room) { lost = &slot; continue; }
             const auto & sw = slot.spec_win_mtp;
             const int p = sw.pays(price * 1e3, prompt_us);
             static double said = -1.0;   // the idle loop asks again and again: said once per state of the measurement
@@ -4347,7 +4352,8 @@ private:
         }
         if (!lost) { return; }
         const auto & w = lost->spec_win_mtp;
-        SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
+        if (no_room) { SRV_WRN("%s", "DECISION draft_unload: the pool has no room for the draft's weights: unloaded, the answers run without it\n"); }
+        else SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
                 w.cost[1] / w.cw[1] / 1e3, price, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
         const int64_t t0 = ggml_time_us();
         llama_synchronize(ctx_tgt);

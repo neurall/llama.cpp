@@ -5203,6 +5203,8 @@ static void draft_exps_refresh(llama_context * draft, int64_t n_tokens) {
                 all ? 100.0 * held / all : 0.0, sw.size(), all ? 100.0 * (held + gain) / all : 0.0, (ggml_time_us() - t0) / 1e3);
     }
 }
+static std::atomic<bool> g_draft_no_room{false};   // the pool held no place for a draft's weights: they sit in host memory
+LLAMA_API bool llama_draft_no_room_fork() { return g_draft_no_room.load(); }
 static void draft_weights_place(const llama_model & draft, std::vector<llama_dev_weight_fork> & ws, const void * owner) {
     draft_exps_split(draft, ws);
     std::map<ggml_backend_dev_t, std::vector<llama_dev_weight_fork *>> by;
@@ -5244,6 +5246,7 @@ static void draft_weights_place(const llama_model & draft, std::vector<llama_dev
             buf = llama_moe_cache_alias_buffers_fork().empty() ? ggml_backend_buft_alloc_buffer(bt, W) : nullptr;
             if (!buf) {
                 where = "in host memory (the pool has no room for them)";
+                g_draft_no_room = true;
                 bt  = ggml_backend_dev_host_buffer_type(dev) ? ggml_backend_dev_host_buffer_type(dev) : ggml_backend_cpu_buffer_type();
                 buf = ggml_backend_buft_alloc_buffer(bt, W);
             }
