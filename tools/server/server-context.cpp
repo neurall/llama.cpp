@@ -1736,8 +1736,12 @@ private:
         }
         // fork: no draft model and no mmproj: only this model's attention runs, so CUDA's tail area of the expert pool holds the flash-attention instances of its
         // head sizes and KV types only, not all of the build's (1982 of 2068 MiB on a 3090: Qwen3.8 14k ran 5 passes where 2 fit, 2026-12-11)
-        if (!has_mmproj && !has_draft && llama_moe_get_opt("fa-set") == nullptr) {
-            llama_moe_set_opt("fa-set", "model");
+        // A draft model's attention is counted beside it ("draft"), its KV types being f16 (each K/V type is a kernel of its own; another one keeps the room for all):
+        // GLM 5.3 on 8 GB kept 794 MiB a card for every instance where its set takes 522, and the first prompt ran two passes where one fits (2026-12-23)
+        const auto & sdft = params.speculative.draft;
+        const bool draft_f16 = sdft.cache_type_k == GGML_TYPE_F16 && sdft.cache_type_v == GGML_TYPE_F16;
+        if (!has_mmproj && (!has_draft || draft_f16) && llama_moe_get_opt("fa-set") == nullptr) {
+            llama_moe_set_opt("fa-set", has_draft ? "draft" : "model");
         }
 
         if (callback_state) {

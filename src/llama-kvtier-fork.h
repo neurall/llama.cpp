@@ -363,6 +363,16 @@ static inline std::vector<int> kvx_drop_unbuilt(const std::vector<int> & allowed
     return out;
 }
 
+// the head sizes of every model of the process (a target and its draft); a model without any (MLA, no attention layer known) makes it "any": empty
+static inline std::vector<std::pair<int, int>> kvx_fa_dims(const std::vector<std::vector<std::pair<int, int>>> & models) {
+    std::vector<std::pair<int, int>> r;
+    for (const auto & m : models) {
+        if (m.empty()) { return {}; }
+        r.insert(r.end(), m.begin(), m.end());
+    }
+    return r;
+}
+
 // The flash-attention instances a run can call, for the CUDA tail area (ggml-cuda/fa-set-fork.h: "dk:dv:tk:tv;..."): the head sizes of the model's attention
 // layers (dims; empty: any, as MLA, whose graph reads other sizes than its heads) against the K/V type pairs of its caches (types) and of every tier the run
 // may convert them to (tiers, kvx_allowed), f16 always (the quantized K/V that a kernel converts first, and the f16 start). 2026-12-11: every instance loaded

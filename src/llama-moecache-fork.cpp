@@ -14723,18 +14723,29 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // the tail area: what every kernel of this build takes on this card with this CUDA and driver, measured by two probe processes started at the
                 // placement decision (never stored: a stored need was far under what a new shape took, glm-i 24 vs 94 MiB, and a new CUDA needs other memory)
                 // only the kernels this run can call (ggml_backend_cuda_kernels_bytes_set_fork): the flash-attention instances of the model's head sizes and its
-                // caches' K/V types and tiers (kvx_fa_spec). "all" unless the server said no other model runs beside this one (--moe fa-set=model: no draft, no
-                // mmproj): their heads and caches are not this model's
+                // caches' K/V types and tiers (kvx_fa_spec). "all" unless the server said which models run (--moe fa-set=model: this one alone; =draft: and a draft,
+                // whose context is live by now; no mmproj)
                 static const std::string fa_spec = [&] {
                     const char * fs = moe_opt("fa-set");
-                    if (!fs || strcmp(fs, "model") != 0) { return std::string("all"); }
-                    const auto & hp = model.hparams;
-                    std::vector<std::pair<int, int>> dims, types;
-                    if (!hp.is_mla() && hp.n_lora_kv == 0) {
+                    const bool draft = fs && strcmp(fs, "draft") == 0;
+                    if (!fs || (!draft && strcmp(fs, "model") != 0)) { return std::string("all"); }
+                    std::vector<const llama_model *> ms = { &model };
+                    if (draft) {
+                        std::lock_guard<std::mutex> lk(g_live_mtx);
+                        for (const auto & lc : g_live_ctx) { if (lc.second != &model) { ms.push_back(lc.second); } }
+                        if (ms.size() < 2) { return std::string("all"); }   // the draft is not there yet: its heads are not known
+                    }
+                    std::vector<std::pair<int, int>> types;
+                    std::vector<std::vector<std::pair<int, int>>> per;
+                    for (const llama_model * m : ms) {
+                        const auto & hp = m->hparams;
+                        per.emplace_back();
+                        if (hp.is_mla() || hp.n_lora_kv != 0) { continue; }
                         for (uint32_t il = 0; il < hp.n_layer(); ++il) {
-                            if (!hp.is_recr(il) && hp.has_kv(il)) { dims.push_back({ (int) hp.n_embd_head_k(il), (int) hp.n_embd_head_v(il) }); }
+                            if (!hp.is_recr(il) && hp.has_kv(il)) { per.back().push_back({ (int) hp.n_embd_head_k(il), (int) hp.n_embd_head_v(il) }); }
                         }
                     }
+                    const std::vector<std::pair<int, int>> dims = kvx_fa_dims(per);
                     {
                         std::lock_guard<std::mutex> klk(g_kvt_mtx);
                         for (const auto & r : g_kvt) { types.push_back({ (int) r.type_k, (int) r.type_v }); }

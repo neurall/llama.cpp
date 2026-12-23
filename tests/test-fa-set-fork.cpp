@@ -36,6 +36,12 @@ int main() {
     const std::string mla = kvx_fa_spec({}, {}, kvx_allowed("f16,k8tq,tq"));
     CHECK(fa_set_has_fork(mla.c_str(), 576, 512, 44, 44) && fa_set_has_fork(mla.c_str(), 576, 512, 8, 44) && !fa_set_has_fork(mla.c_str(), 576, 512, 8, 8));
 
+    // a target and its draft: both models' heads, a K/V type outside the tiers stays out; one of them MLA: any head size, still only these types
+    const std::string both = kvx_fa_spec(kvx_fa_dims({ { { 256, 256 } }, { { 128, 128 }, { 128, 128 } } }), {}, kvx_allowed(KVX_DEFAULT));
+    CHECK(fa_set_has_fork(both.c_str(), 256, 256, 1, 1) && fa_set_has_fork(both.c_str(), 128, 128, 8, 8) && !fa_set_has_fork(both.c_str(), 112, 112, 1, 1));
+    const std::string any = kvx_fa_spec(kvx_fa_dims({ {}, { { 128, 128 } } }), {}, kvx_allowed(KVX_DEFAULT));
+    CHECK(fa_set_has_fork(any.c_str(), 576, 512, 1, 1) && fa_set_has_fork(any.c_str(), 128, 128, 2, 2) && !fa_set_has_fork(any.c_str(), 128, 128, 44, 44));
+
     // this case (PC1 3090, merge build): every kernel 2068 MiB, every flash-attention instance 1982, the set's 114. The old rule (all instances) gave the tail
     // 2068 MiB of kernels and a 1154 MiB tail on CUDA0; the set's kernels are 200
     const size_t all = 2068 * MiB, fa_all = 1982 * MiB, fa_set = 114 * MiB;
