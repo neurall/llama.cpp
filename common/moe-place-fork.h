@@ -41,6 +41,9 @@ static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::st
 
 // The weights of the layers the fit gave the card (the last n_gpu_layers - 1 of n_layer, the output is one more), as a tensor override pattern. Empty: the whole model is on
 // the card or none of it is, nothing has to move.
+// does the fit count the draft when it places the target's layers? Not for a dense model in the pool: the draft lives there and leaves for a KV that needs its room, while a layer
+// the fit puts in RAM stays there (Bonsai 27B on 8 GB: a 228 MiB draft cost 3 layers, 23 against 31 answer tokens/s without a draft)
+static inline bool fit_counts_draft(bool draft, int movable_layers) { return draft && movable_layers == 0; }
 static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers) {
     if (n_layer <= 0 || n_gpu_layers <= 1 || n_gpu_layers > n_layer) { return ""; }
     std::string p = "^blk\\.(";
