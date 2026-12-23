@@ -5304,7 +5304,11 @@ static void draft_requant(const llama_model & draft, std::vector<llama_dev_weigh
     const bool by_room = !opt || strcmp(opt, "auto") == 0;
     size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp
     size_t llama_moe_cache_draft_keep_fork(ggml_backend_dev_t dev);
-    const int pct = moe_opt("draft-share") ? std::min(std::max(atoi(moe_opt("draft-share")), 1), 100) : 50;
+    bool experts = false;
+    for (const auto & l : draft.layers) { experts = experts || l.ffn_up_exps; }
+    // a dense draft may take all the target leaves (user 2026-12-23: "make it 100% unless we learn otherwise"); one with experts half: GLM 5.3 on 8 GB, half against the whole draft
+    // 10.64 and 10.45 o/s against 8.85 and 9.35 (2026-12-23)
+    const int pct = moe_opt("draft-share") ? std::min(std::max(atoi(moe_opt("draft-share")), 1), 100) : experts ? 50 : 100;
     std::vector<ggml_backend_dev_t> devs;
     std::vector<size_t> own, part;
     for (const auto & w : ws) {
@@ -5317,8 +5321,7 @@ static void draft_requant(const llama_model & draft, std::vector<llama_dev_weigh
         }
         own[c] += w.data.size();
     }
-    double least = 0;   // auto on a draft with experts: 4-bit files stay, the cold experts leave instead (draft_exps_split)
-    if (by_room) { for (const auto & l : draft.layers) { if (l.ffn_up_exps) { least = 6; } } }
+    const double least = by_room && experts ? 6 : 0;   // 4-bit files stay, the cold experts leave instead (draft_exps_split)
     const auto type_of = [&](const llama_dev_weight_fork & w, ggml_type k) {
         return draft.w_scales.get(w.t) ? GGML_TYPE_COUNT : llama_draft_requant_type_fork(w.t, ggml_get_name(w.t), k, least);
     };
