@@ -279,14 +279,18 @@ template <class S> static int32_t poolx_lend_blocks(const S & sg, size_t need_b)
 // (a graph planned for the old size still fits). 0: the area would take more than half of what the pool lends (the target's graphs and the KV need the rest).
 // Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
 // fixed: the draft's weights at the area's start (llama_moe_cache_draft_fixed_fork). They were beside the pool before, so the half counts what is left without them.
+static inline size_t poolx_draft_most(size_t lendable, size_t fixed) { return fixed < lendable ? fixed + (lendable - fixed) / 2 : 0; }   // the biggest area
 template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable, size_t fixed = 0) {
     if (need == 0) { return ap.draft_c; }
     const size_t c = std::max(ap.draft_c, poolx_lend_round(ap, need));
-    return fixed < lendable && c <= fixed + (lendable - fixed) / 2 ? c : 0;
+    return c <= poolx_draft_most(lendable, fixed) ? c : 0;
 }
 // what a draft's area holds: for every shape the draft runs, the graph and the CUDA scratch behind it. The biggest graph and the biggest scratch belong to different shapes:
 // NemoChonk Nano, 2026-12-22: 3.3 + 1.7 MiB at 1 row, 2.0 + 5.5 at 4; an area of the graphs alone (4.8) sent the scratch to CUDA's own memory: out of it, HTTP 500
 static inline size_t poolx_draft_need(size_t have, size_t graph, size_t scratch) { return std::max(have, (graph + 255) / 256 * 256 + scratch); }
+// the share of a refused draft pass that does fit: `front` of the area is taken (weights, the target's rows), the pass wants `want` bytes behind it. GLM 5.3 with half of its
+// draft on 8 GB (2026-12-23): 868 MiB wanted, 550 left: the catch-up of 2048 rows was given up and the draft never saw the prompt
+static inline double poolx_draft_share(size_t most, size_t front, size_t want) { return want == 0 || most <= front ? 0.0 : std::min(1.0, (double) (most - front) / (double) want); }
 // where the lend ends once the draft's area is c: the target's last graph keeps its length and moves behind the area. want_b is the old end, the old area in it:
 // c + want_b counted that area twice, and with 7.5 GB of weights in it a card with room was refused (NemoChonk Flash on one card, 2026-12-21)
 template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) { return c + (ap.want_b > ap.draft_c ? ap.want_b - ap.draft_c : 0); }

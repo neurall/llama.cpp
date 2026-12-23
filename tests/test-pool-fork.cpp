@@ -1898,6 +1898,12 @@ static void test_regress_draft_area() {
     // the draft's weights in the area: the half is of what they leave
     report("weights over half of the lend are taken when they are named fixed", poolx_draft_area(q, lend2 / 2 + 2 * B, lend2, lend2 / 2 + B) >= lend2 / 2 + 2 * B);
     report("graphs over half of what the weights leave are refused", poolx_draft_area(q, lend2 - B, lend2, lend2 / 2) == 0);
+    {   // GLM 5.3, 75 of its draft's experts on 8 GB: a refused pass says what share of it fits
+        const size_t most = poolx_draft_most((size_t) 2331 * MiB, (size_t) 1167 * MiB);
+        const double sh = poolx_draft_share(most, (size_t) 1199 * MiB, (size_t) 869 * MiB);
+        report("a refused draft pass: 63 % of it fits", most == (size_t) 1749 * MiB && sh > 0.62 && sh < 0.64);
+        report("a draft with no room left: no share", poolx_draft_share(most, most, MiB) == 0.0 && poolx_draft_most(MiB, MiB) == 0);
+    }
     report("weights as big as the lend are refused", poolx_draft_area(q, lend2, lend2, lend2) == 0);
     {   // the area grows from 7489 to 7579 MiB in a pool of 12748: the lend ends at 7579 + the graph's length, not at 15 GB
         struct { size_t draft_c, want_b; } g = { 7489 * MiB, 7489 * MiB }, h = { 100 * MiB, 700 * MiB }, z = { 0, 700 * MiB };

@@ -10375,6 +10375,11 @@ size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev) {
     if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return a.span_full; } } }
     return 0;
 }
+// the biggest area a draft may have on dev
+size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev) {
+    if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return poolx_draft_most(a.span_full, a.draft_w); } } }
+    return 0;
+}
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
     moe_cache * mc = g_cache;
     if (!mc || !alias_on()) { return 0; }

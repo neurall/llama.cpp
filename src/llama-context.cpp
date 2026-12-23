@@ -1986,6 +1986,9 @@ uint32_t llama_context::draft_area_fork(uint32_t n_tokens, uint32_t n_seqs, uint
     return n_tokens;
 }
 
+// fork: the pool refused a draft pass: the share of it that fits (0: none refused, or not known). decode takes the call back and runs it in smaller passes
+static std::atomic<double> g_draft_refused { 0.0 };
+size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev);   // src/llama-moecache-fork.cpp
 // fork: a draft graph that does not fit its area takes a bigger one (exactly its size on each card), placed again by the caller. false: no area to grow
 bool llama_context::draft_area_grow_fork(ggml_cgraph * gf) {
     if (!cparams.ctx_other || cparams.moe_cache || llama_moe_cache_alias_buffers_fork().empty()) { return false; }
@@ -2012,6 +2015,8 @@ bool llama_context::draft_area_grow_fork(ggml_cgraph * gf) {
         if (c >= sz[bi] && buf) {
             ggml_backend_sched_set_external_buffer(sched.get(), backend_ptrs[bi], buf, f, c);
             grew = true;
+        } else {
+            g_draft_refused = poolx_draft_share(llama_moe_cache_draft_most_fork(dev), f, want);
         }
         // the cost of a resize (user 2026-11-26: "measure how much time this expanding draft reshuffle costs"): measure + wait for the target, then the pool's move
         // (its own line names the experts evicted and the KV rows moved)
@@ -8651,7 +8656,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             // lend) and the graph is captured again then (ggml: off for good after its third failure)
             if (res && oom_dev >= 0 && oom_bytes == 0) { (void) llama_moe_cache_room_oom_fork(oom_dev); }
         }
-        if (!res && status == GGML_STATUS_ALLOC_FAILED && memory && oom_new) {   // a CUDA out-of-memory (not a graph the scheduler could not place)
+        const double refused = g_draft_refused.exchange(0.0);   // the pool refused a draft pass: it runs again in smaller ones, as after an out-of-memory
+        if (!res && refused > 0.0 && !oom_new) { oom_bytes = 1; oom_fit = refused; }
+        if (!res && status == GGML_STATUS_ALLOC_FAILED && memory && (oom_new || refused > 0.0)) {   // a CUDA out-of-memory (not a graph the scheduler could not place)
             // the pool could not grow (oom_bytes > 0): the same call in passes of the share of the tokens x cells that fits (the pool's bytes and the card's free ones, at most
             // 0.9 of it as later temporaries may be bigger, at least a quarter; half where the share is not known); a CUDA graph could not be instantiated after part
             // of the graph ran: the same call as it was, the graph now runs without a CUDA graph
@@ -8702,6 +8709,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     llama_moe_cache_room_apply_fork();   // every card synchronized above: the blocks leave the cache and their VRAM goes to CUDA now
                     LLAMA_LOG_WARN("%s: CUDA's own memory ran out on CUDA%d in a %u-token pass at %d cells: the call is taken back and runs again with a bigger room at the pool's tail\n",
                             __func__, oom_dev, ubatch.n_tokens, (int) cells);
+                } else if (!oom_new) {
+                    LLAMA_LOG_WARN("%s: the pool has room for %.0f %% of the draft's %u-token pass at %d cells: the call runs again with at most %llu tokens x cells a pass\n",
+                            __func__, 100.0 * refused, ubatch.n_tokens, (int) cells, (unsigned long long) oom_tc.load());
                 } else if (inst) {
                     LLAMA_LOG_WARN("%s: CUDA graph out of VRAM on CUDA%d in a %u-token pass at %d cells: the call is taken back and runs again without that CUDA graph\n",
                             __func__, oom_dev, ubatch.n_tokens, (int) cells);
