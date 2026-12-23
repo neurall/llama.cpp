@@ -4507,10 +4507,16 @@ private:
         const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model_tgt));
         llama_tokens before(toks.begin(), toks.begin() + n_head), got;
         common_speculative_begin(spec.get(), 0, before);
+        auto pick = [&](int i) {   // the model's own next token after output row i of the last call
+            const float * lg = llama_get_logits_ith(ctx_tgt, i);
+            return lg ? (llama_token) (std::max_element(lg, lg + n_vocab) - lg) : LLAMA_TOKEN_NULL;
+        };
         bool ok = feed(n_head, true, false);
         for (int k = 1; ok && k <= n_sizes; ++k) {
             std::vector<double> r;
             for (int i = 0; ok && i < (median(r) > 150.0 ? 3 : reps) && pos + k + 1 < (int) toks.size(); ++i) {
+                // in an answer the last token is always the model's own pick, here it is the text's: a draft after a word the model would not have written says little about it
+                const bool own = pick(-1) == toks[pos];
                 const int64_t t0 = ggml_time_us();
                 got.clear();
                 before.assign(toks.begin(), toks.begin() + pos);
@@ -4523,8 +4529,7 @@ private:
                 ok = feed(k + 1, true);
                 if (ok && !got.empty()) { common_speculative_accept(spec.get(), 0, (uint16_t) std::min(k, (int) got.size())); }
                 if (i > 0) { r.push_back((ggml_time_us() - t0) / 1e3); }
-                const float * lg = ok && !got.empty() ? llama_get_logits_ith(ctx_tgt, 0) : nullptr;
-                if (lg) { n_first++; n_held += (llama_token) (std::max_element(lg, lg + n_vocab) - lg) == got[0]; }
+                if (ok && own && !got.empty()) { n_first++; n_held += pick(0) == got[0]; }
             }
             t[k - 1] = median(r);
         }
@@ -4557,7 +4562,7 @@ private:
                            (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_sizes > (int) llama_n_rs_seq(ctx_tgt));   // as in the verify step
         const bool drop = o && atoi(o) == 2;   // debug: measured and dropped whatever it says; the server must then run as one that never had a draft
         const bool pays = !drop && spec_start_pays_fork(base, t, n_sizes, q, replay);
-        SRV_WRN("DECISION draft_start: a token without the draft %.1f ms%s; rounds of 2, 3, 4 rows with it %.1f, %.1f, %.1f ms%s; %d of %d first drafts right: at %.0f%% accepted the draft %s (%.1f s)\n",
+        SRV_WRN("DECISION draft_start: a token without the draft %.1f ms%s; rounds of 2, 3, 4 rows with it %.1f, %.1f, %.1f ms%s; %d of %d first drafts right after a word of its own: at %.0f%% accepted the draft %s (%.1f s)\n",
                 base, out ? "" : " (its weights still on the card)", t[0], t[1], t[2], replay ? ", twice after a rejected draft" : "", n_held, n_first, 100.0 * q, pays ? "pays, kept" : "does not pay, unloaded before the first request", (ggml_time_us() - t_all) / 1e6);
         if (!pays) { spec_drop_fork(); }
     }

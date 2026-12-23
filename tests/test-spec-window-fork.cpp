@@ -486,6 +486,11 @@ int main() {
         assert(spec_start_accept_fork(0, 0) == 0.7 && spec_start_accept_fork(3, 15) < 0.25 && spec_start_accept_fork(6, 15) == 0.7 && spec_start_accept_fork(15, 15) == 0.7);
         const double nano2[] = { 26.0, 18.0, 22.0 }; assert(spec_start_pays_fork(11.0, nano2, 3, spec_start_accept_fork(6, 15)) && !spec_start_pays_fork(11.0, nano2, 3, spec_start_accept_fork(4, 15)));
     }
+    {   // Gemma 4 31B on two cards: its rounds pay at 70%; too few countable drafts are no reason to unload, a draft that is never right is
+        const double gemma[] = { 33.0, 41.5, 52.1 };
+        assert(spec_start_accept_fork(0, 4) == 0.7 && spec_start_accept_fork(0, 5) == 0.0);
+        assert(spec_start_pays_fork(26.8, gemma, 3, spec_start_accept_fork(1, 4)) && !spec_start_pays_fork(26.8, gemma, 3, spec_start_accept_fork(1, 9)));
+    }
     {   // a rejected draft on a state that cannot be cut back: a round boundary without a token, then the accepted part again. One round, both decodes
         spec_window_fork w; w.begin(); int64_t now = 1000; int n_gen = 1;
         w.round(now, n_gen);

@@ -293,8 +293,10 @@ static inline bool spec_start_pays_fork(double base, const double * t, int n, do
     return false;
 }
 // the share accepted: 70% (user 2026-12-23: "assume 70"; the answers of 2026-12-23 took 64 to 73%). The few drafts checked at the start say little: Nano had 6 of 15
-// right there and 70 to 73% in its answers, which it won by 32%. Only when under a third of them held does their own share count: such a draft does not fit its target
-static inline double spec_start_accept_fork(int held, int n) { return n > 0 && 3 * held < n ? (double) held / n : 0.7; }
+// right there and 70 to 73% in its answers, which it won by 32%. Only when under a third of them held does their own share count: such a draft does not fit its target.
+// n counts only the drafts after a word the model would have written itself, and under 5 of them say nothing: counted after every word of the check's fixed text,
+// Gemma 4 31B had 4 of 15 right, was unloaded at every start, and takes 69% in its answers (31.3 s a request against 39.1, 2026-12-23)
+static inline double spec_start_accept_fork(int held, int n) { return n >= 5 && 3 * held < n ? (double) held / n : 0.7; }
 
 // --prefer input | output on the model draft (user 2026-12-23: lost prompt speed is expensive). draft_us: what the draft's own passes added to the prompts so far,
 // all_us: what the prompts took with them. input: a draft that slows the prompts by over 10% goes and the copies stay, whatever its answers gain; one that costs
