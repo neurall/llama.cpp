@@ -17524,6 +17524,7 @@ static std::string cs_why(moe_cache * mc, size_t p) {
         if (e < 0) { return 6; }
         const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
         if (q < 0 || pinned(mc, lo, e)) { return 4; }
+        if ((size_t) q == p && p < mc->cs_rng.size() && (e < mc->cs_rng[p].first || e >= mc->cs_rng[p].second)) { return 6; }   // another chunk's (poolx_ring_tier: spare)
         return ((size_t) q < mc->cs_done[lo.link] || (size_t) q > p) ? 6 : 5;
     };
     int claim_bl[8] = {};
@@ -17535,7 +17536,10 @@ static std::string cs_why(moe_cache * mc, size_t p) {
         n[7] += worst == 7;
         claim_bl[worst]++;
     }
-    return tr_fmt("%d blocks: %d free, %d lent, %d KV, %d in flight, %d outside the pass or pinned, %d wait for kernels, %d takeable; %d of another class claimable, "
+    const auto rng = p < mc->cs_rng.size() ? mc->cs_rng[p] : std::pair<int32_t, int32_t>(0, (int32_t) ls.expert_slot.size());
+    int32_t n_have = 0;
+    for (int32_t e = std::max(0, rng.first); e < std::min((int32_t) ls.expert_slot.size(), rng.second); ++e) { n_have += ls.expert_slot[e] >= 0; }
+    return tr_fmt("entry %d of the pass, experts %d to %d, %d of them cached; ", (int) p, rng.first, rng.second, n_have) + tr_fmt("%d blocks: %d free, %d lent, %d KV, %d in flight, %d outside the pass or pinned, %d wait for kernels, %d takeable; %d of another class claimable, "
                   "not claimable under: %d lent, %d KV, %d in flight, %d outside or pinned, %d waiting", (int) ps.owner.size() - ps.ring_lo, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7],
                   claim_bl[1], claim_bl[2], claim_bl[3], claim_bl[4], claim_bl[5]) + [&] {
         std::string t = "; outside or pinned held by layers";
@@ -18430,7 +18434,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         // computed (queued) in this pass: its done event is on its card's compute stream, the card's last queued one may still compute; to come: its expert comes back
         // at its turn (the last pass's or decode's), never a mix home's (its shadow left those out); by next use (poolx_ring_victim), the decode score within a layer
         const size_t done = mc->cs_done[lo.link];
-        int t = poolx_ring_tier((size_t) q, done, p, ps.cs_up[b] == mc->cs_pass, (size_t) q < mc->cs_mix.size() && mc->cs_mix[(size_t) q] == 1, cheap);
+        int t = poolx_ring_tier((size_t) q, done, p, ps.cs_up[b] == mc->cs_pass, (size_t) q < mc->cs_mix.size() && mc->cs_mix[(size_t) q] == 1, cheap, (size_t) lx == li && (x < e0 || x >= e1));
         if (t < 0) { n_sk[5] += !(cheap && (size_t) q > p); continue; }
         if (g_lm_held.load(std::memory_order_relaxed) && lo.pub.il == ls.pub.il) {   // a held layer's own computed block (POOLX_TIER_LM_HELD): last, never ahead
             if (cheap) { n_sk[5]++; continue; }

@@ -1338,6 +1338,13 @@ static void test_regress_ring_costly() {
     report("tiers: computed 2/3, still computing 8, to come 4, queued or own -1",
            poolx_ring_tier(3, 9, 12, true, false, false) == 2 && poolx_ring_tier(3, 9, 12, false, false, false) == 3 && poolx_ring_tier(8, 9, 12, true, false, false) == 8 &&
            poolx_ring_tier(20, 9, 12, false, false, false) == 4 && poolx_ring_tier(10, 9, 12, true, false, false) == -1 && poolx_ring_tier(12, 9, 12, false, false, false) == -1);
+    report("the entry's own layer, an expert of another chunk: taken last by the entry needed now, never ahead, never a mix home's",
+           poolx_ring_tier(12, 9, 12, false, false, false, true) == 4 && poolx_ring_tier(12, 9, 12, false, false, true, true) == -1 && poolx_ring_tier(12, 9, 12, false, true, false, true) == -1);
+    {   // GLM 5.3 on 8 GB, 2026-12-23: 155 blocks for the first entry, experts 0 to 143 of 288; the layer holds 21 cached ones (how many of them were the entry's was not logged: 9 here)
+        int take = 0;
+        for (int b = 0; b < 155; ++b) { take += b >= 21 ? 1 : poolx_ring_tier(0, 0, 0, false, false, false, b >= 9) >= 0; }
+        report("a layer in 2 chunks fits beside its cached experts of the other chunk", take >= 144 - 9);
+    }
     report("an entry planned ahead of its need takes no layer to come's expert, nor a mix home's", poolx_ring_tier(20, 9, 12, false, false, true) == -1 && poolx_ring_tier(20, 9, 12, false, true, false) == -1);
     report("planned ahead: beyond the entry needed now and the card's next", !poolx_ring_cheap(5, 5, 6) && !poolx_ring_cheap(5, 6, 6) && poolx_ring_cheap(5, 7, 6) && poolx_ring_cheap(SIZE_MAX, 0, SIZE_MAX));
     // the shared parts (user 2026-11-14: "have adapted prefill copy sharing just same parts so both benefit"): next use, and the decode cache's score within a layer
