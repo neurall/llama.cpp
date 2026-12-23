@@ -717,6 +717,9 @@ static void test_call_lend_keep() {
     auto takeable = [&](double lend) { return claimable + lent0 - (int) std::ceil(std::max(0.0, lend - c0) / blk); };   // blocks back from the lend join the claimable ones
     const double keep = (double) ppx_call_lend_keep((size_t) (kept * MiB), (size_t) (pass * MiB), 0) / MiB;
     report("the lend this call starts with leaves a layer's blocks", takeable(keep) >= layer, fmt("lend %.0f MiB: %d blocks for a layer of %d (kept as before: %d)", keep, takeable(keep), layer, takeable(kept)));
+    // Nano + MTP, card 2 (MiB): the last pass's own bytes estimated 721.7, measured 711.4 behind the draft's 14.4
+    report("a call's first pass lends what its last one takes, the draft's area in front included",
+           ppx_at_start(721.7, 0) < 711.4 + 14.4 && ppx_at_start(721.7 * MiB, ppx_call_front(0, (size_t) (14.4 * MiB))) >= (711.4 + 14.4) * MiB);
     report("a bigger pass keeps the lend; an unknown pass keeps it", ppx_call_lend_keep(100, 200, 10) == 100 && ppx_call_lend_keep(100, 0, 10) == 100);
     report("never below a decode graph's lend", ppx_call_lend_keep(100, 5, 10) == 10);
 }

@@ -352,6 +352,11 @@ static inline double ppx_need_for_outputs(double measured, double measured_out, 
     return std::max(0.0, measured - measured_out * row_b) + std::min(n_pass, n_out_call) * row_b;
 }
 
+// what lies in front of a call's prompt graphs: the dense split's copies and the draft's area (what it keeps while its weights are out). Without the draft's 14.4 MiB
+// the first pass of a call lent 721.7 MiB on card 2 where the last one took 725.8, and both cards were waited for between two passes of the pipeline: 173 ms of
+// request 1 and 125 of request 2 (NemoChonk Nano + MTP, 2026-12-23)
+static inline size_t ppx_call_front(size_t copies, size_t draft) { return copies + draft; }
+
 // The lend a call starts with. alias_release keeps what the last graph needed, so a call starts with the lend of the call before it, and a stream pass of the new call
 // finds those blocks taken until its own release (a sync point after its pass): llama-perplexity's 2048-token pass with 2048 logits rows lent 3163 MiB of a 3717.9 MiB pool,
 // the next chunk's first pass needs 1221 MiB, and its stream ring found 555 MiB of class 0 for a layer of 596: "cstream: layer 20 finds too few blocks". The kept lend comes

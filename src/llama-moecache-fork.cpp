@@ -9286,10 +9286,14 @@ void llama_moe_cache_call_lend_fork(ggml_backend_sched_t sched, uint32_t n_call,
         const auto & ap = mc->alias[i];
         size_t cells = n_call;
         for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, (r.rows ? r.rows() : 0) + (size_t) n_call); } }
+        const size_t front = ppx_call_front(front_b(ap), ap.draft_c);
         size_t est = 0;
         if (const auto ex = need_exact(ap, (int32_t) n_pass); ex != ap.need_tok.end()) {   // (from the pool start, as measured: the lend this size gets)
-            est = (size_t) ppx_at_start((double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells)), front_b(ap));
-        } else { ppx_own_line l; if (ppx_lend_line(need_pts(ap, cells), l)) { est = (size_t) ppx_at_start(l.own((double) n_pass), front_b(ap)); } }
+            est = (size_t) ppx_at_start((double) need_own(ap, ex->first, need_at_cells(ap, ex->first, need_for_call(ap, ex->first, ex->second), cells)), front);
+        } else {   // no pass of this size ran yet: one block more than the line through the others says (Nano, 957 tokens: 428.4 MiB by the line, 430.7 taken, 2026-12-23)
+            ppx_own_line l;
+            if (ppx_lend_line(need_pts(ap, cells), l)) { est = (size_t) ppx_at_start(l.own((double) n_pass), front) + kv_bmax(ap); }
+        }
         mc->alias[i].ahead = { n_pass, est };
         mc->alias[i].ahead_cells = cells;
         mc->alias[i].ahead_prev  = { 0, 0 };
