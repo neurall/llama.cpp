@@ -14636,10 +14636,11 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
         moe_cache::alias_pool::seg sg;
         sg.pcls = ap.pcls; sg.B = B; sg.n = n;
         ap.segs.push_back(sg);
-        ap.span = ap.tail_end = ap.tail_real = ap.vol_lo = ap.room_lo = ap.room_lo_want = ap.floor_end = (size_t) n * B;
-        poolx_bounds b0 = pool_map_bounds(ap);
-        b0.ring_n = 0;
-        GGML_ASSERT(pool_map_set(mc, ap, b0, "the dense pool's build") && "dense-pool: the pool map refused the build's bounds");
+        ap.span = ap.tail_real = ap.room_lo = (size_t) n * B;
+        poolx_bounds b;   // no ring and no tail area: every bound is the pool's end
+        b.floor_end = b.tail_end = b.vol_lo = b.room_lo = b.tail_real = ap.tail_real;
+        GGML_ASSERT(pool_map_set(mc, ap, b, "the dense pool's build") && "dense-pool: the pool map refused the build's bounds");
+        room_ask(ap, ap.tail_real);
         kv_tail_bind(mc, ap);
         poolx_gate_publish(ap.gate, ap);
         if (mc->n_links < MAX_LINKS) { mc->link_dev[mc->n_links++] = dev; }
