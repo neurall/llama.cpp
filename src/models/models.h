@@ -1707,6 +1707,8 @@ struct llama_model_dflash : public llama_model_base {
     void load_tensors_dspark(int64_t n_vocab_draft);
     void load_tensors_lilicorr();
     void load_tensors_layers_base();
+    std::vector<float> v_div;   // fork: per layer, what V is divided by in the cache (llama-draftv-fork.h)
+    void load_v_div_fork();
     void load_tensors_layers_dsv4();
     void load_tensors_layers_mistral_large4();
 
@@ -1722,7 +1724,6 @@ struct llama_model_dflash : public llama_model_base {
         int64_t n_embd_head;
         bool    use_iswa;
         int     sections[4];
-        float   v_div = 1.0f;   // fork: llama_draft_v_div_fork
 
         ggml_tensor * inp_pos;
 
