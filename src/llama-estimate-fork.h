@@ -1197,6 +1197,14 @@ static inline pp_decide_out pp_decide(const pp_decide_in & in) {
     return o;
 }
 
+// The context a cache with layers in RAM may have: their K and V are allocated and cleared for all of it at the start (row_ram bytes a token), whatever a request uses. Half of the
+// RAM over the system's floor: the other half is the prompt's host buffers and the file cache. Bonsai 27B, 30 of 64 layers on a 4 GB card: 262144 tokens took 8 GiB of RAM (2026-12-23)
+static inline uint32_t kv_ram_ctx_cap(uint32_t n_ctx, uint64_t row_ram, uint64_t avail, uint64_t margin) {
+    if (row_ram == 0) { return n_ctx; }
+    const uint64_t room = avail > margin ? (avail - margin) / 2 : 0;
+    return (uint32_t) std::min<uint64_t>(n_ctx, std::max<uint64_t>(4096, room / row_ram / 256 * 256));
+}
+
 // ---- A model without experts in the pool: how many layers stay on the card for a request's prompt, and its pass size (user 2026-12-23: "per req calculated") ----
 // A layer in RAM is sent over the link once per prompt pass and computed by the CPU for every answer token; a layer on the card takes the room of the pass's graph.
 struct dense_req_fork {

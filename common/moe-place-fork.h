@@ -49,10 +49,12 @@ static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers) {
 }
 
 // A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
-// model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default
-static inline bool dense_pool_on(bool fork_off, int n_gpu, const char * opt) {
-    const bool dflt = false;   // shortcut: off until its lists have run on 8 GB and 24 GB cards
-    return !fork_off && n_gpu > 0 && (opt ? atoi(opt) != 0 : dflt);
+// model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default: on,
+// for a model that fits the card too (user 2026-12-23: "make pool default for those fitting card too as speed same and dynamic ctx is worth it for long ctx"): the KV grows in place and
+// goes to q8_0 / q4_0 before anything is refused. Speed where it fits (Glimmer, 24 GB): 1366 i/s 43.6 o/s, without 1345 / 44.6; where it does not (Qwen3.8 27B, 8 GB) its
+// layers leave for the prompt: 1097 i/s, without 669, the same o/s. Off for several slots and for embeddings: the growing KV serves one sequence
+static inline bool dense_pool_on(bool fork_off, int n_gpu, const char * opt, int n_slots, bool embd) {
+    return !fork_off && n_gpu > 0 && (opt ? atoi(opt) != 0 : n_slots <= 1 && !embd);
 }
 // Its largest prompt pass. The layer fit keeps the pass's graph free on the card, so a larger pass costs layers in RAM, which every answer token pays.
 // Glimmer 30B, 12.7k prompt, simulated 8 GB (2026-12-23), pass: layers on the card, i/s, o/s: 512: 24, 703, 10.0; 1024: 23, 870, 10.1; 2048: 22, 995, 9.6;

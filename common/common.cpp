@@ -2897,7 +2897,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         size_t vf = 0, vm = 0;
         int    ng = 0;
         common_gpu_free(vf, vm, ng, params.devices);
-        if (!dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"))) {
+        if (!dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding)) {
             COM_DBG("%s\n", "not a MoE model, no expert cache");
             return;
         }
@@ -2914,7 +2914,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
             params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf.find("input") != std::string::npos, pf.find("output") != std::string::npos);
         }
-        if (llama_moe_get_opt("dense-layers")) {
+        if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "auto"); }
+        if (strcmp(llama_moe_get_opt("dense-layers"), "0") != 0) {
             g_dense_movable_fork = n_phys;
             if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it
         }

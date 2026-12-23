@@ -649,6 +649,15 @@ llama_context::llama_context(
                 // moves it to quantised KV, then RAM KV). A declared context computed here from guessed terms was wrong for sliding-window models (10x too low on MiMo) and
                 // is not needed: the reserve graph uses min(size, step) cells, so the model's own maximum costs nothing until a request needs it. `fit` is only logged.
                 cparams.n_ctx = hparams.n_ctx_train;
+                {   // layers in RAM: their KV is no growing record, it is there for the whole context from the start
+                    size_t llama_moe_mem_available_fork();
+                    uint64_t row_ram = 0;
+                    for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
+                        if (!hparams.has_kv(il) || hparams.is_swa(il) || ggml_backend_dev_is_gpu(model.dev_layer(il))) { continue; }
+                        row_ram += ggml_row_size(params.type_k, hparams.n_embd_k_gqa(il)) + ggml_row_size(params.type_v, hparams.n_embd_v_gqa(il));
+                    }
+                    cparams.n_ctx = kv_ram_ctx_cap(cparams.n_ctx, row_ram, llama_moe_mem_available_fork(), ram_margin_bytes());
+                }
                 if (const char * fb0 = llama_moe_get_opt("kv-fallback")) { LLAMA_LOG_INFO("%s: --moe kv-fallback=%s (the KV tiers after f16 that may be used)\n", __func__, fb0); }
                 // --moe kv-fallback=none: no tier past f16 in the pool, so the context is what VRAM holds (llama_kv_fit_select refuses the rest)
                 if (const char * fb = llama_moe_get_opt("kv-fallback"); fb && strcmp(fb, "none") == 0) { cparams.n_ctx = (uint32_t) std::min<uint64_t>(hparams.n_ctx_train, fit); }

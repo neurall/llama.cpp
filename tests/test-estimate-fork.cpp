@@ -571,9 +571,14 @@ int main() {
         auto need = [&](double model, double experts, int n_gpu) { return model - experts + 1.5 * G + 0.25 * G * n_gpu; };   // cache_need as common.cpp counts it
         auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL moe place: %s\n", what); g_fail++; } };
         // a dense model in the pool: --fork off is pure stock whatever --moe says (user 2026-12-23), no GPU no pool
-        check("dense pool: --fork off wins over --moe dense-pool=1", !dense_pool_on(true, 1, "1"));
-        check("dense pool: no GPU", !dense_pool_on(false, 0, "1"));
-        check("dense pool: set by hand", dense_pool_on(false, 1, "1") && !dense_pool_on(false, 1, "0"));
+        check("dense pool: --fork off wins over --moe dense-pool=1", !dense_pool_on(true, 1, "1", 1, false));
+        check("dense pool: no GPU", !dense_pool_on(false, 0, "1", 1, false));
+        check("dense pool: set by hand", dense_pool_on(false, 1, "1", 4, false) && !dense_pool_on(false, 1, "0", 1, false));
+        check("dense pool: the default for one sequence, not for several slots or embeddings",
+              dense_pool_on(false, 1, nullptr, 1, false) && !dense_pool_on(false, 1, nullptr, 4, false) && !dense_pool_on(false, 1, nullptr, 1, true));
+        check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
+              kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&
+              kv_ram_ctx_cap(262144, 32768, 8ull << 30, 2ull << 30) == 98304 && kv_ram_ctx_cap(262144, 32768, 1ull << 30, 2ull << 30) == 4096);
         check("dense pool: passes of 2048, one step up for the prompt, one down for the answer", dense_pool_ubatch(1048576, false, false) == 2048 &&
               dense_pool_ubatch(1048576, true, true) == 2048 && dense_pool_ubatch(1048576, true, false) == 4096 && dense_pool_ubatch(1048576, false, true) == 1024);
         check("dense pool: the card's layers move, the output does not", dense_movable_pattern(5, 3) == "^blk\\.(3|4)\\.");
