@@ -572,7 +572,9 @@ llama_context::llama_context(
     }
 
     cparams.n_rs_seq = params.n_rs_seq;
-    if (cparams.n_rs_seq > 0 && (!llm_arch_supports_rs_rollback(model.arch) || !hparams.causal_attn)) {
+    // fork: Qwen3-Next replays too, but not with -sm tensor: its key heads are split in another pattern (llama-model.cpp, pattern_r_cache)
+    const bool rs_tensor = model.arch == LLM_ARCH_QWEN3NEXT && model.split_mode() == LLAMA_SPLIT_MODE_TENSOR;
+    if (cparams.n_rs_seq > 0 && (!llm_arch_supports_rs_rollback(model.arch) || !hparams.causal_attn || rs_tensor)) {
         LLAMA_LOG_DEBUG("%s: n_rs_seq=%u requested but model does not support recurrent partial rollback; clamping to 0\n",
                         __func__, cparams.n_rs_seq);
         cparams.n_rs_seq = 0;
@@ -581,7 +583,7 @@ llama_context::llama_context(
     // TODO: consider a dedicated llm_arch_supports_rs_replay helper for the delta-net architecture list
     // delta-net rollback keeps one state and the inputs of the last ubatch; the gdn op replays the kept tokens before the new ones
     cparams.rs_replay = cparams.n_rs_seq > 0 && (
-            model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP ||
+            model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN3NEXT ||
             model.arch == LLM_ARCH_CLOVER_MOE || model.arch == LLM_ARCH_NEMOCHONK ||
             // KDA
             model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_KIMI_K31 || model.arch == LLM_ARCH_GLM5_NEXT ||
@@ -6391,7 +6393,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     if (!fork_resident && g_decode_depth <= 1) { llama_dsplit_note_pass_fork(g_decode_pass && ubatch.n_tokens > 1 && ubatch.pos ? (int64_t) ubatch.pos[0] : -1); }   // a decode call of a few tokens (a draft window's verify) is no pass of the split
     // fork: --moe dense-split: the configuration of this pass (one card or split over the cards), chosen before the graph is built; a changed choice rebuilds
     { void llama_moe_cache_lend_ahead_fork(bool); llama_moe_cache_lend_ahead_fork(cparams.pipeline_parallel && !cparams.ctx_other); }   // llama-moecache-fork.cpp (no header edit)
-    { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras ? loras->size() : 0); }   // qwen4exp runs the replay layout in ranges   // the split is weighed only for a context that can take ranges
+    { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras ? loras->size() : 0); }   // qwen4exp runs the replay layout in ranges   // the split is weighed only for a context that can take ranges
     const bool ds_changed = [&] { st_piece sp(3); return !fork_resident && (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens)); }();   // the per-pass split decision (and its log line) is part of what the exit skips
     // fork: the share controller of the expert split (llama-graph.cpp) moves the cards' expert counts from the measurement of an earlier pass; a changed count
     // needs a new graph

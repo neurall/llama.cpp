@@ -215,6 +215,7 @@ struct llama_hparams {
     uint32_t ssm_d_state = 0;
     uint32_t ssm_dt_rank = 0;
     uint32_t ssm_n_group = 0;
+    bool     ssm_k_interleaved = false; // fork: the key heads are repeated one by one to the value heads before the delta net (Qwen3-Next); its rollback keeps them repeated
     uint32_t ssm_householder_count = 0;
     float    ssm_decay_min = 0.0f;
     float    ssm_norm_eps = 0.0f; // 0 = use f_norm_rms_eps

@@ -7406,7 +7406,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
         }
         return false;
     };
-    if (const char * w = llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras->size(), llama_kv_parts_on_fork())) { return refuse(w); }   // qwen4exp runs the replay layout in ranges (its builder)   // the planner's rule too (llama-splitplan-fork.h)
+    if (const char * w = llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras->size(), llama_kv_parts_on_fork())) { return refuse(w); }   // qwen4exp runs the replay layout in ranges (its builder)   // the planner's rule too (llama-splitplan-fork.h)
     ds_r.clear();
     ds_cut.clear();
     ds_mark = nullptr;
