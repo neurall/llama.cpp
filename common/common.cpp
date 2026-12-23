@@ -1699,7 +1699,7 @@ void common_spec_auto_pick_fork(common_params & params) {
     // runs only when its weights leave that capacity, capped at the model's context, unchanged (bug-log 31: W10 8 GB Qwen3.8, the 1.8 GiB MTP head left
     // room for 8960 q4_0 tokens and a 14810-token request was refused). --moe spec-auto=0: off
     const char * opt = llama_moe_get_opt("spec-auto");
-    if (opt && atoi(opt) == 0) { return; }
+    if (params.fork_off || (opt && atoi(opt) == 0)) { return; }   // --fork off drafts only what the user asked for, as stock does
     if (!spec_types_none(params) || params.speculative.has_dft() || params.model.path.empty()) { return; }   // the user chose
     namespace fs = std::filesystem;
     const fs::path tp(params.model.path);
@@ -1845,7 +1845,7 @@ void common_spec_copies_fork(common_params & params) {
         return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
                t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
     });
-    if (own || (o && atoi(o) == 0)) { return; }
+    if (params.fork_off || own || (o && atoi(o) == 0)) { return; }
     ts.erase(std::remove(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_NONE), ts.end());
     ts.insert(ts.begin(), COMMON_SPECULATIVE_TYPE_NGRAM_MOD);
     params.speculative.ngram_mod.n_match = 3;
