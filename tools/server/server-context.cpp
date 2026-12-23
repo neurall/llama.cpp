@@ -24,6 +24,7 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "fit.h"
 #include "llama.h"
 #include "llama-fork-hooks.h"
+#include "../../src/llama-kvtier-fork.h"     // --prefer (kvx_prefer_parse)
 #include "../../src/llama-passplan-fork.h"   // ppx_cut_last: the checkpoint cut (pure, tests/test-pass-fork.cpp)
 #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
 #include "log.h"
@@ -4334,7 +4335,11 @@ private:
         size_t bytes = 0;
         const double price = llama_draft_price_ms_fork(&bytes);   // ms a round the experts would save in the draft's VRAM
         int64_t common_speculative_prompt_us_fork();   // common/speculative.cpp
-        const double prompt_us = (double) common_speculative_prompt_us_fork();
+        double prompt_us = (double) common_speculative_prompt_us_fork();
+        const double draft_us = prompt_us, prompts_us = (double) metrics.prompt.time;
+        kvx_prefer pref;   // --prefer input | output
+        { const char * e = llama_moe_get_opt("prefer"); if (e) { kvx_prefer_parse(e, pref); } }
+        const bool slow_prompts = spec_prefer_drops_fork(pref.in, pref.out, prompt_us, prompts_us);
         const server_slot * lost = nullptr;
         // a draft the pool has no room for would run on the CPU, its graphs beside the pool: GLM 5.3 on 8 GB made 8.1 o/s with it, 8.7 without, and the next prompt
         // found no VRAM for its graph (2026-12-23). It goes before it runs, if every slot is idle
@@ -4342,7 +4347,7 @@ private:
         const bool no_room = llama_draft_no_room_fork();
         for (const auto & slot : slots) {
             if (slot.is_processing()) { return; }   // a realtime slot that waits for audio
-            if (no_room) { lost = &slot; continue; }
+            if (no_room || slow_prompts) { lost = &slot; continue; }
             const auto & sw = slot.spec_win_mtp;
             // measured times only: the price of the experts its VRAM keeps off the cards is a forecast (GLM 5.3 on 8 GB, 2026-12-23: 92.7 ms a token promised without
             // the draft, 94.9 with it, so it went; the next answer took 110). It is said below, it does not decide
@@ -4359,6 +4364,9 @@ private:
         if (!lost) { return; }
         const auto & w = lost->spec_win_mtp;
         if (no_room) { SRV_WRN("%s", "DECISION draft_unload: the pool has no room for the draft's weights: unloaded, the answers run without it\n"); }
+        else if (slow_prompts) {
+            SRV_WRN("DECISION draft_unload: --prefer input: the draft took %.0f ms of the prompts' %.0f ms: unloaded, the answers go on with copies only (--prefer output keeps it)\n", draft_us / 1e3, prompts_us / 1e3);
+        }
         else SRV_WRN("DECISION draft_unload: the draft does not pay: a round without drafts %.1f ms (%.1f ms less with the experts back), with one %.1f ms, draft 1 accepted %.0f%%: unloaded, its VRAM goes to the experts (--moe draft-unload=0 keeps it)\n",
                 w.cost[1] / w.cw[1] / 1e3, price, w.cost[2] / w.cw[2] / 1e3, 100.0 * w.n_acc[1] / w.n_off[1]);
         spec_drop_fork();

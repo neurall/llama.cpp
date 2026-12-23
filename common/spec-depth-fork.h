@@ -288,6 +288,16 @@ static inline bool spec_start_pays_fork(double base, const double * t, int n) {
     return false;
 }
 
+// --prefer input | output on the model draft (user 2026-12-23: lost prompt speed is expensive). draft_us: what the draft's own passes added to the prompts so far,
+// all_us: what the prompts took with them. input: a draft that slows the prompts by over 10% goes and the copies stay, whatever its answers gain; one that costs
+// the prompts little stays. output: the prompts' time does not count, the draft goes only when the answers are slower with it. Neither or both: the whole
+// request, as measured. Returns true when the draft goes; draft_us is what spec_window_fork::pays gets
+static inline bool spec_prefer_drops_fork(bool in, bool out, double & draft_us, double all_us) {
+    if (in == out) { return false; }
+    if (out) { draft_us = 0.0; return false; }
+    return all_us > draft_us && draft_us > 0.10 * (all_us - draft_us);
+}
+
 struct spec_window_fork {
     static constexpr int    T_MAX = 17;   // rows of a window at most: a copy of 16 tokens and the token before it (GGML_BELL_WIDE_TOK)
     static constexpr double DECAY = spec_depth_fork::DECAY;

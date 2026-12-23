@@ -463,5 +463,12 @@ int main() {
         assert(spec_start_pays_fork(132.6, ds4, 3));
         assert(!spec_start_pays_fork(100.0, none, 1));
     }
+    {   // --prefer: NemoChonk Flash, 12.7k prompt, 280 W, 2026-12-23: 11.4 s without the draft, 15.2 with it; NemoChonk Nano on 8 GB: 25.2 s and 25.3 s
+        double flash = 3.8e6, nano = 0.1e6, none = 0.0, d = flash;
+        assert(spec_prefer_drops_fork(true, false, flash, 15.2e6) && flash == 3.8e6);
+        assert(!spec_prefer_drops_fork(true, false, nano, 25.3e6) && !spec_prefer_drops_fork(true, false, none, 0.0));
+        assert(!spec_prefer_drops_fork(false, false, d, 15.2e6) && d == 3.8e6 && !spec_prefer_drops_fork(true, true, d, 15.2e6) && d == 3.8e6);
+        assert(!spec_prefer_drops_fork(false, true, d, 15.2e6) && d == 0.0);
+    }
     return 0;
 }

@@ -2646,8 +2646,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_MULTISSD"));
     add_opt(common_arg(
         {"--prefer"}, "speed|quality,input|output",
-        "what the planner serves (fork): speed (the fastest KV by time), quality (f16, q8_0 only when f16 does not fit, never q4_0), input (the prompt's time), "
-        "output (the answer's time), combinable: speed,output. Unset: priced by the last requests' real prompt and answer tokens. Same as --moe prefer=",
+        "what the planner serves (fork): speed (the fastest KV by time), quality (f16, q8_0 only when f16 does not fit, never q4_0), input (the prompt's time: a model draft that slows prompts by over 10% is unloaded, copies stay), "
+        "output (the answer's time: such a draft stays while the answers are faster with it), combinable: speed,output. Unset: priced by the last requests' real prompt and answer tokens. Same as --moe prefer=",
         [](common_params &, const std::string & value) {
             kvx_prefer p; std::string bad;
             if (!kvx_prefer_parse(value, p, &bad)) { throw std::invalid_argument("--prefer: '" + bad + "' is not a preference: " + kvx_prefer_values()); }
