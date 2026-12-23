@@ -14605,7 +14605,7 @@ struct dense_layer {
     struct part { ggml_tensor * t; void * ram; ggml_backend_buffer_t ram_buf; size_t off; };
     std::vector<part> parts;
 };
-struct dense_card { ggml_backend_dev_t dev = nullptr; std::vector<dense_layer> l; std::vector<size_t> bytes; size_t in = 0; };
+struct dense_card { ggml_backend_dev_t dev = nullptr; std::vector<dense_layer> l; std::vector<size_t> bytes; size_t in = 0; bool refused = false; };
 static std::vector<dense_card> g_dense_cards;
 
 static void dense_cards_find(const llama_model & model) {
@@ -14630,6 +14630,18 @@ static void dense_cards_find(const llama_model & model) {
     }
 }
 
+// what lies in front of the layers during an answer: a token's graph, the draft and the KV with room for `more` tokens
+struct dense_front { size_t cells = 0, rows = 0, lend = 0, bytes = 0; };
+static dense_front dense_front_of(const moe_cache::alias_pool & ap, size_t more) {
+    dense_front f;
+    size_t pad = 1, cmax = 0;
+    for (const auto & r : ap.kvt) { if (!r.fixed) { f.cells = std::max({ f.cells, (r.rows ? r.rows() : 0) + more - 1, r.plan }); pad = std::max<size_t>(pad, r.pad); cmax = std::max(cmax, r.cells_max); } }
+    f.lend  = kv_lend_round(ap, std::max(ap.dec_need, ap.draft_c));
+    f.rows  = kvz_read_cells(f.cells + 1, pad, cmax);
+    f.bytes = f.lend + ap.kv_fixed + (ap.kv_row ? f.rows * ap.kv_row : 0) + kv_bmax(ap);
+    return f;
+}
+
 // the card's first `want` movable layers in the pool, as many as fit; true when a tensor moved
 static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_card & dc, size_t want) {
     const int64_t t0 = ggml_time_us();
@@ -14641,31 +14653,29 @@ static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_c
         return pool_map_set(mc, ap, b, "the layers' area");
     };
     if (want < dc.in) {
-        const size_t lo = ap.tail_end, hi = dense_layers_border(dc.bytes, want, ap.tail_real, ap.B);
+        const size_t hi = dense_layers_border(dc.bytes, want, ap.tail_real, ap.B);
         for (size_t j = want; j < dc.in; ++j) { for (auto & p : dc.l[j].parts) { p.t->data = p.ram; p.t->buffer = p.ram_buf; } }
-        kv_blocks_apply(mc, ap, lo, hi, false, true, nt, ng, ne, POOLX_DENSE);
+        kv_blocks_apply(mc, ap, hi, ap.tail_real, false, true, nt, ng, ne, POOLX_DENSE);   // the range is what stays
         GGML_ASSERT(border(hi) && "dense-pool: the pool map refused a smaller layers' area");
         dc.in = want;
     } else if (want > dc.in) {
-        size_t cells = 0, pad = 1, cmax = 0;
-        for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max({ cells, r.rows ? r.rows() : 0, r.plan }); pad = std::max<size_t>(pad, r.pad); cmax = std::max(cmax, r.cells_max); } }
-        const size_t lend = kv_lend_round(ap, std::max(ap.dec_need, ap.draft_c));
-        const size_t front = lend + ap.kv_fixed + (ap.kv_row ? kvz_read_cells(cells + 1, pad, cmax) * ap.kv_row : 0) + kv_bmax(ap);
-        const size_t k = dense_layers_fit(dc.bytes, want, front, ap.tail_real, ap.B);
+        const dense_front f = dense_front_of(ap, 1);
+        const size_t k = dense_layers_fit(dc.bytes, want, f.bytes, ap.tail_real, ap.B);
         if (k <= dc.in) { return false; }
         const size_t hi = ap.tail_end, lo = dense_layers_border(dc.bytes, k, ap.tail_real, ap.B);
         ap.want_b = ap.dec_need;   // the prompt's lend ends here: a token's graph borrows again
         alias_release(mc);
         if (!border(lo)) { return false; }
-        if (ap.kv_h > 0) { kv_layout(mc, ap, kvz_read_cells(cells + 1, pad, cmax), lend, cells, false, lend); }
+        if (ap.kv_h > 0) { kv_layout(mc, ap, f.rows, f.lend, f.cells, false, f.lend); }
         for (int32_t b = (int32_t) (lo / ap.B); b < (int32_t) (hi / ap.B); ++b) {
             if (mc->pool[ap.pcls].owner[b] != -1) {   // a lend or the KV still lies there: the layers stay in RAM, slower and right
                 LLAMA_LOG_WARN("dense-pool: %s: block %d is still in use (owner %d), %zu layers stay in RAM\n", ggml_backend_dev_name(ap.dev), (int) b, (int) mc->pool[ap.pcls].owner[b], k - dc.in);
                 GGML_ASSERT(border(hi) && "dense-pool: the pool map refused its old bounds");
+                dc.refused = true;   // not tried again at every token of this answer
                 return ap.kv_h > 0;
             }
         }
-        kv_blocks_apply(mc, ap, lo, hi, true, false, nt, ng, ne, POOLX_DENSE);
+        kv_blocks_apply(mc, ap, lo, ap.tail_real, true, false, nt, ng, ne, POOLX_DENSE);
         uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(ap.buf);
         size_t end = ap.tail_real;
         for (size_t j = 0; j < k; ++j) {
@@ -14715,9 +14725,12 @@ bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_to
     for (auto & dc : g_dense_cards) {
         for (auto & ap : mc->alias) {
             if (ap.dev != dc.dev) { continue; }
-            const size_t want = n_tokens < 64 ? dc.l.size() : forced ? (size_t) atoi(opt) : dense_layers_for_prompt(ap, dc, n_tokens, ubatch);
+            // an answer whose KV grows into the layers sends as many of them to RAM as it needs (user 2026-12-23); with room again they come back
+            const size_t want = n_tokens < 64 ? (dc.in > 0 && dense_layers_border(dc.bytes, dc.in, ap.tail_real, ap.B) < dense_front_of(ap, n_tokens).bytes
+                                                    ? dense_layers_fit(dc.bytes, dc.in, dense_front_of(ap, n_tokens).bytes, ap.tail_real, ap.B) : dc.l.size()) : forced ? (size_t) atoi(opt) : dense_layers_for_prompt(ap, dc, n_tokens, ubatch);
             const size_t w = std::min(want, dc.l.size());
-            if (w == dc.in) { continue; }
+            if (n_tokens >= 64) { dc.refused = false; }
+            if (w == dc.in || dc.refused) { continue; }
             if (!synced && sched) { ggml_backend_sched_synchronize(sched); synced = true; }
             changed = dense_layers_set(mc, ap, dc, w) || changed;
         }

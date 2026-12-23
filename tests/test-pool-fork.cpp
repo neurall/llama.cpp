@@ -2659,6 +2659,18 @@ int main(int argc, char ** argv) {
         GGML_ASSERT(dense_layers_fit(l, 9, 17 * M, 32 * M, 2 * M) == 2);
         GGML_ASSERT(dense_layers_fit(l, 1, 0, 32 * M, 2 * M) == 1);
         GGML_ASSERT(dense_layers_fit(l, 9, 0, 8 * M, 2 * M) == 1);
+        // 2 of 3 layers leave and come back: the range handed to the take/give rule is what stays (2026-12-23: the range that left was handed over, the layers
+        // that stayed lost their blocks, the others kept theirs and nobody came back)
+        struct { int32_t n = 16; size_t base = 0, B = (size_t) 2 << 20; } sg;
+        std::vector<int32_t> owner(16, -1), take, give;
+        const auto apply = [&](size_t k, bool t) {
+            take.clear(); give.clear();
+            poolx_zone_diff(sg, owner, dense_layers_border(l, k, 32 * M, 2 * M), 32 * M, POOLX_DENSE, t, !t, take, give);
+            for (int32_t b : take) { owner[b] = POOLX_DENSE; }
+            for (int32_t b : give) { owner[b] = -1; }
+            for (int32_t b = 0; b < 16; ++b) { GGML_ASSERT((owner[b] == POOLX_DENSE) == ((size_t) b * 2 * M >= dense_layers_border(l, k, 32 * M, 2 * M))); }
+        };
+        apply(3, true); apply(1, false); apply(3, true); apply(0, false);
     }
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
