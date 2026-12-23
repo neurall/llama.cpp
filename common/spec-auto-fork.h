@@ -25,10 +25,16 @@ struct spec_auto_meta {
     bool        mtp      = false;   // holds nextn layers (an MTP head, or a model with built-in MTP)
     bool        dflash   = false;   // a DFlash family draft (DSpark, DFlash)
     int64_t     n_ctx_train = 0;    // <arch>.context_length (0: unknown)
-    int64_t     n_layer  = 0;       // <arch>.block_count (0: unknown)
+    int64_t     n_layer  = 0;       // the layers the text runs through: <arch>.block_count, a looped core counted once per pass (spec_auto_layers; 0: unknown)
     int64_t     n_in     = 0;       // a DFlash family draft: the target's width its input layer reads (0: unknown)
     int64_t     last_in  = 0;       // and the last target layer it reads (0: unknown)
 };
+
+// A model with a looped core runs its layers [start, end) n_pass times, and a draft counts every visit: Inkling 2 Mini has 24 layers in the file, 48 in a
+// pass, and its DSpark draft, which reads layer 48, was refused as another model's (laptop 2026-12-23: "no draft file beside the model")
+static inline int64_t spec_auto_layers(int64_t n_layer, int64_t start, int64_t end, int64_t n_pass) {
+    return n_layer > 0 && n_pass > 1 && start >= 0 && end > start && end <= n_layer ? n_layer + (n_pass - 1) * (end - start) : n_layer;
+}
 
 // a file that holds nothing but MTP layers is a draft, whatever its tensors are called (Gemma 4's assistant: 4 of 4 layers, no eh_proj: it was not found beside its model)
 static inline bool spec_auto_all_mtp(int64_t n_layer, int64_t n_nextn) { return n_layer > 0 && n_nextn == n_layer; }

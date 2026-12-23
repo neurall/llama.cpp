@@ -64,6 +64,9 @@ int main() {
         d.n_in = 5120;                CHECK(!spec_auto_compatible(t, d));
         d.n_in = 2048; d.last_in = 61; CHECK(!spec_auto_compatible(t, d));
         d.last_in = 48;               CHECK(spec_auto_compatible(t, d));
+        CHECK(spec_auto_layers(24, 6, 18, 3) == 48);        // Inkling 2 Mini: its DSpark reads layer 48 of 24 + 2 x 12
+        CHECK(spec_auto_layers(48, -1, -1, -1) == 48);      // no loop keys
+        CHECK(spec_auto_layers(24, 6, 18, 1) == 24 && spec_auto_layers(24, 6, 30, 3) == 24 && spec_auto_layers(0, 0, 1, 3) == 0);
     }
 
     // records

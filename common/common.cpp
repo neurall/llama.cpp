@@ -1673,6 +1673,11 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
     if (kt >= 0 && gguf_get_kv_type(g, kt) == GGUF_TYPE_ARRAY) { m.n_vocab = (int64_t) gguf_get_arr_n(g, kt); }
     const int64_t kb = gguf_find_key(g, (m.arch + ".block_count").c_str());
     if (kb >= 0 && gguf_get_kv_type(g, kb) == GGUF_TYPE_UINT32) { m.n_layer = (int64_t) gguf_get_val_u32(g, kb); }
+    auto loop_key = [&](const char * k) -> int64_t {
+        const int64_t i = gguf_find_key(g, (m.arch + ".loop." + k).c_str());
+        return i >= 0 && gguf_get_kv_type(g, i) == GGUF_TYPE_UINT32 ? (int64_t) gguf_get_val_u32(g, i) : -1;
+    };
+    m.n_layer = spec_auto_layers(m.n_layer, loop_key("start"), loop_key("end"), loop_key("count"));
     if (m.arch == "dflash") {
         const int64_t kv = gguf_find_key(g, "dflash.vocab_size");   // a draft file without a tokenizer (Ergo's DSpark)
         if (m.n_vocab == 0 && kv >= 0 && gguf_get_kv_type(g, kv) == GGUF_TYPE_UINT32) { m.n_vocab = (int64_t) gguf_get_val_u32(g, kv); }
