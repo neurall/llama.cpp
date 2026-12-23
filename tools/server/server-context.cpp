@@ -4476,14 +4476,33 @@ private:
         bool llama_draft_no_room_fork();   // src/llama-context.cpp
         if ((o && atoi(o) == 0) || !spec_unload_can_fork() || slots.empty() || llama_draft_no_room_fork() ||
             ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO || ctx_dft_seq_rm_type != COMMON_CONTEXT_SEQ_RM_TYPE_PART) { return; }
-        static const char * text =
+        static const char * prose =
             "The harbour was quiet when the last ferry came in. Two men carried a wooden crate up the steps, and nobody asked them what was inside. "
-            "Later that week the newspaper wrote about a storm which had never reached the coast, and the old captain laughed at every line of it.\n\n"
+            "Later that week the newspaper wrote about a storm which had never reached the coast, and the old captain laughed at every line of it.\n\n";
+        static const char * code =
             "```python\ndef merge_ranges(ranges):\n    result = []\n    for start, end in sorted(ranges):\n        if result and start <= result[-1][1]:\n"
             "            result[-1][1] = max(result[-1][1], end)\n        else:\n            result.append([start, end])\n    return result\n```\n";
-        llama_tokens toks = common_tokenize(ctx_tgt, text, true, false);
-        const int n_head = 16, n_one = 24;
-        if ((int) toks.size() < n_head + n_one + n_head + 45 || n_ctx_slot() < (int) toks.size() + 8) { return; }
+        // the draft is judged where the server uses it, in an answer: the model is asked through its own chat template to repeat the prose. As plain text a chat model
+        // would have written 3 of 15 words itself (Gemma 4 31B, 2026-12-23: 4 of 15 drafts right there, 69% accepted in its answers)
+        llama_tokens toks;
+        try {
+            common_chat_templates_inputs in;
+            in.use_jinja       = chat_params.use_jinja;
+            in.enable_thinking = false;
+            common_chat_msg msg;
+            msg.role    = "user";
+            msg.content = std::string("Repeat this text word for word, and write nothing else:\n\n") + prose;
+            in.messages.push_back(msg);
+            if (chat_params.tmpls) { toks = common_tokenize(ctx_tgt, common_chat_templates_apply(chat_params.tmpls.get(), in).prompt.str(), true, true); }
+        } catch (const std::exception & e) { SRV_WRN("draft start check: the chat template failed (%s): plain text\n", e.what()); toks.clear(); }
+        const int  n_one  = 24;
+        const int  n_text = 16;   // the single tokens' own opening
+        const int  n_head = toks.empty() ? n_text : (int) toks.size() + 1;   // the first round starts after the answer's first token
+        {
+            const llama_tokens t = common_tokenize(ctx_tgt, std::string(prose) + code, toks.empty(), false);
+            toks.insert(toks.end(), t.begin(), t.end());
+        }
+        if ((int) toks.size() < n_head + n_one + n_text + 45 || n_head > (int) llama_n_batch(ctx_tgt) || n_ctx_slot() < (int) toks.size() + 8) { return; }
         const int64_t t_all = ggml_time_us();
         auto clear = [&]() {
             llama_synchronize(ctx_tgt); llama_synchronize(ctx_dft);
@@ -4544,7 +4563,7 @@ private:
         bool llama_draft_out_fork(llama_context * tgt);   // src/llama-context.cpp
         const bool out = llama_draft_out_fork(ctx_tgt);
         std::vector<double> one;
-        ok = ok && feed(n_head, false, false);
+        ok = ok && feed(n_text, false, false);
         for (int i = 0; ok && i < n_one; ++i) {   // the first 4 meet the freed room empty
             const int64_t t0 = ggml_time_us();
             ok = feed(1, false);
