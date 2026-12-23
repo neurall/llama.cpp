@@ -2959,6 +2959,15 @@ void llama_model_base::load_tensors_hadamard() {
             }
 
             ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(weight->buffer);
+            // fork: a card layer that comes and goes in the pool lies in the card's pinned RAM type only while it loads (dense_movable_pattern, common/moe-place-fork.h): its rotation
+            // belongs on the card. Taken from the weight's buffer it stayed in RAM and the CPU rotated the input of every matmul of 30 card layers (Bonsai 27B, 2026-12-23: decode
+            // graph 294 splits, 7.4 o/s, 9.5 without the pool)
+            int il = -1;
+            if (sscanf(weight_name.c_str(), "blk.%d.", &il) == 1 && il >= 0 && il < (int) hparams.n_layer_all && ggml_backend_dev_type(dev_layer(il)) != GGML_BACKEND_DEVICE_TYPE_CPU && params.tensor_buft_overrides) {
+                for (const auto * o = params.tensor_buft_overrides; o->pattern != nullptr; ++o) {
+                    if (o->buft == ggml_backend_dev_host_buffer_type(dev_layer(il)) && std::regex_search(weight_name, std::regex(o->pattern))) { buft = ggml_backend_dev_buffer_type(dev_layer(il)); break; }
+                }
+            }
             // CPU extra buffer types (e.g. CPU_REPACK) only accept tensors they can repack
             if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft)) {
                 if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {

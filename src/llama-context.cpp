@@ -2567,7 +2567,16 @@ static void warn_cpu_fallback_fork(const llama_model & model, ggml_backend_sched
         const ggml_tensor * w = t->op == GGML_OP_MUL_MAT ? t->src[0] : nullptr;
         int il = -1;
         if (!w || !w->buffer || sscanf(w->name, "blk.%d.", &il) != 1 || il < 0 || il >= (int) model.hparams.n_layer_all || strstr(w->name, "_exps")) { continue; }
-        if (ggml_backend_sched_get_tensor_backend(sched, t) != cpu || !ggml_backend_dev_is_gpu(model.dev_layer(il))) { continue; }
+        if (!ggml_backend_dev_is_gpu(model.dev_layer(il))) { continue; }
+        if (ggml_backend_sched_get_tensor_backend(sched, t) != cpu) {   // the card computes it: so must the matmul that makes its input (a rotation left in RAM, Bonsai)
+            ggml_tensor * x = t->src[1];
+            while (x && (x->op == GGML_OP_RESHAPE || x->op == GGML_OP_VIEW || x->op == GGML_OP_PERMUTE)) { x = x->src[0]; }
+            if (x && x->op == GGML_OP_MUL_MAT && x->src[0]->op == GGML_OP_NONE && strncmp(x->src[0]->name, "blk.", 4) != 0 && ggml_backend_sched_get_tensor_backend(sched, x) == cpu) {
+                auto & b = bad[std::string(x->src[0]->name) + " before " + ggml_type_name(w->type)];
+                if (b.first++ == 0) { b.second = t; }
+            }
+            continue;
+        }
         // expected: a weight an override put into RAM, a layer that left the card for the KV (an answer or a short prompt computes it on the CPU)
         if (ggml_backend_buffer_is_host(w->buffer) && (n_tokens < 64 || !llama_moe_cache_dense_is_movable_fork(w))) { continue; }
         auto & b = bad[ggml_type_name(w->type)];
