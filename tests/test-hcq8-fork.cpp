@@ -3,7 +3,6 @@
 #include "llama-hcq8-fork.h"
 #include "llama-draftw-fork.h"
 #include "llama-multimax-fork.h"
-#include "llama-draftv-fork.h"
 #include "ggml-cpu.h"
 #include <cmath>
 #undef NDEBUG
@@ -96,32 +95,6 @@ int main() {
         }
         assert(std::isinf(((float *) y->data)[5]) && ((float *) y->data)[5] < 0.0f);
         ggml_free(c);
-    }
-    {   // Ergo's draft: V over F16's ceiling. Stored as it is, attention gives Inf/NaN; divided and multiplied back, the exact average. A draft that fits: 1
-        // largest V per layer: MiniMax, Glimmer, the edge, Ergo's five layers
-        assert(llama_draft_v_div_fork(871) == 1.0f && llama_draft_v_div_fork(134) == 1.0f && llama_draft_v_div_fork(65504) == 1.0f && llama_draft_v_div_fork(65505) == 2.0f);
-        assert(llama_draft_v_div_fork(190834) == 4.0f && llama_draft_v_div_fork(318120) == 8.0f && llama_draft_v_div_fork(567766) == 16.0f);
-        assert(llama_draft_v_div_fork(1025972) == 16.0f && llama_draft_v_div_fork(1946105) == 32.0f && llama_draft_v_div_fork(INFINITY) == 1.0f);
-        const float w[4] = { 3.0f, 4.0f, 1.0f, 1.0f }, g[2] = { 2.0f, 1.0f };   // rows (3,4) and (1,1), norm weights (2,1): sqrt(2) * |(6,4)|
-        assert(std::fabs(llama_draft_v_max_fork(w, g, 2, 2) - std::sqrt(104.0)) < 1e-6 && std::fabs(llama_draft_v_max_fork(w, nullptr, 2, 2) - std::sqrt(50.0)) < 1e-6);
-        const auto attend = [](float div) {
-            ggml_context * c = ggml_init({ 1 << 20, nullptr, false });
-            ggml_tensor * q = ggml_new_tensor_4d(c, GGML_TYPE_F32, 4, 1, 1, 1), * k = ggml_new_tensor_4d(c, GGML_TYPE_F16, 4, 2, 1, 1), * v = ggml_new_tensor_4d(c, GGML_TYPE_F16, 4, 2, 1, 1);
-            for (int i = 0; i < 4; ++i) { ((float *) q->data)[i] = 0.0f; }   // equal weights: the output is the mean of the two rows
-            for (int i = 0; i < 8; ++i) {
-                ((ggml_fp16_t *) k->data)[i] = ggml_fp32_to_fp16(1.0f);
-                ((ggml_fp16_t *) v->data)[i] = ggml_fp32_to_fp16((i < 4 ? 2000000.0f : 3.0f) / div);
-            }
-            ggml_tensor * y = ggml_scale(c, ggml_flash_attn_ext(c, q, k, v, nullptr, 0.5f, 0.0f, 0.0f), div);
-            ggml_cgraph * g = ggml_new_graph(c);
-            ggml_build_forward_expand(g, y);
-            ggml_graph_compute_with_ctx(c, g, 1);
-            const float r = ((float *) y->data)[0];
-            ggml_free(c);
-            return r;
-        };
-        assert(!std::isfinite(attend(1.0f)));
-        assert(std::fabs(attend(llama_draft_v_div_fork(2000000.0)) - 1000001.5f) < 1000.0f);
     }
     printf("ok: hc-q8 decision\n");
     return 0;

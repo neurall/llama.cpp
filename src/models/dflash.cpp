@@ -1,6 +1,5 @@
 #include "models.h"
 #include "models-fork.h"
-#include "llama-draftv-fork.h"
 
 #include "llama-impl.h"
 #include "llama-kv-cache.h"
@@ -157,48 +156,10 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
     output   = create_tensor(tn(LLM_TENSOR_OUTPUT,     "weight"), { n_embd, n_vocab_draft }, TENSOR_NOT_REQUIRED);
 
     switch (backbone) {
-        case BACKBONE_BASE:           load_tensors_layers_base(); load_v_div_fork(); break;
+        case BACKBONE_BASE:           load_tensors_layers_base();           break;
         case BACKBONE_DSV4:
         case BACKBONE_DSV41:          load_tensors_layers_dsv4();           break;
         case BACKBONE_MISTRAL_LARGE4: load_tensors_layers_mistral_large4(); break;
-    }
-}
-
-// fork: from the file, before the weights load: they may load on a thread, in smaller types or into the expert pool
-void llama_model_dflash::load_v_div_fork() {
-    const auto read = [&](const ggml_tensor * t, std::vector<float> & out) {
-        const auto * w = t ? ml->get_weight(ggml_get_name(t)) : nullptr;
-        if (!w || w->idx >= ml->files.size()) { return false; }
-        const ggml_tensor * m = w->tensor;
-        std::vector<uint8_t> raw(ggml_nbytes(m));
-        ml->files[w->idx]->seek(w->offs, SEEK_SET);
-        ml->files[w->idx]->read_raw(raw.data(), raw.size());
-        const int64_t n = ggml_nelements(m);
-        out.resize(n);
-        if (m->type == GGML_TYPE_F32) { memcpy(out.data(), raw.data(), raw.size()); return true; }
-        const auto to_float = ggml_get_type_traits(m->type)->to_float;
-        if (!to_float) { return false; }
-        to_float(raw.data(), out.data(), n);
-        return true;
-    };
-    v_div.assign(layers.size(), 1.0f);
-    std::vector<float> wv, norm, bias;
-    for (size_t il = 0; il < layers.size(); ++il) {
-        const auto & l = layers[il];
-        double v_max = 0.0;
-        const auto look = [&](const ggml_tensor * w, const ggml_tensor * g, const ggml_tensor * b) {
-            if (!read(w, wv)) { return; }
-            double m = llama_draft_v_max_fork(wv.data(), read(g, norm) ? norm.data() : nullptr, w->ne[0], w->ne[1]);
-            if (read(b, bias)) { float most = 0.0f; for (float x : bias) { most = std::max(most, std::fabs(x)); } m += most; }
-            v_max = std::max(v_max, m);
-        };
-        look(l.wv, l.attn_norm, l.wv_b);                                                        // the block's own rows
-        if (l.dflash_wv_ctx) { look(l.dflash_wv_ctx, l.dflash_ctx_norm, nullptr); }             // the injected rows
-        else                 { look(l.wv, output_norm_enc, l.wv_b); }
-        v_div[il] = llama_draft_v_div_fork(v_max);
-        if (v_div[il] != 1.0f) {
-            LLAMA_LOG_WARN("DECISION draft_v: layer %zu of the draft writes V up to %.0f, over the 65504 of 16-bit floats: stored divided by %.0f\n", il, v_max, v_div[il]);
-        }
     }
 }
 
@@ -444,7 +405,6 @@ ggml_tensor * llama_model_dflash::graph_base::build_rope(ggml_tensor * cur, ggml
 
 // write one layer's injected K/V to its (sub-)cache
 void llama_model_dflash::graph_base::store_inject_kv(ggml_tensor * Kcur, ggml_tensor * Vcur, int il) {
-    if (const float div = static_cast<const llama_model_dflash &>(model).v_div[il]; div != 1.0f) { Vcur = ggml_scale(ctx0, Vcur, 1.0f/div); }
     if (use_iswa) {
         // route each layer's K/V to its sub-cache: SWA layers -> sliding cache, full -> dense
         const bool    is_swa = hparams.is_swa(il);
@@ -637,20 +597,14 @@ ggml_tensor * llama_model_dflash::graph_base::build_layers(ggml_tensor * inp_tok
         Kcur = build_rope(Kcur, inp_pos, il);
         cb(Qcur, "Qcur", il);
         cb(Kcur, "Kcur", il);
-        const float v_div = static_cast<const llama_model_dflash &>(model).v_div[il];
-        if (v_div != 1.0f) { Vcur = ggml_scale(ctx0, Vcur, 1.0f/v_div); }
         cb(Vcur, "Vcur", il);
 
         // cache-aware, non-causal attention
         ggml_tensor * wo   = layer.wqkv_gate ? nullptr : layer.wo;
-        ggml_tensor * wo_b = layer.wqkv_gate || v_div != 1.0f ? nullptr : layer.wo_b;   // a scaled V: the bias comes after the output is scaled back
+        ggml_tensor * wo_b = layer.wqkv_gate ? nullptr : layer.wo_b;
         ggml_tensor * cur = use_iswa
             ? build_attn(inp_attn_iswa, wo, wo_b, Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, nullptr, kq_scale, il)
             : build_attn(inp_attn,      wo, wo_b, Qcur, Kcur, Vcur, nullptr, layer.attn_sinks, nullptr, kq_scale, il);
-        if (v_div != 1.0f) {
-            cur = ggml_scale(ctx0, cur, v_div);
-            if (!layer.wqkv_gate && layer.wo_b) { cur = ggml_add(ctx0, cur, layer.wo_b); }
-        }
         if (layer.wqkv_gate) {
             ggml_tensor * gate = ggml_sigmoid(ctx0, build_lora_mm(layer.wqkv_gate, noise_norm));
             cur = ggml_reshape_3d(ctx0, cur, n_embd_head, n_head, n_tokens);
