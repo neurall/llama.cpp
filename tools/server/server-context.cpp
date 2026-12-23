@@ -1891,7 +1891,13 @@ private:
                 model_dft = spec_init->model();
                 ctx_dft   = spec_init->context();
 
-                if (has_draft && model_dft == nullptr) {
+                bool common_spec_auto_failed_fork();   // common/common.cpp
+                if (has_draft && model_dft == nullptr && common_spec_auto_failed_fork()) {
+                    SRV_WRN("the draft found beside the model did not load, '%s': serving without it\n", params_dft.model.path.c_str());
+                    auto & ts = params_base.speculative.types;
+                    ts.erase(std::remove_if(ts.begin(), ts.end(), [](auto t) { return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP || t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH; }), ts.end());
+                    params_base.speculative.draft.mparams = {};
+                } else if (has_draft && model_dft == nullptr) {
                     SRV_ERR("failed to load draft model, '%s'\n", params_dft.model.path.c_str());
                     return false;
                 }
@@ -5177,7 +5183,14 @@ private:
                                 slot.draft_req     = spec_unload_can_fork() || common_spec_req_start_fork(slot.draft_req_in, slot.draft_req_out);
                             }
                             llama_kv_fit_out_fork((uint32_t) std::max(0, n_out));   // fork: kv-keep-experts prices the prompt and the answer apart
-                            const int32_t r = llama_kv_fit_select(ctx_tgt, (uint32_t) (input_tokens.size() + n_out), 0, note, sizeof(note));
+                            int32_t r = llama_kv_fit_select(ctx_tgt, (uint32_t) (input_tokens.size() + n_out), 0, note, sizeof(note));
+                            if (r == -1 && spec_unload_can_fork() &&
+                                std::none_of(slots.begin(), slots.end(), [&](const server_slot & o) { return &o != &slot && o.is_processing(); })) {
+                                SRV_WRN("DECISION draft_unload: a request of %d tokens does not fit beside the draft: unloaded, asked again\n", (int) input_tokens.size() + n_out);
+                                spec_drop_fork();
+                                note[0] = 0;
+                                r = llama_kv_fit_select(ctx_tgt, (uint32_t) (input_tokens.size() + n_out), 0, note, sizeof(note));
+                            }
                             kv_tier_fit_ok = r >= 0;   // a tier holds this request: the capacity check below (current tier only) must not refuse what the ladder accepted
                             if (note[0]) { SLT_WRN(slot, "%s\n", note); }
                             if (r == -1) {

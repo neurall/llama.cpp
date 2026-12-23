@@ -43,6 +43,21 @@ int main() {
     CHECK(spec_auto_pick(nm, { { 18.0, 1 }, {}, { 15.9, 1 } }, { false, false, true }) == 1);   // none measured: the file draft's turn
     CHECK(spec_auto_pick(nm, { { 18.0, 1 }, { 19.0, 1 }, { 15.9, 1 } }, { false, false, true }) == 2);
 
+    // the start checks the draft itself: a draft at the first start, none never by its record (the start check and the answers unload a loser)
+    CHECK(spec_auto_pick(nm, { {}, {}, {} }, { false, false, true }, true) == 1);
+    CHECK(spec_auto_pick(nm, { { 9.0, 3 }, { 19.0, 1 }, {} }, { false, false, true }, true) == 2);
+    CHECK(spec_auto_pick(nm, { { 9.0, 3 }, { 19.0, 1 }, { 15.9, 1 } }, {}, true) == 2);
+    CHECK(spec_auto_pick(nm, { { 9.0, 3 }, { 1e6, 1 }, { 15.9, 1 } }, {}, true) == 2);   // a file that did not load
+    CHECK(spec_auto_pick({ "none" }, { {} }, {}, true) == 0);
+    {   // a DFlash family draft for another model of the same vocabulary: its input width or its layers do not match
+        spec_auto_meta t = tgt; t.n_layer = 48;
+        spec_auto_meta d = dsp; d.n_in = 2048; d.last_in = 46;
+        CHECK(spec_auto_compatible(t, d));
+        d.n_in = 5120;                CHECK(!spec_auto_compatible(t, d));
+        d.n_in = 2048; d.last_in = 61; CHECK(!spec_auto_compatible(t, d));
+        d.last_in = 48;               CHECK(spec_auto_compatible(t, d));
+    }
+
     // records
     spec_auto_rec r = spec_auto_rec_parse("10.5 3");
     CHECK(r.n == 3 && r.ms_tok > 10.49 && r.ms_tok < 10.51);

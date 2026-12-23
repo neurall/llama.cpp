@@ -24,6 +24,9 @@ struct spec_auto_meta {
     bool        mtp      = false;   // holds nextn layers (an MTP head, or a model with built-in MTP)
     bool        dflash   = false;   // a DFlash family draft (DSpark, DFlash)
     int64_t     n_ctx_train = 0;    // <arch>.context_length (0: unknown)
+    int64_t     n_layer  = 0;       // <arch>.block_count (0: unknown)
+    int64_t     n_in     = 0;       // a DFlash family draft: the target's width its input layer reads (0: unknown)
+    int64_t     last_in  = 0;       // and the last target layer it reads (0: unknown)
 };
 
 // a draft for this target: the same vocabulary, small next to the target (a head or a small model, not another full model in the same directory),
@@ -33,6 +36,9 @@ static inline bool spec_auto_compatible(const spec_auto_meta & tgt, const spec_a
     if (tgt.n_vocab <= 0 || d.n_vocab != tgt.n_vocab) { return false; }
     if (tgt.bytes == 0 || d.bytes * 4 > tgt.bytes) { return false; }   // over a quarter of the target: another model, not its draft
     if (d.mtp && !d.dflash && tgt.n_embd > 0 && d.n_embd > 0 && d.n_embd != tgt.n_embd) { return false; }
+    // a DFlash family draft reads the target's own layers: another model of the same vocabulary in the directory (Qwen3.8 27B beside the drafts of Qwen3.8 Flash Next) has others
+    if (d.dflash && d.n_in > 0 && tgt.n_embd > 0 && d.n_in != tgt.n_embd) { return false; }
+    if (d.dflash && d.last_in > 0 && tgt.n_layer > 0 && d.last_in > tgt.n_layer) { return false; }
     return true;
 }
 
@@ -57,7 +63,16 @@ static inline spec_auto_rec spec_auto_rec_add(spec_auto_rec r, double ms_tok) {
 // A free draft never measured is picked before an unmeasured "none" (names[0]): its start drafts per request (spec_req_*), the first request runs without
 // it and is recorded as none, the second with it. Was: none first, so a first start never drafted (W10 Qwen4 harness 2026-12-18: two requests 57.3 o/s
 // each, the hand-run pair with a stored none record 63 o/s on request 2)
-static inline size_t spec_auto_pick(const std::vector<std::string> & names, const std::vector<spec_auto_rec> & recs, const std::vector<bool> & free = {}) {
+// checked: this start measures the draft against no draft before the first request and unloads a loser (server-context.cpp spec_start_check_fork), and so do
+// the answers: a draft is then picked whenever there is one, a never measured one first, then the fastest. Was: the first start of every model ran
+// without the draft beside it, and only the later ones tried it (user 2026-12-23: "make sure our server autofinds and uses auto draft")
+static inline size_t spec_auto_pick(const std::vector<std::string> & names, const std::vector<spec_auto_rec> & recs, const std::vector<bool> & free = {}, bool checked = false) {
+    if (checked && names.size() > 1 && recs.size() == names.size()) {
+        for (size_t i = 1; i < names.size(); ++i) { if (recs[i].n == 0) { return i; } }
+        size_t best = 1;
+        for (size_t i = 2; i < names.size(); ++i) { if (recs[i].ms_tok < recs[best].ms_tok) { best = i; } }
+        return best;
+    }
     if (!recs.empty() && recs[0].n == 0) {
         for (size_t i = 1; i < names.size() && i < recs.size() && i < free.size(); ++i) { if (free[i] && recs[i].n == 0) { return i; } }
     }

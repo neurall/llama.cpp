@@ -1630,7 +1630,8 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
     spec_auto_meta m;
     std::error_code ec;
     m.bytes = (uint64_t) std::filesystem::file_size(path, ec);
-    gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    ggml_context * meta = nullptr;   // the tensors' shapes
+    gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ &meta };
     gguf_context * g = gguf_init_from_file(path.c_str(), gp);
     if (!g) { return m; }
     const int64_t ka = gguf_find_key(g, "general.architecture");
@@ -1641,7 +1642,25 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
     if (kc >= 0) { m.n_ctx_train = gguf_get_kv_type(g, kc) == GGUF_TYPE_UINT64 ? (int64_t) gguf_get_val_u64(g, kc) : (int64_t) gguf_get_val_u32(g, kc); }
     const int64_t kt = gguf_find_key(g, "tokenizer.ggml.tokens");
     if (kt >= 0 && gguf_get_kv_type(g, kt) == GGUF_TYPE_ARRAY) { m.n_vocab = (int64_t) gguf_get_arr_n(g, kt); }
+    const int64_t kb = gguf_find_key(g, (m.arch + ".block_count").c_str());
+    if (kb >= 0 && gguf_get_kv_type(g, kb) == GGUF_TYPE_UINT32) { m.n_layer = (int64_t) gguf_get_val_u32(g, kb); }
+    if (m.arch == "dflash") {
+        const int64_t kv = gguf_find_key(g, "dflash.vocab_size");   // a draft file without a tokenizer (Ergo's DSpark)
+        if (m.n_vocab == 0 && kv >= 0 && gguf_get_kv_type(g, kv) == GGUF_TYPE_UINT32) { m.n_vocab = (int64_t) gguf_get_val_u32(g, kv); }
+        const int64_t kl = gguf_find_key(g, "dflash.target_layers");
+        const ggml_tensor * fc = ggml_get_tensor(meta, "fc.weight");
+        if (kl >= 0 && gguf_get_kv_type(g, kl) == GGUF_TYPE_ARRAY && gguf_get_arr_n(g, kl) > 0) {
+            const size_t n = gguf_get_arr_n(g, kl);
+            const auto   t = gguf_get_arr_type(g, kl);
+            if (fc && fc->ne[0] % (int64_t) n == 0) { m.n_in = fc->ne[0] / (int64_t) n; }
+            if (t == GGUF_TYPE_INT32 || t == GGUF_TYPE_UINT32) {
+                const int32_t * v = (const int32_t *) gguf_get_arr_data(g, kl);
+                m.last_in = *std::max_element(v, v + n);
+            }
+        }
+    }
     gguf_free(g);
+    ggml_free(meta);
     const auto types = common_speculative_types_from_gguf(path);
     m.dflash = m.arch == "dflash";
     m.mtp    = !m.dflash && std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != types.end();
@@ -1700,6 +1719,9 @@ void common_spec_auto_pick_fork(common_params & params) {
         char x[160]; snprintf(x, sizeof x, "%s%s %s", said.empty() ? "" : ", ", n.c_str(), recs.back().n ? (std::to_string(recs.back().ms_tok).substr(0, 6) + " ms/token x" + std::to_string(recs.back().n)).c_str() : "not measured");
         said += x;
     }
+    // the start check and the answers unload a draft that does not pay, and a request the KV cannot hold beside it sends it out (server-context.cpp): it may load at once
+    auto on = [](const char * key) { const char * o = llama_moe_get_opt(key); return !o || atoi(o) != 0; };
+    const bool checked = on("draft-start-check") && on("draft-unload");
     // the KV room: the capacity the start without a draft measured (none.<GPUs>.cap); a candidate whose bytes would lower it leaves the pick
     spec_auto_cap none_cap;
     {
@@ -1710,10 +1732,10 @@ void common_spec_auto_pick_fork(common_params & params) {
     {
         std::vector<std::string> n2, p2; std::vector<std::vector<common_speculative_type>> t2; std::vector<spec_auto_rec> r2;
         for (size_t i = 0; i < names.size(); ++i) {
-            const bool ok = i == 0 || spec_auto_room_ok(none_cap, dbytes[i], tgt.n_ctx_train);
+            const bool ok = i == 0 || checked || spec_auto_room_ok(none_cap, dbytes[i], tgt.n_ctx_train);
             if (i > 0) {
                 char x[200];
-                snprintf(x, sizeof x, "%s%s: %s", room.empty() ? "" : "; ", names[i].c_str(), dbytes[i] == 0 ? "no bytes beside the target: fits" : none_cap.k4 == 0 ? "waits for the start without a draft to measure the KV room" :
+                snprintf(x, sizeof x, "%s%s: %s", room.empty() ? "" : "; ", names[i].c_str(), dbytes[i] == 0 ? "no bytes beside the target: fits" : checked ? "leaves for a request that needs it" : none_cap.k4 == 0 ? "waits for the start without a draft to measure the KV room" :
                          (std::to_string(none_cap.k4) + " q4_0 tokens without it, " + std::to_string(none_cap.k4 - std::min<uint64_t>(none_cap.k4, spec_auto_room_lost(none_cap, dbytes[i]))) +
                           " with it, f16 holds " + std::to_string(none_cap.f16) + " without it" + (ok ? ": fits" : ": out (a request the cards hold at f16 would not fit at q4_0)")).c_str());
                 room += x;
@@ -1725,14 +1747,14 @@ void common_spec_auto_pick_fork(common_params & params) {
     }
     std::vector<bool> free(names.size());
     for (size_t i = 0; i < names.size(); ++i) { free[i] = names[i] == "mtp"; }   // the target's own MTP layers: no file beside it
-    const size_t k = spec_auto_pick(names, recs, free);
+    const size_t k = spec_auto_pick(names, recs, free, checked);
     g_spec_auto_key = { sect, names[k] + "." + gpus };
     g_spec_auto_picked = names[k] != "none";
     g_spec_auto_none = free[k] ? "none." + gpus : std::string();
     params.speculative.types = types[k];   // copies of the text go in front of it (common_spec_copies_fork)
     if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
     LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
-            recs[k].n == 0 ? "never measured on these GPUs: this start measures it" : "the fastest measured", said.c_str(), room.c_str());
+            recs[k].n == 0 ? "never measured on these GPUs: this start measures it" : checked ? "the fastest draft measured, checked against none at this start" : "the fastest measured", said.c_str(), room.c_str());
 }
 
 // the request's decode time per token into this start's candidate record (the server, at the end of each request with enough tokens)
@@ -1758,6 +1780,15 @@ void common_spec_req_done_fork(bool drafted, uint32_t n_in, uint32_t n_out_asked
     LOG_WRN("draft_request done: %u in / %u out (in/out %.1f) %s the draft at %.3f ms a token, median without it in this bracket %.3f (%+.1f%%): %s; kept: %zu winning, %zu losing\n",
             n_in, n_out, (double) n_in / n_out, drafted ? "with" : "without", ms_tok, r.median, r.median > 0.0 ? 100.0 * (r.median - ms_tok) / r.median : 0.0,
             kind == 0 ? "a pace sample" : kind == 1 ? "a winning decision" : kind == -1 ? "a losing decision" : "not judged (no pace yet)", g_spec_req.win.size(), g_spec_req.lose.size());
+}
+
+// the picked draft file did not load: the server goes on without it, and the next start takes another candidate first. false: the user named the draft
+bool common_spec_auto_failed_fork() {
+    if (!g_spec_auto_picked) { return false; }
+    llama_state_set(g_spec_auto_key.first.c_str(), g_spec_auto_key.second.c_str(), spec_auto_rec_str({ 1e6, 1 }).c_str());
+    g_spec_auto_key = {};
+    g_spec_auto_picked = false;
+    return true;
 }
 
 void common_spec_auto_record_fork(double ms_tok, bool drafted) {
