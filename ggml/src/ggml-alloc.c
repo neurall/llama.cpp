@@ -599,6 +599,7 @@ struct ggml_gallocr {
     int n_held, held_head, held_cap;
     int spread;    // the window of the graph being planned, in nodes (0: bytes go back at once, as stock)
     int node_i;    // the node being planned
+    int spread_asked;   // the window the plan in node_allocs was made for (0: a graph on one stream), whether or not it then fit the memory
 
     // fork: plans kept per graph shape (ggml_gallocr_plan_load_fork / _store_fork)
     struct galloc_plan * plans;
@@ -614,6 +615,7 @@ struct ggml_gallocr {
 struct galloc_plan {
     uint64_t sig, used;
     int n_nodes, n_leafs;
+    int spread_asked;
     struct node_alloc * na;
     struct leaf_alloc * la;
     size_t * need;   // [n_buffers * GGML_VBUFFER_MAX_CHUNKS] the end of the furthest tensor per buffer and chunk
@@ -1273,6 +1275,7 @@ static bool ggml_gallocr_reserve_n_impl(
 
     // allocate in hash table
     galloc->spread = no_alloc ? 0 : ggml_gallocr_spread_for(graph);   // fork: see ggml_gallocr_set_spread_fork
+    galloc->spread_asked = galloc->spread;
     ggml_gallocr_alloc_graph_impl(galloc, graph, node_buffer_ids, leaf_buffer_ids);
     if (galloc->spread > 0 && !ggml_gallocr_plan_fits(galloc)) {   // not within the memory at hand: the plan as stock makes it
         galloc->spread = 0;
@@ -1490,7 +1493,7 @@ void ggml_gallocr_plan_store_fork(ggml_gallocr_t galloc, struct ggml_cgraph * gr
     if (k < 0) { k = 0; for (int i = 1; i < galloc->n_plans; i++) { if (galloc->plans[i].used < galloc->plans[k].used) { k = i; } } }
     struct galloc_plan * p = &galloc->plans[k];
     free(p->na); free(p->la); free(p->need);
-    p->sig = sig; p->used = ++galloc->plan_clock; p->n_nodes = graph->n_nodes; p->n_leafs = graph->n_leafs;
+    p->sig = sig; p->used = ++galloc->plan_clock; p->n_nodes = graph->n_nodes; p->n_leafs = graph->n_leafs; p->spread_asked = galloc->spread_asked;
     p->na   = (struct node_alloc *) galloc_kept_alloc((size_t) (p->n_nodes > 0 ? p->n_nodes : 1), sizeof(struct node_alloc), false);
     p->la   = (struct leaf_alloc *) galloc_kept_alloc((size_t) (p->n_leafs > 0 ? p->n_leafs : 1), sizeof(struct leaf_alloc), false);
     p->need = (size_t *) galloc_kept_alloc((size_t) galloc->n_buffers * GGML_VBUFFER_MAX_CHUNKS, sizeof(size_t), true);
@@ -1544,6 +1547,7 @@ bool ggml_gallocr_plan_load_fork(ggml_gallocr_t galloc, struct ggml_cgraph * gra
     memcpy(galloc->leaf_allocs, p->la, sizeof(struct leaf_alloc) * (size_t) p->n_leafs);
     galloc->n_nodes = p->n_nodes;
     galloc->n_leafs = p->n_leafs;
+    galloc->spread_asked = p->spread_asked;
     for (int i = 0; i < galloc->n_buffers; i++) { galloc->peak[i] = SIZE_MAX; }
     p->used = ++galloc->plan_clock;
     return true;
@@ -1661,7 +1665,9 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
         return true;
     }
 
-    return false;
+    // fork: a graph that runs on several streams fits the plan of a wide one that does not (6 output rows of a copied text), and its branches would share memory
+    // from then on: Glimmer's single tokens went from 91 to 105 ms after the first wide round and stayed there (2026-12-23). Planned again, once per plan
+    return galloc->spread_asked == 0 && ggml_gallocr_spread_for(graph) > 0;
 }
 
 bool ggml_gallocr_alloc_graph(ggml_gallocr_t galloc, struct ggml_cgraph * graph) {
