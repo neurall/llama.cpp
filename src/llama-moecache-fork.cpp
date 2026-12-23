@@ -21482,6 +21482,12 @@ void llama_moe_cache_step_fork() {
     if (mc->starved.load()) {
         return;   // kv-tail: the KV holds every expert block, nothing to score, admit or upload
     }
+    if (mc->layers.empty()) {   // the pool of a model without experts: what the prompt borrowed comes back, there is nothing else to do
+        std::lock_guard<llama_checked_mutex> lock(mc->mtx);
+        mc->n_steps++;
+        alias_release(mc);
+        return;
+    }
     if (g_rp.active && g_rp.t_end > 0) {   // replay: the token's compute (from the last step's end to now, before this step waits for uploads)
         const double cu = (double) (ggml_time_us() - g_rp.t_end);
         g_rp.cu_ema = g_rp.cu_ema > 0 ? 0.8 * g_rp.cu_ema + 0.2 * cu : cu;
