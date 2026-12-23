@@ -54,6 +54,10 @@ static inline uint32_t llama_kv_n_kv_decode_fork(uint32_t base, uint32_t size, u
     return (uint32_t) std::min<uint64_t>(size, std::max<uint64_t>(base, std::min(wide, cap)));
 }
 
+// The cache whose laid rows are that `backed`: a draft without a KV of its own reads the rows of the target's cache (`other`), and the pool knows the rows by
+// that owner. Asked by its own address the draft met the zone's count, not the ring's, and its reads ran past the ring (Gemma 4's draft, 2026-12-23).
+template <typename T> static inline const T * llama_kv_rows_owner_fork(const T * self, const T * other) { return other ? other : self; }
+
 // The first cell of a one-token pass's mask (llama_kv_cache::kq_mask_k0: the cells before it are visible to the token). `k0_first`: the multiple of 256 at or
 // before the token's cell, the start of every other pass. The mask keeps one start and one width (the pad) for as long as the graph keeps its cells: a start
 // that follows the token would move every 256 tokens and the graph would be built again for it.

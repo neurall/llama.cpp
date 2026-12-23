@@ -31,6 +31,7 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "sampling.h"
 #include "speculative.h"
 #include "spec-depth-fork.h"
+#include "spec-start-text-fork.h"
 #include "spec-trigram-fork.h"
 #include "spec-auto-fork.h"
 #include "ctx-grow-fork.h"
@@ -4482,19 +4483,11 @@ private:
         static const char * code =
             "```python\ndef merge_ranges(ranges):\n    result = []\n    for start, end in sorted(ranges):\n        if result and start <= result[-1][1]:\n"
             "            result[-1][1] = max(result[-1][1], end)\n        else:\n            result.append([start, end])\n    return result\n```\n";
-        // the draft is judged where the server uses it, in an answer: the model is asked through its own chat template to repeat the prose. As plain text a chat model
-        // would have written 3 of 15 words itself (Gemma 4 31B, 2026-12-23: 4 of 15 drafts right there, 69% accepted in its answers)
+        std::string err;
+        const std::string ask = spec_start_prompt_fork(chat_params.tmpls.get(), chat_params.use_jinja, prose, err);
+        if (!err.empty()) { SRV_WRN("draft start check: the chat template failed (%s): plain text\n", err.c_str()); }
         llama_tokens toks;
-        try {
-            common_chat_templates_inputs in;
-            in.use_jinja       = chat_params.use_jinja;
-            in.enable_thinking = false;
-            common_chat_msg msg;
-            msg.role    = "user";
-            msg.content = std::string("Repeat this text word for word, and write nothing else:\n\n") + prose;
-            in.messages.push_back(msg);
-            if (chat_params.tmpls) { toks = common_tokenize(ctx_tgt, common_chat_templates_apply(chat_params.tmpls.get(), in).prompt.str(), true, true); }
-        } catch (const std::exception & e) { SRV_WRN("draft start check: the chat template failed (%s): plain text\n", e.what()); toks.clear(); }
+        if (!ask.empty()) { toks = common_tokenize(ctx_tgt, ask, true, true); }
         const int  n_one  = 24;
         const int  n_text = 16;   // the single tokens' own opening
         const int  n_head = toks.empty() ? n_text : (int) toks.size() + 1;   // the first round starts after the answer's first token

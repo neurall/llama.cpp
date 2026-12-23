@@ -401,7 +401,7 @@ private:
     // TODO: temporary until we refactor to be able to share the same cells between 2 kv caches [TAG_KV_CACHE_SHARE_CELLS]
     llama_kv_cache * other;
 public:
-    const llama_kv_cache * rows_owner_fork() const { return other ? other : this; }   // fork: the cache whose rows this one reads (a draft on the target's KV)
+    const llama_kv_cache * rows_owner_fork() const { return llama_kv_rows_owner_fork(this, other); }   // fork: the cache whose rows this one reads (a draft on the target's KV)
 private:
 
     std::shared_ptr<llama_kv_cells_vec> v_cells_impl;

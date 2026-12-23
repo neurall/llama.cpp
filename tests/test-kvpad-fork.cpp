@@ -111,6 +111,12 @@ int main() {
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 4096) == 1024);   // the old cap: past the ring's 768 rows
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) == 768);     // the ring's own laid rows: none past them
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, 768) <= 768);
+        // a draft on the target's rows (Gemma 4) is another cache object: the pool finds the ring only by the target's
+        const int target = 0, draft = 0;
+        auto backed = [&](const int * owner) { return (uint64_t) (owner == &target ? 768 : 4096); };
+        CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, backed(&draft)) == 1024);   // the old rule: its own address
+        CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, backed(llama_kv_rows_owner_fork(&draft, &target))) == 768);
+        CHECK(llama_kv_rows_owner_fork<int>(&target, nullptr) == &target);
     }
     {   // the cells a block of queries reads, against a cache laid out cell by cell: every cell one of its queries can see is inside [c0, c1)
         struct lay { int64_t n_kv, h, n1, h2, n_tok, n_old; bool old_after; };
