@@ -1151,16 +1151,12 @@ protected:
         n_embd_enc    = (int32_t) target_layer_ids_n * n_embd_tgt;
 
         {
-            // the DSV4 backbone (hyper-connections) makes every stage a sliding window; other drafts keep every row
+            // the DSV4 backbone (hyper-connections) makes every stage a sliding window; another draft keeps its window when all its layers have one, else every row
             char buf[16] = {};
             const bool ring = llama_model_meta_val_str(model_dft, "dflash.hyper_connection.count", buf, sizeof(buf)) >= 0 && std::atoi(buf) > 0;
-            n_keep = ring ? llama_model_n_swa(model_dft) : 0;
             // fork, --moe draft-prompt-rows=N (user 2026-11-26): a draft without the DSV4 window keeps only the last N prompt rows too (no draft work while the prompt runs)
-            if (!ring) {
-                if (const char * o = llama_moe_get_opt("draft-prompt-rows"); o && std::atoi(o) > 0) {
-                    n_keep = std::atoi(o);
-                }
-            }
+            const char * o = llama_moe_get_opt("draft-prompt-rows");
+            n_keep = spec_dft_keep_rows_fork(ring, llama_model_n_swa(model_dft), llama_model_n_layer(model_dft), llama_model_n_layer_swa(model_dft), o ? std::atoi(o) : 0);
             kept.assign(n_seq, {});
             answering.assign(n_seq, 0);
             answer_pos0.assign(n_seq, 0);

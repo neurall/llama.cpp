@@ -635,6 +635,15 @@ struct spec_window_fork {
     }
 };
 
+// How many of a prompt's last rows a DFlash / DSpark draft can ever see: its window when every one of its layers has one, 0 (every row) otherwise. A prompt then runs
+// no draft and the draft reads only these rows when the answer starts. Muse Glimmer's draft (5 layers, all with a window of 2048) read every row after every pass:
+// each pass waited for the one before, so two cards took turns (12.7k prompt: 1344 tokens/s against 2435 without the draft, 2026-12-23).
+// forced: --moe draft-prompt-rows=N, for a draft without the DSV4 ring.
+static inline int32_t spec_dft_keep_rows_fork(bool ring, int32_t n_swa, int32_t n_layer, int32_t n_layer_swa, int32_t forced) {
+    if (!ring && forced > 0) { return forced; }
+    return ring || (n_swa > 1 && n_layer > 0 && n_layer_swa == n_layer) ? n_swa : 0;
+}
+
 // What a draft's K/V cache drops before rows of the target enter it at position `first` (an embeddings batch continues a sequence only at its last
 // position + 1; p_end: the cache's last position, -1 when empty). Rows at or after `first` go: the target went back (its memory was cleared, or a request
 // kept a shorter prefix). A gap empties the sequence: what it held lies outside what the draft can continue. Returns -2: nothing, -1: the whole
