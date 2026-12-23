@@ -6828,7 +6828,8 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 // T x C x s, s the share that fits (the pool's bytes and the card's free ones, ggml_cuda_oom_fit; 0.9 of it at most, 0.25 at least, 0.5 where it is not known): fewer
 // tokens at that context and more at a shorter one (a later short prompt keeps its full passes). It stays for the life of the process and is lowered again
 // at every failure; a pass that cannot shrink any more (k_pass_granule) and still does not fit is an error, not a loop.
-static std::atomic<uint64_t> g_oom_tc    { 0 };   // the ceiling, tokens x cells, 0 = none
+static std::atomic<uint64_t> g_oom_tc[2] = {};   // the ceiling, tokens x cells, 0 = none; [1]: a draft's own (its graph is another one: GLM 5.3's draft on 8 GB
+                                                // set the target's passes to 1408 tokens, 2026-12-23)
 static std::atomic<int>      g_oom_retry { 0 };   // set by decode: the call was taken back, run it again
 bool llama_moe_cache_room_oom_fork(int cuda_device);   // llama-moecache-fork.cpp: CUDA's own memory ran out, its room at the pool's tail is to grow (false: at its most)
 void llama_moe_cache_room_apply_fork();                 // llama-moecache-fork.cpp: the room asked for, once no graph runs
@@ -7587,9 +7588,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (g_cut_call_all > 0) { g_cut_base += g_cut_call_all.load(); g_cut_call_all = 0; }   // a call starts: the one before ran whole
         g_cut_nm = 0; g_cut_tm = ggml_time_us();
     }
-    if (const uint64_t tc = g_oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
-        const uint64_t n_kv_end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + n_tokens_all;
-        const uint32_t lim = (uint32_t) std::min<uint64_t>(n_ubatch_lim, std::max<uint64_t>(k_pass_granule, tc / std::max<uint64_t>(1, n_kv_end) / k_pass_granule * k_pass_granule));
+    auto & oom_tc = g_oom_tc[cparams.ctx_other != nullptr && !cparams.moe_cache];
+    if (const uint64_t tc = oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
+        llama_pos last = -1;
+        for (const auto & x : batch_inp.tokens) { for (const auto & q : x.pos) { last = std::max(last, (llama_pos) q); } }
+        const uint64_t n_kv_end = oom_pass_cells_fork((uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), n_tokens_all, last);
+        const uint32_t lim = oom_pass_cap_fork(tc, n_kv_end, k_pass_granule, n_ubatch_lim);
         if (lim < n_ubatch_lim) {
             static uint32_t said = 0;
             if (said != lim) {
@@ -8679,8 +8683,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (back) {
                 if (!inst || shrink) {
                     const double share = oom_fit > 0.0 ? std::min(0.9, std::max(0.25, oom_fit * 0.9)) : 0.5;
-                    const uint64_t tc = (uint64_t) ((double) ubatch.n_tokens * (double) std::max<llama_pos>(cells, 1) * share), prev = g_oom_tc.load();
-                    g_oom_tc = prev ? std::min(prev, tc) : tc;
+                    const uint64_t tc = (uint64_t) ((double) ubatch.n_tokens * (double) std::max<llama_pos>(cells, 1) * share), prev = oom_tc.load();
+                    oom_tc = prev ? std::min(prev, tc) : tc;
                 }
                 g_oom_retry = 1;
                 // the failed call is no measurement: the split factors and the balance would time the failure and the retry as one pass, the pass planner
@@ -8690,7 +8694,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 if (shrink) {
                     LLAMA_LOG_WARN("%s: CUDA's own memory ran out on CUDA%d in a %u-token pass at %d cells with its room at the pool's tail at its most: the call is taken "
                             "back and runs again in smaller passes (at most %llu tokens x cells a pass)\n", __func__, oom_dev, ubatch.n_tokens, (int) cells,
-                            (unsigned long long) g_oom_tc.load());
+                            (unsigned long long) oom_tc.load());
                 } else if (own && !room) {
                     LLAMA_LOG_WARN("%s: the kernel-load guard stopped a %u-token pass on CUDA%d before it ran, with CUDA's room at the pool's tail at its most: the call "
                             "runs again (the guard lets the graph through after its fourth trip in a row)\n", __func__, ubatch.n_tokens, oom_dev);
@@ -8703,7 +8707,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                             __func__, oom_dev, ubatch.n_tokens, (int) cells);
                 } else {
                     LLAMA_LOG_WARN("%s: CUDA out of memory on CUDA%d in a %u-token pass at %d cells: the call is taken back and runs again with at most %llu tokens x cells a pass\n",
-                            __func__, oom_dev, ubatch.n_tokens, (int) cells, (unsigned long long) g_oom_tc.load());
+                            __func__, oom_dev, ubatch.n_tokens, (int) cells, (unsigned long long) oom_tc.load());
                 }
                 return 1;
             }
@@ -8746,8 +8750,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         // parallel's refusal halved every later pass, 31-33 t/s against 57-63)
                         uint64_t tc = 0;
                         u2 = llama_moe_cache_pp_refused_fork(ubatch.n_tokens, (uint64_t) std::max<llama_pos>(cells, 1), share, u2, &tc);
-                        const uint64_t prev = g_oom_tc.load();
-                        if (tc > 0) { g_oom_tc = prev ? std::min(prev, tc) : tc; }
+                        const uint64_t prev = oom_tc.load();
+                        if (tc > 0) { oom_tc = prev ? std::min(prev, tc) : tc; }
                     }
                     LLAMA_LOG_WARN("%s: the pool refused a pass of %u tokens: the %s of this call, %zu tokens, in passes of at most %u\n", __func__, ubatch.n_tokens, rerun_from > 0 ? "rest" : "whole call", tk.size() - (size_t) rerun_from, u2);
                     call_abandon();

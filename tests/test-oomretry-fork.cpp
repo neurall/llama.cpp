@@ -39,6 +39,12 @@ int main() {
     CHECK(ggml_cuda_graph_drop_pick(20 * M, 32 * M, { 5, -1, 9 }) == 0);    // the running one and those in use are not dropped
     CHECK(ggml_cuda_graph_drop_pick(20 * M, 32 * M, { -1, -1 }) == -1);     // none left: the guard decides
     CHECK(ggml_cuda_graph_drop_pick(0, 32 * M, {}) == -1);
+    // GLM 5.3's draft on 8 GB: 2048 rows at positions 1134 to 3181 ran out of memory, a share of their tokens x cells is the ceiling
+    const uint64_t tc = 4798687 < 2048ull * 3182 ? 4798687 : 0;
+    CHECK(oom_pass_cells_fork(0, 2048, 3181) == 3182 && oom_pass_cells_fork(3182, 4, 3185) == 3186);
+    CHECK(oom_pass_cap_fork(tc, 2048, 32, 2048) == 2048);                               // the old count: the same pass again
+    CHECK(oom_pass_cap_fork(tc, oom_pass_cells_fork(0, 2048, 3181), 32, 2048) == 1504);
+    CHECK(oom_pass_cap_fork(100, 3182, 32, 2048) == 32);                                // never below the smallest pass
     if (g_fail) { fprintf(stderr, "test-oomretry-fork: %d failed\n", g_fail); return 1; }
     printf("test-oomretry-fork: ok\n");
     return 0;
