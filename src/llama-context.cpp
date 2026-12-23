@@ -518,6 +518,11 @@ static const llama_context * ub_asked_ctx = nullptr;   // the size the first mic
 static uint32_t              ub_asked     = 0;
 static const llama_context * ub_capped    = nullptr;   // the free-VRAM cut ran
 static const llama_context * ub_fitted    = nullptr;   // the pools' fit ran
+// the pools' fit of the expert cache's context: the size asked, the size found and what it takes on each card. With a draft it is found beside the draft's weights;
+// a prompt that lends them out, or an answer after the draft is unloaded, has their room too (ub_without_draft_fork)
+struct ub_fit_found { const llama_context * ctx = nullptr; uint32_t asked = 0, u = 0; std::vector<std::pair<ggml_backend_dev_t, size_t>> need; };
+static ub_fit_found g_ub_found;
+static uint32_t     g_ub_beside = 0;   // the micro-batch to go back to when the draft's weights return, 0: they are not out
 static const llama_context * ub_gap_ctx   = nullptr;   // ub_gap belongs to this context
 static std::vector<size_t>   ub_gap;                   // per backend: what the pools' fit adds to its probes after a real reserve refused a size (ub_fit_gap_fork)
 
@@ -548,6 +553,7 @@ llama_context::llama_context(
     //     may need to be backend-dependent
     LLAMA_LOG_INFO("%s: constructing llama_context\n", __func__);
     for (const llama_context ** g : { &ub_asked_ctx, &ub_capped, &ub_fitted }) { if (*g == this) { *g = nullptr; } }   // left by a dead context at this address
+    if (g_ub_found.ctx == this) { g_ub_found = {}; g_ub_beside = 0; }
     if (!model.no_alloc()) { llama_dsplit_bench_fork(model); }   // fork: once per process, while the VRAM is still free (the KV cache and the expert pool come below); started under the weight reads (llama-model.cpp), a no_alloc probe context needs none of it
 
     t_start_us = model.t_start_us;
@@ -2068,6 +2074,7 @@ LLAMA_API double llama_draft_price_ms_fork(size_t * bytes) { return llama_moe_ca
 LLAMA_API void llama_draft_unload_fork(llama_context * ctx) {
     if (ctx) { ctx->draft_unload_fork(); }
 }
+static uint32_t ub_without_draft_fork(const llama_context * tgt);   // below
 void llama_context::draft_unload_fork() {
     synchronize();
     g_draft_w_ref.clear();
@@ -2094,7 +2101,12 @@ void llama_context::draft_unload_fork() {
     tgt_park_drop(this, false);   // graphs built with the draft's rows, placed behind its area
     for (auto & res : gf_res_prev) { if (res) { res->reset(); } }
     gf_res_prev_active = nullptr;
+    g_ub_beside = 0;
     LLAMA_LOG_WARN("%s: the draft left the pool: %.1f MiB go back to the experts, filled with the hottest ones at the next answer's start\n", __func__, freed / 1048576.0);
+    if (const uint32_t up = ub_without_draft_fork(this)) {
+        LLAMA_LOG_WARN("%s: micro-batch %u -> %u tokens in the draft's room\n", __func__, cparams.n_ubatch, up);
+        cparams.n_ubatch = up;
+    }
 }
 
 // fork: the target sizes its pool: this draft's compute buffers go back to the card first (the pool takes that memory; draft_area_fork lends it back)
@@ -2628,7 +2640,7 @@ void llama_context::sched_reserve() {
     const uint32_t n_tokens = std::min(cparams.n_ctx, cparams.n_ubatch);
 
     // fork: the size the first micro-batch cut below came from (ub_asked): fit_ub goes back up to it once the pools exist, so the reserve graphs are sized for it
-    const size_t max_nodes = this->graph_max_nodes(std::max(n_tokens, ub_asked_ctx == this ? ub_asked : 0u));
+    const size_t max_nodes = this->graph_max_nodes(std::max({ n_tokens, ub_asked_ctx == this ? ub_asked : 0u, g_ub_found.ctx == this ? g_ub_found.asked : 0u }));
 
     LLAMA_LOG_DEBUG("%s: max_nodes = %zu\n", __func__, max_nodes);
 
@@ -2969,6 +2981,7 @@ void llama_context::sched_reserve() {
         if (gi.empty()) {
             return hi;
         }
+        if (cparams.moe_cache && g_ub_found.ctx != this) { g_ub_found = {}; g_ub_found.ctx = this; g_ub_found.asked = std::max(hi, ub_asked_ctx == this ? ub_asked : 0u); }
         std::vector<size_t> s(backend_ptrs.size(), 0);
         if (ub_gap_ctx != this || ub_gap.size() != backend_ptrs.size()) { ub_gap.assign(backend_ptrs.size(), 0); ub_gap_ctx = this; }
         int probes = 0;
@@ -3054,6 +3067,11 @@ void llama_context::sched_reserve() {
         }
         std::string line;
         auto say = [&](uint32_t u, const char * how) {
+            if (cparams.moe_cache) {
+                g_ub_found.u = u;
+                g_ub_found.need.clear();
+                for (const auto & [i, d] : gi) { g_ub_found.need.push_back({ d, s[i] + ub_gap[i] }); }
+            }
             for (const auto & [i, d] : gi) {
                 line += format(" | %s: graph + scratch %.0f MiB%s, room %.0f MiB", ggml_backend_dev_name(d), s[i] / 1048576.0,
                                ub_gap[i] ? format(" + gap %.0f", ub_gap[i] / 1048576.0).c_str() : "", llama_moe_cache_alias_room_fork(d, u) / 1048576.0);
@@ -5310,6 +5328,18 @@ static void draft_weights_move(ggml_backend_dev_t dev, size_t at) {
     dw.at = at;
 }
 
+// the draft's part of the pool is free now: the largest pass the target may ask, from the fit made at the start beside that part. Without it lending freed the
+// room and no pass used it: GLM 5.3 on 8 GB with 740 MiB of draft, 2 passes of at most 1984 tokens where 3178 fit one (2026-12-23). Each pass is still held to
+// what the pool lends at its own cells (llama_moe_request_pass_fork). 0: no more than now
+static uint32_t ub_without_draft_fork(const llama_context * tgt) {
+    if (g_ub_found.ctx != tgt || g_ub_found.u == 0) { return 0; }
+    std::vector<size_t> s, gap, room;
+    for (const auto & [d, b] : g_ub_found.need) { s.push_back(b); gap.push_back(0); room.push_back(llama_moe_cache_alias_room_fork(d, g_ub_found.u)); }
+    const uint32_t up = ub_up_fork(g_ub_found.u, g_ub_found.asked, s.data(), gap.data(), room.data(), s.size());
+    return up > tgt->get_cparams().n_ubatch ? up : 0;
+}
+static void ub_set_fork(llama_context * tgt, uint32_t u) { const_cast<llama_cparams &>(tgt->get_cparams()).n_ubatch = u; }
+
 // A prompt pass runs no draft, but the draft's weights kept their part of the pool: NemoChonk Flash on two cards, 7.8 GB of weights on CUDA1, a 12.7k prompt ran as
 // 2 passes on one card or 4 passes split, against one split pass without the draft (2026-12-22). They leave for the prompt when it needs more than one pass
 // beside them, and come back before the draft's next call. --moe draft-lend=0: they stay
@@ -5341,6 +5371,12 @@ LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_
         LLAMA_LOG_WARN("DECISION draft_lend: a prompt of %d tokens takes passes of %d beside the draft%s: its area on %s %.1f -> %.1f MiB until the answer, then passes of %d: %.1f ms\n",
                 n_left, pass, measured ? "" : " (a guess, no prompt measured yet)", ggml_backend_dev_name(dev), dw.area / 1048576.0, c / 1048576.0, llama_moe_request_pass_fork(n_left, n_total, n_ubatch), (ggml_time_us() - t0) / 1e3);
     }
+    if (const uint32_t up = ub_without_draft_fork(tgt)) {
+        g_ub_beside = tgt->get_cparams().n_ubatch;
+        ub_set_fork(tgt, up);
+        LLAMA_LOG_WARN("%s: a pass may take %u tokens until the draft's weights are back (%u beside them): the prompt's now %d\n", __func__, up, g_ub_beside,
+                llama_moe_request_pass_fork(n_left, n_total, (int32_t) up));
+    }
 }
 // the draft is about to run: its weights back to where they were. false: the pool has no room for them, the draft must not run
 static bool draft_restore_fork(llama_context * tgt) {
@@ -5351,6 +5387,7 @@ static bool draft_restore_fork(llama_context * tgt) {
     size_t llama_moe_cache_lend_down_fork();   // src/llama-moecache-fork.cpp (no header edit)
     tgt->synchronize();
     llama_moe_cache_lend_down_fork();   // the prompt's lend ends: without it the area would count behind the last pass's graph
+    if (g_ub_beside > 0) { ub_set_fork(tgt, std::min(tgt->get_cparams().n_ubatch, g_ub_beside)); g_ub_beside = 0; }
     for (auto & [dev, dw] : g_draft_w) {
         if (!dw.out) { continue; }
         ggml_backend_buffer_t buf = nullptr;

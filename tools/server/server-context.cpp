@@ -5544,6 +5544,7 @@ private:
                         void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_t n_total, int32_t n_ubatch);   // src/llama-context.cpp
                         const int n_total = slot.task->n_tokens();
                         llama_draft_lend_fork(ctx_tgt, n_total - slot.prompt.n_tokens() - (do_checkpoint ? 4 : 0), n_total, n_ubatch);
+                        n_ubatch = llama_n_ubatch(ctx_tgt);   // more while the draft's weights are out
                     }
                     int n_pass_plan = 0;
                     if (do_checkpoint) {
