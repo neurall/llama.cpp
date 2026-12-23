@@ -1682,7 +1682,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
         {"-cold", "--ctx-old"}, "N",
-        "fork: the old -c: a fixed context of N tokens, set by hand (-c itself is ignored; the automatic context does better in most runs, this is for tests and replays)",
+        "fork, for debugging only: a fixed context of N tokens, reserved at the start. It takes memory the automatic context leaves to the model; to limit the context use -ccap",
         [](common_params & params, int value) {
             params.ctx_old = value > 0 ? value : 0;
         }

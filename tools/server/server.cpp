@@ -1060,7 +1060,7 @@ int llama_server(int argc, char ** argv) {
         params.n_ubatch    = params.ubatch_old;
     }
     if (params.ctx_old > 0) {   // -cold N: the old -c, for tests and replays
-        SRV_WRN("-cold %d: a fixed context of %d tokens as the old -c did (the automatic one is not used)\n", params.ctx_old, params.ctx_old);
+        SRV_WRN("-cold %d: a fixed context of %d tokens, for debugging only: it reserves memory and slows most runs; to limit the context use -ccap\n", params.ctx_old, params.ctx_old);
         params.n_ctx = params.ctx_old;
     }
 
