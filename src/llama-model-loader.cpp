@@ -721,6 +721,8 @@ llama_model_loader::llama_model_loader(
         }
         if (gguf_compat_sidecar_fork(metadata_ptr.get(), fname)) {   // fork: no tokenizer in the file: tokenizer.gguf beside it
             LLAMA_LOG_WARN("%s: tokenizer and chat template read from tokenizer.gguf beside the model\n", __func__);
+        } else if (const char * target = llama_moe_get_opt("target-file"); target && fname != target && gguf_compat_target_vocab_fork(metadata_ptr.get(), target)) {
+            LLAMA_LOG_WARN("%s: this draft file has no tokenizer: its target's is used\n", __func__);
         }
         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
 

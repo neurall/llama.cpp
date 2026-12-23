@@ -1824,6 +1824,7 @@ void common_spec_auto(common_params & params) {
                      [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; })) {
         return;
     }
+    if (params.speculative.has_dft()) { llama_moe_set_opt("target-file", params.model.path.c_str()); }   // fork: a draft file without a tokenizer reads its target's (llama-model-loader.cpp)
     if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring (common_spec_draft_room_fork)
         const double d  = (double) common_model_file_size(dft.mparams.path);
         const double de = (double) common_model_expert_bytes(dft.mparams.path);
