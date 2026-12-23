@@ -5387,6 +5387,9 @@ LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_
         LLAMA_LOG_WARN("DECISION draft_lend: a prompt of %d tokens takes passes of %d beside the draft%s: its area on %s %.1f -> %.1f MiB until the answer, then passes of %d: %.1f ms\n",
                 n_left, pass, measured ? "" : " (a guess, no prompt measured yet)", ggml_backend_dev_name(dev), dw.area / 1048576.0, c / 1048576.0, llama_moe_request_pass_fork(n_left, n_total, n_ubatch), (ggml_time_us() - t0) / 1e3);
     }
+    // the stream's chunks were picked for passes beside the draft, and what they keep free counts against the room: picked again for the freed room first. GLM 5.3 with 1300 MiB
+    // of draft kept 1000 MiB for a layer in 4 chunks (677 in 6), so the limit stopped at 2944 tokens and a prompt of 3178 took two passes (2026-12-23)
+    if (g_ub_found.ctx == tgt && g_ub_found.asked > (uint32_t) n_ubatch) { (void) llama_moe_request_pass_fork(n_left, n_total, (int32_t) g_ub_found.asked); }
     if (const uint32_t up = ub_without_draft_fork(tgt)) {
         g_ub_beside = tgt->get_cparams().n_ubatch;
         ub_set_fork(tgt, up);
