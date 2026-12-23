@@ -619,3 +619,23 @@ Each row is one paired A/B on the same binary and settings, measured when the fe
 
 Which features drive which number: the **expert cache** is what lifts decode over stock; **pinned weights and the big micro-batch** (with its buffer lent only to the prompt pass, so decode keeps its cache) are what lift prompt speed. The rest are smaller, single-digit effects.
 
+## Draft models and copying: every setup on its own (moved from the README, 2026-12-23)
+
+A draft model proposes the next tokens and the big model checks several in one pass. Copying does the same without a draft model: it proposes text that already stands in the prompt, the answer or an earlier request. Copying is on by default, and both work together. **TR** with both RTX 3090 at 280 W, first request.
+
+| model | test | build | without (o/s) | with (o/s) | gain | answers |
+|---|---|---|---|---|---|---|
+| NemoChonk Flash 422B IQ1_S, MTP draft | 12k/1k | b19618, b19619* | 33.9 | **44.3** | **1.31x** (prompt 1118 → 833 i/s) | [54785](../outputs/54785.txt), [54790](../outputs/54790.txt) |
+| NemoChonk Nano 95B IQ2_M, MTP draft | 12k/1k | b19618, b19619* | 85.6 | **94.3** | **1.10x** | [54792](../outputs/54792.txt), [54800](../outputs/54800.txt) |
+
+**Draft and copying apart**, b19694, 3k-token prompt: explain a source file, then repeat it with comments, 2000-3000 tokens out. One run each; copying gains this much because the answer repeats the file, on new text it gains little.
+
+| model | neither (o/s) | draft only (o/s) | draft + copying (o/s) | prompt (i/s): neither → draft → both | draft's share of the expert cache | answers |
+|---|---|---|---|---|---|---|
+| Qwen3.6 35B-A3B 2-bit, MTP draft | 174.8 | 219.6 (1.26x) | **361.7** (**2.07x**) | 5514 → 4919 → 4579 | 0.8 % (0.3 of 44 GiB) | [55168](../outputs/55168.txt), [55171](../outputs/55171.txt), [55172](../outputs/55172.txt) |
+| NemoChonk Nano 95B IQ2_M, MTP draft | 86.7 | 115.4 (1.33x) | **168.4** (**1.94x**) | 2122 → 1672 → 1668 | 4 % (1.7 of 41 GiB) | [55145](../outputs/55145.txt), [55146](../outputs/55146.txt), [55147](../outputs/55147.txt) |
+| Qwen3.8 Flash Next IQ4_XS, MTP draft | 77.1 | 110.3 (1.43x) | **137.3** (**1.78x**) | 1878 → 1664 → 1669 | 4 % (1.8 of 41 GiB) | [55148](../outputs/55148.txt), [55149](../outputs/55149.txt), [55150](../outputs/55150.txt) |
+
+The draft slows prompts: by 11 % (Qwen3.8), 11 to 17 % (Qwen3.6) and 21 % (Nano) at the shares above. On smaller cards it takes a bigger share of the cache, so measure there. It also makes more experts travel to the cards: 2.9x the copied data for Nano, 1.5x for Qwen3.8 over the whole request.
+
+\* a development build between two releases. The draft makes NemoChonk Flash's prompts slower; for long prompts with short answers leave out `-md`.

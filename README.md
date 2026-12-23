@@ -55,24 +55,16 @@ One row per model and machine: our best valid run against the official stock bin
 
 ## Draft models and copying: gains at full power
 
-A draft model proposes the next tokens and the big model checks several in one pass. Copying does the same without a draft model: it proposes text that already stands in the prompt, the answer or an earlier request. Copying is on by default, and both work together. **TR** with both RTX 3090 at 280 W, first request.
+A draft model proposes the next tokens and the big model checks several in one pass. Copying does the same without a draft model: it proposes text that already stands in the prompt, the answer or an earlier request, and it is on by default. One row per model, the fastest setup we measured. **TR** with both RTX 3090 at 280 W, first request, one run each.
 
-| model | test | build | without (o/s) | with (o/s) | gain | answers |
+| model | test | without (o/s) | fastest (o/s) | how | prompt i/s: without → fastest | answers |
 |---|---|---|---|---|---|---|
-| NemoChonk Flash 422B IQ1_S, MTP draft | 12k/1k | b19618, b19619* | 33.9 | **44.3** | **1.31x** (prompt 1118 → 833 i/s) | [54785](fork/outputs/54785.txt), [54790](fork/outputs/54790.txt) |
-| NemoChonk Nano 95B IQ2_M, MTP draft | 12k/1k | b19618, b19619* | 85.6 | **94.3** | **1.10x** | [54792](fork/outputs/54792.txt), [54800](fork/outputs/54800.txt) |
+| Qwen3.6 35B-A3B 2-bit | repeat a file | 174.8 | **361.7** (**2.07x**) | MTP draft + copying | 5514 → 4579 | [55168](fork/outputs/55168.txt), [55172](fork/outputs/55172.txt) |
+| NemoChonk Nano 95B IQ2_M | repeat a file | 86.7 | **168.4** (**1.94x**) | MTP draft + copying | 2122 → 1668 | [55145](fork/outputs/55145.txt), [55147](fork/outputs/55147.txt) |
+| Qwen3.8 Flash Next IQ4_XS | repeat a file | 77.1 | **137.3** (**1.78x**) | MTP draft + copying | 1878 → 1669 | [55148](fork/outputs/55148.txt), [55150](fork/outputs/55150.txt) |
+| NemoChonk Flash 422B IQ1_S | 12k/1k | 33.9 | **44.3** (**1.31x**) | MTP draft | 1118 → 833 | [54785](fork/outputs/54785.txt), [54790](fork/outputs/54790.txt) |
 
-**Draft and copying apart**, b19694, 3k-token prompt: explain a source file, then repeat it with comments, 2000-3000 tokens out. One run each; copying gains this much because the answer repeats the file, on new text it gains little.
-
-| model | neither (o/s) | draft only (o/s) | draft + copying (o/s) | prompt (i/s): neither → draft → both | draft's share of the expert cache | answers |
-|---|---|---|---|---|---|---|
-| Qwen3.6 35B-A3B 2-bit, MTP draft | 174.8 | 219.6 (1.26x) | **361.7** (**2.07x**) | 5514 → 4919 → 4579 | 0.8 % (0.3 of 44 GiB) | [55168](fork/outputs/55168.txt), [55171](fork/outputs/55171.txt), [55172](fork/outputs/55172.txt) |
-| NemoChonk Nano 95B IQ2_M, MTP draft | 86.7 | 115.4 (1.33x) | **168.4** (**1.94x**) | 2122 → 1672 → 1668 | 4 % (1.7 of 41 GiB) | [55145](fork/outputs/55145.txt), [55146](fork/outputs/55146.txt), [55147](fork/outputs/55147.txt) |
-| Qwen3.8 Flash Next IQ4_XS, MTP draft | 77.1 | 110.3 (1.43x) | **137.3** (**1.78x**) | 1878 → 1664 → 1669 | 4 % (1.8 of 41 GiB) | [55148](fork/outputs/55148.txt), [55149](fork/outputs/55149.txt), [55150](fork/outputs/55150.txt) |
-
-The draft slows prompts: by 11 % (Qwen3.8), 11 to 17 % (Qwen3.6) and 21 % (Nano) at the shares above. On smaller cards it takes a bigger share of the cache, so measure there. It also makes more experts travel to the cards: 2.9x the copied data for Nano, 1.5x for Qwen3.8 over the whole request.
-
-\* a development build between two releases. The draft makes NemoChonk Flash's prompts slower; for long prompts with short answers leave out `-md`.
+**Repeat a file** = explain a 3k-token source file, then write it out again with comments: the best case for copying. On new text the draft does most of the work. The draft slows prompts; it held 1 % (Qwen3.6) and 4 % (Nano, Qwen3.8) of the expert cache here, and a small card gives up a bigger share. For long prompts with short answers leave out `-md`. First three rows b19694, last row b19618 and a development build after it. Each setup on its own: [fork/docs/perf-history.md](fork/docs/perf-history.md).
 
 ## Where it wins
 
