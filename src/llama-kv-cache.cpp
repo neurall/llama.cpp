@@ -365,6 +365,13 @@ llama_kv_cache::llama_kv_cache(
         const size_t h = std::find(gpu_devs.begin(), gpu_devs.end(), home) - gpu_devs.begin();
         return gpu_devs[(h + part) % gpu_devs.size()];
     };
+    // a layer whose KV lies in RAM keeps plain K and V tensors (unless the rows are reversed, which every layer of the cache must share): only the pool of a card needs rows side by
+    // side. In RAM they cost cache: 8 layers of 4096 B are a stride of 32768 B, so all cells of a layer fall into the same few cache sets and every head reads them from RAM again
+    // (Bonsai 27B, 14k cells: 8.5 instead of 3.8 GB of RAM a token, attention 48 instead of 16 ms, 7.4 instead of 9.6 o/s, 2026-12-23)
+    const auto in_record = [&](ggml_backend_buffer_type_t buft) {
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
+        return tm_on && (kv_rev || (dev && ggml_backend_dev_is_gpu(dev)));
+    };
     if (tm_on) {
         uint32_t ent = 0;
         for (uint32_t il = 0; il < n_layer; il++) {
@@ -373,6 +380,7 @@ llama_kv_cache::llama_kv_cache(
             for (int32_t e = n_parts > 1 ? -1 : 0; e < (int32_t) n_parts; ++e) {   // e -1: the whole layer on its home card (it has parts); 0..: the parts (no parts: the layer, as 0)
                 const bool is_part = n_parts > 1 && e >= 0;
                 ggml_backend_buffer_type_t buft = offload ? ggml_backend_dev_buffer_type(dev_of_part(il, e < 0 ? 0 : (uint32_t) e)) : ggml_backend_cpu_buffer_type();
+                if (!in_record(buft)) { ent++; continue; }
                 tm_map[buft].ents.push_back(ent++);
                 tm_map[buft].kind.push_back(n_parts == 1 ? 0 : is_part ? 2 : 1);
                 tm_map[buft].l_il.push_back((int32_t) il);
@@ -468,7 +476,7 @@ llama_kv_cache::llama_kv_cache(
 
         ggml_tensor * k = nullptr;
         ggml_tensor * v = nullptr;
-        if (tm_on) {
+        if (in_record(buft)) {
             tm_rec & r = tm_map.at(buft);
             if (has_k) {
                 k = ggml_view_3d(ctx, r.rec, n_embd_k_gqa, kv_size, n_stream, r.row, r.row*kv_size, r.segs.at(r.nseg++).off);
