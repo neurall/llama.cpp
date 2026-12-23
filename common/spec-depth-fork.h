@@ -20,6 +20,13 @@
 #include <cstring>
 #include <string>
 
+// the depth the tuner starts at, from the model's size against the free VRAM (measured: Qwen3.8 Flash Next, 1.9x with 95% cache hits, is fastest at 2).
+// drafts: a model draft runs (an MTP head, a DSpark, DFlash or plain draft file). It starts at 1 at any model size: what a draft is worth is known only once
+// one is offered, and one that does not pay is unloaded and gives its room back
+static inline int spec_depth_start_fork(double ratio, bool drafts) {
+    return ratio <= 1 ? 3 : ratio <= 2 ? 2 : drafts ? 1 : 0;
+}
+
 // the deepest draft an MTP head may offer: its verify call of depth + 1 tokens has to fit the target's bell (bell_tok tokens) and the outputs the target
 // context was created for (n_out a sequence; 0: not known). n_max: the configured cap; unset: nobody set it, the bell's room replaces it.
 // Before, the room replaced the cap whatever the context could output: depth 4 and 5 asked a context created for 4 outputs (the default cap + 1) for 5

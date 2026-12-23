@@ -1849,16 +1849,11 @@ void common_spec_auto(common_params & params) {
     int    n_gpu;
     common_gpu_free(vram, vram_max, n_gpu, params.devices);
     const double ratio = vram ? (double) common_model_file_size(params.model.path) / vram : 1e9;
-    // measured: Qwen3.8-Flash-Next (1.9x VRAM, 95% cache hits) is fastest at 2, GLM-5.3-Flash (2.3x) at 0
-    dft.n_start = ratio <= 1 ? 3 : ratio <= 2 ? 2 : 0;
     const bool mtp_head = std::find(params.speculative.types.begin(), params.speculative.types.end(),
                                     COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
-    // fork: an MTP head starts at depth 1 at any model size: its draft step is one layer, and what a draft is worth is known only once one is offered.
     // From depth 0 the first comparison ran while the expert cache refilled after the prompt (Qwen3.8 Flash Next IQ4_XS, 3.6x free VRAM, 12k prompt,
     // 2026-11-28: depth 1 pinned 57-63 o/s, depth 2 62-68, no draft 56; MiMo-V2.6, 2.8x: +9% with its MTP layers)
-    if (mtp_head && dft.n_start == 0) {
-        dft.n_start = 1;
-    }
+    dft.n_start = spec_depth_start_fork(ratio, mtp_head || params.speculative.has_dft());
     // fork: an MTP draft keeps the default cap: the draft then takes the room of the target's bell (common_speculative_impl_draft_mtp) and the server's
     // estimate picks within it. The cap of 2 hid depth 3 and deeper from every model bigger than the VRAM ("--moe spec-depth=3" ran depth 2, 2026-11-28)
     if (!dft.n_max_user && !mtp_head) {
@@ -1876,19 +1871,6 @@ void common_spec_auto(common_params & params) {
                     key.first.c_str(), key.second.c_str(), dft.n_max);
             return;
         }
-    }
-    // an MTP head loaded with -md (one layer, shares the target's embeddings: Qwen3.8 shared 1.9 GB) is kept like built-in MTP:
-    // measured 1 GPU, Qwen3.8 IQ4_XS 3.7x free VRAM, MTP 104-109 o/s vs 69 without; the depth tuner measures from 0
-    if (dft.n_start == 0 && !dft.n_max_user && params.speculative.has_dft() && !mtp_head && !g_spec_auto_picked) {   // fork: a measured pick (common_spec_auto_pick_fork) is not dropped by the size guess
-        // measured (GLM-5.3-Flash, 2.3x VRAM, separate -md draft with MoE experts): the draft's VRAM
-        // costs the expert cache more than drafting gains, even at depth 0; --spec-draft-n-max N
-        // loads it anyway. Built-in MTP (no -md) is kept: MiMo-V2.6 (2.8x VRAM, 3 dense MTP layers)
-        // measured +9% with it, so the depth tuner starts at 0 and measures instead.
-        LOG_WRN("%s: model is %.1fx free VRAM: speculative decoding would be slower here, not loading it "
-                "(--spec-draft-n-max N to force)\n", __func__, ratio);
-        params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
-        dft.mparams = {};
-        return;
     }
     LOG_INF("%s: model %.1fx free VRAM: draft depth starts at %d, max %d\n", __func__, ratio, dft.n_start, dft.n_max);
 }

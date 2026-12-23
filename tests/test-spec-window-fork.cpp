@@ -401,6 +401,10 @@ int main() {
             o.on_us = 760.0 * 60000.0; assert(o.pays(0.0, 9.4e6) == 1 && o.pays(0.0, 30e6) == -1);
             o.on_n = 40; assert(o.pays(0.0, 9.4e6) == 1);   // too few rounds past the cold start: no verdict from them
         }
+        {   // MiniMax M3.1 with a DSpark draft, 3.2x the free VRAM: the old size guess started at 0 and did not load the draft at all
+            assert(spec_depth_start_fork(3.2, true) == 1 && spec_depth_start_fork(3.2, false) == 0);
+            assert(spec_depth_start_fork(1.9, true) == 2 && spec_depth_start_fork(1.0, true) == 3);
+        }
         {   // GLM 5.3, MTP draft of 3 beside copies of up to 16: the 9 rows of a copied round are a step of the answer, a next turn's prompt is not
             assert(!spec_answer_step_fork(true, 3182, 3182, 9, 3, 3));    // the old rule: the draft's own depth only
             assert( spec_answer_step_fork(true, 3182, 3182, 9, 3, 16) && spec_answer_step_fork(true, 3182, 3182, 17, 3, 16));
