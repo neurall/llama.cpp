@@ -10753,6 +10753,40 @@ static size_t reheat_free_blocks(moe_cache * mc, bool wait, bool ini_only = fals
     return jobs.size();
 }
 
+// The draft came into the pool or left it: the experts it covers go into the free blocks now, not at the next answer's start, so the next prompt finds the pool as if
+// no draft had been there (user 2026-12-23). freed: per card the bytes it gave back; the target's last graph lay behind them, so its reach falls by as much.
+// wait: until they are on the cards. The caller has synchronized the target and no graph runs
+void llama_moe_cache_refill_fork(const std::map<ggml_backend_dev_t, size_t> & freed, bool wait) {
+    moe_cache * mc = g_cache;
+    if (!mc || !alias_on() || mc->starved.load()) { return; }
+    const int64_t t0 = ggml_time_us();
+    size_t n_back = 0, n = 0;
+    {
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (auto & ap : mc->alias) {
+            const auto it = freed.find(ap.dev);
+            if (it != freed.end()) { ap.want_b = std::max(ap.draft_c, ap.want_b - std::min(ap.want_b, it->second)); }
+        }
+        if (!freed.empty()) { n_back = alias_release(mc); }
+        const bool all = g_reheat_all_once;
+        g_reheat_all_once = true;   // none of them behind decode's own misses
+        n = reheat_free_blocks(mc, true);
+        g_reheat_all_once = all;
+    }
+    if (wait && n > 0) {
+        std::vector<upload_job> fin;
+        {
+            std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
+            mc->dcv.wait(wlk, [mc]() { return mc->stop || (mc->in_flight == 0 && mc->todo.empty()); });
+            fin.swap(mc->done);
+        }
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (const auto & j : fin) { publish_job(mc, j); }
+    }
+    flush_tables();
+    LLAMA_LOG_WARN("moe-cache: the draft %s: %zu blocks back, %zu experts %s: %.1f ms\n", freed.empty() ? "came in" : "left", n_back, n, wait ? "loaded" : "queued", (ggml_time_us() - t0) / 1e3);
+}
+
 // ---- hot maps per topic (task 158; user idea 2026-10-27; the store: llama-moetopic-fork.h) ---------------------------------------------------------
 // --moe dynhot=full|store|read|off (1 = full, 0 = off; default off since 2026-11-02; store (user 2026-10-28: "dynhot full/onlystore/onlyread/off meaning only store uses ini hotmoes
 // for decode"): the hottest experts of every request's answer (topic_dec, as many as the cache holds: topic_hottest) and its decode hit rate are stored

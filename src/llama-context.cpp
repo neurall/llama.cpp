@@ -1891,6 +1891,7 @@ struct draft_w_place {
     bool   out = false;
 };
 static std::map<ggml_backend_dev_t, draft_w_place> g_draft_w;
+void llama_moe_cache_refill_fork(const std::map<ggml_backend_dev_t, size_t> & freed, bool wait);   // src/llama-moecache-fork.cpp
 static const void * g_pool_front_owner = nullptr;            // the target whose rows they are: cleared when it is freed (its pool goes with it)
 static std::atomic<bool> g_draft_no_room{false};             // the pool held no place for a draft's weights, or none for its target beside them: they sit in host memory
 static std::vector<ggml_backend_buffer_ptr> g_draft_w_host;  // that memory, for weights that left the pool (draft_weights_leave), until the draft is unloaded
@@ -2146,8 +2147,10 @@ void llama_context::draft_unload_fork() {
     set_embeddings_layer_inp_last(0);
     set_embeddings_layer_inp_attn(false);
     size_t freed = 0;
+    std::map<ggml_backend_dev_t, size_t> back;
     for (const auto & ab : moe_alias_bufs) {
-        freed += llama_moe_cache_draft_area_fork(ab.dev, 0, nullptr);
+        back[ab.dev] = llama_moe_cache_draft_area_fork(ab.dev, 0, nullptr);
+        freed += back[ab.dev];
         llama_moe_cache_draft_fixed_fork(ab.dev, 0);
         llama_moe_cache_draft_area_set_fork(ab.dev, 0, nullptr);
     }
@@ -2159,7 +2162,8 @@ void llama_context::draft_unload_fork() {
     for (auto & res : gf_res_prev) { if (res) { res->reset(); } }
     gf_res_prev_active = nullptr;
     g_ub_beside = 0;
-    LLAMA_LOG_WARN("%s: the draft left the pool: %.1f MiB go back to the experts, filled with the hottest ones at the next answer's start\n", __func__, freed / 1048576.0);
+    LLAMA_LOG_WARN("%s: the draft left the pool: %.1f MiB go back to the experts\n", __func__, freed / 1048576.0);
+    llama_moe_cache_refill_fork(back, true);
     if (const uint32_t up = ub_without_draft_fork(this)) {
         LLAMA_LOG_WARN("%s: micro-batch %u -> %u tokens in the draft's room\n", __func__, cparams.n_ubatch, up);
         cparams.n_ubatch = up;
@@ -5588,16 +5592,20 @@ LLAMA_API bool llama_draft_out_fork(llama_context * tgt) {
         std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
         for (llama_context * o : g_live_ctx) { if (o == tgt || o->get_cparams().ctx_other == tgt) { o->synchronize(); } }
     }
+    std::map<ggml_backend_dev_t, size_t> back;
     for (auto & [dev, dw] : g_draft_w) {
         if (dw.W == 0) { continue; }
         dw.area = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
-        llama_moe_cache_draft_area_set_fork(dev, dw.at, nullptr);
+        back[dev] = dw.area - std::min(dw.area, llama_moe_cache_draft_area_set_fork(dev, dw.at, nullptr));
         dw.out = true;
         std::lock_guard<std::mutex> lk(g_draft_need_mtx);
         g_pool_front[dev] = dw.at;
     }
+    llama_moe_cache_refill_fork(back, true);
     return true;
 }
+// every slot is idle: a draft that sits out the prompts leaves now, so the next prompt starts on a full pool
+LLAMA_API void llama_draft_idle_fork(llama_context * tgt) { if (g_draft_lend_ok) { (void) llama_draft_out_fork(tgt); } }
 // the draft is about to run: its weights back to where they were. false: the pool has no room for them, the draft must not run
 static bool draft_restore_fork(llama_context * tgt) {
     bool out = false;
@@ -5623,6 +5631,7 @@ static bool draft_restore_fork(llama_context * tgt) {
         { std::lock_guard<std::mutex> lk(g_draft_need_mtx); g_pool_front[dev] = dw.at + dw.W; }
         LLAMA_LOG_WARN("%s: the draft's weights (%.1f MiB) are back on %s: %.1f ms\n", __func__, dw.W / 1048576.0, ggml_backend_dev_name(dev), (ggml_time_us() - t0) / 1e3);
     }
+    llama_moe_cache_refill_fork({}, false);   // the experts it pushed out go into free blocks, if there are any
     return true;
 }
 

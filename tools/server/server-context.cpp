@@ -4625,6 +4625,10 @@ private:
                 SRV_TRC("%s", "all slots are idle\n");
 
                 spec_unload_fork();
+                if (ctx_dft) {
+                    void llama_draft_idle_fork(llama_context * tgt);   // src/llama-context.cpp
+                    llama_draft_idle_fork(ctx_tgt);
+                }
 
                 metrics_flush_idle();
 
