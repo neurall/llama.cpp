@@ -4897,6 +4897,8 @@ struct layer_inp_leaf_set_fork { ggml_context * ctx = nullptr; ggml_tensor * t[G
 static std::vector<layer_inp_leaf_set_fork> g_layer_inp_leaf_sets_fork;
 static uint64_t g_layer_inp_leaf_epoch_fork = 0;   // moves when the sets are freed (a freed set's address may come back)
 
+LLAMA_API bool llama_prompt_passes_overlap_fork(const llama_context * ctx);   // declared where it is called (common/speculative.cpp), no header edit
+LLAMA_API bool llama_prompt_passes_overlap_fork(const llama_context * ctx) { return ctx->get_cparams().pipeline_parallel; }
 LLAMA_API void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user) {
     g_layer_inp_pass_fork = { cb ? ctx : nullptr, cb, user };
 }
