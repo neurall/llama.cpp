@@ -1745,6 +1745,7 @@ uint32_t llm_arch_caps_fork(llm_arch arch) {
             return FORK_CAP_RANGES | FORK_CAP_LAYERS;
         case LLM_ARCH_OLMOE:          // its layer window gives wrong answers (llama-context.cpp, lm_whole)
         case LLM_ARCH_MUSE_GLIMMER:   // dense: no experts to upload once
+        case LLM_ARCH_GEMMA4:         // dense: the 31B and 12B; llama_dsplit_gemma4_ranges_fork leaves the others out
         case LLM_ARCH_QWEN35:         // dense: its ranges are the expert version's (qwen35moe.cpp)
             return FORK_CAP_RANGES;
         default:

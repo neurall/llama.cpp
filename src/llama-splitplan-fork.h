@@ -8,6 +8,12 @@
 #include <utility>
 #include <vector>
 
+// Has the model's graph file token ranges for THIS model of the family (llm_arch_caps_fork knows only the family)? Gemma 4 has them for its dense models whose
+// layers all keep their own KV (31B, 12B): not for the 26B with experts, nor for E2B / E4B (per-layer embeddings, layers that read another layer's KV).
+inline bool llama_dsplit_gemma4_ranges_fork(uint32_t n_expert, uint32_t n_embd_per_layer, int64_t n_layer_kv_from_start, int64_t n_layer) {
+    return n_expert == 0 && n_embd_per_layer == 0 && (n_layer_kv_from_start < 0 || n_layer_kv_from_start >= n_layer);
+}
+
 struct dsx_in {
     int64_t T = 0;                       // tokens of the pass
     int     L = 0;                       // layers

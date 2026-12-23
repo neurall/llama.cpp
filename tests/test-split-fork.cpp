@@ -551,6 +551,9 @@ static void test_arch_caps() {
             report((name + ": the table and " + e.path().filename().string()).c_str(), false, fmt("file ranges %d layers %d, table %d %d", ranges, layers, t_ranges, t_layers));
         }
     }
+    report("Gemma 4 31B splits; the 26B (128 experts), E4B (per-layer embeddings, 18 of 42 layers read another's KV) do not",
+           llama_dsplit_gemma4_ranges_fork(0, 0, 60, 60) && !llama_dsplit_gemma4_ranges_fork(128, 0, 30, 30) && !llama_dsplit_gemma4_ranges_fork(0, 256, 24, 42) &&
+           !llama_dsplit_gemma4_ranges_fork(0, 0, 24, 42));
     report("graph files compared with the table", n_files > 100, fmt("%d files", n_files));
     const size_t b0 = dsp.find("void llama_dsplit_mirror_build_fork("), g0 = dsp.find("g_sets[&model]", b0), c0 = dsp.find("!(caps & 1)) {\n        return;", b0);
     report("no planner entry before the table is asked", b0 != std::string::npos && c0 != std::string::npos && c0 < g0);

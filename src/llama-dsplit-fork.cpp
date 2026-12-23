@@ -158,7 +158,10 @@ size_t llama_dsplit_copy_bytes_fork(const llama_model & model, ggml_backend_dev_
 int g_climb_nlayer = 0;   // the model's layers (set with the split plan): one layer's clean time is the threshold
 void llama_dsplit_mirror_build_fork(llama_model & model) {
     uint32_t llm_arch_caps_fork(llm_arch arch);   // llama-arch.cpp: what the model's graph file has code for (1 token ranges, 2 layer by layer)
-    const uint32_t caps = llm_arch_caps_fork(model.arch);
+    uint32_t caps = llm_arch_caps_fork(model.arch);
+    if (model.arch == LLM_ARCH_GEMMA4 && !llama_dsplit_gemma4_ranges_fork(model.hparams.n_expert, model.hparams.n_embd_per_layer, model.hparams.n_layer_kv_from_start, model.hparams.n_layer())) {
+        caps &= ~1u;   // the graph file has ranges, not for this model of the family
+    }
     size_t n_cards = 0;
     for (const auto & d : model.devices) { n_cards += ggml_backend_dev_is_gpu(d.dev); }
     if (n_cards >= 2 && !(caps & 1)) {
