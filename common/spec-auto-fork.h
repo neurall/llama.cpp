@@ -19,6 +19,7 @@
 struct spec_auto_meta {
     std::string arch;          // general.architecture
     int64_t     n_embd   = 0;  // <arch>.embedding_length (0: unknown)
+    int64_t     n_embd_out = 0;     // <arch>.embedding_length_out: the target's width an MTP draft of its own smaller width reads and hands back (Gemma 4's assistant; 0: none)
     int64_t     n_vocab  = 0;  // tokenizer.ggml.tokens entries (0: unknown)
     uint64_t    bytes    = 0;  // file size (all shards)
     bool        mtp      = false;   // holds nextn layers (an MTP head, or a model with built-in MTP)
@@ -29,13 +30,17 @@ struct spec_auto_meta {
     int64_t     last_in  = 0;       // and the last target layer it reads (0: unknown)
 };
 
+// a file that holds nothing but MTP layers is a draft, whatever its tensors are called (Gemma 4's assistant: 4 of 4 layers, no eh_proj: it was not found beside its model)
+static inline bool spec_auto_all_mtp(int64_t n_layer, int64_t n_nextn) { return n_layer > 0 && n_nextn == n_layer; }
+
 // a draft for this target: the same vocabulary, small next to the target (a head or a small model, not another full model in the same directory),
 // and of a kind the engine drafts with. An MTP head also needs the target's width (its input is the target's hidden state)
 static inline bool spec_auto_compatible(const spec_auto_meta & tgt, const spec_auto_meta & d) {
     if (!(d.mtp || d.dflash)) { return false; }
     if (tgt.n_vocab <= 0 || d.n_vocab != tgt.n_vocab) { return false; }
     if (tgt.bytes == 0 || d.bytes * 4 > tgt.bytes) { return false; }   // over a quarter of the target: another model, not its draft
-    if (d.mtp && !d.dflash && tgt.n_embd > 0 && d.n_embd > 0 && d.n_embd != tgt.n_embd) { return false; }
+    const int64_t width = d.n_embd_out > 0 ? d.n_embd_out : d.n_embd;
+    if (d.mtp && !d.dflash && tgt.n_embd > 0 && width > 0 && width != tgt.n_embd) { return false; }
     // a DFlash family draft reads the target's own layers: another model of the same vocabulary in the directory (Qwen3.8 27B beside the drafts of Qwen3.8 Flash Next) has others
     if (d.dflash && d.n_in > 0 && tgt.n_embd > 0 && d.n_in != tgt.n_embd) { return false; }
     if (d.dflash && d.last_in > 0 && tgt.n_layer > 0 && d.last_in > tgt.n_layer) { return false; }

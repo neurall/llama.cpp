@@ -1665,6 +1665,8 @@ static spec_auto_meta spec_auto_read_meta(const std::string & path) {
     if (ka >= 0 && gguf_get_kv_type(g, ka) == GGUF_TYPE_STRING) { m.arch = gguf_get_val_str(g, ka); }
     const int64_t ke = gguf_find_key(g, (m.arch + ".embedding_length").c_str());
     if (ke >= 0) { m.n_embd = gguf_get_kv_type(g, ke) == GGUF_TYPE_UINT64 ? (int64_t) gguf_get_val_u64(g, ke) : (int64_t) gguf_get_val_u32(g, ke); }
+    const int64_t keo = gguf_find_key(g, (m.arch + ".embedding_length_out").c_str());
+    if (keo >= 0 && gguf_get_kv_type(g, keo) == GGUF_TYPE_UINT32) { m.n_embd_out = (int64_t) gguf_get_val_u32(g, keo); }
     const int64_t kc = gguf_find_key(g, (m.arch + ".context_length").c_str());
     if (kc >= 0) { m.n_ctx_train = gguf_get_kv_type(g, kc) == GGUF_TYPE_UINT64 ? (int64_t) gguf_get_val_u64(g, kc) : (int64_t) gguf_get_val_u32(g, kc); }
     const int64_t kt = gguf_find_key(g, "tokenizer.ggml.tokens");

@@ -18,6 +18,14 @@ int main() {
     spec_auto_meta wide = head; wide.n_embd = 4096;
     CHECK(!spec_auto_compatible(tgt, wide));                        // an MTP head of another width
 
+    // Gemma 4 31B and its assistant (2026-12-23): 1024 wide itself, made for a target 5376 wide, 4 of its 4 layers are MTP layers
+    spec_auto_meta gem; gem.arch = "gemma4"; gem.n_embd = 5376; gem.n_vocab = 262144; gem.bytes = 18822970304ull;
+    spec_auto_meta ast; ast.arch = "gemma4-assistant"; ast.n_embd = 1024; ast.n_embd_out = 5376; ast.n_vocab = 262144; ast.bytes = 514687104ull; ast.mtp = spec_auto_all_mtp(4, 4);
+    CHECK(spec_auto_compatible(gem, ast));
+    spec_auto_meta ast2 = ast; ast2.n_embd_out = 2560;
+    CHECK(!spec_auto_compatible(gem, ast2));                        // the assistant of another Gemma 4 size
+    CHECK(!spec_auto_all_mtp(60, 0) && !spec_auto_all_mtp(49, 1) && !spec_auto_all_mtp(0, 0));   // a full model, one with a built-in head, unknown
+
     spec_auto_meta dsp; dsp.arch = "dflash"; dsp.n_embd = 1024; dsp.n_vocab = 151936; dsp.bytes = 1ull << 30; dsp.dflash = true;
     CHECK(spec_auto_compatible(tgt, dsp));                          // DSpark: its own width is fine
 

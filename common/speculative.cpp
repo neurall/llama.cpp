@@ -16,6 +16,7 @@
 #include "sampling.h"
 #include "../src/llama-ext.h" // fork: llama_set_embeddings_layer_inp_last (DSpark prompt ring)
 #include "draft-ubatch-fork.h"
+#include "spec-auto-fork.h"   // spec_auto_all_mtp
 #include "../src/llama-nextnrows-fork.h"   // fork: h_nextn_tail_row (the target keeps the tail rows of a call)
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork
 bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
@@ -3898,6 +3899,10 @@ std::vector<common_speculative_type> common_speculative_types_from_gguf(const st
         const uint32_t block_count = gguf_get_val_u32(gguf_ctx.get(), bc_id);
 
         if (gguf_find_tensor(gguf_ctx.get(), ("blk." + std::to_string(block_count - 1) + ".nextn.eh_proj.weight").c_str()) >= 0) {
+            return { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
+        }
+        const int64_t nx_id = gguf_find_key(gguf_ctx.get(), (arch + ".nextn_predict_layers").c_str());   // fork: Gemma 4's assistant has no eh_proj
+        if (nx_id >= 0 && gguf_get_kv_type(gguf_ctx.get(), nx_id) == GGUF_TYPE_UINT32 && spec_auto_all_mtp(block_count, gguf_get_val_u32(gguf_ctx.get(), nx_id))) {
             return { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
         }
 
