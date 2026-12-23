@@ -1,4 +1,5 @@
 // the nprev lookup draft (common/spec-nprev-fork.h): its proposals against a search of the whole history, and the cases the index must get right
+#undef NDEBUG   // a release build keeps the asserts
 #include "../common/spec-nprev-fork.h"
 #include <cassert>
 #include <chrono>

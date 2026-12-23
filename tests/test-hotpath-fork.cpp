@@ -1,4 +1,5 @@
 // fork: src/llama-hotpath-fork.h, slow OS calls counted inside a decode layer's host work
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-hotpath-fork.h"
 
 #include <cassert>

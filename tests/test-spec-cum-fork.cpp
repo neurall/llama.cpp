@@ -1,4 +1,5 @@
 // fork: the draft-length rule (common/spec-cum-fork.h)
+#undef NDEBUG   // a release build keeps the asserts
 #include "../common/spec-cum-fork.h"
 #include <cassert>
 #include <cstdio>

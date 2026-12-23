@@ -1,5 +1,6 @@
 // fork: ggml-slab-fork.h on the pool heap (ggml-pheap-fork.h): threads allocate, free their own objects and each other's, end and leave pages that others
 // adopt; every object's bytes stay its own; at the end every page and segment is back in the heap. Then single-thread speed and bytes against the heap alone.
+#undef NDEBUG   // a release build keeps the asserts
 #include "../ggml/src/ggml-pheap-fork.h"
 #include "../ggml/src/ggml-slab-fork.h"
 #include <cassert>

@@ -1,5 +1,6 @@
 // fork: the three last-10 histories of a cached element and the admission rule built on them (ggml/src/ggml-hist-fork.h).
 // g++ -std=c++17 -O1 tests/test-hist-fork.cpp -o test-hist-fork && ./test-hist-fork
+#undef NDEBUG   // a release build keeps the asserts
 #include "../ggml/src/ggml-hist-fork.h"
 
 #include <cassert>

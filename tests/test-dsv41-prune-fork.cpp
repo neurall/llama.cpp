@@ -1,3 +1,4 @@
+#undef NDEBUG   // a release build keeps the asserts
 #include <cmath>
 #include "../src/llama-dsv41-prune-fork.h"
 #include <cstdio>

@@ -1,5 +1,6 @@
 // fork: the window ring of src/llama-idring-fork.h. Its counts of the window's ids must equal a count over a plain deque of the last `cap` tokens,
 // through wraparound, tokens with fewer ids, window and k changes, and a reset (--moe req-reset). Standalone: clang++ -std=c++17 tests/test-idring-fork.cpp
+#undef NDEBUG   // a release build keeps the asserts
 #include "../src/llama-idring-fork.h"
 #include <cassert>
 #include <cstdio>

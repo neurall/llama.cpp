@@ -1,5 +1,6 @@
 // the lookup draft's verify window (common/spec-depth-fork.h, spec_window_fork): a simulated slot with a per-row cost and a per-draft acceptance; the pick
 // must reach the window with the most tokens per time, and drop drafts that do not pay
+#undef NDEBUG   // a release build keeps the asserts
 #include "../common/spec-depth-fork.h"
 #include <cassert>
 #include <cmath>

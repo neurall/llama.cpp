@@ -1,4 +1,5 @@
 // fork: hcf2_pick_kb_fork (ggml/src/ggml-cuda/hcmix-pick-fork.h): the hc mix down kernel's K slice picked by estimated bytes a busiest SM
+#undef NDEBUG   // a release build keeps the asserts
 #include "../ggml/src/ggml-cuda/hcmix-pick-fork.h"
 
 #include <cassert>

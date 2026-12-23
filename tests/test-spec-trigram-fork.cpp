@@ -1,5 +1,6 @@
 // the lookup draft's on/off rule (common/spec-trigram-fork.h): on only when the lookup would have guessed enough generated tokens to pay the spec path's
 // cost with a margin; off on text that does not repeat, off on text that repeats trigrams with other continuations, again off when the copying stops
+#undef NDEBUG   // a release build keeps the asserts
 #include "../common/spec-trigram-fork.h"
 #include <cassert>
 #include <cstdio>

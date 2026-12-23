@@ -1,4 +1,5 @@
 // fork: ovl_pick (src/llama-overlap-fork.h). Build: g++ -std=c++17 -O1 -Isrc tests/test-overlap-fork.cpp
+#undef NDEBUG   // a release build keeps the asserts
 #include "llama-overlap-fork.h"
 #include <cassert>
 #include <cstdio>
