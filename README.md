@@ -1,5 +1,7 @@
 # Rocket LLama
 
+Built by **Ladislav Nevery** ([LinkedIn](https://www.linkedin.com/in/neuralll/)). Open to work: LLM inference, CUDA, C++.
+
 
 
 A fork of llama.cpp for MoE models larger than your VRAM. The free VRAM of every GPU becomes a cache of the experts that are in use, the CPU computes the rest in parallel, and long prompts stream the missing experts to the GPUs in large passes. On the same machine with the same request: up to **58x the prompt speed** (Kimi K3.1 with 2 SSDs; 45x with 1 SSD) and **10.4x the decode speed** (DeepSeek 4.1 Flash) of stock llama.cpp.
@@ -50,6 +52,17 @@ One row per model and machine: our best valid run against the official stock bin
 **Tests:** 12k/1k = 12.4k-13.8k-token code-review prompt, 1024 tokens out (13k-16k: the same review, longer); 2k/1k and 3k/1k = a 2k-3k-token source file to review or edit; 4k edit = a 4k-token source file plus an edit instruction; short/1k = one-line prompt, 1024 tokens out (too short to time the prompt).
 **Machines:** **TR** = Threadripper PRO 3975WX (32 cores), 256 GB DDR4-3200 in 8 channels, 2x RTX 3090 (both PCIe 4.0 x16); **R7** = Ryzen 7 3700X, 128 GB DDR4-3200, 2x RTX 3090 (x16 + x4); **5090** = a rented server with one RTX 5090 (PCIe 5.0 x16); **4060L** = laptop, Ryzen 9 8945HS (8 cores), 32 GB RAM, RTX 4060 Laptop 8 GB, Windows 10.
 §§ stock read a 4.6k-token review prompt, ours a 4k-token source file with an edit instruction; both wrote 1024 tokens. † stock was asked for 64 tokens there, so that decode gain is for information. ‡ stock has no ERNIE 5.5 support yet: stock b12220 plus upstream PR #31925 and our model loader. NemoChonk (Mistral): the Xylolabs GGUF has no chat template, both builds ran with `--jinja --chat-template-file models/templates/mistralai-NemoChonk.jinja --special`. Two-card runs on TR were capped at 280 W a card because the Dell card overheats above that; the one-card rows ran on the other card at 370 W. The b19611 one-card rows and NemoChonk Nano ran without the automatic draft (`--moe spec-auto=0`). Dense models, and most models that fit in VRAM, run at stock speed and are left out. Older tables, the per-feature gains and perplexity: [fork/docs/perf-history.md](fork/docs/perf-history.md), [fork/docs/features.md](fork/docs/features.md). § stock got a 1.2k-token prompt and 357 tokens out there; with a 4.6k-token prompt and 1024 out (b13171) it reads 1.58 i/s and writes 0.30 o/s.
+
+## Draft models and copying: gains at full power
+
+A draft model proposes the next tokens and the big model checks several in one pass. Copying does the same without a draft model: it proposes text that already stands in the prompt, the answer or an earlier request. Copying is on by default, and both work together. **TR** with both RTX 3090 at 280 W, first request.
+
+| model | test | build | without (o/s) | with (o/s) | gain | answers |
+|---|---|---|---|---|---|---|
+| NemoChonk Flash 422B IQ1_S, MTP draft | 12k/1k | b19618, b19619* | 33.9 | **44.3** | **1.31x** (prompt 1118 → 833 i/s) | [54785](fork/outputs/54785.txt), [54790](fork/outputs/54790.txt) |
+| NemoChonk Nano 95B IQ2_M, MTP draft | 12k/1k | b19618, b19619* | 85.6 | **94.3** | **1.10x** | [54792](fork/outputs/54792.txt), [54800](fork/outputs/54800.txt) |
+
+\* a development build between two releases. The draft makes NemoChonk Flash's prompts slower; for long prompts with short answers leave out `-md`.
 
 ## Where it wins
 
@@ -109,6 +122,10 @@ Every `--moe` key and its default: [fork/docs/fork-knobs.md](fork/docs/fork-knob
 - **[@csantiago78](https://github.com/csantiago78)** and their pull request [#27861](https://github.com/ggml-org/llama.cpp/pull/27861) ("GPU-resident LRU cache for host-offloaded MoE expert weights"), the starting point of this fork's expert cache. It has since diverged (window and admission instead of LRU, one global pool instead of fixed slots per layer), but the idea and the first working version are theirs.
 - **People who tried this fork and reported back**: [@MichaelDietzel](https://github.com/MichaelDietzel) (tested on a 2080 Ti and asked for documentation of the `--moe` keys and of multi-GPU use), [@Volunteer-1](https://github.com/Volunteer-1) (Windows build report and the same documentation questions; every flag is now documented in [fork/docs/fork-knobs.md](fork/docs/fork-knobs.md)), [@homeofe](https://github.com/homeofe) (the small-VRAM data point where the cache was slower than stock, and the AVX2 dot products for IQ3_S and IQ3_XXS in `ggml-cpu`, merged into this fork, MIT license) and [@yuffx](https://github.com/yuffx) (the PCIe-bound explanation of that result).
 - **[Strata](https://github.com/Niko1221/Strata) by [@Niko1221](https://github.com/Niko1221) and the Strata contributors**: ideas for a few of this fork's later decode tweaks, worth up to about a fifth more decode speed on some models, on top of the lead over stock shown in the table above: a dedicated per-core thread pool for the experts the CPU computes (the fork computed them through the CPU backend before), split kernels for the hyper-connection mix, and overlapping the parts of a decode token on the card. We reimplemented these ideas in our own code and carried some of them over to models Strata does not support yet, GLM 5.3 and MiMo 2.6, with Kimi K3.1 next; the gains there are still small. Strata's speeds are a benchmark target we measure against.
+
+## Support this work
+
+I build this fork alone, on my own hardware, and I'm looking for work. Donations pay for test hardware (AMD cards, SSDs, RAM), electricity bills and rent: [paypal.me/neuralll](https://paypal.me/neuralll). For jobs or contract work, write to me on [LinkedIn](https://www.linkedin.com/in/neuralll/).
 
 ---
 
