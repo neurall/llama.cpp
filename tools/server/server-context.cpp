@@ -2599,7 +2599,7 @@ private:
     // fork: a model without the expert pool starts with a small context; a longer request (prompt + answer) makes it grow, on the cards, else in RAM.
     // The cached prompts go through the prompt cache. False: other slots are busy, try again when they are done. No growth possible: the prompt is cut as before.
     bool ctx_grow_for(const server_task & task) {
-        if (params_base.ctx_old > 0 || params_base.kv_unified_per_slot > 0 || params_base.ctx_shift || !llama_get_memory(ctx_tgt)) { return true; }
+        if (params_base.fork_off || params_base.ctx_old > 0 || params_base.kv_unified_per_slot > 0 || params_base.ctx_shift || !llama_get_memory(ctx_tgt)) { return true; }
         const int64_t n_gen = task.params.n_predict > 0 ? task.params.n_predict : CTX_GROW_ANSWER_FORK;
         const int64_t n_min = task.params.n_predict > 0 ? n_gen : (int64_t) llama_moe_live_get("def_out_len");
         uint32_t cap = llama_model_n_ctx_train(model_tgt);
