@@ -4396,9 +4396,9 @@ private:
         };
         common_batch b(ctx_tgt);
         int pos = 0;
-        auto feed = [&](int n, bool draft) {   // the text's next n tokens
+        auto feed = [&](int n, bool draft, bool round = true) {   // the text's next n tokens; the opening asks for its last output only, like a prompt: the context has room for one draft round's
             b.clear();
-            for (int i = 0; i < n; ++i, ++pos) { b.add(toks[pos], pos, 0, true); }
+            for (int i = 0; i < n; ++i, ++pos) { b.add(toks[pos], pos, 0, round || i == n - 1); }
             if (llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, b.get()) != 0) { return false; }
             llama_synchronize(ctx_tgt);
             return !draft || common_speculative_process(spec.get(), b);
@@ -4407,7 +4407,7 @@ private:
         bool llama_draft_out_fork(llama_context * tgt);   // src/llama-context.cpp
         const bool out = llama_draft_out_fork(ctx_tgt);
         std::vector<double> one;
-        bool ok = feed(n_head, false);
+        bool ok = feed(n_head, false, false);
         for (int i = 0; ok && i < 24; ++i) {   // the first 4 meet the freed room empty
             const int64_t t0 = ggml_time_us();
             ok = feed(1, false);
@@ -4423,7 +4423,7 @@ private:
         llama_tokens before(toks.begin(), toks.begin() + n_head), got;
         if (ok) {
             common_speculative_begin(spec.get(), 0, before);
-            ok = feed(n_head, true);
+            ok = feed(n_head, true, false);
         }
         for (int k = 1; ok && k <= n_sizes; ++k) {
             std::vector<double> r;
