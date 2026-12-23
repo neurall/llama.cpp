@@ -802,7 +802,7 @@ static void test_range_async() {
                 const size_t f = cx.find("static bool draft_restore_fork("), dn = cx.find("    llama_moe_cache_lend_down_fork();", f), up = cx.find("llama_moe_cache_draft_area_fork(dev, dw.area", f);
                 report("the restore ends the prompt's lend before it takes the area", f != std::string::npos && dn < up && up != std::string::npos);
                 const size_t le = sv.find("llama_draft_lend_fork(ctx_tgt,"), pl = sv.find("llama_moe_request_pass_fork((int32_t) m");
-                const size_t sf = cx.find("bool llama_context::moe_alias_shrink_fork("), lv = cx.find("if (draft_weights_leave(this))", sf), dr = cx.find("llama_moe_cache_alias_drop_fork();", sf);
+                const size_t sf = cx.find("bool llama_context::moe_alias_shrink_fork("), lv = cx.find("if (draft_weights_out_fork(this) || draft_weights_leave(this))", sf), dr = cx.find("llama_moe_cache_alias_drop_fork();", sf);
                 report("a draft whose target does not fit beside it leaves the pool wherever the alias would be dropped", sf != std::string::npos && lv < dr && dr != std::string::npos);
                 report("a draft whose setup failed is not probed", sv.find("if (ctx_dft && spec) {") != std::string::npos);
                 report("DeepSeek V4 hands its hidden state over as one row a token", slurp("../src/models/deepseek4.cpp").find("embeddings_nextn_masked ? flat_out : flat;") != std::string::npos);
@@ -1972,6 +1972,9 @@ static void test_draft_weight_area() {
     report("a first long prompt takes the draft's part of the pool", llama_draft_lend_wanted_fork(12707, 12707, false, 64));
     report("a measured prompt that fits one pass beside the draft does not", !llama_draft_lend_wanted_fork(12707, 12707, true, 64));
     report("a prompt of several passes beside the draft does", llama_draft_lend_wanted_fork(12707, 4236, true, 64));
+    report("a draft beside which no pass fits goes out for the prompts, with a copy on every card", llama_draft_out_first_fork({ true, true }, { false, false }, 0));
+    report("without a copy, out already, or asked three times: for good", !llama_draft_out_first_fork({ true, false }, { false, false }, 0) &&
+            !llama_draft_out_first_fork({ true, true }, { true, false }, 1) && !llama_draft_out_first_fork({ true }, { false }, 3) && !llama_draft_out_first_fork({}, {}, 0));
     report("a short prompt never does", !llama_draft_lend_wanted_fork(40, 0, false, 64) && !llama_draft_lend_wanted_fork(1, 0, false, 0));
     {   // a card with 2 of a draft's 5 experts: the most used take the places, the least used leave first, equal counts move nothing
         typedef std::vector<std::pair<int32_t, int32_t>> sw;

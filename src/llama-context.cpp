@@ -1819,6 +1819,7 @@ void llama_context::moe_probe_costs_fork() {
 // lend them (prefetch off, no allocation), and if even the graph does not fit the alias is dropped and the scheduler keeps its own buffers.
 // Returns true when sched_reserve() must run again.
 static bool draft_weights_leave(const void * owner);
+static bool draft_weights_out_fork(llama_context * tgt);
 bool llama_context::moe_alias_shrink_fork(bool graph_fits, bool stage_fits, size_t need, size_t cap) {
     if (graph_fits && stage_fits) {
         return false;
@@ -1849,7 +1850,7 @@ bool llama_context::moe_alias_shrink_fork(bool graph_fits, bool stage_fits, size
         return true;
     }
     if (!graph_fits) {
-        if (draft_weights_leave(this)) {   // here, for both callers: a graph refused by the reserve, and one that fitted until its next measurement
+        if (draft_weights_out_fork(this) || draft_weights_leave(this)) {   // here, for both callers: a graph refused by the reserve, and one that fitted until its next measurement
             synchronize();
             apply_moe_alias();
             ub_fitted = nullptr;   // measured again in the draft's room
@@ -1893,7 +1894,6 @@ size_t llama_moe_cache_draft_area_set_fork(ggml_backend_dev_t dev, size_t need, 
 void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes);
 static bool draft_weights_leave(const void * owner) {
     if (g_pool_front_owner != owner) { return false; }
-    for (const auto & [dev, dw] : g_draft_w) { if (dw.out) { return false; } }   // lent to a prompt: not in the pool now
     bool left = false;
     for (auto & [dev, dw] : g_draft_w) {
         if (dw.W == 0) { continue; }
@@ -1911,7 +1911,7 @@ static bool draft_weights_leave(const void * owner) {
             GGML_ASSERT(st == GGML_STATUS_SUCCESS);
         }
         LLAMA_LOG_WARN("%s: the target's smallest pass does not fit beside the draft: its weights (%.1f MiB) left the pool on %s\n", __func__, dw.W / 1048576.0, ggml_backend_dev_name(dev));
-        llama_moe_cache_draft_area_set_fork(dev, dw.at, nullptr);
+        if (!dw.out) { llama_moe_cache_draft_area_set_fork(dev, dw.at, nullptr); }   // out already (draft_weights_out_fork): its part is free
         llama_moe_cache_draft_fixed_fork(dev, 0);
         { std::lock_guard<std::mutex> lk(g_draft_need_mtx); g_pool_front[dev] = dw.at; g_pool_weights.erase(dev); }
         g_draft_w_host.push_back(std::move(dw.img));
@@ -1920,6 +1920,7 @@ static bool draft_weights_leave(const void * owner) {
     if (left) { g_draft_w.clear(); g_draft_w_ref.clear(); g_draft_no_room = true; }
     return left;
 }
+static int  g_draft_out_n   = 0;                             // the target's smallest pass did not fit beside the draft this many times (draft_weights_out_fork)
 static bool g_draft_lend_ok = false;                         // a prompt pass runs no draft (common/speculative.cpp, the kept rows)
 static size_t pool_front_locked(ggml_backend_dev_t dev) { auto it = g_pool_front.find(dev); return it == g_pool_front.end() ? 0 : it->second; }
 static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mutex> lk(g_draft_need_mtx); return pool_front_locked(dev); }
@@ -5408,9 +5409,41 @@ static void ub_set_fork(llama_context * tgt, uint32_t u) { const_cast<llama_cpar
 // 2 passes on one card or 4 passes split, against one split pass without the draft (2026-12-22). They leave for the prompt when it needs more than one pass
 // beside them, and come back before the draft's next call. --moe draft-lend=0: they stay
 LLAMA_API void llama_draft_lend_ok_fork(bool on) { g_draft_lend_ok = on; }
+// The target's smallest prompt pass does not fit beside the draft's weights: a prompt runs no draft, so they go out now as for a prompt's lend, and every
+// prompt takes their part from here on (llama_draft_lend_fork). They come back before the draft's next call. MiniMax-M3.1's drafts on two 8 GB cards
+// (2026-12-23) left for good here. false: no copy to bring them back from, out already, or the third time: draft_weights_leave
+static bool draft_weights_out_fork(llama_context * tgt) {
+    if (g_pool_front_owner != tgt || g_draft_w.empty()) { return false; }
+    std::vector<bool> img, out;
+    for (const auto & [dev, dw] : g_draft_w) { if (dw.W) { img.push_back((bool) dw.img); out.push_back(dw.out); } }
+    if (!llama_draft_out_first_fork(img, out, g_draft_out_n)) { return false; }
+    g_draft_out_n++;
+    {
+        std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
+        for (llama_context * o : g_live_ctx) { if (o != tgt && o->get_cparams().ctx_other == tgt) { o->synchronize(); } }
+    }
+    for (auto & [dev, dw] : g_draft_w) {
+        if (dw.W == 0) { continue; }
+        dw.area = std::max(llama_moe_cache_draft_area_fork(dev, 0, nullptr), dw.at + dw.W);
+        llama_moe_cache_draft_area_set_fork(dev, dw.at, nullptr);
+        dw.out = true;
+        { std::lock_guard<std::mutex> lk(g_draft_need_mtx); g_pool_front[dev] = dw.at; }
+        LLAMA_LOG_WARN("DECISION draft_lend: the target's smallest prompt pass does not fit beside the draft on %s: its %.1f MiB go out for every prompt and come back for the answer\n",
+                ggml_backend_dev_name(dev), dw.W / 1048576.0);
+    }
+    return true;
+}
 LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_t n_total, int32_t n_ubatch) {
     if (!tgt || g_pool_front_owner != tgt || n_left <= 1) { return; }
     if (!g_draft_lend_ok) {   // this draft runs during the prompt: the copies made at the start serve nothing
+        if (g_draft_out_n > 0) {   // and beside it no prompt pass fits
+            {
+                std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
+                for (llama_context * o : g_live_ctx) { if (o != tgt && o->get_cparams().ctx_other == tgt) { o->synchronize(); draft_park_drop(o, false); } }
+            }
+            (void) draft_weights_leave(tgt);
+            return;
+        }
         for (auto & [dev, dw] : g_draft_w) { if (!dw.out) { dw.img.reset(); } }
         return;
     }
@@ -5420,7 +5453,7 @@ LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_
     const int32_t pass = llama_moe_request_pass_fork(n_left, n_total, n_ubatch);
     bool llama_moe_cache_prompt_measured_fork();   // src/llama-moecache-fork.cpp (no header edit)
     const bool measured = llama_moe_cache_prompt_measured_fork();
-    if (!llama_draft_lend_wanted_fork(n_left, pass, measured, (int32_t) llama_moe_cache_max_batch_fork())) { return; }
+    if (!(g_draft_out_n > 0 && n_left > 16) && !llama_draft_lend_wanted_fork(n_left, pass, measured, (int32_t) llama_moe_cache_max_batch_fork())) { return; }
     const int64_t t0 = ggml_time_us();
     {
         std::lock_guard<std::mutex> lk(g_live_ctx_mtx);

@@ -34,6 +34,14 @@ static inline bool llama_draft_lend_wanted_fork(int32_t n_left, int32_t pass, bo
     return !measured || (pass > 0 && pass < n_left);
 }
 
+// the target's smallest prompt pass does not fit beside the draft: do its weights go out for the prompts (true) or for good? img: a host copy to bring them back
+// from, out: gone already, per card with weights; n: times this was asked before. A fit that fails again and again would copy them in and out for nothing
+static inline bool llama_draft_out_first_fork(const std::vector<bool> & img, const std::vector<bool> & out, int n) {
+    if (img.empty() || n >= 3) { return false; }
+    for (size_t i = 0; i < img.size(); ++i) { if (!img[i] || out[i]) { return false; } }
+    return true;
+}
+
 // --moe draft-exps=auto (user 2026-12-23): a draft that takes at most its share of the pool's room on its card keeps all its experts there (0), a bigger one the most
 // used that fit in that share beside its other weights, an eighth of them at least. keep: what the target needs of the room to run at all, whatever the share (GLM 5.3 on
 // 8 GB, 2026-12-23: 70 % left 152 MiB for a 512-token graph of 259, the start aborted). pct: the share, --moe draft-share=PCT; half is a first guess, to be learned. n_layer: the draft's expert layers on the card, each: one expert's bytes
