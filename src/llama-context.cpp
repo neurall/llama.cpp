@@ -7537,8 +7537,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // the predictor keeps the block pool, which lends as without it; --moe pred-pool=0: the old per-layer layout (pre_pool_alias_fork)
         const bool   alias     = pre_pool_alias_fork(cparams.moe_predict);
         { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("the cache's start, before the graphs' buffers go back"); }
-        extern std::map<ggml_backend_dev_t, size_t> g_dense_graph_b_fork; extern size_t g_dense_pass_fork; extern bool g_dense_draft_fork;   // llama-moecache-fork.cpp (dense_pool_start)
+        extern std::map<ggml_backend_dev_t, size_t> g_dense_graph_b_fork; extern size_t g_dense_pass_fork; extern std::map<ggml_backend_dev_t, size_t> g_dense_draft_b_fork;   // llama-moecache-fork.cpp (dense_pool_start)
         g_dense_pass_fork = cparams.n_ubatch;
+        g_dense_draft_b_fork.clear();
+        if (buf_h_nextn_dev) { g_dense_draft_b_fork[ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf_h_nextn_dev.get()))] += ggml_backend_buffer_get_size(buf_h_nextn_dev.get()); }   // the rows an MTP draft reads
         for (auto & be : backends) { g_dense_graph_b_fork[ggml_backend_get_device(be.get())] = ggml_backend_sched_get_buffer_size(sched.get(), be.get()); }
         if (alias) {   // the compute buffers go back to the devices first: the pool is sized with that memory and lends it back to the graphs
             for (auto & be : backends) {
@@ -7552,8 +7554,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
             for (llama_context * o : g_live_ctx) {
                 if (o != this && o->get_cparams().ctx_other == this && !o->get_cparams().moe_cache) {
+                    for (auto & be : o->backends) { g_dense_draft_b_fork[ggml_backend_get_device(be.get())] += ggml_backend_sched_get_buffer_size(o->sched.get(), be.get()); }
                     o->pool_release_fork();
-                    g_dense_draft_fork = true;
                     const llama_model * dm = &o->get_model();
                     if (alias && dm != &model && std::none_of(draft_ws.begin(), draft_ws.end(), [&](const auto & d) { return d.first == dm; })) {   // a draft file: its weights too
                         // shortcut: host memory for all of them at once until the pool stands (NemoChonk Flash 9 GB); load the draft after the pool if a box runs short
@@ -7562,6 +7564,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         auto & dmw = const_cast<llama_model &>(*dm);
                         draft_head_share(model, dmw.output, draft_ws.back().second);
                         for (auto & l : dmw.layers) { draft_head_share(model, l.nextn.shared_head_head, draft_ws.back().second); }   // GLM, MiMo, DeepSeek, Hy, Step: the MTP layer's own name for it
+                        for (const auto & w : draft_ws.back().second) { g_dense_draft_b_fork[w.dev] += w.data.size(); }
                     }
                 }
             }
