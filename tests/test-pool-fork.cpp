@@ -16,6 +16,7 @@
 // build: cmake --build <dir> --target test-pool-fork;  run: ctest -R test-pool-fork   or   test-pool-fork [iterations] [seed]
 #include "../src/llama-poolalloc-fork.h"
 #include "../src/llama-kvzone-fork.h"
+#include "../src/llama-kvtier-fork.h"
 #include "../src/llama-poolguard-fork.h"
 #include "../src/llama-draftw-fork.h"
 #include "../src/llama-draftexp-fork.h"
@@ -2597,9 +2598,117 @@ static void test_gate_view() {
     report("a reader never sees two records mixed", mixed.load() == 0);
 }
 
+// A request may fail only when nothing is left to free. Random small cards, dense models, drafts and requests run through the rules the engine uses: poolx_draft_area_moved,
+// dense_front_b + dense_layers_fit, kvz_slot_cells, kvx_refused_step, kvx_keeps_format, kvx_select. The formats' estimate may promise up to 40 % too many cells, as it does
+// when a small round needs more than those measured before. Written after Glimmer 30B on 8 GB found four faults in one request (2026-12-23), each of which this test finds.
+struct sc_pool { size_t draft_c = 0, dec_need = 0, refused_b = 0; };
+struct sc_caps { size_t f16 = 0, k8v8 = 0, k4v4 = 0, ram = 0, k8v4 = 0, k8tq = 0, tq = 0; };
+static void test_small_card_never_stuck() {
+    printf("small card: a request fails only when nothing is left to free\n");
+    std::mt19937_64 rng(g_seed + 77);
+    auto R = [&](size_t lo, size_t hi) { return lo + (size_t) (rng() % (hi - lo + 1)); };
+    const size_t M = (size_t) 1 << 20, B = 2 * M, pad = 256;
+    const std::vector<int> allowed = { KVX_F16, KVX_K8V8, KVX_K4V4 };
+    long n_fail_ok = 0, n_served = 0, n_layer = 0, n_fmt = 0, n_draft = 0;
+    std::string bad;
+    for (long it = 0; it < std::max(2000L, g_iters / 4) && bad.empty(); ++it) {
+        const size_t pool = R(300, 6000) * B;
+        std::vector<size_t> lay(R(4, 60));
+        const size_t lb = R(40, 700) * M;
+        for (auto & b : lay) { b = lb + R(0, 20) * M; }
+        const size_t rings = R(0, 120) * M, laid = rings ? R(0, rings) : 0, row = R(1, 200) * 1024, D = (R(20 * M, pool / 2) / B) * B;
+        const size_t pc[7] = { 0, row / 4, row / 4, 0, 0, 0, 0 };   // a quantized KV's f16 copies grow the graph per cell
+        const auto row_of = [&](int t) { return t == KVX_F16 ? row : t == KVX_K8V8 ? row * 17 / 32 : row * 9 / 32; };
+        const double lie = 1.0 + (double) R(0, 40) / 100.0;
+        sc_pool p;
+        size_t in = 0, cells = 0, tok = 0;
+        int form = KVX_F16;
+        const auto edge  = [&](size_t b) { return (b + B - 1) / B * B; };
+        const auto real  = [&](int t, size_t k) { return kvz_slot_cells(dense_layers_border(lay, k, pool, B), edge(p.dec_need), rings, row_of(t) + pc[t], pad); };
+        const auto est   = [&]() { sc_caps c; c.f16 = (size_t) (lie * real(KVX_F16, in)); c.k8v8 = (size_t) (lie * real(KVX_K8V8, in)); c.k4v4 = (size_t) (lie * real(KVX_K4V4, in)); return c; };
+        const auto round = [&](size_t b) { tok = std::max(tok, b); p.dec_need = std::max(p.dec_need, p.draft_c + b); };   // a token's graph is measured behind the draft
+        const auto front = [&](size_t lend) { return dense_front_b(edge(lend) + kvz_read_cells(cells + 1, pad) * pc[form], laid, rings, kvz_read_cells(cells + 1, pad), row_of(form), B); };
+        const auto back  = [&]() {   // the layers that fit come back
+            const size_t k = dense_layers_fit(lay, lay.size(), front(std::max(p.dec_need, p.draft_c)), pool, B);
+            if (k <= in) { return; }
+            in = k;
+            if (real(form, in) < kvz_read_cells(cells + 1, pad)) { bad = form == KVX_F16 ? "layers came back and left the KV no cells" : "layers came back and left a quantized KV no cells"; }
+        };
+        const auto serve = [&](size_t n, uint32_t n_call) {
+            const size_t in0 = in;
+            const int fmt0 = form;
+            uint32_t pass = n_call;
+            for (int guard = 0; ; ++guard) {
+                if (guard > 400) { bad = "no end"; return false; }
+                if (real(form, in) >= n) { break; }
+                const sc_caps e = est();
+                const bool holds = n <= kvx_cap(e, form);
+                const int next = kvx_select(e, allowed, form, -1, n);
+                const kvx_step s = kvx_refused_step(holds, n_call, pass, 64, next, in > 0);
+                if (s == KVX_STEP_PASS) { pass = std::max<uint32_t>(64, pass * 3 / 4); continue; }
+                if (s == KVX_STEP_LAYER) {
+                    in--; n_layer++;
+                    if (!holds) { for (;;) {   // kv_fit_select: asks again until a format holds it
+                        if (kvx_keeps_format(form, -1, n, kvx_cap(est(), form))) { break; }
+                        const int t = kvx_select(est(), allowed, form, -1, n);
+                        const kvx_step q = kvx_refused_step(false, n, 0, 0, t, in > 0);
+                        if (q == KVX_STEP_LAYER) { in--; n_layer++; continue; }
+                        if (q == KVX_STEP_FORMAT) { form = t; n_fmt++; }
+                        break;
+                    } }
+                    continue;
+                }
+                if (s == KVX_STEP_FORMAT) { form = next; n_fmt++; continue; }
+                if (n_call > 64) { n_call = pass = 64; continue; }   // the server sends it again in smaller calls
+                if (in > 0) { bad = "stopped with layers still on the card"; }
+                for (int t : allowed) { if (kvx_rank(t) >= kvx_rank(form) && real(t, 0) >= n) { bad = "stopped while a KV format still holds the request"; } }
+                n_fail_ok++;
+                return false;
+            }
+            if (in < in0 && kvx_rank(form) <= kvx_rank(KVX_K8V8) && real(form, in + 1) >= n) { bad = "a layer left for nothing"; }
+            if (form != fmt0 && kvx_rank(form) > kvx_rank(KVX_K8V8) && in > 0) { bad = "a KV below q8_0 while layers could still leave"; }
+            if (form != fmt0 && kvx_rank(form) > kvx_rank(KVX_K8V8) && real(KVX_K8V8, 0) >= n) { bad = "a KV below q8_0 where q8_0 holds the request"; }
+            cells = n; n_served++;
+            return true;
+        };
+        round(R(4, 60) * M);
+        if (real(KVX_F16, 0) < 2 * pad) { continue; }   // the card holds no KV at all: the loader's business
+        back();
+        for (int op = 0; op < 14 && bad.empty(); ++op) {
+            switch (R(0, 4)) {
+                case 0: {   // the draft comes in, answers, leaves: as if it was never there
+                    const size_t in0 = in, need0 = p.dec_need, lend = edge(poolx_dec_need_moved(p.dec_need, p.draft_c, D));
+                    if (p.draft_c) { break; }
+                    const size_t k = std::min(in, dense_layers_fit(lay, in, front(lend), pool, B));
+                    if (k == 0 && front(lend) > pool) { break; }   // no room even without layers: the answer runs without it
+                    in = k; n_draft++;
+                    poolx_draft_area_moved(p, D);
+                    if (p.dec_need < D + tok) { bad = "a token's graph would start inside the draft"; }
+                    if (real(form, in) < kvz_read_cells(cells, pad)) { bad = "the draft took the KV's cells"; }
+                    if (R(0, 1)) { if (serve(cells + R(1, 600), (uint32_t) R(1, 17)) && bad.empty() && R(0, 1)) { break; } }
+                    const size_t c1 = cells; const int f1 = form;
+                    poolx_draft_area_moved(p, 0);
+                    if (p.dec_need != need0) { bad = "the draft left and its room stayed taken"; }
+                    back();
+                    if (bad.empty() && c1 == cells && f1 == form && real(form, 0) > 0 && in < in0 && dense_layers_fit(lay, in0, front(need0), pool, B) >= in0) { bad = "the draft left and fewer layers came back"; }
+                } break;
+                case 1: { poolx_draft_area_moved(p, 0); back(); } break;
+                case 2: { round(R(4, 90) * M); if (real(form, in) < kvz_read_cells(cells, pad)) { serve(cells, 9); } } break;   // a wider round than any before
+                case 3: { cells = 0; form = KVX_F16; back(); serve(R(1, 30000), (uint32_t) R(1, 4096)); } break;                    // a new request
+                default: { serve(cells + R(1, 1000), (uint32_t) R(1, 17)); if (bad.empty()) { back(); } } break;                  // the answer goes on
+            }
+        }
+        if (!bad.empty()) { char w[200]; snprintf(w, sizeof w, " (case %ld: pool %zu MiB, %zu layers of %zu, draft %zu, %zu in, format %d, %zu cells)", it, pool / M, lay.size(), lb / M, D / M, in, form, cells); bad += w; }
+    }
+    report("no request fails while a layer, a format or a smaller pass is left", bad.empty(), bad);
+    report("the random cases reach every step", n_served > 1000 && n_layer > 100 && n_fmt > 100 && n_draft > 100 && n_fail_ok > 10,
+           fmt("served %ld, layers out %ld, formats down %ld, drafts in %ld, truly full %ld", n_served, n_layer, n_fmt, n_draft, n_fail_ok));
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
+    test_small_card_never_stuck();
     test_regress_past_rows();
     test_regress_coalesced_ring();
     test_regress_ring_depth();

@@ -297,6 +297,12 @@ template <class P> static size_t poolx_lend_end_behind(const P & ap, size_t c) {
 // the most a token's graph needed is an end too, the draft's area in it: it moves with the area (was -> c). Kept as it was when a draft of 1784 MiB left, the KV zone stayed
 // behind 1840 MiB, the layers of a dense model came back up to there and the KV had 0 cells: HTTP 500 (Glimmer 30B + DFlash on 8 GB, 2026-12-23)
 static inline size_t poolx_dec_need_moved(size_t dec_need, size_t was, size_t c) { return dec_need > was ? dec_need - was + c : dec_need; }
+// the one place that changes the draft's area: every end kept behind it moves along, and a refusal measured at the old place no longer holds
+template <class P> static void poolx_draft_area_moved(P & ap, size_t c) {
+    ap.dec_need  = poolx_dec_need_moved(ap.dec_need, ap.draft_c, c);
+    ap.refused_b = 0;
+    ap.draft_c   = c;
+}
 // where the target's graph starts in the pool buffer: behind the draft's area, and behind the dense split's copies too when the graph splits (they sit behind the area)
 static inline size_t poolx_graph_start(size_t draft_c, size_t copies) { return draft_c + copies; }
 // the blocks of a class the lend keeps at a release: what the last graph needed, and never fewer than the draft's area covers (it stays lent while the draft lives)

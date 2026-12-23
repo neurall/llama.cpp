@@ -73,6 +73,20 @@ template <class C> static int kvx_select(const C & cp, const std::vector<int> & 
     return -1;
 }
 
+// What a call does when the KV refuses it. holds: by the estimate the format in force holds the request, so the slot refused for this pass or the estimate is wrong. In order:
+// a smaller pass; q8_0; a dense model's layer to RAM; a lower format; stop. A format below q8_0 costs quality and comes after the layers (user 2026-12-23: "only after dequant
+// to q8 and no space"). A call longer than the least pass stops instead of changing the format when the estimate holds it: the server sends it again in smaller calls.
+// Glimmer 30B on 8 GB (2026-12-23) stopped at a 64-token pass with 19 layers still on the card: HTTP 500
+enum kvx_step { KVX_STEP_PASS, KVX_STEP_FORMAT, KVX_STEP_LAYER, KVX_STEP_STOP };
+static inline kvx_step kvx_refused_step(bool holds, uint32_t n_call, uint32_t pass, uint32_t least, int next_tier, bool layer_left) {
+    if (holds && pass > least) { return KVX_STEP_PASS; }
+    const bool longer = holds && n_call > least;
+    if (next_tier >= 0 && kvx_rank(next_tier) <= kvx_rank(KVX_K8V8) && (!longer || layer_left)) { return KVX_STEP_FORMAT; }
+    return layer_left ? KVX_STEP_LAYER : next_tier >= 0 && !longer ? KVX_STEP_FORMAT : KVX_STEP_STOP;
+}
+// a layer left: the format in force stays when it holds the request now. Without this the next lower format was asked for again: all 19 layers left and the KV went to q4_0
+static inline bool kvx_keeps_format(int kv_tier, int min_tier, size_t n_tokens, size_t cap) { return (min_tier < 0 || kvx_rank(kv_tier) >= kvx_rank(min_tier)) && n_tokens <= cap; }
+
 // The same with the layers ahead kept (user 2026-11-11: f16, q8_0, q4_0 in place, THEN shrink the layers held ahead, RAM last): cw holds each tier's tokens beside a
 // prompt pass of the wanted size, cp beside the least pass. The lowest in-place tier that holds the request beside the wanted pass; none: the passes shrink, at the
 // smallest KV the list allows in place (the last in-place tier that holds it at all); then RAM. With cp alone f16 was kept until not even a 64-token pass fitted

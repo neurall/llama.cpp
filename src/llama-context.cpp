@@ -2476,10 +2476,10 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
         }
     }
     bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
-    if ((tier < 0 || kvx_rank(tier) > kvx_rank(KVX_K8V8)) && llama_moe_cache_dense_make_room_fork(sched.get())) {
+    if (kvx_refused_step(false, n_tokens, 0, 0, tier, true) == KVX_STEP_LAYER && llama_moe_cache_dense_make_room_fork(sched.get())) {
         gf_res_prev_active = nullptr;   // a layer's weights moved
         // the format in force holds the request now: no lower one, and no further layer (Glimmer 30B on 8 GB lost all 19 layers and went to q4_0 for 2 tokens, 2026-12-23)
-        if ((min_tier < 0 || kvx_rank(kv_tier) >= kvx_rank(min_tier)) && n_tokens <= kvx_cap(llama_moe_cache_kv_fit_caps_fork(), kv_tier)) { return kv_tier | 256; }
+        if (kvx_keeps_format(kv_tier, min_tier, n_tokens, kvx_cap(llama_moe_cache_kv_fit_caps_fork(), kv_tier))) { return kv_tier | 256; }
         const int32_t r = kv_fit_select(n_tokens, min_tier, note, note_size);
         return r >= 0 ? r | 256 : r;   // the room changed, the tier maybe not: the caller tries its batch again
     }
@@ -8518,31 +8518,36 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         const llama_kv_fit_caps cp = llama_moe_cache_kv_fit_caps_fork();
                         const size_t hold = kvx_cap(cp, kv_tier);
                         if (cp.valid && need <= hold) {
-                            if (n_ubatch_call > 64) {
+                            size_t llama_moe_cache_dense_layers_in_fork();   // llama-moecache-fork.cpp (no header edit)
+                            const int next = did_retier ? -1 : kvx_rank(kv_tier) < kvx_rank(KVX_K8V8) ? KVX_K8V8 : KVX_RAM;   // up to q8_0, or below it: the list decides in kv_fit_select
+                            const kvx_step step = kvx_refused_step(true, n_tokens_all, n_ubatch_call, 64, next, llama_moe_cache_dense_layers_in_fork() > 0);
+                            if (step == KVX_STEP_PASS) {
                                 LLAMA_LOG_WARN("%s: the KV slot refused a pass of %u tokens: passes of %u instead%s\n", __func__, n_ubatch_call,
                                         std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32), lm_groups.empty() ? "" : " (layer-major: the hold was sized for the refused pass)");
                                 n_ubatch_call = std::max<uint32_t>(64, n_ubatch_call * 3 / 4 / 32 * 32);
                                 llama_moe_cache_pp_repass_fork(n_tokens_all, n_ubatch_call);   // fork: the KV did not fit (a fact); the features follow the smaller pass
                                 continue;
                             }
-                            // the format holds it, the slot does not: a dense model sends a layer to RAM and tries again, until none is left
+                            // the format holds it, the slot does not: a dense model sends a layer to RAM and tries again
                             bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
-                            if (llama_moe_cache_dense_make_room_fork(sched.get())) {
+                            if (step == KVX_STEP_LAYER && llama_moe_cache_dense_make_room_fork(sched.get())) {
                                 gf_res_prev_active = nullptr;   // a layer's weights moved
                                 llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all);
                                 continue;
                             }
-                            LLAMA_LOG_WARN("%s: failed to find a memory slot for batch of size %d\n", __func__, balloc->get_n_tokens());
-                            return 1;
+                            if (step != KVX_STEP_FORMAT) {
+                                LLAMA_LOG_WARN("%s: failed to find a memory slot for batch of size %d\n", __func__, balloc->get_n_tokens());
+                                return 1;
+                            }
                         }
                     }
                     if (cparams.moe_cache && !did_retier) {   // qkv-ram-fallback in place: the KV of this tier is full: the next tier, same batch again
-                        did_retier = true;
                         char note[512] = { 0 };
                         llama_pos hist = -1;   // the longest history of any sequence (-np > 1: the batch may belong to another one than sequence 0)
                         for (uint32_t sq = 0; sq < cparams.n_seq_max; ++sq) { hist = std::max(hist, memory->seq_pos_max((llama_seq_id) sq)); }
                         const uint32_t need = (uint32_t) (std::max<llama_pos>(hist, -1) + 1) + n_tokens_all;
                         const int32_t r = kv_fit_select(need, -1, note, sizeof(note));
+                        did_retier = kv_tier == KVX_RAM;   // each time a lower format or a layer less, so it ends; RAM repeats: once
                         if (note[0]) { LLAMA_LOG_WARN("%s: %s\n", __func__, note); }
                         if (r >= 0 && (r & 256)) {
                             if (model.hparams.n_expert == 0) { llama_moe_cache_kv_tail_grow_fork(sched.get(), n_tokens_all); }   // a layer may have left: the zone takes its room

@@ -38,6 +38,11 @@ static inline size_t kvz_read_cells(size_t cells, size_t pad, size_t cap = (size
     pad = pad > 0 ? pad : 1;
     return std::min((cells + pad - 1) / pad * pad, cap);
 }
+// the cells the zone can hold in whole pads: behind the least lend and the fixed part (the rings at full size), in front of `floor`. The KV's slot limit
+static inline size_t kvz_slot_cells(size_t floor, size_t lend, size_t fixed, size_t cell_b, size_t pad) {
+    pad = pad > 0 ? pad : 1;
+    return cell_b > 0 && floor > lend + fixed ? (floor - lend - fixed) / cell_b / pad * pad : 0;
+}
 // the rows a sliding-window ring is laid out with for a call: the most rows the call can reach (reach: its rows in use or the window plus the call's tokens,
 // find_slot from cell 0), padded as the attention reads them, never past the ring; never fewer than laid out now unless the zone may shrink (a call's start)
 static inline size_t kvz_ring_want(size_t reach, size_t laid, size_t pad, size_t cap, bool shrink) {
