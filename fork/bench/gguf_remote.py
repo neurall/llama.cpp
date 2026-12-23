@@ -21,7 +21,7 @@ block_count, nextn_predict_layers and the per-layer arrays, and remote metadata 
   --list: print what would be fetched and stop.
 The MTP layers only draft; the trunk verifies them, so a different quant or checkpoint lowers acceptance only.
 """
-import json, os, re, struct, sys, urllib.request
+import json, os, re, shutil, struct, sys, urllib.request
 import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'gguf-py'))  # repo's gguf-py
 import gguf
@@ -209,9 +209,11 @@ def fetch():
         elif n_mtp and vt == gguf.GGUFValueType.ARRAY and isinstance(val, list) and len(val) == n_layer:
             # per-layer array: append the MTP layers' values from the remote file
             rv = kv_remote.get(field.name.replace(f'{arch}.', f'{rarch}.', 1))
-            if rv is not None:   # keys the remote file lacks are trunk-only (e.g. indexer.types): keep
-                assert len(rv) in (n_layer, n_layer + n_mtp), f'{field.name}: {len(rv)} values in the remote file, {n_layer} layers here'
-                val = val + rv[n_layer:]   # nothing where the remote file, too, has values for the trunk only (DeepSeek V4's swiglu_clamp_exp)
+            assert rv is None or len(rv) in (n_layer, n_layer + n_mtp), f'{field.name}: {len(rv)} values in the remote file, {n_layer} layers here'
+            if len(set(val)) == 1 and (rv is None or len(rv) == n_layer):   # one value for every layer (a clamp limit): the loader wants it for the added layers too (DeepSeek V4)
+                val = val + val[:1] * n_mtp
+            elif rv is not None:   # a key for the trunk only (indexer.types) stays that way
+                val = val + rv[n_layer:]
         writer.add_key_value(field.name, val, vt, sub_type=st)
     if n_mtp and f'{arch}.nextn_predict_layers' not in local_keys:
         writer.add_key_value(f'{arch}.nextn_predict_layers', n_mtp, gguf.GGUFValueType.UINT32)
@@ -250,6 +252,11 @@ def fetch():
         writer.write_tensor_data(a)
     writer.close()
     print('wrote', dst)
+    # a model without a tokenizer reads tokenizer.gguf beside it (ERNIE 5.5): the new file needs one beside it too
+    side, to = (os.path.join(os.path.dirname(os.path.abspath(f)), 'tokenizer.gguf') for f in (src, dst))
+    if 'tokenizer.ggml.model' not in reader.fields and os.path.exists(side) and not os.path.exists(to):
+        shutil.copyfile(side, to)
+        print('wrote', to)
 
 
 def listing(args):
