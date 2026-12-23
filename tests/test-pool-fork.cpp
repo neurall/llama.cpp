@@ -812,7 +812,7 @@ static void test_range_async() {
             }
             const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
             report("the draft's verdict is logged for an idle slot too", v0 != std::string::npos && v1 != std::string::npos && sv.substr(v0, v1 - v0).find("stats.n_gen") == std::string::npos);
-            const size_t d0 = sv.find("common_speculative_draft(spec.get());");
+            const size_t d0 = sv.find("common_speculative_draft(spec.get());", sv.find("// generate the actual drafts (if any)"));   // not the start-up check's
             report("the guess counts as the draft's own time", d0 != std::string::npos && sv.substr(d0, 200).find("spec_win_mtp.own += ") != std::string::npos);
         }
         std::string bad, body;
