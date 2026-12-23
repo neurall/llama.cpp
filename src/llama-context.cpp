@@ -2554,6 +2554,35 @@ static const ggml_tensor * decode_graph_team_node(ggml_backend_sched_t sched, gg
     return nullptr;
 }
 
+// fork: a matmul the CPU computes although its weight belongs to a card (user 2026-12-23: "log fallbacks to cpu loudly", the unexpected ones): its layer is the card's and the weight
+// lies in the card's memory, or in RAM as a layer that comes and goes. Said once per weight type and kind of graph, in red (an error line), with what the scheduler was asked.
+// Bonsai with 30 card layers in the pool answered at 7.4 instead of 9.5 o/s and nothing in the log said why.
+bool llama_moe_cache_dense_is_movable_fork(const ggml_tensor * t);   // llama-moecache-fork.cpp (no header edit)
+static void warn_cpu_fallback_fork(const llama_model & model, ggml_backend_sched_t sched, ggml_backend_t cpu, ggml_cgraph * gf, uint32_t n_tokens) {
+    if (!cpu) { return; }
+    static std::set<std::string> said;
+    std::map<std::string, std::pair<int, const ggml_tensor *>> bad;
+    for (int k = 0; k < ggml_graph_n_nodes(gf); ++k) {
+        ggml_tensor * t = ggml_graph_node(gf, k);
+        const ggml_tensor * w = t->op == GGML_OP_MUL_MAT ? t->src[0] : nullptr;
+        int il = -1;
+        if (!w || !w->buffer || sscanf(w->name, "blk.%d.", &il) != 1 || il < 0 || il >= (int) model.hparams.n_layer_all || strstr(w->name, "_exps")) { continue; }
+        if (ggml_backend_sched_get_tensor_backend(sched, t) != cpu || !ggml_backend_dev_is_gpu(model.dev_layer(il))) { continue; }
+        // expected: a weight an override put into RAM, a layer that left the card for the KV (an answer or a short prompt computes it on the CPU)
+        if (ggml_backend_buffer_is_host(w->buffer) && (n_tokens < 64 || !llama_moe_cache_dense_is_movable_fork(w))) { continue; }
+        auto & b = bad[ggml_type_name(w->type)];
+        if (b.first++ == 0) { b.second = t; }
+    }
+    for (const auto & kv : bad) {
+        const ggml_tensor * t = kv.second.second, * w = t->src[0], * x = t->src[1];
+        if (!said.insert(kv.first + (n_tokens > 1 ? "/prompt" : "/answer")).second) { continue; }
+        ggml_backend_dev_t dev = model.dev_layer(atoi(w->name + 4));
+        LLAMA_LOG_ERROR("CPU FALLBACK: %d %s matmuls of the card's layers run on the CPU in a %u-token graph: slow. First: %s, %lld x %lld times %s %lld x %lld x %lld, weight in %s (usage %d), %s can run it: %s\n",
+                kv.second.first, kv.first.c_str(), n_tokens, w->name, (long long) w->ne[0], (long long) w->ne[1], ggml_type_name(x->type), (long long) x->ne[0], (long long) x->ne[1], (long long) x->ne[2],
+                ggml_backend_buffer_name(w->buffer), (int) ggml_backend_buffer_get_usage(w->buffer), ggml_backend_dev_name(dev), ggml_backend_dev_supports_op(dev, t) ? "yes" : "NO");
+    }
+}
+
 // fork: will the expert pool lend the graphs their memory once it exists (the rule of the cache's start in decode)? --moe alias=0, pool=0 and the
 // predictor's per-layer layout (pred-pool=0) keep the graphs' own buffers
 static bool pre_pool_alias_fork(int moe_predict) {
@@ -6571,6 +6600,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             g_lm_bld_us[1] += ggml_time_us() - ta0; g_lm_bld_us[2]++;
             if (ev_a0) { ggml_evlog_rec(GGML_EV_DECODE, "alloc_graph", ev_a0, ggml_evlog_now(), ggml_graph_n_nodes(gf), 0); }
             if (ev_alloc_ok) {
+                warn_cpu_fallback_fork(model, sched.get(), backend_cpu, gf, ubatch.n_tokens);
                 // fork: --moe alias=1 lends the pool blocks this graph's tensors reach to it; when the graph reached into the KV zone (kv-tail), the zone moved behind
                 // it and this graph's views of the KV point at the old place: it is built again (the next graph of this size gets its lend before it is built)
                 bool moved = cparams.moe_cache_started && !cparams.ctx_other && llama_moe_cache_alias_fork(sched.get(), (int32_t) ubatch.n_tokens);   // only the pool's own context (see above)

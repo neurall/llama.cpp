@@ -14608,6 +14608,12 @@ struct dense_layer {
 struct dense_card { ggml_backend_dev_t dev = nullptr; std::vector<dense_layer> l; std::vector<size_t> bytes; size_t in = 0; bool refused = false; size_t cpu_b = 0; int32_t n_cpu = 0; };   // cpu_b, n_cpu: the CPU's layers, sent to this card at every prompt pass
 static std::vector<dense_card> g_dense_cards;
 
+bool llama_moe_cache_dense_is_movable_fork(const ggml_tensor * t);   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_dense_is_movable_fork(const ggml_tensor * t) {
+    for (const auto & dc : g_dense_cards) { for (const auto & l : dc.l) { for (const auto & p : l.parts) { if (p.t == t) { return true; } } } }
+    return false;
+}
+
 static void dense_cards_find(const llama_model & model) {
     g_dense_cards.clear();
     for (const auto & md : model.devices) {
@@ -25339,7 +25345,7 @@ double llama_moe_cache_pp_best_one_us_fork(int64_t n_tokens) {
 // dt_us < 0: the samples are void (the thread search starts again), the search restarts after it.
 void llama_moe_cache_split_feed_fork(int64_t dt_us) {
     static const bool on = [] { const char * v = moe_opt("split-ab"); return !v || atoi(v) > 0; }();   // --moe split-ab=0: the multiplier stays 1 (the arm without it)
-    if (!g_cache || !on) { return; }
+    if (!g_cache || !on || g_cache->layers.empty()) { return; }   // a model without experts splits no miss (user 2026-12-23): the test only cost its answer time
     static ab_tune ab;
     if (dt_us < 0) {
         ab.abort();
