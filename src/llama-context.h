@@ -16,6 +16,7 @@
 #include "ggml-opt.h"
 
 #include <array>
+#include <deque>
 #include <map>
 #include <vector>
 
@@ -448,7 +449,7 @@ private:
     // fork: pinned slots a pipeline pass's layer inputs go through on their way there (llama_layer_inp_slots_fork)
     llama_layer_inp_slots_fork           layer_inp_slots;
     std::vector<ggml_backend_buffer_ptr> layer_inp_slot_buf;
-    std::vector<std::map<ggml_backend_t, ggml_backend_event_ptr>> layer_inp_slot_ev;
+    std::deque<std::map<ggml_backend_t, ggml_backend_event_ptr>> layer_inp_slot_ev;   // deque: a growing vector copies its maps with MSVC's library, and these cannot be copied
     void layer_inp_slots_empty();
     bool layer_inp_one_seq = false;   // the running call's tokens all belong to one sequence
     std::vector<int32_t> embd_batch_idxs; // extracted index -> original batch index
