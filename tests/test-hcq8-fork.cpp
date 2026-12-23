@@ -2,6 +2,9 @@
 //   clang++ -std=c++17 -I src tests/test-hcq8-fork.cpp -o test-hcq8-fork && ./test-hcq8-fork
 #include "llama-hcq8-fork.h"
 #include "llama-draftw-fork.h"
+#include "llama-multimax-fork.h"
+#include "ggml-cpu.h"
+#include <cmath>
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
@@ -75,6 +78,24 @@ int main() {
     assert(llama_draft_requant_pick_fork(own, { 700, 700 },   ty, { { 340, 730 }, { 270, 613 } }) == GGML_TYPE_Q3_K);
     assert(llama_draft_requant_pick_fork(own, { 200, 200 },   ty, { { 340, 730 }, { 270, 613 } }) == GGML_TYPE_Q3_K);     // none fits: the smallest
     assert(llama_draft_requant_pick_fork(own, { 200, 200 },   ty, { own, own }) == GGML_TYPE_COUNT);                      // nothing to shrink
+    {   // ERNIE's MultiMax: the formula on plain logits, blocked tokens stay blocked
+        const std::array<float, 8> mm = { 15.625f, 15.9375f, 8.75f, 0.3671875f, -0.1337890625f, 0.279296875f, -0.09765625f, -0.0301513671875f };
+        const float in[6] = { -20.0f, 0.0f, 5.0f, 15.0f, 30.0f, -INFINITY };
+        ggml_context * c = ggml_init({ 1 << 20, nullptr, false });
+        ggml_tensor * x = ggml_new_tensor_1d(c, GGML_TYPE_F32, 6);
+        for (int i = 0; i < 6; ++i) { ((float *) x->data)[i] = in[i]; }
+        ggml_tensor * y = dspark_multimax_fork(c, x, mm);
+        ggml_cgraph * g = ggml_new_graph(c);
+        ggml_build_forward_expand(g, y);
+        ggml_graph_compute_with_ctx(c, g, 1);
+        const auto pos = [](double v) { return v > 0.0 ? v : 0.0; };
+        for (int i = 0; i < 5; ++i) {
+            const double l = in[i], want = l + mm[4]*pos(mm[0] - l) + mm[5]*pos(l - mm[1]) + mm[6]*pos(mm[2] - l)*pos(mm[2] - l) + mm[7]*pos(l - mm[3])*pos(l - mm[3]);
+            assert(std::fabs(((float *) y->data)[i] - want) < 1e-3);
+        }
+        assert(std::isinf(((float *) y->data)[5]) && ((float *) y->data)[5] < 0.0f);
+        ggml_free(c);
+    }
     printf("ok: hc-q8 decision\n");
     return 0;
 }

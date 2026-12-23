@@ -78,3 +78,6 @@ struct llama_model_ernie5_5 : public llama_model_deepseek4 {
 
 // llama_model_ergo: declared upstream (models.h, #33485); the fork keeps its own ergo.cpp
 
+struct llama_model_dflash::graph_ernie : public llama_model_ernie5_5::graph {
+    graph_ernie(const llm_graph_params & params);
+};
