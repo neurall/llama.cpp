@@ -1722,6 +1722,7 @@ struct llama_model_dflash : public llama_model_base {
         int64_t n_embd_head;
         bool    use_iswa;
         int     sections[4];
+        float   v_div = 1.0f;   // fork: llama_draft_v_div_fork
 
         ggml_tensor * inp_pos;
 

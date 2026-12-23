@@ -3,6 +3,7 @@
 #include "llama-hcq8-fork.h"
 #include "llama-draftw-fork.h"
 #include "llama-multimax-fork.h"
+#include "llama-draftv-fork.h"
 #include "ggml-cpu.h"
 #include <cmath>
 #undef NDEBUG
@@ -95,6 +96,27 @@ int main() {
         }
         assert(std::isinf(((float *) y->data)[5]) && ((float *) y->data)[5] < 0.0f);
         ggml_free(c);
+    }
+    {   // Ergo's draft: V over F16's ceiling. Stored as it is, attention gives Inf/NaN; divided and multiplied back, the exact average. Other drafts: 1
+        assert(llama_draft_v_div_fork(LLM_ARCH_DEEPSEEK4) == 1.0f && llama_draft_v_div_fork(LLM_ARCH_LLAMA) == 1.0f && llama_draft_v_div_fork(LLM_ARCH_UNKNOWN) == 1.0f);
+        const auto attend = [](float div) {
+            ggml_context * c = ggml_init({ 1 << 20, nullptr, false });
+            ggml_tensor * q = ggml_new_tensor_4d(c, GGML_TYPE_F32, 4, 1, 1, 1), * k = ggml_new_tensor_4d(c, GGML_TYPE_F16, 4, 2, 1, 1), * v = ggml_new_tensor_4d(c, GGML_TYPE_F16, 4, 2, 1, 1);
+            for (int i = 0; i < 4; ++i) { ((float *) q->data)[i] = 0.0f; }   // equal weights: the output is the mean of the two rows
+            for (int i = 0; i < 8; ++i) {
+                ((ggml_fp16_t *) k->data)[i] = ggml_fp32_to_fp16(1.0f);
+                ((ggml_fp16_t *) v->data)[i] = ggml_fp32_to_fp16((i < 4 ? 2000000.0f : 3.0f) / div);
+            }
+            ggml_tensor * y = ggml_scale(c, ggml_flash_attn_ext(c, q, k, v, nullptr, 0.5f, 0.0f, 0.0f), div);
+            ggml_cgraph * g = ggml_new_graph(c);
+            ggml_build_forward_expand(g, y);
+            ggml_graph_compute_with_ctx(c, g, 1);
+            const float r = ((float *) y->data)[0];
+            ggml_free(c);
+            return r;
+        };
+        assert(!std::isfinite(attend(1.0f)));
+        assert(std::fabs(attend(llama_draft_v_div_fork(LLM_ARCH_ERGO)) - 1000001.5f) < 1000.0f);
     }
     printf("ok: hc-q8 decision\n");
     return 0;

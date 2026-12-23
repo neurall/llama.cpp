@@ -1,5 +1,6 @@
 #include "models.h"
 #include "models-fork.h"
+#include "llama-draftv-fork.h"
 
 #include "llama-impl.h"
 #include "llama-kv-cache.h"
@@ -385,6 +386,8 @@ llama_model_dflash::graph_base::graph_base(const llm_graph_params & params) : ll
         inp_attn = build_attn_inp_kv();
     }
 
+    if (cparams.ctx_other) { v_div = llama_draft_v_div_fork(llama_get_model(cparams.ctx_other)->arch); }
+
     // drafts for M-RoPE targets use degenerate sections (temporal dim only)
     std::copy(std::begin(hparams.rope_sections), std::begin(hparams.rope_sections) + 4, sections);
 }
@@ -470,6 +473,7 @@ ggml_tensor * llama_model_dflash::graph_base::build_inject() {
         }
         Kcur = build_rope(Kcur, inp_pos, il);
         cb(Kcur, "Kcur_injected", il);
+        if (v_div != 1.0f) { Vcur = ggml_scale(ctx0, Vcur, 1.0f/v_div); }
         cb(Vcur, "Vcur_injected", il);
 
         store_inject_kv(Kcur, Vcur, il);
@@ -597,6 +601,10 @@ ggml_tensor * llama_model_dflash::graph_base::build_layers(ggml_tensor * inp_tok
         Kcur = build_rope(Kcur, inp_pos, il);
         cb(Qcur, "Qcur", il);
         cb(Kcur, "Kcur", il);
+        if (v_div != 1.0f) {
+            GGML_ASSERT(!layer.wo_b && "a scaled V needs an output projection without bias");
+            Vcur = ggml_scale(ctx0, Vcur, 1.0f/v_div);
+        }
         cb(Vcur, "Vcur", il);
 
         // cache-aware, non-causal attention
@@ -616,6 +624,8 @@ ggml_tensor * llama_model_dflash::graph_base::build_layers(ggml_tensor * inp_tok
                 cur = ggml_add(ctx0, cur, layer.wo_b);
             }
         }
+
+        if (v_div != 1.0f) { cur = ggml_scale(ctx0, cur, v_div); }
 
         if (hparams.f_attn_value_scale != 0.0f) {
             cur = ggml_scale(ctx0, cur, hparams.f_attn_value_scale);
