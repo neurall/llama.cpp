@@ -2079,7 +2079,7 @@ private:
             }
         }
 
-        if (ctx_dft) {
+        if (ctx_dft && spec) {   // fork: a draft whose setup failed is dropped below; its probe decode threw and ended the server
             ctx_dft_seq_rm_type = common_context_can_seq_rm(ctx_dft);
         }
 

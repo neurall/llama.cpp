@@ -1818,6 +1818,7 @@ void llama_context::moe_probe_costs_fork() {
 // the micro-batch gets smaller (scaled by lent / needed bytes, down to 512) and the scheduler is reserved again; at 512 the staging slots are skipped for graphs that cannot
 // lend them (prefetch off, no allocation), and if even the graph does not fit the alias is dropped and the scheduler keeps its own buffers.
 // Returns true when sched_reserve() must run again.
+static bool draft_weights_leave(const void * owner);
 bool llama_context::moe_alias_shrink_fork(bool graph_fits, bool stage_fits, size_t need, size_t cap) {
     if (graph_fits && stage_fits) {
         return false;
@@ -1848,6 +1849,13 @@ bool llama_context::moe_alias_shrink_fork(bool graph_fits, bool stage_fits, size
         return true;
     }
     if (!graph_fits) {
+        if (draft_weights_leave(this)) {   // here, for both callers: a graph refused by the reserve, and one that fitted until its next measurement
+            synchronize();
+            apply_moe_alias();
+            ub_fitted = nullptr;   // measured again in the draft's room
+            sched_need_reserve = true;
+            return true;
+        }
         LLAMA_LOG_WARN("%s: the pool cannot lend the graph even at micro-batch 512: compute buffers stay separate (--moe alias=0)\n", __func__);
         llama_moe_cache_alias_drop_fork();
         moe_alias_bufs.clear();
@@ -3292,14 +3300,6 @@ void llama_context::sched_reserve() {
                 const uint32_t u = n_tokens > 512 ? fit_ub(std::max<uint32_t>(512, n_tokens - std::max<uint32_t>(32, n_tokens / 32 / 32 * 32)), 0) : 0;
                 if (u >= 512) {
                     cparams.n_ubatch = u;
-                    sched_need_reserve = true;
-                    sched_reserve();
-                    return;
-                }
-                if (draft_weights_leave(this)) {
-                    synchronize();
-                    apply_moe_alias();
-                    ub_fitted = nullptr;   // measured again in the draft's room
                     sched_need_reserve = true;
                     sched_reserve();
                     return;
