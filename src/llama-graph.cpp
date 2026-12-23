@@ -6001,7 +6001,8 @@ static ggml_tensor * build_attn_iswa_impl(
     // by doing so, the number of splits in the graph is reduced
     // fork: each of k and v followed by its store, so its rope and the quantized cache's Hadamard rotation run on into the set_rows, which the fusers
     // take as one kernel (MiMo decode: rope, rotation and set_rows ran as three; q, k, v were expanded first and the stores after)
-    ggml_build_forward_expand(gf, q_cur);
+    const bool kv_only = g_attn_kv_only_fork && !cparams.training && n_parts == 1 && store_kv;   // fork: the K and V stores only (a draft's catch-up: nothing reads the attention)
+    if (!kv_only) { ggml_build_forward_expand(gf, q_cur); }
 
     if (k_cur) {
         ggml_build_forward_expand(gf, k_cur);
@@ -6024,7 +6025,7 @@ static ggml_tensor * build_attn_iswa_impl(
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
     }
 
-    if (g_attn_kv_only_fork && !cparams.training && n_parts == 1 && store_kv) {   // fork: the K and V stores only (a draft's catch-up: nothing reads the attention)
+    if (kv_only) {
         return nullptr;
     }
 
