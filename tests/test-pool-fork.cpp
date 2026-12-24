@@ -2495,6 +2495,8 @@ static int test_entry_index() {
         check(poolx_entry_kind(L, 0, li) == (li < L ? 0 : 2), "no tensors: a layer or a shadow");
     }
     check(poolx_entry_li(L, 0, 55) == 55 && poolx_entry_li(0, 0, 3) == 3, "an owner that is not negative is its own index, whatever the counts");
+    // a pool with expert layers AND weight tensors (an expert model whose dense part moves): the cache's callers took `layers + k` for shadow k and every index past the layers for a shadow
+    check(poolx_entry_kind(L, T, L) == 1 && poolx_entry_kind(L, T, L + T - 1) == 1 && poolx_entry_li(L, T, POOLX_SHADOW0) == (int64_t) (L + T), "layers and tensors together: index L is a tensor's, shadow 0 sits behind the tensors");
     for (int32_t o : { -1, -2, -3, -4, POOLX_ROOM, POOLX_DENSE }) { check(poolx_entry_li(L, T, o) == -1 && poolx_entry_li(L, 0, o) == -1, "free and the tags are no entry's"); }
     for (size_t k : { (size_t) 0, (size_t) 1, (size_t) 9 }) {
         check(poolx_entry_owner(L, 0, L + k) == poolx_entry_owner(L, T, L + T + k) && poolx_entry_owner(0, T, T + k) == POOLX_SHADOW0 - (int32_t) k, "a shadow's owner code does not depend on the number of tensors");

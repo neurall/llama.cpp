@@ -932,6 +932,12 @@ static layer_state & csl(moe_cache * mc, size_t li) {
 }
 static int32_t cs_owner(const moe_cache * mc, size_t li) { return poolx_entry_owner(mc->layers.size(), mc->tensors.size(), li); }
 static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return poolx_entry_li(mc->layers.size(), mc->tensors.size(), o); }
+// every entry (layers, weight tensors, shadows), shadow k's index, and whether an index is a shadow's: a pool that holds expert layers and weight tensors together
+// has its shadows behind both (2026-12-25: the places below counted layers.size() + shadows.size() and took every index past the layers for a shadow)
+static size_t cs_n(const moe_cache * mc) { return mc->layers.size() + mc->tensors.size() + mc->shadows.size(); }
+static size_t cs_shadow_li(const moe_cache * mc, size_t k) { return (size_t) cs_li_of(mc, POOLX_SHADOW0 - (int32_t) k); }
+static bool   cs_is_shadow(const moe_cache * mc, size_t li) { return poolx_entry_kind(mc->layers.size(), mc->tensors.size(), li) == 2; }
+static bool   cs_is_tensor(const moe_cache * mc, size_t li) { return poolx_entry_kind(mc->layers.size(), mc->tensors.size(), li) == 1; }
 
 // A gate or up half of a fused gate_up the cache took as views with no host bytes (gate_up_split_layer, user 2026-11-30: no mmap reads, no pinned copy):
 // its expert e is the file's bytes at off + e*stride, nb[2] bytes long. The loader's map knows only the fused tensor.
@@ -4312,7 +4318,7 @@ static std::string guard_owners(moe_cache * mc, const moe_cache::alias_pool & ap
         const poolg_hit h = guard_block(mc, ap, at);
         if (h.pcls < 0) { break; }
         const int64_t lx = cs_li_of(mc, h.own);   // a layer's or a shadow's entry
-        const int32_t e  = lx >= 0 && (size_t) lx < mc->layers.size() + mc->shadows.size() && (size_t) h.b < csl(mc, (size_t) lx).slot_expert.size() ? csl(mc, (size_t) lx).slot_expert[h.b] : -1;
+        const int32_t e  = lx >= 0 && (size_t) lx < cs_n(mc) && (size_t) h.b < csl(mc, (size_t) lx).slot_expert.size() ? csl(mc, (size_t) lx).slot_expert[h.b] : -1;
         owners += tr_fmt(" class %d block %d +%zu: %s", h.pcls, h.b, at - h.lo,
                 h.own >= 0 ? tr_fmt("L%d e%d", h.own, e).c_str() : h.own <= POOLX_SHADOW0 ? tr_fmt("S%d e%d", POOLX_SHADOW0 - h.own, e).c_str() :
                 h.own == -1 ? "free" : h.own == -2 ? "lent" : h.own == -3 ? "KV zone" : h.own == POOLX_ROOM ? "CUDA's room" : "?");
@@ -4338,7 +4344,7 @@ static void guard_violation(moe_cache * mc, const moe_cache::alias_pool & ap, si
 // again before that layer's kernels (kg-f16-sim, 2026-11-29: 64 such lines for L11-L16 at a split of earlier layers)
 static void guard_tables(moe_cache * mc, const std::unordered_set<const void *> & used) {
     std::lock_guard<std::mutex> lk(g_gtbl_mu);
-    for (size_t li = 0; li < mc->layers.size() + mc->shadows.size(); ++li) {   // the cstream shadows' tables too (cs_copy)
+    for (size_t li = 0; li < cs_n(mc); ++li) {   // the cstream shadows' tables too (cs_copy); a weight tensor has no table and is skipped below
         const auto & L = csl(mc, li);
         const auto it = g_gtbl.find(&L.pub);
         if (it == g_gtbl.end() || L.pcls < 0 || L.pcls >= (int32_t) mc->pool.size() || !L.pub.dev_table || !used.count(L.pub.dev_table->data)) { continue; }
@@ -6224,7 +6230,7 @@ static void pv2_shadow_entry(moe_cache * mc, const llama_moe_cache_layer_fork & 
         const char * a = (const char *) &mc->layers.front().pub, * p = (const char *) &pub;
         if (p >= a && (size_t) (p - a) % sizeof(layer_state) == 0 && (size_t) (p - a) / sizeof(layer_state) < mc->layers.size()) { lx = (int64_t) ((size_t) (p - a) / sizeof(layer_state)); }
     }
-    for (size_t k = 0; lx < 0 && k < mc->shadows.size(); ++k) { if (&mc->shadows[k].pub == &pub) { lx = (int64_t) (mc->layers.size() + k); } }
+    for (size_t k = 0; lx < 0 && k < mc->shadows.size(); ++k) { if (&mc->shadows[k].pub == &pub) { lx = (int64_t) cs_shadow_li(mc, k); } }
     if (lx < 0) { return; }
     const layer_state & ls = csl(mc, (size_t) lx);
     const bool blk = ls.pcls >= 0 && (size_t) ls.pcls < v.cls_base.size() && slot >= 0 && slot < pub.n_slots;
@@ -6245,7 +6251,7 @@ static std::vector<pv2_blk> pv2_shadow_blocks(moe_cache * mc, bool held_only) {
             if (o == -2 || o == -3 || o == POOLX_ROOM) { out.push_back({ s, ps.B, -1, 0, true }); continue; }
             if (held_only) { continue; }
             const int64_t lx = cs_li_of(mc, o);
-            if (lx < 0 || (size_t) lx >= mc->layers.size() + mc->shadows.size()) { continue; }
+            if (lx < 0 || (size_t) lx >= cs_n(mc)) { continue; }
             const int32_t x = csl(mc, (size_t) lx).slot_expert[(size_t) b];
             if (x >= 0) { out.push_back({ s, ps.B, (int32_t) lx * v.E + x, v.cls_n[pc], false }); }
         }
@@ -17875,7 +17881,7 @@ void llama_moe_cache_cs_range_fork(const llama_moe_cache_layer_fork * part, int3
     std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
-    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
+    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = cs_shadow_li(mc, i); } }
     if (x == SIZE_MAX) { return; }
     const auto at = std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), x);
     if (at == g_cs_order_graph.end()) { g_cs_order_graph.push_back(x); g_cs_rng_graph.push_back({ lo, hi }); }
@@ -17942,14 +17948,14 @@ void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int ro
     std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
-    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
+    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = cs_shadow_li(mc, i); } }
     const auto at = std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), x);
     if (at == g_cs_order_graph.end()) { return; }
     g_cs_mix_graph.resize(g_cs_order_graph.size(), 0);
     g_cs_mix_graph[(size_t) (at - g_cs_order_graph.begin())] = (uint8_t) role;
     static int n_log = 0;
-    if (role == 2 && x >= mc->layers.size() && n_log++ < 2) {
-        const layer_state & sh = mc->shadows[x - mc->layers.size()];
+    if (role == 2 && cs_is_shadow(mc, x) && n_log++ < 2) {
+        const layer_state & sh = csl(mc, x);
         LLAMA_LOG_WARN("moe-cache: cstream mix: layer %d computes what its home card's blocks hold there and every other expert on %s, from a shadow the stream fills (further layers alike)\n",
                 sh.pub.il, ggml_backend_dev_name(mc->link_dev[sh.link]));
     }
@@ -18133,12 +18139,13 @@ static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32
         if (o == -1 || o == -4) { return true; }
         const int64_t lx = cs_li_of(mc, o);   // a layer's or a shadow's
         if (lx < 0) { return false; }
+        if (cs_is_tensor(mc, (size_t) lx)) { return false; }   // a weight tensor's block leaves only through the lend and the KV zone (evict_to_ram, tensors_sync), never to a ring
         layer_state & lo = csl(mc, (size_t) lx);
         const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
         if (lo.is_stream[x] || (lo.slot_in_flight[x] && !(late && poolx_late_yields(false, q, p)))) { return false; }
         const int32_t e = lo.slot_expert[x];
         if (e < 0) { return true; }
-        if (q < 0 && (lm_done_layer(lo.pub.il) || (size_t) lx >= mc->layers.size())) { return true; }   // layer-major: a group the call finished (POOLX_TIER_LM_DONE); a shadow outside this graph
+        if (q < 0 && (lm_done_layer(lo.pub.il) || cs_is_shadow(mc, (size_t) lx))) { return true; }   // layer-major: a group the call finished (POOLX_TIER_LM_DONE); a shadow outside this graph
         if (q < 0 && lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, e))) {   // layer-major: a later group's expert, like a layer still to come, furthest first
             const int32_t lq = (int32_t) mc->cs_order.size() + lo.pub.il;   // past every entry of this graph: the nearest use counts (as below)
             fut_q = fut_q < 0 ? lq : std::min(fut_q, lq);
@@ -19138,7 +19145,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
             continue;
         }
         const int64_t lx = cs_li_of(mc, o);   // a layer's or a shadow's
-        if (lx < 0) { n_sk[1]++; continue; }   // lent to a graph, under the KV rows
+        if (lx < 0 || cs_is_tensor(mc, (size_t) lx)) { n_sk[1]++; continue; }   // lent to a graph, under the KV rows; a weight tensor's (it leaves through the lend and the KV zone only)
         layer_state & lo = csl(mc, (size_t) lx);
         if (lo.slot_in_flight[b] || lo.is_stream[b]) { n_sk[2]++; continue; }
         const int32_t x = lo.slot_expert[b];
@@ -19147,7 +19154,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         if (q < 0) {   // a layer outside the cstream graph (its path may read the block); layer-major: a group the call finished is not read again in it
             // a shadow outside this graph (a walked group's kept part after the split dropped or re-planned, k31ds6 K3.1 9k abort "286 outside the pass"):
             // no kernel of this graph reads it, so its block goes like a finished layer's (cs_evict unmaps it; the next graph with it uploads again)
-            if (lm_done_layer(lo.pub.il) || (size_t) lx >= mc->layers.size()) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
+            if (lm_done_layer(lo.pub.il) || cs_is_shadow(mc, (size_t) lx)) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
             // layer-major: a later group's block is taken like a layer still to come (tier 4, only for the entry needed now), its furthest layer first; kept out, a
             // group of 12 layers of Qwen3.8 at 8 GiB found 130 takeable blocks with 727 held by layers 12-47 and the stream aborted (layer_major_v4 lmv-g12, 2026-12-01)
             if (lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, x))) {
@@ -19310,7 +19317,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         out.push_back({ e, b });
     }
     mc->cs_n_up += want.size();
-    if (li >= mc->layers.size() && ls.home_li >= 0 && ls.pub.il != mc->layers[(size_t) ls.home_li].pub.il) { mc->cs_n_up_loop += want.size(); mc->cs_n_loop_ent++; }   // a later run's shadow
+    if (cs_is_shadow(mc, li) && ls.home_li >= 0 && ls.pub.il != mc->layers[(size_t) ls.home_li].pub.il) { mc->cs_n_up_loop += want.size(); mc->cs_n_loop_ent++; }   // a later run's shadow
     ls.ring_pending = true;
     return true;
 }
@@ -19883,7 +19890,7 @@ static void cs_begin(moe_cache * mc) {
     mc->cs_mix   = g_cs_mix_built;
     if (mc->cs_mix.size() != mc->cs_order.size()) { mc->cs_mix.assign(mc->cs_order.size(), 0); }
     cs_shadow_drop(mc);   // normally done at the lend already (llama_moe_cache_alias_fork)
-    mc->cs_pos.assign(mc->layers.size() + mc->shadows.size(), -1);
+    mc->cs_pos.assign(cs_n(mc), -1);
     int max_il = 0;
     for (const auto & l : mc->layers) { max_il = std::max(max_il, l.pub.il); }
     max_il = std::max(max_il, (int) mc->slot_owner.size() - 1);
@@ -20063,7 +20070,7 @@ void llama_cut_layer_fork(int il);   // llama-context.cpp: the cut's mark per la
 static void cs_wait_all_pending(moe_cache * mc, ggml_backend_t cbe, int il, int shadow, const char * why, std::unique_lock<llama_checked_mutex> & lock) {
     struct pend { size_t li; int link; int32_t pos; };
     std::vector<pend> ps;
-    const size_t n = mc->layers.size() + mc->shadows.size();
+    const size_t n = cs_n(mc);   // a weight tensor has no ring upload pending: skipped by the test below
     for (size_t li = 0; li < n; ++li) {
         const layer_state & ls = csl(mc, li);
         if (ls.ring_pending && ls.ring_ev && ls.link >= 0 && ls.link < mc->n_links && mc->link_dev[ls.link] == ggml_backend_get_device(cbe)) {
@@ -20343,7 +20350,8 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         }
         if (!nc) { LLAMA_LOG_WARN("pool-v2: collision audit: %zu cached experts, no two share a byte\n", iv.size()); }
     }
-    for (size_t li = 0; li < mc->layers.size() + mc->shadows.size(); ++li) {   // the cstream shadows too: their blocks hold this pass's experts until the next lend
+    for (size_t li = 0; li < cs_n(mc); ++li) {   // the cstream shadows too: their blocks hold this pass's experts until the next lend
+        if (cs_is_tensor(mc, li)) { continue; }   // a weight tensor is no expert table: tensors_sync keeps its one pointer
         const layer_state & ls = csl(mc, li);
         const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
         const ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
