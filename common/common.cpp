@@ -2921,7 +2921,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
             params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf.find("input") != std::string::npos, pf.find("output") != std::string::npos);
         }
-        if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "auto"); }
+        // off (user 2026-12-24): the layers that came and went in the pool were a mechanism of their own beside the cache; they come back as cache entries. --moe dense-layers=auto: the old way
+        if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "0"); }
         if (strcmp(llama_moe_get_opt("dense-layers"), "0") != 0) {
             g_dense_movable_fork = n_phys;
             if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it
