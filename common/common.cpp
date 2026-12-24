@@ -2860,7 +2860,8 @@ static void common_kv_tail_default(const common_params & params) {
 }
 
 static int g_dense_movable_fork = 0;   // the layer count of a dense model whose card layers may come and go in the pool, 0: none do
-static bool g_dense_stay_fork = false;   // --moe dense-layers=stay: the fit as for movable layers, but none is loaded to pinned RAM to come and go
+static bool g_dense_stay_fork = false;   // --moe dense-layers=stay: no layer is loaded to pinned RAM to come and go; a model that is not whole on the cards is fitted with fixed layers (dense_stay_refit)
+static uint32_t g_dense_ubatch_fixed_fork = 0;   // the pass of a model with fixed layers (before the raise the moving layers made room for)
 static void common_moe_cache_auto_impl(common_params & params) {
     if (params.n_moe_cache_slots != -2) {
         COM_DBG("expert cache set by user (%d), no auto setup\n", params.n_moe_cache_slots);
@@ -2923,10 +2924,12 @@ static void common_moe_cache_auto_impl(common_params & params) {
             params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf.find("input") != std::string::npos, pf.find("output") != std::string::npos);
         }
         // --moe dense-layers. "stay" (default, user 2026-12-24): the layers the fit leaves in RAM stay there, as in stock: the layers that came and went in the pool were a
-        // mechanism of their own beside the cache and come back as cache entries. The fit keeps the inputs it had with "auto" (the layout at a pass of 512 tokens, the draft
-        // not counted), so a model that fits is laid out as before. "auto" or a number: the old way. "0": none of it, the fit at the full pass with the draft counted
+        // mechanism of their own beside the cache and come back as cache entries. A model that is whole on the cards keeps the fit it had with "auto" (none of its layers
+        // moved), one that is not is fitted with fixed layers as with "0" (common_fit_apply, dense_stay_refit). "auto" or a number: the old way. "0": none of it, the fit at
+        // the full pass with the draft counted
         if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "stay"); }
         g_dense_stay_fork = strcmp(llama_moe_get_opt("dense-layers"), "stay") == 0;
+        g_dense_ubatch_fixed_fork = params.n_ubatch;
         if (strcmp(llama_moe_get_opt("dense-layers"), "0") != 0) {
             g_dense_movable_fork = n_phys;
             if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it
@@ -3963,13 +3966,15 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         cparams_dft.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
     }
     cparams_dft.n_rs_seq = 0;
+    llama_model_ptr model_dry;   // kept for a second fit at another pass (dense_stay_refit)
+    const uint32_t  n_ubatch_dft_given = cparams_dft.n_ubatch;
     if (has_draft) {
         // fork: the draft runs at its own ubatch (common_speculative_draft_ubatch), so fit measures it there: at the target's 4096 it counted
         // 6.3 GiB of draft compute it never takes and left the context at its 4096 minimum (Inkling 2 + DSpark, 2026-11-25)
         llama_model_params mp_dry = mparams_dft;
         mp_dry.no_alloc  = true;
         mp_dry.load_mode = LLAMA_LOAD_MODE_NONE;
-        llama_model_ptr model_dry(common_model_load(params_dft.model.get_paths(), mp_dry));
+        model_dry = llama_model_ptr(common_model_load(params_dft.model.get_paths(), mp_dry));
         if (model_dry) {
             cparams_dft.n_ubatch = common_speculative_draft_ubatch(model_dry.get(), cparams_dft.n_ubatch);
         }
@@ -3989,6 +3994,11 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     const char * kg_fit = llama_moe_get_opt("kv-ctx-given");
     const uint32_t n_ctx_before_fit = cparams.n_ctx;
     const bool ts_before_fit = std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });
+    // what a second fit starts from (dense_stay_refit): the fit refuses params it has set itself
+    const llama_model_params   mparams_before_fit = mparams;
+    const llama_context_params cparams_before_fit = cparams;
+    const std::vector<float>   split_before_fit(std::begin(params.tensor_split), std::end(params.tensor_split));
+    const auto                 tbo_before_fit = params.tensor_buft_overrides;
     if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = std::max<uint32_t>(params.fit_params_min_ctx, 4096); }
     // layers that come and go: the fit counts the layers an answer can hold, so beside a small pass's graph; a prompt's larger graph takes the room of layers that leave
     const uint32_t n_ubatch_before_fit = cparams.n_ubatch;
@@ -4002,6 +4012,26 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
     cparams.n_ubatch = n_ubatch_before_fit;
+    if (dense_stay_refit(g_dense_stay_fork, g_dense_movable_fork, mparams.n_gpu_layers)) {
+        const int n_first = mparams.n_gpu_layers;
+        mparams = mparams_before_fit;
+        cparams = cparams_before_fit;
+        std::copy(split_before_fit.begin(), split_before_fit.end(), std::begin(params.tensor_split));
+        std::copy(tbo_before_fit.begin(), tbo_before_fit.end(), params.tensor_buft_overrides.begin());
+        if (!params.ubatch_user) { params.n_ubatch = cparams.n_ubatch = std::min<uint32_t>(cparams.n_ubatch, g_dense_ubatch_fixed_fork); }
+        if (model_dry) { cparams_dft.n_ubatch = common_speculative_draft_ubatch(model_dry.get(), std::min<uint32_t>(n_ubatch_dft_given, cparams.n_ubatch)); }
+        if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = std::max<uint32_t>(params.fit_params_min_ctx, 4096); }
+        common_fit_params(params.model.get_paths(), &mparams, &cparams,
+            params.tensor_split,
+            params.tensor_buft_overrides.data(),
+            params.fit_params_target.data(),
+            params.fit_params_min_ctx,
+            fit_counts_draft(has_draft || spec_mtp, 0) ? &extra : nullptr,
+            params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
+        if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
+        LOG_WRN("dense-pool: the model is not whole on the cards (%d of %d layers and the output beside a pass of 512 tokens): its layers stay where the fit puts them, fitted "
+                "at a pass of %u tokens%s: %d on the cards\n", n_first, g_dense_movable_fork, cparams.n_ubatch, has_draft || spec_mtp ? " with the draft counted" : "", mparams.n_gpu_layers);
+    }
     // layers that come and go in the pool (llama-moecache-fork.cpp, dense_layers_set): the layers the fit gave the card stay card layers, their weights are loaded to pinned RAM
     if (const std::string pat = g_dense_stay_fork ? std::string() : dense_movable_pattern(g_dense_movable_fork, mparams.n_gpu_layers); !pat.empty()) {
         ggml_backend_buffer_type_t host = nullptr;

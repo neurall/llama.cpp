@@ -50,6 +50,11 @@ static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers) {
     for (int il = n_layer + 1 - n_gpu_layers; il < n_layer; ++il) { p += (p.back() == '(' ? "" : "|") + std::to_string(il); }
     return p + ")\\.";
 }
+// --moe dense-layers=stay (default): no layer comes and goes. A model that is whole on the cards keeps the fit it had while layers moved: none moved there, so its layout is
+// the one of the rows of 2026-12-23. A model that is not whole is fitted again as one with fixed layers: at the pass its calls run with, the draft counted. The fit for
+// moving layers leaves room for a pass of 512 and none for the draft (Glimmer 30B, simulated 8 GB, 2026-12-23, fixed layers: 22 layers and 995 i/s at a pass of 2048, 24 and
+// 703 at 512). n_gpu_layers: the first fit's result (-1: it changed nothing, n_layer + 1: every layer and the output)
+static inline bool dense_stay_refit(bool stay, int n_layer, int n_gpu_layers) { return stay && n_layer > 0 && n_gpu_layers >= 0 && n_gpu_layers <= n_layer; }
 
 // A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
 // model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default: on,

@@ -592,6 +592,11 @@ int main() {
                 && !llama_pipe_dense(false, true, nullptr) && !llama_pipe_dense(true, false, nullptr));
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));
         check("dense pool: two card layers are the output and the last layer", dense_movable_pattern(2, 2) == "^blk\\.(1)\\.");
+        check("dense pool, layers stay: a model that is whole on the cards keeps its fit (the fit changed nothing, or gave every layer and the output)",
+              !dense_stay_refit(true, 64, -1) && !dense_stay_refit(true, 64, 65) && !dense_stay_refit(true, 65, 66));
+        check("dense pool, layers stay: a model that is not whole on the cards is fitted again with fixed layers (some layers, only the output, none)",
+              dense_stay_refit(true, 64, 64) && dense_stay_refit(true, 64, 23) && dense_stay_refit(true, 64, 1) && dense_stay_refit(true, 64, 0));
+        check("dense pool, layers stay: no second fit with layers that move or with the switch at 0", !dense_stay_refit(false, 64, 23) && !dense_stay_refit(true, 0, 0));
         {   // layers that leave for the prompt: Glimmer on 8 GB (24 card layers of 288 MB, 25 GB/s, 0.37 MiB of graph a token, room for 22 layers and 1856 tokens)
             dense_req_fork r;
             r.n_layer = r.n_card = 24; r.layer_b = 288e6; r.link_bps = 25e9; r.graph_tok_b = 0.369 * 1048576; r.room_b = 22 * r.layer_b + 1856 * r.graph_tok_b; r.pass_max = 4096;
