@@ -769,11 +769,11 @@ static void test_range_async() {
         {   // callers of the pool may only alloc and free, the pool alone moves, evicts and writes its map (user 2026-12-24). The counts are what still works around that: they only go down, to 0
             const std::string code = mc + slurp("../src/llama-poolalloc-fork.h");
             struct { const char * what; const char * re; int most; } rule[] = {
-                { "a block's owner is written",               R"(owner\[[^\]]*\]+ *= [^=]|\.owner\.(assign|resize))", 20 },
+                { "a block's owner is written",               R"(owner\[[^\]]*\]+ *= [^=]|\.owner\.(assign|resize))", 19 },
                 { "a limit of the KV, a draft or the wall is written", R"(\b(ap|a|pool)\.(kv_start|kv_fixed|kv_h|draft_c|dec_need|floor_end|tail_end|vol_lo|tail_real|blocked) *= [^=])", 21 },
-                { "a block is taken",                         R"(^ +pool_take\()", 17 },
-                { "an entry is evicted",                      R"(\bevict_slot\()", 26 },
-                { "free room is worked out",                  R"(poolx_floor\(|tail_real|kvz_fixed_at\()", 108 },
+                { "a block is taken",                         R"(^ +pool_take\()", 15 },
+                { "an entry is evicted",                      R"(\bevict_slot\()", 25 },
+                { "free room is worked out",                  R"(poolx_floor\(|tail_real|kvz_fixed_at\()", 104 },
             };
             for (const auto & r : rule) {
                 const std::regex re(r.re, std::regex::optimize);
