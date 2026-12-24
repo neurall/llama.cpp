@@ -14934,10 +14934,11 @@ static bool tensors_for_call(moe_cache * mc, ggml_backend_sched_t sched, uint32_
         ap.want_b = ap.dec_need;   // the prompt's lend ends here: a token's graph borrows again
         alias_release(mc);
         if (ap.kv_h > 0) { kv_layout(mc, ap, f.rows, f.lend, f.cells, false, f.lend); }
+        const size_t floor = dense_entry_floor(f.lend, ap.kv_fixed, f.rows, ap.kv_row, kv_bmax(ap));   // the rings as this layout left them, not at the largest pass's size
         for (size_t i = 0; i < mc->tensors.size(); ++i) {
             const layer_state & ls = mc->tensors[i];
             if (ls.pcls < 0 || mc->pool[ls.pcls].dev != ap.dev || ls.expert_slot[0] >= 0) { continue; }
-            if (tier_up(mc, mc->layers.size() + i, f.bytes)) { n_up++; up_b += ggml_nbytes(ls.w); }
+            if (tier_up(mc, mc->layers.size() + i, floor)) { n_up++; up_b += ggml_nbytes(ls.w); }
         }
     }
     ggml_rampool_graph_fork();   // no graph runs here and the copies were blocking: the tensors' RAM blocks go back to the RAM pool now

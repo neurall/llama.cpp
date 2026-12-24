@@ -735,6 +735,11 @@ static inline size_t dense_layers_border(const std::vector<size_t> & bytes, size
 static inline size_t dense_front_b(size_t lend, size_t rings_laid, size_t rings_full, size_t rows, size_t row_b, size_t block_b) {
     return lend + std::max(rings_laid, rings_full) + rows * row_b + block_b;
 }
+// dense_entry_floor: the floor behind which a weight tensor that is a cache entry may take a block when an answer starts: the answer's front with the rings as its
+// layout left them. Their full size is the pool's largest pass (a ring holds its window and one pass), which an answer never runs. Gemma 4 31B on a simulated 8 GiB
+// card (2026-12-24): rings 720 MiB laid and 1200 full kept the first 90 MiB block under the floor and one tensor in RAM for the whole answer (148 ms a token against
+// 143). The KV zone takes the blocks it needs later by itself: a floor that is too low costs one tensor's way back, one that is too high a tensor for the whole answer
+static inline size_t dense_entry_floor(size_t lend, size_t rings_laid, size_t rows, size_t row_b, size_t block_b) { return dense_front_b(lend, rings_laid, rings_laid, rows, row_b, block_b); }
 static inline size_t dense_layers_fit(const std::vector<size_t> & bytes, size_t want, size_t front_b, size_t pool_b, size_t B) {
     size_t k = 0;
     while (k < want && k < bytes.size()) {

@@ -2468,6 +2468,12 @@ static int test_kv_fit_bytes() {
         check(got <= rows * r && got % r == 0 && got > 0, "never above the record, whole rows, never nothing");
         if (pass <= 512) { check(got == (rows >= c ? std::min<size_t>(4096, c) : rows) * r, "at the fit's pass or under it nothing is taken off a ring"); }
     }
+    {   // the floor of the tensors that come back for an answer (dense_entry_floor), Gemma 4 31B on a simulated 8 GiB card: a 2 MiB area of 1378 MiB, then 9 blocks of 90.44 MiB
+        const size_t M = (size_t) 1 << 20, area = 1378 * M, lend = 42 * M, rows = 4608, row_b = 24576, blk = (size_t) (90.44 * M);
+        check(dense_entry_floor(lend, 720 * M, rows, row_b, blk) <= area, "with the rings as laid (720 MiB) the first block behind the 2 MiB area is over the floor: every tensor comes back");
+        check(dense_front_b(lend, 720 * M, 1200 * M, rows, row_b, blk) > area, "with the rings at their full size (1200 MiB) the first block was under the floor: one tensor stayed in RAM");
+        check(dense_entry_floor(lend, 0, rows, row_b, blk) == lend + rows * row_b + blk, "no rings: a token's graph, the cells in use and one block");
+    }
     return bad;
 }
 
