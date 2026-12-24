@@ -2861,6 +2861,7 @@ static void common_kv_tail_default(const common_params & params) {
 
 static int g_dense_movable_fork = 0;   // the layer count of a dense model whose card layers may come and go in the pool, 0: none do
 static bool g_dense_stay_fork = false;   // --moe dense-layers=stay: no layer is loaded to pinned RAM to come and go; a model that is not whole on the cards is fitted with fixed layers (dense_stay_refit)
+static bool g_dense_layers_given_fork = false;   // --moe dense-layers was given: the default's own choice between stay and entries is off (dense_entries_auto)
 static uint32_t g_dense_ubatch_fixed_fork = 0;   // the pass of a model with fixed layers (before the raise the moving layers made room for)
 static void common_moe_cache_auto_impl(common_params & params) {
     if (params.n_moe_cache_slots != -2) {
@@ -2927,6 +2928,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         // mechanism of their own beside the cache and come back as cache entries. A model that is whole on the cards keeps the fit it had with "auto" (none of its layers
         // moved), one that is not is fitted with fixed layers as with "0" (common_fit_apply, dense_stay_refit). "auto" or a number: the old way. "0": none of it, the fit at
         // the full pass with the draft counted
+        g_dense_layers_given_fork = llama_moe_get_opt("dense-layers") != nullptr;
         if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "stay"); }
         g_dense_stay_fork = strcmp(llama_moe_get_opt("dense-layers"), "stay") == 0;
         g_dense_ubatch_fixed_fork = params.n_ubatch;
@@ -4014,6 +4016,17 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
     cparams.n_ubatch = n_ubatch_before_fit;
+    // no --moe dense-layers given: a model that is not whole on the cards keeps this fit, and the weights of its card layers are entries of the cache (dense_entries_auto)
+    if (g_dense_stay_fork && g_dense_movable_fork > 0) {
+        const size_t copy_b = common_model_file_size(params.model.path) / g_dense_movable_fork * (size_t) std::max(0, mparams.n_gpu_layers - 1), ram_b = common_ram_available();
+        if (dense_entries_auto(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b)) {
+            llama_moe_set_opt("dense-layers", "entries");
+            g_dense_stay_fork = false;
+            decide_fork("dense_layers", "entries", string_format("the model is not whole on the cards (%d of %d layers and the output beside a pass of 512 tokens): the weights of its card layers "
+                        "leave for a prompt's larger pass and come back for the answer; %.1f GiB of pinned RAM for them, %.1f GiB free (--moe dense-layers=stay: fixed layers)",
+                        mparams.n_gpu_layers, g_dense_movable_fork, copy_b / 1073741824.0, ram_b / 1073741824.0).c_str());
+        }
+    }
     if (dense_stay_refit(g_dense_stay_fork, g_dense_movable_fork, mparams.n_gpu_layers)) {
         const int n_first = mparams.n_gpu_layers;
         mparams = mparams_before_fit;

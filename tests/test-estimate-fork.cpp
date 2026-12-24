@@ -597,6 +597,17 @@ int main() {
         check("dense pool, layers stay: a model that is not whole on the cards is fitted again with fixed layers (some layers, only the output, none)",
               dense_stay_refit(true, 64, 64) && dense_stay_refit(true, 64, 23) && dense_stay_refit(true, 64, 1) && dense_stay_refit(true, 64, 0));
         check("dense pool, layers stay: no second fit with layers that move or with the switch at 0", !dense_stay_refit(false, 64, 23) && !dense_stay_refit(true, 0, 0));
+        // no --moe dense-layers given: the weights of the card layers are entries of the cache only for a model that is not whole on the cards, with pinned RAM for them
+        const size_t GiB = (size_t) 1 << 30;
+        check("dense pool, no switch given: a model that is not whole on the cards moves its card weights (Qwen3.8 27B on 8 GB: 23 of 64 layers)",
+              dense_entries_auto(false, 64, 23, 5 * GiB, 200 * GiB) && dense_entries_auto(false, 64, 64, 14 * GiB, 0) && dense_entries_auto(false, 64, 2, GiB / 4, 32 * GiB));
+        check("dense pool, no switch given: a model whole on the cards, or one the fit left alone, stays as it is",
+              !dense_entries_auto(false, 64, 65, 15 * GiB, 200 * GiB) && !dense_entries_auto(false, 64, -1, 0, 200 * GiB) && !dense_entries_auto(false, 0, 0, 0, 200 * GiB));
+        check("dense pool, no switch given: only the output or nothing on the card: no weight to move, the layers stay fixed",
+              !dense_entries_auto(false, 64, 1, 0, 200 * GiB) && !dense_entries_auto(false, 64, 0, 0, 200 * GiB));
+        check("dense pool, no switch given: pinned RAM short of the card weights and a tenth more: the layers stay fixed",
+              !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB) && !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB / 4) && dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB * 6 / 10));
+        check("dense pool: a switch the user gave is kept (stay, 0, auto, entries)", !dense_entries_auto(true, 64, 23, 5 * GiB, 200 * GiB));
         {   // layers that leave for the prompt: Glimmer on 8 GB (24 card layers of 288 MB, 25 GB/s, 0.37 MiB of graph a token, room for 22 layers and 1856 tokens)
             dense_req_fork r;
             r.n_layer = r.n_card = 24; r.layer_b = 288e6; r.link_bps = 25e9; r.graph_tok_b = 0.369 * 1048576; r.room_b = 22 * r.layer_b + 1856 * r.graph_tok_b; r.pass_max = 4096;

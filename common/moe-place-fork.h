@@ -55,6 +55,14 @@ static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers) {
 // moving layers leaves room for a pass of 512 and none for the draft (Glimmer 30B, simulated 8 GB, 2026-12-23, fixed layers: 22 layers and 995 i/s at a pass of 2048, 24 and
 // 703 at 512). n_gpu_layers: the first fit's result (-1: it changed nothing, n_layer + 1: every layer and the output)
 static inline bool dense_stay_refit(bool stay, int n_layer, int n_gpu_layers) { return stay && n_layer > 0 && n_gpu_layers >= 0 && n_gpu_layers <= n_layer; }
+// No --moe dense-layers given: a model that is not whole on the cards keeps the fit for layers that move, and the weights of its card layers are entries of the cache
+// (--moe dense-layers=entries): they leave for a prompt's larger pass and come back for the answer. Qwen3.8 27B, simulated 8 GB, no draft, 2026-12-24: 1210 i/s and 9.1 o/s
+// against 1106 and 8.5 with fixed layers. A model that is whole on the cards stays as it is: nothing would move (42.2 o/s both ways) and its pool does not take the whole
+// card. Off the card a weight waits in pinned RAM: without room for the card layers' weights there (copy_b and a tenth more) the layers stay fixed. ram_b 0: not known,
+// taken as enough. A fit that leaves the card only the output (n_gpu_layers 1) or nothing has no weight to move
+static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b) {
+    return !opt_given && n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
+}
 
 // A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
 // model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default: on,
