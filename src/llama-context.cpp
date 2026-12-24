@@ -541,7 +541,7 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
 
 // a draft without embeddings or output layer of its own reads its target's
 static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
-    if (draft.tok_embd && draft.output && (!tgt || !tgt->output_norm)) { return; }   // only the norm is absent and there is none to read: an architecture without one
+    if (draft.tok_embd && draft.output && (draft.output_norm || !tgt || !tgt->output_norm)) { return; }   // nothing to read: the file has all three, or only the norm is absent and the target has none
     if (!tgt || !tgt->tok_embd || !tgt->output) { throw std::runtime_error("the MTP file has no embeddings or output layer: load it with -md beside its target"); }
     if (tgt->hparams.n_embd != draft.hparams.n_embd) { throw std::runtime_error("the MTP file and its target disagree on the embedding size"); }
     // a Hadamard-folded table or output layer (Bonsai) comes with its rotation: without it the draft would read rotated rows
