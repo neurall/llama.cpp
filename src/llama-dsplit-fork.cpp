@@ -1767,8 +1767,10 @@ static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d,
         // heads, 26 window layers with 256-wide ones; one record of all 31 at 512 was 4.2 GiB at 8192 cells and left the probe without a curve (2026-12-24).
         const int     n_l   = std::max(1, shapes[s].on_card[0]);
         const int64_t rec_e = (int64_t) n_l * (shapes[s].head_k + shapes[s].head_v) * std::max(1, shapes[s].n_head_kv);
-        // a shape of window layers only is timed at the cells such a layer reads: its window and a pass (--moe att-shapes=0: one shape, up to the context)
-        const bool window = shapes[s].n_full == 0 && dsplit_att_per_shape();
+        // a shape of window layers only is timed at the cells such a layer reads: its window and a pass (--moe att-shapes=0: one shape, up to the context).
+        // Not with a sparse selection (indexer_top_k > 0, DeepSeek 4.1): its window layers also read the cells selected from the compressed records of the
+        // whole context, so its curve goes up to the context, as before
+        const bool window = shapes[s].n_full == 0 && hp.indexer_top_k == 0 && dsplit_att_per_shape();
         const std::vector<int64_t> cells = att_probe_cells(CC, window ? (int64_t) hp.n_swa + KVX_PP_T : cmax, rec_e * (int64_t) ggml_type_size(GGML_TYPE_F16), limit, window);
         dsplit_att_kv_bench_shape(model, d, be, at[s], n_l, rec_e, cells, kv.pts[s]);
         if (kv.pts[s].n < 2 || kv.pts[s].n_pp < 2) { return; }

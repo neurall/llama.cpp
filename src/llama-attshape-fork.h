@@ -5,6 +5,7 @@
 // measured (per-kernel recording, RTX 3090) 174 us for a full layer at 16384 cells (0.011 us a cell) and 41 us for a window layer at 1536 cells (0.017 to
 // 0.027 us a cell): the probe is run once per distinct shape and each layer is priced from its own.
 // Pure: no model or backend types. A recurrent layer reads no cells and has no shape.
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -47,13 +48,18 @@ static inline std::vector<att_shape> att_shapes(const std::vector<att_layer> & l
 // to that, then that count itself, or the most cells the limit holds where that is less; a single count gets one a ladder step below it, for a slope.
 // Gemma 4 31B on two cards (2026-12-24): one record of all 31 layers of card 0 at the full layers' 512-wide heads was 507904 B a cell, 4.2 GiB at 8192 cells
 // against the limit of 1.5 GiB: one point, no curve, no result for any user of the probe.
-static inline std::vector<int64_t> att_probe_cells(const std::vector<int64_t> & ladder, int64_t most, int64_t row_bytes, int64_t limit_bytes, bool window) {
+// Every count is a whole number of `stride` cells: a flash-attention kernel reads the cells a stride at a time (FATTN_KQ_STRIDE, ggml-cuda/fattn-common.cuh) and
+// the cache rounds every cell count up to it, so a count between two strides would be read past its end (the limit's 3780 cells of Gemma's window record: 3584).
+static const int64_t ATT_CELL_STRIDE = 256;
+static inline std::vector<int64_t> att_probe_cells(const std::vector<int64_t> & ladder, int64_t most, int64_t row_bytes, int64_t limit_bytes, bool window,
+                                                   int64_t stride = ATT_CELL_STRIDE) {
     std::vector<int64_t> out;
-    const int64_t fit = limit_bytes / (row_bytes > 0 ? row_bytes : 1), top = window && fit < most ? fit : most;
+    const int64_t g = stride > 0 ? stride : 1;
+    const int64_t fit = limit_bytes / (row_bytes > 0 ? row_bytes : 1) / g * g, top = window ? std::min(fit, (most + g - 1) / g * g) : most;
     for (int64_t c : ladder) { if (c > top || c > fit) { break; } out.push_back(c); }
     if (!window) { return out; }
     if (top > 0 && (out.empty() || out.back() < top)) { out.push_back(top); }
     const int64_t step = ladder.size() >= 2 && ladder[0] > 0 ? ladder[1] / ladder[0] : 0;
-    if (out.size() == 1 && step > 1 && out[0] >= step) { out.insert(out.begin(), out[0] / step); }
+    if (out.size() == 1 && step > 1 && out[0] / step / g * g >= g) { out.insert(out.begin(), out[0] / step / g * g); }
     return out;
 }

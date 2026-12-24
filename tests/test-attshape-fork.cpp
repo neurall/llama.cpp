@@ -56,8 +56,10 @@ int main(int argc, char ** argv) {
             CHECK(cf == std::vector<int64_t>({ 2048, 8192 }) && cf.back() * row_f <= limit);
         }
         // the card's real window record, 425984 B a cell (26 layers of 16 KV heads): the window and a pass are above the limit, the last count is what it holds
-        CHECK(att_probe_cells(ladder, 5120, 425984, limit, true) == std::vector<int64_t>({ 2048, limit / 425984 }) && limit / 425984 == 3780);
-        CHECK(att_probe_cells(ladder, 1536, 8192, limit, true) == std::vector<int64_t>({ 384, 1536 }));   // below the ladder: a ladder step (4) under the count
+        CHECK(att_probe_cells(ladder, 5120, 425984, limit, true) == std::vector<int64_t>({ 2048, 3584 }) && limit / 425984 == 3780);   // the limit holds 3780 cells: 14 whole strides of 256
+        CHECK(att_probe_cells(ladder, 128 + 4096, 8192, limit, true) == std::vector<int64_t>({ 2048, 4352 }));   // a window of 128 and a pass: rounded up to whole strides, as the cache does
+        for (const int64_t row : { (int64_t) 425984, (int64_t) 393216, (int64_t) 819200, (int64_t) 40960, (int64_t) 8192 }) { for (const int64_t most : { (int64_t) 5120, (int64_t) 4224, (int64_t) 1536, (int64_t) 12288 }) { for (const int64_t c : att_probe_cells(ladder, most, row, limit, true)) { CHECK(c > 0 && c % ATT_CELL_STRIDE == 0 && c * row <= limit); } } }
+        CHECK(att_probe_cells(ladder, 1536, 8192, limit, true) == std::vector<int64_t>({ 256, 1536 }));   // below the ladder: a ladder step (4) under the count
     }
     {   // Qwen3.8 27B: 64 layers, every fourth full attention, the other 48 recurrent: one shape, the recurrent layers have none; the same on both rules
         std::vector<att_layer> L;
