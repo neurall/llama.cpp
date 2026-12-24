@@ -2414,6 +2414,17 @@ static int test_ring_grows() {
     check(kvz_ring_bytes(300000, 16896, 102400) == 16896ull * 102400, "past the window: never more than full size");
     check(kvz_ring_bytes((size_t) -1, 16896, 102400) == 16896ull * 102400, "a plan: full size");
     check(kvz_ring_bytes(3, 7, 10) % 256 == 0 && kvz_ring_bytes(3, 7, 10) >= 30, "on a 256-byte edge");
+    // a ring made for the configured micro-batch, the passes cut to the card's free VRAM afterwards (Gemma 4 31B, one 24 GB card, server log of 2026-12-24: pool
+    // 5338 MiB, a lend of 552 MiB, ring rows of 819200 B, growing rows of 81920 B, a request of 15859 tokens)
+    const size_t MiB = 1048576, ring_row = 819200, made = (1024 + 4096 + 255) / 256 * 256, runs = (1024 + 2752 + 255) / 256 * 256;
+    check(made == 5120 && kvz_ring_bytes((size_t) -1, made, ring_row) == 4000 * MiB, "the ring made for 4096-token passes: 5120 cells, 4000 MiB");
+    check(kvz_slot_cells(5338 * MiB, 552 * MiB, kvz_ring_bytes((size_t) -1, made, ring_row), 81920, 256) == 9984, "beside it f16 holds 9984 cells, as the log says");
+    check(runs == 3840 && kvz_ring_bytes((size_t) -1, runs, ring_row) == 3000 * MiB, "made again for the 2752-token passes that run: 3840 cells, 3000 MiB");
+    check(kvz_slot_cells(5338 * MiB, 552 * MiB, kvz_ring_bytes((size_t) -1, runs, ring_row), 81920, 256) >= 15859, "beside that f16 holds the 15859-token request");
+    check(kvx_ring_remake(0, 1024, true, 4096, 2752), "a model without experts whose passes were cut: the ring is made again");
+    check(!kvx_ring_remake(0, 1024, true, 4096, 4096) && !kvx_ring_remake(0, 1024, true, 2752, 4096), "the same or a larger micro-batch: the ring stays");
+    check(!kvx_ring_remake(0, 0, true, 4096, 2752) && !kvx_ring_remake(0, 1024, false, 4096, 2752), "no sliding window: nothing to make again");
+    check(!kvx_ring_remake(128, 1024, true, 16384, 4608), "an expert model keeps its ring: its pass may go back up");
     // a ring sized to what a call reaches (find_slot from cell 0: window + call), not to the context
     check(kvz_ring_want(513 + 1, 0, 256, 16896, true) == 768, "decode on a fresh ring: window + 1 padded");
     check(kvz_ring_want(513 + 8608, 0, 256, 16896, true) == 9216, "a pass of 8608: window + pass padded");

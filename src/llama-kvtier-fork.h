@@ -126,6 +126,16 @@ template <class C, class F> static int kvx_select_pass_fewest(const C & cw, cons
     return fp >= 0 ? fp : tier;
 }
 
+// A sliding-window KV is a ring of the window plus one micro-batch (llama_kv_cache_iswa). The first reserve may cut the micro-batch to the card's free VRAM after the
+// ring was made: the ring then keeps the cut's tokens as cells no pass reaches. Gemma 4 31B on one 24 GB card (2026-12-24): made for 4096 tokens, 5120 cells, 4000 MiB
+// in f16; its passes are 2752 tokens: 3840 cells, 3000 MiB. With the larger ring f16 held 14592 tokens, a 15.9k request went to q8_0 and answered at 55 tokens/s
+// against stock's 69. True: the ring, still empty and in no pool, is made again for the micro-batch that runs, which is then the context's largest.
+// shortcut: only a model without experts. An expert model's pass may go back up once its pools exist (ub_up_fork), which a smaller ring would stop; upgrade when
+// such a model's ring is measured against that
+static inline bool kvx_ring_remake(uint32_t n_expert, uint32_t n_swa, bool swa, uint32_t ub_made, uint32_t ub_runs) {
+    return n_expert == 0 && swa && n_swa > 0 && ub_runs < ub_made;
+}
+
 // The KV's start tier (user 2026-12-04: "one rule to decide f16 or q8 on model start could be how much % of vram say 1/4 of max ctx would take ... if more than 25%
 // then q8 from start, as no ppl lost and many gb saved"): 1 (q8_0 K and V from the first request on) when the KV of a quarter of the context, as the records
 // were created, takes more than a quarter of the card's memory; else 0 (the request's size picks the tier, kvx_select). kv: bytes of that quarter; total: the card's.

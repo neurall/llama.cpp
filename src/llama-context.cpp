@@ -3075,8 +3075,16 @@ void llama_context::sched_reserve() {
             // on by default (2026-11-29, ubup1c: Qwen3.8 15k on one 8 GB card, the cut priced op offload's weight copies the cache stream never makes: passes
             // 5248+5248+4992 -> 7936+7552, PPL 1.01633 -> 1.01522); --moe ub-up=0 keeps the free-VRAM cut
             static const bool ub_up = [] { const char * e = llama_moe_get_opt("ub-up"); return !e || atoi(e) != 0; }();
-            if (ub_up) { ub_asked_ctx = this; ub_asked = n_tokens; }
+            // a sliding-window ring made for the configured micro-batch is made again for this one (kvx_ring_remake); no later fit goes back up past it
+            const bool ring = memory && kvx_ring_remake(model.hparams.n_expert, model.hparams.n_swa, model.hparams.swa_type != LLAMA_SWA_TYPE_NONE, n_tokens, u);
+            if (ub_up && !ring) { ub_asked_ctx = this; ub_asked = n_tokens; }
             cparams.n_ubatch = u;
+            if (ring) {
+                LLAMA_LOG_WARN("%s: the sliding-window KV is made again for passes of %u tokens (it was made for %u: %u cells no pass reaches)\n", __func__, u, n_tokens, n_tokens - u);
+                mctx.reset();
+                memory.reset();
+                memory.reset(model.create_memory(params_mem, cparams));
+            }
             sched_need_reserve = true;
             sched_reserve();
             return;
