@@ -1,6 +1,6 @@
 // The distinct attention shapes the load probes time (src/llama-attshape-fork.h). Standalone: clang++ -std=c++17 -O1 -I src tests/test-attshape-fork.cpp -o tas && ./tas
 // "./tas old" runs the same checks on the rule of --moe att-shapes=0 (the first full-attention layer stands for all): it fails at the first Gemma check.
-#include "llama-attshape-fork.h"
+#include "../src/llama-attshape-fork.h"
 
 #include <cmath>
 #include <cstdio>
