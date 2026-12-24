@@ -5464,6 +5464,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         if (!v_trans) {
             // note: avoid this branch
+            if (ggml_is_quantized(v->type)) { v = ggml_cast(ctx0, v, GGML_TYPE_F32); }   // a transpose moves single values, a block type has only whole blocks: unpack first
             v = ggml_cont(ctx0, ggml_transpose(ctx0, v));
             cb(v, "v_cont", il);
         }
