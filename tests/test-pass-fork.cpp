@@ -6,6 +6,7 @@
 //   dense split    ppx_ds_edge      : the token ranges of the cards (both non-empty, each at least the minimum when the pass allows)
 //   stream chunks  ppx_pick_chunks  : the chunk count of a staging=0 stream call (ring reserve against passes against entries; a pass costs its link upload or
 //                                     its SSD reads, ppx_stream_pass_us)
+//   pass size      ppx_pass_pick    : a prompt call's pass from the equation's blocks (fixed part a pass, attention kinds, the largest pass that fits)
 //   checkpoint cut ppx_cut_last     : the last pass of a request cut off as its own call (fewest passes, the cut on a 256-cell pad, the last pass never longer
 //                                     than the equal ones when the passes before it can take the pad)
 //
@@ -795,6 +796,203 @@ static void test_run_miss() {
     }
 }
 
+// The pass size of a prompt call from the equation's blocks (ppx_pass_pick): fixed part a pass, the way back a token of the largest pass, the attention kinds.
+// The numbers are PC1's (RTX 3090, 2026-12-24): Qwen3.8 27B on a simulated 8 GB card sends 8.0 GiB a pass (0.34 s), its 16 full layers read a cell in 12.7 ns a
+// token (whole calls); Gemma 4 31B has 10 full layers and 50 of a 1024-cell window that attend in blocks of 512; DeepSeek has windows of 128 only.
+static void test_pass_pick() {
+    printf("Testing the calculated pass size of a prompt call:\n");
+    const ppx_att_kind q38[1] = { { 0.0127, 0.0, 0.0 } };
+    const double up8 = 343600.0, back = 12.6;
+    ppx_pick p = ppx_pass_pick(13746, 2, 16384, up8, back, q38, 1);
+    report("Qwen3.8, 8 GB, 13.7k tokens: 2 passes", p.k == 2 && p.pass == 6873, fmt("%u passes of %u, %.2f s", p.k, p.pass, p.us / 1e6));
+    p = ppx_pass_pick(13746, 2, 4096, up8, back, q38, 1);
+    report("the same under a largest pass of 4096: the fewest that fit, 4", p.k == 4 && p.pass == 3437, fmt("%u passes of %u", p.k, p.pass));
+    p = ppx_pass_pick(3889, 2, 16384, up8, back, q38, 1);
+    report("Qwen3.8, 8 GB, 3.9k tokens: one pass", p.k == 1 && p.pass == 3889, fmt("%u passes of %u", p.k, p.pass));
+    p = ppx_pass_pick(13742, 2, 16384, 24000.0, 0.0, q38, 1);
+    report("a fixed part of 24 ms (the model whole on the card): passes near 2k", p.k >= 6 && p.k <= 8 && p.pass >= 1700 && p.pass <= 2300, fmt("%u passes of %u", p.k, p.pass));
+    report("the prompt's position does not move a full layer's pick", ppx_pass_pick(13746, 0, 16384, up8, back, q38, 1).k == ppx_pass_pick(13746, 50000, 16384, up8, back, q38, 1).k);
+    {   // whole calls measured on the simulated 8 GB card: passes of 512 took 20.0 s, of 2016 12.0 s, of 3520 10.9 s (the first with 2 more layers on the card)
+        const double a = ppx_passes_us(13746, 2, 512, up8, back, q38, 1).us, b = ppx_passes_us(13746, 2, 2016, up8, back, q38, 1).us, c = ppx_passes_us(13746, 2, 3520, up8, back, q38, 1).us;
+        report("the equation orders the measured sizes 512 > 2016 > 3520", a > b && b > c);
+        report("2016 against 3520 within 30% of the measured 1.09 s", std::fabs((b - c) / 1e6 - 1.09) < 0.3 * 1.09, fmt("%.2f s", (b - c) / 1e6));
+        report("512 against 2016 within 30% of the measured 7.96 s", std::fabs((a - b) / 1e6 - 7.96) < 0.3 * 7.96, fmt("%.2f s", (a - b) / 1e6));
+    }
+    const ppx_att_kind g4[2] = { { 0.0138, 0.0, 0.0 }, { 0.069, 1024.0, 512.0 } };
+    p = ppx_pass_pick(4338, 2, 8192, 612000.0, 25.6, g4, 2);
+    report("Gemma 4, 8 GB, 4.3k tokens: one pass (it ran as two under the ceiling of 4096)", p.k == 1, fmt("%u passes of %u", p.k, p.pass));
+    p = ppx_pass_pick(13746, 2, 8192, 612000.0, 25.6, g4, 2);
+    report("Gemma 4, 8 GB, 13.7k tokens: 2 passes", p.k == 2, fmt("%u passes of %u", p.k, p.pass));
+    const ppx_att_kind ds[1] = { { 0.092, 128.0, 256.0 } };
+    p = ppx_pass_pick(13746, 2, 8192, 300000.0, 10.0, ds, 1);
+    report("windows only: the fewest passes that fit", p.k == 2, fmt("%u passes of %u", p.k, p.pass));
+    report("windows only, the whole prompt fits: one pass", ppx_pass_pick(13746, 2, 16384, 300000.0, 10.0, ds, 1).k == 1);
+    const ppx_att_kind sp[1] = { { 0.0127, 4096.0, 0.0 } };   // a sparse selection: its cells grow up to the gate, then stay
+    p = ppx_pass_pick(16384, 8192, 8192, 300000.0, 0.0, sp, 1);
+    report("past a sparse gate: the fewest passes that fit", p.k == 2, fmt("%u passes of %u", p.k, p.pass));
+    p = ppx_pass_pick(4000, 0, 8192, 24000.0, 0.0, sp, 1);
+    report("under the gate with a small fixed part: more, smaller passes", p.k == 2 && p.pass == 2000, fmt("%u passes of %u", p.k, p.pass));
+    report("no tokens or no fit: no pick", ppx_pass_pick(0, 0, 4096, up8, back, q38, 1).pass == 0 && ppx_pass_pick(4096, 0, 0, up8, back, q38, 1).pass == 0);
+    report("no kind and no fixed part: the fewest passes", ppx_pass_pick(10000, 0, 4096, 0.0, 0.0, nullptr, 0).k == 3);
+    {   // the whole plan: every pass's length, all tokens, none above the fit
+        const std::vector<uint32_t> v = ppx_pass_plan(13746, 2, 16384, up8, back, q38, 1), w = ppx_pass_plan(13747, 2, 4096, up8, back, q38, 1);
+        report("the plan lists every pass: 6873 6873", v.size() == 2 && v[0] == 6873 && v[1] == 6873);
+        report("a plan whose last pass is the rest: 3437 3437 3437 3436", w.size() == 4 && w[0] == 3437 && w[3] == 3436 && w[0] + w[1] + w[2] + w[3] == 13747, fmt("%zu passes, last %u", w.size(), w.empty() ? 0 : w.back()));
+        report("no tokens: an empty plan", ppx_pass_plan(0, 0, 4096, up8, back, q38, 1).empty());
+    }
+    std::mt19937_64 rng(g_seed + 77);
+    long bad = 0; std::string first;
+    auto fail = [&](const std::string & x) { if (bad++ == 0) { first = x; } };
+    for (long it = 0; it < g_iters / 20; ++it) {
+        const uint32_t n = 1 + (uint32_t) (rng() % 60000), fit = 64 + (uint32_t) (rng() % 16384);
+        const double c0 = (double) (rng() % 100000), fx = (double) (rng() % 2000000), bk = (double) (rng() % 50);
+        ppx_att_kind k2[2] = { { (double) (rng() % 300) / 10000.0, 0.0, 0.0 }, { (double) (rng() % 1000) / 10000.0, (double) (128 << (rng() % 5)), (double) (rng() % 2 ? 512 : 0) } };
+        const ppx_pick a = ppx_pass_pick(n, c0, fit, fx, bk, k2, 2);
+        if (a.pass == 0 || a.pass > fit || (uint64_t) a.k * a.pass < n || (uint64_t) (a.k - 1) * a.pass >= n) { fail(fmt("n %u fit %u: %u passes of %u", n, fit, a.k, a.pass)); continue; }
+        const uint32_t kf = (n + fit - 1) / fit;
+        if (a.us > ppx_passes_us(n, c0, (n + kf - 1) / kf, fx, bk, k2, 2).us + 1e-6) { fail(fmt("n %u fit %u: slower than the fewest passes", n, fit)); }
+        if ((n + a.k) / (a.k + 1) >= 64 && a.us > ppx_passes_us(n, c0, (n + a.k) / (a.k + 1), fx, bk, k2, 2).us + 1e-6) { fail(fmt("n %u fit %u: one more pass is faster than the %u picked", n, fit, a.k)); }
+        const ppx_pick b = ppx_pass_pick(n, c0, fit, 2.0 * fx + 1000.0, bk, k2, 2);
+        if (b.k > a.k) { fail(fmt("n %u fit %u: a larger fixed part gave more passes (%u after %u)", n, fit, b.k, a.k)); }
+    }
+    report("random prompts: inside the fit, all tokens, never behind the fewest passes or one more pass, fewer passes with a larger fixed part", bad == 0, first);
+}
+
+// ---- Every model's own pick at sampled positions (user 2026-12-24: "per model ubatch estimator unit tests testing if optimal ubatch was picked for n sampled
+// positions and measured if indeed best", "simplest being deepseek where advisor shall pick max") ----
+// the equation written out a second time, pass by pass: the reference the pick is held against
+static double pick_ref_us(uint32_t n, double c0, uint32_t p, double fx, double bk, const ppx_att_kind * a, int na) {
+    double t = bk * (double) std::min(n, p);
+    for (uint32_t s = 0; s < n; s += p) {
+        const uint32_t e = std::min(n, s + p);
+        t += fx;
+        for (int i = 0; i < na; ++i) {
+            double rows = c0 + (double) e;   // a layer that sees the whole context: every cell up to the pass's end
+            if (a[i].until > 0.0) { rows = std::min(rows, a[i].until + std::min((double) (e - s), a[i].block)); }
+            t += (double) (e - s) * a[i].us_cell * rows;
+        }
+    }
+    return t;
+}
+// every pass count from the fewest that fit, no early stop
+static uint32_t pick_ref(uint32_t n, double c0, uint32_t fit, double fx, double bk, const ppx_att_kind * a, int na, double & us) {
+    uint32_t best = 0;
+    for (uint32_t k = (n + fit - 1) / fit; k <= n; ++k) {
+        const uint32_t p = (n + k - 1) / k;
+        if (best > 0 && p < 64) { break; }
+        const double t = pick_ref_us(n, c0, p, fx, bk, a, na);
+        if (best == 0 || t < us) { best = p; us = t; }
+    }
+    return best;
+}
+// A model's attention as its load log prints it (PC1 RTX 3090, 2026-12-24: "split planner: attention layers: ..." and "... us per token per cell"): the layers that
+// see the whole context, the sliding-window layers and their window, one layer's ns a token per cell
+struct pick_model { const char * name; int full, win; double window, layer_ns; };
+static const pick_model k_pick_models[] = {
+    { "DeepSeek 4 Flash",      0, 43,  128.0, 2.40 }, { "Inkling 2 mini",       8, 40, 1024.0, 0.26 }, { "Qwen4 35B",            10,  0,    0.0, 0.25 },
+    { "Qwen3-Next 80B",       12,  0,    0.0, 0.27 }, { "Muse-Glimmer 1.5 30B", 13, 39, 2048.0, 0.25 }, { "OLMoE",                16,  0,    0.0, 0.28 },
+    { "MiMo 2.6",              9, 39,  128.0, 0.58 }, { "Ergo",                 16, 48,  512.0, 0.45 }, { "Qwen3.8 27B",          16,  0,    0.0, 0.48 },
+    { "Qwen3 30B",            48,  0,    0.0, 0.26 }, { "ERNIE 5.5",             6, 37,  128.0, 2.23 }, { "Gemma 4 31B",          10, 50, 1024.0, 1.38 },
+    { "Hy4",                  12, 30,  512.0, 1.33 }, { "Ling 3.2",              9,  0,    0.0, 2.22 }, { "GLM 5.3",              11,  0,    0.0, 2.27 },
+    { "MiniMax M3.1",         60,  0,    0.0, 0.42 }, { "Kimi K3.1",            24,  0,    0.0, 3.29 },
+};
+static int pick_kinds(const pick_model & m, double block, ppx_att_kind * k) {
+    int n = 0;
+    if (m.full > 0) { k[n].us_cell = m.layer_ns * 1e-3 * m.full; k[n].until = 0.0; k[n].block = 0.0; n++; }
+    if (m.win > 0)  { k[n].us_cell = m.layer_ns * 1e-3 * m.win;  k[n].until = m.window; k[n].block = block; n++; }
+    return n;
+}
+// What whole prompt calls took at a forced pass size (real runs of the on-demand list runs/pass-size-sweep-*.csv with --moe pass-pick=0,pass-max=N; not part of the
+// commit tests: its rows are this table). The pick must be the measured best, or within the noise two requests of one cell show
+struct pick_run { const char * model; uint32_t n, cells0, fit; double fixed_us, back_us_tok; uint32_t pass; double s1, s2; };
+static const pick_run k_pick_runs[] = {
+    // Qwen3.8 27B, simulated 8 GB card, 13746 tokens (2026-12-24; three builds, not one session: to be replaced by the sweep's rows)
+    { "Qwen3.8 27B", 13746, 2, 4096, 343600.0, 12.6,  512, 20.0, 20.0 },
+    { "Qwen3.8 27B", 13746, 2, 4096, 343600.0, 12.6, 2016, 12.04, 12.04 },
+    { "Qwen3.8 27B", 13746, 2, 4096, 343600.0, 12.6, 3520, 10.95, 10.95 },
+};
+static void test_pass_pick_models() {
+    printf("Testing every model's pass pick at sampled positions:\n");
+    static const uint32_t ns[]   = { 1500, 4338, 13746, 35830 };            // tokens of the call
+    static const double   c0s[]  = { 0.0, 2000.0, 8000.0, 30000.0 };        // cells before it: empty, and deep in the part where a full layer's cost grows
+    static const uint32_t fits[] = { 4096, 8192, 16384 };                   // the largest pass that fits
+    static const double   fxs[]  = { 24000.0, 343600.0, 612000.0, 4100000.0 };   // a pass's fixed part, us: a model whole on the card (a decode step), 8 and 14 GiB in RAM, experts from a drive
+    long bad = 0, n_samples = 0; std::string first;
+    for (const pick_model & m : k_pick_models) {
+        for (double block : { 256.0, 512.0, 1e18 }) {   // the block the load probe measured for a window layer; none measured: a window layer reads its whole pass
+            ppx_att_kind k[2];
+            const int nk = pick_kinds(m, block, k);
+            // and the model's own borders (user 2026-12-24: "sample just mid and borders of nonlin window and flat token positions"): inside its window, at its
+            // edge, one block past it (from there a window layer's cost is flat)
+            std::vector<double> pos(std::begin(c0s), std::end(c0s));
+            if (m.win > 0) { for (double c : { 0.5 * m.window, m.window, m.window + std::min(block, 512.0) }) { pos.push_back(c); } }
+            for (uint32_t n : ns) { for (double c0 : pos) { for (uint32_t fit : fits) { for (double fx : fxs) {
+                const ppx_pick a = ppx_pass_pick(n, c0, fit, fx, 12.6, k, nk);
+                double ref_us = 0.0;
+                const uint32_t ref = pick_ref(n, c0, fit, fx, 12.6, k, nk, ref_us);
+                n_samples++;
+                if (a.pass != ref && std::fabs(a.us - ref_us) > 1e-9 * ref_us) {
+                    if (bad++ == 0) { first = fmt("%s, %u tokens after %.0f cells, fit %u, fixed %.0f ms, block %.0f: passes of %u (%.3f s), the reference %u (%.3f s)", m.name, n, c0, fit, fx / 1e3, block, a.pass, a.us / 1e6, ref, ref_us / 1e6); }
+                }
+            } } } }
+        }
+    }
+    report(fmt("%zu models x positions x fits x fixed parts: the pick is the least of every pass count (%ld samples)", sizeof k_pick_models / sizeof k_pick_models[0], n_samples).c_str(), bad == 0, first);
+    {   // DeepSeek: sliding windows only, attended in blocks: a token's cost never grows with the pass, so the largest pass that fits, at every position
+        ppx_att_kind k[2];
+        const int nk = pick_kinds(k_pick_models[0], 256.0, k);
+        long off = 0; std::string f1;
+        for (uint32_t n : ns) { for (double c0 : c0s) { for (uint32_t fit : fits) { for (double fx : fxs) {
+            const ppx_pick a = ppx_pass_pick(n, c0, fit, fx, 0.0, k, nk);   // no way back: its pool holds experts, no weight leaves for a larger pass
+            if (a.k != (n + fit - 1) / fit && off++ == 0) { f1 = fmt("%u tokens after %.0f cells, fit %u, fixed %.0f ms: %u passes of %u", n, c0, fit, fx / 1e3, a.k, a.pass); }
+        } } } }
+        report("DeepSeek (windows of 128 in blocks, no layer that sees the whole context): the largest pass that fits, everywhere", nk == 1 && off == 0, f1);
+    }
+    {   // a layer that sees the whole context: the pass near sqrt(2 x fixed / cost per cell) wherever the prompt is long enough for it and it fits
+        long off = 0; std::string f1;
+        for (const pick_model & m : k_pick_models) {
+            if (m.full == 0 || m.win > 0) { continue; }
+            ppx_att_kind k[2];
+            const int nk = pick_kinds(m, 256.0, k);
+            for (double fx : fxs) {
+                const double p_best = std::sqrt(2.0 * fx / k[0].us_cell);
+                if (p_best > 8192.0 || p_best < 256.0) { continue; }
+                const ppx_pick a = ppx_pass_pick(35830, 0.0, 16384, fx, 0.0, k, nk);
+                if (((double) a.pass < 0.8 * p_best || (double) a.pass > 1.25 * p_best) && off++ == 0) { f1 = fmt("%s, fixed %.0f ms: passes of %u, the formula %.0f", m.name, fx / 1e3, a.pass, p_best); }
+            }
+        }
+        report("a layer that sees the whole context: the pass within a pass count's rounding of sqrt(2 x fixed / cost per cell)", off == 0, f1);
+    }
+    {   // the runs: per model and prompt, the measured size nearest the pick against the measured best
+        long off = 0; std::string f1; int groups = 0;
+        const size_t nr = sizeof k_pick_runs / sizeof k_pick_runs[0];
+        for (size_t i = 0; i < nr; ++i) {
+            const pick_run & r = k_pick_runs[i];
+            if (i > 0 && strcmp(k_pick_runs[i - 1].model, r.model) == 0 && k_pick_runs[i - 1].n == r.n && k_pick_runs[i - 1].cells0 == r.cells0) { continue; }   // one group per model and prompt
+            const pick_model * m = nullptr;
+            for (const pick_model & q : k_pick_models) { if (strcmp(q.name, r.model) == 0) { m = &q; } }
+            if (!m) { off++; f1 = fmt("%s: not in the model table", r.model); continue; }
+            ppx_att_kind k[2];
+            const int nk = pick_kinds(*m, 512.0, k);
+            const ppx_pick a = ppx_pass_pick(r.n, (double) r.cells0, r.fit, r.fixed_us, r.back_us_tok, k, nk);
+            double best = 0.0, at_pick = 0.0, noise = 0.0; uint32_t near = 0, best_pass = 0;
+            for (size_t j = i; j < nr && strcmp(k_pick_runs[j].model, r.model) == 0 && k_pick_runs[j].n == r.n && k_pick_runs[j].cells0 == r.cells0; ++j) {
+                const pick_run & q = k_pick_runs[j];
+                const double s = std::min(q.s1, q.s2);
+                noise = std::max(noise, std::fabs(q.s1 - q.s2) / s);
+                if (best == 0.0 || s < best) { best = s; best_pass = q.pass; }
+                const uint32_t d = q.pass > a.pass ? q.pass - a.pass : a.pass - q.pass, dn = near > a.pass ? near - a.pass : a.pass - near;
+                if (near == 0 || d < dn) { near = q.pass; at_pick = s; }
+            }
+            groups++;
+            if (at_pick > best * (1.0 + noise) + 1e-9 && off++ == 0) {
+                f1 = fmt("%s, %u tokens: the pick %u ran (as %u) in %.2f s, passes of %u in %.2f s (noise %.1f%%)", r.model, r.n, a.pass, near, at_pick, best_pass, best, 100.0 * noise);
+            }
+        }
+        report(fmt("measured prompts (%d): the size nearest the pick is the fastest one measured", groups).c_str(), off == 0, f1);
+    }
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -826,6 +1024,8 @@ int main(int argc, char ** argv) {
     test_ssd_rate();
     test_first_wait_copies();
     test_run_miss();
+    test_pass_pick();
+    test_pass_pick_models();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

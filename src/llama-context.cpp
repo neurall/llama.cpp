@@ -70,6 +70,29 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-threadstart-fork.h"   // thread_ladder: the thread search before the first request
 #include "llama-kvpad-fork.h"      // the pad of a decode pass from what a rebuild costs
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
+// fork: the attention kinds of the pass pick (ppx_pass_pick, llama_moe_cache_dense_pass_pick_fork), filled for this model: the layers that see the whole context and
+// the sliding windows, each at the load probe's cost of one layer per cell (the KV type in use) times its layers; a sparse selection stops a full layer's cells at
+// its gate; a recurrent layer reads no cells. No probe: no kinds, no pick.
+static void pass_att_set(const llama_model & model, ggml_type type_k) {
+    bool    llama_dsplit_att_kv_fork(kvx_att_pts & out);   // llama-dsplit-fork.cpp (no header edit)
+    int64_t llama_dsplit_att_block_fork();
+    int32_t llama_dsplit_sparse_min_fork();
+    void    llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n);   // llama-moecache-fork.cpp
+    kvx_att_pts att;
+    ppx_att_kind k[2];
+    int n = 0;
+    const int np = llama_dsplit_att_kv_fork(att) ? (att.n_pp > 0 ? att.n_pp : att.n) : 0;
+    if (np >= 2 && att.C[np - 1] > att.C[0] && att.T > 0.0) {
+        const int    ty   = type_k == GGML_TYPE_Q8_0 ? 1 : 0;
+        const double cell = std::max(0.0, (att.pp[ty][np - 1] - att.pp[ty][0]) / (att.C[np - 1] - att.C[0]) / att.T);   // one layer, us a token per cell
+        const auto & hp = model.hparams;
+        int full = 0, swa = 0;
+        for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { (hp.is_swa(i) ? swa : full)++; } }
+        if (full > 0) { k[n].us_cell = cell * full; k[n].until = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0; n++; }
+        if (swa > 0)  { const int64_t blk = llama_dsplit_att_block_fork(); k[n].us_cell = cell * swa; k[n].until = (double) hp.n_swa; k[n].block = blk > 0 ? (double) blk : 1e18; n++; }
+    }
+    llama_moe_cache_pass_att_fork(k, n);
+}
 #include "llama-kv-cache.h"
 #include "llama-moestate-fork.h"
 
@@ -1072,6 +1095,7 @@ llama_context::llama_context(
     }
 
     kv_type_k = kv_type_k0 = params.type_k; kv_type_v = kv_type_v0 = params.type_v; kv_swa_full = params.swa_full;
+    if (cparams.moe_cache && cparams.ctx_other == nullptr) { pass_att_set(model, kv_type_k); }   // fork: the pass pick's kinds before the server's first question (the load probe ran above)
     // before the memory module: its get_size_reserve reads it. A draft of a target with the pool keeps its KV records in the pool's zone too: its reserves
     // see the zone's cells, not its whole context (Qwen4 own-head MTP draft at 1M cells: 662 MiB a decode call, 4295 MiB a catch-up pass)
     llama_moe_cache_kv_pool_expected_fork(cparams.moe_cache || (cparams.ctx_other && cparams.ctx_other->get_cparams().moe_cache));
@@ -8252,6 +8276,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // fails it. Before, 0 reached the DECISION lines below, which divide by it (item 3 of the hardening list: no silent floor, no 0 read as a size).
         n_ubatch_call = std::min<uint32_t>(n_ubatch_lim, KVZ_LEAST_PASS);
         LLAMA_LOG_WARN("%s: the pool caps fit no pass for %lld tokens; trying the least pass of %u tokens\n", __func__, (long long) n_tokens_all, n_ubatch_call);
+    }
+    if (cparams.moe_cache && memory && cparams.ctx_other == nullptr && n_tokens_all >= 1024 && n_ubatch_split == 0) {   // fork: a dense pool's passes by time (ppx_pass_pick); 0: no pick, the size above stays
+        uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
+        pass_att_set(model, kv_type_k);   // again: the KV may have changed its type in place since
+        uint32_t fit = std::min(n_ubatch_lim, pool_ceil);
+        if (pipe_cache && pipe_cap > 0) { fit = std::min(fit, pipe_cap); }
+        const uint32_t pick = llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), fit, true, nullptr);
+        if (pick > 0) { n_ubatch_call = pipe_cache ? std::min(n_ubatch_call, pick) : pick; }   // under the pipeline its own rule's size is the most
     }
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row

@@ -373,3 +373,69 @@ static inline double ppx_ssd_rate_gbs(double pass_bytes, double passes, double c
     if (call_us <= 0.0 || pass_bytes <= 0.0) { return 0.0; }
     return pass_bytes * std::max(1.0, passes) / (call_us * 1e3);
 }
+
+// ---- The pass size of a prompt call, calculated (user 2026-12-24: "replace all static ubatch sizes by func that proposes based on attn type", "and prompt pos"; "i want
+// estimator to have in equation blocks that can be turned on ... and off and terms filled for each model") ----
+// time(k passes of p tokens) = k x fixed_us + p x back_us_tok + the sum over the passes of p x (us_cell x cells read) over the attention kinds.
+//   fixed_us:    what every pass pays whatever its tokens: the weights that wait in RAM go over the link again. 0: the model is whole on the card
+//   back_us_tok: once a call, per token of its largest pass: the weights that pass's graph pushed off the card come back for the answer
+//   a kind:      the attention layers of one sort, all together. A layer that sees the whole context reads every cell up to the pass's end, the masked ones of the pass
+//                itself too: one pass of n tokens reads n x n cells, two read 0.75 of that, many small ones half. A sliding window's layer reads its window and its
+//                block of queries whatever the cells; a sparse selection reads what is there up to its gate; a recurrent layer reads none (no kind)
+// Fewer passes save fixed parts, smaller passes save attention: the equal passes with the least sum, none larger than what fits. A token's other compute is the same
+// for every size and left out. Whole calls measured (PC1 RTX 3090, Qwen3.8 27B, 13.7k tokens, 2026-12-24): on a simulated 8 GB card (8 GiB of weights in RAM, 0.34 s
+// a pass) passes of 512 took 20.0 s, of 2016 12.0 s, of 3520 10.9 s; whole on the card passes of 512 took 9.6 s, of 3520 9.4 s. A single pass's time inside a call
+// misleads: the card still works on it while the next pass is counted.
+struct ppx_att_kind {
+    double us_cell = 0.0;   // us a token per cell read, all layers of the kind together (the load probe's slope of this KV type x the layers); 0: off
+    double until   = 0.0;   // the cells from which a token's cost stays flat: 0 never (the layers see the whole context), else the sliding window or the sparse gate
+    double block   = 0.0;   // with `until`: a token also reads the queries of its block, at most this many (a window layer attends in blocks); 0: none of them
+};
+static inline double ppx_att_rows(const ppx_att_kind & a, double pass, double cells_end) {
+    return a.until > 0.0 ? std::min(cells_end, a.until + std::min(pass, a.block)) : cells_end;
+}
+struct ppx_pick { uint32_t pass = 0, k = 0; double us = 0.0, fixed_us = 0.0, back_us = 0.0, att_us = 0.0; };
+// n tokens after cells0 cells in passes of `pass` tokens (the last one the rest): the equation's sum, us
+static inline ppx_pick ppx_passes_us(uint32_t n, double cells0, uint32_t pass, double fixed_us, double back_us_tok, const ppx_att_kind * att, int n_att) {
+    ppx_pick o;
+    if (n == 0 || pass == 0) { return o; }
+    o.pass = std::min(n, pass);
+    double done = 0.0;
+    for (uint32_t left = n; left > 0; ) {
+        const uint32_t p = std::min(left, pass);
+        left -= p; done += (double) p; o.k++;
+        for (int i = 0; i < n_att; ++i) { o.att_us += (double) p * att[i].us_cell * ppx_att_rows(att[i], (double) p, cells0 + done); }
+    }
+    o.fixed_us = fixed_us * (double) o.k;
+    o.back_us  = back_us_tok * (double) o.pass;
+    o.us = o.fixed_us + o.back_us + o.att_us;
+    return o;
+}
+// The pass size with the least time: k equal passes (equal ones read the fewest cells of a layer that sees the whole context: the sum of the passes' squares), k from
+// the fewest that fit (`fit`: the largest pass the pools lend) upwards, every count tried: a window's block gives the sum a second dip below the block's size, so no
+// stop at the first rise. The search ends where the fixed parts alone reach the best sum (no count beyond can win) or a pass would fall under `least` tokens (the
+// pool's least pass, KVZ_LEAST_PASS). Ties keep the fewer passes.
+static inline ppx_pick ppx_pass_pick(uint32_t n, double cells0, uint32_t fit, double fixed_us, double back_us_tok, const ppx_att_kind * att, int n_att, uint32_t least = 64) {
+    ppx_pick best;
+    if (n == 0 || fit == 0) { return best; }
+    for (uint32_t k = (n + fit - 1) / fit; k <= n; ++k) {
+        const uint32_t p = (n + k - 1) / k;
+        if (best.pass > 0 && (p < least || fixed_us * (double) k >= best.us)) { break; }
+        const ppx_pick c = ppx_passes_us(n, cells0, p, fixed_us, back_us_tok, att, n_att);
+        if (best.pass == 0 || c.us < best.us) { best = c; }
+    }
+    return best;
+}
+// The whole plan of a prompt call: every pass's length, first to last (user 2026-12-24: "ask passplanner and it shall return all passes lengths", "so prefetch is
+// informed too"). sum (if asked): the plan's time and its parts.
+// shortcut: equal lengths (ppx_pass_pick): the least sum for layers that see the whole context, wherever the prompt stands, and for flat ones. A model whose cost stops
+// growing at a sparse gate wants smaller passes before the gate and the largest after it: a length per territory once a pool with such a model asks here (none does:
+// the experts' pools keep their own rule), with the server's call cut at each change of length (a call runs one length)
+static inline std::vector<uint32_t> ppx_pass_plan(uint32_t n, double cells0, uint32_t fit, double fixed_us, double back_us_tok, const ppx_att_kind * att, int n_att, uint32_t least = 64,
+                                                  ppx_pick * sum = nullptr) {
+    const ppx_pick p = ppx_pass_pick(n, cells0, fit, fixed_us, back_us_tok, att, n_att, least);
+    if (sum) { *sum = p; }
+    std::vector<uint32_t> v;
+    for (uint32_t left = n; p.pass > 0 && left > 0; left -= v.back()) { v.push_back(std::min(left, p.pass)); }
+    return v;
+}

@@ -697,6 +697,8 @@ struct moe_cache {
     std::deque<layer_state>  tensors;   // the weight tensors of a model without experts, one entry each, between the layers and the shadows in the entry index space; empty for a model with experts
     std::unordered_set<const ggml_tensor *> tensor_w;   // those tensors (llama_moe_cache_dense_is_movable_fork)
     bool                     tensors_back = false;   // the answer after the last prompt got its tensors back already (tensors_for_call)
+    bool                     dense_pool  = false;    // the pool of a model without experts (dense_pool_start)
+    size_t                   dense_ram_b = 0;        // that model's layer weights that are no entries and wait in RAM (the layers the fit left there): every prompt pass sends them over the link (dense_pass_pick)
     std::map<std::pair<size_t, int>, size_t> shadow_of;   // (layer, link) -> index into shadows, SIZE_MAX: that card has no class of the layer's shape
     // a class WITHOUT home blocks on a card (alloc_group): the shape of another card's layers that no layer of this card has. A grid over the card's whole pool
     // (owner -4: another class's bytes until the ring claims them) and its own views, so a shadow of such a layer has blocks here too
@@ -15255,6 +15257,11 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     mc->profile = section;
     mc->ssd_lb.reset(new std::atomic<uint64_t>[1]());
     g_cache = mc;
+    mc->dense_pool = true;
+    for (const auto & kv : model.tensors_by_name) {   // what a prompt pass sends whatever the entries do (llama_moe_cache_dense_pass_pick_fork)
+        const ggml_tensor * t = kv.second;
+        if (t && t->buffer && !t->view_src && kv.first.compare(0, 4, "blk.") == 0 && ggml_backend_buffer_is_host(t->buffer) && !mc->tensor_w.count(t)) { mc->dense_ram_b += ggml_nbytes(t); }
+    }
     g_dense_cpu_layers = false;
     for (int il = 0; il < (int) model.hparams.n_layer_all && !g_dense_cpu_layers; ++il) { g_dense_cpu_layers = !ggml_backend_dev_is_gpu(model.dev_layer(il)); }
     if (mc->tensors.empty()) { dense_cards_find(model); } else { tensors_sync(mc); }   // entries: each tensor with a block points at it from here on; the old layer moving has nothing to move
@@ -24496,6 +24503,57 @@ bool llama_moe_cache_prompt_measured_fork() {
     for (const auto & a : mc->alias) { if (!a.prompt_ran) { return false; } }
     return true;
 }
+// ---- A dense pool's prompt passes by time (ppx_pass_pick) ----
+// the attention kinds of the pool's model: the context sets them (it has the model and the load probe of the KV type in use, llama-context.cpp pass_att_set)
+static std::vector<ppx_att_kind> g_pass_att;
+void llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n) { g_pass_att.assign(a, a + std::max(0, n)); }
+// A prompt call of n tokens after cells0 cells in a dense pool: the pass size with the least time under `fit` (the largest pass the pools lend). The equation's
+// blocks: a pass's fixed part is what it sends over the link whatever its tokens, the weights of the layers the fit left in RAM and of the entries without a block;
+// a larger pass's graph takes the blocks of more entries, but k passes of n / k tokens send those k times a k-th, the same for every k, and they come back once for
+// the answer (the bytes of a token's graph over the link, per token of the pass); the attention kinds. 0: no pick: not a dense pool, nothing waits in RAM (no upload
+// to weigh against the attention: the pool's pass stays), no link rate, no attention probe. --moe pass-pick=0: off (the fewest passes that fit, as before)
+// passes (if asked): every pass's length, first to last: whoever plans around the prompt's passes (the server's cut, a prefetch) asks here
+uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes) {
+    if (passes) { passes->clear(); }
+    static const bool on = [] { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; }();
+    moe_cache * mc = g_cache;
+    if (!on || !mc || !mc->dense_pool || n < 1024 || fit == 0 || g_pass_att.empty()) { return 0; }
+    size_t ram_b = mc->dense_ram_b, tok_b = 0;
+    for (const auto & ls : mc->tensors) { if (ls.pcls < 0 || ls.expert_slot[0] < 0) { ram_b += ggml_nbytes(ls.w); } }
+    double gbs = 0.0;   // shortcut: two cards send side by side; all bytes over the slowest link prices a pass too high there (passes at most 1.4 x too long); per card with the pipeline's estimator
+    for (const auto & a : mc->alias) {
+        const double g = llama_moe_cache_link_gbs_fork(a.dev);
+        if (g > 0.0 && (gbs <= 0.0 || g < gbs)) { gbs = g; }
+        tok_b = std::max(tok_b, a.graph_tok + a.scr_tok);
+    }
+    if (ram_b == 0 || gbs <= 0.0) { return 0; }
+    const double fixed_us = ppx_upload_us((double) ram_b, gbs), back_us_tok = mc->tensors.empty() ? 0.0 : ppx_upload_us((double) tok_b, gbs);
+    ppx_pick p;
+    const std::vector<uint32_t> plan = ppx_pass_plan(n, (double) cells0, fit, fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size(), KVZ_LEAST_PASS, &p);
+    if (plan.empty()) { return 0; }
+    if (passes) { *passes = plan; }
+    if (say) {
+        const uint32_t kf = (n + fit - 1) / fit;
+        const ppx_pick few = ppx_passes_us(n, (double) cells0, (n + kf - 1) / kf, fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size());
+        const ppx_pick p512 = ppx_passes_us(n, (double) cells0, std::min<uint32_t>(fit, 512), fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size());
+        std::string kinds;
+        for (const auto & k : g_pass_att) {
+            const char * sep = kinds.empty() ? "" : ", ";
+            kinds += k.until <= 0.0  ? tr_fmt("%s%.1f ns a cell of the whole context", sep, k.us_cell * 1e3)
+                   : k.block >= 1e17 ? tr_fmt("%s%.1f ns a cell of a %.0f-cell window and the pass", sep, k.us_cell * 1e3, k.until)
+                   : k.block > 0.0   ? tr_fmt("%s%.1f ns a cell of a %.0f-cell window and a block of %.0f", sep, k.us_cell * 1e3, k.until, k.block)
+                                     : tr_fmt("%s%.1f ns a cell up to a gate of %.0f cells", sep, k.us_cell * 1e3, k.until);
+        }
+        std::string lens;
+        for (size_t i = 0; i < plan.size() && i < 12; ++i) { lens += tr_fmt("%s%u", i ? " " : "", plan[i]); }
+        if (plan.size() > 12) { lens += " ..."; }
+        LLAMA_LOG_WARN("dense-pool: pass plan: %u tokens after %u cells: %u passes: %s tokens (the largest that fits: %u). A pass sends %.0f MiB over the link at %.1f GB/s "
+                "(%.0f ms), a token of the largest pass %.2f MiB back for the answer, a token's attention costs %s. Upload + way back + attention: %.2f s; the fewest passes (%u of %u) "
+                "%.2f s, passes of 512 %.2f s\n", n, cells0, p.k, lens.c_str(), fit, ram_b / 1048576.0, gbs, fixed_us / 1e3, mc->tensors.empty() ? 0.0 : tok_b / 1048576.0, kinds.c_str(),
+                p.us / 1e6, few.k, few.pass, few.us / 1e6, p512.us / 1e6);
+    }
+    return plan.front();
+}
 int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
     static const bool on = [] { const char * e = moe_opt("request-pass"); return !e || atoi(e) != 0; }();
     moe_cache * mc = g_cache;
@@ -24514,6 +24572,7 @@ int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
     if (pp_no_staging()) { cap = cs_cap(mc, (uint32_t) n, cap, (size_t) cells_end, cs_chunks()); }
     else { for (const auto & a : mc->alias) { cap = pp_cap_to_pool(a, (uint32_t) n, cap, (size_t) cells_end); } }
     if (cap == 0) { return 0; }
+    if (const uint32_t p = llama_moe_cache_dense_pass_pick_fork((uint32_t) n, (uint32_t) std::max(0, cells_end - n), cap, false, nullptr)) { return (int32_t) p; }
     const uint32_t passes = ((uint32_t) n + cap - 1) / cap;
     return (int32_t) (((uint32_t) n + passes - 1) / passes);
 }
