@@ -2860,6 +2860,7 @@ static void common_kv_tail_default(const common_params & params) {
 }
 
 static int g_dense_movable_fork = 0;   // the layer count of a dense model whose card layers may come and go in the pool, 0: none do
+static bool g_dense_stay_fork = false;   // --moe dense-layers=stay: the fit as for movable layers, but none is loaded to pinned RAM to come and go
 static void common_moe_cache_auto_impl(common_params & params) {
     if (params.n_moe_cache_slots != -2) {
         COM_DBG("expert cache set by user (%d), no auto setup\n", params.n_moe_cache_slots);
@@ -2921,8 +2922,11 @@ static void common_moe_cache_auto_impl(common_params & params) {
             const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
             params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf.find("input") != std::string::npos, pf.find("output") != std::string::npos);
         }
-        // off (user 2026-12-24): the layers that came and went in the pool were a mechanism of their own beside the cache; they come back as cache entries. --moe dense-layers=auto: the old way
-        if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "0"); }
+        // --moe dense-layers. "stay" (default, user 2026-12-24): the layers the fit leaves in RAM stay there, as in stock: the layers that came and went in the pool were a
+        // mechanism of their own beside the cache and come back as cache entries. The fit keeps the inputs it had with "auto" (the layout at a pass of 512 tokens, the draft
+        // not counted), so a model that fits is laid out as before. "auto" or a number: the old way. "0": none of it, the fit at the full pass with the draft counted
+        if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "stay"); }
+        g_dense_stay_fork = strcmp(llama_moe_get_opt("dense-layers"), "stay") == 0;
         if (strcmp(llama_moe_get_opt("dense-layers"), "0") != 0) {
             g_dense_movable_fork = n_phys;
             if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it
@@ -3999,7 +4003,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
     cparams.n_ubatch = n_ubatch_before_fit;
     // layers that come and go in the pool (llama-moecache-fork.cpp, dense_layers_set): the layers the fit gave the card stay card layers, their weights are loaded to pinned RAM
-    if (const std::string pat = dense_movable_pattern(g_dense_movable_fork, mparams.n_gpu_layers); !pat.empty()) {
+    if (const std::string pat = g_dense_stay_fork ? std::string() : dense_movable_pattern(g_dense_movable_fork, mparams.n_gpu_layers); !pat.empty()) {
         ggml_backend_buffer_type_t host = nullptr;
         for (size_t i = 0; i < ggml_backend_dev_count() && !host; ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
