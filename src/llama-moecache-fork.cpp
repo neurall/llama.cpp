@@ -18117,7 +18117,7 @@ static bool chain_claimable(moe_cache * mc, int32_t pc, int32_t b) {
         const int32_t o = mc->pool[q].owner[x];
         if (o == -1 || o == -4) { return true; }
         const int64_t lx = cs_li_of(mc, o);
-        if (lx < 0) { return false; }   // lent, under the KV rows
+        if (lx < 0 || cs_is_tensor(mc, (size_t) lx)) { return false; }   // lent, under the KV rows; a weight tensor's (a graph reads it there until the lend or the KV zone moves it and tensors_sync follows)
         const layer_state & lo = csl(mc, (size_t) lx);
         return !lo.slot_in_flight[x] && !lo.is_stream[x];
     });
@@ -20711,7 +20711,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                         const int32_t oq = mc->pool[q].owner[x];
                         if (oq == -1 || oq == -4) { return true; }
                         const int64_t lx = cs_li_of(mc, oq);
-                        if (lx < 0) { return false; }
+                        if (lx < 0 || cs_is_tensor(mc, (size_t) lx)) { return false; }   // lent, under the KV rows; a weight tensor's (as chain_claimable)
                         const layer_state & lo = csl(mc, (size_t) lx);
                         if (lo.slot_in_flight[x] || lo.is_stream[x]) { return false; }
                         const int32_t e = lo.slot_expert[x];
