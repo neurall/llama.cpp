@@ -15207,6 +15207,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(buf);
             const int64_t t0 = ggml_time_us();
             size_t up_b = 0;
+            ggml_rampool_on_card_freed_fork(true);   // counted from here: a block whose element no graph has read goes back at its tier_up, not at the clock steps below
             for (size_t i = 0; i < tw.size(); ++i) {
                 const size_t c = (size_t) tcls_of[i];
                 const size_t li = mc->layers.size() + mc->tensors.size();
@@ -15234,15 +15235,18 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
                 GGML_ASSERT(tier_up(mc, li) && "dense-pool: a weight tensor's class has no free block at the start");
                 up_b += ggml_nbytes(ls.w);
             }
-            ggml_rampool_on_card_freed_fork(true);
             ggml_rampool_graph_fork();   // no graph runs at the start and the copies were blocking: the sent tensors' RAM blocks go back to the RAM pool now
             ggml_rampool_graph_fork();
             const uint64_t rp_back = ggml_rampool_on_card_freed_fork(true);
+            // one tier at a time, read from the RAM pool's own records (2026-12-24: the count above was reset after the blocks had gone and said 0 of 321)
+            size_t ram_left = 0;
+            for (size_t i = 0; i < t_res; ++i) { ram_left += ggml_rampool_state_fork(tw[i].t, 0) != 0; }
+            if (ram_left > 0) { LLAMA_LOG_ERROR("dense-pool: %s: %zu of the %zu weight tensors sent to the card still hold a RAM pool block: two tiers at once\n", ggml_backend_dev_name(dev), ram_left, t_res); }
             std::string ct;
             for (const auto & sg2 : ap.segs) { if (sg2.pcls != ap.pcls) { ct += tr_fmt("%s%d x %.2f MiB", ct.empty() ? "" : ", ", (int) sg2.n, sg2.B / 1048576.0); } }
-            LLAMA_LOG_WARN("dense-pool: %s: %zu weight tensors of the card's layers are entries of the pool, %zu of them have a block (%.0f of %.0f MiB; %.0f MiB sent from the RAM pool in %.2f s, %llu RAM blocks went back to the RAM pool); size classes behind "
+            LLAMA_LOG_WARN("dense-pool: %s: %zu weight tensors of the card's layers are entries of the pool, %zu of them have a block (%.0f of %.0f MiB; %.0f MiB sent from the RAM pool in %.2f s, %llu RAM blocks went back to the RAM pool, %zu still held); size classes behind "
                     "the 2 MiB area: %s\n", ggml_backend_dev_name(dev), tw.size(), t_res, t_used / 1048576.0, [&] { size_t a = 0; for (size_t x : tw_b) { a += x; } return a / 1048576.0; }(),
-                    up_b / 1048576.0, (ggml_time_us() - t0) / 1e6, (unsigned long long) rp_back, ct.empty() ? "none" : ct.c_str());
+                    up_b / 1048576.0, (ggml_time_us() - t0) / 1e6, (unsigned long long) rp_back, ram_left, ct.empty() ? "none" : ct.c_str());
         }
         mc->alias.push_back(std::move(ap));
     }
