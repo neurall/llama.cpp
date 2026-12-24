@@ -685,7 +685,7 @@ llama_context::llama_context(
                     size_t llama_moe_mem_available_fork();
                     uint64_t row_ram = 0;
                     for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
-                        if (!hparams.has_kv(il) || hparams.is_swa(il) || ggml_backend_dev_is_gpu(model.dev_layer(il))) { continue; }
+                        if (!kv_layer_grows_in_ram(hparams.has_kv(il), hparams.is_swa(il), hparams.is_recr(il), ggml_backend_dev_is_gpu(model.dev_layer(il)))) { continue; }
                         row_ram += ggml_row_size(params.type_k, hparams.n_embd_k_gqa(il)) + ggml_row_size(params.type_v, hparams.n_embd_v_gqa(il));
                     }
                     cparams.n_ctx = kv_ram_ctx_cap(cparams.n_ctx, row_ram, llama_moe_mem_available_fork(), ram_margin_bytes());
