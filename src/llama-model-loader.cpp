@@ -86,6 +86,7 @@ static ggml_backend_buffer_type_t noaccess_buft() {
     return &t;
 }
 static bool g_pool_nomap = false;
+#include "llama-denseram-fork.h"
 #ifndef _WIN32
 // a segfault of a no-mmap load names its reader (any reader of the no-access expert space left), then crashes as before
 static void nomap_on_segv(int, siginfo_t * si, void *) {
@@ -1224,6 +1225,8 @@ llama_model_loader::llama_model_loader(
     this->check_tensors = check_tensors;
     this->no_alloc = no_alloc;
     this->load_mtp = load_mtp;
+    const char * dense_ram = llama_moe_get_opt("dense-ram-file");
+    g_dense_ram = !this->use_mmap && !g_pool_nomap && !check_tensors && file == nullptr && dense_ram && fname == dense_ram;
 }
 
 std::string llama_model_loader::get_arch_name() const {
@@ -1933,6 +1936,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             if (buft == nullptr) { return nullptr; }
         }
     }
+    // fork: a model without experts: its weights in RAM belong to the RAM pool (llama_dense_ram_fill_fork reads them from the file right after the load)
+    if (g_dense_ram && dense_ram_takes_fork(ggml_backend_buft_is_host(buft), is_lazy || (flags & TENSOR_READ_LAZY), t_meta.type == t_file.type, no_alloc)) { buft = noaccess_buft(); }
 
     ggml_context * ctx = ctx_for_buft(buft);
 

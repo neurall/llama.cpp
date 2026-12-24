@@ -2935,6 +2935,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
             if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it
         }
         params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);
+        // the RAM pool owns every weight that stays in RAM, as it owns the experts (user 2026-12-23): the loader leaves this file's to it (not a draft's file)
+        if (const char * o = llama_moe_get_opt("dense-rampool"); !(o && atoi(o) == 0)) { llama_moe_set_opt("dense-ram-file", params.model.path.c_str()); }
         decide_fork("placement", "pool without experts", "a dense model: the KV and the graphs live in the pool, the context grows per request");
         return;
     }

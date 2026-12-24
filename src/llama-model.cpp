@@ -1,6 +1,8 @@
 #include "llama-model.h"
 #include "llama-fork.h"   // fork API
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
+void llama_dense_ram_fill_fork(const llama_model & model);   // llama-moecache-fork.cpp
+void llama_dense_ram_free_fork(const llama_model * model);
 
 #ifdef _WIN32
 #include <io.h>   // _dup, _close (the expert tensors' file descriptors)
@@ -1655,6 +1657,7 @@ llama_model::~llama_model() {
     llama_draft_shape_forget_fork(this);   // what is kept by this address: the next model may get it
     if (load_thr.joinable()) { load_thr.join(); }
     llama_dsplit_mirror_free_fork(*this);
+    llama_dense_ram_free_fork(this);   // its readers stop before their file handles close
     for (int fd : exps_fds) {
 #ifdef _WIN32
         _close(fd);
@@ -2717,6 +2720,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             exps_file_locs[t] = { fd_of[w->idx], w->offs };
         }
     }
+
+    llama_dense_ram_fill_fork(*this);   // fork: the RAM pool reads the weights the loader left to it; before the rotations and the copies below, which read weights
 
     if (use_mmap_buffer && !async_load) {   // fork: an asynchronous load hands them over at the end of its thread
         for (size_t idx = 0; idx < ml.mappings.size(); idx++) {

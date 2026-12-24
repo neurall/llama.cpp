@@ -14618,6 +14618,63 @@ void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
     rp_repay(released, dec_buf, released);
 }
 
+// ---- The weights a model without experts keeps in RAM (llama-denseram-fork.h): one-slice tensors of the RAM pool, held for the model's life ----
+static std::vector<ggml_backend_buffer_t> g_dense_ram_bufs;   // the pool's pinned chunks
+static const llama_model * g_dense_ram_model = nullptr;
+static void * dense_ram_alloc(size_t bytes, void * ud) {
+    ggml_pheap_lent_fork(true);
+    ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer((ggml_backend_buffer_type_t) ud, bytes);
+    ggml_pheap_lent_fork(false);
+    if (!b) { return nullptr; }
+    ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);   // the scheduler uploads a host weight, not a host tensor
+    g_dense_ram_bufs.push_back(b);
+    return ggml_backend_buffer_get_base(b);
+}
+void llama_dense_ram_free_fork(const llama_model * model);   // declared where it is called (llama-model.cpp), no header edit
+void llama_dense_ram_free_fork(const llama_model * model) {
+    if (!model || g_dense_ram_model != model) { return; }
+    g_dense_ram_model = nullptr;
+    ggml_rampool_close_fork();
+    for (ggml_backend_buffer_t b : g_dense_ram_bufs) { ggml_backend_buffer_free(b); }
+    g_dense_ram_bufs.clear();
+}
+void llama_dense_ram_fill_fork(const llama_model & model);
+void llama_dense_ram_fill_fork(const llama_model & model) {
+    if (model.hparams.n_expert != 0) { return; }
+    std::vector<ggml_tensor *> ts;
+    size_t bytes = 0;
+    for (const auto & kv : model.tensors_by_name) {
+        ggml_tensor * t = kv.second;
+        int fd = -1; size_t off = 0;
+        if (!t || !t->data || t->view_src || !llama_loader_noaccess_fork(t->data)) { continue; }
+        if (!file_location(model, t, &fd, &off) || fd < 0) { throw std::runtime_error(std::string("dense weights in the RAM pool: no place in the file for ") + kv.first); }
+        ggml_rampool_add_fork(t, fd, off, 1, ggml_nbytes(t), 0, (int32_t) t->type);
+        ts.push_back(t); bytes += ggml_nbytes(t);
+    }
+    if (ts.empty()) { return; }
+    const int64_t t0 = ggml_time_us();
+    ggml_backend_buffer_type_t host = nullptr;
+    for (const auto & md : model.devices) { if (!host && ggml_backend_dev_is_gpu(md.dev)) { host = ggml_backend_dev_host_buffer_type(md.dev); } }
+    if (!host) { host = ggml_backend_cpu_buffer_type(); }   // a GPU that shares the RAM: plain RAM, no pin
+    g_dense_ram_model = &model;
+    // the loader checked that the whole model fits in RAM: every weight gets a block, none is ever evicted (the pool's extra block a chunk is why twice the bytes are allowed)
+    if (!ggml_rampool_open_fork(2 * bytes, dense_ram_alloc, [](const void *, int64_t, void *) { return 0.0; }, host, 8)) {
+        throw std::runtime_error("dense weights in the RAM pool: no memory for the pool");
+    }
+    ggml_rampool_fill_fork();
+    for (ggml_tensor * t : ts) {
+        const char * p = ggml_rampool_take_fork(t, 0);
+        ggml_backend_buffer_t in = nullptr;
+        for (ggml_backend_buffer_t b : g_dense_ram_bufs) {
+            const char * base = (const char *) ggml_backend_buffer_get_base(b);
+            if (p && p >= base && p + ggml_nbytes(t) <= base + ggml_backend_buffer_get_size(b)) { in = b; }
+        }
+        if (!in) { throw std::runtime_error(std::string("dense weights in the RAM pool: no block for ") + t->name); }
+        t->data = (void *) p; t->buffer = in;
+    }
+    LLAMA_LOG_WARN("dense-pool: %zu weights (%.2f GiB) in the RAM pool, read from the file in %.0f ms, no mapping\n", ts.size(), bytes / 1073741824.0, (ggml_time_us() - t0) / 1e3);
+}
+
 // ---- Layers of a model without experts that come and go in the pool (user 2026-12-23) ----
 // A movable layer runs on the card (its KV too) and its weights have a pinned copy in RAM all the time. In the pool: its tensors point at the pool's copy. Out: they
 // point at RAM, and the scheduler sends them once per prompt pass. Leaving copies nothing. The caller has synchronized the scheduler and builds a new graph after a change.
