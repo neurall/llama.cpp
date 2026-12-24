@@ -274,6 +274,7 @@ llama_model_kimi_linear::graph::graph(const llm_graph_params & params) :
 
     for (int il = 0; il < n_layer; ++il) {
         const auto & layer = model.layers[il];
+        res->t_layer_inp[il] = inpL;   // a draft's target features: the stream entering the layer
         ggml_tensor * inpSA = inpL;
 
         // Attention Norm

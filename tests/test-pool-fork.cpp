@@ -852,6 +852,18 @@ static void test_range_async() {
                 report("a draft whose setup failed is not probed", sv.find("if (ctx_dft && spec) {") != std::string::npos);
                 report("DeepSeek V4 hands its hidden state over as one row a token", slurp("../src/models/deepseek4.cpp").find("embeddings_nextn_masked ? flat_out : flat;") != std::string::npos);
                 report("the draft's weights leave before the prompt's passes are planned", le != std::string::npos && pl != std::string::npos && le < pl);
+                {   // a target whose graph records no layer input refuses a draft that reads them, before anything on the target changes (Kimi K3.1 + DSpark
+                    // ended the server at its start: GGML_ASSERT "layer input tensor for the draft")
+                    const std::string sp = slurp("../common/speculative.cpp");
+                    bool asked = true; int n_on = 0;
+                    for (size_t p = sp.find("llama_set_embeddings_layer_inp(ctx_tgt"); p != std::string::npos; p = sp.find("llama_set_embeddings_layer_inp(ctx_tgt", p + 1), n_on++) {
+                        const size_t cls = sp.rfind("\nstruct common_speculative_impl", p), ask = sp.rfind("llama_layer_inp_recorded_fork(ctx_tgt", p);
+                        asked = asked && cls != std::string::npos && ask != std::string::npos && ask > cls;
+                    }
+                    report("a draft that reads its target's layer inputs asks first whether the target's graph records them", asked && n_on > 0);
+                    report("the Kimi graphs record a layer's input on every path that builds whole layers", count(slurp("../src/models/kimi-k31.cpp"), "res->t_layer_inp[il] = ") == 2 &&
+                           count(slurp("../src/models/kimi-k3.cpp"), "res->t_layer_inp[il] = ") == 1 && count(slurp("../src/models/kimi-linear.cpp"), "res->t_layer_inp[il] = ") == 1);
+                }
                 {   // MiMo V2.6 Flash's MTP file of 36 tensors (blk.48-50 only) did not load: check_tensor_dims: tensor 'output_norm.weight' not found
                     const auto own = llama_mtp_head_reads_target_fork;
                     report("an MTP head file may leave out the embeddings, the output layer and the output norm", own("token_embd.weight") && own("output.weight") &&

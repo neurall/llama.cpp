@@ -481,6 +481,10 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
             ds_pin(ds_r[r].b);
         }
         for (int il = 0; il < n_layer; ++il) {
+            if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {   // a draft reads this layer's input (as qwen35moe.cpp)
+                res->t_layer_inp[il] = ds_join(x, 1, ds_backend(model.dev_layer(il)));
+                ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+            }
             const auto & layer = model.layers[il];
             std::vector<llama_layer> L;
             for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
@@ -655,6 +659,7 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
 
     for (int il = lm_lo; il < lm_hi && !ds_done; ++il) {
         const auto & layer = model.layers[il];
+        res->t_layer_inp[il] = inpL;   // a draft's target features: the raw stream entering the layer, before the checkpoint mix
 
         // the residual stream, banked on checkpoint layers and then restarted
         // from the attention output alone

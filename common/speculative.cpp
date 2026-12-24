@@ -22,6 +22,15 @@
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork
 bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
 llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);     // src/llama-context.cpp: the folded MTP layer's draft behind tok
+bool llama_layer_inp_recorded_fork(llama_context * ctx, const int32_t * ids, uint32_t n);   // src/llama-context.cpp (no header edit): does the target's graph record these layers' inputs
+// a draft that reads its target's layer inputs is refused when the target's graph records none: thrown before anything on the target changes, the server
+// goes on without the draft (it was a GGML_ASSERT in the target's first graph: Kimi K3.1 with its DSpark draft)
+static void spec_layer_inp_refuse_fork(llama_context * ctx_tgt, const char * draft) {
+    char arch[64] = "?";
+    llama_model_meta_val_str(llama_get_model(ctx_tgt), "general.architecture", arch, sizeof(arch));
+    throw std::runtime_error(string_format("the graph of the target's architecture '%s' does not record the layer inputs a %s draft reads (res->t_layer_inp in its file in src/models): serving without this draft",
+            arch, draft));
+}
 void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user);   // src/llama-context.cpp (no header edit): the target hands each pass's features to the draft
 bool llama_prompt_wants_draft_out_fork(const llama_context * ctx);   // src/llama-context.cpp (no header edit)
 void llama_draft_lend_ok_fork(bool on);   // src/llama-context.cpp (no header edit): a prompt may take the draft's part of the pool
@@ -616,6 +625,11 @@ struct common_speculative_impl_draft_eagle3 : public common_speculative_impl {
         n_embd_dec = llama_model_n_embd(model_dft);
         n_embd_enc = (int32_t) target_layer_ids_n * n_embd_tgt;
         n_layer_tgt = llama_model_n_layer(model_tgt);
+        {   // the layer of id n_layer_tgt is the target's last hidden state, read another way below
+            std::vector<int32_t> ids;
+            for (uint32_t k = 0; k < target_layer_ids_n; ++k) { if (target_layer_ids[k] < n_layer_tgt) { ids.push_back(target_layer_ids[k]); } }
+            if (!llama_layer_inp_recorded_fork(ctx_tgt, ids.data(), (uint32_t) ids.size())) { spec_layer_inp_refuse_fork(ctx_tgt, "EAGLE3"); }
+        }
 
         batch     = common_batch(ctx_dft);
         batch_enc = common_batch(ctx_dft);
@@ -1149,6 +1163,7 @@ protected:
         target_layer_ids   = llama_model_target_layer_ids  (model_dft);
         target_layer_ids_n = llama_model_target_layer_ids_n(model_dft);
         GGML_ASSERT(target_layer_ids_n > 0 && "DFlash model has no target_layer_ids");
+        if (!llama_layer_inp_recorded_fork(ctx_tgt, target_layer_ids, target_layer_ids_n)) { spec_layer_inp_refuse_fork(ctx_tgt, "DFlash or DSpark"); }
 
         n_embd_tgt    = llama_model_n_embd(model_tgt);
         n_embd_dec    = llama_model_n_embd(model_dft);

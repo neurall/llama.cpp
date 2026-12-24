@@ -4825,6 +4825,35 @@ void llama_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
     }
 }
 
+// fork: a draft reads the inputs of these layers of the target (DFlash, DSpark, EAGLE3): does the target's graph record them? About 40 of the builders in
+// src/models set res->t_layer_inp, the others leave it null, and the first graph with such a layer wanted ended the server (Kimi K3.1 with its DSpark
+// draft: GGML_ASSERT "layer input tensor for the draft" at the draft's start). Asked before anything on the target changes: one graph of a decode step is
+// built with the layers wanted and only its tensors are looked at (nothing is allocated); the draft's setup refuses on false. No list of architectures
+static bool g_layer_inp_probe_fork = false;
+bool llama_layer_inp_probing_fork() { return g_layer_inp_probe_fork; }   // llama-graph.cpp: a wanted layer without a tensor is the probe's answer, not an error
+LLAMA_API bool llama_layer_inp_recorded_fork(llama_context * ctx, const int32_t * ids, uint32_t n) {
+    ctx->synchronize();
+    const std::vector<bool> was  = ctx->get_cparams().embeddings_layer_inp;
+    const uint32_t        n_seqs = ctx->get_cparams().n_seq_max;
+    if (ctx->get_cparams().embeddings_layer_inp_dev || ctx->get_memory() == nullptr) {
+        return true;   // a reader is on already (its graphs were built), or a context without a decoder's memory: not asked
+    }
+    for (uint32_t k = 0; k < n; ++k) {
+        if (ids[k] < 0 || (size_t) ids[k] >= was.size()) { return false; }
+    }
+    for (uint32_t k = 0; k < n; ++k) { ctx->set_embeddings_layer_inp((uint32_t) ids[k], true); }
+    bool ok = false;
+    {
+        struct probing { probing() { g_layer_inp_probe_fork = true; } ~probing() { g_layer_inp_probe_fork = false; } } scope;
+        const auto mctx = ctx->get_memory()->init_full();
+        ok = mctx && ctx->graph_reserve(n_seqs, n_seqs, n_seqs, mctx.get(), true) != nullptr;
+    }
+    for (uint32_t k = 0; ok && k < n; ++k) { ok = ctx->get_gf_res_reserve()->get_layer_inp(ids[k]) != nullptr; }
+    // as before the question; set_embeddings_layer_inp leaves the reserve asked for, so no graph of the probe is run
+    for (uint32_t k = 0; k < n; ++k) { ctx->set_embeddings_layer_inp((uint32_t) ids[k], was[ids[k]]); }
+    return ok;
+}
+
 bool llama_context::set_embeddings_layer_inp_attn(bool value) {
     LLAMA_LOG_DEBUG("%s: value = %d\n", __func__, value);
 

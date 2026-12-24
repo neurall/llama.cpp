@@ -2275,6 +2275,10 @@ void llm_graph_result::set_outputs(const llm_graph_params & params) {
         const auto & embeddings_layer_inp = params.cparams.embeddings_layer_inp;
         for (size_t il = 0; il < embeddings_layer_inp.size() && !params.cparams.embeddings_layer_inp_dev; ++il) {
             if (embeddings_layer_inp[il]) {
+                bool llama_layer_inp_probing_fork();   // llama-context.cpp (no header edit)
+                if (t_layer_inp[il] == nullptr && llama_layer_inp_probing_fork()) {
+                    continue;   // the graph of llama_layer_inp_recorded_fork is only looked at: the draft that asked is refused, no pass runs with this layer wanted
+                }
                 GGML_ASSERT(t_layer_inp[il] != nullptr && "layer input tensor is null");
                 // fork: a ubatch longer than embeddings_layer_inp_last keeps only its last rows as the output, as a copy, so only those are copied
                 // out. The copy runs at the end of the graph, so the whole tensor still lives to the end: a model whose layer inputs are big takes

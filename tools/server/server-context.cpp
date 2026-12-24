@@ -2095,9 +2095,14 @@ private:
         if (spec) {
             SRV_TRC("%s", "speculative decoding context initialized\n");
         } else {
+            const bool had_draft = ctx_dft != nullptr;
             spec_init.reset();
             ctx_dft   = nullptr;
             model_dft = nullptr;
+            if (had_draft) {   // fork: a draft refused at its setup leaves the target as spec_drop_fork does: its area of the pool and its rows go back
+                void llama_draft_unload_fork(llama_context * ctx);   // src/llama-context.cpp
+                llama_draft_unload_fork(ctx_tgt);
+            }
         }
 
         if (!spec && params_base.speculative.has_synth()) {
