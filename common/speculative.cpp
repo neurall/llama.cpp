@@ -3,6 +3,7 @@
 #include "spec-depth-fork.h"
 #include "spec-nprev-fork.h"
 #include "spec-cum-fork.h"
+#include "spec-mtp-fork.h"   // common_spec_mtp_arch_runs_fork
 
 #include "common.h"
 #include "ggml.h"
@@ -3908,6 +3909,7 @@ std::vector<common_speculative_type> common_speculative_types_from_gguf(const st
 
     const std::string arch = gguf_get_val_str(gguf_ctx.get(), arch_id);
     if (arch != "dflash") {
+        if (!common_spec_mtp_arch_runs_fork(arch.c_str())) { return {}; }   // fork: MTP layers the engine cannot run are no draft (spec-mtp-fork.h)
         // fork: a gguf without <arch>.block_count (an mmproj beside the model: arch clip) has no MTP head; reading key -1 aborted the server at start
         const int64_t bc_id = gguf_find_key(gguf_ctx.get(), (arch + ".block_count").c_str());
         if (bc_id < 0 || gguf_get_kv_type(gguf_ctx.get(), bc_id) != GGUF_TYPE_UINT32) {

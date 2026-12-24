@@ -9,6 +9,9 @@ int main() {
     assert(!common_spec_mtp_drop_fork(true,  false, 1));   // Qwen3.8 / MiMo: own MTP layers: kept
     assert(!common_spec_mtp_drop_fork(true,  true,  0));   // a draft file runs as the MTP draft: kept
     assert(!common_spec_mtp_drop_fork(false, false, 0));   // MTP not asked: nothing to drop
+    assert(!common_spec_mtp_arch_runs_fork("hy_v4_flash"));   // Hy4-flash: the engine has no MTP graph for it: its MTP layers are no draft
+    assert( common_spec_mtp_arch_runs_fork("qwen35"));        // an architecture with its MTP graph
+    assert( common_spec_mtp_arch_runs_fork(nullptr));
     // draft room: W10 4060, NemoChonk Nano IQ2_M: fixed part 5.8 GiB, free 6.9 GiB, MTP head 3.3 GiB (2.9 of it experts): the ring got 216 MiB and the start aborted
     const double G = 1073741824.0;
     assert(common_spec_draft_room_fork(3.3 * G, 2.9 * G, 5.8 * G, 6.9 * G, 0.1 * G) == SPEC_DRAFT_EXPS_RAM);   // its experts stay in RAM

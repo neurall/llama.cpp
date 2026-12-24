@@ -3,6 +3,13 @@
 // any type left there gives the target rollback snapshots (n_rs_seq) on every token. Inkling 2 Mini IQ3_S, no MTP layers, --spec-type draft-mtp: the draft
 // context failed and the server served without it, but the target kept the snapshots: 16.0 o/s against 17.9 without the type (PC1, 2026-12-19)
 #include <cstdint>
+#include <cstring>
+
+// fork: an architecture whose MTP graph the engine cannot build yet offers no MTP draft, whatever its file holds. hy_v4_flash: the loader skips the MTP block's
+// tensors and the graph builder refuses the MTP graph. Its file still listed MTP layers, so automatic mode asked for the MTP draft: the draft context was made
+// three times, failed each time, and the server said "failed to create MTP context" at every start (Hy4-flash, 2026-12-24). Take the arch out here when its
+// MTP graph exists.
+inline bool common_spec_mtp_arch_runs_fork(const char * arch) { return !arch || std::strcmp(arch, "hy_v4_flash") != 0; }
 
 inline bool common_spec_mtp_drop_fork(bool mtp_asked, bool has_draft_file, int64_t n_layer_nextn) {
     return mtp_asked && !has_draft_file && n_layer_nextn <= 0;
