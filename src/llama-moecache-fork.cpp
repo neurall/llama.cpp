@@ -696,6 +696,7 @@ struct moe_cache {
     std::deque<layer_state>  shadows;
     std::deque<layer_state>  tensors;   // the weight tensors of a model without experts, one entry each, between the layers and the shadows in the entry index space; empty for a model with experts
     std::unordered_set<const ggml_tensor *> tensor_w;   // those tensors (llama_moe_cache_dense_is_movable_fork)
+    bool                     tensors_back = false;   // the answer after the last prompt got its tensors back already (tensors_for_call)
     std::map<std::pair<size_t, int>, size_t> shadow_of;   // (layer, link) -> index into shadows, SIZE_MAX: that card has no class of the layer's shape
     // a class WITHOUT home blocks on a card (alloc_group): the shape of another card's layers that no layer of this card has. A grid over the card's whole pool
     // (owner -4: another class's bytes until the ring claims them) and its own views, so a shadow of such a layer has blocks here too
@@ -3542,11 +3543,17 @@ static bool shipped_hot_counts(const std::string & path, const moe_cache * mc, s
     return !counts.empty();
 }
 
-// the pool's alloc for an entry: a free block of li's class becomes li's (the start's fill, a weight tensor's place). -1: the class has no free block
-static int32_t pool_alloc_free(moe_cache * mc, size_t li) {
+// the pool's alloc for an entry: a free block of li's class becomes li's (the start's fill, a weight tensor's place). -1: the class has no free block.
+// floor: only a block that starts at or behind this byte of its card's pool (what lies in front of it is for an answer's graph, the draft and the KV)
+static const moe_cache::alias_pool * slot_range(const moe_cache * mc, const layer_state & ls, int32_t slot, size_t & lo, size_t & hi);   // below
+static int32_t pool_alloc_free(moe_cache * mc, size_t li, size_t floor = 0) {
     double best;
     const int32_t s = pick_slot(mc, li, [](layer_state &, size_t, int32_t) { return -1.0; }, best).slot;
     if (s < 0) { return -1; }
+    if (floor > 0) {   // the pick is the class's highest free block: when it lies in front of the floor, every free block does
+        size_t lo = 0, hi = 0;
+        if (!slot_range(mc, csl(mc, li), s, lo, hi) || lo < floor) { return -1; }
+    }
     pool_take(mc, li, s);
     return s;
 }
@@ -14678,11 +14685,12 @@ static void * dense_ram_alloc(size_t bytes, void * ud) {
 // downgrade is evict_slot, which every taker of a region calls for whatever lies in it). Today for a weight tensor's entry; the experts' upload paths come
 // behind the same call one by one. The pool's alloc gives a free block of the entry's class, the held RAM pool element goes into it (a blocking copy), its
 // RAM block goes back to the RAM pool (one tier at a time), the tensor points at the block and graphs built before are built again.
-// False: the class has no free block, nothing moved
-static bool tier_up(moe_cache * mc, size_t li) {
+// False: the class has no free block (behind `floor`, a byte of the card's pool: pool_alloc_free), nothing moved
+static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     layer_state & ls = csl(mc, li);
     if (!ls.w || !ls.w_ram || ls.expert_slot[0] >= 0) { return false; }
-    const int32_t b = pool_alloc_free(mc, li);
+    const int32_t b = pool_alloc_free(mc, li, floor);
     if (b < 0) { return false; }
     pool_set(nullptr, &ls.w_c, ls.w_ram, slot_off(&ls.w_c, ls, b), ggml_nbytes(ls.w));
     ggml_rampool_drop_fork(ls.w, 0);
@@ -14755,6 +14763,7 @@ bool llama_moe_cache_dense_short_fork() {
     if (!g_cache) { return false; }
     if (g_dense_cpu_layers) { return true; }
     for (const auto & dc : g_dense_cards) { if (dc.n_cpu > 0 || dc.in < dc.l.size()) { return true; } }
+    for (const auto & ls : g_cache->tensors) { if (ls.expert_slot[0] < 0) { return true; } }   // entries: a card weight waits in the RAM pool
     return false;
 }
 
@@ -14907,8 +14916,40 @@ static size_t dense_layers_for_prompt(const moe_cache::alias_pool & ap, const de
 
 // Before a call is sized: a prompt runs with the layers calculated for it (--moe dense-layers=N: N a card), an answer with all that fit. True: the caller's graphs are void.
 bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_tokens, uint32_t ubatch);   // declared where it is called (llama-context.cpp), no header edit
+// The same question for a model whose card weights are entries (--moe dense-layers=entries). A prompt's graph takes the blocks it needs by itself: its lend evicts
+// what lies there (llama_moe_cache_alias_fork). An answer (a call under 64 tokens) gets back every tensor that fits behind its front, once after each prompt: the
+// prompt's lend ends, the KV is laid for the answer, then each tensor in the RAM pool goes up (tier_up), the last layers first
+static bool tensors_for_call(moe_cache * mc, ggml_backend_sched_t sched, uint32_t n_tokens) {
+    if (n_tokens >= 64) { mc->tensors_back = false; return false; }
+    if (mc->tensors_back) { return false; }
+    mc->tensors_back = true;
+    size_t n_ram = 0, n_up = 0, up_b = 0;
+    for (const auto & ls : mc->tensors) { n_ram += ls.pcls >= 0 && ls.expert_slot[0] < 0; }
+    if (n_ram == 0) { return false; }
+    if (sched) { ggml_backend_sched_synchronize(sched); }
+    const int64_t t0 = ggml_time_us();
+    const uint64_t moves0 = g_tensor_moves.load();
+    for (auto & ap : mc->alias) {
+        const dense_front f = dense_front_of(ap);
+        ap.want_b = ap.dec_need;   // the prompt's lend ends here: a token's graph borrows again
+        alias_release(mc);
+        if (ap.kv_h > 0) { kv_layout(mc, ap, f.rows, f.lend, f.cells, false, f.lend); }
+        for (size_t i = 0; i < mc->tensors.size(); ++i) {
+            const layer_state & ls = mc->tensors[i];
+            if (ls.pcls < 0 || mc->pool[ls.pcls].dev != ap.dev || ls.expert_slot[0] >= 0) { continue; }
+            if (tier_up(mc, mc->layers.size() + i, f.bytes)) { n_up++; up_b += ggml_nbytes(ls.w); }
+        }
+    }
+    ggml_rampool_graph_fork();   // no graph runs here and the copies were blocking: the tensors' RAM blocks go back to the RAM pool now
+    ggml_rampool_graph_fork();
+    LLAMA_LOG_WARN("dense-pool: an answer starts: %zu of %zu weight tensors in the RAM pool came back to their cards (%.0f MiB, %.1f ms)\n", n_up, n_ram, up_b / 1048576.0,
+            (ggml_time_us() - t0) / 1e3);
+    return g_tensor_moves.load() != moves0;
+}
+
 bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_tokens, uint32_t ubatch) {
     moe_cache * mc = g_cache;
+    if (mc && !mc->tensors.empty()) { return tensors_for_call(mc, sched, n_tokens); }
     if (!mc || g_dense_cards.empty()) { return false; }
     static const char * opt = moe_opt("dense-layers");
     const bool forced = opt && isdigit((unsigned char) opt[0]);
@@ -18115,7 +18156,7 @@ static void cs_unmap(moe_cache * mc, size_t lx, int32_t b) {
     if (e >= 0) { card_exit(sh, e, CX_SHADOW_UNMAP); sh.expert_slot[e] = -1; sh.slot_expert[b] = -1; ((int32_t *) sh.pub.host_table->data)[e] = sh.pub.n_slots; }
 }
 static void cs_evict(moe_cache * mc, size_t lx, int32_t b) {   // the expert entry lx (layer or shadow) holds in block b out
-    if (lx < mc->layers.size()) { evict_slot(mc, mc->layers[lx], b); } else { cs_unmap(mc, lx, b); }
+    if (lx < mc->layers.size() + mc->tensors.size()) { evict_slot(mc, csl(mc, lx), b); } else { cs_unmap(mc, lx, b); }
 }
 // the bytes of class pc's block b back from every other class's block over them (cache lock held): their experts out of their tables, free ones off their
 // lists (llama-poolalloc-fork.h poolx_take_bytes). Before a claim, a lend and the KV zone take the block. An upload still writing into such a block would land
