@@ -29,6 +29,7 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <regex>
 #include <memory>
 #include <deque>
 #include <filesystem>
@@ -765,6 +766,25 @@ static void test_range_async() {
             return body.substr(q, p - q);
         };
         const std::string mc = slurp("../src/llama-moecache-fork.cpp"), gb = slurp("../ggml/src/ggml-backend.cpp");
+        {   // callers of the pool may only alloc and free, the pool alone moves, evicts and writes its map (user 2026-12-24). The counts are what still works around that: they only go down, to 0
+            const std::string code = mc + slurp("../src/llama-poolalloc-fork.h");
+            struct { const char * what; const char * re; int most; } rule[] = {
+                { "a block's owner is written",               R"(owner\[[^\]]*\]+ *= [^=]|\.owner\.(assign|resize))", 20 },
+                { "a limit of the KV, a draft or the wall is written", R"(\b(ap|a|pool)\.(kv_start|kv_fixed|kv_h|draft_c|dec_need|floor_end|tail_end|vol_lo|tail_real|blocked) *= [^=])", 21 },
+                { "a block is taken",                         R"(^ +pool_take\()", 17 },
+                { "an entry is evicted",                      R"(\bevict_slot\()", 26 },
+                { "free room is worked out",                  R"(poolx_floor\(|tail_real|kvz_fixed_at\()", 108 },
+            };
+            for (const auto & r : rule) {
+                const std::regex re(r.re, std::regex::optimize);
+                int n = 0;
+                for (size_t at = 0, end; at < code.size(); at = end + 1) {
+                    end = std::min(code.find('\n', at), code.size());
+                    n += std::regex_search(code.begin() + (ptrdiff_t) at, code.begin() + (ptrdiff_t) end, re);
+                }
+                report(fmt("outside the pool's alloc and free: %s", r.what).c_str(), n == r.most, fmt("%d lines, the test expects %d: more is a new way around the pool, fewer: lower the number here", n, r.most));
+            }
+        }
         {   // what is kept by the address of a model or a context goes with it, the next one may get that address (2026-12-23: a freed probe model's reading order cost the model that runs its ring)
             std::string left, src = __FILE__;
             src = src.substr(0, src.rfind('/') + 1) + "../src";
