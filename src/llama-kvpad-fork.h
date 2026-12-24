@@ -44,6 +44,49 @@ static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuil
     return (uint64_t) m * 4 <= cur ? m : cur;
 }
 
+// The two measured numbers of that rule, from the passes of the target context in the order they end. A token's time is the time between the ends of two
+// consecutive one-token passes of one request with nothing else between them. The first one-token pass after anything else (a pass of more tokens, a new
+// request, the idle time before it) has no time: its sample is dropped, and a rebuild at it opens no window, because the time since the one-token pass
+// before it holds the whole prompt or the pause between two requests. The next rebuild of the request is measured instead (the cells read step as the
+// answer grows). The window is the one the context always used: the first 4 passes from a rebuild against 4 steady ones (passes at least 8 behind a
+// rebuild or a break, running mean), told once 32 passes followed the rebuild with no break.
+// Gemma 4 31B on two RTX 3090, a prompt of 12k tokens (2026-12-24): the graph is built again at the first answer token, and the window after it, timed from
+// the last one-token pass of the request before, read "building a decode graph again costs 28139.2 ms against 29.39 ms a token": the pad stayed at 1024.
+// LLAMA_GRAPH_WHY=1 on the same run: 2.0 to 4.3 ms a rebuild.
+// n_tokens: the tokens of the pass. end_us: when it ended. rebuilt: its graph was built again. other: something that is no answer token came since the
+// pass before (a new request, a pass of a prompt call). True once, with both numbers, at the first valid window; nothing is measured after it.
+struct llama_kv_pad_sampler_fork {
+    double  tok_us = 0.0, win_us = 0.0;
+    int     n_since = 1 << 30;   // passes since the last rebuild or break
+    bool    win_open = false, done = false;
+    int64_t prev_end = 0;        // the end of the one-token pass before this one; 0: something else came between
+    bool pass(uint32_t n_tokens, int64_t end_us, bool rebuilt, bool other, double & rebuild_us, double & token_us) {
+        if (done) { return false; }
+        if (n_tokens != 1 || other) { prev_end = 0; win_open = false; }
+        if (n_tokens != 1) { return false; }
+        const bool   timed = prev_end > 0;
+        const double t     = (double) (end_us - prev_end);
+        prev_end = end_us;
+        if (rebuilt || !timed) { n_since = 0; win_us = 0.0; win_open = rebuilt && timed; }   // the passes after a break are no steady ones either
+        if (timed) {
+            if (n_since < 4) {
+                win_us += t;
+            } else if (n_since >= 8) {
+                tok_us = tok_us > 0.0 ? 0.9 * tok_us + 0.1 * t : t;
+            }
+        }
+        if (win_open && n_since == 32) {
+            win_open = false;
+            done     = true;
+            rebuild_us = std::max(0.0, win_us - 4.0 * tok_us);
+            token_us   = tok_us;
+            return true;
+        }
+        if (n_since < (1 << 30)) { n_since++; }
+        return false;
+    }
+};
+
 // The cells a one-token pass reads. `base`: the count of every other pass (the cells in use rounded up to 256, at most the cache's size). `backed`: the cells
 // whose rows are the cache's and finite on every card (the zone's horizon; everything for a cache laid out whole). Never below `base`: when the zone backs
 // fewer, the pass that needs them grows it as before.

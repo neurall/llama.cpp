@@ -2,6 +2,7 @@
 #include "llama-kvpad-fork.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -322,6 +323,60 @@ int main() {
         const auto cost = [&](double x) { return F / x + a * x; };
         CHECK(cost((double) b) <= cost(b * 2.0) && cost((double) b) <= cost(b / 2.0));
     }
-    printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias\n");
+    {   // the decode pad's samples. Gemma 4 31B on two RTX 3090 (2026-12-24): 31 prompt passes of 512 tokens over 9 s, then an answer token every 29 ms. The
+        // graph is built again at the first answer token (2.3 ms slower: no valid window, the time before it is the prompt) and at answer token 588 (the 4
+        // passes from it together 2.3 ms slower): that window is measured
+        struct pass_t { uint32_t n; int64_t end; bool rebuilt, other; };
+        std::vector<pass_t> seq;
+        int64_t t = 1000000;   // the request starts here
+        for (int i = 0; i < 31; ++i) { t += 9000000 / 31; seq.push_back({512, t, i == 0, true}); }
+        for (int i = 0; i < 700; ++i) {
+            t += 29000 + (i == 0 ? 2300 : i == 588 ? 1500 : i == 589 ? 800 : 0);
+            seq.push_back({1, t, i == 0 || i == 588, false});
+        }
+        llama_kv_pad_sampler_fork s;
+        double reb = 0.0, tok = 0.0;
+        int n_told = 0, told_at = -1;
+        for (size_t i = 0; i < seq.size(); ++i) { if (s.pass(seq[i].n, seq[i].end, seq[i].rebuilt, seq[i].other, reb, tok)) { n_told++; told_at = (int) i - 31; } }
+        CHECK(n_told == 1 && told_at == 588 + 32);
+        CHECK(std::fabs(reb - 2300.0) < 1.0 && std::fabs(tok - 29000.0) < 1.0);
+        CHECK(llama_kv_decode_pad_cost_fork(reb, tok, 0.107) == 256);            // 9.0 us a token at 256 against 4.5 + 13.7 at 512
+        CHECK(llama_kv_decode_pad_next_fork(1024, reb, tok, 0.107) == 256);
+        // the rule before, on the same passes: one-token passes only, each timed from the one-token pass before it, the first one from the request's start
+        // (the context's g_st_m[0]). Its first window holds the prompt: seconds for a rebuild, and the pad stays at 1024 as in the log
+        {
+            double tok_us = 0.0, win_us = 0.0, old_reb = -1.0;
+            int n_since = 1 << 30;
+            bool win_open = false, decided = false;
+            int64_t prev_end = 1000000;
+            for (const pass_t & p : seq) {
+                if (p.n != 1) { continue; }
+                const double t_call = (double) (p.end - prev_end);
+                prev_end = p.end;
+                if (p.rebuilt) { n_since = 0; win_us = 0.0; win_open = !decided; }
+                if (n_since < 4) { win_us += t_call; } else if (n_since >= 8) { tok_us = tok_us > 0.0 ? 0.9 * tok_us + 0.1 * t_call : t_call; }
+                if (win_open && n_since == 32) { win_open = false; decided = true; old_reb = std::max(0.0, win_us - 4.0 * tok_us); }
+                if (n_since < (1 << 30)) { n_since++; }
+            }
+            CHECK(old_reb > 9.0e6 && old_reb < 9.1e6 && std::fabs(tok_us - 29000.0) < 1.0);
+            CHECK(llama_kv_decode_pad_next_fork(1024, old_reb, tok_us, 0.107) == 1024);
+        }
+        // a second request after 60 s idle whose prompt is in the cache: its first pass is a one-token pass with the graph built again. No sample from the
+        // gap, neither a window nor a token's time; the rebuild 300 tokens later is the one measured
+        llama_kv_pad_sampler_fork s2;
+        n_told = 0;
+        for (int i = 0; i < 31 + 20; ++i) { n_told += s2.pass(seq[i].n, seq[i].end, seq[i].rebuilt, seq[i].other, reb, tok); }   // request 1: 20 answer tokens
+        t = seq[31 + 19].end + 60000000;
+        for (int i = 0; i < 300; ++i) { t += 29000 + (i == 0 ? 2300 : 0); n_told += s2.pass(1, t, i == 0, i == 0, reb, tok); }
+        CHECK(n_told == 0 && std::fabs(s2.tok_us - 29000.0) < 1.0);
+        for (int i = 0; i < 33; ++i) { t += 29000 + (i == 0 ? 2300 : 0); n_told += s2.pass(1, t, i == 0, false, reb, tok); }
+        CHECK(n_told == 1 && std::fabs(reb - 2300.0) < 1.0 && std::fabs(tok - 29000.0) < 1.0);
+        // a pass of more tokens inside the window (a draft's verify call) voids it
+        llama_kv_pad_sampler_fork s3;
+        n_told = 0; t = 1000000;
+        for (int i = 0; i < 80; ++i) { t += 29000; n_told += s3.pass(i == 50 ? 2 : 1, t, i == 40, false, reb, tok); }
+        CHECK(n_told == 0);
+    }
+    printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
     return 0;
 }

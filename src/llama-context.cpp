@@ -170,6 +170,7 @@ static std::atomic<double>  g_cut_ms{0.0};
 // request began, not the last mark's rate (that one is a single micro-batch or layer: Qwen4 128k passes showed 1058 i/s at the cut with 9152 tokens done in 30 s)
 static std::atomic<int64_t> g_cut_base{0}, g_cut_call_all{0}, g_cut_total{0};
 static std::atomic<bool>    g_cut_abort{false};
+static std::atomic<uint32_t> g_req_seq_fork{0};   // the requests begun so far (llama_cut_request_fork): the decode pad's sampler drops the time across a request's start
 static std::atomic<bool>    g_req_new_fork{false};   // a request began (llama_cut_request_fork, every request): its first prompt call repays an open RAM pool loan   // set at the cut: the call stops at its next micro-batch end or layer boundary, the server stays up (one load, n modes)   // the last mark's token time (a micro-batch or a layer-major layer); the timer's cut line reports it   // the timer thread reads them
 // the cut at exactly S s: a timer thread, because one micro-batch can outlast S (K3.1 in stock placement, 512 tokens in 191 s: a check between micro-batches cut
 // at 191 s, user 2026-12-05 "why it didnt cut after 30s"); with no token time by then the line gives a bound: slower than S over the tokens done
@@ -212,7 +213,7 @@ static void llama_cut_timer_fork() {
         }).detach();
     });
 }
-void llama_cut_request_fork() { g_req_new_fork = true; if (g_cut_get() > 0.0) { g_cut_abort = false; g_cut_ms = 0.0; g_cut_base = 0; g_cut_call_all = 0; g_cut_total = 0; g_cut_nm = 0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
+void llama_cut_request_fork() { g_req_new_fork = true; g_req_seq_fork++; if (g_cut_get() > 0.0) { g_cut_abort = false; g_cut_ms = 0.0; g_cut_base = 0; g_cut_call_all = 0; g_cut_total = 0; g_cut_nm = 0; g_cut_t0 = ggml_time_us(); llama_cut_timer_fork(); } }   // a request starts: the cut's clock (llama_moe_request_begin_fork)
 static void llama_cut_mark_fork(int64_t n_done, int64_t n_all, double ms_tok) {
     if (g_cut_get() <= 0.0 || g_cut_t0 == 0) { return; }
     const int64_t now = ggml_time_us();
@@ -6913,7 +6914,39 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
     // weighed against 4 steady ones (passes at least 8 behind any rebuild, running mean) once 32 passes followed it. Decided once per process: the first
     // passes of a request are slow anyway (the cache refills, the thread search alternates), a later sample would only move the pad and build again.
     static const bool decode_pad_on = !getenv("LLAMA_KV_DECODE_PAD") || atoi(getenv("LLAMA_KV_DECODE_PAD")) != 0;   // =0: every pass rounds up to 256 (the A/B switch)
-    if (decode_pad_on && ubatch.n_tokens == 1 && !cparams.ctx_other) {
+    // --moe pad-samples=0 (default 1): the sampling and the layer count as they were. The window after a rebuild was timed from the end of the one-token
+    // pass before it, whenever that was. The graph is built again at the first answer token of a request, so the first window held the prompt passes or the
+    // pause between two requests, and the one decision of the process was taken from it. Gemma 4 31B on two RTX 3090, a prompt of 12k tokens (2026-12-24):
+    // "building a decode graph again costs 28139.2 ms against 29.39 ms a token, a cell 0.000 us", where LLAMA_GRAPH_WHY=1 gave 2.0 to 4.3 ms a rebuild. Now
+    // llama_kv_pad_sampler_fork (llama-kvpad-fork.h) sees every pass of the target and times a token only between two consecutive one-token passes of one
+    // request: a request's start is the server's slot launch (llama_cut_request_fork), a prompt call's pass is g_decode_pass. The decision is taken at the
+    // first valid window, once per process as before. The cell's cost counted the recurrent layers, which read no cells (Qwen3.8 27B: 48 of its 64 layers).
+    static const bool pad_samples = [] { const char * e = llama_moe_get_opt("pad-samples"); return !(e && atoi(e) == 0); }();
+    if (decode_pad_on && pad_samples && !cparams.ctx_other) {
+        static llama_kv_pad_sampler_fork smp;
+        static uint32_t req_seen = 0;
+        const uint32_t req = g_req_seq_fork.load();
+        const bool other = g_decode_pass || req != req_seen;
+        req_seen = req;
+        double reb_us = 0.0, tok_us = 0.0;
+        if (smp.pass(ubatch.n_tokens, ggml_time_us(), graph_rebuilt, other, reb_us, tok_us)) {
+            bool llama_dsplit_att_kv_fork(kvx_att_pts & out);   // llama-dsplit-fork.cpp (no header edit)
+            double cell_us = 0.0;
+            kvx_att_pts att;
+            if (llama_dsplit_att_kv_fork(att) && att.n >= 2 && att.C[att.n - 1] > att.C[0]) {
+                const int ty = kv_type_k == GGML_TYPE_Q8_0 ? 1 : 0;
+                const double per_layer = (att.dec[ty][att.n - 1] - att.dec[ty][0]) / (att.C[att.n - 1] - att.C[0]);
+                int n_full = 0;
+                for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { n_full += model.hparams.is_swa(il) || model.hparams.is_recr(il) ? 0 : 1; }
+                cell_us = std::max(0.0, per_layer) * n_full;
+            }
+            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us);
+            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us: decode passes read the cells in use rounded up to %u%s\n",
+                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad, pad == was ? "" : " (1024 until now)");
+            if (pad != was) { llama_kv_decode_pad_set_fork(pad); }
+        }
+    }
+    if (decode_pad_on && !pad_samples && ubatch.n_tokens == 1 && !cparams.ctx_other) {
         static double tok_us = 0.0, win_us = 0.0;
         static int    n_since = 1 << 30;   // passes since the last rebuild
         static bool   win_open = false, decided = false;
