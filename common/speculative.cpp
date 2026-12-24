@@ -23,7 +23,7 @@
 bool        llama_mtp_fold_on_fork(const llama_model * model);                                         // src/models/qwen4exp.cpp (no header edit): --moe mtp-fold=1
 llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);     // src/llama-context.cpp: the folded MTP layer's draft behind tok
 void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user);   // src/llama-context.cpp (no header edit): the target hands each pass's features to the draft
-bool llama_prompt_passes_overlap_fork(const llama_context * ctx);   // src/llama-context.cpp (no header edit)
+bool llama_prompt_wants_draft_out_fork(const llama_context * ctx);   // src/llama-context.cpp (no header edit)
 void llama_draft_lend_ok_fork(bool on);   // src/llama-context.cpp (no header edit): a prompt may take the draft's part of the pool
 void llama_draft_area_shrink_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit): the draft's area back to its decode calls
 ggml_backend_dev_t llama_model_layer_dev_fork(const llama_model * model, int32_t il);   // src/llama-model.cpp (no header edit): the card of a layer
@@ -1161,7 +1161,7 @@ protected:
             // fork, --moe draft-prompt-rows=N (user 2026-11-26): a draft without the DSV4 window keeps only the last N prompt rows too (no draft work while the prompt runs)
             const char * o = llama_moe_get_opt("draft-prompt-rows");
             n_keep = spec_dft_keep_rows_fork(ring, llama_model_n_swa(model_dft), llama_model_n_layer(model_dft), llama_model_n_layer_swa(model_dft),
-                    llama_prompt_passes_overlap_fork(ctx_tgt), o ? std::atoi(o) : 0);
+                    llama_prompt_wants_draft_out_fork(ctx_tgt), o ? std::atoi(o) : 0);
             kept.assign(n_seq, {});
             answering.assign(n_seq, 0);
             answer_pos0.assign(n_seq, 0);

@@ -4920,8 +4920,10 @@ struct layer_inp_leaf_set_fork { ggml_context * ctx = nullptr; ggml_tensor * t[G
 static std::vector<layer_inp_leaf_set_fork> g_layer_inp_leaf_sets_fork;
 static uint64_t g_layer_inp_leaf_epoch_fork = 0;   // moves when the sets are freed (a freed set's address may come back)
 
-LLAMA_API bool llama_prompt_passes_overlap_fork(const llama_context * ctx);   // declared where it is called (common/speculative.cpp), no header edit
-LLAMA_API bool llama_prompt_passes_overlap_fork(const llama_context * ctx) { return ctx->get_cparams().pipeline_parallel; }
+// does a prompt gain when the draft sits it out? Its passes overlap (the pipeline), or its weights do not all fit the cards: the draft's room makes longer passes
+bool llama_moe_cache_dense_short_fork();   // src/llama-moecache-fork.cpp (no header edit)
+LLAMA_API bool llama_prompt_wants_draft_out_fork(const llama_context * ctx);   // declared where it is called (common/speculative.cpp), no header edit
+LLAMA_API bool llama_prompt_wants_draft_out_fork(const llama_context * ctx) { return ctx->get_cparams().pipeline_parallel || (ctx->get_cparams().moe_cache && llama_moe_cache_dense_short_fork()); }
 LLAMA_API void llama_layer_inp_per_pass_fork(llama_context * ctx, void (*cb)(void *, const llama_pos *, llama_seq_id, int32_t), void * user) {
     g_layer_inp_pass_fork = { cb ? ctx : nullptr, cb, user };
 }

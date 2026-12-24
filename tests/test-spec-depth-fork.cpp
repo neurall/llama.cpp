@@ -197,8 +197,8 @@ int main() {
     }
     {   // the draft's cache before rows at `first`: the warm-up's 2-token call after its 1-token call (cache at 0, rows from 0) drops from 0, where the
         // pass-by-pass feed dropped nothing and the batch was refused; a continuation drops nothing; a gap empties the sequence; an empty cache: nothing
-        CHECK(spec_dft_keep_rows_fork(false, 2048, 5, 5, true, 0) == 2048);    // Muse Glimmer on two cards: every layer looks back 2048 tokens
-        CHECK(spec_dft_keep_rows_fork(false, 2048, 5, 5, false, 0) == 0);      // on one card no pass waits for the draft: every row, as before
+        CHECK(spec_dft_keep_rows_fork(false, 2048, 5, 5, true, 0) == 2048);    // Muse Glimmer on two cards, or on one it does not fit: every layer looks back 2048 tokens
+        CHECK(spec_dft_keep_rows_fork(false, 2048, 5, 5, false, 0) == 0);      // on one card it fits no pass waits for the draft: every row, as before
         CHECK(spec_dft_keep_rows_fork(false, 2048, 5, 4, true, 0) == 0);       // one layer reads the whole context: every row
         CHECK(spec_dft_keep_rows_fork(false, 0, 5, 0, true, 0) == 0);          // no window
         CHECK(spec_dft_keep_rows_fork(true, 1024, 3, 3, false, 512) == 1024);   // the DSV4 ring keeps its own window

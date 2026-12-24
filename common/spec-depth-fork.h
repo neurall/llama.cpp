@@ -653,12 +653,13 @@ struct spec_window_fork {
 // How many of a prompt's last rows a DFlash / DSpark draft can ever see: its window when every one of its layers has one, 0 (every row) otherwise. A prompt then runs
 // no draft and the draft reads only these rows when the answer starts. Muse Glimmer's draft (5 layers, all with a window of 2048) read every row after every pass:
 // each pass waited for the one before, so two cards took turns (12.7k prompt: 1344 tokens/s against 2435 without the draft, 2026-12-23).
-// overlap: the target's prompt passes overlap (the pipeline). On one card they do not: reading every row cost 30 ms a pass, sitting the prompt out cost 0.68 s in request 1
+// out: the prompt gains from it. Its passes overlap (the pipeline), or the target's weights do not all fit its card: the draft's 1.8 GB then cut a pass of 4096 tokens to 384
+// (simulated 8 GB card, 12.7k prompt, 2026-12-23). A target that fits one card gains nothing: reading every row cost 30 ms a pass, sitting the prompt out 0.68 s in request 1
 // and 0.31 s in request 2 (the draft leaves, comes back and reads its window: 1309 tokens/s against 1440, rows 55470 and 55441, 2026-12-23).
 // forced: --moe draft-prompt-rows=N, for a draft without the DSV4 ring.
-static inline int32_t spec_dft_keep_rows_fork(bool ring, int32_t n_swa, int32_t n_layer, int32_t n_layer_swa, bool overlap, int32_t forced) {
+static inline int32_t spec_dft_keep_rows_fork(bool ring, int32_t n_swa, int32_t n_layer, int32_t n_layer_swa, bool out, int32_t forced) {
     if (!ring && forced > 0) { return forced; }
-    return ring || (overlap && n_swa > 1 && n_layer > 0 && n_layer_swa == n_layer) ? n_swa : 0;
+    return ring || (out && n_swa > 1 && n_layer > 0 && n_layer_swa == n_layer) ? n_swa : 0;
 }
 
 // What a draft's K/V cache drops before rows of the target enter it at position `first` (an embeddings batch continues a sequence only at its last

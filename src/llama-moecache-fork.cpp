@@ -14614,6 +14614,16 @@ struct dense_layer {
 };
 struct dense_card { ggml_backend_dev_t dev = nullptr; std::vector<dense_layer> l; std::vector<size_t> bytes; size_t in = 0; bool refused = false; size_t cpu_b = 0; int32_t n_cpu = 0; };   // cpu_b, n_cpu: the CPU's layers, sent to this card at every prompt pass
 static std::vector<dense_card> g_dense_cards;
+static bool g_dense_cpu_layers = false;   // the model of this pool has layers on the CPU (set when the pool is made, dense_pool_start)
+
+// a dense model whose layers do not all fit the cards: some are the CPU's, or some of a card's wait in RAM now (a draft then sits the prompt out: llama_prompt_wants_draft_out_fork)
+bool llama_moe_cache_dense_short_fork();   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_dense_short_fork() {
+    if (!g_cache) { return false; }
+    if (g_dense_cpu_layers) { return true; }
+    for (const auto & dc : g_dense_cards) { if (dc.n_cpu > 0 || dc.in < dc.l.size()) { return true; } }
+    return false;
+}
 
 bool llama_moe_cache_dense_is_movable_fork(const ggml_tensor * t);   // declared where it is called (llama-context.cpp), no header edit
 bool llama_moe_cache_dense_is_movable_fork(const ggml_tensor * t) {
@@ -14924,6 +14934,8 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     mc->profile = section;
     mc->ssd_lb.reset(new std::atomic<uint64_t>[1]());
     g_cache = mc;
+    g_dense_cpu_layers = false;
+    for (int il = 0; il < (int) model.hparams.n_layer_all && !g_dense_cpu_layers; ++il) { g_dense_cpu_layers = !ggml_backend_dev_is_gpu(model.dev_layer(il)); }
     dense_cards_find(model);
     if (g_moe_pool_ready_fork) { g_moe_pool_ready_fork(); }   // a draft takes its area
     g_init_done = true;
@@ -25761,6 +25773,7 @@ void llama_moe_cache_free_fork() {
     if (!mc) {
         return;
     }
+    g_dense_cpu_layers = false;   // it describes the model of this pool
     if (g_topic.on > 0) { topic_store_pending(mc); }   // the last request's map (hot maps per topic)
     exptok_save();   // --moe expids: the tokens of the last request
     for (const auto & ap : mc->alias) {   // end of run: the whole pool map of every card (what each byte range of the pool holds when the run ends), always logged, once
