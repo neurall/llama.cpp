@@ -2420,6 +2420,31 @@ static void test_shadow_drop() {
     }
 }
 
+// an entry's index and its block owner code (poolx_entry_*): layers, then the weight tensors of a model without experts, then the stream shadows
+static int test_entry_index() {
+    int bad = 0;
+    auto check = [&](bool ok, const char * what) { if (!ok) { fprintf(stderr, "FAIL entry index: %s\n", what); bad++; } };
+    const size_t L = 40, T = 300;
+    for (size_t li : { (size_t) 0, (size_t) 39, (size_t) 40, (size_t) 339, (size_t) 340, (size_t) 347 }) {   // a layer, a tensor and a shadow at each edge
+        const int32_t o = poolx_entry_owner(L, T, li);
+        check(poolx_entry_li(L, T, o) == (int64_t) li, "owner -> li -> owner comes back");
+        check(poolx_entry_kind(L, T, li) == (li < 40 ? 0 : li < 340 ? 1 : 2), "the kind is the range");
+        check((li < 340) == (o == (int32_t) li) && (li < 340 || o == POOLX_SHADOW0 - (int32_t) (li - 340)), "a layer's or a tensor's owner is its index, shadow k's is POOLX_SHADOW0 - k");
+    }
+    for (size_t li : { (size_t) 0, (size_t) 1, (size_t) 39, (size_t) 40, (size_t) 41, (size_t) 55 }) {   // no tensors: the rules before the tensors' range
+        const int32_t old_o = li < L ? (int32_t) li : POOLX_SHADOW0 - (int32_t) (li - L);
+        check(poolx_entry_owner(L, 0, li) == old_o, "no tensors: the owner code as before");
+        check(poolx_entry_li(L, 0, old_o) == (int64_t) li, "no tensors: the index as before");
+        check(poolx_entry_kind(L, 0, li) == (li < L ? 0 : 2), "no tensors: a layer or a shadow");
+    }
+    check(poolx_entry_li(L, 0, 55) == 55 && poolx_entry_li(0, 0, 3) == 3, "an owner that is not negative is its own index, whatever the counts");
+    for (int32_t o : { -1, -2, -3, -4, POOLX_ROOM, POOLX_DENSE }) { check(poolx_entry_li(L, T, o) == -1 && poolx_entry_li(L, 0, o) == -1, "free and the tags are no entry's"); }
+    for (size_t k : { (size_t) 0, (size_t) 1, (size_t) 9 }) {
+        check(poolx_entry_owner(L, 0, L + k) == poolx_entry_owner(L, T, L + T + k) && poolx_entry_owner(0, T, T + k) == POOLX_SHADOW0 - (int32_t) k, "a shadow's owner code does not depend on the number of tensors");
+    }
+    return bad;
+}
+
 // a sliding-window ring grows with the zone's horizon and stops at its own size (Ergo: 16896 cells of 102400 B, 1.65 GiB from the first token before 2026-12-04)
 static int test_ring_grows() {
     int bad = 0;
@@ -2828,6 +2853,7 @@ int main(int argc, char ** argv) {
     test_bounds_one_record();
     test_gate_view();
     n_failed += test_ring_grows();
+    n_failed += test_entry_index();
     {   // layers of a model without experts at the pool's end: 3 of 5 MiB in a pool of 32 MiB, blocks of 2 MiB
         const std::vector<size_t> l(3, (size_t) 5 << 20);
         const size_t M = (size_t) 1 << 20;

@@ -28,6 +28,11 @@ static inline size_t poolx_up(size_t x, size_t a) { return (x + a - 1) / a * a; 
 static constexpr int32_t POOLX_ROOM    = -5;   // CUDA's room: a tail-area block whose memory CUDA holds (unmapped), never a cache, ring, lend or KV block
 static constexpr int32_t POOLX_DENSE   = -6;   // --moe lm-dense-stream: bytes of the card's dense weights (llama-lmdense-fork.h), or a layer of a model without experts (dense_layers_fit); never a cache, ring, lend or KV block
 static constexpr int32_t POOLX_SHADOW0 = -7;   // the first stream shadow's tag; shadow k owns its blocks as POOLX_SHADOW0 - k
+// The entry index space (li) of a cache: [0, L) the expert layers, [L, L + T) the weight tensors of a model without experts, [L + T, ...) the stream shadows.
+// A layer's or a tensor's owner code is its li, shadow k's is POOLX_SHADOW0 - k whatever L and T are; back: -1 for an owner that is no entry's (free and the tags)
+static inline int32_t poolx_entry_owner(size_t n_layers, size_t n_tensors, size_t li) { return li < n_layers + n_tensors ? (int32_t) li : POOLX_SHADOW0 - (int32_t) (li - n_layers - n_tensors); }
+static inline int64_t poolx_entry_li(size_t n_layers, size_t n_tensors, int32_t owner) { return owner >= 0 ? (int64_t) owner : owner <= POOLX_SHADOW0 ? (int64_t) (n_layers + n_tensors) + (POOLX_SHADOW0 - owner) : -1; }
+static inline int poolx_entry_kind(size_t n_layers, size_t n_tensors, size_t li) { return li < n_layers ? 0 : li < n_layers + n_tensors ? 1 : 2; }   // 0 layer, 1 tensor, 2 shadow
 
 // ---- block sizing ----------------------------------------------------------------------------------------------------------------------------
 // One slice of an expert: one of its layer's expert tensors, whatever its role (the cache stores bytes, user 2026-12-04: "universal buffers of various

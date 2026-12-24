@@ -687,6 +687,7 @@ struct moe_cache {
     // blocks of a class of the layer's shape in that card's pool (owner POOLX_SHADOW0 - index), its own table on that card, the views of a layer of that class there. Its blocks
     // and entries live one pass (cs_shadow_drop). cs_order entries from layers.size() on are shadows; cs_rng: the expert ids [lo, hi) each entry computes in the pass
     std::deque<layer_state>  shadows;
+    std::deque<layer_state>  tensors;   // the weight tensors of a model without experts, one entry each, between the layers and the shadows in the entry index space; empty for a model with experts
     std::map<std::pair<size_t, int>, size_t> shadow_of;   // (layer, link) -> index into shadows, SIZE_MAX: that card has no class of the layer's shape
     // a class WITHOUT home blocks on a card (alloc_group): the shape of another card's layers that no layer of this card has. A grid over the card's whole pool
     // (owner -4: another class's bytes until the ring claims them) and its own views, so a shadow of such a layer has blocks here too
@@ -911,10 +912,13 @@ struct moe_cache {
     std::vector<ggml_backend_buffer_t> pbufs;
 };
 
-// cstream entries: index li < layers.size() is a layer, the rest are shadows (moe_cache::shadows); a block's owner code for an entry and back (-1: not an entry's)
-static layer_state & csl(moe_cache * mc, size_t li) { return li < mc->layers.size() ? mc->layers[li] : mc->shadows[li - mc->layers.size()]; }
-static int32_t cs_owner(const moe_cache * mc, size_t li) { return li < mc->layers.size() ? (int32_t) li : POOLX_SHADOW0 - (int32_t) (li - mc->layers.size()); }
-static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return o >= 0 ? (int64_t) o : o <= POOLX_SHADOW0 ? (int64_t) mc->layers.size() + (POOLX_SHADOW0 - o) : -1; }
+// cstream entries: index li < layers.size() is a layer, then the weight tensors (moe_cache::tensors), the rest are shadows (moe_cache::shadows); a block's owner code for an entry and back (-1: not an entry's): poolx_entry_* in llama-poolalloc-fork.h
+static layer_state & csl(moe_cache * mc, size_t li) {
+    const size_t nl = mc->layers.size(), nt = mc->tensors.size();
+    switch (poolx_entry_kind(nl, nt, li)) { case 0: return mc->layers[li]; case 1: return mc->tensors[li - nl]; default: return mc->shadows[li - nl - nt]; }
+}
+static int32_t cs_owner(const moe_cache * mc, size_t li) { return poolx_entry_owner(mc->layers.size(), mc->tensors.size(), li); }
+static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return poolx_entry_li(mc->layers.size(), mc->tensors.size(), o); }
 
 // A gate or up half of a fused gate_up the cache took as views with no host bytes (gate_up_split_layer, user 2026-11-30: no mmap reads, no pinned copy):
 // its expert e is the file's bytes at off + e*stride, nb[2] bytes long. The loader's map knows only the fused tensor.
@@ -2901,9 +2905,9 @@ slot_pick pick_slot(moe_cache * mc, size_t li, Rank rank, double & best) {
     slot_pick p;
     if (ls.pcls >= 0) {
         const poolx_pick pk = poolx_pick_slot(mc->pool[ls.pcls], mc->pool[ls.pcls].n_active(),
-                [&](int32_t o, int32_t b) { return mc->layers[o].slot_in_flight[b] || mc->layers[o].is_stream[b]; },
-                [&](int32_t o, int32_t b) { return mc->layers[o].slot_expert[b]; },
-                [&](int32_t o, int32_t e) { return rank(mc->layers[o], (size_t) o, e); }, best);
+                [&](int32_t o, int32_t b) { return csl(mc, (size_t) o).slot_in_flight[b] || csl(mc, (size_t) o).is_stream[b]; },
+                [&](int32_t o, int32_t b) { return csl(mc, (size_t) o).slot_expert[b]; },
+                [&](int32_t o, int32_t e) { return rank(csl(mc, (size_t) o), (size_t) o, e); }, best);
         p.slot = pk.slot; p.owner = pk.owner;   // rules and their reasons: llama-poolalloc-fork.h
         return p;
     }
@@ -2939,7 +2943,7 @@ void pool_take(moe_cache * mc, size_t li, int32_t b) {   // li: a layer, or a cs
             ps.free.erase(std::next(it).base());
         }
     } else {
-        mc->layers[o].n_own--;
+        csl(mc, (size_t) o).n_own--;
     }
     ps.owner[b] = cs_owner(mc, li);
     ls.n_own++;
@@ -2947,7 +2951,7 @@ void pool_take(moe_cache * mc, size_t li, int32_t b) {   // li: a layer, or a cs
 
 // layer li gives the empty block b back: any layer of the class may take it
 void pool_release(moe_cache * mc, size_t li, int32_t b) {
-    layer_state & ls = mc->layers[li];
+    layer_state & ls = csl(mc, li);
     if (ls.pcls < 0 || ls.v2u || mc->pool[ls.pcls].owner[b] != (int32_t) li) {
         return;
     }
@@ -3144,7 +3148,7 @@ GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e);   // dia
 static std::atomic<uint64_t> g_swref[4];   // diag: swap copies refused by the element's state: 0 out (no block), 1 being read (a demand read began first), 2 in RAM already; 3 bytes not ready
 static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) {
     if (li >= mc->layers.size() || e < 0) { return; }
-    layer_state & lo = mc->layers[li];
+    layer_state & lo = csl(mc, li);
     if (!copy_out_ready(mc, lo, slot, nullptr)) { g_swref[3].fetch_add(1, std::memory_order_relaxed); return; }   // blocking copies below: an upload still landing in the slot is synchronized first (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
@@ -6082,7 +6086,7 @@ bool moe_fill_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_dev_t 
             return false;
         }
         if (pk.owner >= 0) {
-            layer_state & lo = mc->layers[pk.owner];
+            layer_state & lo = csl(mc, (size_t) pk.owner);
             const int32_t victim = lo.slot_expert[slot];
             card_exit(lo, victim, CX_ADOPT);
             lo.expert_slot[victim] = -1; // no later batch reads the slot as the victim
@@ -7330,8 +7334,8 @@ static void pool_fill_log(moe_cache * mc, const char * when) {
             if (o == -2)                                     { g->lent++; }
             else if (o == -3)                                { g->kv++; }
             else if (o < 0)                                  { g->fr++; }
-            else if (mc->layers[o].slot_in_flight[b])        { g->up++; }
-            else if (mc->layers[o].slot_expert[b] >= 0)      { g->held++; g->b_held += (double) ps.B; }
+            else if (csl(mc, (size_t) o).slot_in_flight[b])        { g->up++; }
+            else if (csl(mc, (size_t) o).slot_expert[b] >= 0)      { g->held++; g->b_held += (double) ps.B; }
             else                                             { g->fr++; }   // owned and empty (an adoption that did not complete)
         }
     }
@@ -7384,7 +7388,7 @@ static void keep_hot_move(moe_cache * mc, ggml_backend_sched_t sched, moe_cache:
     for (int32_t b = 0; b < (int32_t) ps.owner.size() && b < std::max(nb, to); ++b) {
         const int32_t o = ps.owner[b];
         if (o < 0) { continue; }
-        layer_state & lo = mc->layers[o];
+        layer_state & lo = csl(mc, (size_t) o);
         const int32_t e = lo.slot_expert[b];
         sc[b] = lo.slot_in_flight[b] || lo.is_stream[b] ? std::nan("") : e < 0 ? -1.0 : xscore(mc, lo, e);
     }
@@ -7408,10 +7412,10 @@ static void keep_hot_move(moe_cache * mc, ggml_backend_sched_t sched, moe_cache:
     size_t n_moved = 0;
     for (const auto & [src, dst] : plan) {
         const size_t  li  = (size_t) ps.owner[src];
-        layer_state & ls  = mc->layers[li];
+        layer_state & ls  = csl(mc, li);
         const int32_t e   = ls.slot_expert[src];
         if (ps.owner[dst] >= 0) {
-            evict_slot(mc, mc->layers[ps.owner[dst]], dst);
+            evict_slot(mc, csl(mc, (size_t) ps.owner[dst]), dst);
         }
         if (!pool_gate(ap, sg.base + (size_t) dst * sg.B, sg.base + (size_t) (dst + 1) * sg.B, "keep-hot")) { continue; }
         pool_take(mc, li, dst);
@@ -7552,8 +7556,8 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
                 }
                 for (int32_t b : take) {
                     const int32_t o = ps.owner[b];
-                    if (o < 0 || !mc->layers[o].slot_in_flight[b]) { continue; }
-                    layer_state & lo = mc->layers[o];
+                    if (o < 0 || !csl(mc, (size_t) o).slot_in_flight[b]) { continue; }
+                    layer_state & lo = csl(mc, (size_t) o);
                     bool adoption = false;
                     for (size_t i = 0; i < lo.adopted.size(); ++i) {
                         const int32_t e = lo.adopted[i];
@@ -7577,7 +7581,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
         std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         poolx_zone_take(ps, take, &sg.blocked, [&](int32_t o, int32_t b) {
             if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
-            layer_state & lo = mc->layers[o];
+            layer_state & lo = csl(mc, (size_t) o);
             n_evict += lo.slot_expert[b] >= 0;   // an owned block keep-hot emptied (or whose upload was dropped) loses no expert
             evict_slot(mc, lo, b);
             lo.n_own--;
@@ -9785,8 +9789,8 @@ static void room_settle(moe_cache * mc, const moe_cache::alias_pool::seg & sg, i
             }
             for (int32_t b = from; b < to && !busy; ++b) {
                 const int32_t o = ps.owner[b];
-                if (o < 0 || left[(size_t) (b - from)] || !mc->layers[o].slot_in_flight[b]) { continue; }
-                const layer_state & lo = mc->layers[o];
+                if (o < 0 || left[(size_t) (b - from)] || !csl(mc, (size_t) o).slot_in_flight[b]) { continue; }
+                const layer_state & lo = csl(mc, (size_t) o);
                 busy = std::none_of(lo.adopted.begin(), lo.adopted.end(), [&](int32_t e) { return lo.adopt_slot[e] == b; });   // a worker copies into it now
             }
         }
@@ -10274,10 +10278,10 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
                     }
                     for (int32_t b = blocked; b < need && !busy; ++b) {
                         const int32_t o = ps.owner[b];
-                        if (o < 0 || !mc->layers[o].slot_in_flight[b]) {
+                        if (o < 0 || !csl(mc, (size_t) o).slot_in_flight[b]) {
                             continue;
                         }
-                        layer_state & lo = mc->layers[o];
+                        layer_state & lo = csl(mc, (size_t) o);
                         bool adoption = false;
                         for (size_t i = 0; i < lo.adopted.size(); ++i) {
                             const int32_t e = lo.adopted[i];
@@ -10311,7 +10315,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             }
             if (poolx_lend(ps, blocked, need, [&](int32_t o, int32_t b) {
                     if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
-                    layer_state & lo = mc->layers[o];
+                    layer_state & lo = csl(mc, (size_t) o);
                     evict_slot(mc, lo, b);
                     lo.n_own--;
                     g_ac.evict_n++;
@@ -10655,7 +10659,7 @@ static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
             double best;
             const slot_pick pk = pick_slot(mc, li, [&](layer_state & lo, size_t, int32_t x) { return pinned(mc, lo, x) ? -1.0 : xscore(mc, lo, x); }, best);
             if (pk.slot < 0) { no_room++; continue; }
-            layer_state & lo = pk.owner >= 0 ? mc->layers[pk.owner] : ls;
+            layer_state & lo = pk.owner >= 0 ? csl(mc, (size_t) pk.owner) : ls;
             int32_t victim = -1;
             if (pk.owner >= 0 && lo.slot_expert[pk.slot] >= 0) { t_swap_defer = true; t_swap_victim = -1; evict_slot(mc, lo, pk.slot); t_swap_defer = false; victim = t_swap_victim; }
             pool_take(mc, li, pk.slot);
@@ -11250,7 +11254,7 @@ static int replay_prefetch(moe_cache * mc, double * bud) {
                     return dx <= r.ahead ? -1.0 : (dx == INT32_MAX ? 0.0 : 1e9 / (1.0 + (double) dx));   // needed within the window: kept
                 }, best);
                 if (pk.slot < 0) { continue; }
-                layer_state & lo = pk.owner >= 0 ? mc->layers[pk.owner] : ls;
+                layer_state & lo = pk.owner >= 0 ? csl(mc, (size_t) pk.owner) : ls;
                 int32_t victim = -1;
                 if (pk.owner >= 0 && lo.slot_expert[pk.slot] >= 0) { t_swap_defer = true; t_swap_victim = -1; evict_slot(mc, lo, pk.slot); t_swap_defer = false; victim = t_swap_victim; }
                 pool_take(mc, li, pk.slot);
@@ -17330,9 +17334,9 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
             left = i;
             break;
         }
-        const int32_t victim = pk.owner >= 0 ? mc->layers[pk.owner].slot_expert[slot] : -1;
+        const int32_t victim = pk.owner >= 0 ? csl(mc, (size_t) pk.owner).slot_expert[slot] : -1;
         if (victim >= 0 && prompt) {
-            evict_slot(mc, pk.owner >= 0 ? mc->layers[pk.owner] : ls, slot);   // any block of a past layer: no pay-back test, the pass needs this expert now
+            evict_slot(mc, pk.owner >= 0 ? csl(mc, (size_t) pk.owner) : ls, slot);   // any block of a past layer: no pay-back test, the pass needs this expert now
         } else if (victim >= 0) {
             // JIT=1: admitted only as the step's swap would be (no churn): hotter than the victim by the link's pay-back
             // margin; JIT=2: any miss may evict the lowest-scored expert this token doesn't use
@@ -17413,7 +17417,7 @@ static int64_t pp_blocks(moe_cache * mc, layer_state & ls, bool landed = false) 
         const auto & ps = mc->pool[ls.pcls];
         for (int32_t b = ps.ring_lo, nb = std::min<int32_t>((int32_t) ps.owner.size(), ps.ring_hi); b < nb; ++b) {   // the ring reserve (staging=0) or the whole class
             const int32_t o = ps.owner[b];
-            n += o == -1 || (landed && o == -4) || (o >= 0 && (landed || !mc->layers[o].slot_in_flight[b]) && !mc->layers[o].is_stream[b])   // -4: the ring claims it (cls_claim)
+            n += o == -1 || (landed && o == -4) || (o >= 0 && (landed || !csl(mc, (size_t) o).slot_in_flight[b]) && !csl(mc, (size_t) o).is_stream[b])   // -4: the ring claims it (cls_claim)
                || o <= POOLX_SHADOW0;   // a shadow's: given back at the next pass (cs_shadow_drop), or taken by the ring when its graph does not use it
         }
         return n;
@@ -17893,7 +17897,7 @@ static void cls_take_bytes(moe_cache * mc, int32_t pc, int32_t b) {
             if (lo.slot_in_flight[x]) {
                 LLAMA_LOG_ERROR("moe-cache: INV class %d block %d takes bytes an upload into class %d block %d is still writing\n", (int) pc, (int) b, (int) q, (int) x);
             }
-            if (o >= 0) { evict_slot(mc, mc->layers[o], x); mc->layers[o].n_own--; } else { cs_unmap(mc, (size_t) lx, x); }
+            if (o >= 0) { evict_slot(mc, csl(mc, (size_t) o), x); csl(mc, (size_t) o).n_own--; } else { cs_unmap(mc, (size_t) lx, x); }
         });
         return;
     }
@@ -17937,7 +17941,7 @@ static void cs_shadow_drop(moe_cache * mc, bool all) {
 static void cls_home(moe_cache * mc) {   // cache lock held, no kernel running (llama-poolalloc-fork.h poolx_home_pass)
     for (int pass = 0; pass < 2; ++pass) {
         for (auto & ps : mc->pool) {
-            poolx_home_pass(ps, pass, [&](int32_t b, int32_t o) { evict_slot(mc, mc->layers[o], b); mc->layers[o].n_own--; });
+            poolx_home_pass(ps, pass, [&](int32_t b, int32_t o) { evict_slot(mc, csl(mc, (size_t) o), b); csl(mc, (size_t) o).n_own--; });
         }
     }
 }
@@ -18129,7 +18133,7 @@ static void cs_tail_moves(moe_cache * mc, int32_t pc, const std::vector<int32_t>
     auto add = [&](int32_t q, int32_t b) {
         const int32_t o = mc->pool[q].owner[b];
         if (o < 0 || (size_t) o >= mc->layers.size()) { return; }   // free, another class's, lent, under the KV rows, a one-pass shadow's
-        layer_state & lo = mc->layers[(size_t) o];
+        layer_state & lo = csl(mc, (size_t) o);
         const int32_t x = lo.slot_expert[b];
         if (x < 0 || lo.slot_in_flight[b] || lo.is_stream[b]) { return; }
         if ((size_t) o >= mc->cs_pos.size() || mc->cs_pos[(size_t) o] < 0) { return; }   // a layer outside the pass (its path may read the block)
@@ -18161,7 +18165,7 @@ static void cs_tail_moves(moe_cache * mc, int32_t pc, const std::vector<int32_t>
             const int32_t o = ps.owner[d];
             if (o == -1) { ds.push_back(-1.0); db.push_back(d); continue; }
             if (o < 0 || (size_t) o >= mc->layers.size()) { continue; }
-            layer_state & lo = mc->layers[(size_t) o];
+            layer_state & lo = csl(mc, (size_t) o);
             if (lo.slot_in_flight[d] || lo.is_stream[d]) { continue; }
             const int32_t x = lo.slot_expert[d];
             if (x < 0) { ds.push_back(-1.0); db.push_back(d); continue; }
@@ -18178,7 +18182,7 @@ static void cs_tail_moves(moe_cache * mc, int32_t pc, const std::vector<int32_t>
             if (!pool_gate(*qap, qbase + (size_t) d * qB, qbase + (size_t) (d + 1) * qB, "cs-tail")) { continue; }
             const int32_t od = ps.owner[d];
             if (od >= 0) {   // a queued layer's expert: the move waits for its compute
-                layer_state & l2 = mc->layers[(size_t) od];
+                layer_state & l2 = csl(mc, (size_t) od);
                 if (l2.slot_expert[d] >= 0) {
                     const int32_t q2 = mc->cs_pos[(size_t) od];
                     GGML_ASSERT((size_t) q2 < mc->cs_cov.size() && mc->cs_cov[(size_t) q2] >= q2);
@@ -18186,7 +18190,7 @@ static void cs_tail_moves(moe_cache * mc, int32_t pc, const std::vector<int32_t>
                     evict_slot(mc, l2, d);
                 }
             }
-            layer_state & lo = mc->layers[m.lx];
+            layer_state & lo = csl(mc, m.lx);
             const int32_t x = lo.slot_expert[m.b];
             pool_take(mc, m.lx, d);
             lo.slot_expert[d]   = x;
@@ -19642,7 +19646,7 @@ static void cs_begin(moe_cache * mc) {
             if (ps.ring_lo == 0) { continue; }
             for (int32_t b = ps.ring_lo; b < std::min<int32_t>((int32_t) ps.owner.size(), ps.ring_hi); ++b) {
                 const int32_t o = ps.owner[b];
-                if (o >= 0 && mc->cs_pos[o] < 0 && mc->layers[o].slot_expert[b] >= 0) { evict_slot(mc, mc->layers[o], b); any = true; n_ev++; }
+                if (o >= 0 && mc->cs_pos[o] < 0 && csl(mc, (size_t) o).slot_expert[b] >= 0) { evict_slot(mc, csl(mc, (size_t) o), b); any = true; n_ev++; }
             }
         }
         if (any) {
@@ -20390,7 +20394,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             struct cand { double rank; int32_t slot, owner; };
             std::vector<cand> c;
             auto add = [&](int32_t o, int32_t b) {
-                layer_state & lo = mc->layers[o];
+                layer_state & lo = csl(mc, (size_t) o);
                 if (lo.slot_in_flight[b] || lo.is_stream[b]) { return; }
                 const int32_t x = lo.slot_expert[b];
                 if (x < 0) { c.push_back({ -1.0, b, -1 }); return; }
@@ -20436,7 +20440,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
             ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->c, pub->c + llama_moe_cache_layer_fork::MAX_SL, dsts);
             for (size_t i = 0; i < miss.size(); ++i) {
                 const int32_t id = miss[i], slot = c[i].slot;
-                if (c[i].owner >= 0) { evict_slot(mc, mc->layers[c[i].owner], slot); }
+                if (c[i].owner >= 0) { evict_slot(mc, csl(mc, (size_t) c[i].owner), slot); }
                 if (c[i].owner == -4) { cls_claim(mc, ls.pcls, slot); }   // a grid block: the other classes' experts over its bytes go first
                 pool_take(mc, jli, slot);
                 led_upload(mc, "chain-up", jli, id, slot, false);
@@ -20485,7 +20489,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                     const int32_t o = ps.owner[b];
                     if (o == -1) { c.push_back({ -2.0 - (double) b, b, -1 }); continue; }
                     if (o < 0 || ((size_t) o > jli && (size_t) o <= jli + (size_t) depth + 2)) { continue; }   // lent, streamed ahead, or needed right after
-                    layer_state & lo = mc->layers[o];
+                    layer_state & lo = csl(mc, (size_t) o);
                     if (lo.slot_in_flight[b] || lo.is_stream[b]) { continue; }
                     const int32_t x = lo.slot_expert[b];
                     if (x < 0) { c.push_back({ -1.0, b, -1 }); continue; }
@@ -20502,7 +20506,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                 const double rlb = mc->gbs_link[ln.link] * 1e3;
                 for (size_t i = 0; i < k; ++i) {
                     const int32_t id = want[i], slot = c[i].slot;
-                    if (c[i].owner >= 0) { evict_slot(mc, mc->layers[c[i].owner], slot); }
+                    if (c[i].owner >= 0) { evict_slot(mc, csl(mc, (size_t) c[i].owner), slot); }
                     pool_take(mc, nli, slot);
                     led_upload(mc, "ahead-up", nli, id, slot, false);
                     ln.slot_in_flight[slot] = true;   // until its layer's call: no other upload takes the block before the copy is waited for
@@ -22496,9 +22500,9 @@ void llama_moe_cache_step_fork() {
             const auto pick_step = [&](double & bst) -> slot_pick {
                 if (!pick_order_on || ls.pcls < 0 || own_layer || knobs().big != 0) { return pick_slot(mc, li, rank, bst); }
                 auto & ps = mc->pool[ls.pcls];
-                const auto busy_fn = [&](int32_t o, int32_t b) { return mc->layers[o].slot_in_flight[b] || mc->layers[o].is_stream[b]; };
-                const auto exp_fn  = [&](int32_t o, int32_t b) { return mc->layers[o].slot_expert[b]; };
-                const auto rank_fn = [&](int32_t o, int32_t e) { return rank(mc->layers[o], (size_t) o, e); };
+                const auto busy_fn = [&](int32_t o, int32_t b) { return csl(mc, (size_t) o).slot_in_flight[b] || csl(mc, (size_t) o).is_stream[b]; };
+                const auto exp_fn  = [&](int32_t o, int32_t b) { return csl(mc, (size_t) o).slot_expert[b]; };
+                const auto rank_fn = [&](int32_t o, int32_t e) { return rank(csl(mc, (size_t) o), (size_t) o, e); };
                 poolx_pick_order & ord = cls_order[ls.pcls];
                 if (cls_order_step[ls.pcls] != mc->n_steps) {
                     poolx_pick_order_make(ord, ps, ps.n_active(), busy_fn, exp_fn, rank_fn, (size_t) std::max(0, budget_total) + 8);
@@ -22514,8 +22518,8 @@ void llama_moe_cache_step_fork() {
                     const int64_t tc0 = st_on ? ggml_time_us() : 0;
                     const slot_pick p0 = pick_step(b0);
                     if (st_on) { st_cmin += ggml_time_us() - tc0; }
-                    const int32_t v0 = p0.slot >= 0 && p0.owner >= 0 ? mc->layers[p0.owner].slot_expert[p0.slot] : -1;
-                    cls_min[ls.pcls]      = v0 >= 0 ? xscore(mc, mc->layers[p0.owner], v0) : -1e300;   // a free block (or none in reach): no shortcut
+                    const int32_t v0 = p0.slot >= 0 && p0.owner >= 0 ? csl(mc, (size_t) p0.owner).slot_expert[p0.slot] : -1;
+                    cls_min[ls.pcls]      = v0 >= 0 ? xscore(mc, csl(mc, (size_t) p0.owner), v0) : -1e300;   // a free block (or none in reach): no shortcut
                     cls_min_step[ls.pcls] = mc->n_steps;
                 }
                 if (xscore(mc, ls, id) < cls_min[ls.pcls] + pay_back(link_margin[ls.link])) {
@@ -22532,7 +22536,7 @@ void llama_moe_cache_step_fork() {
                 break; // every slot is in flight; try again next step
             }
 
-            layer_state & lo = pk.owner >= 0 ? mc->layers[pk.owner] : ls;
+            layer_state & lo = pk.owner >= 0 ? csl(mc, (size_t) pk.owner) : ls;
             const int32_t victim = pk.owner >= 0 ? lo.slot_expert[slot] : -1;
             if (victim >= 0) {
                 if (knobs().big != 0 && ls.glob_count[id] < lo.glob_count[victim]) {
@@ -25610,7 +25614,7 @@ std::string llama_moe_cache_map_json_fork() {
                     if (o == -2) { k = lo < ap.mirror_b ? 0 : 1; }
                     else if (o == -3) { k = lo < ring_hi ? 2 : 3; }
                     else if (o >= 0) {
-                        const layer_state & ls = mc->layers[o];
+                        const layer_state & ls = csl(mc, (size_t) o);
                         const int32_t v = b < (int32_t) ls.slot_expert.size() ? ls.slot_expert[b] : -1;
                         if (v < 0) { k = 7; }
                         else if (b < (int32_t) ls.slot_in_flight.size() && ls.slot_in_flight[b]) { k = 6; }
