@@ -29,6 +29,7 @@
 #include "llama-lockrank-fork.h"
 #include "llama-estimate-fork.h"   // dsplit_hw_due
 #include "llama-kvtier-fork.h"     // kvx_att_pts (--moe kv-keep-experts)
+#include "llama-attshape-fork.h"   // att_shapes: one attention probe per distinct shape of the layers
 #include "llama-sparsegate-fork.h"  // the sparse attention gate from the probe and the measured lists
 
 #include "llama-arch.h"
@@ -1383,7 +1384,25 @@ static bool        g_bench_logged = false;
 // fitted exactly by t(c) = a + b c + g c^2 (us for ATT_T tokens, one layer). b is the cost per cell, g what grows faster than the cells (cache effects; ~0 when
 // attention is linear per token). The per-token cost of a layer at c cells is t(c) / ATT_T.
 struct dsplit_att_fit { double a = 0.0, b = 0.0, g = 0.0; bool ok = false; };
-static std::map<ggml_backend_dev_t, dsplit_att_fit> g_att_fit;   // under g_plan_mu
+// --moe att-shapes=0: one probed layer (the first full-attention one) stands for every attention layer, in both attention probes and every sum over them, as
+// until 2026-12-24. Default: one probe per distinct shape.
+static bool dsplit_att_per_shape() {
+    static const bool on = [] { const char * e = llama_moe_get_opt("att-shapes"); return !e || atoi(e) != 0; }();
+    return on;
+}
+// One fit per distinct attention shape (att_shapes) and each layer's shape: a layer is priced from its own shape's fit. Gemma 4 31B's 50 window layers have
+// 256-wide heads, its 10 full layers 512-wide ones: an answer token measured 41 us for a window layer at 1536 cells (0.017 to 0.027 us a cell) and 174 us for
+// a full layer at 16384 (0.011 us a cell), so the full layer's fit does not price a window layer (2026-12-24).
+struct dsplit_att_fits {
+    std::vector<dsplit_att_fit> fit;   // per shape
+    std::vector<int>            of;    // each layer's shape, -1: recurrent
+    // the fit of layer il, nullptr: none. One shape: that one for every layer asked (also a second model's, as when one probed layer stood for all)
+    const dsplit_att_fit * at(int il) const {
+        const int s = fit.size() == 1 ? 0 : il >= 0 && (size_t) il < of.size() ? of[il] : -1;
+        return s >= 0 && (size_t) s < fit.size() && fit[s].ok ? &fit[s] : nullptr;
+    }
+};
+static std::map<ggml_backend_dev_t, dsplit_att_fits> g_att_fit;   // under g_plan_mu
 static constexpr int64_t ATT_T = 512;
 static std::atomic<int64_t> g_att_block { 0 };
 // queries per block of a sliding-window layer (0: no blocks, the attention was not measured). --moe swa-block=N: N queries, 0 off
@@ -1593,6 +1612,7 @@ static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d,
     sparse_gate_pick(source);
 }
 
+static void dsplit_att_bench_shape(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int il, bool sparse, bool block, dsplit_att_fit & fit);
 static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be) {
     const auto & hp = model.hparams;
     {   // which layers grow with the context, from the GGUF (user 2026-10-25: "extract from the gguf how many are quadratic, the rest linear"; run.py stores the line in models.ini)
@@ -1606,10 +1626,39 @@ static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, gg
                     hp.indexer_top_k > 0 ? " (the attention gathers only the selected cells above the sparse gate, dsplit_sparse_bench)" : "");
         }
     }
-    int il = -1;
-    for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i) && !hp.is_swa(i)) { il = (int) i; break; } }
-    if (il < 0) { for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { il = (int) i; break; } } }
-    if (il < 0) { return; }   // no attention layer (all recurrent): nothing grows with the context
+    // one probe per distinct shape of the attention layers, at the shape's first full-attention layer, else its first layer (one shape: the layer and the
+    // numbers of the one-layer probe)
+    std::vector<att_layer> layers(hp.n_layer());
+    for (uint32_t i = 0; i < hp.n_layer(); ++i) {
+        att_layer & l = layers[i];
+        l.recr = hp.is_recr(i);
+        if (!l.recr) { l.swa = hp.is_swa(i); l.n_head = (int) hp.n_head(i); l.n_head_kv = (int) hp.n_head_kv(i); l.head_k = (int) hp.n_embd_head_k(i); l.head_v = (int) hp.n_embd_head_v(i); }
+    }
+    std::vector<int> of;
+    const std::vector<att_shape> shapes = att_shapes(layers, &of, dsplit_att_per_shape());
+    if (shapes.empty()) { return; }   // no attention layer (all recurrent): nothing grows with the context
+    dsplit_att_fits & fits = g_att_fit[d];
+    fits.fit.assign(shapes.size(), dsplit_att_fit());
+    fits.of = of;
+    size_t first = 0;   // the shape of the model's first full-attention layer (else of its first attention layer): the sparse gate is measured with it
+    int    n_swa = 0;
+    for (size_t s = 0; s < shapes.size(); ++s) {
+        if (shapes[s].first_full >= 0 && (shapes[first].first_full < 0 || shapes[s].first_full < shapes[first].first_full)) { first = s; }
+        n_swa += shapes[s].n_swa;
+    }
+    for (size_t s = 0; s < shapes.size(); ++s) {
+        // the block of the window layers comes from the shapes that have window layers (a model without any: as before, never read)
+        dsplit_att_bench_shape(model, d, be, shapes[s].layer(), s == first, n_swa == 0 || shapes[s].n_swa > 0, fits.fit[s]);
+        if (shapes.size() > 1) {
+            BENCH_LOG("split planner: attention shape %zu of %zu on %s: the latency of layer %d prices %d full and %d sliding-window layers (%d heads / %d KV heads, K %d V %d; "
+                      "--moe att-shapes=0: one shape for all, as before)\n", s + 1, shapes.size(), ggml_backend_dev_name(d), shapes[s].layer(), shapes[s].n_full, shapes[s].n_swa,
+                      shapes[s].n_head, shapes[s].n_head_kv, shapes[s].head_k, shapes[s].head_v);
+        }
+    }
+}
+// the probe of one attention shape at its layer il; fit: its curve (not ok: not measured)
+static void dsplit_att_bench_shape(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int il, bool sparse, bool block, dsplit_att_fit & fit) {
+    const auto & hp = model.hparams;
     // MLA by its cache rows too: [kv latent | rope], V the latent (ERNIE 5.5 is no is_mla() model but its full layers read V from K that way); its rows carry the indexer key behind them (704), the attention reads the first 576
     const bool mla = hp.is_mla() || (hp.n_lora_kv > 0 && hp.n_embd_head_k(il) >= hp.n_lora_kv + hp.n_rot());
     const int64_t hsk = mla ? (int64_t) (hp.n_lora_kv + hp.n_rot()) : (int64_t) hp.n_embd_head_k(il);
@@ -1660,10 +1709,10 @@ static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, gg
     f.b = d1 - f.g * (double) (C[0] + C[1]);
     f.a = t[0] - f.b * (double) C[0] - f.g * (double) C[0] * (double) C[0];
     f.ok = f.b > 0.0 || f.g > 0.0;
-    g_att_fit[d] = f;
+    fit = f;
     // the block of a sliding-window layer that attends in blocks (llama_kv_block_size_fork): the op's fixed cost against a cell's, the largest over the cards
-    g_att_block = std::max<int64_t>(g_att_block, llama_kv_block_size_fork(f.a, f.b / (double) ATT_T, 256));
-    dsplit_sparse_bench(model, d, be, hsk, hsv, nh, nkv, mla);
+    if (block)  { g_att_block = std::max<int64_t>(g_att_block, llama_kv_block_size_fork(f.a, f.b / (double) ATT_T, 256)); }
+    if (sparse) { dsplit_sparse_bench(model, d, be, hsk, hsv, nh, nkv, mla); }
     BENCH_LOG("split planner: attention latency on %s (layer %d, %lld heads / %lld KV heads, K %lld V %lld%s, %lld tokens): %.0f / %.0f / %.0f us at 2k / 8k / 32k cells: "
                    "t(c) = %.1f + %.5f c + %.3g c^2 us, %.4f us per token per cell (at 32k cells %.0f%% of it from the c^2 term)\n",
             ggml_backend_dev_name(d), il, (long long) nh, (long long) nkv, (long long) hsk, (long long) hsv, mla ? ", MLA" : "", (long long) ATT_T, t[0], t[1], t[2],
@@ -1676,35 +1725,72 @@ static void dsplit_att_bench(const llama_model & model, ggml_backend_dev_t d, gg
 // Timed at 2k, 8k, 32k, 128k and 256k cells up to the model's context (the prompt shape to 32k: a pass at 256k takes seconds), the median of 5 after 2 warm runs.
 // A first probe (contiguous K/V, 512 tokens, no write) put q8_0 at +1% where PC1 Qwen3.8 12k lost 17% of its prompt speed with q8_0 (2026-11-30).
 static constexpr int64_t KVX_PP_T = 4096;
-static std::map<ggml_backend_dev_t, kvx_att_pts> g_att_kv;   // under g_plan_mu
+// One curve set per distinct attention shape (att_shapes) and each layer's shape (-1: recurrent): a layer is priced from its own shape's curves (Gemma 4 31B:
+// 256-wide heads in its 50 window layers, 512-wide in its 10 full layers, 2026-12-24). Stored only when every shape was timed.
+struct dsplit_att_kv { std::vector<kvx_att_pts> pts; std::vector<int> of; };
+static std::map<ggml_backend_dev_t, dsplit_att_kv> g_att_kv;   // under g_plan_mu
+static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int il, int n_l, int64_t rec_e, const std::vector<int64_t> & cells, kvx_att_pts & pts);
 static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be) {
     const auto & hp = model.hparams;
-    int il = -1, n_l = 0;
+    std::vector<att_layer> layers(hp.n_layer());
     for (uint32_t i = 0; i < hp.n_layer(); ++i) {
-        if (hp.is_recr(i)) { continue; }
-        if (il < 0 && !hp.is_swa(i)) { il = (int) i; }
-        if (model.dev_layer(i) == d) { n_l++; }
+        att_layer & l = layers[i];
+        l.recr = hp.is_recr(i);
+        if (!l.recr) { l.swa = hp.is_swa(i); l.n_head = (int) hp.n_head(i); l.n_head_kv = (int) hp.n_head_kv(i); l.head_k = (int) hp.n_embd_head_k(i); l.head_v = (int) hp.n_embd_head_v(i); }
+        l.card = model.dev_layer(i) == d ? 0 : 1;   // 0: on this card (its K and V are rows of this card's record)
     }
-    if (il < 0) {   // every layer sliding-window (DeepSeek 4.1: window rings plus compressed records read by the sparse gather): its first attention layer's shape stands for them;
+    dsplit_att_kv kv;
+    const std::vector<att_shape> shapes = att_shapes(layers, &kv.of, dsplit_att_per_shape());
+    std::vector<int> at(shapes.size());   // the layer a shape is probed at: its first full-attention layer, else its first layer with a KV cache of its own
+    bool none = shapes.empty();
+    for (size_t s = 0; s < shapes.size(); ++s) {
+        at[s] = shapes[s].first_full;
+        // every layer sliding-window (DeepSeek 4.1: window rings plus compressed records read by the sparse gather): its first attention layer's shape stands for them;
         // without a probe kv_fit_select fell back to the byte rule and took q8_0 for 96 MiB of 42 GiB of experts (2026-12-09)
-        for (uint32_t i = 0; i < hp.n_layer() && il < 0; ++i) { if (!hp.is_recr(i) && hp.has_kv(i)) { il = (int) i; } }
+        for (uint32_t i = 0; i < hp.n_layer() && at[s] < 0; ++i) { if (kv.of[i] == (int) s && hp.has_kv(i)) { at[s] = (int) i; } }
+        none = none || at[s] < 0;
     }
-    if (il < 0 || hp.is_mla() || hp.n_lora_kv > 0) {   // MLA reads K unquantized (ERNIE 5.5: f16 only): no q8_0 to time
-        BENCH_LOG("kv-keep-experts: no attention probe on %s (%s): the KV tier falls back to the byte rule\n", ggml_backend_dev_name(d), il < 0 ? "no attention layer" : "MLA layout");
+    if (none || hp.is_mla() || hp.n_lora_kv > 0) {   // MLA reads K unquantized (ERNIE 5.5: f16 only): no q8_0 to time
+        BENCH_LOG("kv-keep-experts: no attention probe on %s (%s): the KV tier falls back to the byte rule\n", ggml_backend_dev_name(d), none ? "no attention layer" : "MLA layout");
         return;
     }
+    for (size_t s = 0; s < shapes.size(); ++s) {
+        const int64_t hsk = shapes[s].head_k, hsv = shapes[s].head_v, nh = shapes[s].n_head, nkv = std::max(1, shapes[s].n_head_kv);
+        if (hsk <= 0 || hsv <= 0 || nh <= 0 || (hsk * nkv) % 32 != 0 || (hsv * nkv) % 32 != 0) { return; }
+    }
+    const std::vector<int64_t> CC = { 2048, 8192, 32768, 131072, 262144 };
+    const int64_t cmax  = std::max<int64_t>(32768, (int64_t) hp.n_ctx_train);
+    const int64_t limit = (int64_t) (1.5 * 1073741824.0);   // the f16 record above 1.5 GiB: the slope of the last points stands
+    kv.pts.resize(shapes.size());
+    for (size_t s = 0; s < shapes.size(); ++s) {
+        // the record of a shape: this card's layers of that shape (a card without any: one), K then V. Gemma 4 31B, card 0 of two: 5 full layers with 512-wide
+        // heads, 26 window layers with 256-wide ones; one record of all 31 at 512 was 4.2 GiB at 8192 cells and left the probe without a curve (2026-12-24).
+        const int     n_l   = std::max(1, shapes[s].on_card[0]);
+        const int64_t rec_e = (int64_t) n_l * (shapes[s].head_k + shapes[s].head_v) * std::max(1, shapes[s].n_head_kv);
+        // a shape of window layers only is timed at the cells such a layer reads: its window and a pass (--moe att-shapes=0: one shape, up to the context).
+        // Not with a sparse selection (indexer_top_k > 0, DeepSeek 4.1): its window layers also read the cells selected from the compressed records of the
+        // whole context, so its curve goes up to the context, as before
+        const bool window = shapes[s].n_full == 0 && hp.indexer_top_k == 0 && dsplit_att_per_shape();
+        const std::vector<int64_t> cells = att_probe_cells(CC, window ? (int64_t) hp.n_swa + KVX_PP_T : cmax, rec_e * (int64_t) ggml_type_size(GGML_TYPE_F16), limit, window);
+        dsplit_att_kv_bench_shape(model, d, be, at[s], n_l, rec_e, cells, kv.pts[s]);
+        if (kv.pts[s].n < 2 || kv.pts[s].n_pp < 2) { return; }
+        if (shapes.size() > 1) {
+            BENCH_LOG("kv-keep-experts: attention shape %zu of %zu on %s: the probe of layer %d prices %d full and %d sliding-window layers, timed up to %lld cells "
+                      "(--moe att-shapes=0: one shape for all, as before)\n", s + 1, shapes.size(), ggml_backend_dev_name(d), at[s], shapes[s].n_full, shapes[s].n_swa,
+                      (long long) cells.back());
+        }
+    }
+    g_att_kv[d] = kv;
+}
+// the probe of one attention shape at its layer il, in a record of n_l layers with rec_e elements a row, at the cell counts cells; pts: its curves (fewer than
+// 2 points: not timed)
+static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int il, int n_l, int64_t rec_e, const std::vector<int64_t> & cells, kvx_att_pts & pts) {
+    const auto & hp = model.hparams;
     const int64_t hsk = hp.n_embd_head_k(il), hsv = hp.n_embd_head_v(il), nh = hp.n_head(il), nkv = std::max<int64_t>(1, hp.n_head_kv(il));
-    if (hsk <= 0 || hsv <= 0 || nh <= 0 || (hsk * nkv) % 32 != 0 || (hsv * nkv) % 32 != 0) { return; }
-    n_l = std::max(1, n_l);
-    kvx_att_pts pts;
     pts.T = (double) KVX_PP_T;
     const ggml_type TY[2] = { GGML_TYPE_F16, GGML_TYPE_Q8_0 };
     const int64_t   QT[2] = { KVX_PP_T, 1 };
-    const int64_t   CC[5] = { 2048, 8192, 32768, 131072, 262144 };
-    const int64_t   cmax  = std::max<int64_t>(32768, (int64_t) hp.n_ctx_train);
-    const int64_t   rec_e = (int64_t) n_l * (hsk + hsv) * nkv;   // the record's row in elements: every attention layer of this card, K then V
-    for (int k = 0; k < 5 && CC[k] <= cmax; ++k) {   // one buffer per cell count, freed before the next
-        const int64_t c = CC[k];
+    for (const int64_t c : cells) {   // one buffer per cell count, freed before the next
         const int  n_s = c <= 32768 ? 2 : 1;   // shapes timed: prompt and decode to 32k, decode beyond
         const int  s0  = 2 - n_s;
         if ((double) rec_e * 2.0 * (double) c > 1.5 * 1073741824.0) { break; }   // the f16 record above 1.5 GiB: the slope of the last points stands
@@ -1773,7 +1859,6 @@ static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d,
         if (!buf) { break; }
     }
     if (pts.n < 2 || pts.n_pp < 2) { return; }
-    g_att_kv[d] = pts;
     std::string tm;
     for (int k = 0; k < pts.n; ++k) {
         tm += k < pts.n_pp ? format("%s%.0fk: %lld tokens f16 %.0f q8_0 %.0f us, one token f16 %.0f q8_0 %.0f us", k ? "; " : "", pts.C[k] / 1024.0, (long long) KVX_PP_T,
@@ -1783,15 +1868,16 @@ static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d,
     BENCH_LOG("kv-keep-experts: attention probe on %s (layer %d, %lld heads / %lld KV heads, K %lld V %lld, in a record of %d layers, write + attention, median of 5): %s\n",
               ggml_backend_dev_name(d), il, (long long) nh, (long long) nkv, (long long) hsk, (long long) hsv, n_l, tm.c_str());
 }
-// the probe of the card the experts run on (the last of the split's cards, as the planner's attention term), false = not probed
-bool llama_dsplit_att_kv_fork(kvx_att_pts & out) {
+// the probe of the card the experts run on (the last of the split's cards, as the planner's attention term), false = not probed.
+// pts: the curves of each distinct attention shape; of: each layer's index into them (-1: a recurrent layer)
+bool llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of) {
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
     for (auto it = g_cards.rbegin(); it != g_cards.rend(); ++it) {
         auto f = g_att_kv.find(*it);
-        if (f != g_att_kv.end()) { out = f->second; return true; }
+        if (f != g_att_kv.end()) { pts = f->second.pts; of = f->second.of; return true; }
     }
     if (g_att_kv.empty()) { return false; }
-    out = g_att_kv.begin()->second;
+    pts = g_att_kv.begin()->second.pts; of = g_att_kv.begin()->second.of;
     return true;
 }
 
@@ -1811,7 +1897,8 @@ size_t llama_dsplit_attn_split_cells_fork(const llama_model & model) {
     double b = 0.0, gbs = 0.0;
     for (ggml_backend_dev_t d : g_cards) {
         auto it = g_att_fit.find(d);
-        if (it != g_att_fit.end() && it->second.ok) { b = std::max(b, it->second.b); }
+        const dsplit_att_fit * f = it != g_att_fit.end() ? it->second.at(il) : nullptr;   // the fit of the full layer's shape
+        if (f) { b = std::max(b, f->b); }
         const double g = llama_moe_cache_link_gbs_fork(d);
         if (g > 0.0) { gbs = gbs > 0.0 ? std::min(gbs, g) : g; }
     }
@@ -1833,12 +1920,13 @@ size_t llama_dsplit_attn_split_cells_fork(const llama_model & model) {
 // the attention of ONE token over the whole model at c cells on card d (us): every full-attention layer at c, a sliding-window layer at its window (0 = no fit)
 static double dsplit_att_us_tok(const llama_model & model, ggml_backend_dev_t d, double c, double T) {
     auto it = g_att_fit.find(d);
-    if (it == g_att_fit.end() || !it->second.ok) { return 0.0; }
-    const auto & f = it->second;
+    if (it == g_att_fit.end()) { return 0.0; }
     const auto & hp = model.hparams;
     double us = 0.0;
     for (uint32_t i = 0; i < hp.n_layer(); ++i) {
         if (hp.is_recr(i)) { continue; }
+        if (!it->second.at((int) i)) { return 0.0; }   // a shape without a fit: no estimate
+        const auto & f = *it->second.at((int) i);   // the fit of this layer's own shape
         const double ci = hp.is_swa(i) ? std::min(c, (double) hp.n_swa + T) : c;
         us += std::max(0.0, f.a + f.b * ci + f.g * ci * ci) / (double) ATT_T;
     }

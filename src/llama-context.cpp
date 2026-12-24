@@ -74,22 +74,36 @@ void llama_moe_set_opt(const char * key, const char * value);
 // the sliding windows, each at the load probe's cost of one layer per cell (the KV type in use) times its layers; a sparse selection stops a full layer's cells at
 // its gate; a recurrent layer reads no cells. No probe: no kinds, no pick.
 static void pass_att_set(const llama_model & model, ggml_type type_k) {
-    bool    llama_dsplit_att_kv_fork(kvx_att_pts & out);   // llama-dsplit-fork.cpp (no header edit)
+    bool    llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp (no header edit)
     int64_t llama_dsplit_att_block_fork();
     int32_t llama_dsplit_sparse_min_fork();
     void    llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n);   // llama-moecache-fork.cpp
-    kvx_att_pts att;
+    std::vector<kvx_att_pts> pts;   // one probe per distinct attention shape (heads and head sizes), of: each layer's shape
+    std::vector<int> of;
     ppx_att_kind k[2];
     int n = 0;
-    const int np = llama_dsplit_att_kv_fork(att) ? (att.n_pp > 0 ? att.n_pp : att.n) : 0;
-    if (np >= 2 && att.C[np - 1] > att.C[0] && att.T > 0.0) {
+    const auto & hp = model.hparams;
+    bool   ok = llama_dsplit_att_kv_fork(pts, of);
+    if (pts.size() == 1) { of.assign(hp.n_layer(), 0); for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (hp.is_recr(i)) { of[i] = -1; } } }   // one shape: every attention layer of this model, as when one probed layer stood for all
+    ok = ok && of.size() == hp.n_layer();
+    double us_full = 0.0, us_swa = 0.0;   // us a token per cell, the layers of the kind together, each shape's layers at its own cost
+    for (size_t s = 0; s < pts.size() && ok; ++s) {
+        const kvx_att_pts & att = pts[s];
+        const int np = att.n_pp > 0 ? att.n_pp : att.n;
+        ok = np >= 2 && att.C[np - 1] > att.C[0] && att.T > 0.0;
+        if (!ok) { break; }
         const int    ty   = type_k == GGML_TYPE_Q8_0 ? 1 : 0;
         const double cell = std::max(0.0, (att.pp[ty][np - 1] - att.pp[ty][0]) / (att.C[np - 1] - att.C[0]) / att.T);   // one layer, us a token per cell
-        const auto & hp = model.hparams;
+        int full = 0, swa = 0;
+        for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (of[i] == (int) s) { (hp.is_swa(i) ? swa : full)++; } }
+        us_full += cell * full;
+        us_swa  += cell * swa;
+    }
+    if (ok) {
         int full = 0, swa = 0;
         for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { (hp.is_swa(i) ? swa : full)++; } }
-        if (full > 0) { k[n].us_cell = cell * full; k[n].until = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0; n++; }
-        if (swa > 0)  { const int64_t blk = llama_dsplit_att_block_fork(); k[n].us_cell = cell * swa; k[n].until = (double) hp.n_swa; k[n].block = blk > 0 ? (double) blk : 1e18; n++; }
+        if (full > 0) { k[n].us_cell = us_full; k[n].until = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0; n++; }
+        if (swa > 0)  { const int64_t blk = llama_dsplit_att_block_fork(); k[n].us_cell = us_swa; k[n].until = (double) hp.n_swa; k[n].block = blk > 0 ? (double) blk : 1e18; n++; }
     }
     llama_moe_cache_pass_att_fork(k, n);
 }
@@ -2450,15 +2464,18 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
         if (keep) {
             size_t llama_moe_cache_kv_evict_bytes_fork(int32_t tier, size_t n_cells);   // llama-moecache-fork.cpp (no header edit)
             double llama_moe_cache_kv_blocks_fork(std::vector<kvx_blk> & out, bool * prior);
-            bool   llama_dsplit_att_kv_fork(kvx_att_pts & out);                          // llama-dsplit-fork.cpp
+            bool   llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp
             int32_t llama_dsplit_sparse_min_fork();
             const size_t e0 = llama_moe_cache_kv_evict_bytes_fork(0, n_tokens), e1 = llama_moe_cache_kv_evict_bytes_fork(1, n_tokens);
             const bool q8_holds = n_tokens <= cp.k8v8;
             std::vector<kvx_blk> blk;
             bool prior = false;
-            kvx_att_pts att;
+            std::vector<kvx_att_pts> att;   // one probe per distinct attention shape (heads and head sizes), att_of: each layer's shape
+            std::vector<int> att_of;
             const double gbs = e0 > e1 && q8_holds ? llama_moe_cache_kv_blocks_fork(blk, &prior) : 0.0;
-            const bool probed = gbs > 0.0 && llama_dsplit_att_kv_fork(att);
+            bool probed = gbs > 0.0 && llama_dsplit_att_kv_fork(att, att_of);
+            if (att.size() == 1) { att_of.assign(model.hparams.n_layer(), 0); for (uint32_t i = 0; i < model.hparams.n_layer(); ++i) { if (model.hparams.is_recr(i)) { att_of[i] = -1; } } }   // one shape: every attention layer of this model, as when one probed layer stood for all
+            probed = probed && att_of.size() == model.hparams.n_layer();
             int t2 = tier;
             // the answer priced: the workload ring's median answer, at most this request's max_tokens (a cap, not a length); empty ring: max_tokens.
             // shortcut: an explicit preference (--prefer, next) is to override the ring
@@ -2497,9 +2514,16 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
                 std::vector<double> win;
                 for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { win.push_back(hp.is_swa(i) ? (double) hp.n_swa : 0.0); } }
                 const double gate = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0;
-                double m_pp, m_dec, a_pp, a_dec, at[4];
+                double m_pp, m_dec, a_pp = 0.0, a_dec = 0.0, at[4] = { 0.0, 0.0, 0.0, 0.0 };
                 const size_t n_out = kvx_miss_ms(blk, (double) (e0 - e1), passes, pass_tok, n_dec, m_pp, m_dec);
-                kvx_att_extra_ms(att, win, gate, n_prompt, n_dec, a_pp, a_dec, at);
+                for (size_t s = 0; s < att.size(); ++s) {   // each shape's layers at its own curves
+                    std::vector<double> win_s;
+                    for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (att_of[i] == (int) s) { win_s.push_back(hp.is_swa(i) ? (double) hp.n_swa : 0.0); } }
+                    double s_pp, s_dec, s_at[4];
+                    kvx_att_extra_ms(att[s], win_s, gate, n_prompt, n_dec, s_pp, s_dec, s_at);
+                    a_pp += s_pp; a_dec += s_dec;
+                    for (int j = 0; j < 4; ++j) { at[j] += s_at[j]; }
+                }
                 t2 = kvx_keep_prefer(pref, tier, q8_holds, m_pp, m_dec, a_pp, a_dec);
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens (%.0f prompt in %.0f passes of %.0f, %.0f answer): f16 takes %.0f MiB of experts more than q8_0 (%zu coldest of %zu "
                                "blocks, asked %.4f..%.4f per token%s, %.1f GB/s): f16 misses %.0f + %.0f ms; q8_0 attention %.0f + %.0f ms more (timed: prompt f16 %.0f, q8_0 %.0f ms; answer f16 %.0f, q8_0 %.0f ms; %zu layers at %.0f / %.0f cells%s; %s): %s\n",
@@ -6935,16 +6959,24 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
             const double   reb_us = std::max(0.0, win_us - 4.0 * tok_us);
             // what one more cell costs a one-token pass: the attention probe's slope (one layer, f16 or q8_0 as the cache is) times the attention layers that read
             // every cell (a sliding window's read stays at its window). 0 without a probe: the rule by rebuild share alone.
-            bool llama_dsplit_att_kv_fork(kvx_att_pts & out);   // llama-dsplit-fork.cpp (no header edit)
+            bool llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp (no header edit)
             double cell_us = 0.0;
-            kvx_att_pts att;
-            if (llama_dsplit_att_kv_fork(att) && att.n >= 2 && att.C[att.n - 1] > att.C[0]) {
+            std::vector<kvx_att_pts> pts;   // one probe per distinct attention shape (heads and head sizes), of: each layer's shape
+            std::vector<int> of;
+            bool ok = llama_dsplit_att_kv_fork(pts, of);
+            if (pts.size() == 1) { of.assign(model.hparams.n_layer(), 0); for (uint32_t i = 0; i < model.hparams.n_layer(); ++i) { if (model.hparams.is_recr(i)) { of[i] = -1; } } }   // one shape: every attention layer of this model, as when one probed layer stood for all
+            ok = ok && of.size() == model.hparams.n_layer();
+            for (size_t s = 0; s < pts.size() && ok; ++s) {
+                const kvx_att_pts & att = pts[s];
+                ok = att.n >= 2 && att.C[att.n - 1] > att.C[0];
+                if (!ok) { break; }
                 const int ty = kv_type_k == GGML_TYPE_Q8_0 ? 1 : 0;
                 const double per_layer = (att.dec[ty][att.n - 1] - att.dec[ty][0]) / (att.C[att.n - 1] - att.C[0]);
-                int n_full = 0;
-                for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { n_full += model.hparams.is_swa(il) ? 0 : 1; }
-                cell_us = std::max(0.0, per_layer) * n_full;
+                int n_full = 0;   // the layers of this shape that are no sliding window; a recurrent layer (no shape) is counted with the first shape, as it was before the shapes
+                for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { n_full += !model.hparams.is_swa(il) && (of[il] == (int) s || (of[il] < 0 && s == 0)) ? 1 : 0; }
+                cell_us += std::max(0.0, per_layer) * n_full;
             }
+            if (!ok) { cell_us = 0.0; }
             const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us);
             LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us: decode passes read the cells in use rounded up to %u%s\n",
                     __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad, pad == was ? "" : " (1024 until now)");
