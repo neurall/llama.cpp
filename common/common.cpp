@@ -2920,18 +2920,17 @@ static void common_moe_cache_auto_impl(common_params & params) {
             llama_moe_set_opt("kv-budget-ctx", std::to_string(c).c_str());
             params.n_ctx = c ? c : 17408;
         }
-        if (!params.ubatch_user) {
-            const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
-            params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf.find("input") != std::string::npos, pf.find("output") != std::string::npos);
-        }
+        const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
+        const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
+        if (!params.ubatch_user) { params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf_in, pf_out); }
         // --moe dense-layers. "stay" (default, user 2026-12-24): the layers the fit leaves in RAM stay there, as in stock: the layers that came and went in the pool were a
         // mechanism of their own beside the cache and come back as cache entries. A model that is whole on the cards keeps the fit it had with "auto" (none of its layers
-        // moved), one that is not is fitted with fixed layers as with "0" (common_fit_apply, dense_stay_refit). "auto" or a number: the old way. "0": none of it, the fit at
-        // the full pass with the draft counted
+        // moved), one that is not is fitted with fixed layers at the layer fit's own pass of 512 tokens (common_fit_apply, dense_stay_refit, dense_stay_ubatch). "auto" or a
+        // number: the old way. "0": none of it, the fit at the full pass with the draft counted
         g_dense_layers_given_fork = llama_moe_get_opt("dense-layers") != nullptr;
         if (!llama_moe_get_opt("dense-layers")) { llama_moe_set_opt("dense-layers", "stay"); }
         g_dense_stay_fork = strcmp(llama_moe_get_opt("dense-layers"), "stay") == 0;
-        g_dense_ubatch_fixed_fork = params.n_ubatch;
+        g_dense_ubatch_fixed_fork = dense_stay_ubatch(params.n_ubatch, pf_in, pf_out);
         if (strcmp(llama_moe_get_opt("dense-layers"), "0") != 0) {
             g_dense_movable_fork = n_phys;
             if (!params.ubatch_user) { params.n_ubatch = std::max<uint32_t>(params.n_ubatch, 4096); }   // the layers make room for it, no placement pays for it

@@ -597,6 +597,9 @@ int main() {
         check("dense pool, layers stay: a model that is not whole on the cards is fitted again with fixed layers (some layers, only the output, none)",
               dense_stay_refit(true, 64, 64) && dense_stay_refit(true, 64, 23) && dense_stay_refit(true, 64, 1) && dense_stay_refit(true, 64, 0));
         check("dense pool, layers stay: no second fit with layers that move or with the switch at 0", !dense_stay_refit(false, 64, 23) && !dense_stay_refit(true, 0, 0));
+        check("dense pool, layers stay: a model that is not whole on the cards runs passes of 512, the layer fit's own (2048 cost 3 of 29 layers and 9% of the answer speed)",
+              dense_stay_ubatch(2048, false, false) == 512 && dense_stay_ubatch(2048, true, true) == 512 && dense_stay_ubatch(1024, false, true) == 512 && dense_stay_ubatch(512, false, false) == 512);
+        check("dense pool, layers stay: --prefer input keeps the pool's larger pass", dense_stay_ubatch(4096, true, false) == 4096);
         // no --moe dense-layers given: the weights of the card layers are entries of the cache only for a model that is not whole on the cards, with pinned RAM for them
         const size_t GiB = (size_t) 1 << 30;
         check("dense pool, no switch given: a model that is not whole on the cards moves its card weights (Qwen3.8 27B on 8 GB: 23 of 64 layers)",
