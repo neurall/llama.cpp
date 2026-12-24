@@ -33,6 +33,30 @@ static constexpr int32_t POOLX_SHADOW0 = -7;   // the first stream shadow's tag;
 static inline int32_t poolx_entry_owner(size_t n_layers, size_t n_tensors, size_t li) { return li < n_layers + n_tensors ? (int32_t) li : POOLX_SHADOW0 - (int32_t) (li - n_layers - n_tensors); }
 static inline int64_t poolx_entry_li(size_t n_layers, size_t n_tensors, int32_t owner) { return owner >= 0 ? (int64_t) owner : owner <= POOLX_SHADOW0 ? (int64_t) (n_layers + n_tensors) + (POOLX_SHADOW0 - owner) : -1; }
 static inline int poolx_entry_kind(size_t n_layers, size_t n_tensors, size_t li) { return li < n_layers ? 0 : li < n_layers + n_tensors ? 1 : 2; }   // 0 layer, 1 tensor, 2 shadow
+// The size classes of a dense model's weight tensors on one card (user 2026-11-07: "pool needs a dense size class"). One class per tensor size rounded up to `align`;
+// a block holds one tensor. The blocks come from a walk over the tensors in the order given, the most wanted first: each takes a block of its class until `room`
+// bytes are taken, and the first tensor that does not fit ends the walk (a later one that did fit would split a layer between the card and the CPU once more).
+// in: bytes[i]. out: cls_of[i] the tensor's class; n_res: the first n_res tensors have a block; cls: the classes in the order the walk meets them, with the block
+// bytes B, the blocks n (the tensors of that size with a block) and the members (all tensors of that size). Returns the bytes the blocks take (<= room).
+struct poolx_tclass { size_t B = 0; int32_t n = 0, members = 0; };
+static inline size_t poolx_tensor_classes(const std::vector<size_t> & bytes, size_t align, size_t room, std::vector<poolx_tclass> & cls, std::vector<int32_t> & cls_of, size_t & n_res) {
+    cls.clear();
+    cls_of.assign(bytes.size(), -1);
+    n_res = 0;
+    size_t used = 0;
+    bool open = true;
+    const size_t a = align > 0 ? align : 1;
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        const size_t B = (std::max<size_t>(bytes[i], 1) + a - 1) / a * a;
+        int32_t c = -1;
+        for (size_t k = 0; k < cls.size() && c < 0; ++k) { if (cls[k].B == B) { c = (int32_t) k; } }
+        if (c < 0) { c = (int32_t) cls.size(); cls.push_back({ B, 0, 0 }); }
+        cls_of[i] = c;
+        cls[(size_t) c].members++;
+        if (open && used + B <= room) { cls[(size_t) c].n++; used += B; n_res++; } else { open = false; }
+    }
+    return used;
+}
 
 // ---- block sizing ----------------------------------------------------------------------------------------------------------------------------
 // One slice of an expert: one of its layer's expert tensors, whatever its role (the cache stores bytes, user 2026-12-04: "universal buffers of various

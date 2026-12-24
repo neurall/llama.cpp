@@ -914,8 +914,10 @@ struct moe_cache {
 
 // cstream entries: index li < layers.size() is a layer, then the weight tensors (moe_cache::tensors), the rest are shadows (moe_cache::shadows); a block's owner code for an entry and back (-1: not an entry's): poolx_entry_* in llama-poolalloc-fork.h
 static layer_state & csl(moe_cache * mc, size_t li) {
-    const size_t nl = mc->layers.size(), nt = mc->tensors.size();
-    switch (poolx_entry_kind(nl, nt, li)) { case 0: return mc->layers[li]; case 1: return mc->tensors[li - nl]; default: return mc->shadows[li - nl - nt]; }
+    const size_t nl = mc->layers.size();
+    if (li < nl) { return mc->layers[li]; }   // a layer first: the picks' rank callbacks call this for every block they scan
+    const size_t nt = mc->tensors.size();
+    return poolx_entry_kind(nl, nt, li) == 1 ? mc->tensors[li - nl] : mc->shadows[li - nl - nt];
 }
 static int32_t cs_owner(const moe_cache * mc, size_t li) { return poolx_entry_owner(mc->layers.size(), mc->tensors.size(), li); }
 static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return poolx_entry_li(mc->layers.size(), mc->tensors.size(), o); }

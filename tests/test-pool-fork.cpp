@@ -2420,6 +2420,34 @@ static void test_shadow_drop() {
     }
 }
 
+// the size classes of a dense model's weight tensors and the walk that gives them blocks (poolx_tensor_classes), over random lists of sizes like a model's
+static int test_tensor_classes() {
+    int bad = 0;
+    auto check = [&](bool ok, const char * what) { if (!ok) { fprintf(stderr, "FAIL tensor classes: %s\n", what); bad++; } };
+    std::mt19937_64 rng(1);
+    for (int it = 0; it < 2000; ++it) {
+        const size_t sizes[] = { (size_t) 6 << 20, ((size_t) 72 << 20) + 4096, (size_t) 92 << 20, (size_t) 184 << 20, 1000, 26624 };
+        const size_t aligns[] = { 1, 32, 128, 4096, (size_t) 2 << 20 };
+        const size_t n = rng() % 400, align = aligns[rng() % 5];
+        std::vector<size_t> b(n);
+        size_t sum = 0;
+        for (auto & x : b) { x = sizes[rng() % 6]; sum += (x + align - 1) / align * align; }
+        const size_t room = it % 7 == 0 ? sum : it % 11 == 0 ? 0 : rng() % (sum + sum / 4 + 1);
+        std::vector<poolx_tclass> cls; std::vector<int32_t> of; size_t nr = 0;
+        const size_t used = poolx_tensor_classes(b, align, room, cls, of, nr);
+        size_t blocks_b = 0, members = 0, res = 0, pre = 0;
+        for (const auto & c : cls) { blocks_b += c.B * (size_t) c.n; members += (size_t) c.members; res += (size_t) c.n; check(c.B % align == 0 && c.n <= c.members && c.members > 0, "a class is aligned and has no more blocks than members"); }
+        for (size_t i = 0; i < n; ++i) { check(of[i] >= 0 && cls[(size_t) of[i]].B >= b[i] && cls[(size_t) of[i]].B - b[i] < align, "a tensor's class holds it with less than one alignment unit to spare"); if (i < nr) { pre += cls[(size_t) of[i]].B; } }
+        check(used == blocks_b && used == pre && used <= room, "the blocks' bytes are the first n_res tensors' and fit the room");
+        check(members == n && res == nr, "every tensor is a member of one class, the blocks are the residents");
+        check(nr == n || used + cls[(size_t) of[nr]].B > room, "the walk ends only at a tensor that does not fit");
+        if (room >= sum) { check(nr == n, "room for all: every tensor has a block"); }
+        if (room == 0) { check(nr == 0 && used == 0, "no room: no block"); }
+        for (size_t x = 0; x < cls.size(); ++x) { for (size_t y = x + 1; y < cls.size(); ++y) { check(cls[x].B != cls[y].B, "one class per size"); } }
+    }
+    return bad;
+}
+
 // an entry's index and its block owner code (poolx_entry_*): layers, then the weight tensors of a model without experts, then the stream shadows
 static int test_entry_index() {
     int bad = 0;
@@ -2854,6 +2882,7 @@ int main(int argc, char ** argv) {
     test_gate_view();
     n_failed += test_ring_grows();
     n_failed += test_entry_index();
+    n_failed += test_tensor_classes();
     {   // layers of a model without experts at the pool's end: 3 of 5 MiB in a pool of 32 MiB, blocks of 2 MiB
         const std::vector<size_t> l(3, (size_t) 5 << 20);
         const size_t M = (size_t) 1 << 20;
