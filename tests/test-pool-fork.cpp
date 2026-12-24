@@ -852,6 +852,11 @@ static void test_range_async() {
                 report("a draft whose setup failed is not probed", sv.find("if (ctx_dft && spec) {") != std::string::npos);
                 report("DeepSeek V4 hands its hidden state over as one row a token", slurp("../src/models/deepseek4.cpp").find("embeddings_nextn_masked ? flat_out : flat;") != std::string::npos);
                 report("the draft's weights leave before the prompt's passes are planned", le != std::string::npos && pl != std::string::npos && le < pl);
+                {   // MiMo V2.6 Flash's MTP file of 36 tensors (blk.48-50 only) did not load: check_tensor_dims: tensor 'output_norm.weight' not found
+                    const auto own = llama_mtp_head_reads_target_fork;
+                    report("an MTP head file may leave out the embeddings, the output layer and the output norm", own("token_embd.weight") && own("output.weight") &&
+                           own("output_norm.weight") && own("output_norm.bias") && !own("output_norm_enc.weight") && !own("output_res_score.weight") && !own("blk.48.layer_output_norm.weight"));
+                }
             }
             const size_t v0 = sv.find("void spec_unload_fork()"), v1 = sv.find("draft check: a round without drafts", v0);
             report("the draft's verdict is logged for an idle slot too", v0 != std::string::npos && v1 != std::string::npos && sv.substr(v0, v1 - v0).find("stats.n_gen") == std::string::npos);

@@ -3092,9 +3092,9 @@ void llama_model_base::load_tensors_hadamard() {
 }
 
 ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
-    // fork: a file with only the MTP layers may leave out the embeddings and the output layer, on every architecture: the draft reads its target's
-    // (llama_context, draft_borrow_fork). Loaded for anything but a draft it still fails here
-    if (tn.bid == -1 && (tn.tensor == LLM_TENSOR_TOKEN_EMBD || tn.tensor == LLM_TENSOR_OUTPUT) && ml.load_mtp && ml.get_tensor_meta(tn.str().c_str()) == nullptr) {
+    // fork: a file with only the MTP layers may leave out the embeddings, the output layer and the output norm, on every architecture: the draft reads its
+    // target's (llama_context, draft_borrow_fork). Loaded for anything but a draft it still fails here
+    if (tn.bid == -1 && llama_mtp_head_reads_target_fork(tn.str().c_str()) && ml.load_mtp && ml.get_tensor_meta(tn.str().c_str()) == nullptr) {
         const auto nf = nextn_flags(ml);
         if (nf.trunk != 0 && nf.mtp == 0) {
             LLAMA_LOG_WARN("%s: this MTP file has no %s: the draft reads its target's\n", __func__, tn.str().c_str());

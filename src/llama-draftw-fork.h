@@ -17,6 +17,16 @@ struct llama_dev_weight_fork {
 void llama_model_dev_weights_out_fork(const llama_model & model, std::vector<llama_dev_weight_fork> & out);
 void llama_model_own_buffer_fork(const llama_model & model, ggml_backend_buffer_t buf);
 
+// a file with only the MTP layers may leave these out, on every architecture: the draft reads its target's (llama_model_base::create_tensor takes the
+// name without a block, draft_borrow_fork in src/llama-context.cpp shares them)
+static inline bool llama_mtp_head_reads_target_fork(const char * name) {
+    const size_t n = strcspn(name, ".");
+    for (const char * own : { "token_embd", "output", "output_norm" }) {
+        if (strlen(own) == n && strncmp(name, own, n) == 0) { return true; }
+    }
+    return false;
+}
+
 // --moe draft-type (user 2026-12-23: "maybe if doesnt fit and q8 requant to q3", "requants on the fly"): a draft bigger than its share of the pool is made smaller while
 // its weights sit in host memory, from any type to any smaller one ("q8 and q2 were just examples"). least: matrices below this many bits a weight stay (a second rounding costs
 // guesses, and a draft with experts can leave its cold ones in RAM instead). K types need no importance matrix.

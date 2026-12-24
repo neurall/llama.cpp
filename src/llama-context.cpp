@@ -541,6 +541,7 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
 
 // a draft without embeddings or output layer of its own reads its target's
 static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
+    if (draft.tok_embd && draft.output && (!tgt || !tgt->output_norm)) { return; }   // only the norm is absent and there is none to read: an architecture without one
     if (!tgt || !tgt->tok_embd || !tgt->output) { throw std::runtime_error("the MTP file has no embeddings or output layer: load it with -md beside its target"); }
     if (tgt->hparams.n_embd != draft.hparams.n_embd) { throw std::runtime_error("the MTP file and its target disagree on the embedding size"); }
     // a Hadamard-folded table or output layer (Bonsai) comes with its rotation: without it the draft would read rotated rows
@@ -549,6 +550,8 @@ static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
     };
     if (!draft.tok_embd) { draft.tok_embd = tgt->tok_embd; rot(tgt->hdmd.inv, draft.hdmd.inv, draft.tok_embd); }
     if (!draft.output)   { draft.output   = tgt->output;   rot(tgt->hdmd.rot, draft.hdmd.rot, draft.output); }
+    // the norm before the output layer (MiMo V2.6 Flash's head file has only blk.48-50): a head graph without a norm of its own reads the target's, scale and bias
+    if (!draft.output_norm) { draft.output_norm = tgt->output_norm; draft.output_norm_b = tgt->output_norm_b; }
 }
 
 llama_context::llama_context(
@@ -756,7 +759,7 @@ llama_context::llama_context(
     if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && params.ctx_other != nullptr) {
         cparams.ctx_other = params.ctx_other;
     }
-    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && (model.tok_embd == nullptr || model.output == nullptr)) {   // fork: a head file without them (llama_model_base::create_tensor)
+    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP && (model.tok_embd == nullptr || model.output == nullptr || model.output_norm == nullptr)) {   // fork: a head file without them (llama_model_base::create_tensor)
         draft_borrow_fork(const_cast<llama_model &>(model), params.ctx_other ? &params.ctx_other->get_model() : nullptr);
     }
 
