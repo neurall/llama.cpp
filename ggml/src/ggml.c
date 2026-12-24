@@ -388,6 +388,9 @@ void ggml_abort(const char * file, int line, const char * fmt, ...) {
 
     if (g_abort_callback) {
         g_abort_callback(message);
+        // fork: a callback replaces the print, and until 2026-12-24 the stack with it: no abort of a server left one in its log (its callback is common.cpp's
+        // moe_auto_abort_cb), the bell's "a layer never rang" with GGML_BACKTRACE_ALL included (Hy4 on two cards: three aborts, no stack of the thread that hung)
+        ggml_print_backtrace();
     } else {
         // default: print error and backtrace to stderr
         fprintf(stderr, "%s\n", message);
