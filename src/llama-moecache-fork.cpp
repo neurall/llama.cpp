@@ -2902,7 +2902,7 @@ struct slot_pick {
 // quota. best: the rank of the returned victim, 0 for a free block
 template <class Rank>
 slot_pick pick_slot(moe_cache * mc, size_t li, Rank rank, double & best) {
-    layer_state & ls = mc->layers[li];
+    layer_state & ls = csl(mc, li);
     best = 1e300;
     slot_pick p;
     if (ls.pcls >= 0) {
@@ -2954,7 +2954,7 @@ void pool_take(moe_cache * mc, size_t li, int32_t b) {   // li: a layer, or a cs
 // layer li gives the empty block b back: any layer of the class may take it
 void pool_release(moe_cache * mc, size_t li, int32_t b) {
     layer_state & ls = csl(mc, li);
-    if (ls.pcls < 0 || ls.v2u || mc->pool[ls.pcls].owner[b] != (int32_t) li) {
+    if (ls.pcls < 0 || ls.v2u || mc->pool[ls.pcls].owner[b] != cs_owner(mc, li)) {
         return;
     }
     mc->pool[ls.pcls].owner[b] = -1;
@@ -3149,7 +3149,7 @@ static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v)
 GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e);   // diag: 0 out, 1 reading, 2 in
 static std::atomic<uint64_t> g_swref[4];   // diag: swap copies refused by the element's state: 0 out (no block), 1 being read (a demand read began first), 2 in RAM already; 3 bytes not ready
 static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) {
-    if (li >= mc->layers.size() || e < 0) { return; }
+    if (li >= mc->layers.size() + mc->tensors.size() || e < 0) { return; }
     layer_state & lo = csl(mc, li);
     if (!copy_out_ready(mc, lo, slot, nullptr)) { g_swref[3].fetch_add(1, std::memory_order_relaxed); return; }   // blocking copies below: an upload still landing in the slot is synchronized first (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
@@ -3534,6 +3534,15 @@ static bool shipped_hot_counts(const std::string & path, const moe_cache * mc, s
     return !counts.empty();
 }
 
+// the pool's alloc for an entry: a free block of li's class becomes li's (the start's fill, a weight tensor's place). -1: the class has no free block
+static int32_t pool_alloc_free(moe_cache * mc, size_t li) {
+    double best;
+    const int32_t s = pick_slot(mc, li, [](layer_state &, size_t, int32_t) { return -1.0; }, best).slot;
+    if (s < 0) { return -1; }
+    pool_take(mc, li, s);
+    return s;
+}
+
 size_t profile_preload(moe_cache * mc, const llama_model & model) {
     std::vector<std::vector<uint64_t>> counts;
     const char * from = mc->profile.c_str();
@@ -3696,13 +3705,11 @@ size_t profile_preload(moe_cache * mc, const llama_model & model) {
     size_t no_block = 0;
     for (const auto & pk : picks) {
         auto & ls = mc->layers[pk.il];
-        double best;
-        const int32_t s = pick_slot(mc, pk.il, [](layer_state &, size_t, int32_t) { return -1.0; }, best).slot;   // free blocks only
+        const int32_t s = pool_alloc_free(mc, pk.il);
         if (s < 0) {
             no_block++;
             continue;   // this layer's class is full
         }
-        pool_take(mc, pk.il, s);
         ls.slot_in_flight[s] = true;
         ls.queued[pk.e]      = 1;
         upload_job pj { pk.il, pk.e, s };
@@ -6316,6 +6323,7 @@ void set_table_entry(llama_moe_cache_layer_fork & pub, int32_t expert, int32_t s
             if (full != it->second) { it->second = full; g_res_epoch.fetch_add(1); }
         }
     }
+    if (!pub.dev_table) { return; }   // an entry without a table on a card (a weight tensor's): nothing to send (flush_tables reads the card's table of every dirty entry)
     std::lock_guard<std::mutex> lk(g_tbl_mtx);
     if (std::find(g_tbl_dirty.begin(), g_tbl_dirty.end(), &pub) == g_tbl_dirty.end()) {
         g_tbl_dirty.push_back(&pub);
