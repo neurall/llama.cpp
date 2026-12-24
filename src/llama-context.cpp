@@ -666,7 +666,7 @@ llama_context::llama_context(
             if (!(given && atoi(given) != 0)) {   // no -c: the smaller of the model's maximum and what the machine can hold (a 1M-token model must not get a 1M-token context: the structures that scale with it, the masks, fill the host)
                 uint64_t row = 0, fixed_b = 0, free_b = 0;   // KV bytes per context token (the layers whose cache grows), the bytes of the sliding-window layers (a ring of the window plus a batch: they do not grow with the context), free VRAM over all GPUs
                 for (uint32_t il = 0; il < hparams.n_layer_all; ++il) {
-                    if (!hparams.has_kv(il)) { continue; }
+                    if (!hparams.has_kv(il) || hparams.is_recr(il)) { continue; }   // a recurrent layer's state has a fixed size (kv_layer_grows_in_ram): Qwen3.8 27B, 48 of 64 layers, counted per token made the bytes a token 4 times too large
                     const uint64_t r = ggml_row_size(params.type_k, hparams.n_embd_k_gqa(il)) + ggml_row_size(params.type_v, hparams.n_embd_v_gqa(il));
                     if (hparams.is_swa(il)) { fixed_b += r * ((uint64_t) hparams.n_swa + llama_dsplit_max_pass_fork(&model, params.n_ubatch)); }   // MiMo: 39 of 48 layers are sliding-window; counting them per token made the cap 10x too low (196k instead of 1M)
                     else                    { row += r; }
