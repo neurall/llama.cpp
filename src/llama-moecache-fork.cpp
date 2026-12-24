@@ -14861,6 +14861,47 @@ size_t llama_moe_cache_dense_pass_fork(ggml_backend_dev_t dev) {
     return (g == g_dense_graph_b_fork.end() ? 0 : g->second) + g_dense_pass_fork * row;
 }
 
+// The per-slot and per-expert records of an entry, for n_expert experts and ns slots, all empty: one code sizes the start-up's layers and a dense model's tensor
+// entries, so an entry is valid for every function that takes a layer_state (the port of 2026-12-23 sized its entries by hand and wrote behind two of them)
+static void layer_state_size(layer_state & ls, int64_t n_expert, int32_t ns) {
+    ls.is_stream.assign(ns, 0);
+    ls.stream_score.assign(ns, 0.0f);
+    ls.stream_step.assign(ns, 0);
+    ls.stream_slots.clear();
+    ls.slot_expert.assign(ns, -1);
+    ls.expert_slot.assign(n_expert, -1);
+    ls.slot_last_use.assign(ns, 0);
+    ls.slot_in_flight.assign(ns, false);
+    ls.expert_count.assign(n_expert, 0);
+    ls.win_count.assign(n_expert, 0);
+    ls.rounds.init(n_expert);
+    ls.expert_last.assign(n_expert, 0);
+    ls.crf.assign(n_expert, 0.0f);
+    ls.crf_t.assign(n_expert, 0);
+    ls.prot.assign(n_expert, 0);
+    ls.relevance.assign(n_expert, 0.0f);
+    ls.ghost_flag.assign(n_expert, 0);
+    ls.glob_count.assign(n_expert, 0);
+    ls.dec_count.assign(n_expert, 0);
+    ls.pp_count.assign(n_expert, 0);
+    ls.head_count.assign(n_expert, 0);
+    ls.ovl.assign(n_expert, 0);
+    ls.topic_cnt.assign(n_expert, 0);
+    ls.topic_dec.assign(n_expert, 0);
+    ls.topic_think.assign(n_expert, 0);
+    ls.topic_heat.assign(n_expert, 0.0f);
+    ls.sticky.assign(n_expert, false);
+    ls.adopt_slot.assign(n_expert, -1);
+    ls.cached_since.assign(n_expert, 0);
+    ls.up_t.assign(n_expert, 0);
+    ls.up_cost.assign(n_expert, 0.0f);
+    ls.up_hits.assign(n_expert, 0);
+    ls.dropped.assign(n_expert, false);
+    ls.queued.assign(n_expert, 0);
+    ls.prefetched.assign(n_expert, 0);
+    ls.adopt_mask.assign(n_expert, 0);
+}
+
 static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
     const std::string section = profile_path(model);
@@ -16075,27 +16116,11 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
             const int64_t n_expert = ls.pub.src[0]->ne[2];
             const int32_t ns = ls.pub.n_slots;
             ls.n_cache = ls.pcls >= 0 ? ls.n_cache : ns > 2*n_stream ? ns - n_stream : ns;   // pool: the share set at allocation (heuristics only)
-            ls.is_stream.assign(ns, 0);
-            ls.stream_score.assign(ns, 0.0f);
-            ls.stream_step.assign(ns, 0);
-            ls.stream_slots.clear();
+            layer_state_size(ls, n_expert, ns);
             for (int32_t sl = ls.n_cache; ls.pcls < 0 && sl < ns; ++sl) {
                 ls.is_stream[sl] = 1;
                 ls.stream_slots.push_back(sl);
             }
-            ls.slot_expert.assign(ns, -1);
-            ls.expert_slot.assign(n_expert, -1);
-            ls.slot_last_use.assign(ns, 0);
-            ls.slot_in_flight.assign(ns, false);
-            ls.expert_count.assign(n_expert, 0);
-            ls.win_count.assign(n_expert, 0);
-            ls.rounds.init(n_expert);
-            ls.expert_last.assign(n_expert, 0);
-            ls.crf.assign(n_expert, 0.0f);
-            ls.crf_t.assign(n_expert, 0);
-            ls.prot.assign(n_expert, 0);
-            ls.relevance.assign(n_expert, 0.0f);
-            ls.ghost_flag.assign(n_expert, 0);
             const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
             for (int k = 0; k < ls.pub.n_sl; ++k) {
                 if (!file_location(model, srcs[k], &ls.src_fd[k], &ls.src_offs[k])) {
@@ -16108,26 +16133,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 }
                 ls.src_stride[k] = src_stride_of(srcs[k]);
             }
-            ls.glob_count.assign(n_expert, 0);
-            ls.dec_count.assign(n_expert, 0);
-            ls.pp_count.assign(n_expert, 0);
-            ls.head_count.assign(n_expert, 0);
-            ls.ovl.assign(n_expert, 0);
             if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { ls.vis.assign((size_t) n_expert * RP_VIS, 0); }
-            ls.topic_cnt.assign(n_expert, 0);
-            ls.topic_dec.assign(n_expert, 0);
-            ls.topic_think.assign(n_expert, 0);
-            ls.topic_heat.assign(n_expert, 0.0f);
-            ls.sticky.assign(n_expert, false);
-            ls.adopt_slot.assign(n_expert, -1);
-            ls.cached_since.assign(n_expert, 0);
-            ls.up_t.assign(n_expert, 0);
-            ls.up_cost.assign(n_expert, 0.0f);
-            ls.up_hits.assign(n_expert, 0);
-            ls.dropped.assign(n_expert, false);
-            ls.queued.assign(n_expert, 0);
-            ls.prefetched.assign(n_expert, 0);
-            ls.adopt_mask.assign(n_expert, 0);
 
             std::vector<int32_t> dummy(n_expert, ns);
             std::vector<int32_t> neg(n_expert, -1);
