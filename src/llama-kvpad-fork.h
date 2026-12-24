@@ -133,6 +133,18 @@ static inline void llama_kv_block_cells_fork(const llama_kv_run_fork & run, int6
     c1 = std::min(n_kv, (mx + pad - 1) / pad * pad);
 }
 
+// The stride between two cells of a token-major KV record: the bytes of one cell's rows in whole units, and an odd number of them. With an even number
+// the rows of consecutive cells of a layer fall on the same few places of every power-of-two block of the card's memory (cache sets, pages); an odd
+// number walks through every multiple of the unit's power of two in any such block. At most one unit (256 B for float rows) more a cell.
+// Measured 2026-12-24 (Gemma 4 31B, answer tokens, window attention reading 1536 cells, us a layer and token): a stride of 393216 B (3 x 128 KiB, the
+// second card's 24 window layers) 51.8, with one unit more (393472 B) 42.8; the first card's 425984 B (13 x 32 KiB) 41.3, with 426240 B 40.3; layer-major
+// rows (the last release) 41.8. 0.22 ms of an answer token of 29 ms on two cards. `odd` false (--moe kv-row-odd=0): whole units only, as before.
+static inline size_t llama_kv_row_stride_fork(size_t bytes, size_t unit, bool odd = true) {
+    size_t n = std::max<size_t>(1, (bytes + unit - 1) / unit);
+    if (odd && n % 2 == 0) { n++; }
+    return n * unit;
+}
+
 // Where a pass of n tokens goes in a sliding-window ring whose cells live in the expert pool. Its last n_tail tokens (the window: all the next pass and
 // the answer still see) take the lowest run of free cells, the tokens before them the lowest run among the rest. Once the pass is done every cell above
 // the window is out of it and is cleared (llama_kv_cache::ring_trim_fork), so the answer's passes read a ring of about the window, whatever the length

@@ -150,6 +150,26 @@ int main() {
         // a cache that grows (full attention; a ring outside the pool that walks its whole size) keeps the wider read: one graph per pad tokens
         CHECK(llama_kv_n_kv_decode_fork(15872, 262144, 1024, all, false) == 16384);
     }
+    {   // the stride between two cells of a KV record: whole units, an odd number of them; the measured rows (Gemma 4 31B, 2026-12-24)
+        CHECK(llama_kv_row_stride_fork(393216, 256) == 393472);          // the second card's 24 window layers: 51.8 us a layer, with this stride 42.8
+        CHECK(llama_kv_row_stride_fork(425984, 256) == 426240);          // the first card's 26: 41.3 -> 40.3
+        CHECK(llama_kv_row_stride_fork(40960, 256) == 41216);            // 5 full-attention layers of a card
+        CHECK(llama_kv_row_stride_fork(819200, 256) == 819456);          // one card, 50 window layers
+        CHECK(llama_kv_row_stride_fork(393472, 256) == 393472);          // already odd: unchanged
+        CHECK(llama_kv_row_stride_fork(393216, 256, false) == 393216);   // --moe kv-row-odd=0: as before
+        CHECK(llama_kv_row_stride_fork(393217, 256, false) == 393472 && llama_kv_row_stride_fork(0, 256, false) == 256 && llama_kv_row_stride_fork(0, 256) == 256);
+        for (const size_t unit : { (size_t) 256, (size_t) 272, (size_t) 16, (size_t) 4352 }) {   // float rows, q8_0 rows, 4-bit rows, both mixed (lcm)
+            size_t pow2 = 1; while (unit % (pow2 * 2) == 0) { pow2 *= 2; }                   // the unit's own power of two
+            for (size_t layers = 1; layers <= 64; ++layers) {
+                for (const size_t per_layer : { (size_t) 2176, (size_t) 4096, (size_t) 8192, (size_t) 16384, (size_t) 32768, (size_t) 5000 }) {
+                    const size_t bytes = layers * per_layer, s = llama_kv_row_stride_fork(bytes, unit);
+                    CHECK(s >= bytes && s % unit == 0 && s < bytes + 2 * unit);   // every row fits; at most one unit beyond whole units
+                    CHECK((s / unit) % 2 == 1);
+                    CHECK(s % (pow2 * 2) != 0);   // no power of two above the unit's own divides the stride: consecutive cells never repeat a place in such a block
+                }
+            }
+        }
+    }
     {   // the ring along a whole request (a model of llama_kv_cache::find_slot and ring_trim_fork for a ring in the pool: a pass takes the lowest cells that
         // are empty or out of the window of its first token, a pass longer than the window by llama_kv_ring_place_fork; the cells out of the window are
         // cleared after the prompt and after every answer token). During an answer the cells read grow only while the ring still fills up to its window

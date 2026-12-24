@@ -97,12 +97,9 @@ static size_t tm_layout_fork(const std::vector<std::array<int64_t, 4>> & lay, gg
         }
     }
     const size_t u = std::lcm(uk, uv);
-    // --moe kv-row-pad=N (a diagnostic, default 0: no change): N more units in a cell's row, to measure how an attention kernel's time depends on the
-    // stride between two cells' rows of one layer. Gemma 4 31B on two cards (2026-12-24): the window attention of the card with a row of 393216 B (24 window
-    // layers, 3 x 128 KiB) took 52 us a layer and token, the card with 425984 B (26 layers, 13 x 32 KiB) and one card with 819200 B (25 x 32 KiB) 41 us,
-    // all three reading the same 1536 cells
-    static const size_t pad_units = [] { const char * e = moe_opt("kv-row-pad"); return e ? (size_t) std::max(0, atoi(e)) : (size_t) 0; }();
-    return std::max(u, (off + u - 1) / u * u) + pad_units * u;
+    // the stride between two cells: an odd number of units (llama_kv_row_stride_fork; --moe kv-row-odd=0: whole units only, as before)
+    static const bool odd = [] { const char * e = moe_opt("kv-row-odd"); return !e || atoi(e) != 0; }();
+    return llama_kv_row_stride_fork(off, u, odd);
 }
 
 static bool ggml_is_power_of_2(int n) {
