@@ -583,6 +583,23 @@ int main() {
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
               kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&
               kv_ram_ctx_cap(262144, 32768, 8ull << 30, 2ull << 30) == 98304 && kv_ram_ctx_cap(262144, 32768, 1ull << 30, 2ull << 30) == 4096);
+        {   // Qwen3.8 27B with every layer in RAM: 64 layers, each fourth one full attention, the other 48 recurrent (has_kv is true for them too), the same row bytes in each
+            const uint64_t row = 4096, avail = 20ull << 30, margin = 4ull << 30;
+            uint64_t old_sum = 0, sum = 0, plain = 0, swa = 0, gpu = 0;
+            for (int il = 0; il < 64; ++il) {
+                const bool recurrent = (il + 1) % 4 != 0;
+                old_sum += row;   // the rule before 2026-12-24: has_kv, no sliding window, not on a GPU
+                sum     += kv_layer_grows_in_ram(true, false, recurrent, false) ? row : 0;
+                plain   += kv_layer_grows_in_ram(true, false, false, false) ? row : 0;
+                swa     += kv_layer_grows_in_ram(true, true, false, false) ? row : 0;
+                gpu     += kv_layer_grows_in_ram(true, false, false, true) ? row : 0;
+            }
+            check("KV in RAM: recurrent layers count nothing, the row is the 16 full-attention layers'", sum == 16 * row);
+            check("KV in RAM: ... and the context cap is 4 times the one with every layer counted",
+                  kv_ram_ctx_cap(262144, old_sum, avail, margin) == 32768 && kv_ram_ctx_cap(262144, sum, avail, margin) == 4 * 32768);
+            check("KV in RAM: a model without recurrent layers counts every layer, as before", plain == old_sum);
+            check("KV in RAM: a sliding-window layer, a layer on a GPU and a layer without rows of its own count nothing", swa == 0 && gpu == 0 && !kv_layer_grows_in_ram(false, false, false, false));
+        }
         check("dense pool: passes of 2048, one step up for the prompt, one down for the answer", dense_pool_ubatch(1048576, false, false) == 2048 &&
               dense_pool_ubatch(1048576, true, true) == 2048 && dense_pool_ubatch(1048576, true, false) == 4096 && dense_pool_ubatch(1048576, false, true) == 1024);
         check("dense pool: the card's layers move, the output does not", dense_movable_pattern(5, 3) == "^blk\\.(3|4)\\.");

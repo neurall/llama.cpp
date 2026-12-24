@@ -1204,6 +1204,12 @@ static inline size_t dense_pool_cap(size_t room, bool whole, size_t kv_q8_b, siz
     return whole || kv_q8_b == 0 || graph_b == 0 ? room : std::min(room, kv_q8_b + graph_b + cells * pass * 2 + draft_b);
 }
 
+// Whether a layer's K and V take RAM for every token of the context: a layer with rows of its own, computed by the CPU. A sliding-window layer keeps a ring, a recurrent layer
+// a state of fixed size: neither grows with the context
+static inline bool kv_layer_grows_in_ram(bool has_kv, bool sliding_window, bool recurrent, bool on_gpu) {
+    return has_kv && !sliding_window && !recurrent && !on_gpu;
+}
+
 // The context a cache with layers in RAM may have: their K and V are allocated and cleared for all of it at the start (row_ram bytes a token), whatever a request uses. Half of the
 // RAM over the system's floor: the other half is the prompt's host buffers and the file cache. Bonsai 27B, 30 of 64 layers on a 4 GB card: 262144 tokens took 8 GiB of RAM (2026-12-23)
 static inline uint32_t kv_ram_ctx_cap(uint32_t n_ctx, uint64_t row_ram, uint64_t avail, uint64_t margin) {
