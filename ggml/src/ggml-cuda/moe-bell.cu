@@ -144,7 +144,12 @@ void ggml_cuda_op_moe_bell(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * ids = dst->src[0], * table = dst->src[1], * x = dst->src[2];
     const bell_entry e = bell_find(dst);
     GGML_ASSERT(e.dev != nullptr && e.dseq != nullptr);
-    k_moe_bell<<<1, 256, 0, ctx.stream()>>>((const int32_t *) ids->data, (const int32_t *) table->data, (const float *) x->data, (int32_t *) dst->data,
+    // fork: a thread per pick. 256 fixed until 2026-12-24: a call of 17 tokens of 16 picks has 272 (GGML_BELL_MAX_PICKS, supported above), and the picks behind
+    // the 256th got no block, no published pick and no miss count. Their rows step then spun on a flag the host sets only for a counted miss (Hy4, two cards,
+    // copies drafted: the first layer with every counted pick on the card never ended, "a layer never rang"); with a counted miss they took unwritten rows.
+    static_assert(GGML_BELL_MAX_PICKS <= 1024, "k_moe_bell runs as one block with a thread per pick");
+    const unsigned n_thr = ids->ne[0] > 256 ? ((unsigned) ids->ne[0] + 31u) & ~31u : 256u;
+    k_moe_bell<<<1, n_thr, 0, ctx.stream()>>>((const int32_t *) ids->data, (const int32_t *) table->data, (const float *) x->data, (int32_t *) dst->data,
                                              (ggml_bell *) e.dev, e.dseq, (int) ids->ne[0], (int) x->ne[0], (int) (ggml_nelements(x) / x->ne[0]),
                                              dst->op_params[2]);
 }

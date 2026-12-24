@@ -33,19 +33,22 @@ static float row_value(int layer, int id, float x0) { return 1000.0f * layer + i
 static bool serve(ggml_bell * b, uint32_t & seen, int l, int t, long & n_host, long & bad) {
     if (!ggml_bell_host_wait(b, seen, 10 * 1000 * 1000)) { return false; }
     seen = b->seq;
-    int32_t todo[N_USED];
+    int32_t todo[GGML_BELL_MAX_PICKS];
     const int n = ggml_bell_host_misses(b, todo);
     n_host += n;
     if (n == 0) { return true; }
     bad += ggml_bell_x(b)[0] != (float) t;   // the layer input came with the picks
-    for (int i = 0; i < N_USED; ++i) {
+    for (int i = 0; i < ggml_bell_picks(b); ++i) {
         if (todo[i] >= 0) { for (int j = 0; j < N_EMBD; ++j) { ggml_bell_rows(b)[i * N_EMBD + j] = row_value(l, todo[i], (float) t); } }
     }
     ggml_bell_host_done(b, seen);
     return true;
 }
 
-static bool run(ggml_backend_dev_t dev) {
+// n_used picks a token, n_tok tokens a call (a verify call: every token's picks in one exchange). 16 x 17 is the most a bell takes (GGML_BELL_MAX_PICKS):
+// the card's kernel had a thread for 256 picks only, the last token's picks got no block and a layer with nothing missing never ended (Hy4, 2026-12-24)
+static bool run(ggml_backend_dev_t dev, const int n_used = N_USED, const int n_tok = 1) {
+    const int N_USED = n_used * n_tok;   // the picks of a call
     const char * name = ggml_backend_dev_name(dev);
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
     auto b_alloc = reg ? (void * (*)(ggml_backend_dev_t, size_t)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_bell_alloc") : nullptr;
@@ -56,14 +59,14 @@ static bool run(ggml_backend_dev_t dev) {
     assert(be);
     std::vector<ggml_bell *> bells;
     for (int l = 0; l < N_LAYER; ++l) {
-        void * m = cpu ? calloc(1, ggml_bell_size(N_USED, N_EMBD)) : b_alloc(dev, ggml_bell_size(N_USED, N_EMBD));
+        void * m = cpu ? calloc(1, ggml_bell_size_t(n_used, N_EMBD, n_tok)) : b_alloc(dev, ggml_bell_size_t(n_used, N_EMBD, n_tok));
         assert(m);
-        bells.push_back(ggml_bell_init(m, N_USED, N_EMBD));
+        bells.push_back(ggml_bell_init_t(m, n_used, N_EMBD, n_tok));
     }
     ggml_init_params ip = { ggml_tensor_overhead() * (size_t) (N_LAYER * 8 + 8) + ggml_graph_overhead(), nullptr, true };
     ggml_context * ctx = ggml_init(ip);
     ggml_cgraph * gf = ggml_new_graph(ctx);
-    ggml_tensor * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N_EMBD, 1, 1); ggml_set_input(x);
+    ggml_tensor * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, N_EMBD, n_tok, 1); ggml_set_input(x);
     std::vector<ggml_tensor *> ids(N_LAYER), table(N_LAYER), own(N_LAYER), slots(N_LAYER), out(N_LAYER);
     for (int l = 0; l < N_LAYER; ++l) {
         ids[l]   = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, N_USED, 1);       ggml_set_input(ids[l]);
@@ -81,7 +84,7 @@ static bool run(ggml_backend_dev_t dev) {
     assert(ggml_gallocr_alloc_graph(ga, gf));
 
     std::mt19937 rng(11);
-    std::vector<float> ownv(N_EMBD * N_USED, -2.0f), xv(N_EMBD, 0.0f), got(N_EMBD * N_USED);
+    std::vector<float> ownv(N_EMBD * N_USED, -2.0f), xv(N_EMBD * n_tok, 0.0f), got(N_EMBD * N_USED);
     std::vector<std::vector<int32_t>> idv(N_LAYER, std::vector<int32_t>(N_USED)), tbv(N_LAYER, std::vector<int32_t>(N_EXPERT));
     std::vector<uint32_t> seen(N_LAYER, 0);
     long n_miss = 0, n_host = 0, bad = 0;
@@ -135,8 +138,8 @@ static bool run(ggml_backend_dev_t dev) {
             }
         }
     }
-    printf("%-10s %d tokens x %d layers: %ld picks missing, %ld computed by the host, %ld wrong values; a token: %.0f us with every pick on the card, %.0f us with misses\n",
-           name, n_tokens, N_LAYER, n_miss, n_host, bad, us_all_hit / (n_tokens / 3), us_miss / (n_tokens - n_tokens / 3));
+    printf("%-10s %d calls of %d tokens of %d picks x %d layers: %ld picks missing, %ld computed by the host, %ld wrong values; a token: %.0f us with every pick on the card, %.0f us with misses\n",
+           name, n_tokens, n_tok, n_used, N_LAYER, n_miss, n_host, bad, us_all_hit / (n_tokens / 3), us_miss / (n_tokens - n_tokens / 3));
     ggml_gallocr_free(ga); ggml_free(ctx); ggml_backend_free(be);
     for (auto * b : bells) { if (cpu) { free(b); } else { b_free(b); } }
     return bad == 0 && n_miss == n_host && n_miss > 0;
@@ -275,7 +278,7 @@ int main() {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             const int64_t d = g_deadline_ms.load();
             if (d != 0 && now_ms() > d) {
-                printf("%-10s scheduler: a token did not come back in 20 s (its launch stands behind a kernel that waits for the host): FAILED\n", g_dev_name);
+                printf("%-10s a token did not come back in time (a launch stands behind a kernel that waits for the host, or a pick got no block): FAILED\n", g_dev_name);
                 fflush(stdout);
                 _exit(1);
             }
@@ -286,6 +289,12 @@ int main() {
     std::vector<ggml_backend_t> up;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) { up.push_back(ggml_backend_dev_init(ggml_backend_dev_get(i), nullptr)); }
     for (size_t i = ggml_backend_dev_count(); i-- > 0; ) { ok = run(ggml_backend_dev_get(i)) && ok; }   // and the last card first
+    for (size_t i = ggml_backend_dev_count(); i-- > 0; ) {   // the widest call a bell takes; a call that hangs fails by the deadline
+        g_dev_name = ggml_backend_dev_name(ggml_backend_dev_get(i));
+        g_deadline_ms = now_ms() + 120 * 1000;
+        ok = run(ggml_backend_dev_get(i), GGML_BELL_MAX_PICKS / GGML_BELL_WIDE_TOK, GGML_BELL_WIDE_TOK) && ok;
+        g_deadline_ms = 0;
+    }
     for (size_t i = ggml_backend_dev_count(); i-- > 0; ) { ok = run_sched(ggml_backend_dev_get(i)) && ok; }
     for (auto * b : up) { if (b) { ggml_backend_free(b); } }
     printf(ok ? "ok\n" : "FAILED\n");
