@@ -15096,8 +15096,8 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
                 const size_t q8 = r.convertible && r.layout ? r.layout(GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, nullptr, nullptr) : 0;
                 kv_b += (q8 ? std::min(q8, r.row) : r.row) * (r.bytes / r.row); cells = std::max(cells, r.bytes / r.row);
             }
-            // the KV the layer fit kept free beside the card's layers: a sliding-window ring whole, the growing records at the fit's context (common_fit_apply: 4096 tokens)
-            for (const auto & r : g_kvt) { if (r.dev == dev && r.row > 0) { kv_fit_b += r.bytes / r.row < cells ? r.bytes : r.row * std::min<size_t>(4096, cells); } }
+            // the KV the layer fit kept free beside the card's layers: a sliding-window ring with the fit's pass, the growing records at the fit's context (poolx_kv_fit_bytes)
+            for (const auto & r : g_kvt) { if (r.dev == dev) { kv_fit_b += poolx_kv_fit_bytes(r.bytes, r.row, cells, g_dense_pass_fork); } }
         }
         bool whole = false;
         for (const auto & kv : model.tensors_by_name) {   // a layer of this card that waits in RAM comes and goes

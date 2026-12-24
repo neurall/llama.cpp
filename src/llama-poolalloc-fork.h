@@ -58,6 +58,17 @@ static inline size_t poolx_tensor_classes(const std::vector<size_t> & bytes, siz
     return used;
 }
 
+// The bytes of one KV record that the layer fit kept free beside the card's layers (common_fit_apply: a context of 4096 tokens in passes of 512). A growing record
+// (as many rows as the model's context, `cells`) counts at 4096 rows. A sliding-window ring (fewer rows: its window and one pass) counts with the fit's pass in
+// place of the pool's largest one, `pass` (Gemma 4 31B on a simulated 8 GiB card, 2026-12-24: its rings counted at a 4096-token pass, 1200 MiB where the fit kept
+// 360, left 4 of 249 weight tensors without a block for good). A figure under the fit's own costs nothing: the KV zone takes the blocks it needs by itself
+static inline size_t poolx_kv_fit_bytes(size_t bytes, size_t row, size_t cells, size_t pass) {
+    if (row == 0) { return 0; }
+    const size_t rows = bytes / row, over = pass > 512 ? pass - 512 : 0;
+    if (rows >= cells) { return row * std::min<size_t>(4096, cells); }
+    return row * (rows > over ? rows - over : rows);
+}
+
 // ---- block sizing ----------------------------------------------------------------------------------------------------------------------------
 // One slice of an expert: one of its layer's expert tensors, whatever its role (the cache stores bytes, user 2026-12-04: "universal buffers of various
 // sizes"): its bytes (nb2), the type's block bytes (ts) and values per block (blck), values per row (ne0). An expert has 1..POOLX_MAXS slices

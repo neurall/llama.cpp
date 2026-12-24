@@ -2448,6 +2448,29 @@ static int test_tensor_classes() {
     return bad;
 }
 
+// the bytes of a KV record that the layer fit kept free beside the card's layers (poolx_kv_fit_bytes): the classes' blocks are cut from what is left, a figure
+// above the fit's own leaves weight tensors without a block for good
+static int test_kv_fit_bytes() {
+    int bad = 0;
+    auto check = [&](bool ok, const char * what) { if (!ok) { fprintf(stderr, "FAIL kv fit bytes: %s\n", what); bad++; } };
+    const size_t row = 245760, grow = 24576, cells = 262144;   // Gemma 4 31B on a simulated 8 GiB card (2026-12-24): rings of 1024 + pass rows, 262144 tokens of context
+    check(poolx_kv_fit_bytes((1024 + 4096) * row, row, cells, 4096) == (1024 + 512) * row, "a ring laid for a 4096-token pass counts with the fit's 512-token pass (1200 MiB counted whole left 4 of 249 tensors in RAM)");
+    check(poolx_kv_fit_bytes((1024 + 512) * row, row, cells, 512) == (1024 + 512) * row, "a ring laid for the fit's own pass counts whole");
+    check(poolx_kv_fit_bytes((1024 + 256) * row, row, cells, 256) == (1024 + 256) * row, "a pass under the fit's: the ring counts whole");
+    check(poolx_kv_fit_bytes(2000 * row, row, cells, 4096) == 2000 * row, "a ring shorter than the passes' difference holds no pass: whole");
+    check(poolx_kv_fit_bytes(cells * grow, grow, cells, 4096) == 4096 * grow, "a growing record counts at the fit's context of 4096 tokens");
+    check(poolx_kv_fit_bytes(2048 * grow, grow, 2048, 4096) == 2048 * grow, "a growing record of a context under 4096 tokens counts whole");
+    check(poolx_kv_fit_bytes(123, 0, cells, 4096) == 0, "a record without rows counts nothing");
+    std::mt19937_64 rng(7);
+    for (int it = 0; it < 2000; ++it) {
+        const size_t r = 1 + rng() % 400000, c = 1 + rng() % 300000, rows = 1 + rng() % c, pass = 1 + rng() % 8192;
+        const size_t got = poolx_kv_fit_bytes(rows * r, r, c, pass);
+        check(got <= rows * r && got % r == 0 && got > 0, "never above the record, whole rows, never nothing");
+        if (pass <= 512) { check(got == (rows >= c ? std::min<size_t>(4096, c) : rows) * r, "at the fit's pass or under it nothing is taken off a ring"); }
+    }
+    return bad;
+}
+
 // an entry's index and its block owner code (poolx_entry_*): layers, then the weight tensors of a model without experts, then the stream shadows
 static int test_entry_index() {
     int bad = 0;
@@ -2883,6 +2906,7 @@ int main(int argc, char ** argv) {
     n_failed += test_ring_grows();
     n_failed += test_entry_index();
     n_failed += test_tensor_classes();
+    n_failed += test_kv_fit_bytes();
     {   // layers of a model without experts at the pool's end: 3 of 5 MiB in a pool of 32 MiB, blocks of 2 MiB
         const std::vector<size_t> l(3, (size_t) 5 << 20);
         const size_t M = (size_t) 1 << 20;
