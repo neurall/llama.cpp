@@ -1,6 +1,7 @@
 // How many cells a decode graph reads (src/llama-kvpad-fork.h). Standalone: clang++ -std=c++17 -O1 -I src tests/test-kvpad-fork.cpp -o tkp && ./tkp
 #include "llama-kvpad-fork.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -148,6 +149,61 @@ int main() {
         CHECK(llama_kv_n_kv_decode_fork(768, 16640, 1024, all, true) == 768);
         // a cache that grows (full attention; a ring outside the pool that walks its whole size) keeps the wider read: one graph per pad tokens
         CHECK(llama_kv_n_kv_decode_fork(15872, 262144, 1024, all, false) == 16384);
+    }
+    {   // the ring along a whole request (a model of llama_kv_cache::find_slot and ring_trim_fork for a ring in the pool: a pass takes the lowest cells that
+        // are empty or out of the window of its first token, a pass longer than the window by llama_kv_ring_place_fork; the cells out of the window are
+        // cleared after the prompt and after every answer token). During an answer the cells read grow only while the ring still fills up to its window
+        // (a prompt shorter than the window) and end at the window: a new token always finds a free cell below the window's count. So above the window each
+        // change of the read is a step down: one graph built again (2.3 ms for Gemma 4 31B) and fewer cells read by every later token. Measured 2026-12-24 (Gemma 4 31B, 15795 prompt tokens in passes of 512, an answer of 1282 tokens, two cards):
+        // 1536 cells for about 600 tokens, then 1024: 29.03 and then 28.56 ms a token; the last release (a ring of 1536 cells, all read) 28.80 and 28.90.
+        const auto pad256 = [](uint32_t n) { return (n + 255) / 256 * 256; };
+        const uint64_t all = ~0ull;
+        struct ring_walk { uint32_t steps = 0, at = 0, first = 0, last = 0, most = 0; bool grew = false; };
+        const auto walk_ring = [&](uint32_t window, uint32_t largest, uint32_t pass, uint32_t prompt, uint32_t answer, bool ring_rule) {
+            const uint32_t size = pad256(window + largest);   // the ring holds the window and the largest pass; `pass`: the passes this prompt runs in
+            std::vector<int64_t> pos(size, -1);
+            int64_t next = 0;
+            const auto place = [&](uint32_t T) {
+                std::vector<bool> usable(size);
+                for (uint32_t i = 0; i < size; ++i) { usable[i] = pos[i] < 0 || next - pos[i] >= (int64_t) window; }
+                uint32_t hb = 0, ht = 0;
+                if (T > window && llama_kv_ring_place_fork(usable, T, window, hb, ht)) {
+                    for (uint32_t i = 0; i < T - window; ++i) { pos[hb + i] = next++; }
+                    for (uint32_t i = 0; i < window; ++i)     { pos[ht + i] = next++; }
+                    return;
+                }
+                for (uint32_t i = 0, t = 0; t < T; ++i) { CHECK(i < size); if (usable[i]) { pos[i] = next++; t++; } }
+            };
+            const auto trim = [&] { for (auto & p : pos) { if (p >= 0 && next - p >= (int64_t) window) { p = -1; } } };
+            const auto top  = [&] { uint32_t n = 0; for (uint32_t i = 0; i < size; ++i) { if (pos[i] >= 0) { n = i + 1; } } return n; };
+            for (uint32_t done = 0; done < prompt; ) { const uint32_t T = std::min(pass, prompt - done); place(T); done += T; }
+            trim();
+            ring_walk w;
+            for (uint32_t t = 0; t < answer; ++t) {
+                place(1);
+                const uint32_t n = llama_kv_n_kv_decode_fork(pad256(top()), size, 1024, all, ring_rule);
+                CHECK(n >= top());   // every cell in use is read
+                if (t == 0) { w.first = n; } else if (n != w.last) { w.steps++; w.at = t; w.grew = w.grew || (n > w.last && n > pad256(window)); }
+                w.last = n; w.most = std::max(w.most, n);
+                trim();
+            }
+            return w;
+        };
+        struct { uint32_t window, pass, prompt; } m[] = { { 1024, 512, 15795 }, { 1024, 512, 3000 }, { 1024, 512, 700 }, { 128, 512, 12000 }, { 512, 512, 12000 },
+                                                          { 2048, 512, 12000 }, { 8192, 4096, 32000 }, { 1024, 2784, 12000 }, { 2048, 4096, 12000 },
+                                                          { 128, 16384, 60000 } };
+        for (const auto & c : m) {
+            const uint32_t answer = 3 * c.window + 2048;
+            const ring_walk w = walk_ring(c.window, c.pass, c.pass, c.prompt, answer, true);
+            CHECK(!w.grew);                                                           // above the window the cells read only go down during an answer
+            CHECK(w.last == pad256(c.window));                                        // and end at the window
+            CHECK(w.most <= pad256(c.window + c.pass));                               // never more than the ring holds
+            CHECK(w.steps <= pad256(c.window + c.pass) / 256);                        // at most a graph built again per 256 cells filled or given up
+        }
+        const ring_walk fix = walk_ring(1024, 4096, 512, 15795, 1282, true), old = walk_ring(1024, 4096, 512, 15795, 1282, false);   // the two-card ring of 5120 cells
+        CHECK(fix.first == 1536 && fix.last == 1024 && fix.steps == 1);               // the measured run: one step down,
+        CHECK(fix.at >= 580 && fix.at <= 600);                                        // when the last whole pass of 512 has left the window (1024 - 435 tokens)
+        CHECK(old.first == 2048 && old.most == 2048);                                 // the old rule: 2048 cells, more than the stock ring's 1536
     }
     {   // the cells a block of queries reads, against a cache laid out cell by cell: every cell one of its queries can see is inside [c0, c1)
         struct lay { int64_t n_kv, h, n1, h2, n_tok, n_old; bool old_after; };
