@@ -25897,6 +25897,7 @@ void llama_moe_cache_free_fork() {
     if (mc->miss_ctx) { ggml_free(mc->miss_ctx); }
     for (auto * b : mc->bufs) { ggml_backend_buffer_free(b); }
     for (auto * c : mc->ctxs) { ggml_free(c); }
+    g_kvb.clear();
     delete mc;
     g_cache     = nullptr;
     g_init_done = false;

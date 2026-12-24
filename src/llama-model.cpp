@@ -1650,7 +1650,9 @@ void llama_model::wait_loaded() {
 
 LLAMA_API void llama_model_wait_loaded_fork(const struct llama_model * m) { if (m) { const_cast<llama_model *>(m)->wait_loaded(); } }
 
+void llama_draft_shape_forget_fork(const llama_model * model);       // llama-context.cpp
 llama_model::~llama_model() {
+    llama_draft_shape_forget_fork(this);   // what is kept by this address: the next model may get it
     if (load_thr.joinable()) { load_thr.join(); }
     llama_dsplit_mirror_free_fork(*this);
     for (int fd : exps_fds) {

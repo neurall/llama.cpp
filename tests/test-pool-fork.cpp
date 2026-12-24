@@ -31,6 +31,7 @@
 #include <random>
 #include <memory>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <tuple>
 #include <set>
@@ -764,6 +765,27 @@ static void test_range_async() {
             return body.substr(q, p - q);
         };
         const std::string mc = slurp("../src/llama-moecache-fork.cpp"), gb = slurp("../ggml/src/ggml-backend.cpp");
+        {   // what is kept by the address of a model or a context goes with it, the next one may get that address (2026-12-23: a freed probe model's reading order cost the model that runs its ring)
+            std::string left, src = __FILE__;
+            src = src.substr(0, src.rfind('/') + 1) + "../src";
+            int n = 0;
+            for (const auto & f : std::filesystem::directory_iterator(src)) {
+                if (f.path().extension() != ".cpp") { continue; }
+                const std::string file = slurp(("../src/" + f.path().filename().string()).c_str());
+                for (size_t at = 0, end; at < file.size(); at = end + 1) {
+                    end = std::min(file.find('\n', at), file.size());
+                    const std::string l = file.substr(at, end - at);
+                    bool keyed = false;
+                    for (const char * k : { "map<const void *", "set<const void *", "map<const llama_model *", "set<const llama_model *", "map<const llama_context *", "set<llama_context *" }) { keyed = keyed || l.find(k) != std::string::npos; }
+                    if (!keyed || (l.rfind("static ", 0) != 0 && l.rfind("std::", 0) != 0) || l.find('(') < l.find(';')) { continue; }
+                    const std::string decl = l.substr(0, l.find(';')), name = decl.substr(decl.rfind(' ') + 1);
+                    n++;
+                    if (name == "g_cpool_last") { continue; }   // the CPU pool's experts, kept for the process as the pool is
+                    if (file.find(name + ".erase(") == std::string::npos && file.find(name + ".clear()") == std::string::npos) { left += " " + name; }
+                }
+            }
+            report("what is kept by the address of a model or a context goes with it", n >= 15 && left.empty(), left.empty() ? fmt("%d records", n) : "never dropped:" + left);
+        }
         {   // bugs of the 12-21 merge and the draft in the pool that only a run on a card showed: what each fix put in place is still there (fork/docs/bug-log.md)
             const std::string cu = slurp("../ggml/src/ggml-cuda/ggml-cuda.cu"), ga = slurp("../ggml/src/ggml-cuda/gated-add-fork.cu"), vk = slurp("../ggml/src/ggml-vulkan/ggml-vulkan.cpp"),
                               ds = slurp("../src/llama-dsplit-fork.cpp"), sv = slurp("../tools/server/server-context.cpp");

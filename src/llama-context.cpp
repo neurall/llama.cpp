@@ -300,6 +300,11 @@ void llama_moe_last_pass_fork(bool last);   // llama-moecache-fork.cpp: the ubat
 uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint32_t ceil);
 uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stages);   // stages: the cards the micro-batch pipeline spans (1: none)
 void llama_moe_decision_fork(const char * name, const char * value, const char * why);
+// What is kept by a context's address: a new context starts without what an earlier one (freed, or failed in its constructor) left at that address (ctx_forget_fork)
+static std::mutex g_ctx_rec_mtx;   // contexts may be made on several threads; a found record stays where it is
+template <class M> static typename M::mapped_type & ctx_rec_fork(M & m, const llama_context * ctx) { std::lock_guard<std::mutex> lk(g_ctx_rec_mtx); return m[ctx]; }
+static uint32_t ctx_rec_get_fork(const std::map<const void *, uint32_t> & m, const llama_context * ctx, uint32_t none) { std::lock_guard<std::mutex> lk(g_ctx_rec_mtx); const auto it = m.find(ctx); return it == m.end() ? none : it->second; }
+static void ctx_forget_fork(const llama_context * ctx);
 static std::map<const void *, uint32_t> g_pipe_cells;   // fork: per context, the most cells a call may end at and run its passes overlapped (the room check below the reserve)
 static bool g_pipe_sync_call = false;                  // fork: this call ends past them: each pass synchronizes as without the pipeline
 static std::map<const void *, uint32_t> g_pipe_pass_cap;   // fork: per context, the largest prompt pass the pools lend beside the experts and the whole context's KV while its micro-batch pipeline runs (absent: none set; a destroyed context's entry stays, 4 bytes)
@@ -558,6 +563,7 @@ llama_context::llama_context(
     // TODO warning when creating llama_context with awkward ctx size that is not a power of 2,
     //     may need to be backend-dependent
     LLAMA_LOG_INFO("%s: constructing llama_context\n", __func__);
+    ctx_forget_fork(this);
     for (const llama_context ** g : { &ub_asked_ctx, &ub_capped, &ub_fitted }) { if (*g == this) { *g = nullptr; } }   // left by a dead context at this address
     if (g_ub_found.ctx == this) { g_ub_found = {}; g_ub_beside = 0; }
     if (!model.no_alloc()) { llama_dsplit_bench_fork(model); }   // fork: once per process, while the VRAM is still free (the KV cache and the expert pool come below); started under the weight reads (llama-model.cpp), a no_alloc probe context needs none of it
@@ -1162,7 +1168,7 @@ llama_context::llama_context(
         // two cards asked for 45505 MiB on CUDA0, the reserve failed and the context ran without the pipeline (q5h/relfix_hy4_place-q36r-12k-cache-split-pipe
         // .server.log, 2026-11-26). The cache's own reserve reads the pool's blocks (moe_cache_start).
         if (pipe_stock_ok && cparams.moe_cache && model.has_tensor_overrides() && !model.no_alloc() && pipe_stock_opt_fork() != 0) {
-            g_pipe_wait_ctx.insert(this);
+            { std::lock_guard<std::mutex> lk(g_ctx_rec_mtx); g_pipe_wait_ctx.insert(this); }
             pipeline_parallel = false;
             LLAMA_LOG_WARN("%s: pipeline parallelism is decided at the expert cache's start (before it the graph reads the host expert weights)\n", __func__);
         }
@@ -1997,6 +2003,8 @@ void llama_context::apply_moe_alias() {
 // MTP the catch-up after a verify (n_max + 1 rows, a draft step is 1 row), a block draft its block, the DSV4 prompt ring its window and a block
 static std::mutex g_draft_shape_mtx;
 static std::map<const llama_model *, std::pair<uint32_t, uint32_t>> g_draft_shape;   // model -> (tokens, outputs)
+void llama_draft_shape_forget_fork(const llama_model * model);   // a freed model (llama-model.cpp)
+void llama_draft_shape_forget_fork(const llama_model * model) { std::lock_guard<std::mutex> lk(g_draft_shape_mtx); g_draft_shape.erase(model); }
 // fork: the outputs a sequence may ask of one call of this context (a draft's verify call of depth + 1 tokens has to stay within, common/speculative.cpp)
 LLAMA_API uint32_t llama_n_outputs_max_per_seq_fork(const llama_context * ctx) {
     return ctx ? ctx->get_cparams().n_outputs_max_per_seq : 0;
@@ -2739,7 +2747,7 @@ void llama_context::sched_reserve() {
     // the contexts that share the compute buffers must be done with them, before this context uses or grows them
     sched_sync_family();
 
-    sampler_reserve_fork & sr = g_sampler_reserve_fork[this];
+    sampler_reserve_fork & sr = ctx_rec_fork(g_sampler_reserve_fork, this);
     if (!sched_need_reserve && sr.dirty) {
         // fork: only the backend samplers changed. The server attaches a new chain at every request and drops it at the end, and each change asked for a
         // whole reserve: the worst-case graphs again (754k nodes on Qwen3.8 at a 16384-token micro-batch), a new scheduler, the graph buffers zero-filled:
@@ -3929,6 +3937,11 @@ float * llama_context::get_embeddings_seq(llama_seq_id seq_id) {
 struct mtp_fold_row { llama_pos pos; int32_t pick, draft; };
 static std::mutex g_mtp_fold_mtx;
 static std::unordered_map<const llama_context *, std::vector<mtp_fold_row>> g_mtp_fold_rows;
+static void ctx_forget_fork(const llama_context * ctx) {
+    { std::lock_guard<std::mutex> lk(g_mtp_fold_mtx); g_mtp_fold_rows.erase(ctx); }
+    std::lock_guard<std::mutex> lk(g_ctx_rec_mtx);
+    g_pipe_cells.erase(ctx); g_pipe_pass_cap.erase(ctx); g_pipe_wait_ctx.erase(ctx); g_sampler_reserve_fork.erase(ctx);
+}
 // the draft for the token after `tok`, when `tok` (the token sampled from the row at `pos`) is the one the card picked there; else -1
 llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok);
 LLAMA_API llama_token llama_mtp_fold_draft_fork(const llama_context * ctx, llama_pos pos, llama_token tok) {
@@ -5882,7 +5895,7 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
             warned = true;
         }
         if (sampling.samplers.count(seq_id) > 0) {
-            g_sampler_reserve_fork[this].dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
+            ctx_rec_fork(g_sampler_reserve_fork, this).dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
         }
         sampling.samplers.erase(seq_id);
         return false;
@@ -5901,7 +5914,7 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
 
         sampling.samplers[seq_id] = sampler;
 
-        g_sampler_reserve_fork[this].dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
+        ctx_rec_fork(g_sampler_reserve_fork, this).dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
 
         return true;
     }
@@ -5910,7 +5923,7 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
         LLAMA_LOG_WARN("%s: sampler '%s' for seq_id = %d, cannot be offloaded to the backend\n", __func__, llama_sampler_name(sampler), seq_id);
 
         if (sampling.samplers.count(seq_id) > 0) {
-            g_sampler_reserve_fork[this].dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
+            ctx_rec_fork(g_sampler_reserve_fork, this).dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
         }
 
         sampling.samplers.erase(seq_id);
@@ -5920,7 +5933,7 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
 
     sampling.samplers.erase(seq_id);
 
-    g_sampler_reserve_fork[this].dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
+    ctx_rec_fork(g_sampler_reserve_fork, this).dirty = true;   // fork: reserved only if the kinds of samplers change (sched_reserve)
 
     return true;
 }
@@ -7654,7 +7667,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // the micro-batch pipeline (llama-pipe-fork.h): where the boot fill put every expert on its layer's card, on over the pool's blocks; the room for the whole
         // context beside the experts is checked behind the reserve below, which measures the pipeline's graphs (a failed reserve drops it as well)
         bool pipe_room_check = false;
-        if (g_pipe_wait_ctx.erase(this) > 0) {
+        if ([&] { std::lock_guard<std::mutex> lk(g_ctx_rec_mtx); return g_pipe_wait_ctx.erase(this) > 0; }()) {
             llama_pipe_in pi;
             pi.stock_ok = true; pi.opt = pipe_stock_opt_fork(); pi.shared_bufs = !ctx_children.empty() || sched_child;
             llama_moe_cache_pipe_inputs_fork(0, 0, &pi.experts, &pi.at_home, &pi.cards_short, nullptr);
@@ -7700,8 +7713,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     why = format("calls that end within %u cells (of %u): ", cells, cparams.n_ctx) + why;
                 }
             }
-            g_pipe_cells[this] = cells;
-            g_pipe_pass_cap[this] = max_pass;
+            ctx_rec_fork(g_pipe_cells, this) = cells;
+            ctx_rec_fork(g_pipe_pass_cap, this) = max_pass;
             const std::string off = llama_pipe_why_off(pi);
             if (!off.empty()) {   // no room for the whole context beside the experts: the cache would evict and stream under passes in flight
                 cparams.pipeline_parallel = false;
@@ -8175,12 +8188,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         for (int il = 0; il < (int) model.hparams.n_layer_all; ++il) { devs.insert(model.dev_layer(il)); }
         return std::max<int>(1, (int) devs.size());
     }();
-    const uint32_t pipe_cap = [&] { const auto it = g_pipe_pass_cap.find(this); return it == g_pipe_pass_cap.end() ? 0u : it->second; }();
+    const uint32_t pipe_cap = ctx_rec_get_fork(g_pipe_pass_cap, this, 0);
     if (cparams.pipeline_parallel && memory && n_tokens_all > 1) {   // a call past the cells the pipeline has room for: its passes run one after the other (g_pipe_cells)
-        const auto it = g_pipe_cells.find(this);
+        const uint32_t held = ctx_rec_get_fork(g_pipe_cells, this, UINT32_MAX);
         const uint64_t end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + (uint64_t) n_tokens_all;
-        const bool sync_now = it != g_pipe_cells.end() && end > it->second;
-        if (sync_now && !g_pipe_sync_call) { LLAMA_LOG_WARN("%s: a call to %llu cells, past the %u the pipeline holds beside the experts: its passes run one after the other\n", __func__, (unsigned long long) end, it->second); }
+        const bool sync_now = held != UINT32_MAX && end > held;
+        if (sync_now && !g_pipe_sync_call) { LLAMA_LOG_WARN("%s: a call to %llu cells, past the %u the pipeline holds beside the experts: its passes run one after the other\n", __func__, (unsigned long long) end, held); }
         g_pipe_sync_call = sync_now;
     }
     // fork: the fewest-passes ceiling is what every card's pool can lend the last pass of the call (it ends at the most cells), the dense split's copies
