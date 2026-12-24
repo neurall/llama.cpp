@@ -118,6 +118,37 @@ int main() {
         CHECK(llama_kv_n_kv_decode_fork(ring_base, ring_size, 1024, backed(llama_kv_rows_owner_fork(&draft, &target))) == 768);
         CHECK(llama_kv_rows_owner_fork<int>(&target, nullptr) == &target);
     }
+    {   // a ring that stays near its window (llama_kv_cache::ring_low_fork) does not grow: a one-token pass reads its cells in use and no further, for
+        // every model's window (attention.sliding_window of its GGUF; the windows of the models in the run logs). The ring holds the window and the
+        // largest pass; after the prompt's last pass of 512 tokens the highest cell in use is window - 1 + 512 (it takes the lowest free cells and
+        // clears what left the window: Gemma 4 31B logged 1535 of 5120 on two cards and of 3840 on one, 2026-12-24)
+        const auto pad256 = [](uint32_t n) { return (n + 255) / 256 * 256; };
+        const uint64_t all = ~0ull;
+        struct { const char * model; uint32_t window, largest_pass; } m[] = {
+            { "MiMo-V2.6 Flash (39 window layers)",        128, 16384 },
+            { "a model with a window of 512",              512,  4096 },
+            { "Gemma 4 31B on two cards (50 window layers)", 1024, 4096 },
+            { "Gemma 4 31B on one card",                  1024,  2784 },
+            { "a model with a window of 2048",            2048,  4096 },
+            { "a model with a window of 8192",            8192,  4096 },
+        };
+        for (const auto & c : m) {
+            const uint32_t ring = pad256(c.window + c.largest_pass), base = pad256(c.window - 1 + 512);
+            for (const uint32_t pad : { 256u, 512u, 1024u, 2048u }) {
+                CHECK(llama_kv_n_kv_decode_fork(base, ring, pad, all, true) == base);                      // the ring: its cells in use, whatever the pad
+                CHECK(llama_kv_n_kv_decode_fork(base, ring, pad, all, true) <= pad256(c.window + 512));    // never more than the stock path's ring (window + 512)
+                CHECK(llama_kv_n_kv_decode_fork(base, ring, pad, all, false) >= base);                     // a growing cache keeps its wider read
+            }
+        }
+        // the old rule on the measured cases: 2048 cells read by each of Gemma's 50 window layers where the stock ring held 1536 (50 against 42 us a layer and
+        // token, 2.7% of the answer speed on two cards), and 1024 instead of 768 for a window of 128
+        CHECK(llama_kv_n_kv_decode_fork(1536, 5120, 1024, all) == 2048);
+        CHECK(llama_kv_n_kv_decode_fork(1536, 5120, 1024, all, true) == 1536);
+        CHECK(llama_kv_n_kv_decode_fork(768, 16640, 1024, all) == 1024);
+        CHECK(llama_kv_n_kv_decode_fork(768, 16640, 1024, all, true) == 768);
+        // a cache that grows (full attention; a ring outside the pool that walks its whole size) keeps the wider read: one graph per pad tokens
+        CHECK(llama_kv_n_kv_decode_fork(15872, 262144, 1024, all, false) == 16384);
+    }
     {   // the cells a block of queries reads, against a cache laid out cell by cell: every cell one of its queries can see is inside [c0, c1)
         struct lay { int64_t n_kv, h, n1, h2, n_tok, n_old; bool old_after; };
         int n = 0, cut = 0;

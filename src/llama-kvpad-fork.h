@@ -47,8 +47,12 @@ static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuil
 // The cells a one-token pass reads. `base`: the count of every other pass (the cells in use rounded up to 256, at most the cache's size). `backed`: the cells
 // whose rows are the cache's and finite on every card (the zone's horizon; everything for a cache laid out whole). Never below `base`: when the zone backs
 // fewer, the pass that needs them grows it as before.
-static inline uint32_t llama_kv_n_kv_decode_fork(uint32_t base, uint32_t size, uint32_t pad, uint64_t backed) {
-    if (pad <= 256) { return base; }
+// `ring`: a sliding-window cache whose cells in use stay near its window (llama_kv_cache::ring_low_fork). It does not grow, so reading further spares no
+// rebuild: every cell past `base` is read and masked for nothing. Gemma 4 31B on two cards (2026-12-24; window 1024 from its GGUF, a ring of 5120 cells
+// in the pool, 1535 in use): each of its 50 window layers read 2048 cells and more for an answer token, where the stock path's ring of 1536 cells capped
+// the read at 1536: 50 and 66 us a layer against 42, 2.7% of the answer speed.
+static inline uint32_t llama_kv_n_kv_decode_fork(uint32_t base, uint32_t size, uint32_t pad, uint64_t backed, bool ring = false) {
+    if (pad <= 256 || ring) { return base; }
     const uint64_t wide = ((uint64_t) base + pad - 1) / pad * pad;
     const uint64_t cap  = backed / 256 * 256;
     return (uint32_t) std::min<uint64_t>(size, std::max<uint64_t>(base, std::min(wide, cap)));

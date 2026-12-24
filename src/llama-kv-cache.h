@@ -238,6 +238,7 @@ public:
     // fork: a sliding-window ring in the expert pool clears every cell that is out of its sequence's window (no later token sees it), so the ring's
     // cells in use stay near the window and one-token passes read few cells (--moe ring-low=0: off, with the placement of llama_kv_ring_place_fork)
     void ring_trim_fork() override;
+    bool ring_low_fork() const;   // fork: this cache is such a ring (its cells in use do not grow with the context)
 
     // fork: where the ubatch's tokens sit when they hold consecutive positions in one or two runs of cells (llama_kv_run_fork, llama-kvpad-fork.h), else
     // false (run.h = -1): the query blocks of a relative-bias pass cut their K/V range on it

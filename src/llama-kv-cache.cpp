@@ -1646,8 +1646,12 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
     return res;
 }
 
+bool llama_kv_cache::ring_low_fork() const {
+    return kv_tail_on && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE && v_cells.size() == 1 && kv_ring_low_fork();
+}
+
 void llama_kv_cache::ring_trim_fork() {
-    if (other || !kv_tail_on || n_swa == 0 || swa_type == LLAMA_SWA_TYPE_NONE || v_cells.size() != 1 || !kv_ring_low_fork()) {
+    if (other || !ring_low_fork()) {
         return;
     }
     auto & cells = v_cells[0];
@@ -4091,7 +4095,9 @@ uint32_t llama_kv_cache_context::get_n_kv() const {
     // use, not kept from apply(): the pass's lend may move the zone before its graph is built, and the graph must read what the zone backs then.
     // (a decode-sized call: one token, or the few of a draft window's verify call, llama_kv_decode_sized_fork)
     if (i_cur >= ubatches.size() || !llama_kv_decode_sized_fork(ubatches[i_cur].n_tokens)) { return n_kv; }
-    return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv->rows_owner_fork()));
+    // a ring that stays near its window reads no further (the cache whose rows these are decides: a draft reads its target's ring)
+    return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv->rows_owner_fork()),
+                                     kv->rows_owner_fork()->ring_low_fork());
 }
 
 uint32_t llama_kv_cache_context::get_n_kv_rows() const {
