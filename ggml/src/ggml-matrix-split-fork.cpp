@@ -939,6 +939,9 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
         if (d != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
             GGML_ABORT("matrix split: '%s' is cut over the cards but no card holds a part of it", tensor->name);
         }
+        if (leaf && tensor->buffer != nullptr && !ggml_backend_buffer_is_host(tensor->buffer)) {
+            GGML_ABORT("matrix split: '%s' lies on a card and the planner gave no part of it", tensor->name);
+        }
         t->op    = GGML_OP_NONE;
         t->flags = (t->flags | GGML_TENSOR_FLAG_INPUT) & ~(GGML_TENSOR_FLAG_COMPUTE | GGML_TENSOR_FLAG_OUTPUT);
         m.leafs[j].push_back(t);

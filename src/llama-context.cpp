@@ -667,6 +667,10 @@ static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
 
 // fork: --moe split-by-pass=1 (common's planner sets it): a prompt goes through whole layers, the answer runs on every matrix's parts (llama-matrix-split-fork.h)
 static bool split_by_pass_on() { static const bool on = [] { const char * e = llama_moe_get_opt("split-by-pass"); return e && atoi(e) != 0; }(); return on; }
+// fork: the backend a result of the last graph is read with. A pass on the matrices' parts leaves its results in host memory (llama-matrix-split-fork.h)
+static ggml_backend_t result_backend_fork(const void * ctx, ggml_backend_sched_t sched, ggml_backend_t cpu, ggml_tensor * t) {
+    return matrix_split_on_fork(ctx) ? cpu : ggml_backend_sched_get_tensor_backend(sched, t);
+}
 // what a context lends for a change of mode: its private members, so it is written where they are visible
 #define MATRIX_SPLIT_CTX(name) matrix_split_ctx name = { this, model, memory.get(), backend_ptrs, backend_buft, sched, gf_res_prev.data(), gf_res_prev_active, sched_params_cur.max_nodes, sched_params_cur.op_offload }
 
@@ -4189,7 +4193,7 @@ float * llama_context::get_embeddings_span(int32_t span) {
 }
 
 void llama_context::output_embd_spans(const llama_ubatch & ubatch, ggml_tensor * t_embd_span) {
-    ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd_span);
+    ggml_backend_t backend_embd = result_backend_fork(this, sched.get(), backend_cpu, t_embd_span);
     GGML_ASSERT(backend_embd != nullptr);
 
     const auto spans = llama_ubatch_get_spans(ubatch);
@@ -6779,6 +6783,46 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     static const bool joint_rule = [] { const char * o = llama_moe_get_opt("joint-reuse-rule"); return o == nullptr || atoi(o) != 0; }();
     const bool joint = joint_rule && (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR ||
                                       (cparams.ctx_other && cparams.ctx_other->get_model().split_mode() == LLAMA_SPLIT_MODE_TENSOR));
+    // fork: a pass on the matrices' parts (llama-matrix-split-fork.h). The scheduler neither places nor runs it: the graph is cut over the cards, each card runs
+    // its part and the cards sum what they add up to; inputs and results lie in host memory. A graph of the same shape runs again without a new cut
+    if (matrix_split_on_fork(this)) {
+        const auto fold = fold_req_built.find(this);
+        if (!graph_reuse_disable && !ds_changed && !ctl_changed && lm_key == lm_key_built && fold != fold_req_built.end() && fold->second == fold_req &&
+                gf_res_prev_active == res && res->can_reuse(gparams) && matrix_split_cut_has_fork(this, gf)) {
+            n_reused++;
+        } else {
+            gf_res_prev_active = nullptr;
+            res->reset();
+            try {
+                gf = model.build_graph(gparams);
+            } catch (const std::exception & err) {
+                LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
+                gf = nullptr;
+            }
+            if (!gf) {
+                ret = GGML_STATUS_FAILED;
+                return nullptr;
+            }
+            if (!matrix_split_cut_fork(this, gf)) {
+                LLAMA_LOG_ERROR("%s: matrix split: the graph of %u tokens was not cut over the cards\n", __func__, ubatch.n_tokens);
+                ret = GGML_STATUS_ALLOC_FAILED;
+                return nullptr;
+            }
+            gf_res_prev_active = res;
+            lm_key_built = lm_key;
+            fold_req_built[this] = fold_req;
+            if (this == g_layer_inp_pass_fork.ctx) { lip_target_gen++; }   // a draft graph that holds this graph's tensors is built again
+        }
+        res->set_inputs(&ubatch);   // after the cut: the inputs' host memory is the cut's
+        const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+        if (status != GGML_STATUS_SUCCESS) {
+            LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
+            ret = status;
+            return nullptr;
+        }
+        ret = GGML_STATUS_SUCCESS;
+        return res;
+    }
     // ggml_backend_sched_can_reuse (upstream): the graph is no longer allocated if its compute buffers were reallocated since
     const char * rebuild_why = nullptr;   // fork: LLAMA_GRAPH_WHY=1 logs each graph built again, its cause and its cost (the first condition that failed)
     bool reuse = [&] { st_piece sp(4);
@@ -6789,6 +6833,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         if (lip_read && lip_built[this] != lip_target_gen + 1) { rebuild_why = "target pass graph"; return false; }
         if (lip_read && (lip_set_built[this].first != lip->src[0] || lip_set_built[this].second != g_layer_inp_leaf_epoch_fork)) { rebuild_why = "target pass shape"; return false; }
         if (!res->can_reuse(gparams))     { rebuild_why = "shape or inputs"; return false; }
+        if (matrix_split_cut_has_fork(this, res->get_gf())) { rebuild_why = "cut for the matrices' parts"; return false; }
         if (!ggml_backend_sched_can_reuse(sched.get())) { rebuild_why = "compute buffers reallocated"; return false; }
         if (joint) { if (auto it = joint_built.find(res); !joint_graph_reusable(true, it == joint_built.end() ? 0 : it->second, joint_seq)) { rebuild_why = "joint device: a graph allocated since"; return false; } }
         if (!llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache)) { rebuild_why = "pool epoch (kv, lend, residency, split)"; return false; }
@@ -6984,6 +7029,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
 
         gf_res_prev_active = res;
         graph_rebuilt = true;
+        matrix_split_cut_drop_fork(this, res->get_gf());
         if (joint) { joint_built[res] = ++joint_seq; }
         lm_key_built = lm_key;
         fold_req_built[this] = fold_req;
@@ -7360,7 +7406,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
 
     // extract logits
     if (logits.data && t_logits) {
-        ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
+        ggml_backend_t backend_res = result_backend_fork(this, sched.get(), backend_cpu, t_logits);
         GGML_ASSERT(backend_res != nullptr);
         GGML_ASSERT(logits.data != nullptr);
 
@@ -7371,7 +7417,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
     if (embd.data && t_embd_span) {
         output_embd_spans(ubatch, t_embd_span);
     } else if (embd.data && t_embd) {
-        ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
+        ggml_backend_t backend_embd = result_backend_fork(this, sched.get(), backend_cpu, t_embd);
         GGML_ASSERT(backend_embd != nullptr);
 
         switch (cparams.pooling_type) {
@@ -7426,7 +7472,7 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
 
     // extract nextn embeddings (hidden state before the final output norm)
     if (embd_nextn.data && t_h_nextn && cparams.pooling_type == LLAMA_POOLING_TYPE_NONE) {
-        ggml_backend_t backend_h = ggml_backend_sched_get_tensor_backend(sched.get(), t_h_nextn);
+        ggml_backend_t backend_h = result_backend_fork(this, sched.get(), backend_cpu, t_h_nextn);
         GGML_ASSERT(backend_h != nullptr);
 
         const uint32_t n_embd = hparams.n_embd_nextn();
@@ -8339,7 +8385,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork: matrix split by pass (llama-matrix-split-fork.h). Passes overlap on whole layers inside a call of several, so such a call runs card after card; a call of one pass
     // has nothing to overlap with and runs on the matrices' parts, all cards at once.
     // shortcut: the KV's way between the two places (about 0.1 s at 16k tokens) is not weighed, a chat turn of two passes pays it twice; the planner's times decide next
-    const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings;
+    // shortcut: with a draft the target stays on whole layers. The draft's own graph reads the KV of the target's last layers on its whole place, which is stale
+    // while the parts run; it goes once the planner's order keeps those layers whole on their card (all rows on one card, so the part is the whole KV)
+    const bool has_draft = [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }();   // set by the server once its drafts are loaded
+    const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings && !has_draft;
     const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch;
     if (by_pass && !on_parts) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }
     sched_reserve();
@@ -8371,10 +8420,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (on_parts) {
         MATRIX_SPLIT_CTX(ms);
         bool fresh = false;
-        if (matrix_split_fork(ms, fresh) && fresh) {   // its compute buffers hold the longest context from the start: no growth during the answer
-            const auto full = memory->init_full();
-            if (!full || !graph_reserve(1, 1, 1, full.get(), false, nullptr)) { LLAMA_LOG_WARN("%s: matrix split: the answer's graph could not be reserved: it is placed as it runs\n", __func__); }
-        }
+        (void) matrix_split_fork(ms, fresh);   // each card's memory for a graph's parts is taken when the graph is cut
     }
 
     llama_memory_context_ptr mctx;
@@ -9407,7 +9453,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (!rb) { LLAMA_LOG_ERROR("%s: layer-major: the FFN half of layer %u over %u tokens failed (status %d)\n", __func__, lm_groups[lm_g].a, ns, (int) st_b); return -3; }
             ggml_tensor * t_st = rb->get_embd();
             GGML_ASSERT(t_st && t_st->ne[0] == lm_embd && t_st->ne[1] == (int64_t) ns && "layer-major: the FFN half gave no state rows");
-            ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
+            ggml_backend_t be_st = result_backend_fork(this, sched.get(), backend_cpu, t_st);
             GGML_ASSERT(be_st != nullptr);
             ggml_backend_tensor_get_async(be_st, t_st, ub.embd_state, 0, ggml_nbytes(t_st));
             ggml_backend_sched_synchronize(sched.get());   // its rows are the next layer's input; the next super-chunk's graph reuses the buffers
@@ -9709,13 +9755,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (lm_on && !lm_last) {   // a group before the last: its output rows go to the state, nothing else is extracted
             ggml_tensor * t_st = res->get_embd();
             GGML_ASSERT(t_st && t_st->ne[0] == lm_embd && t_st->ne[1] == (int64_t) ubatch.n_tokens && t_st->type == GGML_TYPE_F32 && "layer-major: the group's graph gave no state rows");
-            ggml_backend_t be_st = ggml_backend_sched_get_tensor_backend(sched.get(), t_st);
+            ggml_backend_t be_st = result_backend_fork(this, sched.get(), backend_cpu, t_st);
             GGML_ASSERT(be_st != nullptr);
             ggml_backend_tensor_get_async(be_st, t_st, lm_state_p + (size_t) n_tokens_prev * (size_t) lm_embd, 0, ggml_nbytes(t_st));
             for (const auto & c : res->t_lm_carry_fork) {   // what a later group reads from this one, beside the state (the next group starts after a synchronize)
                 void * p = g_lm_carry.rows(c.name, c.row_b, true);
                 GGML_ASSERT(p && ggml_nbytes(c.t) <= (size_t) ubatch.n_tokens * c.row_b && "layer-major: carried rows out of the call");
-                ggml_backend_t be_c = ggml_backend_sched_get_tensor_backend(sched.get(), c.t);
+                ggml_backend_t be_c = result_backend_fork(this, sched.get(), backend_cpu, c.t);
                 GGML_ASSERT(be_c != nullptr);
                 ggml_backend_tensor_get_async(be_c, c.t, p, 0, ggml_nbytes(c.t));
             }
@@ -9751,7 +9797,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         // extract logits
         if (logits.data && t_logits && n_outputs > 0 && needs_raw_logits(ubatch, sampling.samplers)) {
-            ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(sched.get(), t_logits);
+            ggml_backend_t backend_res = result_backend_fork(this, sched.get(), backend_cpu, t_logits);
             GGML_ASSERT(backend_res != nullptr);
             GGML_ASSERT(logits.data != nullptr);
 
@@ -9768,7 +9814,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (embd.data && t_embd_span) {
             output_embd_spans(ubatch, t_embd_span);
         } else if (embd.data && t_embd && n_outputs > 0) {
-            ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(sched.get(), t_embd);
+            ggml_backend_t backend_embd = result_backend_fork(this, sched.get(), backend_cpu, t_embd);
             GGML_ASSERT(backend_embd != nullptr);
 
             switch (cparams.pooling_type) {
@@ -9846,7 +9892,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
             // the device buffer replaces the host extraction, see build_h_nextn_dev()
             if (embd_nextn.data && t_h_nextn && n_rows > 0 && cparams.pooling_type == LLAMA_POOLING_TYPE_NONE && !write_h_nextn) {
-                ggml_backend_t backend_h = ggml_backend_sched_get_tensor_backend(sched.get(), t_h_nextn);
+                ggml_backend_t backend_h = result_backend_fork(this, sched.get(), backend_cpu, t_h_nextn);
                 GGML_ASSERT(backend_h != nullptr);
 
                 const uint32_t n_embd  = hparams.n_embd_nextn();
@@ -9881,8 +9927,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             }
 
             const size_t offset = width*(size_t) n_tokens_prev;
-            ggml_backend_t backend_sel = ggml_backend_sched_get_tensor_backend(sched.get(), t_mtp_sel);
-            ggml_backend_t backend_mask = ggml_backend_sched_get_tensor_backend(sched.get(), t_mtp_mask);
+            ggml_backend_t backend_sel = result_backend_fork(this, sched.get(), backend_cpu, t_mtp_sel);
+            ggml_backend_t backend_mask = result_backend_fork(this, sched.get(), backend_cpu, t_mtp_mask);
             GGML_ASSERT(backend_sel != nullptr && backend_mask != nullptr);
             ggml_backend_tensor_get_async(backend_sel, t_mtp_sel, mtp_dsa_sel_raw.data() + offset, 0, ggml_nbytes(t_mtp_sel));
             ggml_backend_tensor_get_async(backend_mask, t_mtp_mask, mtp_dsa_sel_mask.data() + offset, 0, ggml_nbytes(t_mtp_mask));
@@ -10825,6 +10871,7 @@ ggml_status llama_context::graph_compute(
                    bool   batched) {
     GGML_EV_SCOPE(GGML_EV_DECODE, "graph_compute", ggml_graph_n_nodes(gf));
     { void llama_moe_cpu_pool_tick_fork(); llama_moe_cpu_pool_tick_fork(); }   // CPU only: the RAM pool's graph counter
+    const bool on_parts = matrix_split_on_fork(this);   // fork: the cards run this graph's parts, the scheduler knows none of its nodes
     int n_threads        = batched ? cparams.n_threads_batch : cparams.n_threads;
     ggml_threadpool_t tp = batched ? threadpool_batch        : threadpool;
     {   // A draft context's step beside the expert cache runs its CPU nodes on one thread (--moe spec-threads=N: on N; 0: the team, as before). The MTP layer's
@@ -10851,7 +10898,7 @@ ggml_status llama_context::graph_compute(
     for (const auto & set_n_threads_fn : set_n_threads_fns) {
         set_n_threads_fn.second(set_n_threads_fn.first, n_threads);
     }
-    if (!batched && cparams.moe_cache) {   // before the graph: its first bell sizes the bell pool (the expert cache's context rings the bells)
+    if (!batched && cparams.moe_cache && !on_parts) {   // before the graph: its first bell sizes the bell pool (the expert cache's context rings the bells)
         static int team = -1;   // one expert cache context a process: -1 not read yet, 0 its decode graph gives the CPU team no work, 1 it does
         if (team < 0) {
             bool known = false;
@@ -10870,7 +10917,7 @@ ggml_status llama_context::graph_compute(
         }
         if (team > 0) { llama_moe_cache_decode_team_fork(n_threads); }
     }
-    if (batched || !cparams.moe_cache) {   // the other graphs of an answer, once each: a verify call (several rows) and a draft context's step
+    if ((batched || !cparams.moe_cache) && !on_parts) {   // the other graphs of an answer, once each: a verify call (several rows) and a draft context's step
         static std::atomic<int> said{0};
         const int key = (cparams.moe_cache ? 1 : 2) << (batched ? 2 : 0);
         if (!(said.load(std::memory_order_relaxed) & key) && ggml_graph_n_nodes(gf) < 4096) {
@@ -10892,7 +10939,7 @@ ggml_status llama_context::graph_compute(
 
     static const bool st_on_g = getenv("LLAMA_STEP_TIME") != nullptr;
     if (st_on_g && g_st_submit == 0) { g_st_submit = ggml_time_us(); }
-    auto status = ggml_backend_sched_graph_compute_async(sched.get(), gf);
+    auto status = on_parts ? matrix_split_run_fork(this, gf) : ggml_backend_sched_graph_compute_async(sched.get(), gf);
     if (!cparams.moe_cache) {   // fork: a context without the expert cache (a draft) whose graph reads its pool: the pool's writers wait for it
         extern void llama_moe_cache_other_graph_fork(ggml_backend_sched_t sched);
         llama_moe_cache_other_graph_fork(sched.get());
@@ -12100,6 +12147,7 @@ size_t llama_context::state_seq_save_file(llama_seq_id seq_id, const char * file
 }
 
 size_t llama_context::state_write_data(llama_io_write_i & io) {
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     LLAMA_LOG_DEBUG("%s: writing state\n", __func__);
 
     // write model info
@@ -12120,6 +12168,7 @@ size_t llama_context::state_write_data(llama_io_write_i & io) {
 }
 
 size_t llama_context::state_read_data(llama_io_read_i & io) {
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     LLAMA_LOG_DEBUG("%s: reading state\n", __func__);
 
     // read model info
@@ -12146,6 +12195,7 @@ size_t llama_context::state_read_data(llama_io_read_i & io) {
 }
 
 size_t llama_context::state_seq_write_data(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     if (memory) {
         memory->state_write(io, seq_id, flags);
     }
@@ -12154,6 +12204,7 @@ size_t llama_context::state_seq_write_data(llama_io_write_i & io, llama_seq_id s
 }
 
 size_t llama_context::state_seq_read_data(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     if (memory) {
         memory->state_read(io, seq_id, flags);
     }
@@ -12206,7 +12257,7 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
             ret[buft].context += size;
         }
     }
-    ggml_backend_sched_t sched_cards = matrix_split_whole_sched_fork(this, sched.get());   // fork: the parts' scheduler has no single card
+    ggml_backend_sched_t sched_cards = sched.get();
     if (model.no_alloc()) {
         for (size_t i = 0; i < backends.size(); ++i) {
             ggml_backend_t             backend = backends[i].get();

@@ -7,7 +7,12 @@
 // again). A change of mode moves the KV rows in use between their two places; the weights stay in both. What a card holds twice: nothing it can read in place
 // (the rows of a whole matrix are the part), so about half the weights come on top.
 //
-// The model's and the cache's tensors stay the same objects: a mode is where they point (data, buffer), so the graphs, the state files and the server know nothing of it.
+// The parts lie in plain buffers of each card, taken from its pool. A pass on the parts is not placed and run by the scheduler: its graph is cut over the cards
+// (matrix_split_cut_fork) and run there with the sums between the cards (matrix_split_run_fork), by the functions of ggml/src/ggml-matrix-split-fork.h. No device
+// stands between: the cards are the context's own backends.
+//
+// The model's and the cache's tensors stay the same objects on their whole places. While the parts run, the KV's whole place is stale: who reads the KV outside a
+// graph merges first.
 #include "ggml-cpp.h"
 #include "llama-graph.h"
 #include "llama-passplan-fork.h"
@@ -26,19 +31,22 @@ struct matrix_split_ctx {
     llama_memory_i *                                memory;
     const std::vector<ggml_backend_t> &             backends;   // one a card and the CPU's
     const std::vector<ggml_backend_buffer_type_t> & bufts;
-    ggml_backend_sched_ptr &                        sched;      // the scheduler and the graphs of the mode in force: each mode keeps its own
-    llm_graph_result_ptr *                          res;        // [2]
+    ggml_backend_sched_ptr &                        sched;      // the scheduler of the whole layers
+    llm_graph_result_ptr *                          res;        // [2]: the graphs of the mode in force, each mode keeps its own
     llm_graph_result *&                             active;
     size_t                                          max_nodes;
     bool                                            op_offload;
 };
 
-// true: the calls from here on run on the parts. fresh: their scheduler or their KV is new, the caller reserves a graph. false: whole layers stay (no room, a memory
-// or a card that cannot: said once in the log)
+// true: the calls from here on run on the parts. fresh: the KV's parts are new. false: whole layers stay (no room, a memory or a card that cannot: said once
+// in the log)
 bool matrix_split_fork(matrix_split_ctx & c, bool & fresh);
 void matrix_merge_fork(matrix_split_ctx & c);
-// the scheduler of the whole layers, in force (now) or put away while the parts run: who asks about one card's memory asks this one
-ggml_backend_sched_t matrix_split_whole_sched_fork(const void * key, ggml_backend_sched_t now);
 bool matrix_split_on_fork(const void * key);        // is the context on the parts now
+// a pass on the parts: its graph cut over the cards (per-card graphs, their memory, the places of the sums), then run. A graph cut once runs again without a cut
+bool        matrix_split_cut_fork(const void * key, ggml_cgraph * gf);
+bool        matrix_split_cut_has_fork(const void * key, const ggml_cgraph * gf);    // is this graph's cut in force
+void        matrix_split_cut_drop_fork(const void * key, const ggml_cgraph * gf);   // the graph was built again for whole layers
+ggml_status matrix_split_run_fork(const void * key, const ggml_cgraph * gf);
 void matrix_split_drop_kv_fork(matrix_split_ctx & c);   // whole layers, and the KV's parts go: the memory is about to be made again
 void matrix_split_free_fork(matrix_split_ctx & c);      // the context ends
