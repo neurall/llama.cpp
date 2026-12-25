@@ -4969,13 +4969,13 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     llama_synchronize(lctx);
     llama_perf_context_reset(lctx);
     LOG_INF("%s: warmed the decode graphs of 1..%d and %d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), rounds.back(), done, (ggml_time_us() - t0) / 1e6);
-    {   // a dense model's pipeline: one pass of the real graph timed at two lengths, each twice (the first builds its graph), for the calculated pass sizes
+    {   // a dense model's pipeline: one pass of the real graph timed at up to three lengths, each twice (the first builds its graph), for the calculated pass sizes
         LLAMA_API int  llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap);   // llama-context.cpp (no header edit)
         LLAMA_API void llama_pipe_probe_end_fork(const int * lens, const double * us, int n);
-        int    lens[2];
-        double us[2] = { 0.0, 0.0 };
+        int    lens[3];
+        double us[3] = { 0.0, 0.0, 0.0 };
         const int64_t t1 = ggml_time_us();
-        const int k = llama_pipe_probe_begin_fork(lctx, lens, 2);
+        const int k = llama_pipe_probe_begin_fork(lctx, lens, 3);
         bool ok = k > 0;
         for (int r = 0; ok && r < 2 * k; ++r) {
             std::vector<llama_token> tmp((size_t) lens[r / 2], tok);
@@ -4990,7 +4990,9 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
         }
         if (k > 0) {
             llama_pipe_probe_end_fork(lens, us, ok ? k : 0);
-            COM_INF("pipeline: one pass of the whole graph: %.1f ms at %d tokens, %.1f at %d (%s, measured in %.0f ms)\n", us[0] / 1e3, lens[0], us[1] / 1e3, lens[1],
+            std::string at;
+            for (int i = 0; i < k; ++i) { at += string_format("%s%.1f ms at %d tokens", i ? ", " : "", us[i] / 1e3, lens[i]); }
+            COM_INF("pipeline: one pass of the whole graph: %s (%s, measured in %.0f ms)\n", at.c_str(),
                     ok ? "the prompt's pass sizes are calculated from it" : "failed, the probe layer's times stay", (ggml_time_us() - t1) / 1e3);
         }
     }

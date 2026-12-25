@@ -24966,10 +24966,26 @@ void llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n) { g_pass_att.a
 // the answer (the bytes of a token's graph over the link, per token of the pass); the attention kinds. 0: no pick: nothing waits in RAM (no upload
 // to weigh against the attention: the pool's pass stays), no link rate, no attention probe. --moe pass-pick=0: off (the fewest passes that fit, as before)
 // passes (if asked): every pass's length, first to last: whoever plans around the prompt's passes (the server's cut, a prefetch) asks here
+// A dense model whose cards overlap the passes (the micro-batch pipeline): k passes over the cards take k + cards - 1 times one card's pass, a cost the rule above does not
+// have. It planned 6 passes of 2603 tokens for Gemma 4 31B while the pipeline's own rule in the context ran 122 of 128 (2026-12-25): now this planner prices it and is the only
+// one asked. toks, us: whole passes of the real graph measured at the start; cards 0: no pipeline. Attention over the cells before a pass comes from the load probe
+static struct { std::vector<int> toks; std::vector<double> us; int cards = 0; uint32_t step = 1; } g_pass_pipe;
+void llama_moe_cache_pass_pipe_fork(const std::vector<int> & toks, const std::vector<double> & us, int cards, uint32_t step) { g_pass_pipe = { toks, us, cards, step }; }
 uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes) {
     if (passes) { passes->clear(); }
     static const bool on = [] { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; }();
     moe_cache * mc = g_cache;
+    if (mc && g_pass_pipe.cards > 0 && n > 32 && fit > 0) {
+        const auto more = [](double p, double end) {   // the start's passes ran on an empty context: they hold the attention over their own tokens
+            double u = 0.0;
+            for (const auto & k : g_pass_att) { u += p * k.us_cell * (ppx_att_rows(k, p, end) - ppx_att_rows(k, p, p)); }
+            return u;
+        };
+        if (const uint32_t p = llama_pipe_best_pass(n, g_pass_pipe.cards, g_pass_pipe.toks, g_pass_pipe.us, fit, g_pass_pipe.step, cells0, more)) {
+            if (passes) { for (uint32_t left = n; left > 0; left -= passes->back()) { passes->push_back(std::min(left, p)); } }
+            return p;
+        }
+    }
     if (!on || !mc || n < 1024 || fit == 0 || g_pass_att.empty()) { return 0; }
     // An expert model's pool: every pass streams the experts again, so they join the fixed part, all of them (what stays on the card under the pass's graph is not known
     // yet: the upload is at most this, the pick at most a few passes too few). Experts the drive must read again each pass, no link: the fewest passes, as before.

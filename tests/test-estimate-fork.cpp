@@ -796,6 +796,10 @@ int main() {
                 check("pipeline pass: the lengths go in steps of the matmul's tiles, 128 tokens here", step == 128 && p % 128 == 0 && p > 900 && p < 1500);
                 check("pipeline pass: no step where every length costs the same a token; a short prompt is one pass", llama_pipe_step(t, { 512.0, 528.0, 544.0, 576.0, 640.0, 768.0 }) == 1 && llama_pipe_best_pass(100, 2, toks, us, 4096, 128) <= 100);
             }
+            {   // Gemma 4 31B, 2026-12-25: two measured lengths with the same cost a token drew a line with no fixed cost down to 128 tokens; with 128 measured (dearer a token) it is not picked
+                const uint32_t line = llama_pipe_best_pass(15616, 2, { 256, 1408 }, { 195.4, 1073.4 }, 2979, 128), seen = llama_pipe_best_pass(15616, 2, { 128, 256, 1408 }, { 110.0, 195.4, 1073.4 }, 2979, 128);
+                check("pipeline pass: the shortest length is measured, not drawn on from longer ones", line == 128 && seen > 128 && seen % 128 == 0);
+            }
             check("pipeline pass: one card waits for nobody: the largest that fits; nothing measured: no pick", llama_pipe_best_pass(8192, 1, toks, us, 4096) == 4096 && llama_pipe_best_pass(8192, 2, {}, {}, 4096) == 0);
         }
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));

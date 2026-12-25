@@ -7,6 +7,7 @@
 // (no eviction later). --moe pipe-stock: unset = this rule, 0 = off, 1 = on whatever the cache holds (research).
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -88,8 +89,9 @@ static inline uint32_t llama_pipe_step(const std::vector<int> & toks, const std:
 // The pass of a pipelined call of n tokens (it was 512 for every model and length): k equal passes over `cards` cards take k + cards - 1 times one card's pass, so small passes pay a
 // pass's fixed part more often and large ones leave the cards waiting longer at the start and the end. us: one layer's time on the slowest card at toks tokens (the start's
 // probe, llama_gpu_layer_curve_fork), a line between two lengths; every card holds the same share of the layers, so the layer count drops out. fit: the largest pass there is
-// room for. 0: nothing measured
-static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit, uint32_t step = 1) {
+// room for. 0: nothing measured. more: what a pass of p tokens that ends at `end` cells costs beside the measured time (attention over the cells before it), in us's unit
+static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit, uint32_t step = 1,
+                                            uint32_t cells0 = 0, const std::function<double(double p, double end)> & more = {}) {
     if (n == 0 || fit == 0 || cards < 1 || toks.size() < 2 || us.size() != toks.size()) { return 0; }
     auto layer = [&](double p) {
         size_t i = 1;
@@ -101,7 +103,11 @@ static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::ve
     if (step > 1 && fit >= step && n > step) {   // whole tiles of the card's matmul (llama_pipe_step), the last pass takes the rest
         for (uint32_t p = step; p <= std::min(fit, (n + step - 1) / step * step); p += step) {
             const uint32_t k = (n + p - 1) / p, q = std::min(p, n), rest = n - (k - 1) * p;
-            const double   t = (k - 1) * layer(q) + layer(rest) + (cards - 1) * layer(q);
+            double t = (k - 1) * layer(q) + layer(rest) + (cards - 1) * layer(q);
+            if (more) {
+                for (uint32_t i = 1; i <= k; ++i) { t += more(i < k ? q : rest, (double) cells0 + std::min(n, i * p)); }
+                t += (cards - 1) * more(q, (double) cells0 + n);
+            }
             if (best == 0 || t < least) { best = q; least = t; }
         }
         return best;
@@ -116,10 +122,12 @@ static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::ve
 // The end of a prompt that is cut off as its own call, so that the server can save a checkpoint before it: one pass of the prompt's own calculated size, the cut on a multiple of
 // `align` cells (the KV's pads). The pipeline runs empty at the cut, so the tokens behind it pay the cards' waiting a second time: the end was the largest pass that fits
 // (Gemma 4 31B, 15795 tokens: 2632 of them took 1.85 s of 8.97, 1420 i/s against 1880 before the cut; 2026-12-25). n tokens end at `end` cells. 0: nothing measured
-static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t align, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit, uint32_t step = 1) {
-    const uint32_t p = llama_pipe_best_pass(n, cards, toks, us, fit, step);
+static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t align, uint32_t p) {   // p: the planner's pass for these n tokens
     if (p == 0 || align == 0 || end < n) { return p; }
     return std::min(n, p + (end - p) % align);
+}
+static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t align, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit, uint32_t step = 1) {
+    return llama_pipe_last_call(n, end, align, llama_pipe_best_pass(n, cards, toks, us, fit, step));
 }
 
 // How many of a dense model's layers each card of the pipeline holds, in the cards' order: a prompt's passes follow each other at the pace of the slowest card, so the layers go
