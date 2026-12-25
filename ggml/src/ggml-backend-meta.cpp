@@ -1,4 +1,5 @@
 #include "ggml-evlog-fork.h"
+#include "ggml-jointtimes-fork.h"
 #include "ggml.h"
 #include "ggml-impl.h"
 #include "ggml-backend.h"
@@ -2231,6 +2232,28 @@ static void ggml_backend_meta_synchronize(ggml_backend_t backend) {
     }
 }
 
+// fork: each card's times of one graph run (ggml-jointtimes-fork.h). Asked for the next run, a stamp in stream order goes behind every card's piece of a step and
+// behind its merge; the run goes piece by piece then (no recorded graphs: a stamp is a host call). Read after the run was synchronized.
+// shortcut: backends with a stream-order stamp (CUDA) only: another backend writes none and the times stay empty; a stamp of its own once such cards are cut
+extern "C" {
+    GGML_API void ggml_backend_stamp_fork(ggml_backend_t backend, int64_t * dst);   // ggml-backend.cpp
+    GGML_API void ggml_backend_meta_stamp_next_fork(void);
+    GGML_API int  ggml_backend_meta_card_times_fork(double * compute_us, double * wait_us, double * merge_us, int cap, int * n_step);
+}
+static std::vector<int64_t> g_joint_ready, g_joint_merged;
+static size_t  g_joint_cards = 0, g_joint_steps = 0;
+static int64_t g_joint_t0 = 0;
+static bool    g_joint_stamp_next = false;
+void ggml_backend_meta_stamp_next_fork(void) { g_joint_stamp_next = true; }
+// the cards of the last stamped run: their number, 0: none was stamped, a stamp is missing, or more cards than cap
+int ggml_backend_meta_card_times_fork(double * compute_us, double * wait_us, double * merge_us, int cap, int * n_step) {
+    if (g_joint_cards == 0 || g_joint_steps == 0 || (int) g_joint_cards > cap) { return 0; }
+    const std::vector<joint_card_us> t = joint_card_times(g_joint_ready.data(), g_joint_merged.data(), g_joint_cards, g_joint_steps, g_joint_t0);
+    for (size_t j = 0; j < t.size(); ++j) { compute_us[j] = t[j].compute; wait_us[j] = t[j].wait; merge_us[j] = t[j].merge; }
+    if (n_step) { *n_step = (int) g_joint_steps; }
+    return (int) t.size();
+}
+
 static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, struct ggml_cgraph * cgraph) {
     GGML_ASSERT(cgraph->grads == nullptr);
     const size_t n_backends = ggml_backend_meta_n_backends(backend);
@@ -2715,7 +2738,18 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
     };
 
 
-    if (backend_ctx->comm_graphs != nullptr && !needs_rebuild) {   // fork: the same graph again (an answer's tokens)
+    const bool stamp = g_joint_stamp_next && n_backends > 1 && backend_ctx->n_subgraphs > 0;   // fork: this run's card times
+    g_joint_stamp_next = false;
+    if (stamp) {
+        const size_t need = n_backends * backend_ctx->n_subgraphs;
+        if (need > g_joint_ready.size()) {   // a stamp of an earlier run may still be on its way into the old arrays
+            for (auto & bc : backend_ctx->backend_configs) { ggml_backend_synchronize(bc.backend); }
+            g_joint_ready.resize(need); g_joint_merged.resize(need);
+        }
+        std::fill(g_joint_ready.begin(), g_joint_ready.end(), 0); std::fill(g_joint_merged.begin(), g_joint_merged.end(), 0);
+        g_joint_cards = n_backends; g_joint_steps = backend_ctx->n_subgraphs; g_joint_t0 = ggml_time_us();
+    }
+    if (backend_ctx->comm_graphs != nullptr && !needs_rebuild && !stamp) {   // fork: the same graph again (an answer's tokens)
         std::vector<ggml_cgraph *> pieces;
         pieces.reserve(n_backends * backend_ctx->n_subgraphs);
         for (auto & bcj : backend_ctx->backend_configs) {
@@ -2733,6 +2767,7 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
             if (status != GGML_STATUS_SUCCESS) {
                 return status;
             }
+            if (stamp) { ggml_backend_stamp_fork(bcj.backend, &g_joint_ready[j * backend_ctx->n_subgraphs + i]); }
         }
 
         if (n_backends > 1 && i < backend_ctx->n_subgraphs - 1) {
@@ -2755,6 +2790,9 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
                 if (status != GGML_STATUS_SUCCESS) {
                     return status;
                 }
+            }
+            if (stamp) {
+                for (size_t j = 0; j < n_backends; j++) { ggml_backend_stamp_fork(backend_ctx->backend_configs[j].backend, &g_joint_merged[j * backend_ctx->n_subgraphs + i]); }
             }
         }
     }

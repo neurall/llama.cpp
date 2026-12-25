@@ -1698,9 +1698,14 @@ static std::mutex g_chain_mu;
 extern "C" {
     GGML_API void ggml_backend_sched_set_stamp_fn(ggml_backend_stamp_fn_t fn);
     GGML_API int  ggml_backend_sched_chain_stats(struct ggml_sched_chain_stat * out, int cap, long * gen);
+    GGML_API void ggml_backend_stamp_fork(ggml_backend_t backend, int64_t * dst);
 }
 void ggml_backend_sched_set_stamp_fn(ggml_backend_stamp_fn_t fn) {
     g_stamp_fn = fn;
+}
+// the same stamp for code outside the scheduler (the joint device's pieces and merges, ggml-backend-meta.cpp); a backend without one writes nothing
+void ggml_backend_stamp_fork(ggml_backend_t backend, int64_t * dst) {
+    if (g_stamp_fn != NULL) { g_stamp_fn(backend, dst); }
 }
 // the measurement that is still running becomes the readable one once all its chains have ended
 static void ggml_backend_sched_chain_roll(void) {

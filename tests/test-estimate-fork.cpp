@@ -6,6 +6,8 @@
 #include "../src/llama-pipe-fork.h"
 #include "../common/cpu-topo-fork.h"
 #include "../common/moe-place-fork.h"
+#include "../src/llama-splitplan-fork.h"
+#include "../ggml/src/ggml-jointtimes-fork.h"
 
 #include <cmath>
 #include <cstdio>
@@ -659,6 +661,28 @@ int main() {
             check("cut growth: a card that does not hold its part at any context: 0; parts for other cards than the rooms: 0", cut_room_ctx_parts(lg, { 0.5, 0.5 }, 262144) == 0 &&
                   cut_room_ctx_parts(lg, { 1.0 }, 262144) == 0);
             check("cut growth: the small card with the part its memory holds grows as far as that part allows", cut_room_ctx_parts(lg, { 0.86, 0.14 }, 262144) > 8192);
+        }
+        {   // the joint device's cards in one run of 3 steps (2 merges): stamps of each card's piece and merge, us
+            // card 0 holds 0.6 of every matrix and takes 600 a piece, card 1 holds 0.4 and takes 400: it stands ready 200 a step; a merge takes 100
+            const int64_t ready[6]  = { 1600, 2300, 3000,   1400, 2100, 2800 };
+            const int64_t merged[6] = { 1700, 2400, 0,      1700, 2400, 0 };
+            const std::vector<joint_card_us> t = joint_card_times(ready, merged, 2, 3, 1000);
+            check("joint times: the card with the larger part computes 1800 us and never waits, the other computes 1200 and stands ready 600; both merge 200",
+                  t.size() == 2 && t[0].compute == 1800 && t[0].wait == 0 && t[0].merge == 200 && t[1].compute == 1200 && t[1].wait == 600 && t[1].merge == 200);
+            check("joint times: a card's compute, wait and merge add up to the run", t[0].compute + t[0].wait + t[0].merge == 2000 && t[1].compute + t[1].wait + t[1].merge == 2000);
+            const std::vector<double> alone = joint_alone_us(t, { 0.6, 0.4 });
+            const std::vector<double> sh = dsb_matrix_shares(alone, {}, 256.0 / 5376);
+            check("joint times: parts of 0.6 and 0.4 on two equal cards: each would take 3000 us alone, so the share rule says equal parts",
+                  alone.size() == 2 && std::fabs(alone[0] - 3000) < 1e-6 && std::fabs(alone[1] - 3000) < 1e-6 && sh.size() == 2 && std::fabs(sh[0] - 0.5) < 0.03);
+            // equal parts on a card twice as fast as the other: it is ready in half the time and waits the other half
+            const int64_t r2[6] = { 1600, 2300, 3000,   1300, 2000, 2700 };
+            const std::vector<joint_card_us> u = joint_card_times(r2, merged, 2, 3, 1000);
+            const std::vector<double> sh2 = dsb_matrix_shares(joint_alone_us(u, { 0.5, 0.5 }), {}, 256.0 / 5376);
+            check("joint times: equal parts, one card twice as fast: it waits as long as it computes and the share rule gives it two thirds",
+                  u.size() == 2 && u[1].compute == 900 && u[1].wait == 900 && sh2.size() == 2 && std::fabs(sh2[1] - 2.0 / 3.0) < 0.03);
+            const int64_t r3[6] = { 1600, 2300, 3000,   1400, 0, 2800 };
+            check("joint times: a stamp that was never written: no times, and no parts from them", joint_card_times(r3, merged, 2, 3, 1000).empty() &&
+                  joint_alone_us({}, { 0.5, 0.5 }).empty() && joint_alone_us(t, { 1.0, 0.0 }).empty());
         }
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
               kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&
