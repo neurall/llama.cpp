@@ -2218,11 +2218,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         pimpl->dev_layer[il] = get_layer_buft_list(il);
     }
     bool even_on = false;
-    {   // fork: a dense model whose layers all lie on several cards: as many layers a card as its speed asks for (llama_pipe_layers). --moe pipe-even=0: by free memory
+    {   // fork: a dense model whose layers all lie on several cards: as many layers a card as its speed asks for (llama_pipe_layers). Off unless --moe pipe-even=1: the comparison with stock keeps stock's layout until the answers' speed matches it (user 2026-12-25)
         const auto opt_is = [](const char * key, char c) { const char * e = llama_moe_get_opt(key); return e && e[0] == c; };
         const bool cards_only = std::all_of(devices.begin(), devices.end(), [](const llama_device & d) { return ggml_backend_dev_type(d.dev) == GGML_BACKEND_DEVICE_TYPE_GPU; });
         if (all_zero && !apply_plan && !dec_on && cards_only && n_devices() > 1 && i_gpu_start == 0 && act_gpu_layers == n_layer_all + 1 && split_mode == LLAMA_SPLIT_MODE_LAYER &&
-                hparams.n_expert == 0 && !opt_is("fork-off", '1') && !opt_is("pipe-even", '0')) {
+                hparams.n_expert == 0 && !opt_is("fork-off", '1') && opt_is("pipe-even", '1')) {
             std::vector<double> need(n_layer_all, 0.0), free_b, rate;
             double out_b = 0.0, embd_b = 0.0;
             for (const auto & kv : ml.weights_map) {
