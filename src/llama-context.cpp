@@ -8,6 +8,7 @@
 #include "llama-context.h"
 #include "llama-park-fork.h"
 #include "llama-schedreuse-fork.h"
+#include "llama-jointreuse-fork.h"
 #include "llama-layermajor-fork.h"
 #include "llama-lmdense-fork.h"
 #include "llama-model.h"
@@ -6645,6 +6646,13 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     // value differed between the two, so every call built its graph again: 1 graph reused a request, 65 against 86 o/s, 2026-12-20)
     static std::map<const llama_context *, int> fold_req_built;
     const int fold_req = llama_mtp_fold_on_fork(&model) ? (int) llama_mtp_fold_req_fork() : -1;
+    // fork: on the joint device (-sm tensor) a graph is run again only while no context on it has allocated a graph since (llama-jointreuse-fork.h: the
+    // per-card tensors of a target's and its draft's KV views take turns in one buffer); --moe joint-reuse-rule=0: the old rule
+    static uint64_t joint_seq = 0;
+    static std::map<const void *, uint64_t> joint_built;   // per graph: a context's parked graphs come back
+    static const bool joint_rule = [] { const char * o = llama_moe_get_opt("joint-reuse-rule"); return o == nullptr || atoi(o) != 0; }();
+    const bool joint = joint_rule && (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR ||
+                                      (cparams.ctx_other && cparams.ctx_other->get_model().split_mode() == LLAMA_SPLIT_MODE_TENSOR));
     // ggml_backend_sched_can_reuse (upstream): the graph is no longer allocated if its compute buffers were reallocated since
     const char * rebuild_why = nullptr;   // fork: LLAMA_GRAPH_WHY=1 logs each graph built again, its cause and its cost (the first condition that failed)
     bool reuse = [&] { st_piece sp(4);
@@ -6656,6 +6664,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         if (lip_read && (lip_set_built[this].first != lip->src[0] || lip_set_built[this].second != g_layer_inp_leaf_epoch_fork)) { rebuild_why = "target pass shape"; return false; }
         if (!res->can_reuse(gparams))     { rebuild_why = "shape or inputs"; return false; }
         if (!ggml_backend_sched_can_reuse(sched.get())) { rebuild_why = "compute buffers reallocated"; return false; }
+        if (joint) { if (auto it = joint_built.find(res); !joint_graph_reusable(true, it == joint_built.end() ? 0 : it->second, joint_seq)) { rebuild_why = "joint device: a graph allocated since"; return false; } }
         if (!llama_moe_cache_graph_reusable_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache)) { rebuild_why = "pool epoch (kv, lend, residency, split)"; return false; }
         if (ds_changed)                   { rebuild_why = "dense split choice"; return false; }
         if (ctl_changed)                  { rebuild_why = "split share"; return false; }
@@ -6849,6 +6858,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
 
         gf_res_prev_active = res;
         graph_rebuilt = true;
+        if (joint) { joint_built[res] = ++joint_seq; }
         lm_key_built = lm_key;
         fold_req_built[this] = fold_req;
         if (lip_read) { lip_built[this] = lip_target_gen + 1; lip_set_built[this] = { lip->src[0], g_layer_inp_leaf_epoch_fork }; }

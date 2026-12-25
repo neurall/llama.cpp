@@ -4,6 +4,7 @@
 #include "../common/moe-place-fork.h"
 #include "../src/llama-estimate-fork.h"
 #include "../src/llama-hostsync-fork.h"
+#include "../src/llama-jointreuse-fork.h"
 #include "../src/llama-rls-fork.h"
 
 #include <cstdio>
@@ -16,6 +17,12 @@ static void check(const char * what, bool ok) {
 
 int main() {
     const double GiB = 1073741824.0;
+    // the joint device, a target and its draft on one KV buffer (rows 56632-34 and 56643-45 of 2026-12-25: GGML_ASSERT(bcj.nodes[i]) at the draft's second
+    // one-row call). The calls in order: target prompt pass (allocation 1), draft (2), target one row (3), draft again: its graph is of allocation 2
+    check("joint device: the draft's graph of allocation 2 after the target's allocation 3 is built again", !joint_graph_reusable(true, 2, 3));
+    check("joint device: the target's one-row graph, nothing allocated since: run again", joint_graph_reusable(true, 3, 3));
+    check("joint device: a graph never allocated here is built", !joint_graph_reusable(true, 0, 3));
+    check("whole layers per card: the graph runs again whatever was allocated since", joint_graph_reusable(false, 2, 3));
     // placement. Release b16903 placed Qwen3.6 (11.4 GiB, 2 x 3090 46.6 GiB free) "fits VRAM (stock)": a static context, no pool (bug-log: MoE model that fits the VRAM placed stock)
     check("Qwen3.6 fits 2 x 3090: the cache, the pool always", moe_place_pick(2, false, "", true, 4.0 * GiB, 46.6 * GiB).cache);
     // Inkling 2 Mini (merged gate_up): stock until the cache split it in place (0db36b5fbb, 2026-11-25, ran stock); now cacheable, the pool always

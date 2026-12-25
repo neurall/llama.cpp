@@ -2279,6 +2279,10 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
                     continue;
                 }
                 bcj.nodes[i] = ggml_backend_meta_buffer_simple_tensor(node, j);
+                if (bcj.nodes[i] == nullptr) {   // fork: name the node; a graph built again without its allocation after another graph's (llama-jointreuse-fork.h)
+                    GGML_LOG_ERROR("%s: node %d of %d, %s '%s'%s%s, has no tensor on card %zu: its buffer's tables were filled for another graph since this one was allocated\n",
+                            __func__, i, cgraph->n_nodes, ggml_op_desc(node), node->name, node->view_src ? ", a view of " : "", node->view_src ? node->view_src->name : "", j);
+                }
                 GGML_ASSERT(bcj.nodes[i]);
             }
         }
