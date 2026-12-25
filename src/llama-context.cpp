@@ -6723,6 +6723,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         }
         tslot = &p.slots[key];
     }
+    if (matrix_split_on_fork(this)) {   // fork: a cut graph is kept for every shape of a pass
+        bool llama_mtp_fold_on_fork(const llama_model *);
+        bool llama_mtp_fold_req_fork();
+        int  llama_lm_window_key_fork();
+        const int64_t fold = llama_mtp_fold_on_fork(&model) ? (int64_t) llama_mtp_fold_req_fork() : -1;
+        matrix_split_pick_fork(this, n_outputs > 0, { (int64_t) ubatch.n_tokens, (int64_t) llama_lm_window_key_fork(), fold }, gf_res_prev[n_outputs > 0], gf_res_prev_active);
+    }
 g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     auto * gf  = res->get_gf();
 

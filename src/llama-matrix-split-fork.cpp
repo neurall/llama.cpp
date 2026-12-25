@@ -13,6 +13,8 @@
 #include "../ggml/src/ggml-matrix-split-fork.h"   // a graph cut over the cards, its run and its sums: functions, no device
 
 #include <algorithm>
+#include <array>
+#include <list>
 #include <map>
 #include <memory>
 #include <set>
@@ -46,6 +48,11 @@ struct state {
     bool off     = false;                   // tried once and refused
     bool kv_off  = false;                   // refused for this KV: a memory made again is asked again
     bool kv_made = false;                   // the KV has its parts
+    struct kept { int o; std::array<int64_t, 3> shape; llm_graph_result_ptr res; };
+    std::list<kept> others;                 // the cut graphs of other pass shapes, the last used first
+    std::array<int64_t, 3> shape[2] = {};   // of the current graphs
+    int     n_cut = 0;                      // cuts since the last change of place, and their time
+    int64_t cut_us = 0;
     std::set<int> whole;                    // the layers whose KV a draft reads in place: their attention is not cut
 };
 std::map<const void *, state> g_state;      // a context's calls come from one thread
@@ -417,7 +424,8 @@ void matrix_merge_fork(matrix_split_ctx & c) {
     std::swap(c.active, s.active);
     c.active = nullptr;   // the scheduler was reset for the parts' graphs: the whole layers' graph is placed again
     s.on = false;
-    if (moved > 0) { LLAMA_LOG_WARN("matrix split: whole layers per card again: %.0f MiB of KV in %.1f ms\n", moved / 1048576.0, (ggml_time_us() - t0) / 1e3); }
+    if (moved > 0) { LLAMA_LOG_WARN("matrix split: whole layers per card again: %.0f MiB of KV in %.1f ms; %d graphs cut for the answer, %.0f ms\n", moved / 1048576.0, (ggml_time_us() - t0) / 1e3, s.n_cut, s.cut_us / 1e3); }
+    s.n_cut = 0; s.cut_us = 0;
 }
 
 void matrix_split_drop_kv_fork(matrix_split_ctx & c) {
@@ -438,6 +446,28 @@ void matrix_split_free_fork(matrix_split_ctx & c) {
     g_draft_reads.erase(c.key);
 }
 
+void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3> & shape, llm_graph_result_ptr & cur, llm_graph_result *& active) {
+    state * sp = on_parts(key);
+    if (!sp) { return; }
+    state & s = *sp;
+    if (!active) { s.cut.clear(); }   // what stopped the current graph from running again (a KV that moved, another sampler) holds for the others too
+    if (s.shape[o] != shape) {
+        const auto it = std::find_if(s.others.begin(), s.others.end(), [&](const state::kept & k) { return k.o == o && k.shape == shape; });
+        llm_graph_result_ptr next = it != s.others.end() ? std::move(it->res) : std::make_unique<llm_graph_result>(cur->get_max_nodes());
+        if (it != s.others.end()) { s.others.erase(it); }
+        s.others.push_front({ o, s.shape[o], std::move(cur) });
+        cur = std::move(next);
+        s.shape[o] = shape;
+        // shortcut: 8 shapes, more than the lengths a draft's round takes; from the draft's own limit once a longer one is worth it
+        if (s.others.size() > 8) {
+            const auto old = s.run.find(s.others.back().res->get_gf());
+            if (old != s.run.end()) { s.cut.erase(old->first); ggml_msplit_free(old->second); s.run.erase(old); }
+            s.others.pop_back();
+        }
+    }
+    active = s.cut.count(cur->get_gf()) ? cur.get() : nullptr;
+}
+
 bool matrix_split_cut_fork(const void * key, ggml_cgraph * gf) {
     state * sp = on_parts(key);
     if (!sp) { return false; }
@@ -448,6 +478,7 @@ bool matrix_split_cut_fork(const void * key, ggml_cgraph * gf) {
     const int64_t t0 = ggml_time_us();
     if (!ggml_msplit_cut(m, gf)) { return false; }
     s.cut.insert(gf);
+    s.n_cut++; s.cut_us += ggml_time_us() - t0;
     static int said = 0;
     if (said++ < 4) {
         LLAMA_LOG_WARN("matrix split: a graph of %d nodes cut over %zu cards in %.1f ms: %d pieces a card, %d sums\n", ggml_graph_n_nodes(gf), s.n, (ggml_time_us() - t0) / 1e3,
