@@ -70,9 +70,9 @@ static size_t tm_unit_fork(ggml_type t) { return ggml_is_quantized(t) ? std::lcm
 bool llama_moe_cache_kv_any_host_fork();   // llama-moecache-fork.cpp: a layer's KV lies in host memory (the RAM tier): its attention may run off the card, on kernels with whole masks
 void llama_moe_cache_mask_tail_fork();     // llama-moecache-fork.cpp: masks cover the pass's own cells: a pass's lend no longer grows with the cells (need_at_cells)
 const char * moe_opt(const char * key);     // llama-moestate-fork.cpp
-// fork: --moe ring-low=0: the ring as before (a pass's cells in order from cell 0, cells out of the window kept until they are taken again)
+// fork: --moe ring-low=0: the ring as before (a pass's cells in order from cell 0, cells out of the window kept until they are taken again); --fork off: the stock ring
 static bool kv_ring_low_fork() {
-    static const bool on = [] { const char * e = moe_opt("ring-low"); return !e || atoi(e) != 0; }();
+    static const bool on = [] { const char * e = moe_opt("ring-low"), * fo = moe_opt("fork-off"); return (!e || atoi(e) != 0) && !(fo && atoi(fo) != 0); }();
     return on;
 }
 // fork: --moe attn-split: the attention of some layer runs on several cards now (the dense split stays out, llm_graph_context::ds_plan)
@@ -1515,8 +1515,9 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
             head_cur = 0;
         }
         // fork, kv-tail: a sliding-window ring in the expert pool searches from cell 0, so the cells the window masked are taken again before the ring reaches
-        // new rows: it stays near the window plus a ubatch instead of filling all its cells (user 2026-12-04: the space is the experts' hit rate). need() below
-        if (kv_tail_on && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
+        // new rows: it stays near the window plus a ubatch instead of filling all its cells (user 2026-12-04: the space is the experts' hit rate). need() below.
+        // Without the pool too (ring_low_fork): the answer reads fewer cells
+        if ((kv_tail_on || ring_low_fork()) && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
             head_cur = 0;
         }
 
@@ -1525,8 +1526,8 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
             return { };
         }
 
-        // fork, kv-tail ring: a pass longer than the window puts its last window in the lowest free cells (llama_kv_ring_place_fork)
-        if (kv_tail_on && !cont && n_stream == 1 && n_seqs == 1 && n_swa > 0 && swa_type == LLAMA_SWA_TYPE_STANDARD && n_tokens > n_swa && !g_kv_restoring && kv_ring_low_fork()) {
+        // fork: a pass longer than the window puts its last window in the ring's lowest free cells (llama_kv_ring_place_fork)
+        if (!cont && n_stream == 1 && n_seqs == 1 && n_swa > 0 && swa_type == LLAMA_SWA_TYPE_STANDARD && n_tokens > n_swa && !g_kv_restoring && kv_ring_low_fork()) {
             std::vector<bool> usable(csize);
             for (uint32_t idx = 0; idx < csize; ++idx) {
                 usable[idx] = cells.is_empty(idx) || (cells.seq_count(idx) == 1 &&
@@ -1649,17 +1650,18 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 }
 
 bool llama_kv_cache::ring_low_fork() const {
-    return kv_tail_on && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE && v_cells.size() == 1 && kv_ring_low_fork();
+    return n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE && v_cells.size() == 1 && kv_ring_low_fork();
 }
 
 void llama_kv_cache::ring_trim_fork() {
     if (other || !ring_low_fork()) {
         return;
     }
+    const llama_pos back = (llama_pos) llama_kv_take_back_fork(n_last_call);   // a rejected draft takes its positions back (seq_rm) and moves the window with them: those cells stay
     auto & cells = v_cells[0];
     for (uint32_t idx = 0, e = cells.used_max_p1(); idx < e; ++idx) {
         if (!cells.is_empty(idx) && cells.seq_count(idx) == 1 &&
-                llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), cells.seq_pos_max(cells.seq_get(idx)) + 1)) {
+                llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), std::max(cells.seq_pos_max(cells.seq_get(idx)) + 1 - back, 0))) {
             cells.rm(idx);
         }
     }
@@ -1679,6 +1681,7 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch & 
     }
 
     assert(ubatch.n_tokens == sinfo.n_stream()*sinfo.size());
+    n_last_call = ubatch.n_tokens;
 
     for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
         for (uint32_t ii = 0; ii < sinfo.size(); ++ii) {

@@ -248,6 +248,29 @@ int main() {
         CHECK(fix.at >= 580 && fix.at <= 600);                                        // when the last whole pass of 512 has left the window (1024 - 435 tokens)
         CHECK(old.first == 2048 && old.most == 2048);                                 // the old rule: 2048 cells, more than the stock ring's 1536
     }
+    {   // a ring under a draft: verify calls of T tokens, some rejected. Whatever is taken back, every position the next token's window holds still has its cell
+        const auto misses = [](uint32_t window, uint32_t T, bool keep) {
+            std::vector<int64_t> pos(window + 512, -1);
+            int64_t next = 0;
+            uint32_t missed = 0;
+            for (uint32_t call = 0; call < 3000; ++call) {
+                for (uint32_t i = 0, t = 0; t < T; ++i) { if (pos[i] < 0 || next - pos[i] >= (int64_t) window) { pos[i] = next + t++; } }   // find_slot: masked against the position before the call
+                next += T;
+                const uint32_t back = keep ? llama_kv_take_back_fork(T) : 0;
+                for (auto & p : pos) { if (p >= 0 && next - back - p >= (int64_t) window) { p = -1; } }   // the trim after the call
+                const uint32_t rejected = call * 7 % T;
+                next -= rejected;
+                for (auto & p : pos) { if (p >= next) { p = -1; } }
+                std::vector<bool> have(window, false);
+                for (const auto p : pos) { if (p >= 0 && next - p < (int64_t) window) { have[next - p] = true; } }
+                for (uint32_t d = 1; d < window && (int64_t) d <= next; ++d) { if (!have[d]) { missed++; } }
+            }
+            return missed;
+        };
+        for (uint32_t T : { 1u, 4u, 17u, 32u }) { CHECK(misses(128, T, true) == 0); CHECK(misses(1024, T, true) == 0); }
+        CHECK(misses(128, 4, false) > 0);   // the old rule: the far end of the window was gone after a rejection
+        CHECK(llama_kv_take_back_fork(1) == 0 && llama_kv_take_back_fork(5) == 4 && llama_kv_take_back_fork(2048) == 0);
+    }
     {   // the cells a block of queries reads, against a cache laid out cell by cell: every cell one of its queries can see is inside [c0, c1)
         struct lay { int64_t n_kv, h, n1, h2, n_tok, n_old; bool old_after; };
         int n = 0, cut = 0;

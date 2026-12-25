@@ -126,6 +126,10 @@ static inline bool llama_kv_decode_sized_fork(uint32_t n_tokens) {
     return n_tokens >= 1 && n_tokens <= k_kv_decode_call_max;
 }
 
+// Positions the caller may take back after a call of n tokens: a verify call's rejected draft tokens, all but its first one; a prompt pass takes none back.
+// A window ring keeps the cells the window reaches again then (llama_kv_cache::ring_trim_fork)
+static inline uint32_t llama_kv_take_back_fork(uint32_t n_tokens) { return llama_kv_decode_sized_fork(n_tokens) ? n_tokens - 1 : 0; }
+
 // The first cell of the mask of a decode-sized call of n_tokens. One token: llama_kv_decode_k0_fork. Several: one 256-step earlier, so the start does not
 // depend on which side of a step the call's first cell lies (its last cell decides the cells read): the mask keeps one start and one width (the pad and 256)
 // for as long as the graph keeps its cells.

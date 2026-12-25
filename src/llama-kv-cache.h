@@ -235,7 +235,7 @@ public:
     // fork: the first cell the attention mask of this ubatch has to cover: every cell before it is visible to all its tokens
     uint32_t kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) const;
 
-    // fork: a sliding-window ring in the expert pool clears every cell that is out of its sequence's window (no later token sees it), so the ring's
+    // fork: a sliding-window ring clears every cell that is out of its sequence's window (no later token sees it), so the ring's
     // cells in use stay near the window and one-token passes read few cells (--moe ring-low=0: off, with the placement of llama_kv_ring_place_fork)
     void ring_trim_fork() override;
     bool ring_low_fork() const;   // fork: this cache is such a ring (its cells in use do not grow with the context)
@@ -353,6 +353,7 @@ private:
     // the cache is then a range that moves toward the start of the record: the tail of the pool buffer, see kv_row)
     bool kv_rev = false;
     bool kv_tail_on = false;   // the record sits in the expert pool: find_slot is limited to the cells the pool can hold
+    uint32_t n_last_call = 0;  // fork: tokens of the last ubatch placed here (ring_trim_fork)
     uint32_t kv_tail_step = 0; // growth step of the pool's horizon, cells (from the layer pattern: 2048 for mostly full-attention models, else 10240)
     uint32_t kv_tail_cap(uint32_t n) const;
     size_t kv_row(size_t c) const { return kv_rev ? (size_t) get_size() - 1 - c : c; }
