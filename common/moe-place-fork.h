@@ -111,7 +111,8 @@ struct halves_est { bool halve = false; int pass = 0; double layers_ms = 0, halv
 // whole on card j at toks[i], cut[i] with every matrix cut over the cards by the shares the probe ran with. Layers: every card holds the same count of them
 // shortcut: equal layer counts, by each card's speed and memory when a rig with unequal cards runs whole layers
 struct cut_in { int n_layer = 0; std::vector<int> toks; std::vector<std::vector<double>> card; std::vector<double> cut; };
-static inline halves_est cut_pick(const cut_in & in, double n_p, double n_g) {
+// move_ms >= 0: the prompt on whole layers, only the answer on the cut, and move_ms for the KV's way to the parts and back (src/llama-matrix-split-fork.h); < 0: both on the cut
+static inline halves_est cut_pick(const cut_in & in, double n_p, double n_g, double move_ms = -1.0) {
     halves_est r;
     const size_t n = in.toks.size(), N = in.card.size();
     if (n < 2 || N < 2 || in.toks[0] != 1 || in.cut.size() != n) { return r; }
@@ -126,9 +127,10 @@ static inline halves_est cut_pick(const cut_in & in, double n_p, double n_g) {
         if (i == 0) { one_g = sum; continue; }
         const double passes = std::max(1.0, n_p / in.toks[i]);
         const double l = in.n_layer / (double) N * (passes * top + (sum - top)) / 1e3, h = in.n_layer * passes * in.cut[i] / 1e3;
-        if (i == 1 || l < layers_p) { layers_p = l; }
-        if (i == 1 || h < halves_p) { halves_p = h; r.pass = in.toks[i]; }
+        if (i == 1 || l < layers_p) { layers_p = l; if (move_ms >= 0) { r.pass = in.toks[i]; } }
+        if (move_ms < 0 && (i == 1 || h < halves_p)) { halves_p = h; r.pass = in.toks[i]; }
     }
+    if (move_ms >= 0) { halves_p = layers_p + move_ms; }
     r.layers_ms = (n_p > 0 ? layers_p : 0) + n_g * in.n_layer / (double) N * one_g / 1e3;
     r.halves_ms = (n_p > 0 ? halves_p : 0) + n_g * in.n_layer * in.cut[0] / 1e3;
     r.halve     = r.halves_ms < 0.97 * r.layers_ms;

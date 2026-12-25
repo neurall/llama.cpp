@@ -618,6 +618,12 @@ int main() {
             const halves_est t3 = cut_pick(three, 6000, 600);
             check("cut: three unequal cards, layers a third each: 6000 / 600 costs 20 x (11.7 passes of the slowest + the other two) and 600 x 20 x the three",
                   fabs(t3.layers_ms - (20.0 * (6000.0 / 512 * 12000 + 12000) + 600.0 * 20 * 1600) / 1e3) < 1e-6 && t3.halve);
+            // the prompt on whole layers, the answer cut (Gemma 4 31B, rows 56789-56807, 2026-12-25: 30.1 s, KV moves 0.3 s): never slower than whole layers by more than the moves
+            const cut_in gc = { 60, { 1, 512 }, { { 489.5, 494800 / 1000.0 * 15.0 }, { 489.5, 494800 / 1000.0 * 15.0 } }, { 1e6 / 48.8 / 60, 9999.0 } };
+            const halves_est gl = cut_pick(gc, 15795, 1024, 300.0), gz = cut_pick(gc, 100000, 1, 300.0);
+            check("cut: prompt on whole layers, answer cut: the prompt costs what whole layers cost, plus the KV's moves",
+                  gl.halve && fabs(gl.halves_ms - (gl.layers_ms - 1024 * (489.5 * 60 / 1e3 - 1e3 / 48.8) + 300.0)) < 1e-6 && gl.pass == 512);
+            check("cut: ... and a one-token answer does not pay for the moves", !gz.halve && gz.halves_ms > gz.layers_ms);
             check("cut: the two-card form gives what it gave", fabs(halves_pick(longer, 6000, 600).halves_ms - cut_pick(cut_in { 28, longer.toks, { longer.a, longer.b }, longer.half }, 6000, 600).halves_ms) < 1e-9);
             check("cut: a card alone, 6000 prompt tokens at its best pass and 600 answer tokens", fabs(cut_card_us(three, 2, 6000, 600) - (6000.0 * 12000 / 512 + 600.0 * 800)) < 1e-6 &&
                   cut_card_us(three, 3, 6000, 600) == 0.0);
