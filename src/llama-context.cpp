@@ -110,6 +110,46 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
     }
     llama_moe_cache_pass_att_fork(k, n);
 }
+extern "C" {   // the joint device (ggml-backend-meta.cpp, no header edit)
+    bool           ggml_backend_is_meta(ggml_backend_t backend);
+    size_t         ggml_backend_meta_n_backends(ggml_backend_t meta_backend);
+    ggml_backend_t ggml_backend_meta_simple_backend(ggml_backend_t meta_backend, size_t index);
+    void           ggml_backend_meta_stamp_next_fork(void);
+    int            ggml_backend_meta_card_times_fork(double * compute_us, double * wait_us, double * merge_us, int cap, int * n_step);
+}
+void llama_moe_prompt_pass_note_fork(const char * note);   // llama-moestate-fork.cpp
+// fork: what a prompt pass's attention read, for its line in the log (the run view colours a pass by its kind): the K and V elements a token reads in the layers
+// that see the whole context (cells: all up to the pass's end), in the sliding-window layers (their window and the reserved pass: the ring holds both) and the
+// layers that read none (recurrent). kind: the larger of the two, "recurrent" when no layer reads cells
+static std::string pass_att_note(const llama_model & model, uint64_t cells_end, uint32_t reserve) {
+    const auto & hp = model.hparams;
+    double full = 0.0, win = 0.0;
+    int n_full = 0, n_win = 0, n_recr = 0;
+    const uint64_t rows_w = std::min<uint64_t>(cells_end, (uint64_t) hp.n_swa + reserve);
+    for (uint32_t i = 0; i < hp.n_layer(); ++i) {
+        if (hp.is_recr(i)) { n_recr++; continue; }
+        const double row = (double) std::max<uint32_t>(1, hp.n_head_kv(i)) * (hp.n_embd_head_k(i) + hp.n_embd_head_v(i));
+        if (hp.is_swa(i)) { n_win++; win += row * (double) rows_w; } else { n_full++; full += row * (double) cells_end; }
+    }
+    const double sum = full + win;
+    if (!(sum > 0.0)) { return format("attention kind recurrent: %d recurrent layers, no layer reads cells", n_recr); }
+    return format("attention kind %s: whole context %.0f%% (%d layers x %llu cells), window %.0f%% (%d layers x %llu cells), recurrent %d layers", full >= win ? "whole" : "window",
+            100.0 * full / sum, n_full, (unsigned long long) cells_end, 100.0 * win / sum, n_win, (unsigned long long) rows_w, n_recr);
+}
+// fork: each card's times of the pass the joint device just ran (stamped, synchronized): compute, wait for another card's piece, merges. Empty: not stamped
+static std::string joint_cards_note(ggml_backend_sched_t sched) {
+    ggml_backend_t meta = nullptr;
+    for (int i = 0; i < ggml_backend_sched_get_n_backends(sched) && !meta; ++i) { if (ggml_backend_is_meta(ggml_backend_sched_get_backend(sched, i))) { meta = ggml_backend_sched_get_backend(sched, i); } }
+    double c[16], w[16], m[16];
+    int n_step = 0;
+    const int n = meta ? ggml_backend_meta_card_times_fork(c, w, m, 16, &n_step) : 0;
+    if (n <= 0 || (size_t) n != ggml_backend_meta_n_backends(meta)) { return ""; }
+    std::string s = "cards:";
+    for (int j = 0; j < n; ++j) {
+        s += format("%s %s compute %.3f wait %.3f merge %.3f s", j ? " |" : "", ggml_backend_dev_name(ggml_backend_get_device(ggml_backend_meta_simple_backend(meta, (size_t) j))), c[j] / 1e6, w[j] / 1e6, m[j] / 1e6);
+    }
+    return s + format("; %d merges", std::max(0, n_step - 1));
+}
 #include "llama-kv-cache.h"
 #include "llama-moestate-fork.h"
 
@@ -9287,6 +9327,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
 
         if (lm_on) { g_lm_carry.t0 = (int64_t) n_tokens_prev; }   // the pass's rows of the carried tensors (lm-half-fork.h)
+        // fork: the joint device's cards are timed in this pass (stamps in stream order, read at the pass's end)
+        // shortcut: every stamped pass is synchronized at its end; today a call is one pass (synchronized anyway). With several passes a call: a sample of them
+        const bool joint_stamp = pass_report && !lm_on && ubatch.n_tokens >= 32 && model.split_mode() == LLAMA_SPLIT_MODE_TENSOR;
+        if (joint_stamp) { ggml_backend_meta_stamp_next_fork(); }
         const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
 
         // a call that is taken back and tried again is no measurement (see the out-of-memory path below)
@@ -9834,6 +9878,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // LLAMA_PASS_SYNC=0 (A/B of pass_time_synced): the last pass's time is read without waiting for the cards (the rule before 2026-12-14)
         static const bool pass_sync = [] { const char * e = getenv("LLAMA_PASS_SYNC"); return !e || atoi(e) != 0; }();
         if (pass_sync && pass_call && !lm_on && last_pass_waits(pass_call, n_tokens_prev >= n_tokens_all, cparams.moe_cache)) { ggml_backend_sched_synchronize(sched.get()); }
+        if (pass_report && !lm_on && ubatch.n_tokens >= 32) {   // fork: the pass's attention kinds and, on the joint device, each card's times: the end of its line
+            std::string note = memory ? pass_att_note(model, (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), cparams.n_ubatch) : std::string();
+            if (joint_stamp) {
+                ggml_backend_sched_synchronize(sched.get());
+                const std::string cards = joint_cards_note(sched.get());
+                if (!cards.empty()) { note += (note.empty() ? "" : "; ") + cards; }
+            }
+            llama_moe_prompt_pass_note_fork(note.c_str());
+        }
         if (pass_report && !lm_on) { llama_moe_prompt_progress_fork((uint32_t) n_tokens_prev); }   // layer-major: no per-pass learning from group graphs
         if (pass_report && !lm_on) { llama_cut_mark_fork((int64_t) n_tokens_prev, (int64_t) n_tokens_all, 0.0); }
         if (pass_report && cut_stop()) { return 2; }

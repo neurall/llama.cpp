@@ -3067,7 +3067,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     if (grow && before.n_ctx <= 0) { params.ctx_cap = params.ctx_cap > 0 ? std::min(params.ctx_cap, most) : most; }
     params.fit_params = false;   // nothing left to fit: the cards hold it all, each its part
     g_halves_on_fork  = true;
-    decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s, context %d%s, passes of %d", devs.size(), list(sh, "%.3f").c_str(), params.n_ctx,
+    decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s%s, context %d%s, passes of %d", devs.size(), list(sh, "%.3f").c_str(), forced ? " (given by matrix-shares, not picked)" : "", params.n_ctx,
             grow && before.n_ctx <= 0 ? string_format(" growing with the requests up to %u", params.ctx_cap).c_str() : " fixed", params.n_ubatch), why);
     return true;
 }

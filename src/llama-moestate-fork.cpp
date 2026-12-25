@@ -1073,12 +1073,16 @@ void llama_moe_prompt_begin_fork(uint32_t n_tokens, uint32_t ubatch) {
         g_live_c0[k][0] = ca; g_live_c0[k][1] = cf; g_live_c0[k][2] = cw;
     }
 }
+// what the caller knows of the pass that just ran (its attention kinds, each card's times): the end of that pass's line, once
+static std::string g_pass_note;   // under g_tok_mu
+void llama_moe_prompt_pass_note_fork(const char * note) { std::lock_guard<std::mutex> lk(g_tok_mu); g_pass_note = note ? note : ""; }
 // one pass of the running prompt call finished: tokens done so far
 // (one log line per pass, so a run is followed pass by pass and the time of every pass is in the server log)
 void llama_moe_prompt_progress_fork(uint32_t done) {
     uint32_t pass, passes, prev, tokens;
     double s_all, s_pass;
     int64_t d_asked = 0, d_found = 0, d_wrong = 0;
+    std::string pass_note;
     std::string per_card;   // " | CUDA1: 12% of 90000 found, 3% other card; CUDA0: ..." the pass's lookups card by card
     {
         std::lock_guard<std::mutex> lk(g_tok_mu);
@@ -1087,6 +1091,7 @@ void llama_moe_prompt_progress_fork(uint32_t done) {
         g_live_done = done; ++g_live_pass;
         pass = g_live_pass; passes = std::max(g_live_passes, g_live_pass);
         s_all = (now - g_live_t0) / 1e6; s_pass = (now - g_live_tp) / 1e6; g_live_tp = now;
+        pass_note.swap(g_pass_note);
         int64_t a, f, w;
         if (llama_moe_cache_staging_counts_fork(&a, &f, &w)) {
             d_asked = a - g_live_a0; d_found = f - g_live_f0; d_wrong = w - g_live_w0;
@@ -1104,8 +1109,8 @@ void llama_moe_prompt_progress_fork(uint32_t done) {
         char hs2[400] = "";   // of the experts this pass asked for: found on the card it needs them on (copied there, upload skipped) / asked of the other card (its layer's cache is there) / the rest comes from RAM
         if (d_asked > 0) { snprintf(hs2, sizeof hs2, ", experts from cache %.0f%% (%lld of %lld asked; %.0f%% belong to the other card's cache, the rest uploaded)", 100.0 * d_found / d_asked, (long long) d_found, (long long) d_asked, 100.0 * d_wrong / d_asked); }
         if (!per_card.empty()) { snprintf(hs2 + strlen(hs2), sizeof hs2 - strlen(hs2), " [%s]", per_card.c_str()); }
-        const std::string pass_line = format("prompt pass %u/%u: %u tokens in %.1f s (%.0f t/s)%s, %u of %u done after %.1f s", pass, passes,
-                done - prev, s_pass, s_pass > 0 ? (done - prev) / s_pass : 0.0, hs2, done, tokens, s_all);
+        const std::string pass_line = format("prompt pass %u/%u: %u tokens in %.1f s (%.0f t/s)%s, %u of %u done after %.1f s%s%s", pass, passes,
+                done - prev, s_pass, s_pass > 0 ? (done - prev) / s_pass : 0.0, hs2, done, tokens, s_all, pass_note.empty() ? "" : "; ", pass_note.c_str());
         LLAMA_LOG_WARN("%s: %s\n", __func__, pass_line.c_str());
         llama_moe_cache_pp_pass_learn_fork(done - prev, s_pass * 1e6);   // the pass teaches its prompt path now, not at the call's end
         const tok_snap pass_end = tok_snap_now();
