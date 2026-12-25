@@ -343,6 +343,15 @@ static void test_keep_experts() {
     report("q8_0 not holding the request: f16 stays", kvx_keep_experts(0, 290 * blk, 0, false) == 0);
     report("both evict the same: f16 stays", kvx_keep_experts(0, 5 * blk, 5 * blk, true) == 0);
     report("a quant tier is never moved", kvx_keep_experts(1, 9 * blk, 0, true) == 1 && kvx_keep_experts(2, 9 * blk, 0, true) == 2);
+    {   // no time estimate: the format in force stays (GLM 5.3 Flash on two 24 GB cards, 2026-12-25: "f16 takes 159 MiB of experts, q8_0 132 MiB: q8_0 (no time
+        // estimate: no attention probe; the byte rule)", answers 23.9 -> 23.1 o/s)
+        const size_t MiB = 1ull << 20;
+        report("the byte rule took q8_0 for 27 MiB of experts", kvx_keep_experts(0, 159 * MiB, 132 * MiB, true) == 1);
+        report("no time estimate: f16 stays", kvx_keep_no_estimate(0, 159 * MiB, 132 * MiB, true, false) == 0);
+        report("no time estimate on a tight card: f16 stays too (the estimate decides there, not bytes)", kvx_keep_no_estimate(0, 290 * blk, 0, true, false) == 0);
+        report("--moe kv-byte-rule=1: the byte rule as before", kvx_keep_no_estimate(0, 159 * MiB, 132 * MiB, true, true) == 1);
+        report("a quant tier is never moved without an estimate", kvx_keep_no_estimate(1, 9 * blk, 0, true, false) == 1 && kvx_keep_no_estimate(2, 9 * blk, 0, true, true) == 2);
+    }
 }
 
 // kv-keep-experts by time: the measured cases. Inputs: (log) read from a server log, (A/B) back-derived from a measured on/off pair, (assumed) no source yet.

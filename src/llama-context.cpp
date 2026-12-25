@@ -2506,9 +2506,11 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB%s: f16\n", __func__, n_tokens, e0 / 1048576.0, e1 / 1048576.0,
                                q8_holds ? "" : " (q8_0 does not hold the request)");
             } else if (!probed || blk.empty()) {
-                t2 = pref.quality ? tier : kvx_keep_experts(tier, e0, e1, q8_holds);
-                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB: %s (no time estimate: %s; the byte rule)\n", __func__, n_tokens,
-                               e0 / 1048576.0, e1 / 1048576.0, t2 == 1 ? "q8_0" : "f16", gbs <= 0.0 ? "no cached blocks or link rate" : "no attention probe");
+                static const bool byte_rule = [] { const char * e = llama_moe_get_opt("kv-byte-rule"); return e && atoi(e) != 0; }();   // =1: the byte rule decides without a time estimate, as until 2026-12-25
+                t2 = pref.quality ? tier : kvx_keep_no_estimate(tier, e0, e1, q8_holds, byte_rule);
+                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB: %s (no time estimate: %s; %s)\n", __func__, n_tokens,
+                               e0 / 1048576.0, e1 / 1048576.0, t2 == 1 ? "q8_0" : "f16", gbs <= 0.0 ? "no cached blocks or link rate" : "no attention probe",
+                               byte_rule ? "the byte rule" : "the format in force stays");
             } else {
                 const auto & hp = model.hparams;
                 const double pass_tok = std::max(1.0, std::min(n_prompt, (double) (n_pass > 64 ? n_pass : cparams.n_ubatch)));

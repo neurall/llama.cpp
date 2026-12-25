@@ -10,6 +10,14 @@ static int g_fail = 0;
 
 int main() {
     const size_t MiB = 1ull << 20;
+    {   // the attention of a layer runs on the card that holds its KV (GLM 5.3 Flash, simulated 8 GB card, 2026-12-25: the rule before never pinned it, and a
+        // layer with its weights in RAM copied 70 MB of KV down for every answer token)
+        CHECK(attn_on_kv_card_fork(true, true, true, false));     // the KV on a card that runs the op: there
+        CHECK(!attn_on_kv_card_fork(true, false, true, false));   // the KV in host memory (a layer the stock placement keeps on the CPU): the scheduler's pick
+        CHECK(!attn_on_kv_card_fork(true, true, false, false));   // a card without a kernel for this K-V pair: the scheduler's pick
+        CHECK(!attn_on_kv_card_fork(true, true, true, true));     // a part the attention split computes on another card: left there
+        CHECK(!attn_on_kv_card_fork(false, true, true, false));   // --moe attn-on-kv-card=0: as before
+    }
     {   // a run without the expert cache (Inkling 2 Mini, 7154 MiB simulated card, 3964 MiB free): 13218152448 bytes at 8192 tokens; the graph is linear through the origin
         const size_t lt = 13218152448ull, lt2 = lt / 2, free_b = 3964 * MiB, margin = 484 * MiB;
         const uint32_t u = ub_fit_nocache_fork(lt, lt2, 8192, free_b, margin);
