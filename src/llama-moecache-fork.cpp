@@ -25048,6 +25048,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     }
     return (uint32_t) ((n + plan.size() - 1) / plan.size());   // one length for a caller that runs equal passes: the plan's count; `passes` has every length
 }
+uint32_t llama_pass_step_fork();   // llama-context.cpp (no header edit)
 int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
     static const bool on = [] { const char * e = moe_opt("request-pass"); return !e || atoi(e) != 0; }();
     moe_cache * mc = g_cache;
@@ -25067,9 +25068,9 @@ int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
     else { for (const auto & a : mc->alias) { cap = pp_cap_to_pool(a, (uint32_t) n, cap, (size_t) cells_end); } }
     if (cap == 0) { return 0; }
     std::vector<uint32_t> plan;   // the server counts the passes: the mean length gives the plan's count
-    if (llama_moe_cache_dense_pass_pick_fork((uint32_t) n, (uint32_t) std::max(0, cells_end - n), cap, false, &plan) > 0) { return (int32_t) ((n + plan.size() - 1) / plan.size()); }
+    if (llama_moe_cache_dense_pass_pick_fork((uint32_t) n, (uint32_t) std::max(0, cells_end - n), cap, false, &plan) > 0) { return (int32_t) ppx_step_pass((uint32_t) n, (uint32_t) ((n + plan.size() - 1) / plan.size()), cap, llama_pass_step_fork()); }
     const uint32_t passes = ((uint32_t) n + cap - 1) / cap;
-    return (int32_t) (((uint32_t) n + passes - 1) / passes);
+    return (int32_t) ppx_step_pass((uint32_t) n, ((uint32_t) n + passes - 1) / passes, cap, llama_pass_step_fork());
 }
 
 static uint32_t pp_plan(moe_cache * mc, uint32_t n, uint32_t ub_max, uint32_t ub_old) {

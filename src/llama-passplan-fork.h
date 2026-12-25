@@ -168,6 +168,16 @@ static inline uint32_t ppx_equal_pass(uint32_t n, uint32_t ub_max, uint32_t mb) 
     return (n + passes - 1) / passes;
 }
 
+// A picked pass in whole steps (user 2026-12-25: grow by 128 tokens or round to multiples of it). The matmul's tiles fill the card only at multiples of 128 tokens (q4_K on an
+// RTX 3090, us a token: 640 tokens 2.33, 675 2.60, stock's matmul the same). Never a pass more than the pick makes (each one sends its experts again): the multiple above when it
+// fits, the one below when the count stays; the last pass takes the rest. A prompt of one pass, or a pick under one step (a small pool), stays as it is
+static inline uint32_t ppx_step_pass(uint32_t n, uint32_t pick, uint32_t fit, uint32_t step) {
+    if (step <= 1 || pick < step || pick >= n || pick % step == 0) { return pick; }
+    const uint32_t down = pick / step * step, up = down + step;
+    if ((n + down - 1) / down == (n + pick - 1) / pick) { return down; }
+    return up <= fit ? std::min(up, n) : pick;
+}
+
 // Dense split: the token where the first range (the card with the slower link) ends. share of the tokens, but each range keeps at least min_tokens (a range smaller than
 // that costs more in hand-offs than it saves). Both ranges are never empty: a pass of exactly min_tokens tokens gave the first range all of them and the second none.
 static inline int64_t ppx_ds_edge(int64_t n_tokens, int64_t min_tokens, double share) {

@@ -422,7 +422,8 @@ static std::vector<ggml_backend_dev_t> layer_cards_fork(const llama_model & mode
 }
 static std::vector<int>    g_pipe_toks;   // fork: us of one layer of the dense model at these pass lengths on its slowest card (llama_pipe_best_pass)
 static std::vector<double> g_pipe_us;
-static uint32_t            g_pipe_step = 1;   // fork: pass lengths are multiples of it (llama_pipe_step); --moe pipe-step=1: any length
+static uint32_t            g_pipe_step = 128;   // fork: pass lengths are multiples of it (ppx_step_pass); a dense pipeline measures its own (llama_pipe_step); --moe pipe-step=1: any length
+uint32_t llama_pass_step_fork() { static const char * e = llama_moe_get_opt("pipe-step"); return e ? (uint32_t) std::max(1, atoi(e)) : g_pipe_step; }
 static int pipe_stock_opt_fork() { const char * e = llama_moe_get_opt("pipe-stock"); return e ? (atoi(e) != 0 ? 1 : 0) : -1; }   // --moe pipe-stock: -1 unset (the rule), 0, 1
 void llama_moe_cache_vram_watch_fork(bool prompt);   // src/llama-moecache-fork.cpp: the lowest free VRAM per pool card
 void llama_moe_cache_context_live_fork(const void * ctx, const llama_model * model, bool live);   // src/llama-moecache-fork.cpp: the live contexts' models
@@ -8760,6 +8761,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             }
         }
     }
+    if (!g_pipe_probe && n_ubatch_split == 0) { n_ubatch_call = ppx_step_pass((uint32_t) n_tokens_all, n_ubatch_call, std::min(n_ubatch_lim, pool_ceil), llama_pass_step_fork()); }
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row
     static const uint32_t lm_chunk_opt = [] { const char * x = llama_moe_get_opt("lm-chunk"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();

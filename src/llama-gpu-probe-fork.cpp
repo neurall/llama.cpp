@@ -376,7 +376,7 @@ uint32_t llama_gpu_layer_step_fork(const std::vector<ggml_backend_dev_t> & devs,
     std::vector<double> slow(t.size(), 0.0), one(t.size(), 0.0);
     llama_moe_kernel_probe_wait_fork();
     for (ggml_backend_dev_t d : devs) {
-        if (!layer_us(d, type, n_embd, layer_bytes, t.data(), (int) t.size(), one.data())) { return step = 1; }
+        if (!layer_us(d, type, n_embd, layer_bytes, t.data(), (int) t.size(), one.data())) { return step = 128; }
         for (size_t i = 0; i < t.size(); ++i) { slow[i] = std::max(slow[i], one[i]); }
     }
     step = llama_pipe_step(t, slow);

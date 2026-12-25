@@ -243,6 +243,12 @@ static void test_dense_split() {
     report("both ranges non-empty; each at least the minimum when the pass has room", bad == 0, first);
     report("a pass of exactly the minimum (512 tokens) still gives two ranges", ppx_ds_edge(512, 512, 0.55) >= 1 && ppx_ds_edge(512, 512, 0.55) <= 511);
     report("one token is one range (edge = n), not an empty second range", ppx_ds_edge(1, 512, 0.55) == 1 && ppx_ds_edge(0, 512, 0.55) == 0);
+    report("passes in whole steps of 128: 675 -> 768 (640 would add a pass)", ppx_step_pass(2025, 675, 4096, 128) == 768 && ppx_step_pass(2000, 675, 4096, 128) == 768);
+    report("the multiple below when the count stays", ppx_step_pass(1900, 700, 700, 128) == 640);
+    report("no room above: the pick stays, never a pass more", ppx_step_pass(14000, 7000, 7000, 128) == 7000);
+    report("one pass, a small pool's pick and a multiple stay", ppx_step_pass(500, 600, 4096, 128) == 600 && ppx_step_pass(900, 96, 96, 128) == 96 && ppx_step_pass(9000, 1024, 4096, 128) == 1024);
+    report("every pick: no more passes than before, never past the fit", [&]() { for (uint32_t n = 1; n < 6000; n += 37) { for (uint32_t p = 1; p < 3000; p += 41) {
+        const uint32_t q = ppx_step_pass(n, p, 3000, 128); if (q == 0 || q > 3000 || (n + q - 1) / q > (n + p - 1) / p) { return false; } } } return true; }());
     report("share 0.55 of 4000 tokens: first range 2200", ppx_ds_edge(4000, 512, 0.55) == 2200);
     report("share is monotone: more share, no smaller first range", [&]() { int64_t prev = 0; for (int i = 0; i <= 100; ++i) { const int64_t e = ppx_ds_edge(5000, 512, i / 100.0); if (e < prev) { return false; } prev = e; } return true; }());
 }
