@@ -12155,18 +12155,19 @@ llama_memory_breakdown llama_context::memory_breakdown() const {
             ret[buft].context += size;
         }
     }
+    ggml_backend_sched_t sched_cards = matrix_split_whole_sched_fork(this, sched.get());   // fork: the parts' scheduler has no single card
     if (model.no_alloc()) {
         for (size_t i = 0; i < backends.size(); ++i) {
             ggml_backend_t             backend = backends[i].get();
-            ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
+            ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched_cards, backend);
             ret[buft].compute += backend_buf_exp_size[i];
         }
     } else if (!sched_child) {
         // the compute buffers shared with the parent context are counted by the parent
         for (const auto & backend_ptr : backends) {
             ggml_backend_t             backend = backend_ptr.get();
-            ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched.get(), backend);
-            ret[buft].compute += ggml_backend_sched_get_buffer_size(sched.get(), backend);
+            ggml_backend_buffer_type_t buft    = ggml_backend_sched_get_buffer_type(sched_cards, backend);
+            ret[buft].compute += ggml_backend_sched_get_buffer_size(sched_cards, backend);
         }
     }
     return ret;

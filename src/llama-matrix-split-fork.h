@@ -37,6 +37,8 @@ struct matrix_split_ctx {
 // or a card that cannot: said once in the log)
 bool matrix_split_fork(matrix_split_ctx & c, bool & fresh);
 void matrix_merge_fork(matrix_split_ctx & c);
+// the scheduler of the whole layers, in force (now) or put away while the parts run: who asks about one card's memory asks this one
+ggml_backend_sched_t matrix_split_whole_sched_fork(const void * key, ggml_backend_sched_t now);
 bool matrix_split_on_fork(const void * key);        // is the context on the parts now
 void matrix_split_drop_kv_fork(matrix_split_ctx & c);   // whole layers, and the KV's parts go: the memory is about to be made again
 void matrix_split_free_fork(matrix_split_ctx & c);      // the context ends

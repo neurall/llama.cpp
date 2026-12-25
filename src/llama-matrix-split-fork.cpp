@@ -210,6 +210,11 @@ bool refuse(state & s, const char * why) {
 
 }   // namespace
 
+ggml_backend_sched_t matrix_split_whole_sched_fork(const void * key, ggml_backend_sched_t now) {
+    const auto it = g_state.find(key);
+    return it != g_state.end() && it->second.on ? it->second.sched.get() : now;
+}
+
 bool matrix_split_on_fork(const void * key) { const auto it = g_state.find(key); return it != g_state.end() && it->second.on; }
 
 bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
