@@ -152,3 +152,18 @@ static inline std::vector<int> llama_pipe_layers(const std::vector<double> & nee
     }
     return k;
 }
+
+// The times of the passes of one call that overlap over the cards, from the stamps of each card's part of a pass (ggml_backend_sched_pipe_passes_fork): t0 where it starts, behind the
+// copies of its inputs, t1 where it ends. A card runs the passes one after the other, so between its end of the pass before (p1, empty: this is the call's first) and its start of this one
+// it stands still: for its turn in the first pass, then for the card before it or for the host. Returns the pass's time: from the last card's end of the pass before to its end of this one.
+static inline int64_t llama_pipe_pass_us(const std::vector<int64_t> & t0, const std::vector<int64_t> & t1, const std::vector<int64_t> & p1, std::vector<int64_t> & busy, std::vector<int64_t> & idle) {
+    const size_t n = t0.size();
+    const bool   first = p1.size() != n;
+    busy.assign(n, 0); idle.assign(n, 0);
+    if (n == 0 || t1.size() != n) { return 0; }
+    for (size_t i = 0; i < n; ++i) {
+        busy[i] = t1[i] - t0[i];
+        idle[i] = std::max<int64_t>(0, t0[i] - (first ? t0[0] : p1[i]));
+    }
+    return t1[n - 1] - (first ? t0[0] : p1[n - 1]);
+}

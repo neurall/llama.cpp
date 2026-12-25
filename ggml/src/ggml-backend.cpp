@@ -1828,6 +1828,31 @@ static long g_card_gen   = 0;
 extern "C" {
     GGML_API int ggml_backend_sched_card_stats(struct ggml_sched_card_stat * out, int cap, long * gen);
 }
+// The passes of a prompt call that overlap over the cards (the pipeline, n_copies > 1). The measurement above holds one pass at a time and never sees them: the next
+// pass is launched before the last one ended. A pass its caller marks gets one record: per card the stamp in front of its first split, behind the copies of its
+// inputs, and the one behind its last. A card runs the passes in stream order, so the time from its end of one pass to its start of the next is the time it stood still.
+struct ggml_sched_pipe_pass { int64_t id, n_tokens, cells; int first, n_be; ggml_backend_t be[GGML_SCHED_CARD_MAX_BE]; int64_t t0[GGML_SCHED_CARD_MAX_BE], t1[GGML_SCHED_CARD_MAX_BE]; };
+#define GGML_SCHED_PIPE_PASSES 512   // a ring: a reader has this many passes' time to come
+static struct ggml_sched_pipe_pass g_pipe_ring[GGML_SCHED_PIPE_PASSES];
+static std::atomic<int64_t> g_pipe_n{0};   // passes recorded so far, the id of the next one
+static thread_local struct { int64_t n_tokens = 0, cells = 0; int first = 0; } g_pipe_mark;   // of the graph this thread computes next; n_tokens 0: no such pass
+extern "C" {
+    GGML_API void ggml_backend_sched_pipe_mark_fork(int64_t n_tokens, int64_t cells, int first);
+    GGML_API int  ggml_backend_sched_pipe_passes_fork(struct ggml_sched_pipe_pass * out, int cap, int64_t from, int64_t * n_all);
+}
+void ggml_backend_sched_pipe_mark_fork(int64_t n_tokens, int64_t cells, int first) { g_pipe_mark.n_tokens = n_tokens; g_pipe_mark.cells = cells; g_pipe_mark.first = first; }
+// the passes from id `from` on that have ended on every card, in order; n_all: how many were recorded (a failed pass has n_be 0)
+int ggml_backend_sched_pipe_passes_fork(struct ggml_sched_pipe_pass * out, int cap, int64_t from, int64_t * n_all) {
+    const int64_t all = g_pipe_n.load(std::memory_order_acquire);
+    if (n_all) { *n_all = all; }
+    int n = 0;
+    for (int64_t id = std::max(from, all - GGML_SCHED_PIPE_PASSES); id < all && n < cap; id++) {
+        out[n] = g_pipe_ring[id % GGML_SCHED_PIPE_PASSES];
+        for (int i = 0; i < out[n].n_be; i++) { if (out[n].t0[i] == 0 || out[n].t1[i] == 0) { return n; } }
+        n++;
+    }
+    return n;
+}
 // one upload of at least 1 MiB into card b's stream, for the split being fed now (see ggml_sched_up_stamp): the front stamp now, the slot of the end stamp
 // returned (NULL: not measured); ggml_backend_sched_up_end stamps the end behind the upload
 static int64_t * ggml_backend_sched_up_begin(ggml_backend_t b, size_t nbytes) {
@@ -5621,6 +5646,25 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             if (n == 0) { cs_set = -1; }
         }
     }
+    // a marked pass of the pipeline (ggml_sched_pipe_pass): each card's first and last split get a stamp
+    struct ggml_sched_pipe_pass * pipe_rec = NULL;
+    int pipe_first[GGML_SCHED_CARD_MAX_BE], pipe_last[GGML_SCHED_CARD_MAX_BE];
+    if (g_pipe_mark.n_tokens > 0 && g_stamp_fn != NULL && !sched->callback_eval && sched->n_backends <= GGML_SCHED_CARD_MAX_BE) {
+        const int64_t id = g_pipe_n.load(std::memory_order_relaxed);
+        pipe_rec = &g_pipe_ring[id % GGML_SCHED_PIPE_PASSES];
+        *pipe_rec = {};
+        pipe_rec->id = id; pipe_rec->n_tokens = g_pipe_mark.n_tokens; pipe_rec->cells = g_pipe_mark.cells; pipe_rec->first = g_pipe_mark.first;
+        for (int j = 0; j < sched->n_splits; j++) {
+            const int b = splits[j].backend_id;
+            if (splits[j].graph.n_nodes == 0 || ggml_backend_dev_type(ggml_backend_get_device(sched->backends[b])) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
+            int k = 0;
+            while (k < pipe_rec->n_be && pipe_rec->be[k] != sched->backends[b]) { k++; }
+            if (k == pipe_rec->n_be) { pipe_rec->be[pipe_rec->n_be++] = sched->backends[b]; pipe_first[k] = j; }
+            pipe_last[k] = j;
+        }
+        g_pipe_n.store(id + 1, std::memory_order_release);
+    }
+    g_pipe_mark.n_tokens = 0;
     if (pf_on) {
         fire_ahead(-1);   // after the card stamps are set up: the first staging uploads are measured too
     }
@@ -5923,6 +5967,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         if (ch_set >= 0 && ch_first[split_id] >= 0) {
             g_stamp_fn(split_backend, &g_chain_buf[ch_set][ch_first[split_id]].t_start);
         }
+        for (int k = 0; pipe_rec != NULL && k < pipe_rec->n_be; k++) { if (pipe_first[k] == split_id) { g_stamp_fn(split_backend, &pipe_rec->t0[k]); } }
         if (cs_set >= 0 && cs_idx[split_id] >= 0) {
             // what the gap in front of this split waits for (see ggml_sched_card_stat): another GPU's result, or a host weight uploaded on this stream
             struct ggml_sched_card_stamp & cst = g_card_buf[cs_set][cs_idx[split_id]];
@@ -6089,6 +6134,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                     cs_set = -1;
                 }
             }
+            if (pipe_rec != NULL && ec != GGML_STATUS_SUCCESS) { pipe_rec->n_be = 0; pipe_rec = NULL; }   // a failed pass: no measurement, and no later one waits for it
+            for (int k = 0; pipe_rec != NULL && k < pipe_rec->n_be; k++) { if (pipe_last[k] == split_id) { g_stamp_fn(split_backend, &pipe_rec->t1[k]); } }
             if (ch_set >= 0 && ch_last[split_id] >= 0 && ec == GGML_STATUS_SUCCESS) {
                 g_stamp_fn(split_backend, &g_chain_buf[ch_set][ch_last[split_id]].t_end);
                 ch_tail[split_backend_id] = ch_last[split_id];

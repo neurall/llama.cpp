@@ -22,6 +22,7 @@
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
 #include "llama-splitplan-fork.h"
+#include "llama-pipe-fork.h"   // llama_pipe_pass_us
 #include "llama-passplan-fork.h"   // ppx_att_kind: the attention kinds of the shared pass planner
 #include "llama-dsv41-prune-fork.h"   // the one-card pass of a pruning model
 #include "llama-gpu-probe-fork.h"
@@ -3452,6 +3453,84 @@ void llama_dsplit_veto_fork(int n_tokens) {
     g_veto_tokens = std::min(g_veto_tokens, n_tokens);
 }
 
+// ---- the passes of a prompt call that overlap over the cards (the pipeline): each card's kernels and the time it stands still, per pass ------------------------
+// The reports above are of one pass at a time, and a dense model on two cards had none: its pass table was empty (user 2026-12-25: "where are wait times per card").
+extern "C" {
+    struct ggml_sched_pipe_pass { int64_t id, n_tokens, cells; int first, n_be; ggml_backend_t be[16]; int64_t t0[16], t1[16]; };   // must match ggml-backend.cpp
+    GGML_API int ggml_backend_sched_pipe_passes_fork(struct ggml_sched_pipe_pass * out, int cap, int64_t from, int64_t * n_all);
+}
+struct pipe_pass_rep { long long t_ms = 0; int64_t id = 0, tok = 0, cells = 0, us = 0; bool first = false; std::vector<ggml_backend_dev_t> dev; std::vector<int64_t> busy, idle, t0, t1; };
+static std::mutex                g_pipe_mu;
+static std::deque<pipe_pass_rep> g_pipe_rep;       // the last 64 passes, for /moe/stats
+static std::vector<pipe_pass_rep> g_pipe_call;     // the passes of the call that is not summed up yet
+static int64_t                   g_pipe_seen = 0;  // passes taken from the scheduler
+// one line a call: what each card did and what a pass of the call took. The tail is the time after a card's last pass: the others still compute it
+static void pipe_call_say() {
+    if (g_pipe_call.size() >= 2) {
+        const auto & a = g_pipe_call.front();
+        const auto & z = g_pipe_call.back();
+        const size_t n = a.dev.size();
+        int64_t tok = 0;
+        std::vector<int64_t> steady;
+        for (const auto & p : g_pipe_call) { tok += p.tok; if (!p.first && p.tok == a.tok) { steady.push_back(p.us); } }
+        std::sort(steady.begin(), steady.end());
+        std::string line;
+        for (size_t i = 0; i < n; ++i) {
+            int64_t b = 0, w = 0, most = 0;
+            for (const auto & p : g_pipe_call) { if (p.busy.size() == n) { b += p.busy[i]; if (!p.first) { w += p.idle[i]; most = std::max(most, p.idle[i]); } } }
+            line += format(" | %s works %.0f, waits %.0f between passes (longest %.0f), %.0f before its first, %.0f after its last", ggml_backend_dev_name(a.dev[i]), b / 1e3, w / 1e3, most / 1e3,
+                    a.idle[i] / 1e3, (z.t1[n - 1] - z.t1[i]) / 1e3);
+        }
+        LLAMA_LOG_WARN("pipeline passes: %lld tokens after %lld cells, %zu passes of %lld in %.0f ms, %.1f ms a pass%s\n", (long long) tok, (long long) a.cells, g_pipe_call.size(), (long long) a.tok,
+                (z.t1[n - 1] - a.t0[0]) / 1e3, steady.empty() ? 0.0 : steady[steady.size() / 2] / 1e3, line.c_str());
+    }
+    g_pipe_call.clear();
+}
+// takes the passes that have ended since the last look; a new call follows (or the caller knows none is running): the finished one is summed up
+void llama_pipe_passes_look_fork(bool idle) {
+    std::lock_guard<std::mutex> lk(g_pipe_mu);
+    static ggml_sched_pipe_pass buf[64];
+    int64_t all = 0;
+    for (int n; (n = ggml_backend_sched_pipe_passes_fork(buf, 64, g_pipe_seen, &all)) > 0; ) {
+        for (int j = 0; j < n; ++j) {
+            const ggml_sched_pipe_pass & p = buf[j];
+            g_pipe_seen = p.id + 1;
+            if (p.n_be < 1) { continue; }
+            if (p.first || (!g_pipe_call.empty() && g_pipe_call.back().dev.size() != (size_t) p.n_be)) { pipe_call_say(); }
+            pipe_pass_rep r;
+            r.id = p.id; r.tok = p.n_tokens; r.cells = p.cells;
+            for (int i = 0; i < p.n_be; ++i) { r.dev.push_back(ggml_backend_get_device(p.be[i])); }
+            r.t0.assign(p.t0, p.t0 + p.n_be); r.t1.assign(p.t1, p.t1 + p.n_be);
+            r.first = g_pipe_call.empty();
+            r.us = llama_pipe_pass_us(r.t0, r.t1, r.first ? std::vector<int64_t>() : g_pipe_call.back().t1, r.busy, r.idle);
+            r.t_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() - (ggml_time_us() - r.t1.back()) / 1000;
+            g_pipe_call.push_back(r);
+            g_pipe_rep.push_back(std::move(r));
+            if (g_pipe_rep.size() > 64) { g_pipe_rep.pop_front(); }
+        }
+    }
+    if (idle && g_pipe_seen == all) { pipe_call_say(); }
+}
+// the same shape as "bal" below, one entry a pass, with "pipe": every card computes all tokens of the pass, for its own layers. A card's wait is for the card before it, the first card's for
+// the host (stall); compute + wait + stall is the card's time from its end of the pass before to its end of this one
+static std::string pipe_passes_json() {
+    llama_pipe_passes_look_fork(false);
+    std::lock_guard<std::mutex> lk(g_pipe_mu);
+    if (g_pipe_rep.empty()) { return ""; }
+    std::string out = ",\"bals\":[";
+    for (size_t k = 0; k < g_pipe_rep.size(); ++k) {
+        const auto & r = g_pipe_rep[k];
+        out += format("%s{\"pipe\":1,\"t_ms\":%lld,\"phase\":\"passes overlap\",\"n\":%lld,\"us_tok\":%.2f,\"span_ms\":%.1f,\"detail\":1,\"last\":\"\",\"cards\":[", k ? "," : "", r.t_ms, (long long) r.id,
+                (double) r.us / (double) std::max<int64_t>(1, r.tok), r.us / 1e3);
+        for (size_t i = 0; i < r.dev.size(); ++i) {
+            out += format("%s{\"dev\":\"%s\",\"experts\":%s,\"tok\":%lld,\"dense_ms\":%.1f,\"xw_ms\":%.1f,\"stall_ms\":%.1f}", i ? "," : "", ggml_backend_dev_name(r.dev[i]), i ? "false" : "true",
+                    (long long) r.tok, r.busy[i] / 1e3, i ? r.idle[i] / 1e3 : 0.0, i ? 0.0 : r.idle[i] / 1e3);
+        }
+        out += "]}";
+    }
+    return out + "]";
+}
+
 // GET /moe/stats: the dense split of the last prompt pass ("prefill": 1 split over all cards, 0 one card, -1 not managed), the cards, the reason
 std::string llama_dsplit_state_json_fork() {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -3497,6 +3576,7 @@ std::string llama_dsplit_state_json_fork() {
         }
         out += "]}";
     }
+    if (g_pf_choice != 1) { out += pipe_passes_json(); }   // the passes overlap over the cards: nothing was cut
     // the pass running now (the ranges of the split graph built last), before it is measured: run.py shows every pass as it starts
     if (!g_rng_dev.empty() && g_rng_dev.size() == g_rng_tok.size()) {
         out += format(",\"cur\":{\"seq\":%lld,\"age_ms\":%.0f,\"cap\":%u,\"cap_max\":%u,\"pass_lim\":%u,\"cards\":[", (long long) g_rng_seq, (ggml_time_us() - g_rng_t0) / 1e3, g_card_lim.load(), g_card_max.load(), g_pass_lim.load());

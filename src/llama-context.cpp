@@ -405,6 +405,9 @@ static uint32_t ctx_rec_get_fork(const std::map<const void *, uint32_t> & m, con
 static void ctx_forget_fork(const llama_context * ctx);
 static std::map<const void *, uint32_t> g_pipe_cells;   // fork: per context, the most cells a call may end at and run its passes overlapped (the room check below the reserve)
 static bool g_pipe_sync_call = false;                  // fork: this call ends past them: each pass synchronizes as without the pipeline
+static int  g_pipe_mark = -1;                          // fork: the call's passes overlap and are stamped on every card (llama_pipe_passes_look_fork): 1 the next is its first, 0 a later one, -1 none is
+void llama_pipe_passes_look_fork(bool idle);           // llama-dsplit-fork.cpp
+extern "C" { GGML_API void ggml_backend_sched_pipe_mark_fork(int64_t n_tokens, int64_t cells, int first); }   // ggml-backend.cpp
 static std::map<const void *, uint32_t> g_pipe_pass_cap;   // fork: per context, the largest prompt pass the pools lend beside the experts and the whole context's KV while its micro-batch pipeline runs (absent: none set; a destroyed context's entry stays, 4 bytes)
 static std::set<const void *> g_pipe_wait_ctx;   // fork: contexts on the expert cache path whose micro-batch pipeline is decided at the cache's start (llama-pipe-fork.h)
 void llama_moe_cache_pipe_inputs_fork(uint32_t n_ctx, uint32_t n_pass, int64_t * experts, int64_t * at_home, int * cards_short, std::string * why, uint32_t * max_pass = nullptr);   // llama-moecache-fork.cpp
@@ -7231,6 +7234,10 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
     void llama_moe_cache_kv_border_fork(ggml_backend_sched_t sched, bool after, int32_t pos0, int32_t n_tokens);   // llama-moecache-fork.cpp (--moe kv-border, debug)
     const bool kvb = cparams.moe_cache && !cparams.ctx_other && ubatch.pos && ubatch.n_tokens > 1;
     if (kvb) { llama_moe_cache_kv_border_fork(sched.get(), false, ubatch.pos[0], (int32_t) ubatch.n_tokens); }
+    if (g_pipe_mark >= 0 && cparams.ctx_other == nullptr && ubatch.n_tokens > 1) {
+        ggml_backend_sched_pipe_mark_fork(ubatch.n_tokens, ubatch.pos ? ubatch.pos[0] : 0, g_pipe_mark);
+        g_pipe_mark = 0;
+    }
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (kvb) { llama_moe_cache_kv_border_fork(sched.get(), true, ubatch.pos[0], (int32_t) ubatch.n_tokens); }
     if (cparams.ctx_other && !cparams.moe_cache && !llama_moe_cache_alias_buffers_fork().empty()) {
@@ -8690,6 +8697,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const bool sync_now = held != UINT32_MAX && end > held;
         if (sync_now && !g_pipe_sync_call) { LLAMA_LOG_WARN("%s: a call to %llu cells, past the %u the pipeline holds beside the experts: its passes run one after the other\n", __func__, (unsigned long long) end, held); }
         g_pipe_sync_call = sync_now;
+    }
+    if (cparams.ctx_other == nullptr) {
+        llama_pipe_passes_look_fork(true);
+        g_pipe_mark = cparams.pipeline_parallel && !g_pipe_sync_call && !g_pipe_probe && n_tokens_all > 1 ? 1 : -1;
     }
     // fork: the fewest-passes ceiling is what every card's pool can lend the last pass of the call (it ends at the most cells), the dense split's copies
     // included (pp_cap_to_pool counts mirror_b), not the pinned-mask budget alone: Qwen4 128k 12-05, ceiling 16384 gave 3 passes of 15296, the kv-tail refused

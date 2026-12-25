@@ -800,6 +800,14 @@ int main() {
                 const uint32_t line = llama_pipe_best_pass(15616, 2, { 256, 1408 }, { 195.4, 1073.4 }, 2979, 128), seen = llama_pipe_best_pass(15616, 2, { 128, 256, 1408 }, { 110.0, 195.4, 1073.4 }, 2979, 128);
                 check("pipeline pass: the shortest length is measured, not drawn on from longer ones", line == 128 && seen > 128 && seen % 128 == 0);
             }
+            {   // the stamps of two passes that overlap over two cards: card 1 waits for its turn in the first, 1 us for card 0 in the second; card 0 waits 2 us for the host
+                std::vector<int64_t> b, w;
+                const int64_t u1 = llama_pipe_pass_us({ 100, 110 }, { 110, 125 }, {}, b, w);
+                check("pipeline waits: the first pass runs from the first card's start to the last card's end", u1 == 25 && b == std::vector<int64_t>({ 10, 15 }) && w == std::vector<int64_t>({ 0, 10 }));
+                const int64_t u2 = llama_pipe_pass_us({ 112, 126 }, { 122, 141 }, { 110, 125 }, b, w);
+                check("pipeline waits: a later pass is the time between two ends of the last card, a card's wait is from its own end", u2 == 16 && b == std::vector<int64_t>({ 10, 15 }) && w == std::vector<int64_t>({ 2, 1 }));
+                check("pipeline waits: no stamps, no time", llama_pipe_pass_us({}, {}, {}, b, w) == 0 && b.empty() && w.empty());
+            }
             check("pipeline pass: one card waits for nobody: the largest that fits; nothing measured: no pick", llama_pipe_best_pass(8192, 1, toks, us, 4096) == 4096 && llama_pipe_best_pass(8192, 2, {}, {}, 4096) == 0);
         }
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));
