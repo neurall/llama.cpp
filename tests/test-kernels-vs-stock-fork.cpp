@@ -31,7 +31,7 @@ struct kase {
     const char * file;    // the kernel's source under ggml/src/ggml-cuda, stock's own
     const char * fused;   // our fused kernels made from it: rebuilt with it
     int reps;             // copies of the piece in the graph
-    std::function<std::function<T *()>(const G &)> make;   // makes the inputs once, then one copy of the piece per call
+    std::function<std::pair<T *, std::function<T *(T *)>>(const G &)> make;   // the first input, and one copy of the piece from the copy before it: a layer's kernels wait for each other
 };
 
 static const char * const GRAPH_COST = "a graph's own cost, whatever is in it";
@@ -43,41 +43,45 @@ static std::vector<kase> cases() {
     for (int n : { 1, 512 }) {
         const std::string s = n == 1 ? ", 1 token" : ", 512 tokens";
         const int r = n == 1 ? 48 : 4;
-        v.push_back({ "norm" + s, "norm.cu", NF, r, [=](const G & c) { T * x = f32(c, E, n); return [=] { return ggml_rms_norm(c.g, x, 1e-6f); }; } });
-        v.push_back({ "norm x weight" + s, "norm.cu", NF, r, [=](const G & c) { T * x = f32(c, E, n), * m = f32(c, E); return [=] { return ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m); }; } });
-        v.push_back({ "norm x weight + residual" + s, "norm.cu", NF, r, [=](const G & c) { T * x = f32(c, E, n), * m = f32(c, E), * a = f32(c, E, n); return [=] { return ggml_add(c.g, ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m), a); }; } });
-        v.push_back({ "norm into 2 matrices (8-bit)" + s, "norm.cu", "norm-q8-fork.cu, q8-store-fork.cuh, quantize.cu", r / 4, [=](const G & c) {
-            T * x = f32(c, E, n), * m = f32(c, E), * a = w(c, GGML_TYPE_Q4_K, E, 2048), * b = w(c, GGML_TYPE_Q4_K, E, 2048);
-            return [=] { T * y = ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m); return ggml_add(c.g, ggml_mul_mat(c.g, a, y), ggml_mul_mat(c.g, b, y)); }; } });
+        using P = std::pair<T *, std::function<T *(T *)>>;
+        v.push_back({ "norm" + s, "norm.cu", NF, r, [=](const G & c) { return P{ f32(c, E, n), [=](T * x) { return ggml_rms_norm(c.g, x, 1e-6f); } }; } });
+        v.push_back({ "norm x weight" + s, "norm.cu", NF, r, [=](const G & c) { T * m = f32(c, E); return P{ f32(c, E, n), [=](T * x) { return ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m); } }; } });
+        v.push_back({ "norm x weight + residual" + s, "norm.cu", NF, r, [=](const G & c) { T * m = f32(c, E), * a = f32(c, E, n); return P{ f32(c, E, n), [=](T * x) { return ggml_add(c.g, ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m), a); } }; } });
+        v.push_back({ "norm into 2 matrices (8-bit), added" + s, "norm.cu", "norm-q8-fork.cu, q8-store-fork.cuh, quantize.cu", r / 4, [=](const G & c) {
+            T * m = f32(c, E), * a = w(c, GGML_TYPE_Q4_K, E, E), * b = w(c, GGML_TYPE_Q4_K, E, E);
+            return P{ f32(c, E, n), [=](T * x) { T * y = ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m); return ggml_add(c.g, ggml_mul_mat(c.g, a, y), ggml_mul_mat(c.g, b, y)); } }; } });
         for (ggml_type t : { GGML_TYPE_Q4_K, GGML_TYPE_IQ4_NL, GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_Q4_0, GGML_TYPE_Q3_K, GGML_TYPE_IQ3_S, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ1_M, GGML_TYPE_F16 }) {
             const bool q = ggml_is_quantized(t);
-            v.push_back({ std::string("matrix ") + ggml_type_name(t) + s, !q ? "mmf.cu / mmvf.cu" : n == 1 ? "mmvq.cu, quantize.cu" : "mmq.cuh, quantize.cu", !q ? "-" : n == 1 ? VF : "mmq-few.cu, mmq-load-tiles.cuh", n == 1 ? 8 : 2,
-                          [=](const G & c) { T * a = w(c, t, E, 8192), * x = f32(c, E, n); return [=] { return ggml_mul_mat(c.g, a, x); }; } });
+            v.push_back({ std::string("matrix ") + ggml_type_name(t) + ", there and back" + s, !q ? "mmf.cu / mmvf.cu" : n == 1 ? "mmvq.cu, quantize.cu" : "mmq.cuh, quantize.cu", !q ? "-" : n == 1 ? VF : "mmq-few.cu, mmq-load-tiles.cuh", n == 1 ? 8 : 2,
+                          [=](const G & c) { T * a = w(c, t, E, 8192), * b = w(c, t, 8192, E); return P{ f32(c, E, n), [=](T * x) { return ggml_mul_mat(c.g, b, ggml_mul_mat(c.g, a, x)); } }; } });
         }
         for (int glu = 0; glu < 2; ++glu) {   // both ways models write it: one GLU operation (Gemma), activation and multiply apart
             v.push_back({ std::string("feed-forward, ") + (glu ? "one GLU" : "activation, multiply") + s, "mmvq.cu / mmq.cuh, unary.cu", "ew-epi-fork.cuh, glu-q8-fork.cu, gated-add-fork.cu, fusion.cu", 2, [=](const G & c) {
-                T * x = f32(c, E, n), * a = w(c, GGML_TYPE_Q4_K, E, F), * b = w(c, GGML_TYPE_Q4_K, E, F), * d = w(c, GGML_TYPE_Q4_K, F, E);
-                return [=] { T * g = ggml_mul_mat(c.g, a, x), * u = ggml_mul_mat(c.g, b, x); return ggml_mul_mat(c.g, d, glu ? ggml_geglu_split(c.g, u, g) : ggml_mul(c.g, ggml_gelu(c.g, g), u)); }; } });
+                T * a = w(c, GGML_TYPE_Q4_K, E, F), * b = w(c, GGML_TYPE_Q4_K, E, F), * d = w(c, GGML_TYPE_Q4_K, F, E);
+                return P{ f32(c, E, n), [=](T * x) { T * g = ggml_mul_mat(c.g, a, x), * u = ggml_mul_mat(c.g, b, x); return ggml_mul_mat(c.g, d, glu ? ggml_geglu_split(c.g, u, g) : ggml_mul(c.g, ggml_gelu(c.g, g), u)); } }; } });
         }
         v.push_back({ "query norm + rope" + s, "rope.cu, norm.cu", "fusion.cu (rms_norm_mul_rope)", r, [=](const G & c) {
-            T * x = f32(c, 256, 32, n), * m = f32(c, 256), * p = ggml_new_tensor_1d(c.in, GGML_TYPE_I32, n);
-            return [=] { return ggml_rope_ext(c.g, ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m), p, nullptr, 256, 0, 131072, 1e6f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f); }; } });
-        struct at { int d, h, k, cells; };
-        for (at a : { at{ 256, 32, 16, 4096 }, at{ 512, 32, 4, 16384 }, at{ 128, 32, 8, 16384 }, at{ 64, 16, 16, 4096 } }) {
-            v.push_back({ "attention head " + std::to_string(a.d) + ", " + std::to_string(a.h) + "/" + std::to_string(a.k) + " heads, " + std::to_string(a.cells) + " cells" + s, "fattn-mma-f16.cuh, fattn-common.cuh, fattn.cu", "-", n == 1 ? 16 : 2, [=](const G & c) {
-                T * q = f32(c, a.d, n, a.h), * K = w(c, GGML_TYPE_F16, (int64_t) a.d * a.k, a.cells), * V = w(c, GGML_TYPE_F16, (int64_t) a.d * a.k, a.cells), * m = w(c, GGML_TYPE_F16, a.cells, n);
-                return [=] {
+            T * m = f32(c, 256), * p = ggml_new_tensor_1d(c.in, GGML_TYPE_I32, n);
+            return P{ f32(c, 256, 32, n), [=](T * x) { return ggml_rope_ext(c.g, ggml_mul(c.g, ggml_rms_norm(c.g, x, 1e-6f), m), p, nullptr, 256, 0, 131072, 1e6f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f); } }; } });
+        struct at { int d, h, k, cells; ggml_type t; };
+        for (at a : { at{ 256, 32, 16, 4096, GGML_TYPE_F16 }, at{ 512, 32, 4, 16384, GGML_TYPE_F16 }, at{ 128, 32, 8, 16384, GGML_TYPE_F16 }, at{ 64, 16, 16, 4096, GGML_TYPE_F16 },
+                      at{ 128, 32, 8, 16384, GGML_TYPE_Q8_0 }, at{ 128, 32, 8, 16384, GGML_TYPE_Q4_0 } }) {
+            v.push_back({ "attention head " + std::to_string(a.d) + ", " + std::to_string(a.h) + "/" + std::to_string(a.k) + " heads, " + std::to_string(a.cells) + " cells " + ggml_type_name(a.t) + s, "fattn-mma-f16.cuh, fattn-common.cuh, fattn.cu", "-", n == 1 ? 16 : 2, [=](const G & c) {
+                T * K = w(c, a.t, (int64_t) a.d * a.k, a.cells), * V = w(c, a.t, (int64_t) a.d * a.k, a.cells), * m = w(c, GGML_TYPE_F16, a.cells, n);
+                return P{ f32(c, (int64_t) a.d * a.h, n), [=](T * x) {
                     auto kv = [&](T * z) { return ggml_permute(c.g, ggml_view_3d(c.g, z, a.d, a.k, a.cells, ggml_row_size(z->type, a.d), z->nb[1], 0), 0, 2, 1, 3); };   // as the KV cache hands it out
-                    return ggml_flash_attn_ext(c.g, q, kv(K), kv(V), m, 1.0f / sqrtf((float) a.d), 0.0f, 0.0f);
-                }; } });
+                    T * q = ggml_permute(c.g, ggml_reshape_3d(c.g, x, a.d, a.h, n), 0, 2, 1, 3);
+                    return ggml_reshape_2d(c.g, ggml_flash_attn_ext(c.g, q, kv(K), kv(V), m, 1.0f / sqrtf((float) a.d), 0.0f, 0.0f), (int64_t) a.d * a.h, n);
+                } }; } });
         }
         v.push_back({ "KV write f16" + s, "set-rows.cu", "rope.cu (rope_set_rows)", r, [=](const G & c) {
-            T * K = w(c, GGML_TYPE_F16, 4096, 8192), * x = f32(c, 4096, n), * i = ggml_new_tensor_1d(c.in, GGML_TYPE_I64, n); ggml_set_name(i, "seq"); return [=] { return ggml_set_rows(c.g, K, x, i); }; } });
-        v.push_back({ "experts q4_K, 8 of 64" + s, "mmvq.cu / mmid.cu", "mmvq-mix-fork.cu, mix-fork.cu", 2, [=](const G & c) {
-            T * a = w(c, GGML_TYPE_Q4_K, 2048, 1024, 64), * x = f32(c, 2048, 1, n), * i = ggml_new_tensor_2d(c.in, GGML_TYPE_I32, 8, n); ggml_set_name(i, "ids"); return [=] { return ggml_mul_mat_id(c.g, a, x, i); }; } });
-        v.push_back({ "router: softmax, best 8 of 64" + s, "softmax.cu, argsort.cu", "topk-moe.cu", r, [=](const G & c) {
-            T * x = f32(c, 64, n); return [=] { return ggml_cont(c.g, ggml_argsort_top_k(c.g, ggml_soft_max(c.g, x), 8)); }; } });
-        v.push_back({ "add, multiply" + s, "binbcast.cu", "ew-chain-fork.cu", r, [=](const G & c) { T * x = f32(c, E, n), * y = f32(c, E, n), * m = f32(c, E); return [=] { return ggml_mul(c.g, ggml_add(c.g, x, y), m); }; } });
+            T * x = f32(c, 4096, n), * i = ggml_new_tensor_1d(c.in, GGML_TYPE_I64, n); ggml_set_name(i, "seq"); return P{ w(c, GGML_TYPE_F16, 4096, 8192), [=](T * K) { return ggml_set_rows(c.g, K, x, i); } }; } });
+        v.push_back({ "experts q4_K, 8 of 64, there and back" + s, "mmvq.cu / mmid.cu", "mmvq-mix-fork.cu, mix-fork.cu", 2, [=](const G & c) {
+            T * a = w(c, GGML_TYPE_Q4_K, 2048, 1024, 64), * b = w(c, GGML_TYPE_Q4_K, 1024, 2048, 64), * i = ggml_new_tensor_2d(c.in, GGML_TYPE_I32, 8, n); ggml_set_name(i, "ids");
+            return P{ f32(c, 2048, 8, n), [=](T * x) { return ggml_mul_mat_id(c.g, b, ggml_mul_mat_id(c.g, a, x, i), i); } }; } });
+        v.push_back({ "router: softmax, order" + s, "softmax.cu, argsort.cu", "topk-moe.cu", r, [=](const G & c) {
+            return P{ f32(c, 64, n), [=](T * x) { return ggml_cast(c.g, ggml_argsort(c.g, ggml_soft_max(c.g, x), GGML_SORT_ORDER_DESC), GGML_TYPE_F32); } }; } });
+        v.push_back({ "add, multiply" + s, "binbcast.cu", "ew-chain-fork.cu", r, [=](const G & c) { T * y = f32(c, E, n), * m = f32(c, E); return P{ f32(c, E, n), [=](T * x) { return ggml_mul(c.g, ggml_add(c.g, x, y), m); } }; } });
     }
     return v;
 }
@@ -97,7 +101,11 @@ static int time_side(const char * dir, const char * only) {
         auto piece = k.make(c);
         const int n_short = std::max(1, k.reps / 2), n_long = n_short + k.reps;
         ggml_cgraph * gf[2] = { ggml_new_graph(c.g), ggml_new_graph(c.g) };
-        for (int i = 0; i < n_short + n_long; ++i) { T * o = piece(); ggml_set_output(o); ggml_build_forward_expand(gf[i >= n_short], o); }
+        for (int g = 0; g < 2; ++g) {
+            T * x = piece.first;
+            for (int i = 0; i < (g ? n_long : n_short); ++i) { x = piece.second(x); }
+            ggml_set_output(x); ggml_build_forward_expand(gf[g], x);
+        }
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(c.in, be[0]);
         if (!buf) { fprintf(stderr, "%s: no memory\n", k.name.c_str()); return 2; }
         ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
