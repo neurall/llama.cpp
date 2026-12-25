@@ -2963,7 +2963,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const size_t N = g_gpu_used.size();
     cut_in in;
     in.n_layer = n_layer;
-    in.toks    = { 1, 512, 1024, 2048 };
+    in.toks    = { 1, 256, 512, 1024, 2048 };
     const size_t n = in.toks.size();
     in.card.assign(N, std::vector<double>(n, 0.0));
     in.cut.assign(n, 0.0);

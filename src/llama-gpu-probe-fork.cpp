@@ -354,7 +354,7 @@ LLAMA_API bool llama_gpu_probe_cut_fork(const ggml_backend_dev_t * devs, int n_d
 // has it; else measured here. false: a card could not run the layer
 bool llama_gpu_layer_curve_fork(const std::vector<ggml_backend_dev_t> & devs, ggml_type type, int64_t n_embd, double layer_bytes, std::vector<int> & toks, std::vector<double> & us) {
     if (g_layer_toks.empty()) {
-        const std::vector<int> t = { 1, 512, 2048 };
+        const std::vector<int> t = { 1, 256, 512, 2048 };   // 256: under 512 tokens a matrix product costs more a token than the line from 1 to 512 says (Gemma 4 31B prompt, passes of 351 tokens 0.396 ms a token, 665: 0.351)
         std::vector<double> slow(t.size(), 0.0), one(t.size(), 0.0);
         llama_moe_kernel_probe_wait_fork();
         for (ggml_backend_dev_t d : devs) {
