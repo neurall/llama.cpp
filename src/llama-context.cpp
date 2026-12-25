@@ -5879,6 +5879,28 @@ static bool draft_weights_out_fork(llama_context * tgt) {
     }
     return true;
 }
+// One pass of the whole graph timed at the start replaces the probe layer's line (common_warmup_decode_fork runs the passes): the probe layer holds norms and matrices only, so what a
+// pass costs whatever its length (attention, recurrent states, the input copies) was missing and the calculated passes came out too small (Qwen3.8 27B on two RTX 3090: 612 tokens
+// calculated 147 ms a card, measured 213; 304 tokens 90 against 136; 2394 i/s against stock's 2520, 2026-12-25). A single pass visits the cards one after the other: its time is the
+// sum over the cards, which only scales every candidate's time. shortcut: measured on an empty context, so attention over a long one is not in it; add a term by cells when it moves a pick
+static bool g_pipe_probe = false;   // the call is one pass, whatever the line says
+// the pass lengths to time, at most cap of them; 0: this context has no dense pipeline or the line stays as it is
+LLAMA_API int llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap) {
+    const auto & cp = ctx->get_cparams();
+    const char * e = llama_moe_get_opt("pipe-measure");
+    if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || ctx->get_model().hparams.n_expert != 0 || llama_moe_get_opt("pipe-dense-pass")) { return 0; }
+    const uint32_t c = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0), fit = std::min({ c > 0 ? c : UINT32_MAX, llama_n_ubatch(ctx), llama_n_batch(ctx) });
+    int n = 0;
+    for (const uint32_t t : { fit / 8, fit / 2 }) { if (n < cap && t >= 64) { lens[n++] = (int) (t / 16 * 16); } }   // far enough apart for the slope, and both fit
+    g_pipe_probe = n == 2;
+    return g_pipe_probe ? n : 0;
+}
+LLAMA_API void llama_pipe_probe_end_fork(const int * lens, const double * us, int n) {
+    g_pipe_probe = false;
+    if (n != 2 || !(us[0] > 0.0) || !(us[1] > us[0])) { return; }
+    g_pipe_toks.assign(lens, lens + n);
+    g_pipe_us.assign(us, us + n);
+}
 // the last call of a prompt on a dense model's pipeline (llama_pipe_last_call); 0: this context has none, the caller's own plan stays
 LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t n, uint32_t end) {
     const auto & cp = ctx->get_cparams();
@@ -8721,12 +8743,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t pick = g_plan_len > 0 ? std::min(fit, g_plan_len) : llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), fit, true, nullptr);
         if (pick > 0) { n_ubatch_call = pipe_cache ? std::min(n_ubatch_call, pick) : pick; }   // under the pipeline its own rule's size is the most
     }
+    if (g_pipe_probe) { n_ubatch_call = std::min(n_ubatch_lim, (uint32_t) n_tokens_all); }
+    else
     if (cparams.pipeline_parallel && cparams.moe_cache && model.hparams.n_expert == 0 && !g_pipe_toks.empty() && !g_pipe_sync_call && n_tokens_all > 32 && !llama_moe_get_opt("pipe-dense-pass")) {
         // a dense model's pipeline: this call's own pass, the end of a prompt after a checkpoint too (one pass there overlapped nothing)
         if (const uint32_t p = llama_pipe_best_pass((uint32_t) n_tokens_all, pipe_stages, g_pipe_toks, g_pipe_us, pipe_cap > 0 ? std::min(n_ubatch_lim, pipe_cap) : n_ubatch_lim)) {
             n_ubatch_call = p;
             if (n_tokens_all >= 1024) {
-                llama_moe_decision_fork("pipeline_pass", std::to_string(p).c_str(), format("%d tokens in %d equal passes over %d cards, the least calculated time (one layer: %.0f us at %d tokens, %.0f at %d; "
+                llama_moe_decision_fork("pipeline_pass", std::to_string(p).c_str(), format("%d tokens in %d equal passes over %d cards, the least calculated time (%.0f us at %d tokens, %.0f at %d; "
                                         "%u tokens fit)", (int) n_tokens_all, (int) ((n_tokens_all + p - 1) / p), pipe_stages, g_pipe_us[1], g_pipe_toks[1], g_pipe_us.back(), g_pipe_toks.back(), n_ubatch_lim).c_str());
             }
         }

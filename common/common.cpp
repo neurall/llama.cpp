@@ -4969,6 +4969,31 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     llama_synchronize(lctx);
     llama_perf_context_reset(lctx);
     LOG_INF("%s: warmed the decode graphs of 1..%d and %d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), rounds.back(), done, (ggml_time_us() - t0) / 1e6);
+    {   // a dense model's pipeline: one pass of the real graph timed at two lengths, each twice (the first builds its graph), for the calculated pass sizes
+        LLAMA_API int  llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap);   // llama-context.cpp (no header edit)
+        LLAMA_API void llama_pipe_probe_end_fork(const int * lens, const double * us, int n);
+        int    lens[2];
+        double us[2] = { 0.0, 0.0 };
+        const int64_t t1 = ggml_time_us();
+        const int k = llama_pipe_probe_begin_fork(lctx, lens, 2);
+        bool ok = k > 0;
+        for (int r = 0; ok && r < 2 * k; ++r) {
+            std::vector<llama_token> tmp((size_t) lens[r / 2], tok);
+            common_batch batch = common_batch_get_one(lctx, tmp);
+            std::vector<float> zeros;
+            common_batch_set_zero_state(batch, model, zeros);
+            const int64_t t = ggml_time_us();
+            ok = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+            llama_synchronize(lctx);
+            us[r / 2] = (double) (ggml_time_us() - t);
+            llama_memory_clear(llama_get_memory(lctx), true);
+        }
+        if (k > 0) {
+            llama_pipe_probe_end_fork(lens, us, ok ? k : 0);
+            COM_INF("pipeline: one pass of the whole graph: %.1f ms at %d tokens, %.1f at %d (%s, measured in %.0f ms)\n", us[0] / 1e3, lens[0], us[1] / 1e3, lens[1],
+                    ok ? "the prompt's pass sizes are calculated from it" : "failed, the probe layer's times stay", (ggml_time_us() - t1) / 1e3);
+        }
+    }
 }
 
 // fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none

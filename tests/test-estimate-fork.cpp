@@ -782,6 +782,13 @@ int main() {
                 check("pipeline: that end takes less time in all than the largest that fits", best(15791 - q) + best(q) < best(15791 - 2632) + best(2632));
                 check("pipeline: nothing measured: no last call; never more than the prompt", llama_pipe_last_call(15791, 15791, 256, 2, {}, {}, 2675) == 0 && llama_pipe_last_call(300, 1300, 256, 2, t2, u2, 2675) <= 300);
             }
+            {   // Qwen3.8 27B, 11008 tokens on two RTX 3090 (2026-12-25): the probe layer (norms and matrices, 32 layers a card) against the passes the prompt really ran, ms at 304 and 612 tokens
+                const std::vector<int> probe = { 512, 2048 }, real = { 304, 612 };
+                const uint32_t small = llama_pipe_best_pass(11008, 2, probe, { 4579.0, 17512.0 }, 2979), right = llama_pipe_best_pass(11008, 2, real, { 136.0, 213.0 }, 2979);
+                auto ms = [&](uint32_t p) { const uint32_t k = (11008 + p - 1) / p; return (k + 1) * (136.0 + (213.0 - 136.0) * ((double) p - 304.0) / 308.0); };
+                check("pipeline pass: from whole passes of the real graph the passes are larger than from the probe layer, which misses a pass's fixed part, and the prompt takes 3 % less time",
+                      small < 700 && right > 1200 && right < 2000 && ms(right) < 0.97 * ms(small));
+            }
             check("pipeline pass: one card waits for nobody: the largest that fits; nothing measured: no pick", llama_pipe_best_pass(8192, 1, toks, us, 4096) == 4096 && llama_pipe_best_pass(8192, 2, {}, {}, 4096) == 0);
         }
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));
