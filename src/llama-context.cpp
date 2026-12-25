@@ -2914,6 +2914,7 @@ void llama_context::sched_reserve() {
     if (!sched_need_reserve) {
         return;
     }
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: a reserve is for the whole layers, whoever asks (a new sampler between two answer tokens too)
 
     sched_need_reserve = false;
     sr.dirty    = false;
@@ -3938,6 +3939,8 @@ bool llama_context::memory_update(bool optimize) {
                     return false;
                 }
         }
+
+        if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: a shift of the KV and the reserve after it run on the whole layers
 
         // reset the previous graph results to make sure that they won't be reused
         // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
@@ -8283,11 +8286,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork: before this call's tokens are counted (as encode does): the reserve synchronizes, and a synchronize after the count reported this call as a
     // prompt call done in ~12 us (the pass planner and the dense split learned 341 million tokens a second) and the real call afterwards not at all
     // fork: matrix split by pass (llama-matrix-split-fork.h). Passes overlap on whole layers inside a call of several, so such a call runs card after card; a call of one pass
-    // has nothing to overlap with and runs on the matrices' parts, all cards at once. A reserve is for the whole layers.
+    // has nothing to overlap with and runs on the matrices' parts, all cards at once.
     // shortcut: the KV's way between the two places (about 0.1 s at 16k tokens) is not weighed, a chat turn of two passes pays it twice; the planner's times decide next
     const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings;
     const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch;
-    if (by_pass && (!on_parts || sched_need_reserve)) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }
+    if (by_pass && !on_parts) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }
     sched_reserve();
 
     if (t_compute_start_us == 0) {
