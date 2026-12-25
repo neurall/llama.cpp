@@ -20370,7 +20370,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
         if (mv == CS_MARKER_NOT_STREAMED) { return; }
         li = (size_t) mc->cs_li[(size_t) il];
         if (shadow >= 0) {
-            li = mc->layers.size() + (size_t) shadow;
+            li = cs_shadow_li(mc, (size_t) shadow);   // behind the layers and the weight tensors
         } else if (mc->layers[li].pub.il != il) {   // a later run of a looped layer with no shadow (the graph's own chain, not built into this graph): never the layer's entry
             return;
         }
