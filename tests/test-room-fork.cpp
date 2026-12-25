@@ -7,6 +7,7 @@
 // The binary runs the checks on the rule and on the old order: the rule must pass all, the old order must fail the kernel checks.
 // build: cmake --build <dir> --target test-room-fork;  run: ctest -R test-room-fork
 #include "../src/llama-room-fork.h"
+#include "../ggml/src/ggml-cuda/load-guard-fork.h"
 
 #include <cstdio>
 #include <thread>
@@ -52,6 +53,57 @@ int main() {
     check(lo_of(vol_lo, false, room_max / 2) == vol_lo, "a larger room than asked stays (the room only grows here)");
     check(lo_of(tail_real, false, 0) == tail_real, "no room on the card (no VMM, --moe room=0): nothing changes");
 
+    {   // Recorded graphs on a card whose cache is full (ERNIE 5.5 on 8 GB, 2026-12-24): one decode graph, a call every 0.3 s. A graph is recorded at its
+        // second run as built; a change of the room builds it again; a give-back leaves 63 MiB free, under the 64 the recording rule keeps; a recording made
+        // with the room whole takes 65 MiB and leaves its place to the next once it is idle. Returns the first call that replays a recording (-1: none)
+        auto first_replay = [](bool hold_on, bool lend_on, bool whole_at_start, int n_calls) {
+            const size_t keep = 64 * MiB, gen_b = 65 * MiB, free_whole = 531 * MiB, free_small = 63 * MiB;
+            size_t free_b = whole_at_start ? free_whole : free_small;
+            bool whole = whole_at_start, lend_due = false, lent = false;
+            int  runs = 0, held = 0;                       // runs of the graph as built now, give-backs held in a row
+            bool rec = false, old_rec = false;             // the graph as built now is recorded; a recording of an earlier build still holds its place
+            int64_t old_used = 0, since = 0, last = 0, now = 0;
+            auto rebuilt = [&]() { if (rec) { old_rec = true; old_used = now; } rec = false; runs = 0; };
+            for (int c = 0; c < n_calls; ++c, now += 300000) {
+                if (lend_due) { lend_due = false; whole = true; free_b += free_whole - free_small; rebuilt(); }   // the lend, before the graph runs
+                bool warming = false, asked = false, rec_now = false;
+                if (rec) { return c; }
+                if (runs == 0) {
+                    warming = true;
+                } else {
+                    const size_t place = old_rec && now - old_used >= GGML_CUDA_GRAPH_BUSY_US ? 1 : 0;
+                    if (ggml_cuda_graph_may_record(free_b, keep, place)) {
+                        rec = rec_now = true;
+                        since = 0;
+                        if (place) { old_rec = false; } else { free_b -= gen_b; }
+                    } else {
+                        since = ggml_cuda_graph_short_since(since, last, now);
+                        last  = now;
+                        asked = ggml_cuda_graph_asks_room(now - since, old_rec ? 1 : 0);
+                    }
+                }
+                runs++;
+                // the watch after the call
+                if (rec_now) { lent = false; }
+                if (lend_on && poolx_room_graphs_lend(asked, lent)) { lent = true; lend_due = !whole; }
+                if (whole && !lend_due) {   // the cache is full: the room's free bytes go back
+                    if (hold_on && poolx_room_graphs_hold(warming, held)) { held++; }
+                    else { whole = false; free_b = free_small; rebuilt(); }
+                }
+                if (!warming) { held = 0; }
+            }
+            return -1;
+        };
+        check(first_replay(false, false, true, 400) < 0, "graphs: the old rule records nothing in 400 calls (the regression)");
+        const int a = first_replay(true, true, true, 400);
+        check(a >= 0 && a <= 8, "graphs: the give-back waits for the recording, the next build takes its place: replay within 8 calls");
+        check(first_replay(true, false, false, 400) < 0, "graphs: a give-back before the graph's first run: holding alone records nothing");
+        const int b = first_replay(true, true, false, 400);
+        check(b >= 0 && b <= 16, "graphs: ... the refused recordings ask, the area is lent once more: replay within 16 calls");
+        check(first_replay(false, true, false, 400) < 0, "graphs: the lend without the hold is given back before the recording");
+        check(!poolx_room_graphs_hold(true, POOLX_ROOM_GRAPH_RUNS) && !poolx_room_graphs_hold(false, 0), "graphs: a graph that is new at every call holds the give-back two calls, no more");
+        check(!poolx_room_graphs_lend(true, true) && !poolx_room_graphs_lend(false, false), "graphs: one lend per ask, until a graph was recorded");
+    }
     {   // the tail area after the preheat
         const size_t MiB = (size_t) 1 << 20, st = B;
         const size_t a = room_area_after_preheat(38 * MiB, 20 * MiB, 961 * MiB, st);

@@ -545,6 +545,18 @@ static inline bool poolx_room_after_call(std::vector<poolx_room_lent> & pending,
     pending.resize(k);
     return pending.empty();
 }
+// CUDA's room and recorded graphs. A graph is recorded at its second run with the same tensors, and the call's graph is built again when the room's start
+// moves, so a give-back between the two runs starts every graph over with only the bytes the give-back leaves, which the recording rule keeps for kernels and
+// scratch (ggml_cuda_graph_may_record): ERNIE 5.5, GLM 5.3 and DeepSeek V4 Flash on 8 GB recorded no decode graph after their first prompt (131072 graph
+// runs unrecorded, answers 11 to 24 % slower than the release, 2026-12-24).
+// The give-back waits while the last call left graphs in their warmup, for the runs a recording takes at most: a graph that is never the same twice must
+// not keep the tail area from the cache. held: the give-backs held in a row so far.
+static constexpr int POOLX_ROOM_GRAPH_RUNS = 2;   // ggml records a graph at its second run
+static inline bool poolx_room_graphs_hold(bool warming, int held) { return warming && held < POOLX_ROOM_GRAPH_RUNS; }
+// Refused recordings ask for room (a context with no recorded graph to take the place of, ggml_cuda_graph_asks_room): the whole tail area is lent once
+// more, as for a shape class not seen yet. Once: `lent` stays set until a graph was recorded, so a card that is short with the whole area lent, or a graph
+// that never comes to its recording, is not lent the area again at every call.
+static inline bool poolx_room_graphs_lend(bool asked, bool lent) { return asked && !lent; }
 // The room a pool starts with when the driver could not back all of its chunked tail at creation (VRAM taken between the sizing and the allocation): the
 // block edge (base + k * step) at or below the first unmapped byte, tail_real when only the slack past the last block is unmapped, SIZE_MAX when it reaches
 // below the tail area (vol_lo): the stream, the lend and the KV live there, such a pool cannot be used.
