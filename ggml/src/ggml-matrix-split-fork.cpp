@@ -1156,6 +1156,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
                 from.push_back(node->view_src);
             }
             if (std::none_of(from.begin(), from.end(), [&](const ggml_tensor * t) { return after.count(t) != 0 || cut_result(t); })) {
+                (void) msplit_state_of(m.R, node, /*assume_sync =*/ true);   // in the graph's order: asked for a late node first, the rules recurse through every node before it
                 continue;
             }
             for (const ggml_tensor * t : from) {

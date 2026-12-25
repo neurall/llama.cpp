@@ -88,9 +88,9 @@ weights copy_weights(const weights & w, ggml_backend_t card) {
     return c;
 }
 
-graph make_graph(const weights & w, int n_out = -1) {
+graph make_graph(const weights & w, int n_out = -1, int n_deep = 0) {
     graph g;
-    ggml_init_params ip = { 512 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+    ggml_init_params ip = { (512 + n_deep) * ggml_tensor_overhead() + ggml_graph_overhead_custom(2048 + n_deep, false), nullptr, true };
     g.ctx.reset(ggml_init(ip));
     ggml_context * c = g.ctx.get();
     const auto W = [&](const std::string & name) { return w.t.at(name); };
@@ -125,6 +125,7 @@ graph make_graph(const weights & w, int n_out = -1) {
         ggml_format_name(f, "ffn_out.%d", l);
         x = ggml_add(c, f, x);
     }
+    for (int i = 0; i < n_deep; i++) { x = ggml_scale(c, x, 1.0f); }   // a graph as deep as a large model's
     g.hidden = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm_f"));
     ggml_set_name(g.hidden, "hidden");
     ggml_set_output(g.hidden);
@@ -138,7 +139,7 @@ graph make_graph(const weights & w, int n_out = -1) {
     g.logits = ggml_mul_mat(c, W("out"), rows);
     ggml_set_name(g.logits, "logits");
     ggml_set_output(g.logits);
-    g.gf = ggml_new_graph(c);
+    g.gf = ggml_new_graph_custom(c, 2048 + n_deep, false);
     ggml_build_forward_expand(g.gf, g.logits);
     if (n_out != 0) {
         g.best = ggml_argmax(c, ggml_scale(c, ggml_view_2d(c, g.logits, g.logits->ne[0], 1, g.logits->nb[1], 0), 0.5f));
@@ -236,7 +237,7 @@ void check(const char * what, const std::vector<float> & want, const ggml_tensor
 }
 
 void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
-              const std::vector<int> & vocab, int n_out = -1, int lone = -1) {
+              const std::vector<int> & vocab, int n_out = -1, int lone = -1, int n_deep = 0) {
     if (head.size() > all_cards.size()) { return; }   // more cards than were given
     order o;
     o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab; o.lone = lone;
@@ -246,11 +247,12 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     of += ", rows";
     for (int r : ff) { of += " " + std::to_string(r); }
     if (n_out >= 0) { of += ", logits of " + std::to_string(n_out) + " rows"; }
+    if (n_deep > 0) { of += ", " + std::to_string(n_deep) + " more nodes"; }
     if (lone >= 0) { of += ", the heads of layer " + std::to_string(lone) + " on the last card"; }
     make_parts(o, w, cards);
 
     const weights w0 = copy_weights(w, cards[0]);
-    graph whole = make_graph(w0, n_out), cut = make_graph(w, n_out);
+    graph whole = make_graph(w0, n_out, n_deep), cut = make_graph(w, n_out, n_deep);
     ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
     if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
 
@@ -339,6 +341,8 @@ int main(int argc, char ** argv) {
     // a layer whose attention is not cut, between cut ones
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 1);
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 0);
+    // a deep graph (the cut ran out of stack: Qwen3.8 27B, 64 layers, 2026-12-25)
+    run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, -1, 8000);
     printf("%s\n", fails ? "FAILED" : "all equal");
     return fails ? 1 : 0;
 }
