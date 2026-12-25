@@ -2363,6 +2363,11 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     struct bench_join_t { std::thread t; ~bench_join_t() { if (t.joinable()) { t.join(); } } } bench_join;
     if (!ml.no_alloc) { bench_join.t = std::thread([this] { llama_dsplit_bench_fork(*this); }); }
 
+    // the buffers below are weights: a card's pool that is made already places them by size (llama-moecache-fork.cpp, open_pool_take; no header edit)
+    void llama_pool_who_fork(int kind, const char * who);
+    struct pool_who_t { void (*who)(int, const char *); ~pool_who_t() { who(0, "a graph"); } } pool_who { llama_pool_who_fork };   // on every way out
+    llama_pool_who_fork(2, "weights");
+
     for (auto & [ctx_key, ctx_ptr] : ml.ctx_map) {
         ggml_backend_buffer_type_t buft = ctx_key.buft;
         ggml_context * ctx = ctx_ptr.get();

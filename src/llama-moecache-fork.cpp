@@ -14758,11 +14758,22 @@ static void * dense_ram_alloc(size_t bytes, void * ud) {
 // behind the same call one by one. The pool's alloc gives a free block of the entry's class, the held RAM pool element goes into it (a blocking copy), its
 // RAM block goes back to the RAM pool (one tier at a time), the tensor points at the block and graphs built before are built again.
 // False: the class has no free block (behind `floor`, a byte of the card's pool: pool_alloc_free), nothing moved
+// under mc->mtx: a weight tensor's entry takes a free block of its class and its table names it. -1: the class has none. The bytes come next: from RAM (tier_up) or from
+// the file, straight into the block (a pool made before the load)
+static int32_t tensor_block_take(moe_cache * mc, size_t li, size_t floor = 0) {
+    layer_state & ls = csl(mc, li);
+    const int32_t b = pool_alloc_free(mc, li, floor);
+    if (b < 0) { return -1; }
+    ls.slot_expert[b] = 0;
+    ls.expert_slot[0] = b;
+    set_table_entry(ls.pub, 0, b);
+    return b;
+}
 static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
     std::lock_guard<llama_checked_mutex> lk(mc->mtx);
     layer_state & ls = csl(mc, li);
     if (!ls.w || !ls.w_ram || ls.expert_slot[0] >= 0) { return false; }
-    const int32_t b = pool_alloc_free(mc, li, floor);
+    const int32_t b = tensor_block_take(mc, li, floor);
     if (b < 0) { return false; }
     pool_set(nullptr, &ls.w_c, ls.w_ram, slot_off(&ls.w_c, ls, b), ggml_nbytes(ls.w));
     if (!ls.w_ram_fixed) {   // a fixed RAM place is no RAM pool element and stays the entry's
@@ -14770,9 +14781,6 @@ static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
         ggml_rampool_free_fork(ls.w, 0);
         ls.w_ram = nullptr; ls.w_ram_buf = nullptr;
     }
-    ls.slot_expert[b] = 0;
-    ls.expert_slot[0] = b;
-    set_table_entry(ls.pub, 0, b);
     ls.w->data   = (char *) ls.w_c.data + slot_off(&ls.w_c, ls, b);
     ls.w->buffer = ls.w_c.buffer;
     g_res_epoch.fetch_add(1); g_tensor_moves.fetch_add(1);
@@ -15285,6 +15293,195 @@ static int32_t pool_class_add(moe_cache * mc, ggml_backend_dev_t dev, size_t B, 
     return (int32_t) mc->pool.size() - 1;
 }
 
+// a card's map, class behind class from the pool's start: n more blocks of B bytes (the first class: the 2 MiB area the lends and the KV take). Returns the pool class
+static int32_t alias_class_add(moe_cache * mc, moe_cache::alias_pool & ap, size_t B, int32_t n) {
+    moe_cache::alias_pool::seg sg;
+    sg.pcls = pool_class_add(mc, ap.dev, B, n, true); sg.base = ap.span; sg.B = B; sg.n = n;
+    if (ap.segs.empty()) { ap.pcls = sg.pcls; ap.B = B; ap.n = n; }
+    ap.segs.push_back(sg);
+    ap.span += (size_t) n * B;
+    ap.tail_real = ap.room_lo = ap.span;
+    return sg.pcls;
+}
+
+// ---- the pool is made before the load ----------------------------------------------------------------------------------------------------------------
+// User 2026-12-25: "pool must be made prior joint device creation and place its stuff to pool". Made once the GGUF header is read, before the joint device (-sm tensor)
+// exists: each card's one allocation with the pool's own map (pool_class_add, alias_pool), every block free. From there on a device buffer of the process is a part of its
+// card's pool, whoever asks (ggml_backend_buft_alloc_buffer and _alloc_buffer_n: shared ggml code, any make of card). Nobody names a place: a set of weights becomes entries
+// in the class of their size (tensor_entry_add, as in dense_pool_start), whole tensors or a card's parts of them, the pool does not know which; a KV, a graph, a merge
+// buffer or a probe is a run of 2 MiB blocks. --moe pool-first=0: no pool under matrix split, as before.
+// shortcut: models under matrix split (common sets pool-first for them); whole layers that fit and expert models make their pool after the load until they go on from this one
+static moe_cache * g_open = nullptr;   // never freed: the process keeps its pool, a draft or a next model loads into it
+enum { POOL_RUN = 0, POOL_KV = 1, POOL_WEIGHTS = 2 };
+static thread_local int t_pool_kind = POOL_RUN;   // what this thread asks for next; POOL_RUN: it comes and goes
+static thread_local const char * t_pool_who = "a graph";
+void llama_pool_who_fork(int kind, const char * who);   // declared where it is called, no header edit
+void llama_pool_who_fork(int kind, const char * who) { t_pool_kind = kind; t_pool_who = who; }
+GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_buffer_t parent, size_t off, size_t size);   // ggml-backend.cpp
+GGML_FORK_API void ggml_backend_pool_calls_fork(ggml_backend_buffer_t (*take)(ggml_backend_buffer_type_t, size_t, ggml_tensor **, int), void (*give)(ggml_backend_buffer_t),
+                                                size_t (*left)(ggml_backend_dev_t));
+typedef void (*open_wait_t)(int device);   // the card has ended all work given to it
+static open_wait_t open_wait_of(ggml_backend_dev_t dev) { return (open_wait_t) llama_fork_proc_dev(dev, "ggml_backend_fork_device_wait_fork"); }
+
+static std::string open_pool_map(const std::vector<int32_t> & owner) {   // what the blocks hold, from the pool's start
+    std::string s;
+    for (size_t b = 0, e = 0; b < owner.size(); b = e) {
+        for (e = b; e < owner.size() && owner[e] == owner[b]; ++e) {}
+        const char * what = owner[b] == -1 ? "free" : owner[b] == -2 ? "graphs" : owner[b] == -3 ? "KV" : "weights";
+        s += tr_fmt("%s%s %.0f", s.empty() ? "" : " | ", what, (e - b) * 2.0);
+    }
+    return s + " MiB";
+}
+// `bytes` of the card's pool as a buffer: a run of free blocks, marked with the tag (-2 lent, -3 a KV, -4 the bytes of the weights' size classes)
+static ggml_backend_buffer_t open_run_take(moe_cache * mc, const moe_cache::alias_pool & ap, size_t bytes, int32_t tag, const char * who) {
+    auto & ps = mc->pool[(size_t) ap.pcls];
+    const int32_t n = (int32_t) ((bytes + ap.B - 1) / ap.B), b0 = poolx_run_at(ps.owner, n, tag != -2);
+    ggml_backend_buffer_t part = b0 < 0 ? nullptr : ggml_backend_buffer_part_fork(ap.buf, (size_t) b0 * ap.B, bytes);
+    if (!part) { return nullptr; }
+    std::vector<int32_t> take;
+    for (int32_t b = b0; b < b0 + n; ++b) { take.push_back(b); }
+    poolx_zone_take(ps, take, nullptr, [](int32_t, int32_t) {}, [](int32_t) {}, tag);
+    pool_hand_over(ap, (size_t) b0 * ap.B, (size_t) (b0 + n) * ap.B, nullptr, who);
+    return part;
+}
+// a set of weights on one card: one entry a tensor, each in a block of the class of its size
+static ggml_backend_buffer_t open_weights_take(moe_cache * mc, moe_cache::alias_pool & ap, ggml_backend_buffer_type_t buft, ggml_tensor ** ts, int n_ts, size_t & bytes) {
+    std::vector<ggml_tensor *> tw;
+    std::vector<size_t> tw_b;
+    for (int i = 0; i < n_ts; ++i) {
+        if (!ts[i]->data && !ts[i]->view_src) { tw.push_back(ts[i]); tw_b.push_back(ggml_backend_buft_get_alloc_size(buft, ts[i])); }
+    }
+    if (tw.empty()) { return nullptr; }
+    std::vector<poolx_tclass> cls;
+    std::vector<int32_t> cls_of;
+    size_t n_res = 0;
+    bytes = poolx_tensor_classes(tw_b, ggml_backend_buft_get_alignment(buft), SIZE_MAX, cls, cls_of, n_res);
+    ggml_backend_buffer_t part = open_run_take(mc, ap, bytes, -4, "weights");
+    if (!part) { return nullptr; }
+    ggml_init_params ip = { tw.size() * (ggml_tensor_overhead() + 64) + 4096, nullptr, false };   // the entries' host tables, one number each
+    ggml_context * tctx = ggml_init(ip);
+    GGML_ASSERT(tctx && "pool: no memory for the entries' tables");
+    mc->ctxs.push_back(tctx);
+    uint8_t * at = (uint8_t *) ggml_backend_buffer_get_base(part);
+    const uint8_t * pool0 = (const uint8_t *) ggml_backend_buffer_get_base(ap.buf);
+    std::vector<int32_t>   pc;
+    std::vector<uint8_t *> cb;
+    for (const auto & c : cls) {
+        pc.push_back(pool_class_add(mc, ap.dev, c.B, c.n, true));
+        cb.push_back(at);
+        moe_cache::alias_pool::seg sg;
+        sg.pcls = pc.back(); sg.base = (size_t) (at - pool0); sg.B = c.B; sg.n = c.n;
+        ap.segs.push_back(sg);
+        at += (size_t) c.n * c.B;
+    }
+    for (size_t i = 0; i < tw.size(); ++i) {
+        const size_t c = (size_t) cls_of[i];
+        int il = -1;
+        (void) sscanf(tw[i]->name, "blk.%d.", &il);
+        const size_t li = tensor_entry_add(mc, tctx, tw[i], il, pc[c], cls[c].n, cls[c].B, part, cb[c], false);
+        const int32_t b = tensor_block_take(mc, li);
+        GGML_ASSERT(b >= 0 && ggml_backend_tensor_alloc(part, tw[i], cb[c] + (size_t) b * cls[c].B) == GGML_STATUS_SUCCESS);
+    }
+    for (int i = 0; i < n_ts; ++i) { if (ts[i]->view_src && !ts[i]->buffer) { GGML_ASSERT(ggml_backend_view_init(ts[i]) == GGML_STATUS_SUCCESS); } }
+    return part;
+}
+static ggml_backend_buffer_t open_pool_take(ggml_backend_buffer_type_t buft, size_t size, ggml_tensor ** ts, int n_ts) {
+    if (ts && t_pool_kind != POOL_WEIGHTS) { return nullptr; }   // a KV's tensors lie in one run: the caller asks for their bytes next
+    moe_cache * mc = g_open;
+    ggml_backend_buffer_t part = nullptr;
+    ggml_backend_dev_t dev = nullptr;
+    std::string map;
+    size_t longest = 0;
+    {
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (auto & ap : mc->alias) {
+            if (ggml_backend_buffer_get_type(ap.buf) != buft) { continue; }
+            dev  = ap.dev;
+            part = ts ? open_weights_take(mc, ap, buft, ts, n_ts, size) : open_run_take(mc, ap, size, t_pool_kind == POOL_RUN ? -2 : -3, t_pool_who);
+            longest = (size_t) poolx_run_longest(mc->pool[(size_t) ap.pcls].owner) * ap.B;
+            map = open_pool_map(mc->pool[(size_t) ap.pcls].owner);
+            break;
+        }
+    }
+    if (!dev || size == 0 || (part && size < ((size_t) 64 << 20))) { return part; }   // no pool on this card, nothing to place, or a small part
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(dev, &free, &total);
+    const double drv = (free - std::min(free, longest)) / 1048576.0;
+    if (part) {
+        LLAMA_LOG_WARN("pool: %s: %.1f MiB for %s; the pool: %s; the driver has %.0f MiB\n", ggml_backend_dev_name(dev), size / 1048576.0, t_pool_who, map.c_str(), drv);
+    } else {
+        LLAMA_LOG_ERROR("pool: %s: no free run of %.1f MiB for %s: VRAM outside the pool is asked for it, the driver has %.0f MiB; the pool: %s\n",
+                ggml_backend_dev_name(dev), size / 1048576.0, t_pool_who, drv, map.c_str());
+    }
+    return part;
+}
+static void open_pool_give(ggml_backend_buffer_t part) {
+    moe_cache * mc = g_open;
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+    for (auto & ap : mc->alias) {
+        if (ggml_backend_buffer_get_type(ap.buf) != ggml_backend_buffer_get_type(part)) { continue; }   // by card, never by address: every Vulkan buffer starts at the same one
+        open_wait_of(ap.dev)(llama_fork_dev_index(ap.dev));
+        // shortcut: a model that goes leaves its empty size classes and entries in the lists (a few hundred bytes each); drop them when a process loads many models in turn
+        for (auto & ls : mc->tensors) {
+            if (!ls.w || ls.w_c.buffer != part) { continue; }
+            auto & pc = mc->pool[(size_t) ls.pcls];
+            pc.owner.clear(); pc.free.clear(); pc.home_hi = 0;
+            ap.segs.erase(std::remove_if(ap.segs.begin(), ap.segs.end(), [&](const auto & sg) { return sg.pcls == ls.pcls; }), ap.segs.end());
+            mc->tensor_w.erase(ls.w);
+            ls.w = nullptr;
+        }
+        auto & ps = mc->pool[(size_t) ap.pcls];
+        const size_t off = (size_t) ((const uint8_t *) ggml_backend_buffer_get_base(part) - (const uint8_t *) ggml_backend_buffer_get_base(ap.buf));
+        std::vector<int32_t> give;
+        for (size_t b = off / ap.B; b * ap.B < off + ggml_backend_buffer_get_size(part); ++b) { give.push_back((int32_t) b); }
+        const size_t n = poolx_zone_give(ps, give, ps.owner[(size_t) give[0]]);
+        GGML_ASSERT(n == give.size() && "pool: a buffer gave back blocks that are not its own");
+        return;
+    }
+}
+static size_t open_pool_left(ggml_backend_dev_t dev) {
+    moe_cache * mc = g_open;
+    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+    for (const auto & ap : mc->alias) { if (ap.dev == dev) { return (size_t) poolx_run_longest(mc->pool[(size_t) ap.pcls].owner) * ap.B; } }
+    return 0;
+}
+void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards);   // declared where it is called (llama.cpp), no header edit
+void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
+    const char * o = moe_opt("pool-first");
+    if (!o || atoi(o) == 0) { return; }
+    const size_t B = (size_t) 2 << 20;
+    for (ggml_backend_dev_t dev : cards) {
+        if (!ggml_backend_dev_is_gpu(dev)) { continue; }
+        if (g_open && std::any_of(g_open->alias.begin(), g_open->alias.end(), [&](const auto & ap) { return ap.dev == dev; })) { continue; }   // a draft, a next model
+        size_t free = 0, total = 0;
+        ggml_backend_dev_memory(dev, &free, &total);
+        const size_t margin = vram_margin(dev, "", false, nullptr, nullptr);
+        const int32_t n = free > margin ? (int32_t) ((free - margin) / B) : 0;
+        const char * no = !open_wait_of(dev) ? "its backend cannot say when the card has ended its work" : n < 16 ? "too little VRAM is free" : nullptr;
+        ggml_backend_buffer_t buf = no ? nullptr : ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), (size_t) n * B);
+        if (buf) {
+            ggml_backend_buffer_t probe = ggml_backend_buffer_part_fork(buf, 0, B);
+            if (!probe) { no = "its backend's buffers cannot be handed out in parts"; ggml_backend_buffer_free(buf); buf = nullptr; } else { ggml_backend_buffer_free(probe); }
+        }
+        if (!buf) {
+            LLAMA_LOG_WARN("pool: %s: no pool before the load: %s (%.0f MiB free, %.0f MiB kept for the driver)\n", ggml_backend_dev_name(dev), no ? no : "the allocation failed",
+                    free / 1048576.0, margin / 1048576.0);
+            continue;
+        }
+        ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        if (!g_open) { g_open = new moe_cache(); }
+        std::lock_guard<llama_checked_mutex> lk(g_open->mtx);
+        g_open->bufs.push_back(buf);
+        moe_cache::alias_pool ap;
+        ap.buf = buf; ap.dev = dev;
+        alias_class_add(g_open, ap, B, n);
+        g_open->alias.push_back(std::move(ap));
+        LLAMA_LOG_WARN("pool: %s: made before the load: %d blocks of 2 MiB (%.0f of %.0f MiB free, %.0f MiB kept for the driver)\n", ggml_backend_dev_name(dev), n,
+                n * 2.0, free / 1048576.0, margin / 1048576.0);
+    }
+    if (g_open) { ggml_backend_pool_calls_fork(open_pool_take, open_pool_give, open_pool_left); }
+}
+
 static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
     const std::string section = profile_path(model);
@@ -15363,17 +15560,10 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             LLAMA_LOG_WARN("dense-pool: %s: --moe dense-layers=entries, but no weight of the card's layers is in the RAM pool (a mapped model, dense-rampool=0): no entries\n", ggml_backend_dev_name(dev));
         }
         const int32_t n_front = (int32_t) (((size_t) n * B - t_used) / B);   // without entries: the whole pool
-        pool_class_add(mc, dev, B, n_front, true);
         moe_cache::alias_pool ap;
         ap.buf  = buf;
         ap.dev  = dev;
-        ap.pcls = (int32_t) mc->pool.size() - 1;
-        ap.B    = B;
-        ap.n    = n_front;
-        moe_cache::alias_pool::seg sg;
-        sg.pcls = ap.pcls; sg.B = B; sg.n = n_front;
-        ap.segs.push_back(sg);
-        size_t span = (size_t) n_front * B;
+        alias_class_add(mc, ap, B, n_front);
         std::vector<int32_t> tpc(tcls.size(), -1);   // a tensor class's pool class (-1: no block of it, its tensors stay in RAM) and where its blocks start
         std::vector<size_t>  tbase(tcls.size(), 0);
         {
@@ -15381,15 +15571,10 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             for (size_t c = 0; c < tcls.size(); ++c) { if (tcls[c].n > 0) { ord.push_back(c); } }
             std::stable_sort(ord.begin(), ord.end(), [&](size_t x, size_t y) { return tcls[x].B > tcls[y].B; });
             for (size_t c : ord) {
-                tpc[c] = pool_class_add(mc, dev, tcls[c].B, tcls[c].n, true);
-                tbase[c] = span;
-                moe_cache::alias_pool::seg s2;
-                s2.pcls = tpc[c]; s2.base = span; s2.B = tcls[c].B; s2.n = tcls[c].n;
-                ap.segs.push_back(s2);
-                span += (size_t) tcls[c].n * tcls[c].B;
+                tbase[c] = ap.span;
+                tpc[c] = alias_class_add(mc, ap, tcls[c].B, tcls[c].n);
             }
         }
-        ap.span = ap.tail_real = ap.room_lo = span;
         poolx_bounds b;   // no ring and no tail area: every bound is the pool's end
         b.floor_end = b.tail_end = b.vol_lo = b.room_lo = b.tail_real = ap.tail_real;
         GGML_ASSERT(pool_map_set(mc, ap, b, "the dense pool's build") && "dense-pool: the pool map refused the build's bounds");

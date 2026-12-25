@@ -119,6 +119,21 @@ static inline int32_t poolx_first_window(const std::vector<uint8_t> & ok, int32_
     return -1;
 }
 
+// The pool before its caches run (made before the load): the block a request of n blocks starts at (owner -1: free). What stays (a card's weights, its KV) goes to the
+// end, what comes and goes (graphs, merges, probes) to the start, the sides the KV zone and the lend have once the caches run: what is free is one run between them.
+// -1: no free run that long
+static inline int32_t poolx_run_at(const std::vector<int32_t> & owner, int32_t n, bool stays) {
+    std::vector<uint8_t> ok(owner.size());
+    for (size_t b = 0; b < ok.size(); ++b) { ok[stays ? ok.size() - 1 - b : b] = owner[b] == -1; }
+    const int32_t i = poolx_first_window(ok, 0, n);
+    return i < 0 || !stays ? i : (int32_t) ok.size() - n - i;
+}
+static inline int32_t poolx_run_longest(const std::vector<int32_t> & owner) {
+    int32_t best = 0, run = 0;
+    for (const int32_t o : owner) { run = o == -1 ? run + 1 : 0; best = std::max(best, run); }
+    return best;
+}
+
 // staging=0 ring: where a stream entry's n experts go, given each block's rank (-1 unusable: in flight, pinned, lent; else cs_plan's tier rank, 6 = a layer still to
 // come). The best ranks first (free, empty, own computed, other class), then cached experts already computed, then a layer to come: at a pass's start every block
 // holds one, and the window must still form there (2026-11-14, Qwen3.8 12k: gated on "the tiered pick would take them too", 0 of 123 entries found a run, the

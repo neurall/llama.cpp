@@ -169,6 +169,7 @@ int64_t llama_time_us(void) {
     return ggml_time_us();
 }
 
+void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards);   // fork: llama-moecache-fork.cpp, no header edit
 // returns true on success
 static bool llama_prepare_model_devices(const llama_model_params & params, llama_model * model) {
     // create list of devices to use with this model
@@ -186,6 +187,7 @@ static bool llama_prepare_model_devices(const llama_model_params & params, llama
             for (size_t i = 0; i < n_devs; ++i) {
                 LLAMA_LOG_INFO("%s: - device %zu: %s\n", __func__, i, ggml_backend_dev_name(params.devices[i]));
             }
+            if (!params.no_alloc) { llama_pool_open_fork(std::vector<ggml_backend_dev_t>(params.devices, params.devices + n_devs)); }   // fork: the pool first, then the joint device
             model->get_split_state_ud.n_devices = n_devs;
             model->get_split_state_ud.model = model;
             model->devices.push_back({
@@ -227,6 +229,7 @@ static bool llama_prepare_model_devices(const llama_model_params & params, llama
             }
 
             GGML_ASSERT(!devs.empty());
+            if (!params.no_alloc) { llama_pool_open_fork(devs); }   // fork: the pool first, then the joint device
             model->get_split_state_ud.n_devices = devs.size();
             model->get_split_state_ud.model     = model;
             gpus.push_back({

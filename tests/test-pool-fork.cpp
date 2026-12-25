@@ -21,6 +21,8 @@
 #include "../src/llama-draftw-fork.h"
 #include "../src/llama-draftexp-fork.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstdarg>
@@ -2986,6 +2988,8 @@ static void test_small_card_never_stuck() {
            fmt("served %ld, layers out %ld, formats down %ld, drafts in %ld, truly full %ld", n_served, n_layer, n_fmt, n_draft, n_fail_ok));
 }
 
+extern "C" ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_buffer_t parent, size_t off, size_t size);   // ggml-backend.cpp
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -3075,6 +3079,65 @@ int main(int argc, char ** argv) {
             for (int32_t b = 0; b < 16; ++b) { GGML_ASSERT((owner[b] == POOLX_DENSE) == ((size_t) b * 2 * M >= dense_layers_border(l, k, 32 * M, 2 * M))); }
         };
         apply(3, true); apply(1, false); apply(3, true); apply(0, false);
+    }
+    {   // the pool made before the load: where a request's run of blocks lies (poolx_run_at), marked and given back with the pool's own calls
+        struct { std::vector<int32_t> owner = std::vector<int32_t>(100, -1), free; int32_t home_lo = 0, home_hi = 100; } ps;
+        for (int32_t b = 99; b >= 0; --b) { ps.free.push_back(b); }
+        const auto take = [&](int32_t n, int32_t tag) {
+            const int32_t b0 = poolx_run_at(ps.owner, n, tag != -2);
+            std::vector<int32_t> t;
+            for (int32_t b = b0; b0 >= 0 && b < b0 + n; ++b) { t.push_back(b); }
+            if (b0 >= 0) { poolx_zone_take(ps, t, nullptr, [](int32_t, int32_t) { GGML_ABORT("a run took a block that has an owner"); }, [](int32_t) { GGML_ABORT("another class's block"); }, tag); }
+            return b0;
+        };
+        const auto give = [&](int32_t b0, int32_t n, int32_t tag) {
+            std::vector<int32_t> t;
+            for (int32_t b = b0; b < b0 + n; ++b) { t.push_back(b); }
+            return poolx_zone_give(ps, t, tag) == (size_t) n;
+        };
+        GGML_ASSERT(take(40, -4) == 60);   // the weights: the last blocks
+        GGML_ASSERT(take(10, -3) == 50);   // the KV in front of them
+        GGML_ASSERT(take(8, -2) == 0);     // the graphs: the first blocks
+        GGML_ASSERT(take(1, -2) == 8);     // a merge buffer behind them
+        GGML_ASSERT(poolx_run_longest(ps.owner) == 41 && ps.free.size() == 41);
+        // the KV grows: its blocks go back first, then all that lies between the graphs and the weights is its to take, and not one block more
+        GGML_ASSERT(give(50, 10, -3) && poolx_run_longest(ps.owner) == 51 && take(52, -3) == -1 && take(52, -2) == -1);
+        GGML_ASSERT(take(51, -3) == 9 && poolx_run_longest(ps.owner) == 0 && take(1, -2) == -1 && ps.free.empty());
+        // a buffer that names blocks of another holder frees none of them
+        GGML_ASSERT(!give(55, 10, -3) && std::count(ps.owner.begin(), ps.owner.end(), -4) == 40);
+        // any order of requests: a run is found exactly when one that long is free, and the free list always names the free blocks
+        std::vector<std::array<int32_t, 3>> held;
+        for (int32_t b = 0; b < 100; ++b) { ps.owner[b] = -1; }
+        ps.free.clear();
+        for (int32_t b = 99; b >= 0; --b) { ps.free.push_back(b); }
+        uint32_t x = 20261225;
+        const auto rnd = [&](uint32_t n) { x = x * 1664525u + 1013904223u; return (int32_t) ((x >> 8) % n); };
+        for (int i = 0; i < 4000; ++i) {
+            if (!held.empty() && rnd(2)) {
+                const size_t k = (size_t) rnd((uint32_t) held.size());
+                GGML_ASSERT(give(held[k][0], held[k][1], held[k][2]));
+                held.erase(held.begin() + (long) k);
+            }
+            const int32_t n = 1 + rnd(30), tag = -2 - rnd(3), longest = poolx_run_longest(ps.owner), b0 = take(n, tag);
+            GGML_ASSERT((b0 >= 0) == (longest >= n));
+            if (b0 >= 0) { held.push_back({ b0, n, tag }); }
+            size_t used = 0;
+            for (const auto & h : held) { used += (size_t) h[1]; }
+            GGML_ASSERT(ps.free.size() == 100 - used && (size_t) std::count(ps.owner.begin(), ps.owner.end(), -1) == 100 - used);
+        }
+    }
+    {   // a part of a buffer is a buffer of its own on a backend that knows nothing of it: its start and size, a clear that stays inside, and the parent outlives it
+        ggml_backend_buffer_t whole = ggml_backend_buft_alloc_buffer(ggml_backend_cpu_buffer_type(), 4096);
+        const uint8_t * base = (const uint8_t *) ggml_backend_buffer_get_base(whole);
+        ggml_backend_buffer_clear(whole, 0x11);
+        ggml_backend_buffer_t part = ggml_backend_buffer_part_fork(whole, 1024, 512);
+        GGML_ASSERT(part && ggml_backend_buffer_get_base(part) == base + 1024 && ggml_backend_buffer_get_size(part) == 512);
+        GGML_ASSERT(ggml_backend_buffer_get_type(part) == ggml_backend_buffer_get_type(whole) && ggml_backend_buffer_get_base(whole) == base);
+        ggml_backend_buffer_clear(part, 0x22);
+        ggml_backend_buffer_free(part);
+        for (int i = 0; i < 4096; ++i) { GGML_ASSERT(base[i] == (i >= 1024 && i < 1536 ? 0x22 : 0x11)); }
+        GGML_ASSERT(!ggml_backend_buffer_part_fork(whole, 4000, 200) && !ggml_backend_buffer_part_fork(whole, 0, 0) && !ggml_backend_buffer_part_fork(nullptr, 0, 1));
+        ggml_backend_buffer_free(whole);
     }
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);

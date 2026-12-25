@@ -3125,7 +3125,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
         const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
         const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
         // the joint device of -sm tensor keeps its own buffers: no pool under it (given by hand, or picked here)
-        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out) ||
+        const bool cut = params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out);
+        // under matrix split the cards' pools are made before the joint device, which then takes its weights, KV, graphs and merge buffers from them (llama_pool_open_fork)
+        if (cut && !params.fork_off && !llama_moe_get_opt("pool-first")) { llama_moe_set_opt("pool-first", "1"); }
+        if (cut ||
             !dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding)) {
             COM_DBG("%s\n", "not a MoE model, no expert cache");
             return;

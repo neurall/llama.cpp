@@ -21892,7 +21892,23 @@ static ggml_backend_feature * ggml_backend_vk_get_features(ggml_backend_reg_t re
     return features + 1;
 }
 
+// fork: the card has ended all work given to it (as ggml_backend_cuda_device_wait_fork): the fence of an empty submission signals after every earlier one of its queue
+static void ggml_backend_vk_device_wait_fork(int idx) {
+    vk_device device = ggml_vk_get_device((size_t) idx);
+    const vk::Fence fence = device->device.createFence({});
+    for (vk_queue * q : { device->compute_queue.get(), device->transfer_queue.get() }) {
+        if (!q || !q->handle) { continue; }
+        q->handle->submit({}, fence);
+        VK_CHECK(device->device.waitForFences({ fence }, true, UINT64_MAX), "device_wait waitForFences", device);
+        device->device.resetFences({ fence });
+    }
+    device->device.destroyFence(fence);
+}
+
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    if (strcmp(name, "ggml_backend_fork_device_wait_fork") == 0) {
+        return (void *) ggml_backend_vk_device_wait_fork;
+    }
     if (strcmp(name, "ggml_backend_fork_ready_fork") == 0) {
         return (void *) ggml_backend_vk_fork_ready;
     }

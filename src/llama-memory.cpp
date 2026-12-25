@@ -78,7 +78,10 @@ ggml_backend_buffer_ptr llama_memory_bufs::alloc_buf(ggml_context * ctx, ggml_ba
             t->buffer = buf.get(); // set dummy buffer so that the backend scheduler won't try to allocate the tensors
         }
     } else {
+        void llama_pool_who_fork(int kind, const char * who);   // fork: llama-moecache-fork.cpp: a card's pool made before the load keeps it beside the weights
+        llama_pool_who_fork(1, name);
         buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft)); // real buffer
+        llama_pool_who_fork(0, "a graph");
     }
     if (!buf) {
         throw std::runtime_error(std::string("failed to allocate buffer for ") + name);

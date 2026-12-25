@@ -192,6 +192,22 @@ static void vram_guard_check(ggml_backend_buffer_type_t buft, size_t size) {
     vram_guard_report(mode, ggml_backend_buft_name(buft), size);
 }
 
+// fork: the pool is open before the first weight is read (user 2026-12-25: "move pool creation up in time so loader can load to it no matter if joint device or
+// other"). From then on a device buffer is a part of its card's pool, whoever asks: the loader, a KV, the scheduler's graphs, a draft, the joint device for each of
+// its cards. The pool's owner (src/llama-moecache-fork.cpp, llama_pool_open_fork) sets the three calls; without them nothing here changes.
+//   take: room in the pool of buft's card as a buffer: for a set of tensors (each gets its address) or, without tensors, for `size` bytes. NULL: that card has no open
+//         pool, the set is not one the pool places, or no free run is that long (said there)
+//   give: a part goes away: its blocks go back once the card has ended its work on them (as freeing device memory waits)
+//   left: the longest free run of the card's pool, bytes: room for a buffer, so ggml_backend_dev_memory counts it as free
+typedef ggml_backend_buffer_t (*ggml_pool_take_t)(ggml_backend_buffer_type_t buft, size_t size, struct ggml_tensor ** tensors, int n_tensors);
+typedef void   (*ggml_pool_give_t)(ggml_backend_buffer_t buffer);
+typedef size_t (*ggml_pool_left_t)(ggml_backend_dev_t dev);
+static std::atomic<ggml_pool_take_t> g_pool_take{nullptr};
+static std::atomic<ggml_pool_give_t> g_pool_give{nullptr};
+static std::atomic<ggml_pool_left_t> g_pool_left{nullptr};
+GGML_FORK_API void ggml_backend_pool_calls_fork(ggml_pool_take_t take, ggml_pool_give_t give, ggml_pool_left_t left) { g_pool_give.store(give); g_pool_left.store(left); g_pool_take.store(take); }
+GGML_FORK_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev) { const ggml_pool_left_t f = g_pool_left.load(std::memory_order_relaxed); return f && dev ? f(dev) : 0; }
+
 // a backend's own device memory that no buffer type allocates (Vulkan's temporaries, ggml_vk_preallocate_buffers): before 2026-11-16 the guard never saw them
 GGML_FORK_API void ggml_backend_vram_guard_note_fork(const char * what, size_t size) {
     const int mode = g_vram_guard.load(std::memory_order_relaxed);
@@ -228,6 +244,7 @@ GGML_FORK_API size_t ggml_sim_commit_left_fork(void) {
         if (ggml_backend_dev_type(d) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
         size_t fr = 0, tot = 0;
         ggml_backend_dev_memory(d, &fr, &tot);
+        fr -= std::min(fr, ggml_backend_pool_left_fork(d));   // an open pool's free blocks are committed all the same
         if (base[i] == 0) { base[i] = fr; }
         used += base[i] > fr ? base[i] - fr : 0;
     }
@@ -297,6 +314,8 @@ GGML_FORK_API bool ggml_backend_host_ask_pinned_fork(size_t size, size_t * gave)
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     GGML_ASSERT(buft);
     if (size > 0) {
+        const ggml_pool_take_t take = g_pool_take.load(std::memory_order_relaxed);
+        if (ggml_backend_buffer_t part = take ? take(buft, size, NULL, 0) : NULL) { return part; }   // fork: a part of the card's open pool
         vram_guard_check(buft, size);
     }
     if (size == 0) {
@@ -337,6 +356,7 @@ static ggml_backend_buffer_t buft_alloc_once(ggml_backend_buffer_type_t buft, si
         if (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
             size_t free = 0, total = 0;
             ggml_backend_dev_memory(dev, &free, &total);
+            free -= std::min(free, ggml_backend_pool_left_fork(dev));   // the open pool's free blocks are no room for a buffer beside it
             if (size > free) {
                 GGML_LOG_WARN("%s: sim-vram: %s refuses %.1f MiB, %.1f MiB free on the simulated card\n", __func__, ggml_backend_dev_name(dev), size / 1048576.0, free / 1048576.0);
                 return NULL;
@@ -497,9 +517,11 @@ static size_t ggml_backend_buft_get_alloc_size_n_default(ggml_backend_buffer_typ
 
 ggml_backend_buffer_t ggml_backend_buft_alloc_buffer_n(ggml_backend_buffer_type_t buft, struct ggml_tensor ** tensors, int n_tensors) {
     GGML_ASSERT(buft);
-    if (buft->iface.alloc_buffer_n) {
+    if (buft->iface.alloc_buffer_n) {   // the joint device: it asks here again for each of its cards
         return buft->iface.alloc_buffer_n(buft, tensors, n_tensors);
     }
+    const ggml_pool_take_t take = g_pool_take.load(std::memory_order_relaxed);
+    if (ggml_backend_buffer_t part = take ? take(buft, 0, tensors, n_tensors) : NULL) { return part; }   // fork: the card's open pool places the weights by size
     return ggml_backend_buft_alloc_buffer_n_default(buft, tensors, n_tensors);
 }
 
@@ -575,6 +597,33 @@ ggml_backend_buffer_t ggml_backend_buffer_init(
     return buffer;
 }
 
+// fork: a part of a buffer as a buffer of its own, on any backend: the parent's calls and context (they reach the memory through a tensor's address) with a start and a
+// size of its own. What an open pool hands out: it never owns the memory. NULL: past the parent's end, or a backend that keeps state per buffer (reset) or cannot fill
+struct ggml_backend_buffer_part : ggml_backend_buffer { uint8_t * base = nullptr; };
+static void * part_get_base(ggml_backend_buffer_t buffer) { return static_cast<ggml_backend_buffer_part *>(buffer)->base; }
+static void part_clear(ggml_backend_buffer_t buffer, uint8_t value) {   // the parent's own clear would run from the parent's start
+    ggml_tensor t = {};
+    t.type = GGML_TYPE_I8;
+    t.buffer = buffer;
+    t.data = part_get_base(buffer);
+    t.ne[0] = (int64_t) buffer->size; t.ne[1] = t.ne[2] = t.ne[3] = 1;
+    t.nb[0] = 1; t.nb[1] = t.nb[2] = t.nb[3] = buffer->size;
+    buffer->iface.memset_tensor(buffer, &t, value, 0, buffer->size);
+}
+GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_buffer_t parent, size_t off, size_t size) {
+    if (!parent || size == 0 || off > parent->size || size > parent->size - off || parent->iface.reset || !parent->iface.memset_tensor) { return NULL; }
+    ggml_backend_buffer_part * p = new ggml_backend_buffer_part();
+    p->iface   = parent->iface;
+    p->iface.get_base = part_get_base;
+    p->iface.clear    = part_clear;
+    p->buft    = parent->buft;
+    p->context = parent->context;
+    p->size    = size;
+    p->usage   = GGML_BACKEND_BUFFER_USAGE_ANY;
+    p->base    = (uint8_t *) ggml_backend_buffer_get_base(parent) + off;
+    return p;
+}
+
 const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
 }
@@ -588,6 +637,11 @@ void ggml_backend_buffer_free(ggml_backend_buffer_t buffer) {
 
     if (buffer->size > 0 && buffer->iface.get_base != NULL && ggml_backend_buffer_is_host(buffer)) {   // fork: no copy in flight over host memory that goes away
         ggml_backend_host_touch_fork(buffer->iface.get_base(buffer), buffer->size, 1);
+    }
+    if (buffer->iface.get_base == part_get_base) {   // fork: a part of an open pool: its blocks go back, the memory is the pool's
+        if (const ggml_pool_give_t give = g_pool_give.load(std::memory_order_relaxed)) { give(buffer); }
+        delete static_cast<ggml_backend_buffer_part *>(buffer);
+        return;
     }
     if (buffer->iface.free_buffer != NULL) {
         buffer->iface.free_buffer(buffer);
@@ -2181,6 +2235,7 @@ void ggml_backend_dev_memory(ggml_backend_dev_t device, size_t * free, size_t * 
     GGML_ASSERT(device);
     device->iface.get_memory(device, free, total);
     *free -= std::min(*free, ggml_backend_sim_vram_off(device, *free));   // --moe sim-vram: what the simulated card has free
+    *free += ggml_backend_pool_left_fork(device);   // fork: the free run of the card's open pool is room for the next buffer
 }
 
 enum ggml_backend_dev_type ggml_backend_dev_type(ggml_backend_dev_t device) {

@@ -270,14 +270,16 @@ static int ggml_cuda_op_offload_min_batch() {
     return min_batch;
 }
 
+extern "C" size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev);   // ggml-backend.cpp: the free run of a pool made before the load (no header edit)
 // fork: --moe sim-vram (ggml-backend.cpp fakes the free memory): no room on the simulated card fails like a real out-of-memory, nothing is held
 static bool ggml_cuda_sim_full(int device, size_t size) {
     if (!getenv("GGML_SIM_VRAM_MB")) {
         return false;
     }
     size_t free = 0, total = 0;
-    ggml_backend_dev_memory(ggml_backend_reg_dev_get(ggml_backend_cuda_reg(), device), &free, &total);
-    return size > free;
+    ggml_backend_dev_t dev = ggml_backend_reg_dev_get(ggml_backend_cuda_reg(), device);
+    ggml_backend_dev_memory(dev, &free, &total);
+    return size > free - std::min(free, ggml_backend_pool_left_fork(dev));   // the free blocks of the card's pool are no room beside it
 }
 
 static std::shared_mutex g_kmeasure_mu;   // fork: held by the kernels' measure (ggml_cuda_kmeasure_fork); device allocations and free-memory reads wait for it
@@ -2027,6 +2029,13 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
     ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
 
     return ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, ctx, size);
+}
+
+// fork: the card has ended all work given to it, what cudaFree waits for (the neutral name ggml_backend_fork_device_wait_fork; the Vulkan backend has its own): a pool that is
+// made before the load asks before it hands a freed buffer's blocks out again (src/llama-moecache-fork.cpp, open_pool_give)
+static void ggml_backend_cuda_device_wait_fork(int device) {
+    ggml_cuda_set_device(device);
+    CUDA_CHECK(cudaDeviceSynchronize());
 }
 
 // ---- fork: the expert pool's room for CUDA's own memory ----------------------------------------------------------------------------------------------
@@ -8613,6 +8622,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_graph_place_set_fork") == 0) {   // fork: void (int on)
         return (void *)ggml_backend_cuda_graph_place_set_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_device_wait_fork") == 0) {
+        return (void *)ggml_backend_cuda_device_wait_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_room_buffer_fork") == 0) {
         return (void *)ggml_backend_cuda_room_buffer_fork;
