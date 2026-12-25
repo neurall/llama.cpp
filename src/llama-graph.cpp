@@ -5969,6 +5969,10 @@ ggml_tensor * llm_graph_context::build_attn(
     return cur;
 }
 
+// what the last block of the newest pass read: cells, of how many (tests/test-llama-archs.cpp --window-blocks; the log says it once per pass size)
+static std::atomic<int64_t> g_blk_read{0}, g_blk_of{0};
+void llama_kv_block_note_fork(int64_t read, int64_t of) { g_blk_read = read; g_blk_of = of; }
+void llama_kv_block_last_fork(int64_t * read, int64_t * of) { *read = g_blk_read.exchange(0); *of = g_blk_of.exchange(0); }
 // fork: the cells of one or two runs (llama_kv_block_runs_fork) of x along `dim` (2: K's or V's cells, 0: a mask's or an index's columns): a view, two joined
 ggml_tensor * llama_kv_runs_view_fork(ggml_context * ctx, ggml_tensor * x, int dim, const llama_kv_runs_fork & c) {
     const auto part = [&](int64_t c0, int64_t c1) {
@@ -6103,6 +6107,7 @@ static ggml_tensor * build_attn_iswa_impl(
                 const int64_t n_kv = kq_mask->ne[0];
                 swa_block = [=, &gctx](int64_t t0, int64_t nt, ggml_tensor *, llama_kv_runs_fork & c) {
                     c = llama_kv_block_runs_fork(inp->blk_run_swa, t0, nt, n_kv, (int64_t) gctx.hparams.n_swa, llama_kv_cache::n_pad_cells);
+                    if (t0 + nt >= n_q) { llama_kv_block_note_fork(c.size(), n_kv); }
                     if (c.size() < n_kv) {
                         inp->blk_used_swa = true;
                         static int64_t said = -1;   // once per cell count: the pass's last block
@@ -7005,6 +7010,7 @@ ggml_tensor * llm_graph_context::build_attn(
         c = { 0, n_kv, 0, 0 };
         if (run_cut && nt < n_tokens) {
             c = llama_kv_block_runs_fork(run, t0, nt, n_kv, is_swa && hparams.swa_type == LLAMA_SWA_TYPE_STANDARD ? (int64_t) hparams.n_swa : 0, llama_kv_cache::n_pad_cells);
+            if (is_swa && t0 + nt >= n_tokens) { llama_kv_block_note_fork(c.size(), n_kv); }
             if (c.size() < n_kv) {
                 (is_swa ? inp->run_used_swa : inp->run_used) = true;
                 static int64_t said[2] = { -1, -1 };   // once per layer kind and cell count: the pass's last block (a window layer's cut is at both ends there)

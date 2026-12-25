@@ -2365,21 +2365,17 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
     return n_fail == 0 ? 0 : 1;
 }
 
+void llama_kv_block_last_fork(int64_t * read, int64_t * of);   // llama-graph.cpp
 // fork: a long pass of a sliding-window layer attends in blocks of queries, each over the cells its window can reach (--moe swa-block, llama_kv_block_cells_fork):
 // 1100 tokens in one pass, in blocks of 64, against the same tokens in passes of 64, which attend whole. The cells a block leaves out are masked for all its
 // queries, so only the order of the float sums differs; a block that reads too few cells or a wrong part of the mask is an O(1) error. The architectures that
 // keep their window in the raw cache of DeepSeek V4 (llama_model_deepseek4::graph::build_window_attention) must say that they cut their pass
 static int test_window_blocks(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
-    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; int n_said; long long read, of; };   // read of `of` cells: the pass's last block
-    user_data_t ud { nullptr, nullptr, verbosity, 0, 0, 0 };
+    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; };
+    user_data_t ud { nullptr, nullptr, verbosity };
     llama_log_get(&ud.cb, &ud.ud);
     llama_log_set([](ggml_log_level level, const char * text, void * p) {
         user_data_t * u = (user_data_t *) p;
-        if (strstr(text, "attend in blocks of 64 queries")) {
-            u->n_said++;
-            const char * c = strstr(text, ") read ");
-            if (!c || sscanf(c, ") read %lld of %lld cells", &u->read, &u->of) != 2) { u->read = u->of = -1; }
-        }
         if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
     }, &ud);
     llama_moe_set_opt("swa-block", "64");   // read once per process: this mode runs alone
@@ -2387,12 +2383,13 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
     const uint32_t n_long = 1100;
     const std::vector<llama_token> tokens = get_tokens(n_long, 128, seed);
     int n_fail = 0, n_ok = 0;
+    std::string whole;   // the architectures whose window layers do not attend in blocks
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
         std::vector<float> l[2];   // passes of 64 tokens, one pass
         bool made = true;
-        ud.n_said = 0; ud.read = ud.of = 0;
+        int64_t read = 0, of = 0;   // the long pass's last block read `read` of `of` cells; 0 of 0: no blocks
         const bool raw = arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_ERNIE5_5;   // llama_model_n_swa says 0 for them, their window layers are there
         try {
             gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
@@ -2404,7 +2401,9 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
                 cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;   // the blocks are flash attention's
                 llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
                 if (!lctx) { made = false; break; }
+                llama_kv_block_last_fork(&read, &of);   // forget the context's reserve, whose blocks read all cells
                 l[k] = get_logits(model.get(), lctx.get(), tokens);
+                llama_kv_block_last_fork(&read, &of);
             }
         } catch (const std::exception &) {
             made = false;
@@ -2415,20 +2414,22 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
             continue;
         }
         const double e = nmse(l[0], l[1]);
-        const bool ok = std::isfinite(e) && e <= 1e-6 && (!raw || ud.n_said > 0) && (ud.n_said == 0 || ud.read < ud.of);   // the last window lies in the lowest cells
+        const bool ok = std::isfinite(e) && e <= 1e-6 && (!raw || of > 0) && (of == 0 || read < of);   // the last window lies in the lowest cells
         (ok ? n_ok : n_fail)++;
+        if (of == 0) { whole += std::string(" ") + llama_arch_name(arch); }
         if (!ok || raw || verbosity >= LOG_LEVEL_INFO) {
-            fprintf(stderr, "%s: %-16s nmse %.2e, %s, the last block reads %lld of %lld cells  %s\n", __func__, llama_arch_name(arch), e, ud.n_said ? "in blocks" : "whole", ud.read, ud.of, ok ? "ok" : "FAIL");
+            fprintf(stderr, "%s: %-16s nmse %.2e, %s, the last block reads %lld of %lld cells  %s\n", __func__, llama_arch_name(arch), e, of ? "in blocks" : "whole", (long long) read, (long long) of, ok ? "ok" : "FAIL");
         }
     }
     llama_log_set(ud.cb, ud.ud);
-    fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    fprintf(stderr, "%s: %d ok, %d failed; not in blocks:%s\n", __func__, n_ok, n_fail, whole.empty() ? " none" : whole.c_str());
     return n_fail == 0 ? 0 : 1;
 }
 
 // fork: a prompt pass cut into token ranges, one per card (--moe dense-split, the ds_plan loops of src/models): 1100 tokens in two split passes against the same
 // tokens in passes of 48, which are not split. Every architecture whose graph has ranges (llm_arch_caps_fork). Two GPUs or it tests nothing
 int64_t  llama_ds_graphs_fork();              // llama-graph.cpp
+double   llama_moe_link_gbs_fork(ggml_backend_dev_t d);   // llama-moecache-fork.cpp: measured once per process, no split without it
 uint32_t llm_arch_caps_fork(llm_arch arch);   // llama-arch.cpp
 static int test_token_ranges(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
     std::vector<ggml_backend_dev_t> gpus;
@@ -2446,10 +2447,12 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
         user_data_t * u = (user_data_t *) p;
         if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
     }, &ud);
-    // read once per process: this mode runs alone. The copies in buffers of their own (there is no pool without an expert cache), every pass from 64 tokens cut
-    for (const auto & kv : { std::make_pair("dense-split", "1"), std::make_pair("mirror-pool", "0"), std::make_pair("resident-exit", "0"),
+    // read once per process: this mode runs alone. No pipeline (it overlaps whole passes over the cards), the copies in buffers of their own (there is no pool
+    // without an expert cache), every pass from 64 tokens cut
+    for (const auto & kv : { std::make_pair("pipeline", "0"), std::make_pair("dense-split", "1"), std::make_pair("mirror-pool", "0"), std::make_pair("resident-exit", "0"),
                              std::make_pair("dense-split-min", "64"), std::make_pair("swa-block", "64") }) { llama_moe_set_opt(kv.first, kv.second); }
 
+    for (ggml_backend_dev_t d : gpus) { if (d) { llama_moe_link_gbs_fork(d); } }
     const uint32_t n_long = 1100;
     const std::vector<llama_token> tokens = get_tokens(n_long, 128, seed);
     int n_fail = 0, n_ok = 0;
@@ -2476,7 +2479,9 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             made = false;
         }
         const double e = made ? nmse(l[0], l[1]) : NAN;
-        const bool ok = std::isfinite(e) && e <= 1e-5 && n[0] == 0 && n[1] > 0;
+        // these two test models have a part the ranges do not support (a classifier head, per-layer embeddings): their passes stay whole
+        const bool none = arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_GEMMA4;
+        const bool ok = std::isfinite(e) && e <= 1e-5 && n[0] == 0 && (none || n[1] > 0);
         (ok ? n_ok : n_fail)++;
         fprintf(stderr, "%s: %-16s nmse %.2e, %lld graphs in ranges against %lld  %s\n", __func__, llama_arch_name(arch), e, (long long) n[1], (long long) n[0], ok ? "ok" : made ? "FAIL" : "FAIL: no context");
     }

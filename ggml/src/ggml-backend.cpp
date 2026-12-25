@@ -6585,10 +6585,31 @@ GGML_FORK_API void ggml_lazy_free_fork(void * p) {
     free(p);
 }
 
+// fork: the pass measurements above name backends, and a context frees its backends right after its schedulers: the ones that name this scheduler's are forgotten. Read
+// after the free they crashed the first prompt call of the next model in the process (test-llama-archs --token-ranges, 2026-12-25)
+static void ggml_backend_sched_stats_forget(ggml_backend_sched_t sched) {
+    const auto mine = [&](ggml_backend_t b) { return b != NULL && std::find(sched->backends, sched->backends + sched->n_backends, b) != sched->backends + sched->n_backends; };
+    std::lock_guard<std::mutex> lk(g_chain_mu);
+    for (int s = 0; s < 2; s++) {
+        if (std::any_of(g_card_be[s], g_card_be[s] + GGML_SCHED_CARD_MAX_BE, mine)) {
+            std::fill(g_card_be[s], g_card_be[s] + GGML_SCHED_CARD_MAX_BE, (ggml_backend_t) NULL);
+            if (g_card_done == s) { g_card_done = -1; }
+            if (g_card_live == s) { g_card_live = -1; }
+        }
+        if (std::any_of(g_chain_buf[s], g_chain_buf[s] + g_chain_n[s], [&](const struct ggml_sched_chain_stat & c) { return mine(c.backend); })) {
+            g_chain_n[s] = 0;
+            if (g_chain_done == s) { g_chain_done = -1; }
+            if (g_chain_live == s) { g_chain_live = -1; }
+        }
+    }
+    for (struct ggml_sched_pipe_pass & p : g_pipe_ring) { if (std::any_of(p.be, p.be + p.n_be, mine)) { p.n_be = 0; } }
+}
+
 void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     if (sched == NULL) {
         return;
     }
+    ggml_backend_sched_stats_forget(sched);
     // fork: the fence ledger: this scheduler's graphs end before the ledger forgets its ranges (another scheduler may place its graph there next)
     for (int b = 0; b < sched->n_backends; b++) {
         if (sched->fl_ev[b] != NULL) { ggml_backend_event_synchronize(sched->fl_ev[b]); }

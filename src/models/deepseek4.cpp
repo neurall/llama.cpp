@@ -12,6 +12,7 @@ bool         llama_window_blocks_fork();             // there too: --moe window-
 bool         llama_attn_ranges_fork();               // there too: --moe attn-ranges
 std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);
 ggml_tensor * llama_kv_runs_view_fork(ggml_context * ctx, ggml_tensor * x, int dim, const llama_kv_runs_fork & c);   // llama-graph.cpp
+void         llama_kv_block_note_fork(int64_t read, int64_t of);   // there too
 
 #include <algorithm>
 
@@ -920,6 +921,7 @@ ggml_tensor * llama_model_deepseek4::graph::build_window_attention(
     for (int64_t t0 = 0; t0 < aq.nt; t0 += b) {
         const int64_t nt = std::min(b, aq.nt - t0);
         const llama_kv_runs_fork c = cells_of(t0, nt);
+        if (t0 + nt == aq.nt) { llama_kv_block_note_fork(c.size(), n_kv); }
         const auto rows = [&](ggml_tensor * m) { return ggml_view_2d(ctx0, m, m->ne[0], nt, m->nb[1], t0*m->nb[1]); };
         ggml_tensor * out = attend(rotated(aq.make(t0, nt)), llama_kv_runs_view_fork(ctx0, raw_k, 2, llama_kv_runs_in_fork(held, c)),
                 llama_kv_runs_view_fork(ctx0, rows(m_all), 0, c), c_all ? rows(c_all) : nullptr, t0, nt);
