@@ -9927,13 +9927,15 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
 // at the lend, before its scratch plan: a call of a shape class not seen yet gets the whole tail area before anything of it is planned or runs (the plan
 // already loads kernels, llama-room-fork.h; new kernels load without failing half way, so a recurrent state is never half written); the VRAM watch gives
 // back what CUDA did not take once the class's CUDA graphs exist (poolx_room_after_call)
+// where CUDA's room starts for the next call: as asked when its shape class was seen, the whole tail area when not (llama-room-fork.h room_lo_before_plan)
+static size_t room_lo_for(const moe_cache::alias_pool & ap, bool seen) { return room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step); }
 static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, int64_t n_tokens) {
     bool any = false;
     for (auto & ap : mc->alias) { any = any || ap.room_max > 0; }
     if (!any) { return; }
     const int64_t cls = poolx_room_class(n_tokens);
     const bool seen = std::find(g_room_seen.begin(), g_room_seen.end(), cls) != g_room_seen.end();
-    for (auto & ap : mc->alias) { room_ask(ap, room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step)); }
+    for (auto & ap : mc->alias) { room_ask(ap, room_lo_for(ap, seen)); }
     if (!seen) {
         if (std::none_of(g_room_pending.begin(), g_room_pending.end(), [&](const poolx_room_lent & p) { return p.cls == cls; })) { g_room_pending.push_back({ cls, 0 }); }
         g_room_ran.push_back(cls);   // this pass counts for its own class only, after the call (llama_moe_cache_vram_watch_fork)
@@ -13971,14 +13973,15 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
         bool held = false;   // this call's give-back waits for the graphs in their warmup
         if (rap && poolx_room_graphs_lend(rap->gr_asked, rap->gr_lent)) {   // applied at the next lend, before its graph runs (room_apply)
             rap->gr_lent = true;
-            const size_t lo = room_lo_before_plan(rap->room_lo_want, false, rap->vol_lo, rap->tail_real, rap->room_max, rap->room_base, rap->room_step);
-            LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: graphs found no room for their recording and no recorded graph to take the place of: %.0f -> %.0f MiB of the "
-                    "pool's tail at the next call%s\n", ggml_backend_dev_name(d.dev), (rap->tail_real - rap->room_lo) / 1048576.0, (rap->tail_real - lo) / 1048576.0,
-                    lo < rap->room_lo_want ? "" : " (the whole area is CUDA's already: the card is short, they run unrecorded)");
-            if (lo < rap->room_lo_want) {
+            const size_t was = room_now(*rap), lo = room_lo_for(*rap, false);
+            const bool more = lo < rap->room_lo_want;
+            if (more) {
                 room_ask(*rap, lo);
                 g_room_check = true;
             }
+            LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: graphs found no room for their recording and no recorded graph to take the place of: %.0f -> %.0f MiB of the "
+                    "pool's tail at the next call%s\n", ggml_backend_dev_name(d.dev), was / 1048576.0, room_now(*rap) / 1048576.0,
+                    more ? "" : " (the whole area is CUDA's already: the card is short, they run unrecorded)");
         }
         if (rap && !g_rp_own.growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
             // pins the loader has not made yet keep their page tables' share (the warmup can run before the last reads end)
@@ -13997,7 +14000,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
                 rap->gr_held++;
                 g_room_check = true;   // the next call looks again
                 LLAMA_LOG_WARN("moe-cache: CUDA's room on %s stays %.0f MiB for one more call (%d of %d): graphs of the last call are recorded at their next run, "
-                        "free %.0f MiB\n", ggml_backend_dev_name(d.dev), (rap->tail_real - rap->room_lo) / 1048576.0, rap->gr_held, POOLX_ROOM_GRAPH_RUNS, f / 1048576.0);
+                        "free %.0f MiB\n", ggml_backend_dev_name(d.dev), room_now(*rap) / 1048576.0, rap->gr_held, POOLX_ROOM_GRAPH_RUNS, f / 1048576.0);
             } else if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
                 room_ask(*rap, lo);
                 room_shrink(g_cache, *rap);
