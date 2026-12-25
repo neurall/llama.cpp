@@ -512,6 +512,11 @@ struct moe_cache {
         // [room_lo, tail_real) are owner POOLX_ROOM with their VMM chunks unmapped (ggml_backend_fork_set_room_fork); they come back as soon as its use drops.
         size_t                tail_real = 0, vol_lo = 0, room_lo = 0, room_lo_want = 0, room_base = 0, room_step = 0;
         size_t                room_vsz = 0, room_max = 0, room_unmapped = 0, room_keep = 0, room_gran = 0;   // address space, the most CUDA can get, unmapped now, free VRAM that is not the room's
+        // recorded graphs and the room (poolx_room_graphs_hold, poolx_room_graphs_lend): the backend's counts at the last call (graph runs in their warmup,
+        // refused recordings that ask, recordings), what the call that ended last added to them, the give-backs held in a row, the area lent for an ask
+        uint64_t              gr_n[3] = { 0, 0, 0 };
+        bool                  gr_warming = false, gr_asked = false, gr_lent = false, gr_place_set = false;
+        int                   gr_held = 0;
         size_t                base_off = 0;     // where the graph being built starts: mirror_b when it splits (the copies before it), else 0
         size_t                fit_short = 0;    // bytes the last worst-case reserve's graph ran over what the pool lends (llama_moe_cache_alias_fit_fork), 0: it fit
         // KV zone (--moe kv-tail=1, fork/docs/kv-grow.md): the records of the caches on this card interleaved in one combined row per cell (kv_row bytes, record r at
@@ -9943,13 +9948,15 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
 // at the lend, before its scratch plan: a call of a shape class not seen yet gets the whole tail area before anything of it is planned or runs (the plan
 // already loads kernels, llama-room-fork.h; new kernels load without failing half way, so a recurrent state is never half written); the VRAM watch gives
 // back what CUDA did not take once the class's CUDA graphs exist (poolx_room_after_call)
+// where CUDA's room starts for the next call: as asked when its shape class was seen, the whole tail area when not (llama-room-fork.h room_lo_before_plan)
+static size_t room_lo_for(const moe_cache::alias_pool & ap, bool seen) { return room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step); }
 static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, int64_t n_tokens) {
     bool any = false;
     for (auto & ap : mc->alias) { any = any || ap.room_max > 0; }
     if (!any) { return; }
     const int64_t cls = poolx_room_class(n_tokens);
     const bool seen = std::find(g_room_seen.begin(), g_room_seen.end(), cls) != g_room_seen.end();
-    for (auto & ap : mc->alias) { room_ask(ap, room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step)); }
+    for (auto & ap : mc->alias) { room_ask(ap, room_lo_for(ap, seen)); }
     if (!seen) {
         if (std::none_of(g_room_pending.begin(), g_room_pending.end(), [&](const poolx_room_lent & p) { return p.cls == cls; })) { g_room_pending.push_back({ cls, 0 }); }
         g_room_ran.push_back(cls);   // this pass counts for its own class only, after the call (llama_moe_cache_vram_watch_fork)
@@ -13944,7 +13951,29 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
     const uint32_t k = ++n_calls;
     std::vector<int64_t> ran;   // the passes of this call whose class was not seen yet (room_lend)
     ran.swap(g_room_ran);
-    if (!prompt && (k & 31) != 0 && !g_room_check && ran.empty()) {   // a call that ran no pending shape changes no count: every 32nd as before (a prompt shape stays pending for a whole answer)
+    // recorded graphs and the room, --moe graph-room=0: off. What the call that ended now did on each card with a room (the backend counts since the start)
+    static const bool graphs_on = [] { const char * v = moe_opt("graph-room"); return !v || atoi(v) != 0; }();
+    bool graphs_ask = false;   // refused recordings ask for room: this call looks at the room, whatever its number
+    if (g_cache && graphs_on) {
+        for (auto & ap : g_cache->alias) {
+            typedef void (*counts_t)(int, uint64_t *, uint64_t *, uint64_t *);
+            const auto fn = ap.room_max > 0 ? (counts_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_graph_counts_fork") : nullptr;
+            if (!fn) { continue; }
+            if (!ap.gr_place_set) {   // --moe graph-place=0: a destroyed graph's place is not used for the next recording (ggml_cuda_graph_has_place)
+                ap.gr_place_set = true;
+                const char * v = moe_opt("graph-place");
+                if (auto set = (void (*)(int)) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_graph_place_set_fork")) { set(!v || atoi(v) != 0); }
+            }
+            uint64_t n[3] = { 0, 0, 0 };
+            fn(llama_fork_dev_index(ap.dev), &n[0], &n[1], &n[2]);
+            ap.gr_warming = n[0] != ap.gr_n[0];
+            ap.gr_asked   = n[1] != ap.gr_n[1];
+            if (n[2] != ap.gr_n[2]) { ap.gr_lent = false; }   // a graph was recorded: the next ask is a new one
+            std::copy(n, n + 3, ap.gr_n);
+            graphs_ask = graphs_ask || poolx_room_graphs_lend(ap.gr_asked, ap.gr_lent);
+        }
+    }
+    if (!prompt && (k & 31) != 0 && !g_room_check && ran.empty() && !graphs_ask) {   // a call that ran no pending shape changes no count: every 32nd as before (a prompt shape stays pending for a whole answer)
         return;
     }
     (void) poolx_room_after_call(g_room_pending, g_room_seen, ran);   // a class not seen yet gets the whole tail area again at its next lend (room_lend)
@@ -13962,6 +13991,19 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
         const int64_t outside = (int64_t) d.free_at_size - (int64_t) d.pool + (int64_t) (rap ? rap->room_unmapped : 0) - (int64_t) f;
         d.grow_max = std::max<int64_t>(d.grow_max, outside - d.u_prev);
         d.u_prev   = outside;
+        bool held = false;   // this call's give-back waits for the graphs in their warmup
+        if (rap && poolx_room_graphs_lend(rap->gr_asked, rap->gr_lent)) {   // applied at the next lend, before its graph runs (room_apply)
+            rap->gr_lent = true;
+            const size_t was = room_now(*rap), lo = room_lo_for(*rap, false);
+            const bool more = lo < rap->room_lo_want;
+            if (more) {
+                room_ask(*rap, lo);
+                g_room_check = true;
+            }
+            LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: graphs found no room for their recording and no recorded graph to take the place of: %.0f -> %.0f MiB of the "
+                    "pool's tail at the next call%s\n", ggml_backend_dev_name(d.dev), was / 1048576.0, room_now(*rap) / 1048576.0,
+                    more ? "" : " (the whole area is CUDA's already: the card is short, they run unrecorded)");
+        }
         if (rap && !g_rp_own.growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
             // pins the loader has not made yet keep their page tables' share (the warmup can run before the last reads end)
             typedef size_t (*pending_t)(void);
@@ -13974,11 +14016,17 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             // first-run growth stored per model (the VRAM watch's outside growth on calls with a shape not seen yet)
             const size_t keep = rap->room_keep + poolx_pins_vram(pend ? pend() : 0, 0) + ((size_t) 64 << 20);
             const size_t lo = poolx_room_give_back_chunks(rap->room_lo, rap->room_vsz - rap->room_unmapped, rap->tail_real, f, keep, rap->room_step, rap->room_gran);
-            if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
+            if (lo > rap->room_lo && poolx_room_graphs_hold(rap->gr_warming, rap->gr_held)) {   // the give-back would build the graphs again before their recording
+                held = true;
+                g_room_check = true;   // the next call looks again
+                LLAMA_LOG_WARN("moe-cache: CUDA's room on %s stays %.0f MiB for one more call (%d of %d): graphs of the last call are recorded at their next run, "
+                        "free %.0f MiB\n", ggml_backend_dev_name(d.dev), room_now(*rap) / 1048576.0, rap->gr_held + 1, POOLX_ROOM_GRAPH_RUNS, f / 1048576.0);
+            } else if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
                 room_ask(*rap, lo);
                 room_shrink(g_cache, *rap);
             }
         }
+        if (rap) { rap->gr_held = poolx_room_graphs_held(rap->gr_held, held); }
         // with a preheat: once its classes are seen (room_preheat_ready); without: nothing pending and a prompt class seen, as before
         const bool ready = !g_room_preheat.empty() ? room_preheat_ready(g_room_preheat, g_room_seen)
                          : g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); });
@@ -13992,7 +14040,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
                 LLAMA_LOG_WARN("moe-cache: tail area on %s waits for shape classes still pending: %s\n", ggml_backend_dev_name(d.dev), pc.c_str());
             }
         }
-        if (rap && !prompt && ready) {
+        if (rap && !prompt && ready && !held) {
             cuts.push_back({ rap, (size_t) std::max<int64_t>(0, outside), (size_t) std::max<int64_t>(0, d.grow_max) });
         }
         if (f < d.low) {
