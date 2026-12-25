@@ -709,6 +709,13 @@ static __global__ void mul_mat_vec_q(
         return;
     }
 
+    [[maybe_unused]] ewc_epi_opds<has_epi ? ncols_dst : 1> epi_opds;
+    if constexpr (has_epi) {   // fork: the threads that write a row (below) fetch its chain operands now
+        if (threadIdx.y == 0 && threadIdx.x < rows_per_cuda_block && (rows_per_cuda_block == 1 || uint32_t(row0 + threadIdx.x) < nrows_dst)) {
+            ewc_epi_load(fusion.epi, row0 + threadIdx.x, epi_opds);
+        }
+    }
+
     const uint32_t sample_x    = fastdiv(sample_dst, sample_ratio);
     const uint32_t sample_y    = sample_dst;
 
@@ -934,7 +941,7 @@ static __global__ void mul_mat_vec_q(
                     }
                 }
                 if constexpr (has_epi) {   // fork: the chain after this matvec, written in its place (per column, one channel)
-                    ewc_epi_write(fusion.epi, result, row0 + i, j);
+                    ewc_epi_write(fusion.epi, epi_opds.v[j], result, row0 + i, j);
                     continue;
                 }
                 dst[j*stride_col_dst + i] = result;

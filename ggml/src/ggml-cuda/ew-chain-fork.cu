@@ -327,6 +327,9 @@ bool ggml_cuda_ew_epi_build_fork(const ggml_cgraph * cgraph, int i, ggml_cuda_ew
     }
     for (int s = 0; s < P.n_st; ++s) {
         E.st[s].op = P.st[s].op; E.st[s].a = P.st[s].a; E.st[s].b = P.st[s].b; E.st[s].p0 = P.st[s].p0; E.st[s].p1 = P.st[s].p1;
+        const bool a_far = P.st[s].op != EWC_FILL && P.st[s].a >= 0 && P.st[s].a != s - 1;
+        const bool b_far = ewc_binary(P.st[s].op) && P.st[s].b >= 0 && P.st[s].b != s - 1;
+        if (a_far || b_far) { E.branches = 1; }
     }
     E.n_st = P.n_st;
     E.dst = P.dst;
