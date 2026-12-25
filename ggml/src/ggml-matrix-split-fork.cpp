@@ -1,0 +1,1705 @@
+// fork: matrix split of our own, see ggml-matrix-split-fork.h.
+//
+// Copied from the joint device's file (ggml-backend-meta.cpp), so that they work on a plain graph and on the cards' plain backends:
+//   msplit_state_of          how an operation's result is cut when its sources are (the rule of every operation)
+//   msplit_shape and the view and source part of msplit_card_tensor    the shape of a card's part
+//   get_i_delayed* in ggml_msplit_cut    where a sum of the cards' parts may be made later
+//   msplit_sum               the sum by copy and ADD, for cards of any make
+// Nothing here calls that file: no device, backend, buffer type or table of it is used.
+#include "ggml-matrix-split-fork.h"
+
+#include "ggml-alloc.h"
+#include "ggml-cpp.h"
+#include "ggml-impl.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+typedef struct ggml_backend_meta_split_state msplit_state;   // the public struct of ggml-backend.h
+typedef enum ggml_backend_meta_split_axis    msplit_axis;
+
+struct msplit_rules {
+    size_t             n    = 0;         // cards
+    ggml_msplit_leaf_t leaf = nullptr;   // the planner's order for a weight or a KV tensor
+    void *             ud   = nullptr;
+    std::set<const ggml_tensor *> host;  // made on the host and sent to every card: the same on all
+    std::map<std::pair<const ggml_tensor *, bool>, msplit_state> cache;   // of the graph being cut
+};
+
+// bytes spanned by all dims except skip_dim
+static size_t msplit_inner_extent(const struct ggml_tensor * tensor, int skip_dim) {
+    size_t extent = 0;
+    for (int i = 0; i < GGML_MAX_DIMS; i++) {
+        if (i != skip_dim && tensor->ne[i] > 1) {
+            extent += (size_t) (tensor->ne[i] - 1) * tensor->nb[i];
+        }
+    }
+    return extent;
+}
+
+// the view dim that holds the split axis of src, or -1
+// all other dims of src and view must stay inside one slab of that axis
+static int msplit_view_slab_dim(const struct ggml_tensor * view, const struct ggml_tensor * src, int axis) {
+    const size_t slab = src->nb[axis];
+    if (msplit_inner_extent(src, axis) >= slab) {
+        return -1;
+    }
+    for (int dim = 0; dim < GGML_MAX_DIMS; dim++) {
+        if (view->ne[dim] == src->ne[axis] && view->nb[dim] == slab) {
+            return msplit_inner_extent(view, dim) < slab ? dim : -1;
+        }
+    }
+    return -1;
+}
+
+// How a tensor of a graph is cut over the cards: a weight or a KV tensor as the planner ordered, anything else by the rule of its operation and the cuts
+// of what it is made of. assume_sync: a sum of the cards' parts counts as made (the same on every card), else as still in parts on each card.
+static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor * tensor, bool assume_sync) {
+    const size_t n_bufs = R.n;
+
+    auto split_states_equal = [&](const msplit_state & a, const msplit_state & b) -> bool {
+        if (a.axis != b.axis) {
+            return false;
+        }
+        if (a.axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+            for (size_t j = 0; j < n_bufs; j++) {
+                if ((a.ne[j] == 0) != (b.ne[j] == 0)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (size_t j = 0; j < n_bufs; j++) {
+            int64_t sum_a = 0;
+            for (size_t s = 0; s < a.n_segments; s++) {
+                sum_a += a.ne[s*n_bufs + j] * a.nr[s];
+            }
+            int64_t sum_b = 0;
+            for (size_t s = 0; s < b.n_segments; s++) {
+                sum_b += b.ne[s*n_bufs + j] * b.nr[s];
+            }
+            if (sum_a != sum_b) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto handle_generic = [&](const std::vector<msplit_state> & src_ss, bool scalar_only) -> msplit_state {
+        msplit_state ret = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+        for (size_t i = 0; i < GGML_MAX_SRC; i++) {
+            if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
+                continue;
+            }
+            // The first valid source sets the split state from the UNKNOWN default:
+            if (ret.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {
+                ret = src_ss[i];
+                continue;
+            }
+            // If after the first source there is an inconsistency, restore the UNKNOWN default and terminate the loop:
+            if (!split_states_equal(src_ss[i], ret)) {
+                ret = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+                break;
+            }
+        }
+        if (scalar_only && ret.axis >= 0 && ret.axis < GGML_MAX_DIMS) {
+            ret = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+        }
+        if (ret.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {
+            // name the op and its sources' split axes: an arch's own ops need a rule, this says which
+            GGML_LOG_ERROR("%s: no split rule for %s '%s':", __func__, ggml_op_desc(tensor), tensor->name);
+            for (size_t i = 0; i < GGML_MAX_SRC; i++) {
+                if (tensor->src[i]) { GGML_LOG_ERROR(" src%zu '%s' axis %d", i, tensor->src[i]->name, (int) src_ss[i].axis); }
+            }
+            GGML_LOG_ERROR("\n");
+        }
+        GGML_ASSERT(ret.axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
+        return ret;
+    };
+
+    // Some ops process data on a per-row bases:
+    auto handle_per_row = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        GGML_ASSERT(src_ss[0].axis != GGML_BACKEND_SPLIT_AXIS_0);
+        return src_ss[0];
+    };
+
+    // Some ops broadcast the src1 data across src0:
+    auto handle_bin_bcast = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        if (src_ss[0].axis >= 0 && src_ss[0].axis < GGML_MAX_DIMS &&
+                tensor->src[1]->ne[src_ss[0].axis] == 1 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            return src_ss[0];
+        }
+        if (src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && (src_ss[0].axis == src_ss[1].axis ||
+           (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && (src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL)))) {
+            return src_ss[0]; // GGML_OP_ADD_ID
+        }
+        GGML_ASSERT(tensor->src[2] == nullptr || src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+        return handle_generic(src_ss, /*scalar_only =*/ false);
+    };
+
+    auto handle_concat = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        const msplit_axis concat_axis = msplit_axis(ggml_get_op_params_i32(tensor, 0));
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[1].axis >= 0 && src_ss[1].axis < GGML_MAX_DIMS) {
+            GGML_ASSERT(concat_axis != src_ss[1].axis);
+            return src_ss[1];
+        }
+        if (src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[0].axis >= 0 && src_ss[0].axis < GGML_MAX_DIMS) {
+            GGML_ASSERT(concat_axis != src_ss[0].axis);
+            return src_ss[0];
+        }
+        if (src_ss[0].axis == src_ss[1].axis && src_ss[0].axis != concat_axis) {
+            return src_ss[0];
+        }
+        return handle_generic(src_ss, /*scalar_only =*/ true);
+    };
+
+    auto handle_mul_mat = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+        }
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_1 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            msplit_state ret = src_ss[0];
+            ret.axis = GGML_BACKEND_SPLIT_AXIS_0;
+            ret.nr[0] = 1;
+            ret.n_segments = 1;
+            return ret;
+        }
+        if (src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_1 && src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            return src_ss[1];
+        }
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_0) {
+            GGML_ASSERT(split_states_equal(src_ss[0], src_ss[1]));
+            return {assume_sync ? GGML_BACKEND_SPLIT_AXIS_MIRRORED : GGML_BACKEND_SPLIT_AXIS_PARTIAL, {0}, {1}, 1};
+        }
+        if (src_ss[0].axis == src_ss[1].axis && src_ss[0].axis >= GGML_BACKEND_SPLIT_AXIS_2 &&
+                src_ss[0].axis < GGML_MAX_DIMS) {
+            GGML_ASSERT(split_states_equal(src_ss[0], src_ss[1]));
+            return src_ss[0];
+        }
+        // batched matmul with the batches split across devices and a replicated activation
+        if (src_ss[0].axis >= GGML_BACKEND_SPLIT_AXIS_2 && src_ss[0].axis < GGML_MAX_DIMS &&
+                src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            return src_ss[0];
+        }
+        GGML_ABORT("unsupported mul_mat split states: node=%s src0=%s axis=%d src1=%s axis=%d",
+            tensor->name, tensor->src[0]->name, (int) src_ss[0].axis, tensor->src[1]->name, (int) src_ss[1].axis);
+        //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+    };
+
+    auto handle_reshape = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        switch (src_ss[0].axis) {
+            case GGML_BACKEND_SPLIT_AXIS_0:
+            case GGML_BACKEND_SPLIT_AXIS_1:
+            case GGML_BACKEND_SPLIT_AXIS_2:
+            case GGML_BACKEND_SPLIT_AXIS_3: {
+                int64_t base_ne_in = 1;
+                for (int dim = 0; dim <= src_ss[0].axis; dim++) {
+                    base_ne_in *= tensor->src[0]->ne[dim];
+                }
+                if (src_ss[0].n_segments == 1) {
+                    base_ne_in /= src_ss[0].nr[0];
+                    if (src_ss[0].axis == ggml_n_dims(tensor->src[0]) - 1 && src_ss[0].nr[0] == 1) {
+                        return {msplit_axis(ggml_n_dims(tensor) - 1), {0}, {1}, 1};
+                    }
+                    if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0 && tensor->ne[0] == tensor->src[0]->ne[0] &&
+                            tensor->ne[1] == 1 && src_ss[0].nr[0] == 1) {
+                        bool complete_rows = true;
+                        for (size_t j = 0; j < n_bufs; j++) {
+                            const int64_t ne = src_ss[0].ne[j];
+                            complete_rows = complete_rows && (ne == 0 || ne == tensor->src[0]->ne[0]);
+                        }
+                        if (complete_rows) {
+                            // Move a complete dim-0 split to the following singleton dimension.
+                            return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+                        }
+                    }
+                }
+                // Reshape outputs use one segment; split-state propagation merges source segments.
+                int64_t base_ne_out = 1;
+                for (int dim = 0; dim < GGML_MAX_DIMS; dim++) {
+                    base_ne_out *= tensor->ne[dim];
+                    if (base_ne_out % base_ne_in == 0) {
+                        return {msplit_axis(dim), {0}, {uint32_t(base_ne_out/base_ne_in)}, 1};
+                    }
+                    if (base_ne_out > base_ne_in) {
+                        GGML_ASSERT(src_ss[0].n_segments == 1);
+                        GGML_ASSERT(src_ss[0].nr[0]      == 1);
+                        return {msplit_axis(dim), {0}, {1}, 1};
+                    }
+                }
+                GGML_ABORT("shape mismatch for %s", ggml_op_name(tensor->op));
+            }
+            case GGML_BACKEND_SPLIT_AXIS_MIRRORED:
+            case GGML_BACKEND_SPLIT_AXIS_PARTIAL: {
+                return src_ss[0];
+            }
+            default: {
+                GGML_ABORT("fatal error");
+                //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+            }
+        }
+    };
+
+    auto handle_cpy = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        if (src_ss[0].axis >= 0 && src_ss[0].axis < GGML_MAX_DIMS) {
+            return handle_reshape(src_ss);
+        }
+        return handle_generic(src_ss, /*scalar_only =*/ false);
+    };
+
+    auto handle_view = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        const int axis = src_ss[0].axis;
+        {
+            // Keep the split axis when strides match; reshape is ambiguous across singleton dimensions.
+            bool all_strides_the_same = true;
+            for (int dim = 0; dim < GGML_MAX_DIMS; dim++) {
+                if (tensor->ne[dim] == 1 && tensor->src[0]->ne[dim] == 1) {
+                    continue;
+                }
+                if (tensor->nb[dim] != tensor->src[0]->nb[dim]) {
+                    all_strides_the_same = false;
+                    break;
+                }
+            }
+            if (all_strides_the_same) {
+                return src_ss[0];
+            }
+        }
+        if (ggml_is_contiguous(tensor) && ggml_is_contiguous(tensor->src[0])) {
+            return handle_reshape(src_ss);
+        }
+        if (!ggml_is_permuted(tensor) && !ggml_is_permuted(tensor->src[0]) && axis >= 0 && axis < GGML_MAX_DIMS-1) {
+            for (int dim = 0; dim < GGML_MAX_DIMS-1; dim++) {
+                if (tensor->nb[dim+1] == tensor->src[0]->nb[axis+1]) {
+                    return {msplit_axis(dim), {0}, {1}, 1};
+                }
+            }
+            GGML_ABORT("fatal error");
+        }
+        // permuted view: split the view dim that spans the src split axis, other dims must be inside one element of it or outside the span
+        if (ggml_is_permuted(tensor) && !ggml_is_permuted(tensor->src[0]) && axis >= 0 && axis < GGML_MAX_DIMS-1) {
+            const size_t nb_axis = tensor->src[0]->nb[axis];
+            const size_t nb_next = tensor->src[0]->nb[axis+1];
+            for (int dim = 0; dim < GGML_MAX_DIMS; dim++) {
+                if (tensor->ne[dim] == 1 || tensor->nb[dim] < nb_axis || tensor->nb[dim]*tensor->ne[dim] != nb_next) {
+                    continue;
+                }
+                bool others_ok = true;
+                for (int i = 0; i < GGML_MAX_DIMS; i++) {
+                    if (i == dim || tensor->ne[i] == 1) {
+                        continue;
+                    }
+                    others_ok = others_ok && (tensor->nb[i]*tensor->ne[i] <= tensor->nb[dim] || tensor->nb[i] % nb_next == 0);
+                }
+                if (others_ok) {
+                    return {msplit_axis(dim), {0}, {1}, 1};
+                }
+            }
+        }
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED || src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL) {
+            return src_ss[0];
+        }
+        // a view that only regroups dims inside one slab of the split axis keeps the split,
+        // the per-device strides are only rescaled above nb[axis] (e.g. the KV streams of a permuted q)
+        if (axis >= 0 && axis < GGML_MAX_DIMS && tensor->view_offs == tensor->src[0]->view_offs) {
+            const int dim = msplit_view_slab_dim(tensor, tensor->src[0], axis);
+            if (dim >= 0) {
+                msplit_state ret = src_ss[0];
+                ret.axis = msplit_axis(dim);
+                return ret;
+            }
+        }
+        GGML_ABORT("view of permuted tensor not implemented");
+        //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+    };
+
+    auto handle_permute = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        switch (src_ss[0].axis) {
+            case GGML_BACKEND_SPLIT_AXIS_0:
+            case GGML_BACKEND_SPLIT_AXIS_1:
+            case GGML_BACKEND_SPLIT_AXIS_2:
+            case GGML_BACKEND_SPLIT_AXIS_3: {
+                GGML_ASSERT(src_ss[0].n_segments == 1 || src_ss[0].nr[0] == 1);
+                return {msplit_axis(tensor->op_params[src_ss[0].axis]), {0}, {src_ss[0].nr[0]}, 1};
+            }
+            case GGML_BACKEND_SPLIT_AXIS_MIRRORED:
+            case GGML_BACKEND_SPLIT_AXIS_PARTIAL: {
+                return src_ss[0];
+            }
+            default: {
+                GGML_ABORT("fatal error");
+                //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+            }
+        }
+    };
+
+    auto handle_transpose = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        switch (src_ss[0].axis) {
+            case GGML_BACKEND_SPLIT_AXIS_0:
+            case GGML_BACKEND_SPLIT_AXIS_1: {
+                GGML_ASSERT(src_ss[0].n_segments == 1 || src_ss[0].nr[0] == 1);
+                return {msplit_axis(int(src_ss[0].axis) ^ 1), {0}, {src_ss[0].nr[0]}, 1};
+            }
+            case GGML_BACKEND_SPLIT_AXIS_2:
+            case GGML_BACKEND_SPLIT_AXIS_3:
+            case GGML_BACKEND_SPLIT_AXIS_MIRRORED:
+            case GGML_BACKEND_SPLIT_AXIS_PARTIAL: {
+                return src_ss[0];
+            }
+            default: {
+                GGML_ABORT("fatal error");
+                //return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+            }
+        }
+    };
+
+    auto handle_get_rows = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            return src_ss[0];
+        }
+        return handle_generic(src_ss, /*scalar_only =*/ true);
+    };
+
+    auto handle_set_rows = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        GGML_ASSERT(src_ss[0].axis != GGML_BACKEND_SPLIT_AXIS_1);
+        GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+        GGML_ASSERT(split_states_equal(src_ss[0], src_ss[2]));
+        return src_ss[0];
+    };
+
+    auto handle_rope = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+        return src_ss[0];
+    };
+
+    auto handle_pad = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        if (src_ss[0].axis >= 0 && src_ss[0].axis < GGML_MAX_DIMS) {
+            GGML_ASSERT(tensor->op_params[2*src_ss[0].axis + 0] == 0);
+            GGML_ASSERT(tensor->op_params[2*src_ss[0].axis + 1] == 0);
+        }
+        return src_ss[0];
+    };
+
+    auto handle_flash_attn_ext = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        GGML_ASSERT(tensor->src[3] == nullptr || src_ss[3].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+        // every device reads its K/V heads through the full row lists
+        GGML_ASSERT(tensor->src[5] == nullptr || src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+            GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+            GGML_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+            return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+        }
+
+        GGML_ASSERT(src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_2);
+        const bool kv_split = src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_2 &&
+                src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_2;
+        const bool kv_mirrored = src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED &&
+                src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED;
+        GGML_ASSERT(kv_split || kv_mirrored);
+        GGML_ASSERT(tensor->src[4] == nullptr || src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_0);
+        return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+    };
+
+    auto handle_lightning_indexer = [&](
+            const std::vector<msplit_state> & src_ss) -> msplit_state {
+        for (size_t i = 0; i < (tensor->src[4] ? 5u : 4u); i++) {
+            GGML_ASSERT(src_ss[i].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+        }
+        return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+    };
+
+    auto handle_ssm_conv = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        if (src_ss[0].axis == src_ss[1].axis) {
+            if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0) {
+                return {GGML_BACKEND_SPLIT_AXIS_1, {0}, {1}, 1};
+            }
+            if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_1) {
+                return {GGML_BACKEND_SPLIT_AXIS_0, {0}, {1}, 1};
+            }
+        }
+        return handle_generic(src_ss, /*scalar_only =*/ false);
+    };
+
+    auto handle_gated_delta_net = [&](const std::vector<msplit_state> & src_ss) -> msplit_state {
+        // replay (src 6..9): the pending k, v and gates/betas are split by heads like k, v and g, n_rep is per seq
+        const bool replay = tensor->src[6] != nullptr;
+        if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED &&
+                src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[3].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED &&
+                src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            for (int i = 6; replay && i < 10; i++) {
+                GGML_ASSERT(src_ss[i].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+            }
+            return src_ss[0];
+        }
+        if (replay) {
+            GGML_ASSERT(src_ss[6].axis == GGML_BACKEND_SPLIT_AXIS_1);
+            GGML_ASSERT(src_ss[7].axis == GGML_BACKEND_SPLIT_AXIS_1);
+            GGML_ASSERT(src_ss[8].axis == GGML_BACKEND_SPLIT_AXIS_1);
+            GGML_ASSERT(src_ss[9].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED);
+        }
+        GGML_ASSERT(src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_1);
+        GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_1);
+        GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_1);
+        GGML_ASSERT(src_ss[3].axis == GGML_BACKEND_SPLIT_AXIS_1);
+        GGML_ASSERT(src_ss[4].axis == GGML_BACKEND_SPLIT_AXIS_1);
+        // state shape is [S_v, S_v, H_v, n_seqs] (s0 only); the heads dim is its own axis 2,
+        // so a head-aligned split on the input cache lands on axis 2 here.
+        GGML_ASSERT(src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_2 || src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_1 || src_ss[5].axis == GGML_BACKEND_SPLIT_AXIS_0);
+        return {GGML_BACKEND_SPLIT_AXIS_0, {0}, {1}, 1};
+    };
+
+    auto calculate_split_state = [&]() -> msplit_state {
+        if (ggml_nelements(tensor) == 0) {
+            return {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+        }
+        if (R.host.count(tensor) != 0) {   // made on the host and sent to every card
+            return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+        }
+        if (tensor->op == GGML_OP_NONE && tensor->view_src == nullptr && tensor->buffer != nullptr && (tensor->flags & GGML_TENSOR_FLAG_INPUT) == 0) {
+            msplit_state ret = R.leaf(tensor, R.ud);
+            if (ret.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {   // the planner does not cut it
+                return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+            }
+            if (ret.axis >= 0 && ret.axis < GGML_MAX_DIMS) {
+                const int64_t granularity = ret.axis == GGML_BACKEND_SPLIT_AXIS_0 ? ggml_blck_size(tensor->type) : 1;
+                int64_t ne_sum = 0;
+                int64_t ne_dev[GGML_BACKEND_META_MAX_DEVICES] = {0};
+                for (size_t s = 0; s < ret.n_segments; s++) {
+                    for (size_t j = 0; j < n_bufs; j++) {
+                        GGML_ASSERT(ret.ne[s*n_bufs + j] % granularity == 0);
+                        const int64_t ne_sj = ret.ne[s*n_bufs + j] * ret.nr[s];
+                        ne_sum += ne_sj;
+                        ne_dev[j] += ne_sj;
+                    }
+                }
+                GGML_ASSERT(ne_sum == tensor->ne[ret.axis]);
+                // override split state with NONE if all data is on the same device:
+                if (n_bufs > 1) {
+                    size_t n_active_devs = 0;
+                    size_t j_single = 0;
+                    for (size_t j = 0; j < n_bufs; j++) {
+                        if (ne_dev[j] > 0) {
+                            n_active_devs++;
+                            j_single = j;
+                        }
+                    }
+                    if (n_active_devs == 1) {
+                        ret.axis = GGML_BACKEND_SPLIT_AXIS_NONE;
+                        memset(ret.ne, 0, sizeof(ret.ne));
+                        ret.ne[j_single] = 1;
+                        ret.nr[0] = 1;
+                        ret.n_segments = 1;
+                    }
+                }
+            } else if (ret.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED || ret.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || ret.axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+                GGML_ASSERT(ret.n_segments == 1);
+                GGML_ASSERT(ret.nr[0] == 1);
+            }
+            return ret;
+        }
+
+        std::vector<msplit_state> src_ss(GGML_MAX_SRC, {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1});
+        for (size_t i = 0; i < GGML_MAX_SRC; i++) {
+            if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
+                continue;
+            }
+            src_ss[i] = msplit_state_of(R, tensor->src[i], /*assume_sync =*/ true);
+            GGML_ASSERT(src_ss[i].axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
+        }
+
+        bool has_none_axis = false;
+        bool all_axes_none_or_mirrored = true;
+        msplit_state single_dev_ss = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+        for (size_t i = 0; i < GGML_MAX_SRC; i++) {
+            if (tensor->src[i] == nullptr || tensor->src[i] == tensor) {
+                continue;
+            }
+            if (src_ss[i].axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+                if (!has_none_axis) {
+                    single_dev_ss = src_ss[i];
+                    has_none_axis = true;
+                } else if (!split_states_equal(src_ss[i], single_dev_ss)) {
+                    all_axes_none_or_mirrored = false;
+                    break;
+                }
+            } else if (src_ss[i].axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+                all_axes_none_or_mirrored = false;
+                break;
+            }
+        }
+        if (has_none_axis) {
+            // if at least one NONE, then all other sources must be NONE with same dev or MIRRORED:
+            GGML_ASSERT(all_axes_none_or_mirrored);
+            if (tensor->op == GGML_OP_MUL_MAT || tensor->op == GGML_OP_MUL_MAT_ID) {
+                // the synchronization pattern is to sync and restore MIRRORED after 2 matrix multiplications,
+                //   therefore if src1 is already NONE, then we should transition back to PARTIAL/MIRRORED
+                if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_NONE && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+                    return {assume_sync ? GGML_BACKEND_SPLIT_AXIS_MIRRORED : GGML_BACKEND_SPLIT_AXIS_PARTIAL, {0}, {1}, 1};
+                }
+            } else if (tensor->op == GGML_OP_CPY) {
+                GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_NONE);
+            } else if (tensor->op == GGML_OP_SET_ROWS) {
+                GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_NONE);
+            } else if (tensor->op == GGML_OP_SET || tensor->op == GGML_OP_ACC) {
+                GGML_ASSERT(src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_NONE);
+            }
+            return single_dev_ss;
+        }
+
+        msplit_state split_state;
+        switch (tensor->op) {
+            case GGML_OP_NONE: {
+                if (tensor->view_src != nullptr) {
+                    // full-tensor view created with ggml_view_tensor, transparent for the split state
+                    split_state = msplit_state_of(R, tensor->view_src, assume_sync);
+                } else {
+                    split_state = {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+                }
+            } break;
+            case GGML_OP_DUP: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_ADD:
+            case GGML_OP_ADD_ID: {
+                split_state = handle_bin_bcast(src_ss);
+            } break;
+            case GGML_OP_ACC: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_SUB:
+            case GGML_OP_MUL:
+            case GGML_OP_DIV: {
+                split_state = handle_bin_bcast(src_ss);
+            } break;
+            case GGML_OP_SQR:
+            case GGML_OP_SQRT:
+            case GGML_OP_LOG:
+            case GGML_OP_SIN:
+            case GGML_OP_COS: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_SUM: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_SUM_ROWS:
+            case GGML_OP_CUMSUM:
+            case GGML_OP_MEAN:
+            case GGML_OP_ARGMAX:
+            case GGML_OP_COUNT_EQUAL: {
+                split_state = handle_per_row(src_ss);
+            } break;
+            case GGML_OP_REPEAT:
+            case GGML_OP_REPEAT_BACK: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_CONCAT: {
+                split_state = handle_concat(src_ss);
+            } break;
+            case GGML_OP_SILU_BACK:
+            case GGML_OP_SIGMOID_BACK: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_NORM:
+            case GGML_OP_RMS_NORM:
+            case GGML_OP_RMS_NORM_BACK:
+            case GGML_OP_GROUP_NORM:
+            case GGML_OP_L2_NORM: {
+                split_state = handle_per_row(src_ss);
+            } break;
+            case GGML_OP_MUL_MAT:
+            case GGML_OP_MUL_MAT_ID: {
+                split_state = handle_mul_mat(src_ss);
+            } break;
+            case GGML_OP_OUT_PROD: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_SCALE: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_SET: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_CPY: {
+                split_state = handle_cpy(src_ss);
+            } break;
+            case GGML_OP_CONT:
+            case GGML_OP_RESHAPE: {
+                split_state = handle_reshape(src_ss);
+            } break;
+            case GGML_OP_VIEW: {
+                split_state = handle_view(src_ss);
+            } break;
+            case GGML_OP_PERMUTE: {
+                split_state = handle_permute(src_ss);
+            } break;
+            case GGML_OP_TRANSPOSE: {
+                split_state = handle_transpose(src_ss);
+            } break;
+            case GGML_OP_GET_ROWS: {
+                split_state = handle_get_rows(src_ss);
+            } break;
+            case GGML_OP_GET_ROWS_BACK: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_SET_ROWS: {
+                split_state = handle_set_rows(src_ss);
+            } break;
+            case GGML_OP_DIAG: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_SOFT_MAX:
+            case GGML_OP_SOFT_MAX_BACK: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_ROPE: {
+                split_state = handle_rope(src_ss);
+            } break;
+            case GGML_OP_ROPE_BACK: {
+                split_state = handle_rope(src_ss);
+            } break;
+            case GGML_OP_CLAMP: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_CONV_TRANSPOSE_1D:
+            case GGML_OP_IM2COL:
+            case GGML_OP_IM2COL_BACK:
+            case GGML_OP_IM2COL_3D:
+            case GGML_OP_CONV_2D:
+            case GGML_OP_CONV_3D:
+            case GGML_OP_CONV_2D_DW:
+            case GGML_OP_CONV_TRANSPOSE_2D:
+            case GGML_OP_POOL_1D:
+            case GGML_OP_POOL_2D:
+            case GGML_OP_POOL_2D_BACK:
+            case GGML_OP_UPSCALE: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_PAD: {
+                split_state = handle_pad(src_ss);
+            } break;
+            case GGML_OP_PAD_REFLECT_1D:
+            case GGML_OP_ROLL: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_ARANGE: {
+                // no sources, every device computes the full range
+                split_state = {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
+            } break;
+            case GGML_OP_TIMESTEP_EMBEDDING: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_ARGSORT:
+            case GGML_OP_TOP_K: {
+                split_state = handle_per_row(src_ss);
+            } break;
+            case GGML_OP_LEAKY_RELU: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_TRI: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_FILL: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_FLASH_ATTN_EXT: {
+                split_state = handle_flash_attn_ext(src_ss);
+            } break;
+            case GGML_OP_FLASH_ATTN_BACK: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_SSM_CONV: {
+                split_state = handle_ssm_conv(src_ss);
+            } break;
+            case GGML_OP_SSM_SCAN:
+            case GGML_OP_WIN_PART:
+            case GGML_OP_WIN_UNPART:
+            case GGML_OP_GET_REL_POS:
+            case GGML_OP_ADD_REL_POS:
+            case GGML_OP_RWKV_WKV6:
+            case GGML_OP_GATED_LINEAR_ATTN:
+            case GGML_OP_RWKV_WKV7:
+            case GGML_OP_SOLVE_TRI: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_GATED_DELTA_NET: {
+                split_state = handle_gated_delta_net(src_ss);
+            } break;
+            case GGML_OP_LIGHTNING_INDEXER: {
+                split_state = handle_lightning_indexer(src_ss);
+            } break;
+            case GGML_OP_DSV4_HC_COMB:
+            case GGML_OP_DSV4_HC_PRE:
+            case GGML_OP_DSV4_HC_POST:
+            case GGML_OP_TOP_K_MASK: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_UNARY: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            case GGML_OP_MAP_CUSTOM1:
+            case GGML_OP_MAP_CUSTOM2:
+            case GGML_OP_MAP_CUSTOM3:
+            case GGML_OP_CUSTOM: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ true);
+            } break;
+            case GGML_OP_CROSS_ENTROPY_LOSS:
+            case GGML_OP_CROSS_ENTROPY_LOSS_BACK: {
+                split_state = handle_per_row(src_ss);
+            } break;
+            case GGML_OP_OPT_STEP_ADAMW:
+            case GGML_OP_OPT_STEP_SGD:
+            case GGML_OP_REL_BIAS_MASK:   // fork (Inkling 2): the mask follows its sources (mirrored with the attention, split with the heads)
+            case GGML_OP_GLU: {
+                split_state = handle_generic(src_ss, /*scalar_only =*/ false);
+            } break;
+            default: {
+                GGML_ABORT("ggml op not implemented: %s", ggml_op_name(tensor->op));
+                split_state = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+            } break;
+        }
+        if (split_state.axis >= 0 && split_state.axis < GGML_MAX_DIMS) {
+            bool first_src_split_by_axis = true;
+
+            for (size_t i = 0; i < GGML_MAX_SRC; i++) {
+                if (tensor->src[i] == nullptr || src_ss[i].axis < 0 || src_ss[i].axis >= GGML_MAX_DIMS) {
+                    continue;
+                }
+                if (first_src_split_by_axis) {
+                    for (size_t j = 0; j < n_bufs; j++) {
+                        // Take over ratio from src:
+                        for (size_t s = 0; s < src_ss[i].n_segments; s++) {
+                            split_state.ne[s*n_bufs + j] = 0;
+                        }
+                        for (size_t s = 0; s < src_ss[i].n_segments; s++) {
+                            split_state.ne[j] += src_ss[i].ne[s*n_bufs + j] * src_ss[i].nr[s];
+                        }
+                        split_state.ne[j] *= tensor->ne[split_state.axis];
+                        if (split_state.ne[j] != 0 || tensor->src[i]->ne[src_ss[i].axis] != 0) {
+                            const int64_t div = tensor->src[i]->ne[src_ss[i].axis] * split_state.nr[0];
+                            GGML_ASSERT(split_state.ne[j] % div == 0);
+                            split_state.ne[j] /= div;
+                        }
+                    }
+                } else {
+                    GGML_ASSERT(split_state.n_segments == 1);
+                    for (size_t j = 0; j < n_bufs; j++) {
+                        // Assert that ratio is consistent:
+                        int64_t sum = 0;
+                        for (size_t s = 0; s < src_ss[i].n_segments; s++) {
+                            sum += src_ss[i].ne[s*n_bufs + j] * src_ss[i].nr[s];
+                        }
+                        GGML_ASSERT(split_state.ne[j]*split_state.nr[0] * tensor->src[i]->ne[src_ss[i].axis]
+                                                                 == sum * tensor->ne[split_state.axis]);
+                    }
+                }
+                first_src_split_by_axis = false;
+            }
+            GGML_ASSERT(!first_src_split_by_axis);
+        }
+        return split_state;
+    };
+
+    const std::pair<const ggml_tensor *, bool> key = std::make_pair(tensor, assume_sync);
+    auto it = R.cache.find(key);
+    if (it == R.cache.end()) {
+        it = R.cache.emplace(key, calculate_split_state()).first;
+    }
+    msplit_state ret = it->second;
+#ifndef NDEBUG
+    if (ret.axis >= 0 && ret.axis < GGML_MAX_DIMS) {
+        int64_t ne_ret = 0;
+        for (size_t s = 0; s < ret.n_segments; s++) {
+            for (size_t j = 0; j < n_bufs; j++) {
+                ne_ret += ret.ne[s*n_bufs + j] * ret.nr[s];
+            }
+        }
+        assert(ne_ret == tensor->ne[int(ret.axis)]);
+    }
+#endif // NDEBUG
+    return ret;
+}
+
+// ---- the cut of a graph, its run and the sums ----
+
+struct ggml_msplit {
+    size_t                      n = 0;
+    std::vector<ggml_backend_t> cards;
+    ggml_backend_t              host = nullptr;
+    msplit_rules                R;
+    ggml_msplit_part_t          part = nullptr;
+
+    // the sum the cards' own backend offers for them (CUDA: two cards meet in mapped pinned memory, inside the kernel); none: msplit_sum
+    void *                               comm_ctx  = nullptr;
+    ggml_backend_comm_allreduce_tensor_t comm_sum  = nullptr;
+    ggml_backend_comm_free_t             comm_free = nullptr;
+
+    // of the graph cut last
+    ggml_cgraph *                                             gf = nullptr;
+    std::vector<ggml_context_ptr>                             tctx;       // per card: its tensors
+    size_t                                                    tctx_cap = 0;
+    ggml_context_ptr                                          gctx;       // the cards' graphs and what the sums need
+    std::vector<std::map<const ggml_tensor *, ggml_tensor *>> of;         // per card: a tensor of gf, its tensor on the card
+    std::vector<std::vector<ggml_tensor *>>                   leafs;      // per card: its tensors that no node of its graph makes
+    std::vector<ggml_gallocr_ptr>                             ga;         // per card: the memory of its nodes
+    std::vector<std::vector<ggml_cgraph *>>                   piece;      // per card, per piece
+    std::vector<int>                                          last;       // per sum: the node of gf whose parts are summed; a piece ends there
+    std::vector<const ggml_tensor *>                          up;         // sent from the host to every card at each run
+    std::vector<const ggml_tensor *>                          out;        // gathered to the host at the end of a run
+    ggml_cgraph *                                             hgraph = nullptr;   // what the host makes
+    ggml_backend_buffer_ptr                                   hbuf;       // host memory: inputs, the host's nodes, the results
+    // msplit_sum
+    size_t                                                    n_steps = 0, tmp_size = 0;
+    std::vector<std::vector<ggml_backend_buffer_ptr>>         tmp;        // per card, per step of a sum: where another card's part lands
+    std::vector<ggml_tensor *>                                aux_t;
+    std::vector<ggml_cgraph *>                                aux_g;
+    size_t                                                    i_aux_t = 0, i_aux_g = 0;
+};
+
+// the shape of card j's part of a tensor cut as st says
+static void msplit_shape(const ggml_tensor * tensor, const msplit_state & st, size_t n, size_t j, int64_t * ne, size_t * nb) {
+    for (int k = 0; k < GGML_MAX_DIMS; k++) {
+        ne[k] = tensor->ne[k];
+        nb[k] = tensor->nb[k];
+    }
+    const int d = st.axis;
+    if (d >= 0 && d < GGML_MAX_DIMS) {
+        ne[d] = 0;
+        for (size_t s = 0; s < st.n_segments; s++) {
+            ne[d] += st.ne[s*n + j] * st.nr[s];
+        }
+        for (int i = 0; i < GGML_MAX_DIMS; i++) {
+            if (tensor->nb[i] > tensor->nb[d]) {
+                nb[i] = tensor->nb[i] * ne[d]/tensor->ne[d];
+            }
+        }
+    } else if (d == GGML_BACKEND_SPLIT_AXIS_NONE && st.ne[j] == 0) {
+        for (int i = 0; i < GGML_MAX_DIMS; i++) {
+            ne[i] = 0;
+            nb[i] = 0;
+        }
+    }
+}
+
+struct ggml_tensor * ggml_msplit_part_shape(struct ggml_context * ctx, const struct ggml_tensor * t, const ggml_msplit_state * st, size_t n_cards, size_t j) {
+    int64_t ne[GGML_MAX_DIMS];
+    size_t  nb[GGML_MAX_DIMS];
+    msplit_shape(t, *st, n_cards, j, ne, nb);
+    ggml_tensor * p = ggml_new_tensor(ctx, t->type, GGML_MAX_DIMS, ne);
+    for (int i = 0; i < GGML_MAX_DIMS; i++) {
+        p->nb[i] = nb[i];
+    }
+    ggml_set_name(p, t->name);
+    return p;
+}
+
+// the tensor of card j that stands for a tensor of the graph: a weight's or a KV tensor's part, an input's copy, or a node of the card's own graph
+static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * tensor, size_t j) {
+    auto & of = m.of[j];
+    const auto found = of.find(tensor);
+    if (found != of.end()) {
+        return found->second;
+    }
+    const bool leaf      = tensor->op == GGML_OP_NONE && tensor->view_src == nullptr;
+    const bool host_made = m.R.host.count(tensor) != 0;
+    if (leaf && tensor->buffer != nullptr && (tensor->flags & GGML_TENSOR_FLAG_INPUT) == 0 && m.part != nullptr) {
+        if (ggml_tensor * p = m.part(tensor, j, m.R.ud)) {
+            of[tensor] = p;
+            m.leafs[j].push_back(p);
+            return p;
+        }
+    }
+
+    const msplit_state st = msplit_state_of(m.R, tensor, /*assume_sync =*/ true);
+    GGML_ASSERT(ggml_nelements(tensor) == 0 || st.axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN);
+    GGML_ASSERT(st.n_segments <= 16);
+    const int d = st.axis;
+    int64_t ne[GGML_MAX_DIMS];
+    size_t  nb[GGML_MAX_DIMS];
+    msplit_shape(tensor, st, m.n, j, ne, nb);
+
+    ggml_tensor * t = ggml_new_tensor(m.tctx[j].get(), tensor->type, GGML_MAX_DIMS, ne);
+    for (int i = 0; i < GGML_MAX_DIMS; i++) {
+        t->nb[i] = nb[i];
+    }
+    t->flags = tensor->flags;
+    memcpy(t->op_params, tensor->op_params, sizeof(tensor->op_params));
+    ggml_set_name(t, tensor->name);
+    of[tensor] = t;
+
+    if (leaf || host_made) {   // its values come from the host at each run
+        if (d != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            GGML_ABORT("matrix split: '%s' is cut over the cards but no card holds a part of it", tensor->name);
+        }
+        t->op    = GGML_OP_NONE;
+        t->flags = (t->flags | GGML_TENSOR_FLAG_INPUT) & ~(GGML_TENSOR_FLAG_COMPUTE | GGML_TENSOR_FLAG_OUTPUT);
+        m.leafs[j].push_back(t);
+        if (j == 0) {
+            m.up.push_back(tensor);
+        }
+        return t;
+    }
+
+    t->op = tensor->op;
+    if (tensor->view_src != nullptr) {
+        t->view_src  = msplit_card_tensor(m, tensor->view_src, j);
+        t->view_offs = tensor->view_offs;
+        if (t->view_offs > 0 && d >= 0 && d < GGML_MAX_DIMS) {
+            GGML_ASSERT(tensor->ne[d] != 0);
+            const int d_src = msplit_state_of(m.R, tensor->view_src, /*assume_sync =*/ true).axis;
+            GGML_ASSERT(d_src >= 0 && d_src < GGML_MAX_DIMS);
+
+            // The offset can be internal to the data split, in those cases the view offset should not be scaled.
+            // If however, the offset is larger than the data split then it needs to be scaled proportionally.
+            bool split_internal_offset = t->view_offs <= tensor->view_src->nb[d_src];
+            for (int i = 0; i < GGML_MAX_DIMS; i++) {
+                const size_t dim_size = tensor->ne[i] * tensor->nb[i];
+                if (tensor->view_offs <= dim_size && dim_size < tensor->nb[d]) {
+                    split_internal_offset = true;
+                    break;
+                }
+            }
+            if (!split_internal_offset) {
+                t->view_offs = t->view_offs * ne[d]/tensor->ne[d];
+            }
+        }
+    }
+    for (int i = 0; i < GGML_MAX_SRC; i++) {
+        if (tensor->src[i] != nullptr) {
+            t->src[i] = tensor->src[i] == tensor ? t : msplit_card_tensor(m, tensor->src[i], j);
+        }
+    }
+
+    // nothing to compute where the card holds nothing of the tensor, or nothing of one it is made of
+    if (st.axis == GGML_BACKEND_SPLIT_AXIS_NONE && st.ne[j] == 0) {
+        t->flags &= ~GGML_TENSOR_FLAG_COMPUTE;
+    }
+    for (int i = 0; i < GGML_MAX_SRC; i++) {
+        if (tensor->src[i] == nullptr) {
+            continue;
+        }
+        const msplit_state ss = msplit_state_of(m.R, tensor->src[i], /*assume_sync =*/ true);
+        if (ss.axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+            if (ss.ne[j] == 0) {
+                t->flags &= ~GGML_TENSOR_FLAG_COMPUTE;
+            }
+            continue;
+        }
+        if (ss.axis < 0 || ss.axis >= GGML_MAX_DIMS) {
+            continue;
+        }
+        int64_t ne_sum = 0;
+        for (size_t s = 0; s < ss.n_segments; s++) {
+            ne_sum += ss.ne[s*m.n + j] * ss.nr[s];
+        }
+        if (ne_sum == 0) {
+            t->flags &= ~GGML_TENSOR_FLAG_COMPUTE;
+        }
+    }
+    return t;
+}
+
+struct ggml_msplit * ggml_msplit_new(ggml_backend_t * cards, size_t n_cards, ggml_backend_t host, ggml_msplit_leaf_t leaf, ggml_msplit_part_t part, void * ud) {
+    GGML_ASSERT(n_cards >= 1 && n_cards <= GGML_BACKEND_META_MAX_DEVICES && host != nullptr && leaf != nullptr);
+    ggml_msplit * m = new ggml_msplit;
+    m->n = n_cards;
+    m->cards.assign(cards, cards + n_cards);
+    m->host    = host;
+    m->R.n     = n_cards;
+    m->R.leaf  = leaf;
+    m->R.ud    = ud;
+    m->part    = part;
+    m->n_steps = (size_t) std::ceil(std::log2((double) n_cards));
+    m->tctx.resize(n_cards);
+    m->of.resize(n_cards);
+    m->leafs.resize(n_cards);
+    m->piece.resize(n_cards);
+    m->tmp.resize(n_cards);
+    for (size_t j = 0; j < n_cards; j++) {
+        m->ga.emplace_back(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[j])));
+        m->tmp[j].resize(m->n_steps);
+    }
+    if (n_cards > 1) {   // the cards' own sum: only where all cards are one backend's and it has one for them
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cards[0]));
+        bool one = reg != nullptr;
+        for (size_t j = 1; j < n_cards; j++) {
+            one = one && ggml_backend_dev_backend_reg(ggml_backend_get_device(cards[j])) == reg;
+        }
+        ggml_backend_comm_init_t init = one ? (ggml_backend_comm_init_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init") : nullptr;
+        if (init != nullptr) {
+            m->comm_ctx = init(m->cards.data(), n_cards);
+        }
+        if (m->comm_ctx != nullptr) {
+            m->comm_sum  = (ggml_backend_comm_allreduce_tensor_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_allreduce_tensor");
+            m->comm_free = (ggml_backend_comm_free_t)             ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_free");
+            GGML_ASSERT(m->comm_sum != nullptr && m->comm_free != nullptr);
+        }
+    }
+    return m;
+}
+
+void ggml_msplit_free(struct ggml_msplit * m) {
+    if (m == nullptr) {
+        return;
+    }
+    if (m->comm_ctx != nullptr) {
+        m->comm_free(m->comm_ctx);
+    }
+    delete m;
+}
+
+int ggml_msplit_n_pieces(const struct ggml_msplit * m) { return m->gf ? (int) m->last.size() + 1 : 0; }
+int ggml_msplit_n_sums(const struct ggml_msplit * m)   { return m->gf ? (int) m->last.size() : 0; }
+
+bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
+    ggml_msplit & m = *mp;
+    GGML_ASSERT(gf->grads == nullptr);
+    ggml_cgraph * cgraph     = gf;     // the copied rules below name them so
+    const size_t  n_backends = m.n;
+    m.gf = nullptr;
+    m.R.cache.clear();
+    m.R.host.clear();
+    m.up.clear();
+    m.out.clear();
+    m.last.clear();
+
+    // 1. What the host makes: a node that reads a weight lying in RAM (a token table), and beside it nothing but inputs and other such nodes. Its result
+    //    goes to every card. A node that only reads what the host made runs on the cards.
+    std::vector<char>          on_host(gf->n_nodes, 0);
+    std::vector<ggml_tensor *> host_nodes;
+    {
+        const auto input = [](const ggml_tensor * t) {
+            return t->op == GGML_OP_NONE && t->view_src == nullptr && ((t->flags & GGML_TENSOR_FLAG_INPUT) != 0 || t->buffer == nullptr);
+        };
+        const auto ram_weight = [&](const ggml_tensor * t) {
+            return t->op == GGML_OP_NONE && t->view_src == nullptr && !input(t) && ggml_backend_buffer_is_host(t->buffer) &&
+                   (m.part == nullptr || m.part(t, 0, m.R.ud) == nullptr);
+        };
+        for (int i = 0; i < gf->n_nodes; i++) {
+            ggml_tensor * node = gf->nodes[i];
+            bool any = false, all = true;
+            const auto see = [&](const ggml_tensor * s) {
+                if (ram_weight(s)) {
+                    any = true;
+                } else if (!input(s) && m.R.host.count(s) == 0) {
+                    all = false;
+                }
+            };
+            for (int s = 0; s < GGML_MAX_SRC; s++) {
+                if (node->src[s] != nullptr) {
+                    see(node->src[s]);
+                }
+            }
+            if (node->view_src != nullptr) {
+                see(node->view_src);
+            }
+            if (any && all) {
+                m.R.host.insert(node);
+                host_nodes.push_back(node);
+                on_host[i] = 1;
+            }
+        }
+    }
+
+    // 2. Every card's tensors, node for node.
+    const size_t cap = (size_t) gf->n_nodes + (size_t) gf->n_leafs + 256;
+    for (size_t j = 0; j < m.n; j++) {
+        if (cap > m.tctx_cap) {
+            const ggml_init_params ip = { cap * ggml_tensor_overhead(), nullptr, true };
+            m.tctx[j].reset(ggml_init(ip));
+        } else {
+            ggml_reset(m.tctx[j].get());
+        }
+    }
+    m.tctx_cap = std::max(m.tctx_cap, cap);
+    std::vector<std::vector<ggml_tensor *>> nodes(m.n, std::vector<ggml_tensor *>(gf->n_nodes, nullptr));
+    for (size_t j = 0; j < m.n; j++) {
+        m.of[j].clear();
+        m.leafs[j].clear();
+        for (int i = 0; i < gf->n_nodes; i++) {
+            if (!on_host[i]) {
+                nodes[j][i] = msplit_card_tensor(m, gf->nodes[i], j);
+            }
+        }
+    }
+
+    // 3. The pieces. A piece ends at a node whose value is the sum of the cards' parts; where the rules below allow it, the sum is made later.
+    // For MoE models it may make sense to delay the AllReduce in order to reduce I/O:
+    auto get_i_delayed_branch = [&](const int i) -> int {
+        int id = i; // i_delayed
+        int idr = i; // i_delayed return, last safe return value
+
+        ggml_tensor * node = cgraph->nodes[id];
+        int32_t n_used = ggml_node_get_use_count(cgraph, id);
+
+        // Skip MIRRORED nodes that don't consume node
+        auto skip_unrelated = [&]() {
+            while (id + 1 < cgraph->n_nodes) {
+                ggml_tensor * next = cgraph->nodes[id+1];
+                if (msplit_state_of(m.R, next, false).axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+                    break;
+                }
+                bool safe = true;
+                for (int s = 0; s < GGML_MAX_SRC; s++) {
+                    if (next->src[s] == nullptr) {
+                        continue;
+                    }
+                    if (next->src[s] == node) {
+                        safe = false;
+                        break;
+                    }
+                    if (msplit_state_of(m.R, next->src[s], false).axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+                        safe = false;
+                        break;
+                    }
+                }
+                if (!safe) {
+                    break;
+                }
+                id++;
+            }
+        };
+
+        // Chain of MULs with MIRRORED src[1], returns false at the end of the graph
+        auto absorb_muls = [&]() -> bool {
+            while (true) {
+                skip_unrelated();
+                if (id + 1 >= cgraph->n_nodes) {
+                    return false;
+                }
+                ggml_tensor * next = cgraph->nodes[id+1];
+                if (next->op == GGML_OP_MUL && next->src[0] == node &&
+                        msplit_state_of(m.R, next->src[1], false).axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+                    node = next;
+                    id++;
+                    idr = id;
+                    n_used = ggml_node_get_use_count(cgraph, id);
+                } else {
+                    return true;
+                }
+            }
+        };
+
+        // MULs before the PARTIAL bias (e.g. a per-expert weight scale): sum_j(s*p_j + b/n) == s*sum_j(p_j) + b
+        if (!absorb_muls()) {
+            return idr;
+        }
+        {
+            ggml_tensor * next = cgraph->nodes[id+1];
+            if (next->op == GGML_OP_ADD_ID && next->src[0] == node &&
+                    msplit_state_of(m.R, next->src[1], false).axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL &&
+                    msplit_state_of(m.R, next->src[2], false).axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+                node = next;
+                id++;
+                idr = id;
+                n_used = ggml_node_get_use_count(cgraph, id);
+            }
+        }
+        if (!absorb_muls()) {
+            return idr;
+        }
+
+        if (n_used != node->ne[1] || id + 2*n_used-1 >= cgraph->n_nodes) {
+            return idr;
+        }
+        for (int32_t k = 0; k < n_used; k++) {
+            ggml_tensor * next = cgraph->nodes[id+1];
+            if (next->op != GGML_OP_VIEW || next->view_src != node || next->view_offs != k*node->nb[1] ||
+                    next->ne[0] != node->ne[0] || next->ne[1] != node->ne[2] || next->nb[1] != node->nb[2] ||
+                    ggml_node_get_use_count(cgraph, id+1) != 1) {
+                return idr;
+            }
+            id++;
+        }
+        {
+            ggml_tensor * next = cgraph->nodes[id+1];
+            if (next->op != GGML_OP_ADD || next->src[0] != cgraph->nodes[id - (n_used-1)] ||
+                    next->src[1] != cgraph->nodes[id - (n_used-2)] || ggml_node_get_use_count(cgraph, id+1) != 1) {
+                return idr;
+            }
+            id++;
+        }
+        for (int32_t k = 0; k < n_used - 2; k++) {
+            ggml_tensor * next = cgraph->nodes[id+1];
+            if (next->op != GGML_OP_ADD || next->src[0] != cgraph->nodes[id] ||
+                    next->src[1] != cgraph->nodes[id - (n_used-2)] || ggml_node_get_use_count(cgraph, id+1) != 1) {
+                return idr;
+            }
+            id++;
+        }
+        idr = id;
+        return idr;
+    };
+
+    // AllReduce(a) + AllReduce(b) == AllReduce(a + b) for independent partial branches.
+    auto get_i_delayed = [&](const int i) -> int {
+        const int i_delayed = get_i_delayed_branch(i);
+        ggml_tensor * node = cgraph->nodes[i_delayed];
+
+        if (ggml_node_get_use_count(cgraph, i_delayed) != 1) {
+            return i_delayed;
+        }
+
+        for (int id = i_delayed + 1; id < cgraph->n_nodes; id++) {
+            ggml_tensor * next = cgraph->nodes[id];
+            if (next->view_src == node) {
+                return i_delayed;
+            }
+            for (int s = 0; s < GGML_MAX_SRC; s++) {
+                if (next->src[s] == node) {
+                    return i_delayed;
+                }
+            }
+
+            if (on_host[id]) {   // made on the host: no part of any sum
+                continue;
+            }
+            if (msplit_state_of(m.R, next, false).axis != GGML_BACKEND_SPLIT_AXIS_PARTIAL) {
+                continue;
+            }
+
+            const int i_other = id;
+            const int i_other_delayed = get_i_delayed_branch(i_other);
+            ggml_tensor * other = cgraph->nodes[i_other_delayed];
+            if (ggml_node_get_use_count(cgraph, i_other_delayed) != 1 || i_other_delayed + 1 >= cgraph->n_nodes) {
+                return i_delayed;
+            }
+
+            ggml_tensor * sum = cgraph->nodes[i_other_delayed + 1];
+            if (sum->op != GGML_OP_ADD ||
+                    !ggml_are_same_shape(node, other) || node->type != other->type || sum->type != node->type ||
+                    !((sum->src[0] == node && sum->src[1] == other) ||
+                      (sum->src[0] == other && sum->src[1] == node)) ||
+                    msplit_state_of(m.R, sum, false).axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+                return i_delayed;
+            }
+
+            for (size_t j = 0; j < n_backends; j++) {
+                const std::vector<ggml_tensor *> & nodes_j = nodes[j];
+                const bool compute       = nodes_j[i]->flags       & GGML_TENSOR_FLAG_COMPUTE;
+                const bool compute_other = nodes_j[i_other]->flags & GGML_TENSOR_FLAG_COMPUTE;
+                if (compute != compute_other) {
+                    return i_delayed;
+                }
+            }
+            return i_other_delayed + 1;
+        }
+        return i_delayed;
+    };
+
+    size_t max_tmp = 0;
+    for (int i = 0; i < gf->n_nodes; i++) {
+        if (on_host[i]) {
+            continue;
+        }
+        if (msplit_state_of(m.R, gf->nodes[i], /*assume_sync =*/ false).axis != GGML_BACKEND_SPLIT_AXIS_PARTIAL) {
+            continue;
+        }
+        max_tmp = std::max(max_tmp, ggml_nbytes(gf->nodes[i]));
+        const int i_delayed = get_i_delayed(i);
+
+        // If we can delay the AllReduce we need to consider the interaction with zero-sized tensor slices.
+        // A backend with such a slice would normally have valid data after participating in the AllReduce with a node that has
+        //     its compute flag disabled and thus gets its data zeroed out.
+        // If the AllReduce is delayed then the nodes until that point also need to have their compute flag disabled.
+        if (i_delayed > i) {
+            for (size_t j = 0; j < m.n; j++) {
+                if ((nodes[j][i]->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+                    for (int ii = i + 1; ii <= i_delayed; ii++) {
+                        if (nodes[j][ii] != nullptr) {
+                            nodes[j][ii]->flags &= ~GGML_TENSOR_FLAG_COMPUTE;
+                        }
+                    }
+                }
+            }
+        }
+        i = i_delayed;
+        if (i + 1 < gf->n_nodes) {   // a graph that ends in parts is read in parts: no sum
+            GGML_ASSERT(!on_host[i] && ggml_is_contiguous(gf->nodes[i]));
+            m.last.push_back(i);
+        }
+    }
+    m.tmp_size = std::max(m.tmp_size, max_tmp);
+
+    // 4. Host memory: the inputs, what the host makes, and the results.
+    {
+        ggml_backend_buffer_type_t buft  = ggml_backend_get_default_buffer_type(m.host);
+        const size_t               align = ggml_backend_buft_get_alignment(buft);
+        std::vector<ggml_tensor *> want;
+        const auto mine = [&](ggml_tensor * t) {   // placed by a cut of this graph before: placed anew
+            if (m.hbuf && t->buffer == m.hbuf.get()) {
+                t->buffer = nullptr;
+                t->data   = nullptr;
+            }
+        };
+        for (int i = 0; i < gf->n_leafs; i++) {
+            ggml_tensor * t = gf->leafs[i];
+            mine(t);
+            if (t->view_src == nullptr && t->buffer == nullptr && t->data == nullptr) {
+                want.push_back(t);
+            }
+        }
+        for (ggml_tensor * t : host_nodes) {
+            if (t->view_src != nullptr) {
+                t->buffer = nullptr;
+                t->data   = nullptr;
+                continue;
+            }
+            mine(t);
+            GGML_ASSERT(t->buffer == nullptr && "a node of this graph has memory of another run");
+            want.push_back(t);
+        }
+        for (int i = 0; i < gf->n_nodes; i++) {
+            ggml_tensor * t = gf->nodes[i];
+            if (on_host[i] || (t->flags & GGML_TENSOR_FLAG_OUTPUT) == 0) {
+                continue;
+            }
+            GGML_ASSERT(t->view_src == nullptr && "a result that is a view of another tensor");
+            mine(t);
+            GGML_ASSERT(t->buffer == nullptr && "a node of this graph has memory of another run");
+            want.push_back(t);
+            m.out.push_back(t);
+        }
+        size_t total = 0;
+        for (const ggml_tensor * t : want) {
+            total += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+        }
+        if (!m.hbuf || ggml_backend_buffer_get_size(m.hbuf.get()) < total) {
+            m.hbuf.reset(ggml_backend_buft_alloc_buffer(buft, std::max<size_t>(total, align)));
+            if (!m.hbuf) {
+                GGML_LOG_ERROR("%s: no host memory for the inputs and results (%zu bytes)\n", __func__, total);
+                return false;
+            }
+        }
+        char * at = (char *) ggml_backend_buffer_get_base(m.hbuf.get());
+        for (ggml_tensor * t : want) {
+            t->buffer = m.hbuf.get();
+            t->data   = at;
+            at += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+        }
+        for (ggml_tensor * t : host_nodes) {
+            if (t->view_src != nullptr) {
+                ggml_backend_view_init(t);
+            }
+        }
+        for (const ggml_tensor * t : m.up) {
+            GGML_ASSERT(t->data != nullptr && ggml_backend_buffer_is_host(t->buffer) && ggml_is_contiguous(t));
+        }
+    }
+
+    // 5. The cards' graphs: one whole for the card's memory, and the pieces that run.
+    const size_t n_sums = m.last.size(), n_pieces = n_sums + 1, steps = std::max<size_t>(m.n_steps, 1);
+    size_t max_leafs = 0;
+    for (size_t j = 0; j < m.n; j++) {
+        max_leafs = std::max(max_leafs, m.leafs[j].size());
+    }
+    const size_t full_cap = std::max<size_t>(gf->n_nodes, max_leafs) + 8;
+    {
+        size_t mem = 0;
+        int    a   = 0;
+        for (size_t p = 0; p < n_pieces; p++) {
+            const int b = p < n_sums ? m.last[p] + 1 : gf->n_nodes;
+            mem += ggml_graph_overhead_custom(std::max(1, b - a), false);
+            a = b;
+        }
+        mem += ggml_graph_overhead_custom(full_cap, false);
+        mem += n_sums * steps * (3 * ggml_tensor_overhead() + 2 * ggml_graph_overhead_custom(1, false));
+        mem *= m.n;
+        mem += ggml_graph_overhead_custom(host_nodes.size() + 1, false);
+        const ggml_init_params ip = { mem + mem / 8 + 4096, nullptr, true };
+        m.gctx.reset(ggml_init(ip));
+    }
+    for (size_t j = 0; j < m.n; j++) {
+        ggml_cgraph * full = ggml_new_graph_custom(m.gctx.get(), full_cap, false);
+        for (int i = 0; i < gf->n_nodes; i++) {
+            if (nodes[j][i] != nullptr) {
+                full->nodes[full->n_nodes++] = nodes[j][i];
+            }
+        }
+        for (ggml_tensor * t : m.leafs[j]) {
+            full->leafs[full->n_leafs++] = t;
+        }
+        if (!ggml_gallocr_alloc_graph(m.ga[j].get(), full)) {
+            GGML_LOG_ERROR("%s: card %zu (%s) has no memory for its part of the graph\n", __func__, j, ggml_backend_name(m.cards[j]));
+            return false;
+        }
+        m.piece[j].clear();
+        int a = 0;
+        for (size_t p = 0; p < n_pieces; p++) {
+            const int b = p < n_sums ? m.last[p] + 1 : gf->n_nodes;
+            ggml_cgraph * pg = ggml_new_graph_custom(m.gctx.get(), std::max(1, b - a), false);
+            for (int i = a; i < b; i++) {
+                ggml_tensor * t = nodes[j][i];
+                if (t == nullptr) {
+                    continue;
+                }
+                pg->nodes[pg->n_nodes++] = t;
+                const size_t h0 = ggml_hash_find(&gf->visited_hash_set, gf->nodes[i]);
+                const size_t h1 = ggml_hash_insert(&pg->visited_hash_set, t);
+                pg->use_counts[h1] = gf->use_counts[h0];
+            }
+            pg->uid = ggml_graph_next_uid();
+            m.piece[j].push_back(pg);
+            a = b;
+        }
+    }
+    m.aux_t.assign(m.n * n_sums * steps * 3, nullptr);
+    for (ggml_tensor * & t : m.aux_t) {
+        t = ggml_new_tensor_1d(m.gctx.get(), GGML_TYPE_F32, 1);
+    }
+    m.aux_g.assign(m.n * n_sums * steps * 2, nullptr);
+    for (ggml_cgraph * & g : m.aux_g) {
+        g = ggml_new_graph_custom(m.gctx.get(), 1, false);
+    }
+    m.hgraph = nullptr;
+    if (!host_nodes.empty()) {
+        m.hgraph = ggml_new_graph_custom(m.gctx.get(), host_nodes.size(), false);
+        for (ggml_tensor * t : host_nodes) {
+            m.hgraph->nodes[m.hgraph->n_nodes++] = t;
+            const size_t h0 = ggml_hash_find(&gf->visited_hash_set, t);
+            const size_t h1 = ggml_hash_insert(&m.hgraph->visited_hash_set, t);
+            m.hgraph->use_counts[h1] = gf->use_counts[h0];
+        }
+        m.hgraph->uid = ggml_graph_next_uid();
+    }
+    m.gf = gf;
+    return true;
+}
+
+// The sum of the cards' parts of a node, on every card, for cards of any make: a card's part is copied to another card and added there (in steps of
+// pairs, so that n cards take about log2(n) steps).
+static enum ggml_status msplit_sum(ggml_msplit & m, const std::vector<ggml_tensor *> & node) {
+    const size_t n_backends = m.n;
+    std::vector<ggml_cgraph *> step_cgraphs(n_backends, nullptr);
+
+    const auto get_node_aux = [&](const ggml_tensor * t) -> ggml_tensor * {
+        GGML_ASSERT(m.i_aux_t < m.aux_t.size());
+        ggml_tensor * ret = m.aux_t[m.i_aux_t++];
+        memset(ret, 0, sizeof(ggml_tensor));
+        ret->op   = GGML_OP_NONE;
+        ret->type = t->type;
+        for (size_t k = 0; k < GGML_MAX_DIMS; k++) {
+            ret->ne[k] = t->ne[k];
+            ret->nb[k] = t->nb[k];
+        }
+        return ret;
+    };
+    const auto set_tmp_data = [&](ggml_tensor * tensor, const size_t j, const size_t i_buf) {
+        ggml_backend_buffer_ptr & buf_ptr = m.tmp[j][i_buf];
+        if (!buf_ptr || ggml_backend_buffer_get_size(buf_ptr.get()) < m.tmp_size) {
+            buf_ptr.reset(ggml_backend_alloc_buffer(m.cards[j], m.tmp_size));
+        }
+        tensor->buffer = buf_ptr.get();
+        tensor->data   = ggml_backend_buffer_get_base(buf_ptr.get());
+    };
+    const auto get_cgraph_aux = [&]() -> ggml_cgraph * {
+        GGML_ASSERT(m.i_aux_g < m.aux_g.size());
+        return m.aux_g[m.i_aux_g++];
+    };
+
+    // Zero out nodes that were disabled due to having a zero-sized slice:
+    for (size_t j = 0; j < n_backends; j++) {
+        if (node[j]->flags & GGML_TENSOR_FLAG_COMPUTE) {
+            continue;
+        }
+        if (ggml_nelements(node[j]) > 0) {
+            ggml_tensor * node_zero = get_node_aux(node[j]);
+            node_zero->op = GGML_OP_FILL;
+            node_zero->src[0] = node[j]; // only used for the shape, the data is not read
+            ggml_set_op_params_f32(node_zero, 0, 0.0f);
+            node_zero->data = node[j]->data;
+            node_zero->buffer = node[j]->buffer;
+            node_zero->flags |= GGML_TENSOR_FLAG_COMPUTE;
+
+            step_cgraphs[j] = get_cgraph_aux();
+            step_cgraphs[j]->nodes[0] = node_zero;
+            step_cgraphs[j]->n_nodes = 1;
+            const ggml_status status = ggml_backend_graph_compute_async(m.cards[j], step_cgraphs[j]);
+            if (status != GGML_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+    }
+    std::fill(step_cgraphs.begin(), step_cgraphs.end(), nullptr);
+
+    auto push_data = [&](const size_t j_src, const size_t j_dst, const size_t i_buf) {
+        assert(step_cgraphs[j_dst] == nullptr);
+        ggml_tensor * node_src = node[j_src];
+        ggml_tensor * node_dst = node[j_dst];
+        GGML_ASSERT(ggml_is_contiguous(node_src));
+        GGML_ASSERT(ggml_is_contiguous(node_dst));
+
+        ggml_tensor * node_tmp = get_node_aux(node_dst);
+        set_tmp_data(node_tmp, j_dst, i_buf);
+
+        ggml_backend_tensor_copy_async(m.cards[j_src], m.cards[j_dst], node_src, node_tmp);
+
+        ggml_tensor * node_red = get_node_aux(node_dst);
+        node_red->view_src = node_dst->view_src == nullptr ? node_dst : node_dst->view_src;
+        node_red->view_offs = node_dst->view_offs;
+        node_red->op = GGML_OP_ADD;
+        node_red->src[0] = node_dst;
+        node_red->src[1] = node_tmp;
+        node_red->flags |= GGML_TENSOR_FLAG_COMPUTE;
+        ggml_backend_view_init(node_red);
+
+        ggml_cgraph * cgraph_aux = get_cgraph_aux();
+        cgraph_aux->nodes[0] = node_red;
+        cgraph_aux->n_nodes = 1;
+        step_cgraphs[j_dst] = cgraph_aux;
+    };
+
+    size_t offset_j = n_backends/2;
+    while ((offset_j & (offset_j - 1)) != 0) {
+        offset_j--;
+    }
+    const size_t offset_j_max = offset_j;
+    size_t i_buf = 0;
+
+    // If n_backends is not a power of 2, fold in the excess prior to butterfly reduction:
+    for (size_t j_src = 2*offset_j_max; j_src < n_backends; j_src++) {
+        const size_t j_dst = j_src - 2*offset_j_max;
+        push_data(j_src, j_dst, i_buf);
+        const ggml_status status = ggml_backend_graph_compute_async(m.cards[j_dst], step_cgraphs[j_dst]);
+        if (status != GGML_STATUS_SUCCESS) {
+            return status;
+        }
+        step_cgraphs[j_dst] = nullptr;
+        i_buf = 1;
+    }
+
+    // Butterfly reduction:
+    for (; offset_j >= 1; offset_j /= 2) {
+        std::fill(step_cgraphs.begin(), step_cgraphs.end(), nullptr);
+
+        for (size_t j = 0; j < 2*offset_j_max; j++) {
+            const size_t j_other = j ^ offset_j;
+            if (j_other >= n_backends) {
+                continue;
+            }
+            push_data(j, j_other, i_buf);
+        }
+
+        for (size_t j = 0; j < 2*offset_j_max; j++) {
+            if (step_cgraphs[j] == nullptr) {
+                continue;
+            }
+            const ggml_status status = ggml_backend_graph_compute_async(m.cards[j], step_cgraphs[j]);
+            if (status != GGML_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        i_buf++;
+    }
+    assert(i_buf == m.n_steps);
+
+    // If n_backends is not a power of 2, copy back the reduced tensors to the excess:
+    for (size_t j = 2*offset_j_max; j < n_backends; j++) {
+        ggml_backend_tensor_copy_async(m.cards[j - 2*offset_j_max], m.cards[j], node[j - 2*offset_j_max], node[j]);
+    }
+
+    return GGML_STATUS_SUCCESS;
+}
+
+// a result's values, from the cards' parts into the host memory of the graph's own tensor
+static void msplit_gather(ggml_msplit & m, const ggml_tensor * tensor) {
+    GGML_ASSERT(ggml_is_contiguous(tensor));
+    const msplit_state st = msplit_state_of(m.R, tensor, /*assume_sync =*/ false);
+    GGML_ASSERT(st.n_segments == 1);
+    GGML_ASSERT(st.nr[0]      == 1);
+    const size_t size = ggml_nbytes(tensor);
+
+    switch (st.axis) {
+        case GGML_BACKEND_SPLIT_AXIS_0:
+        case GGML_BACKEND_SPLIT_AXIS_1:
+        case GGML_BACKEND_SPLIT_AXIS_2: {
+            // Exploit that tensors are contiguous to splice it with simple tensors as "chunks".
+            const size_t chunk_size_full = tensor->nb[st.axis + 1];
+            GGML_ASSERT(size % chunk_size_full == 0);
+            size_t offset_j = 0;
+            for (size_t j = 0; j < m.n; j++) {
+                const ggml_tensor * part = m.of[j].at(tensor);
+                const size_t chunk_size_j = part->nb[st.axis + 1];
+                if (chunk_size_j == 0) {
+                    continue;
+                }
+                ggml_backend_tensor_get_2d_async(m.cards[j], part, (char *) tensor->data + offset_j, 0, chunk_size_j,
+                    size/chunk_size_full, chunk_size_j, chunk_size_full);
+                offset_j += chunk_size_j;
+            }
+            GGML_ASSERT(offset_j == chunk_size_full);
+        } break;
+        case GGML_BACKEND_SPLIT_AXIS_MIRRORED: {
+            ggml_backend_tensor_get_async(m.cards[0], m.of[0].at(tensor), tensor->data, 0, size);
+        } break;
+        case GGML_BACKEND_SPLIT_AXIS_NONE: {
+            for (size_t j = 0; j < m.n; j++) {
+                if (st.ne[j] != 0) {
+                    ggml_backend_tensor_get_async(m.cards[j], m.of[j].at(tensor), tensor->data, 0, size);
+                    break;
+                }
+            }
+        } break;
+        default: {
+            GGML_ABORT("matrix split: the result '%s' is still in parts on the cards", tensor->name);
+        }
+    }
+}
+
+enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
+    ggml_msplit & m = *mp;
+    GGML_ASSERT(m.gf != nullptr && "no graph was cut");
+    if (m.hgraph != nullptr) {
+        const ggml_status status = ggml_backend_graph_compute(m.host, m.hgraph);
+        if (status != GGML_STATUS_SUCCESS) {
+            return status;
+        }
+    }
+    for (const ggml_tensor * t : m.up) {
+        const size_t nb = ggml_nbytes(t);
+        for (size_t j = 0; j < m.n; j++) {
+            ggml_backend_tensor_set_async(m.cards[j], m.of[j].at(t), t->data, 0, nb);
+        }
+    }
+    m.i_aux_t = 0;
+    m.i_aux_g = 0;
+    const size_t n_pieces = m.last.size() + 1;
+    std::vector<ggml_tensor *> parts(m.n);
+    for (size_t p = 0; p < n_pieces; p++) {
+        for (size_t j = 0; j < m.n; j++) {
+            if (m.piece[j][p]->n_nodes == 0) {
+                continue;
+            }
+            const ggml_status status = ggml_backend_graph_compute_async(m.cards[j], m.piece[j][p]);
+            if (status != GGML_STATUS_SUCCESS) {
+                return status;
+            }
+        }
+        if (m.n > 1 && p + 1 < n_pieces) {
+            for (size_t j = 0; j < m.n; j++) {
+                parts[j] = m.of[j].at(m.gf->nodes[m.last[p]]);
+            }
+            if (m.comm_sum == nullptr || !m.comm_sum(m.comm_ctx, parts.data())) {
+                const ggml_status status = msplit_sum(m, parts);
+                if (status != GGML_STATUS_SUCCESS) {
+                    return status;
+                }
+            }
+        }
+    }
+    for (const ggml_tensor * t : m.out) {
+        msplit_gather(m, t);
+    }
+    for (size_t j = 0; j < m.n; j++) {   // the results are read from host memory after this call: every card has ended before it returns
+        ggml_backend_synchronize(m.cards[j]);
+    }
+    return GGML_STATUS_SUCCESS;
+}

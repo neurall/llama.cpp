@@ -1,0 +1,247 @@
+// fork: matrix split of our own (ggml/src/ggml-matrix-split-fork.cpp) against the same graph run whole. The cards are CPU backends: 1 to 4 of them, with
+// equal and unequal rows per card and with a card that holds nothing. No GPU, no model: a token table on the host, two layers of attention and feed-forward
+// with their matrices cut as the planner orders them (query, key, value and up by output rows; out and down by input columns; the vocabulary matrix by rows).
+#include "ggml.h"
+#include "ggml-alloc.h"
+#include "ggml-backend.h"
+#include "ggml-cpp.h"
+#include "../ggml/src/ggml-matrix-split-fork.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+
+const int N_EMBD = 32, N_HEAD = 4, D_HEAD = 8, N_FF = 64, N_VOCAB = 40, N_TOK = 5, N_LAYER = 2;
+
+struct weights {
+    ggml_context_ptr        ctx;
+    ggml_backend_buffer_ptr buf;
+    std::map<std::string, ggml_tensor *> t;
+};
+
+struct graph {
+    ggml_context_ptr ctx;
+    ggml_cgraph *    gf     = nullptr;
+    ggml_tensor *    tokens = nullptr;
+    ggml_tensor *    hidden = nullptr;
+    ggml_tensor *    logits = nullptr;
+};
+
+weights make_weights(ggml_backend_t host) {
+    weights w;
+    ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
+    w.ctx.reset(ggml_init(ip));
+    const auto add = [&](const std::string & name, int64_t n0, int64_t n1) {
+        ggml_tensor * t = n1 > 0 ? ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_F32, n0, n1) : ggml_new_tensor_1d(w.ctx.get(), GGML_TYPE_F32, n0);
+        ggml_set_name(t, name.c_str());
+        w.t[name] = t;
+    };
+    add("emb", N_EMBD, N_VOCAB);
+    for (int l = 0; l < N_LAYER; l++) {
+        const std::string s = "." + std::to_string(l);
+        add("norm1" + s, N_EMBD, 0);
+        add("wq" + s, N_EMBD, N_HEAD * D_HEAD);
+        add("wk" + s, N_EMBD, N_HEAD * D_HEAD);
+        add("wv" + s, N_EMBD, N_HEAD * D_HEAD);
+        add("wo" + s, N_HEAD * D_HEAD, N_EMBD);
+        add("norm2" + s, N_EMBD, 0);
+        add("up" + s, N_EMBD, N_FF);
+        add("down" + s, N_FF, N_EMBD);
+    }
+    add("norm_f", N_EMBD, 0);
+    add("out", N_EMBD, N_VOCAB);
+    w.buf.reset(ggml_backend_alloc_ctx_tensors(w.ctx.get(), host));
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> d(-0.5f, 0.5f);
+    for (auto & kv : w.t) {
+        float * f = (float *) kv.second->data;
+        const bool norm = kv.first.compare(0, 4, "norm") == 0;
+        for (int64_t i = 0; i < ggml_nelements(kv.second); i++) { f[i] = norm ? 1.0f + 0.2f * d(rng) : d(rng); }
+    }
+    return w;
+}
+
+graph make_graph(const weights & w) {
+    graph g;
+    ggml_init_params ip = { 512 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+    g.ctx.reset(ggml_init(ip));
+    ggml_context * c = g.ctx.get();
+    const auto W = [&](const std::string & name) { return w.t.at(name); };
+    g.tokens = ggml_new_tensor_1d(c, GGML_TYPE_I32, N_TOK);
+    ggml_set_name(g.tokens, "tokens");
+    ggml_set_input(g.tokens);
+    ggml_tensor * x = ggml_scale(c, ggml_get_rows(c, W("emb"), g.tokens), 2.0f);
+    for (int l = 0; l < N_LAYER; l++) {
+        const std::string s = "." + std::to_string(l);
+        ggml_tensor * xn = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm1" + s));
+        ggml_tensor * q = ggml_reshape_3d(c, ggml_mul_mat(c, W("wq" + s), xn), D_HEAD, N_HEAD, N_TOK);
+        ggml_tensor * k = ggml_reshape_3d(c, ggml_mul_mat(c, W("wk" + s), xn), D_HEAD, N_HEAD, N_TOK);
+        ggml_tensor * v = ggml_reshape_3d(c, ggml_mul_mat(c, W("wv" + s), xn), D_HEAD, N_HEAD, N_TOK);
+        q = ggml_permute(c, q, 0, 2, 1, 3);
+        k = ggml_permute(c, k, 0, 2, 1, 3);
+        v = ggml_permute(c, v, 0, 2, 1, 3);
+        ggml_tensor * kq = ggml_soft_max(c, ggml_scale(c, ggml_mul_mat(c, k, q), 1.0f / std::sqrt((float) D_HEAD)));
+        v = ggml_cont(c, ggml_transpose(c, v));
+        ggml_tensor * o = ggml_permute(c, ggml_mul_mat(c, v, kq), 0, 2, 1, 3);
+        o = ggml_cont_2d(c, o, D_HEAD * N_HEAD, N_TOK);
+        o = ggml_mul_mat(c, W("wo" + s), o);
+        ggml_format_name(o, "attn_out.%d", l);
+        x = ggml_add(c, o, x);
+        xn = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm2" + s));
+        ggml_tensor * f = ggml_mul_mat(c, W("down" + s), ggml_gelu(c, ggml_mul_mat(c, W("up" + s), xn)));
+        ggml_format_name(f, "ffn_out.%d", l);
+        x = ggml_add(c, f, x);
+    }
+    g.hidden = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm_f"));
+    ggml_set_name(g.hidden, "hidden");
+    ggml_set_output(g.hidden);
+    g.logits = ggml_mul_mat(c, W("out"), g.hidden);
+    ggml_set_name(g.logits, "logits");
+    ggml_set_output(g.logits);
+    g.gf = ggml_new_graph(c);
+    ggml_build_forward_expand(g.gf, g.logits);
+    return g;
+}
+
+// the planner's order of one case: per card the heads, the feed-forward rows and the vocabulary rows it holds
+struct order {
+    size_t n = 0;
+    std::vector<int> head, ff, vocab;
+    std::vector<ggml_context_ptr>        ctx;
+    std::vector<ggml_backend_buffer_ptr> buf;
+    std::map<std::pair<const ggml_tensor *, size_t>, ggml_tensor *> part;
+};
+
+ggml_msplit_state state_of(const order & o, const ggml_tensor * t) {
+    ggml_msplit_state st = { GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1 };
+    const std::string name = t->name;
+    const auto is = [&](const char * p) { return name.compare(0, strlen(p), p) == 0; };
+    const std::vector<int> * share = nullptr;
+    int unit = 1;
+    if (is("wq.") || is("wk.") || is("wv.")) { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.head; unit = D_HEAD; }
+    else if (is("wo."))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_0; share = &o.head; unit = D_HEAD; }
+    else if (is("up."))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.ff; }
+    else if (is("down."))                    { st.axis = GGML_BACKEND_SPLIT_AXIS_0; share = &o.ff; }
+    else if (is("out"))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.vocab; }
+    if (share) { for (size_t j = 0; j < o.n; j++) { st.ne[j] = (int64_t) (*share)[j] * unit; } }
+    return st;
+}
+
+ggml_msplit_state leaf_cb(const ggml_tensor * t, void * ud) { return state_of(*(const order *) ud, t); }
+ggml_tensor *     part_cb(const ggml_tensor * t, size_t j, void * ud) {
+    const order & o = *(const order *) ud;
+    const auto it = o.part.find({ t, j });
+    return it == o.part.end() ? nullptr : it->second;
+}
+
+// every cut weight's part on every card, its values copied out of the whole matrix
+void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> & cards) {
+    o.ctx.resize(o.n);
+    o.buf.resize(o.n);
+    for (size_t j = 0; j < o.n; j++) {
+        ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
+        o.ctx[j].reset(ggml_init(ip));
+        for (const auto & kv : w.t) {
+            const ggml_msplit_state st = state_of(o, kv.second);
+            if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { continue; }
+            o.part[{ kv.second, j }] = ggml_msplit_part_shape(o.ctx[j].get(), kv.second, &st, o.n, j);
+        }
+        o.buf[j].reset(ggml_backend_alloc_ctx_tensors(o.ctx[j].get(), cards[j]));
+    }
+    for (const auto & kv : w.t) {
+        const ggml_tensor * t = kv.second;
+        const ggml_msplit_state st = state_of(o, t);
+        if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { continue; }
+        int64_t at = 0;   // the card's first row or column
+        for (size_t j = 0; j < o.n; j++) {
+            ggml_tensor * p = o.part.at({ t, j });
+            const int64_t cnt = st.ne[j];
+            if (cnt > 0 && st.axis == GGML_BACKEND_SPLIT_AXIS_1) {
+                memcpy(p->data, (const char *) t->data + at * t->nb[1], (size_t) cnt * t->nb[1]);
+            } else if (cnt > 0) {
+                for (int64_t r = 0; r < t->ne[1]; r++) {
+                    memcpy((char *) p->data + r * p->nb[1], (const char *) t->data + r * t->nb[1] + at * t->nb[0], (size_t) cnt * t->nb[0]);
+                }
+            }
+            at += cnt;
+        }
+    }
+}
+
+int fails = 0;
+
+void check(const char * what, const std::vector<float> & want, const ggml_tensor * got, const std::string & of) {
+    const float * g = (const float *) got->data;
+    double worst = 0.0;
+    for (size_t i = 0; i < want.size(); i++) { worst = std::max(worst, (double) std::fabs(want[i] - g[i]) / (1.0 + std::fabs(want[i]))); }
+    const bool ok = worst < 1e-4;
+    printf("  %-6s %s: %s (largest difference %.2e)\n", what, of.c_str(), ok ? "equal" : "DIFFERENT", worst);
+    fails += ok ? 0 : 1;
+}
+
+void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
+              const std::vector<int> & vocab) {
+    order o;
+    o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab;
+    std::vector<ggml_backend_t> cards(all_cards.begin(), all_cards.begin() + o.n);
+    std::string of = std::to_string(o.n) + " cards, heads";
+    for (int h : head) { of += " " + std::to_string(h); }
+    of += ", rows";
+    for (int r : ff) { of += " " + std::to_string(r); }
+    make_parts(o, w, cards);
+
+    graph whole = make_graph(w), cut = make_graph(w);
+    ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(host)));
+    if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
+
+    ggml_msplit * m = ggml_msplit_new(cards.data(), cards.size(), host, leaf_cb, part_cb, &o);
+    if (!ggml_msplit_cut(m, cut.gf)) { printf("  %s: the cut failed\n", of.c_str()); fails++; ggml_msplit_free(m); return; }
+    const int n_sums = ggml_msplit_n_sums(m), want_sums = 2 * N_LAYER;
+    if (n_sums != want_sums) { printf("  %s: %d sums, %d expected (one behind each attention and each feed-forward)\n", of.c_str(), n_sums, want_sums); fails++; }
+
+    for (int pass = 0; pass < 2; pass++) {   // the second pass runs the cut again with other tokens
+        std::vector<int32_t> tok(N_TOK);
+        for (int i = 0; i < N_TOK; i++) { tok[i] = (7 * i + 3 + 11 * pass) % N_VOCAB; }
+        ggml_backend_tensor_set(whole.tokens, tok.data(), 0, ggml_nbytes(whole.tokens));
+        ggml_backend_tensor_set(cut.tokens,   tok.data(), 0, ggml_nbytes(cut.tokens));
+        if (ggml_backend_graph_compute(host, whole.gf) != GGML_STATUS_SUCCESS) { printf("  the whole graph did not run\n"); fails++; break; }
+        std::vector<float> hid(ggml_nelements(whole.hidden)), log(ggml_nelements(whole.logits));
+        ggml_backend_tensor_get(whole.hidden, hid.data(), 0, ggml_nbytes(whole.hidden));
+        ggml_backend_tensor_get(whole.logits, log.data(), 0, ggml_nbytes(whole.logits));
+        if (ggml_msplit_run(m) != GGML_STATUS_SUCCESS) { printf("  %s: the cut graph did not run\n", of.c_str()); fails++; break; }
+        check("hidden", hid, cut.hidden, of + (pass ? ", again" : ""));
+        check("logits", log, cut.logits, of + (pass ? ", again" : ""));
+    }
+    ggml_msplit_free(m);
+}
+
+}   // namespace
+
+int main() {
+    ggml_backend_load_all();
+    ggml_backend_ptr host(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+    std::vector<ggml_backend_ptr> owned;
+    std::vector<ggml_backend_t>   cards;
+    for (int j = 0; j < 4; j++) {
+        owned.emplace_back(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        cards.push_back(owned.back().get());
+    }
+    if (!host || !cards.back()) { printf("no CPU backend\n"); return 1; }
+    const weights w = make_weights(host.get());
+
+    printf("matrix split of our own against the whole graph:\n");
+    run_case(host.get(), cards, w, { 4 },          { 64 },             { 40 });
+    run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 });
+    run_case(host.get(), cards, w, { 3, 1 },       { 40, 24 },         { 25, 15 });   // unequal cards
+    run_case(host.get(), cards, w, { 2, 1, 1 },    { 24, 24, 16 },     { 10, 20, 10 });
+    run_case(host.get(), cards, w, { 2, 2, 0 },    { 32, 32, 0 },      { 20, 20, 0 });   // a card that holds nothing
+    run_case(host.get(), cards, w, { 1, 1, 1, 1 }, { 16, 16, 16, 16 }, { 10, 10, 10, 10 });
+    printf("%s\n", fails ? "FAILED" : "all equal");
+    return fails ? 1 : 0;
+}
