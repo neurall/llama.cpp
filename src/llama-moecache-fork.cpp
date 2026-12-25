@@ -15008,14 +15008,15 @@ static bool tensors_region(const moe_cache * mc, const moe_cache::alias_pool & a
 // An answer starts on an expert pool: the weight tensors' blocks behind `floor` take their bytes back from the experts' classes, as many as tensors wait in RAM, the
 // last blocks first (the front belongs to the answer's graph and its KV). The uploads into the experts' blocks under them end first; a block over bytes that are
 // lent, the KV's or CUDA's stays out and its tensor waits in RAM (the CPU computes it, as before layer moving). The caller has synchronized the scheduler.
-// shortcut: the experts under the region leave whatever their heat (the refill after the prompt may just have put hot ones there, the first tokens miss them);
-// upgrade to a refill that knows the region when the first tokens of an answer show it
+// The decode start's refill pass runs after the answer's first graph (llama_moe_cache_step_fork), so it fills only the blocks this claim left to the experts.
+// shortcut: the experts under the region leave whatever their heat (the region ends at the tail area, where the start's fill put the hottest: the first answer after
+// the server's start loses them); upgrade to keep_hot_move over the region, as CUDA's room does, when an answer's first tokens show the misses
 static size_t tensors_claim(moe_cache * mc, moe_cache::alias_pool & ap, size_t floor) {
     size_t lo = 0, hi = 0, n = 0;
     if (!tensors_region(mc, ap, lo, hi)) { return 0; }
     lo = std::max(lo, floor);
     if (lo >= hi) { return 0; }
-    pool_move_begin(ap, lo, hi);   // as every taker of a region: no upload runs there and none starts until the blocks changed hands (the refill after the prompt is on its way now)
+    pool_move_begin(ap, lo, hi);   // as every taker of a region: no upload runs there and none starts until the blocks changed hands (the prompt's last uploads may still be on their way)
     for (const auto & sg : ap.segs) {   // the experts' home blocks over the region: no upload into one is on its way when it changes hands
         if (mc->pool[sg.pcls].tens || sg.n <= 0 || sg.B == 0) { continue; }
         std::vector<int32_t> take;
