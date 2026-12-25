@@ -34,6 +34,7 @@
 
 #include "llama-gpu-probe-fork.h"
 #include "llama-moestate-fork.h"
+#include "llama-pipe-fork.h"
 #include "llama.h"
 #include "llama-impl.h"
 
@@ -365,6 +366,24 @@ bool llama_gpu_layer_curve_fork(const std::vector<ggml_backend_dev_t> & devs, gg
     }
     toks = g_layer_toks; us = g_layer_us;
     return true;
+}
+
+// the layer at 512 tokens and a little more, for the step of the pass lengths (llama_pipe_step); once a process
+uint32_t llama_gpu_layer_step_fork(const std::vector<ggml_backend_dev_t> & devs, ggml_type type, int64_t n_embd, double layer_bytes) {
+    static uint32_t step = 0;
+    if (step > 0) { return step; }
+    const std::vector<int> t = { 512, 512 + 16, 512 + 32, 512 + 64, 512 + 128, 512 + 256 };
+    std::vector<double> slow(t.size(), 0.0), one(t.size(), 0.0);
+    llama_moe_kernel_probe_wait_fork();
+    for (ggml_backend_dev_t d : devs) {
+        if (!layer_us(d, type, n_embd, layer_bytes, t.data(), (int) t.size(), one.data())) { return step = 1; }
+        for (size_t i = 0; i < t.size(); ++i) { slow[i] = std::max(slow[i], one[i]); }
+    }
+    step = llama_pipe_step(t, slow);
+    std::string s;
+    for (size_t i = 0; i < t.size(); ++i) { s += format("%s%d: %.2f", i ? ", " : "", t[i], slow[i] / t[i]); }
+    LLAMA_LOG_WARN("%s: prompt passes in steps of %u tokens (one layer, us a token at each length: %s)\n", __func__, step, s.c_str());
+    return step;
 }
 
 double llama_link_gbs_fork(ggml_backend_dev_t dev) {

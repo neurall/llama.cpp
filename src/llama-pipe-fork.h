@@ -78,11 +78,18 @@ static inline bool llama_pipe_dense(bool pipe_on, bool dense, const char * split
 }
 // its pass where nothing is measured and passes of `fits` tokens fit beside the pipeline's input copies; 0: no pipeline
 static inline uint32_t llama_pipe_dense_pass(uint32_t fits) { return fits >= 512 ? 512 : 0; }
+// The step of the pass lengths: the matmul's tiles fill the card only at some lengths (q4_K 5376x21504 on an RTX 3090, us a token: 512 tokens 2.38, 544 2.50, 576 2.59, 640 2.33, 675 2.60,
+// 704 2.50, 768 2.29; stock's matmul the same), so a calculated length between them loses 5 to 12 %. The smallest added length whose tokens cost no more than those of the base length.
+// us[0]: the base length toks[0]; then the longer ones. 1: every length is as good
+static inline uint32_t llama_pipe_step(const std::vector<int> & toks, const std::vector<double> & us) {
+    for (size_t i = 1; i < toks.size() && i < us.size(); ++i) { if (us[i] / toks[i] <= us[0] / toks[0]) { return i == 1 ? 1 : (uint32_t) (toks[i] - toks[0]); } }
+    return 1;
+}
 // The pass of a pipelined call of n tokens (it was 512 for every model and length): k equal passes over `cards` cards take k + cards - 1 times one card's pass, so small passes pay a
 // pass's fixed part more often and large ones leave the cards waiting longer at the start and the end. us: one layer's time on the slowest card at toks tokens (the start's
 // probe, llama_gpu_layer_curve_fork), a line between two lengths; every card holds the same share of the layers, so the layer count drops out. fit: the largest pass there is
 // room for. 0: nothing measured
-static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit) {
+static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit, uint32_t step = 1) {
     if (n == 0 || fit == 0 || cards < 1 || toks.size() < 2 || us.size() != toks.size()) { return 0; }
     auto layer = [&](double p) {
         size_t i = 1;
@@ -91,6 +98,14 @@ static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::ve
     };
     uint32_t best = 0;
     double   least = 0.0;
+    if (step > 1 && fit >= step && n > step) {   // whole tiles of the card's matmul (llama_pipe_step), the last pass takes the rest
+        for (uint32_t p = step; p <= std::min(fit, (n + step - 1) / step * step); p += step) {
+            const uint32_t k = (n + p - 1) / p, q = std::min(p, n), rest = n - (k - 1) * p;
+            const double   t = (k - 1) * layer(q) + layer(rest) + (cards - 1) * layer(q);
+            if (best == 0 || t < least) { best = q; least = t; }
+        }
+        return best;
+    }
     for (uint32_t k = (n + fit - 1) / fit; k <= std::max(1u, n / 32); ++k) {   // 32: the smallest prompt pass the engine takes
         const uint32_t p = (n + k - 1) / k;
         const double   t = (k + cards - 1) * layer(p);
@@ -101,8 +116,8 @@ static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::ve
 // The end of a prompt that is cut off as its own call, so that the server can save a checkpoint before it: one pass of the prompt's own calculated size, the cut on a multiple of
 // `align` cells (the KV's pads). The pipeline runs empty at the cut, so the tokens behind it pay the cards' waiting a second time: the end was the largest pass that fits
 // (Gemma 4 31B, 15795 tokens: 2632 of them took 1.85 s of 8.97, 1420 i/s against 1880 before the cut; 2026-12-25). n tokens end at `end` cells. 0: nothing measured
-static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t align, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit) {
-    const uint32_t p = llama_pipe_best_pass(n, cards, toks, us, fit);
+static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t align, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit, uint32_t step = 1) {
+    const uint32_t p = llama_pipe_best_pass(n, cards, toks, us, fit, step);
     if (p == 0 || align == 0 || end < n) { return p; }
     return std::min(n, p + (end - p) % align);
 }

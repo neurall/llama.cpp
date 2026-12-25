@@ -789,6 +789,13 @@ int main() {
                 check("pipeline pass: from whole passes of the real graph the passes are larger than from the probe layer, which misses a pass's fixed part, and the prompt takes 3 % less time",
                       small < 700 && right > 1200 && right < 2000 && ms(right) < 0.97 * ms(small));
             }
+            {   // the matmul's tiles on an RTX 3090 (2026-12-25), us a call at 512 and a little more: only 128 tokens more fill them again
+                const std::vector<int> t = { 512, 528, 544, 576, 640, 768 };
+                const std::vector<double> u = { 1220.0, 1345.0, 1360.0, 1490.0, 1489.0, 1759.0 };
+                const uint32_t step = llama_pipe_step(t, u), p = llama_pipe_best_pass(15795, 2, toks, us, 4096, step);
+                check("pipeline pass: the lengths go in steps of the matmul's tiles, 128 tokens here", step == 128 && p % 128 == 0 && p > 900 && p < 1500);
+                check("pipeline pass: no step where every length costs the same a token; a short prompt is one pass", llama_pipe_step(t, { 512.0, 528.0, 544.0, 576.0, 640.0, 768.0 }) == 1 && llama_pipe_best_pass(100, 2, toks, us, 4096, 128) <= 100);
+            }
             check("pipeline pass: one card waits for nobody: the largest that fits; nothing measured: no pick", llama_pipe_best_pass(8192, 1, toks, us, 4096) == 4096 && llama_pipe_best_pass(8192, 2, {}, {}, 4096) == 0);
         }
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));

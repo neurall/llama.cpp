@@ -422,6 +422,7 @@ static std::vector<ggml_backend_dev_t> layer_cards_fork(const llama_model & mode
 }
 static std::vector<int>    g_pipe_toks;   // fork: us of one layer of the dense model at these pass lengths on its slowest card (llama_pipe_best_pass)
 static std::vector<double> g_pipe_us;
+static uint32_t            g_pipe_step = 1;   // fork: pass lengths are multiples of it (llama_pipe_step); --moe pipe-step=1: any length
 static int pipe_stock_opt_fork() { const char * e = llama_moe_get_opt("pipe-stock"); return e ? (atoi(e) != 0 ? 1 : 0) : -1; }   // --moe pipe-stock: -1 unset (the rule), 0, 1
 void llama_moe_cache_vram_watch_fork(bool prompt);   // src/llama-moecache-fork.cpp: the lowest free VRAM per pool card
 void llama_moe_cache_context_live_fork(const void * ctx, const llama_model * model, bool live);   // src/llama-moecache-fork.cpp: the live contexts' models
@@ -1313,6 +1314,10 @@ llama_context::llama_context(
                                                                              g_pipe_toks, g_pipe_us)) {
                     LLAMA_LOG_WARN("%s: pipeline: a card could not run the probe layer: passes of 512 tokens\n", __func__);
                 }
+                uint32_t llama_gpu_layer_step_fork(const std::vector<ggml_backend_dev_t> & devs, ggml_type type, int64_t n_embd, double layer_bytes);   // llama-gpu-probe-fork.cpp
+                const char * e_step = llama_moe_get_opt("pipe-step");
+                if (e_step) { g_pipe_step = (uint32_t) std::max(1, atoi(e_step)); }
+                else if (main_type != by_type.end()) { g_pipe_step = llama_gpu_layer_step_fork(layer_cards_fork(model), main_type->first, model.hparams.n_embd, (double) all / std::max(1, (int) model.hparams.n_layer_all)); }
             }
         }
         cparams.pipeline_parallel = pipeline_parallel;
@@ -5891,7 +5896,7 @@ LLAMA_API int llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens,
     if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || ctx->get_model().hparams.n_expert != 0 || llama_moe_get_opt("pipe-dense-pass")) { return 0; }
     const uint32_t c = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0), fit = std::min({ c > 0 ? c : UINT32_MAX, llama_n_ubatch(ctx), llama_n_batch(ctx) });
     int n = 0;
-    for (const uint32_t t : { fit / 8, fit / 2 }) { if (n < cap && t >= 64) { lens[n++] = (int) (t / 16 * 16); } }   // far enough apart for the slope, and both fit
+    for (const uint32_t t : { fit / 8, fit / 2 }) { const uint32_t a = std::max(16u, g_pipe_step), l = t / a * a; if (n < cap && l >= 64) { lens[n++] = (int) l; } }   // far enough apart for the slope, and both fit
     g_pipe_probe = n == 2;
     return g_pipe_probe ? n : 0;
 }
@@ -5908,7 +5913,7 @@ LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t
     static const bool on = [] { const char * e = llama_moe_get_opt("pipe-last-call"); return !e || atoi(e) != 0; }();   // 0: the largest pass that fits, as before
     if (!on) { return 0; }
     const uint32_t cap = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0);
-    return llama_pipe_last_call(n, end, 256, (int) layer_cards_fork(ctx->get_model()).size(), g_pipe_toks, g_pipe_us, cap > 0 ? std::min(llama_n_ubatch(ctx), cap) : llama_n_ubatch(ctx));
+    return llama_pipe_last_call(n, end, 256, (int) layer_cards_fork(ctx->get_model()).size(), g_pipe_toks, g_pipe_us, cap > 0 ? std::min(llama_n_ubatch(ctx), cap) : llama_n_ubatch(ctx), g_pipe_step);
 }
 LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_t n_total, int32_t n_ubatch) {
     if (!tgt || g_pool_front_owner != tgt || n_left <= 1) { return; }
@@ -8747,7 +8752,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     else
     if (cparams.pipeline_parallel && cparams.moe_cache && model.hparams.n_expert == 0 && !g_pipe_toks.empty() && !g_pipe_sync_call && n_tokens_all > 32 && !llama_moe_get_opt("pipe-dense-pass")) {
         // a dense model's pipeline: this call's own pass, the end of a prompt after a checkpoint too (one pass there overlapped nothing)
-        if (const uint32_t p = llama_pipe_best_pass((uint32_t) n_tokens_all, pipe_stages, g_pipe_toks, g_pipe_us, pipe_cap > 0 ? std::min(n_ubatch_lim, pipe_cap) : n_ubatch_lim)) {
+        if (const uint32_t p = llama_pipe_best_pass((uint32_t) n_tokens_all, pipe_stages, g_pipe_toks, g_pipe_us, pipe_cap > 0 ? std::min(n_ubatch_lim, pipe_cap) : n_ubatch_lim, g_pipe_step)) {
             n_ubatch_call = p;
             if (n_tokens_all >= 1024) {
                 llama_moe_decision_fork("pipeline_pass", std::to_string(p).c_str(), format("%d tokens in %d equal passes over %d cards, the least calculated time (%.0f us at %d tokens, %.0f at %d; "
