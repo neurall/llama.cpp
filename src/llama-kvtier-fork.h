@@ -175,6 +175,14 @@ static inline int kvx_keep_experts(int tier, size_t evict_f16, size_t evict_q8, 
     return tier == 0 && q8_holds && evict_f16 > evict_q8 ? 1 : tier;
 }
 
+// No time estimate (the layout has no attention probe, or no cached blocks or link rate are known): the format in force stays. The byte rule above decided there
+// until 2026-12-25: it has no magnitude, and what it reads is the cards' free blocks at one instant. GLM 5.3 Flash (MLA: no probe) on two 24 GB cards took q8_0
+// for 27 MiB of 37 GiB of experts once CUDA's room was still lent at the decision: answers 23.90, 23.72 -> 23.10, 23.25 o/s, and q8_0's quality loss (rows
+// 56381-56384). byte_rule: --moe kv-byte-rule=1, the rule as before
+static inline int kvx_keep_no_estimate(int tier, size_t evict_f16, size_t evict_q8, bool q8_holds, bool byte_rule) {
+    return byte_rule ? kvx_keep_experts(tier, evict_f16, evict_q8, q8_holds) : tier;
+}
+
 // --moe kv-keep-experts by time (user 2026-11-30: "estimators decide, measurement corrects"). The byte rule above took q8_0 on PC1 Qwen3.8 12k for 65 MiB of the
 // coldest experts of 40 GiB and cost 17% of the prompt speed: q8_0's attention is slower, the misses of those blocks cost milliseconds.
 // One cached expert block: its ask rate per token (uses per step / steps), its bytes, its service time per byte when it misses (us/byte: upload, RAM pool or SSD).

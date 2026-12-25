@@ -41,6 +41,7 @@ int llama_lm_window_key_fork() { return g_lm_win_lo_fork.load() * 65536 + (g_lm_
 #include "llama-draftexp-fork.h"
 #include "llama-passplan-fork.h"
 #include "llama-kvpad-fork.h"      // llama_kv_block_cells_fork: the cells a block of queries reads
+#include "llama-opoffload-fork.h"  // attn_on_kv_card_fork: where a layer's attention runs
 #include "llama-splitplan-fork.h"
 
 #include <typeinfo>
@@ -5372,6 +5373,18 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         } else {
             cur = ggml_flash_attn_ext(ctx0, q, k, v, kq_mask, kq_scale, hparams.f_max_alibi_bias,
                                       hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
+        }
+        {   // fork: the attention runs beside its KV, not beside the layer's weights (attn_on_kv_card_fork). --moe attn-on-kv-card=0: the scheduler places it, as before
+            static const bool on = [] { const char * e = llama_moe_get_opt("attn-on-kv-card"); return !e || atoi(e) != 0; }();
+            std::vector<ggml_tensor *> made;   // the concats a K of several caches is joined by
+            ggml_backend_t kb = on ? ds_backend((ggml_backend_dev_t) attn_rows_dev_fork(k, [](ggml_tensor * t) -> void * {
+                return ggml_backend_buffer_is_host(t->buffer) ? nullptr : (void *) ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer)); }, made)) : nullptr;
+            bool runs = kb && ggml_backend_supports_op(kb, cur);
+            for (ggml_tensor * m : made) { runs = runs && ggml_backend_supports_op(kb, m); }
+            if (attn_on_kv_card_fork(on, kb != nullptr, runs, g_attn_part_other_card)) {
+                for (ggml_tensor * m : made) { ggml_backend_sched_set_tensor_backend(sched, m, kb); }
+                ggml_backend_sched_set_tensor_backend(sched, cur, kb);
+            }
         }
         if (!g_attn_part_other_card) { res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il}); }   // the check of the node's card (llama_context) is about the layer's own part
 

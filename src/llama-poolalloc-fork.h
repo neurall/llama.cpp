@@ -545,6 +545,22 @@ static inline bool poolx_room_after_call(std::vector<poolx_room_lent> & pending,
     pending.resize(k);
     return pending.empty();
 }
+// CUDA's room and recorded graphs. A graph is recorded at its second run with the same tensors, and asks for its recording at every run after that. A
+// give-back between the two runs leaves only the bytes the recording rule keeps for kernels and scratch (ggml_cuda_graph_may_record), so every later run is
+// refused: ERNIE 5.5, GLM 5.3 and DeepSeek V4 Flash on 8 GB recorded no decode graph after their first prompt (131072 graph runs unrecorded, answers 11 to
+// 24 % slower than the release, 2026-12-24).
+// The give-back waits while the last call left graphs in their warmup, for the runs a recording takes at most: a graph that is never the same twice must
+// not keep the tail area from the cache. held: the give-backs held in a row so far.
+static constexpr int POOLX_ROOM_GRAPH_RUNS = 2;   // ggml records a graph at its second run
+static inline bool poolx_room_graphs_hold(bool warming, int held) { return warming && held < POOLX_ROOM_GRAPH_RUNS; }
+// The holds in a row after a look at the room: a look that held nothing ends the row. (Its first rule ended the row only at a call without a graph in its
+// warmup: the two warmup calls of a server's start used both holds, the prompt's calls left graphs in their warmup too, and the first answer token found no
+// hold left. ERNIE 5.5 and DeepSeek V4 Flash on 8 GB gave the room back between the two runs as before, 65536 graph runs unrecorded, 2026-12-25.)
+static inline int poolx_room_graphs_held(int held, bool held_now) { return held_now ? held + 1 : 0; }
+// Refused recordings ask for room (a context with no recorded graph to take the place of, ggml_cuda_graph_asks_room): the whole tail area is lent once
+// more, as for a shape class not seen yet. Once: `lent` stays set until a graph was recorded, so a card that is short with the whole area lent, or a graph
+// that never comes to its recording, is not lent the area again at every call.
+static inline bool poolx_room_graphs_lend(bool asked, bool lent) { return asked && !lent; }
 // The room a pool starts with when the driver could not back all of its chunked tail at creation (VRAM taken between the sizing and the allocation): the
 // block edge (base + k * step) at or below the first unmapped byte, tail_real when only the slack past the last block is unmapped, SIZE_MAX when it reaches
 // below the tail area (vol_lo): the stream, the lend and the KV live there, such a pool cannot be used.
@@ -604,6 +620,18 @@ template <class SEGS, class PSV, class F> static void poolx_take_bytes(const SEG
         if (o == -1) { auto it = std::find(qs.free.begin(), qs.free.end(), x); if (it != qs.free.end()) { qs.free.erase(it); } }
         else { evict(q, x); }   // an expert (o >= 0) or a one-pass shadow's (o <= POOLX_SHADOW0)
         qs.owner[x] = -4;
+        return true;
+    });
+}
+// Class pc's block b gave its bytes up (the caller made it -4 again: a weight tensor left its grid block for a prompt). Every home block of another class over
+// those bytes is free again, unless another class's block still lies over it (a neighbour tensor that stays, a ring's claim). The inverse of poolx_take_bytes
+// for one block; poolx_home_pass does the same for every class at once, and only at a prompt call's end.
+template <class SEGS, class PSV> static void poolx_give_bytes(const SEGS & segs, PSV & ps, int32_t pc, int32_t b) {
+    const auto gn = [&](int32_t q) { return (int32_t) ps[q].owner.size(); };
+    poolx_over(segs, gn, pc, b, [&](int32_t q, int32_t x) {
+        auto & qs = ps[q];
+        if (qs.owner[x] != -4 || x < qs.home_lo || x >= qs.home_hi) { return true; }
+        if (poolx_over(segs, gn, q, x, [&](int32_t r, int32_t y) { return ps[r].owner[y] == -4; })) { poolx_give_back(qs, x); }
         return true;
     });
 }

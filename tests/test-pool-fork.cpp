@@ -425,6 +425,131 @@ static void test_grid_claims() {
     report("negative control: a lend or zone that keeps the claimant breaks the check", bad_neg > 0, first_neg.empty() ? "no violation found" : first_neg.substr(0, 90));
 }
 
+// ---- weight tensors over expert blocks (an expert model's dense part as entries of the expert pool) ------------------------------------------------
+// Classes without a home whose grids lie over the expert classes' bytes hold weight tensors while an answer runs. A tensor comes (its bytes back from the experts,
+// never from a lend or the zone), leaves before a prompt (its bytes are the homes' again: poolx_give_bytes), stays over the end of a prompt call (cls_home skips
+// its class and takes its bytes again) and loses its block to a lend or a zone that grows over it. After every operation no byte is held twice and none lies over
+// the graph or the zone; once the classes went home and every tensor left, no home block is another class's (-4). Negative control: tensors that leave without
+// giving their bytes back must break that last check.
+static const int32_t T_TENSOR = 1000;   // a weight tensor's owner code (an entry index above every layer's)
+static void tensor_grid_run(std::mt19937_64 & rng, long steps, bool give, std::string & first, long & bad, long & n_up, long & n_left, long & n_lost, long & n_kept) {
+    tpool p = make_pool(rng, true, true);
+    auto R = [&](size_t lo, size_t hi) { return lo + (size_t) (rng() % (hi - lo + 1)); };
+    const size_t n_exp = p.segs.size();
+    size_t at = R(0, p.tail_end / 2);
+    for (int c = 0, nc = (int) R(1, 2); c < nc; ++c) {   // one or two tensor classes, side by side, anywhere over the expert classes
+        tseg sg; sg.pcls = (int32_t) p.segs.size(); sg.base = at; sg.B = 16 * R(1, 12); sg.n = 0;
+        if (at + sg.B > p.tail_end) { break; }
+        const int32_t gn = (int32_t) std::min<size_t>(R(1, 6), (p.tail_end - at) / sg.B);
+        tps ps; ps.owner.assign((size_t) gn, -4); ps.home_lo = ps.home_hi = 0;
+        p.segs.push_back(sg); p.ps.push_back(ps);
+        at += (size_t) gn * sg.B;
+    }
+    if (p.segs.size() == n_exp) { return; }
+    const size_t bmax = std::max<size_t>(1, kvz_bmax(p));
+    auto gn = [&](int32_t q) { return (int32_t) p.ps[q].owner.size(); };
+    auto evict = [&](int32_t q, int32_t) { n_lost += (size_t) q >= n_exp; };
+    auto take_for = [&](size_t i) { return [&, i](int32_t b) { poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, evict); }; };
+    auto home = [&] {   // cls_home: the expert classes go home, the tensors keep their blocks and take their bytes again
+        for (int pass = 0; pass < 2; ++pass) { for (size_t i = 0; i < n_exp; ++i) { poolx_home_pass(p.ps[i], pass, [](int32_t, int32_t) {}); } }
+        for (size_t i = n_exp; i < p.segs.size(); ++i) {
+            for (int32_t b = 0; b < gn((int32_t) i); ++b) { if (p.ps[i].owner[b] != -4) { poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, [](int32_t, int32_t) {}); n_kept += p.ps[i].owner[b] >= 0; } }   // as cls_home: a claimed block no tensor took keeps its bytes too
+        }
+    };
+    int32_t li = 0;
+    for (long st = 0; st < steps; ++st) {
+        const int op = (int) (rng() % 13);
+        const size_t lend_end = poolx_lend_round(p, p.want_b);
+        std::string e;
+        if (op <= 1) {   // a graph lends `bytes` (below the zone, as the engine): a tensor in its way leaves
+            const size_t bytes = R(0, p.span);
+            if (p.kv_h > 0 && poolx_lend_round(p, bytes) > p.kv_start) { continue; }
+            for (size_t i = 0; i < n_exp; ++i) {
+                auto & sg = p.segs[i];
+                const int32_t need = poolx_lend_blocks(sg, bytes);
+                if (need > sg.blocked) { poolx_lend(p.ps[i], sg.blocked, need, evict, take_for(i)); sg.blocked = need; }
+            }
+            p.want_b = std::max(p.want_b, bytes);
+        } else if (op == 2) {   // a sync point: the blocks above what the last graph needed come back
+            p.want_b = R(0, p.want_b);
+            for (size_t i = 0; i < n_exp; ++i) {
+                auto & sg = p.segs[i];
+                const size_t cov = p.want_b > sg.base ? p.want_b - sg.base : 0;
+                const int32_t keep = (int32_t) std::min<size_t>((size_t) sg.n, (cov + sg.B - 1) / sg.B);
+                if (keep < sg.blocked) { poolx_release(p.ps[i], keep, sg.blocked); sg.blocked = keep; }
+            }
+        } else if (op == 3) {   // the zone for h cells behind the lend: a tensor in its way leaves
+            const size_t h = R(0, 80), zone = p.kv_fixed + h * p.kv_row;
+            if (zone == 0) { continue; }
+            const size_t s = kvz_gap_place(p, bmax, lend_end, lend_end, zone);
+            if (s == (size_t) -1) { continue; }
+            p.kv_start = s; p.kv_h = h;
+            for (size_t i = 0; i < n_exp; ++i) {
+                auto & sg = p.segs[i];
+                std::vector<int32_t> take, give_b;
+                for (int32_t b = 0; b < sg.n; ++b) {
+                    const size_t b0 = sg.base + (size_t) b * sg.B, b1 = b0 + sg.B;
+                    const bool want = s < b1 && s + zone > b0;
+                    const int32_t o = p.ps[i].owner[b];
+                    if (want) { if (o != -3) { take.push_back(b); } } else if (o == -3) { give_b.push_back(b); }
+                }
+                poolx_zone_give(p.ps[i], give_b);
+                poolx_zone_take(p.ps[i], take, &sg.blocked, evict, take_for(i));
+            }
+        } else if (op <= 5) {   // an expert class's grid block claims other classes' bytes: none lent, under the zone or a weight tensor's (chain_claimable, cls_claimable)
+            const size_t i = R(0, n_exp - 1);
+            auto & ps = p.ps[i];
+            const int32_t b = (int32_t) R(0, ps.owner.size() - 1);
+            if (ps.owner[b] != -4) { continue; }
+            if (!poolx_over(p.segs, gn, (int32_t) i, b, [&](int32_t q, int32_t x) { const int32_t o = p.ps[q].owner[x]; return o != -2 && o != -3 && o != T_TENSOR; })) { continue; }
+            poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, evict);
+            ps.owner[b] = -1; ps.free.push_back(b);
+        } else if (op == 6) {   // experts take free blocks (home or claimed)
+            poolx_claim_free(p.ps[R(0, n_exp - 1)], li++ % 4);
+        } else if (op == 7) {   // an expert leaves its block
+            const size_t i = R(0, n_exp - 1);
+            const int32_t b = (int32_t) R(0, p.ps[i].owner.size() - 1);
+            if (p.ps[i].owner[b] >= 0) { poolx_give_back(p.ps[i], b); }
+        } else if (op <= 10) {   // an answer starts: a tensor comes back when nothing lent or under the zone lies over its block (the experts there go)
+            const size_t i = R(n_exp, p.segs.size() - 1);
+            const int32_t b = (int32_t) R(0, p.ps[i].owner.size() - 1);
+            if (p.ps[i].owner[b] != -4) { continue; }
+            if (!poolx_over(p.segs, gn, (int32_t) i, b, [&](int32_t q, int32_t x) { const int32_t o = p.ps[q].owner[x]; return o != -2 && o != -3; })) { continue; }
+            poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, evict);
+            if (rng() % 4 == 0) { p.ps[i].owner[b] = -1; p.ps[i].free.push_back(b); continue; }   // claimed (cls_claim), and no tensor took it (tier_up found the block in front of its floor)
+            p.ps[i].owner[b] = T_TENSOR;
+            n_up++;
+        } else if (op == 11) {   // the end of a prompt call
+            home();
+        } else {   // a prompt starts: every tensor leaves; behind a call's end (the classes at home) no home block may stay another class's
+            const bool at_home = rng() % 2;
+            if (at_home) { home(); }
+            for (size_t i = n_exp; i < p.segs.size(); ++i) {   // as llama_moe_cache_tensors_leave_fork: the class's way home (it has none), then every block's bytes
+                poolx_home_pass(p.ps[i], 0, [&](int32_t, int32_t) { n_left++; });
+                for (int32_t b = 0; give && b < gn((int32_t) i); ++b) { poolx_give_bytes(p.segs, p.ps, (int32_t) i, b); }
+            }
+            for (size_t i = 0; i < n_exp && at_home && e.empty(); ++i) {
+                for (int32_t b = p.ps[i].home_lo; b < p.ps[i].home_hi && e.empty(); ++b) { if (p.ps[i].owner[b] == -4) { e = fmt("every tensor left, but home block %d of class %zu is still another class's", (int) b, i); } }
+            }
+        }
+        if (e.empty()) { e = check_grid_pool(p); }
+        if (!e.empty() && bad++ == 0) { first = fmt("after op %d (step %ld): %s", op, st, e.c_str()); }
+        if (bad) { return; }
+    }
+}
+static void test_tensor_grid() {
+    printf("Testing weight tensors over expert blocks (classes without a home: come, leave, stay over a call's end, lose to a lend or the zone):\n");
+    std::mt19937_64 rng(g_seed + 31);
+    long bad = 0, n_up = 0, n_left = 0, n_lost = 0, n_kept = 0; std::string first;
+    for (long it = 0; it < g_iters / 50 && !bad; ++it) { tensor_grid_run(rng, 300, true, first, bad, n_up, n_left, n_lost, n_kept); }
+    report("no byte held twice, none over the graph or the zone, every home block back once the tensors left", bad == 0, first);
+    report("the runs moved tensors every way (not vacuous)", n_up > 1000 && n_left > 300 && n_lost > 100 && n_kept > 100,
+            fmt("%ld came, %ld left for a prompt, %ld lost their block to a lend or the zone, %ld stayed over a call's end", n_up, n_left, n_lost, n_kept));
+    long bad_neg = 0, a = 0, b = 0, c = 0, d = 0; std::string first_neg;
+    for (long it = 0; it < g_iters / 50 && !bad_neg; ++it) { tensor_grid_run(rng, 300, false, first_neg, bad_neg, a, b, c, d); }
+    report("negative control: tensors that leave without giving their bytes back break the check", bad_neg > 0, first_neg.empty() ? "no violation found" : first_neg.substr(0, 110));
+}
+
 // the detector itself: break the layout on purpose, the check must see it (otherwise a green run proves nothing)
 static void test_detectors() {
     printf("Testing that the checks catch a broken pool (negative controls):\n");
@@ -2495,6 +2620,10 @@ static int test_entry_index() {
         check(poolx_entry_kind(L, 0, li) == (li < L ? 0 : 2), "no tensors: a layer or a shadow");
     }
     check(poolx_entry_li(L, 0, 55) == 55 && poolx_entry_li(0, 0, 3) == 3, "an owner that is not negative is its own index, whatever the counts");
+    // a pool with expert layers AND weight tensors (an expert model whose dense part moves): the cache's callers took `layers + k` for shadow k and every index past the layers for a shadow
+    check(poolx_entry_kind(L, T, L) == 1 && poolx_entry_kind(L, T, L + T - 1) == 1 && poolx_entry_li(L, T, POOLX_SHADOW0) == (int64_t) (L + T), "layers and tensors together: index L is a tensor's, shadow 0 sits behind the tensors");
+    // the stream hook of a layer in chunks took index L + k for shadow k (ERNIE 5.5 on 8 GB, 2026-12-25: a tensor's entry, no upload ever landed, the server aborted)
+    for (int32_t k = 0; k < 3; ++k) { check(poolx_entry_kind(L, T, L + k) == 1 && poolx_entry_kind(L, T, (size_t) poolx_entry_li(L, T, POOLX_SHADOW0 - k)) == 2, "the hook of chunk k: L + k is a tensor, the owner code's index is the shadow"); }
     for (int32_t o : { -1, -2, -3, -4, POOLX_ROOM, POOLX_DENSE }) { check(poolx_entry_li(L, T, o) == -1 && poolx_entry_li(L, 0, o) == -1, "free and the tags are no entry's"); }
     for (size_t k : { (size_t) 0, (size_t) 1, (size_t) 9 }) {
         check(poolx_entry_owner(L, 0, L + k) == poolx_entry_owner(L, T, L + T + k) && poolx_entry_owner(0, T, T + k) == POOLX_SHADOW0 - (int32_t) k, "a shadow's owner code does not depend on the number of tensors");
@@ -2873,6 +3002,7 @@ int main(int argc, char ** argv) {
     test_lend_granularity();
     test_ledger_random();
     test_grid_claims();
+    test_tensor_grid();
     test_detectors();
     test_gate();
     test_range_collision();

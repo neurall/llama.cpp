@@ -322,6 +322,9 @@ struct layer_state {
     ggml_tensor *         w         = nullptr;
     const char *          w_ram     = nullptr;
     ggml_backend_buffer_t w_ram_buf = nullptr;
+    // an expert model's dense weight (expert_tensors_start): its place in RAM is the pinned host buffer the loader gave it, kept for good (user 2026-12-25: an exception
+    // to one tier at a time, so that leaving the card copies nothing and RAM use is what it was). w_ram stays set while the tensor is on the card
+    bool                  w_ram_fixed = false;
     ggml_tensor           w_c       = {};
     std::vector<uint8_t>  is_stream;      // slot -> holds streamed (predicted) experts, not the cache
     std::unique_ptr<std::atomic<const char *>[]> pin_ptr[llama_moe_cache_layer_fork::MAX_SL];   // tensor (up, gate, down) -> expert -> its pinned copy (--moe pinr), nullptr = not pinned
@@ -435,6 +438,7 @@ struct moe_cache {
         int32_t               ring_lo = 0;
         int32_t               cs_tail_lo = INT32_MAX;   // --moe cs-tail: the class's first block behind the floor (the stream's upload area); INT32_MAX none
         int32_t               ring_hi = INT32_MAX;   // the ring's blocks end here: the tail area (CUDA's room) holds cached experts only, no upload of the stream lands there
+        bool                  tens = false;          // a class of weight tensors over an expert pool (expert_tensors_start): no home, a block holds bytes only while its tensor is on the card
     };
     std::vector<pool_state> pool;
     // --moe pool-v2=1 (fork/docs/pool-v2.md, stage 1): the views of a class step by its unit (pv2_shape_of) instead of its block, the device tables hold a block as
@@ -508,6 +512,11 @@ struct moe_cache {
         // [room_lo, tail_real) are owner POOLX_ROOM with their VMM chunks unmapped (ggml_backend_fork_set_room_fork); they come back as soon as its use drops.
         size_t                tail_real = 0, vol_lo = 0, room_lo = 0, room_lo_want = 0, room_base = 0, room_step = 0;
         size_t                room_vsz = 0, room_max = 0, room_unmapped = 0, room_keep = 0, room_gran = 0;   // address space, the most CUDA can get, unmapped now, free VRAM that is not the room's
+        // recorded graphs and the room (poolx_room_graphs_hold, poolx_room_graphs_lend): the backend's counts at the last call (graph runs in their warmup,
+        // refused recordings that ask, recordings), what the call that ended last added to them, the give-backs held in a row, the area lent for an ask
+        uint64_t              gr_n[3] = { 0, 0, 0 };
+        bool                  gr_warming = false, gr_asked = false, gr_lent = false, gr_place_set = false;
+        int                   gr_held = 0;
         size_t                base_off = 0;     // where the graph being built starts: mirror_b when it splits (the copies before it), else 0
         size_t                fit_short = 0;    // bytes the last worst-case reserve's graph ran over what the pool lends (llama_moe_cache_alias_fit_fork), 0: it fit
         // KV zone (--moe kv-tail=1, fork/docs/kv-grow.md): the records of the caches on this card interleaved in one combined row per cell (kv_row bytes, record r at
@@ -698,6 +707,7 @@ struct moe_cache {
     std::unordered_set<const ggml_tensor *> tensor_w;   // those tensors (llama_moe_cache_dense_is_movable_fork)
     bool                     tensors_back = false;   // the answer after the last prompt got its tensors back already (tensors_for_call)
     bool                     dense_pool  = false;    // the pool of a model without experts (dense_pool_start)
+    bool                     tens_claimed = false;   // a weight tensor took bytes of an expert pool since the last leave (llama_moe_cache_tensors_leave_fork)
     size_t                   dense_ram_b = 0;        // that model's layer weights that are no entries and wait in RAM (the layers the fit left there): every prompt pass sends them over the link (dense_pass_pick)
     std::map<std::pair<size_t, int>, size_t> shadow_of;   // (layer, link) -> index into shadows, SIZE_MAX: that card has no class of the layer's shape
     // a class WITHOUT home blocks on a card (alloc_group): the shape of another card's layers that no layer of this card has. A grid over the card's whole pool
@@ -932,6 +942,12 @@ static layer_state & csl(moe_cache * mc, size_t li) {
 }
 static int32_t cs_owner(const moe_cache * mc, size_t li) { return poolx_entry_owner(mc->layers.size(), mc->tensors.size(), li); }
 static int64_t cs_li_of(const moe_cache * mc, int32_t o) { return poolx_entry_li(mc->layers.size(), mc->tensors.size(), o); }
+// every entry (layers, weight tensors, shadows), shadow k's index, and whether an index is a shadow's: a pool that holds expert layers and weight tensors together
+// has its shadows behind both (2026-12-25: the places below counted layers.size() + shadows.size() and took every index past the layers for a shadow)
+static size_t cs_n(const moe_cache * mc) { return mc->layers.size() + mc->tensors.size() + mc->shadows.size(); }
+static size_t cs_shadow_li(const moe_cache * mc, size_t k) { return (size_t) cs_li_of(mc, POOLX_SHADOW0 - (int32_t) k); }
+static bool   cs_is_shadow(const moe_cache * mc, size_t li) { return poolx_entry_kind(mc->layers.size(), mc->tensors.size(), li) == 2; }
+static bool   cs_is_tensor(const moe_cache * mc, size_t li) { return poolx_entry_kind(mc->layers.size(), mc->tensors.size(), li) == 1; }
 
 // A gate or up half of a fused gate_up the cache took as views with no host bytes (gate_up_split_layer, user 2026-11-30: no mmap reads, no pinned copy):
 // its expert e is the file's bytes at off + e*stride, nb[2] bytes long. The loader's map knows only the fused tensor.
@@ -3116,6 +3132,7 @@ GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e);   // dia
 static std::atomic<uint64_t> g_evref[3];   // diag: evict_to_ram copies refused by the element's state: 0 out (no block: the copy is lost), 1 being read, 2 in RAM already
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     g_evr[EVR_CALLS].fetch_add(1, std::memory_order_relaxed);
+    if (lo.w_ram_fixed) { return; }   // its bytes never left its own host buffer (layer_state::w_ram_fixed)
     if ((!mc->rp_on && !lo.w) || !lo.pub.host_table) { g_evr[EVR_NO_RP].fetch_add(1, std::memory_order_relaxed); return; }
     if (t_swap_defer) { t_swap_victim = v; g_evr[EVR_DEFER].fetch_add(1, std::memory_order_relaxed); return; }   // the upload into this slot copies it out first (swap_out_victim)
     const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
@@ -3162,6 +3179,7 @@ static std::atomic<uint64_t> g_swref[4];   // diag: swap copies refused by the e
 static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) {
     if (li >= mc->layers.size() + mc->tensors.size() || e < 0) { return; }
     layer_state & lo = csl(mc, li);
+    if (lo.w_ram_fixed) { return; }   // as evict_to_ram
     if (!copy_out_ready(mc, lo, slot, nullptr)) { g_swref[3].fetch_add(1, std::memory_order_relaxed); return; }   // blocking copies below: an upload still landing in the slot is synchronized first (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
@@ -4312,7 +4330,7 @@ static std::string guard_owners(moe_cache * mc, const moe_cache::alias_pool & ap
         const poolg_hit h = guard_block(mc, ap, at);
         if (h.pcls < 0) { break; }
         const int64_t lx = cs_li_of(mc, h.own);   // a layer's or a shadow's entry
-        const int32_t e  = lx >= 0 && (size_t) lx < mc->layers.size() + mc->shadows.size() && (size_t) h.b < csl(mc, (size_t) lx).slot_expert.size() ? csl(mc, (size_t) lx).slot_expert[h.b] : -1;
+        const int32_t e  = lx >= 0 && (size_t) lx < cs_n(mc) && (size_t) h.b < csl(mc, (size_t) lx).slot_expert.size() ? csl(mc, (size_t) lx).slot_expert[h.b] : -1;
         owners += tr_fmt(" class %d block %d +%zu: %s", h.pcls, h.b, at - h.lo,
                 h.own >= 0 ? tr_fmt("L%d e%d", h.own, e).c_str() : h.own <= POOLX_SHADOW0 ? tr_fmt("S%d e%d", POOLX_SHADOW0 - h.own, e).c_str() :
                 h.own == -1 ? "free" : h.own == -2 ? "lent" : h.own == -3 ? "KV zone" : h.own == POOLX_ROOM ? "CUDA's room" : "?");
@@ -4338,7 +4356,7 @@ static void guard_violation(moe_cache * mc, const moe_cache::alias_pool & ap, si
 // again before that layer's kernels (kg-f16-sim, 2026-11-29: 64 such lines for L11-L16 at a split of earlier layers)
 static void guard_tables(moe_cache * mc, const std::unordered_set<const void *> & used) {
     std::lock_guard<std::mutex> lk(g_gtbl_mu);
-    for (size_t li = 0; li < mc->layers.size() + mc->shadows.size(); ++li) {   // the cstream shadows' tables too (cs_copy)
+    for (size_t li = 0; li < cs_n(mc); ++li) {   // the cstream shadows' tables too (cs_copy); a weight tensor has no table and is skipped below
         const auto & L = csl(mc, li);
         const auto it = g_gtbl.find(&L.pub);
         if (it == g_gtbl.end() || L.pcls < 0 || L.pcls >= (int32_t) mc->pool.size() || !L.pub.dev_table || !used.count(L.pub.dev_table->data)) { continue; }
@@ -6224,7 +6242,7 @@ static void pv2_shadow_entry(moe_cache * mc, const llama_moe_cache_layer_fork & 
         const char * a = (const char *) &mc->layers.front().pub, * p = (const char *) &pub;
         if (p >= a && (size_t) (p - a) % sizeof(layer_state) == 0 && (size_t) (p - a) / sizeof(layer_state) < mc->layers.size()) { lx = (int64_t) ((size_t) (p - a) / sizeof(layer_state)); }
     }
-    for (size_t k = 0; lx < 0 && k < mc->shadows.size(); ++k) { if (&mc->shadows[k].pub == &pub) { lx = (int64_t) (mc->layers.size() + k); } }
+    for (size_t k = 0; lx < 0 && k < mc->shadows.size(); ++k) { if (&mc->shadows[k].pub == &pub) { lx = (int64_t) cs_shadow_li(mc, k); } }
     if (lx < 0) { return; }
     const layer_state & ls = csl(mc, (size_t) lx);
     const bool blk = ls.pcls >= 0 && (size_t) ls.pcls < v.cls_base.size() && slot >= 0 && slot < pub.n_slots;
@@ -6245,7 +6263,7 @@ static std::vector<pv2_blk> pv2_shadow_blocks(moe_cache * mc, bool held_only) {
             if (o == -2 || o == -3 || o == POOLX_ROOM) { out.push_back({ s, ps.B, -1, 0, true }); continue; }
             if (held_only) { continue; }
             const int64_t lx = cs_li_of(mc, o);
-            if (lx < 0 || (size_t) lx >= mc->layers.size() + mc->shadows.size()) { continue; }
+            if (lx < 0 || (size_t) lx >= cs_n(mc)) { continue; }
             const int32_t x = csl(mc, (size_t) lx).slot_expert[(size_t) b];
             if (x >= 0) { out.push_back({ s, ps.B, (int32_t) lx * v.E + x, v.cls_n[pc], false }); }
         }
@@ -7574,6 +7592,60 @@ void llama_moe_cache_kv_tail_detach_fork() {
     for (auto & r : g_kvt) { if (r.detach && kvt_pool_bound(r.owner)) { r.detach(); } }   // the pool's own records: a draft's KV in its arena may hold cells
 }
 
+// The uploads into blocks `take` (ascending numbers) of class pcls end before those blocks change hands: a queued job is dropped (its victim saved, its expert no
+// longer queued), an adoption is cancelled, a copy a worker runs right now is awaited. For the regions that take blocks (the KV zone, CUDA's room, the draft's
+// area: kv_blocks_apply) and for the weight tensors that take expert blocks back when an answer starts (tensors_claim). The caller holds no lock.
+static void uploads_into_end(moe_cache * mc, int32_t pcls, const std::vector<int32_t> & take, size_t * n_dropped) {
+    auto & ps = mc->pool[pcls];
+    const int32_t want_pcls = pcls;
+    auto in_zone = [&](const upload_job & j) {   // (pool-v2: a slot is an expert, pv2_sync drops the heap's uploads in the zone)
+        return j.layer_idx < mc->layers.size() && mc->layers[j.layer_idx].pcls == want_pcls && !mc->layers[j.layer_idx].v2u && std::binary_search(take.begin(), take.end(), j.slot);
+    };
+    auto drop_job = [&](const upload_job & j) {
+        job_victim_save(mc, j, 2);
+        layer_state & lo = mc->layers[j.layer_idx];
+        lo.slot_in_flight[j.slot] = false;
+        if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
+        if (n_dropped && !j.stream && !j.skipped) { (*n_dropped)++; }   // an expert the cache was to hold: lost like an evicted one
+    };
+    int64_t busy_t0 = 0;
+    for (int spin = 0; ; ++spin) {
+        bool busy = false;
+        {
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
+            for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
+                if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
+            }
+            for (size_t k = 0; k < mc->done.size(); ) {
+                if (in_zone(mc->done[k])) { drop_job(mc->done[k]); mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; }
+            }
+            for (int32_t b : take) {
+                const int32_t o = ps.owner[b];
+                if (o < 0 || !csl(mc, (size_t) o).slot_in_flight[b]) { continue; }
+                layer_state & lo = csl(mc, (size_t) o);
+                bool adoption = false;
+                for (size_t i = 0; i < lo.adopted.size(); ++i) {
+                    const int32_t e = lo.adopted[i];
+                    if (lo.adopt_slot[e] == b) {
+                        lo.adopt_slot[e] = -1; lo.adopt_mask[e] = 0;
+                        lo.adopted.erase(lo.adopted.begin() + (ptrdiff_t) i);
+                        lo.slot_in_flight[b] = false;
+                        adoption = true;
+                        break;
+                    }
+                }
+                if (!adoption) { busy = true; break; }   // a worker is copying into it right now
+            }
+        }
+        if (!busy) { break; }
+        if (spin == 0) { busy_t0 = ggml_time_us(); }
+        if (spin == 20000) { LLAMA_LOG_WARN("moe-cache: kv-tail: the zone waits for an upload into a block it takes (%.2f s so far)\n", (ggml_time_us() - busy_t0) / 1e6); }
+        GGML_ASSERT(spin < 200000 && "kv-tail: an upload into the blocks taken for the KV never finished");
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+}
+
 // ---- the KV zone of a card (kv-tail, fork/docs/kv-grow.md) ----
 // [kv_start, kv_start + kv_h * kv_row) of the pool buffer holds the combined rows of the card's records (kv_row = the sum of their rows, row c = cell c). The
 // blocks under it belong to the KV (owner -3): experts in blocks the zone takes are evicted (uploads into them dropped or awaited, as the compute alias does),
@@ -7592,53 +7664,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
             n_give += poolx_zone_give(ps, give, tag);
         }
         if (take.empty()) { continue; }
-        const int32_t want_pcls = sg.pcls;
-        auto in_zone = [&](const upload_job & j) {   // (pool-v2: a slot is an expert, pv2_sync drops the heap's uploads in the zone)
-            return j.layer_idx < mc->layers.size() && mc->layers[j.layer_idx].pcls == want_pcls && !mc->layers[j.layer_idx].v2u && std::binary_search(take.begin(), take.end(), j.slot);
-        };
-        auto drop_job = [&](const upload_job & j) {
-            job_victim_save(mc, j, 2);
-            layer_state & lo = mc->layers[j.layer_idx];
-            lo.slot_in_flight[j.slot] = false;
-            if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
-            if (n_dropped && !j.stream && !j.skipped) { (*n_dropped)++; }   // an expert the cache was to hold: lost like an evicted one
-        };
-        int64_t busy_t0 = 0;
-        for (int spin = 0; ; ++spin) {
-            bool busy = false;
-            {
-                std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
-                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
-                for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
-                    if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
-                }
-                for (size_t k = 0; k < mc->done.size(); ) {
-                    if (in_zone(mc->done[k])) { drop_job(mc->done[k]); mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; }
-                }
-                for (int32_t b : take) {
-                    const int32_t o = ps.owner[b];
-                    if (o < 0 || !csl(mc, (size_t) o).slot_in_flight[b]) { continue; }
-                    layer_state & lo = csl(mc, (size_t) o);
-                    bool adoption = false;
-                    for (size_t i = 0; i < lo.adopted.size(); ++i) {
-                        const int32_t e = lo.adopted[i];
-                        if (lo.adopt_slot[e] == b) {
-                            lo.adopt_slot[e] = -1; lo.adopt_mask[e] = 0;
-                            lo.adopted.erase(lo.adopted.begin() + (ptrdiff_t) i);
-                            lo.slot_in_flight[b] = false;
-                            adoption = true;
-                            break;
-                        }
-                    }
-                    if (!adoption) { busy = true; break; }   // a worker is copying into it right now
-                }
-            }
-            if (!busy) { break; }
-            if (spin == 0) { busy_t0 = ggml_time_us(); }
-            if (spin == 20000) { LLAMA_LOG_WARN("moe-cache: kv-tail: the zone waits for an upload into a block it takes (%.2f s so far)\n", (ggml_time_us() - busy_t0) / 1e6); }
-            GGML_ASSERT(spin < 200000 && "kv-tail: an upload into the blocks taken for the KV never finished");
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
-        }
+        uploads_into_end(mc, sg.pcls, take, n_dropped);
         std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         poolx_zone_take(ps, take, &sg.blocked, [&](int32_t o, int32_t b) {
             if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
@@ -9922,13 +9948,15 @@ static void room_apply(moe_cache * mc, ggml_backend_sched_t sched, bool synced) 
 // at the lend, before its scratch plan: a call of a shape class not seen yet gets the whole tail area before anything of it is planned or runs (the plan
 // already loads kernels, llama-room-fork.h; new kernels load without failing half way, so a recurrent state is never half written); the VRAM watch gives
 // back what CUDA did not take once the class's CUDA graphs exist (poolx_room_after_call)
+// where CUDA's room starts for the next call: as asked when its shape class was seen, the whole tail area when not (llama-room-fork.h room_lo_before_plan)
+static size_t room_lo_for(const moe_cache::alias_pool & ap, bool seen) { return room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step); }
 static void room_lend(moe_cache * mc, ggml_backend_sched_t sched, bool synced, int64_t n_tokens) {
     bool any = false;
     for (auto & ap : mc->alias) { any = any || ap.room_max > 0; }
     if (!any) { return; }
     const int64_t cls = poolx_room_class(n_tokens);
     const bool seen = std::find(g_room_seen.begin(), g_room_seen.end(), cls) != g_room_seen.end();
-    for (auto & ap : mc->alias) { room_ask(ap, room_lo_before_plan(ap.room_lo_want, seen, ap.vol_lo, ap.tail_real, ap.room_max, ap.room_base, ap.room_step)); }
+    for (auto & ap : mc->alias) { room_ask(ap, room_lo_for(ap, seen)); }
     if (!seen) {
         if (std::none_of(g_room_pending.begin(), g_room_pending.end(), [&](const poolx_room_lent & p) { return p.cls == cls; })) { g_room_pending.push_back({ cls, 0 }); }
         g_room_ran.push_back(cls);   // this pass counts for its own class only, after the call (llama_moe_cache_vram_watch_fork)
@@ -13923,7 +13951,29 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
     const uint32_t k = ++n_calls;
     std::vector<int64_t> ran;   // the passes of this call whose class was not seen yet (room_lend)
     ran.swap(g_room_ran);
-    if (!prompt && (k & 31) != 0 && !g_room_check && ran.empty()) {   // a call that ran no pending shape changes no count: every 32nd as before (a prompt shape stays pending for a whole answer)
+    // recorded graphs and the room, --moe graph-room=0: off. What the call that ended now did on each card with a room (the backend counts since the start)
+    static const bool graphs_on = [] { const char * v = moe_opt("graph-room"); return !v || atoi(v) != 0; }();
+    bool graphs_ask = false;   // refused recordings ask for room: this call looks at the room, whatever its number
+    if (g_cache && graphs_on) {
+        for (auto & ap : g_cache->alias) {
+            typedef void (*counts_t)(int, uint64_t *, uint64_t *, uint64_t *);
+            const auto fn = ap.room_max > 0 ? (counts_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_graph_counts_fork") : nullptr;
+            if (!fn) { continue; }
+            if (!ap.gr_place_set) {   // --moe graph-place=0: a destroyed graph's place is not used for the next recording (ggml_cuda_graph_has_place)
+                ap.gr_place_set = true;
+                const char * v = moe_opt("graph-place");
+                if (auto set = (void (*)(int)) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_graph_place_set_fork")) { set(!v || atoi(v) != 0); }
+            }
+            uint64_t n[3] = { 0, 0, 0 };
+            fn(llama_fork_dev_index(ap.dev), &n[0], &n[1], &n[2]);
+            ap.gr_warming = n[0] != ap.gr_n[0];
+            ap.gr_asked   = n[1] != ap.gr_n[1];
+            if (n[2] != ap.gr_n[2]) { ap.gr_lent = false; }   // a graph was recorded: the next ask is a new one
+            std::copy(n, n + 3, ap.gr_n);
+            graphs_ask = graphs_ask || poolx_room_graphs_lend(ap.gr_asked, ap.gr_lent);
+        }
+    }
+    if (!prompt && (k & 31) != 0 && !g_room_check && ran.empty() && !graphs_ask) {   // a call that ran no pending shape changes no count: every 32nd as before (a prompt shape stays pending for a whole answer)
         return;
     }
     (void) poolx_room_after_call(g_room_pending, g_room_seen, ran);   // a class not seen yet gets the whole tail area again at its next lend (room_lend)
@@ -13941,6 +13991,19 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
         const int64_t outside = (int64_t) d.free_at_size - (int64_t) d.pool + (int64_t) (rap ? rap->room_unmapped : 0) - (int64_t) f;
         d.grow_max = std::max<int64_t>(d.grow_max, outside - d.u_prev);
         d.u_prev   = outside;
+        bool held = false;   // this call's give-back waits for the graphs in their warmup
+        if (rap && poolx_room_graphs_lend(rap->gr_asked, rap->gr_lent)) {   // applied at the next lend, before its graph runs (room_apply)
+            rap->gr_lent = true;
+            const size_t was = room_now(*rap), lo = room_lo_for(*rap, false);
+            const bool more = lo < rap->room_lo_want;
+            if (more) {
+                room_ask(*rap, lo);
+                g_room_check = true;
+            }
+            LLAMA_LOG_WARN("moe-cache: CUDA's room on %s: graphs found no room for their recording and no recorded graph to take the place of: %.0f -> %.0f MiB of the "
+                    "pool's tail at the next call%s\n", ggml_backend_dev_name(d.dev), was / 1048576.0, room_now(*rap) / 1048576.0,
+                    more ? "" : " (the whole area is CUDA's already: the card is short, they run unrecorded)");
+        }
         if (rap && !g_rp_own.growing.load() && rap->room_lo_want >= rap->room_lo && poolx_room_give_back_wanted(cache_free[(size_t) (rap - g_cache->alias.data())], rap->room_max)) {   // whole free blocks of the room go back at once; a RAM pool pinning keeps its page tables' room
             // pins the loader has not made yet keep their page tables' share (the warmup can run before the last reads end)
             typedef size_t (*pending_t)(void);
@@ -13953,11 +14016,17 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             // first-run growth stored per model (the VRAM watch's outside growth on calls with a shape not seen yet)
             const size_t keep = rap->room_keep + poolx_pins_vram(pend ? pend() : 0, 0) + ((size_t) 64 << 20);
             const size_t lo = poolx_room_give_back_chunks(rap->room_lo, rap->room_vsz - rap->room_unmapped, rap->tail_real, f, keep, rap->room_step, rap->room_gran);
-            if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
+            if (lo > rap->room_lo && poolx_room_graphs_hold(rap->gr_warming, rap->gr_held)) {   // the give-back would build the graphs again before their recording
+                held = true;
+                g_room_check = true;   // the next call looks again
+                LLAMA_LOG_WARN("moe-cache: CUDA's room on %s stays %.0f MiB for one more call (%d of %d): graphs of the last call are recorded at their next run, "
+                        "free %.0f MiB\n", ggml_backend_dev_name(d.dev), room_now(*rap) / 1048576.0, rap->gr_held + 1, POOLX_ROOM_GRAPH_RUNS, f / 1048576.0);
+            } else if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
                 room_ask(*rap, lo);
                 room_shrink(g_cache, *rap);
             }
         }
+        if (rap) { rap->gr_held = poolx_room_graphs_held(rap->gr_held, held); }
         // with a preheat: once its classes are seen (room_preheat_ready); without: nothing pending and a prompt class seen, as before
         const bool ready = !g_room_preheat.empty() ? room_preheat_ready(g_room_preheat, g_room_seen)
                          : g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); });
@@ -13971,7 +14040,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
                 LLAMA_LOG_WARN("moe-cache: tail area on %s waits for shape classes still pending: %s\n", ggml_backend_dev_name(d.dev), pc.c_str());
             }
         }
-        if (rap && !prompt && ready) {
+        if (rap && !prompt && ready && !held) {
             cuts.push_back({ rap, (size_t) std::max<int64_t>(0, outside), (size_t) std::max<int64_t>(0, d.grow_max) });
         }
         if (f < d.low) {
@@ -14695,9 +14764,11 @@ static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
     const int32_t b = pool_alloc_free(mc, li, floor);
     if (b < 0) { return false; }
     pool_set(nullptr, &ls.w_c, ls.w_ram, slot_off(&ls.w_c, ls, b), ggml_nbytes(ls.w));
-    ggml_rampool_drop_fork(ls.w, 0);
-    ggml_rampool_free_fork(ls.w, 0);
-    ls.w_ram = nullptr; ls.w_ram_buf = nullptr;
+    if (!ls.w_ram_fixed) {   // a fixed RAM place is no RAM pool element and stays the entry's
+        ggml_rampool_drop_fork(ls.w, 0);
+        ggml_rampool_free_fork(ls.w, 0);
+        ls.w_ram = nullptr; ls.w_ram_buf = nullptr;
+    }
     ls.slot_expert[b] = 0;
     ls.expert_slot[0] = b;
     set_table_entry(ls.pub, 0, b);
@@ -14765,7 +14836,7 @@ bool llama_moe_cache_dense_short_fork() {
     if (!g_cache) { return false; }
     if (g_dense_cpu_layers) { return true; }
     for (const auto & dc : g_dense_cards) { if (dc.n_cpu > 0 || dc.in < dc.l.size()) { return true; } }
-    for (const auto & ls : g_cache->tensors) { if (ls.expert_slot[0] < 0) { return true; } }   // entries: a card weight waits in the RAM pool
+    for (const auto & ls : g_cache->tensors) { if (g_cache->dense_pool && ls.expert_slot[0] < 0) { return true; } }   // entries: a card weight waits in the RAM pool (an expert model's dense weights are out for every prompt: no reason for the draft to leave)
     return false;
 }
 
@@ -14921,33 +14992,124 @@ bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_to
 // The same question for a model whose card weights are entries (--moe dense-layers=entries). A prompt's graph takes the blocks it needs by itself: its lend evicts
 // what lies there (llama_moe_cache_alias_fork). An answer (a call under 64 tokens) gets back every tensor that fits behind its front, once after each prompt: the
 // prompt's lend ends, the KV is laid for the answer, then each tensor in the RAM pool goes up (tier_up), the last layers first
+static bool chain_claimable(moe_cache * mc, int32_t pc, int32_t b);                       // below (grids): nothing over the block's bytes is lent, the KV's or on its way
+static void cls_claim(moe_cache * mc, int32_t pc, int32_t b);                            // below: the block takes its bytes from the other classes and is free
+static void cls_home_pass(moe_cache * mc, moe_cache::pool_state & ps, int pass);         // below: one pass of a class's way home
+static void cls_give_bytes(moe_cache * mc, int32_t pc, int32_t b);                       // below: a block that gave its bytes up frees the home blocks under it
+// The region of a card's weight tensor classes without a home (an expert pool's: expert_tensors_start); false: the pool has none
+static bool tensors_region(const moe_cache * mc, const moe_cache::alias_pool & ap, size_t & lo, size_t & hi) {
+    lo = SIZE_MAX; hi = 0;
+    for (const auto & sg : ap.segs) {
+        const auto & ps = mc->pool[sg.pcls];
+        if (ps.tens) { lo = std::min(lo, sg.base); hi = std::max(hi, sg.base + ps.owner.size() * sg.B); }
+    }
+    return hi > lo;
+}
+// An answer starts on an expert pool: the weight tensors' blocks behind `floor` take their bytes back from the experts' classes, as many as tensors wait in RAM, the
+// last blocks first (the front belongs to the answer's graph and its KV). The uploads into the experts' blocks under them end first; a block over bytes that are
+// lent, the KV's or CUDA's stays out and its tensor waits in RAM (the CPU computes it, as before layer moving). The caller has synchronized the scheduler.
+// The decode start's refill pass runs after the answer's first graph (llama_moe_cache_step_fork), so it fills only the blocks this claim left to the experts.
+// shortcut: the experts under the region leave whatever their heat (the region ends at the tail area, where the start's fill put the hottest: the first answer after
+// the server's start loses them); upgrade to keep_hot_move over the region, as CUDA's room does, when an answer's first tokens show the misses
+static size_t tensors_claim(moe_cache * mc, moe_cache::alias_pool & ap, size_t floor) {
+    size_t lo = 0, hi = 0, n = 0;
+    if (!tensors_region(mc, ap, lo, hi)) { return 0; }
+    lo = std::max(lo, floor);
+    if (lo >= hi) { return 0; }
+    pool_move_begin(ap, lo, hi);   // as every taker of a region: no upload runs there and none starts until the blocks changed hands (the prompt's last uploads may still be on their way)
+    for (const auto & sg : ap.segs) {   // the experts' home blocks over the region: no upload into one is on its way when it changes hands
+        if (mc->pool[sg.pcls].tens || sg.n <= 0 || sg.B == 0) { continue; }
+        std::vector<int32_t> take;
+        for (int32_t b = lo > sg.base ? (int32_t) ((lo - sg.base) / sg.B) : 0; b < sg.n && sg.base + (size_t) b * sg.B < hi; ++b) { take.push_back(b); }
+        if (!take.empty()) { uploads_into_end(mc, sg.pcls, take, nullptr); }
+    }
+    {
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (const auto & sg : ap.segs) {
+            const auto & ps = mc->pool[sg.pcls];
+            if (!ps.tens) { continue; }
+            size_t wait = 0;   // the class's tensors in RAM that have no free block of it yet
+            for (const auto & ls : mc->tensors) { wait += ls.pcls == sg.pcls && ls.expert_slot[0] < 0; }
+            wait -= std::min(wait, (size_t) std::count(ps.owner.begin(), ps.owner.end(), -1));
+            for (int32_t b = (int32_t) ps.owner.size() - 1; b >= 0 && wait > 0; --b) {
+                if (ps.owner[b] != -4 || sg.base + (size_t) b * sg.B < floor || !chain_claimable(mc, sg.pcls, b)) { continue; }
+                cls_claim(mc, sg.pcls, b);
+                n++; wait--;
+            }
+        }
+        mc->tens_claimed = mc->tens_claimed || n > 0;
+    }
+    pool_move_end(ap);
+    return n;
+}
 static bool tensors_for_call(moe_cache * mc, ggml_backend_sched_t sched, uint32_t n_tokens) {
-    if (n_tokens >= 64) { mc->tensors_back = false; return false; }
+    // a pool without experts: a prompt's lend takes the blocks it needs by itself. An expert pool: its prompt call sent the tensors out (llama_moe_cache_tensors_leave_fork)
+    const bool prompt = mc->dense_pool ? n_tokens >= 64 : g_prompt_call.load(std::memory_order_relaxed);
+    if (prompt) { mc->tensors_back = false; return false; }
     if (mc->tensors_back) { return false; }
     mc->tensors_back = true;
-    size_t n_ram = 0, n_up = 0, up_b = 0;
+    size_t n_ram = 0, n_up = 0, up_b = 0, n_claim = 0;
     for (const auto & ls : mc->tensors) { n_ram += ls.pcls >= 0 && ls.expert_slot[0] < 0; }
     if (n_ram == 0) { return false; }
     if (sched) { ggml_backend_sched_synchronize(sched); }
     const int64_t t0 = ggml_time_us();
     const uint64_t moves0 = g_tensor_moves.load();
+    bool laid = false;
     for (auto & ap : mc->alias) {
         const dense_front f = dense_front_of(ap);
         ap.want_b = ap.dec_need;   // the prompt's lend ends here: a token's graph borrows again
         alias_release(mc);
-        if (ap.kv_h > 0) { kv_layout(mc, ap, f.rows, f.lend, f.cells, false, f.lend); }
-        const size_t floor = dense_entry_floor(f.lend, ap.kv_fixed, f.rows, ap.kv_row, kv_bmax(ap));   // the rings as this layout left them, not at the largest pass's size
+        size_t r_lo = 0, r_hi = 0;
+        // an expert pool: the zone moves to the front only when it lies in the tensors' way (the experts' blocks do not care where it is)
+        if (ap.kv_h > 0 && (mc->dense_pool || (tensors_region(mc, ap, r_lo, r_hi) && kvz_end(ap) > r_lo))) { laid = kv_layout(mc, ap, f.rows, f.lend, f.cells, false, f.lend) || laid; }
+        size_t floor = dense_entry_floor(f.lend, ap.kv_fixed, f.rows, ap.kv_row, kv_bmax(ap));   // the rings as this layout left them, not at the largest pass's size
+        if (!mc->dense_pool) {
+            floor = std::max(floor, kvz_end(ap));   // a zone that stayed where the prompt left it
+            n_claim += tensors_claim(mc, ap, floor);
+        }
         for (size_t i = 0; i < mc->tensors.size(); ++i) {
             const layer_state & ls = mc->tensors[i];
             if (ls.pcls < 0 || mc->pool[ls.pcls].dev != ap.dev || ls.expert_slot[0] >= 0) { continue; }
             if (tier_up(mc, mc->layers.size() + i, floor)) { n_up++; up_b += ggml_nbytes(ls.w); }
         }
     }
-    ggml_rampool_graph_fork();   // no graph runs here and the copies were blocking: the tensors' RAM blocks go back to the RAM pool now
-    ggml_rampool_graph_fork();
-    LLAMA_LOG_WARN("dense-pool: an answer starts: %zu of %zu weight tensors in the RAM pool came back to their cards (%.0f MiB, %.1f ms)\n", n_up, n_ram, up_b / 1048576.0,
-            (ggml_time_us() - t0) / 1e3);
+    if (mc->dense_pool) {
+        ggml_rampool_graph_fork();   // no graph runs here and the copies were blocking: the tensors' RAM blocks go back to the RAM pool now
+        ggml_rampool_graph_fork();
+        LLAMA_LOG_WARN("dense-pool: an answer starts: %zu of %zu weight tensors in the RAM pool came back to their cards (%.0f MiB, %.1f ms)\n", n_up, n_ram, up_b / 1048576.0,
+                (ggml_time_us() - t0) / 1e3);
+    } else {
+        if (n_claim > 0) { flush_tables(); }   // the experts that left for them are out of their layers' card tables before the next graph reads them
+        LLAMA_LOG_WARN("moe-cache: an answer starts: %zu of %zu dense weight tensors in RAM came to the card (%.0f MiB, %.1f ms; %zu blocks taken back from the experts%s); "
+                "the rest is computed on the CPU\n", n_up, n_ram, up_b / 1048576.0, (ggml_time_us() - t0) / 1e3, n_claim, laid ? ", the KV zone moved to the front" : "");
+    }
     return g_tensor_moves.load() != moves0;
+}
+
+// A prompt call starts on an expert pool: every weight tensor on the card points at its RAM place again and its block's bytes are the experts' classes' again, so the
+// prompt's passes, their stream and the KV get the pool they are planned with. Leaving copies nothing (the tensor's own host buffer holds its bytes: w_ram_fixed).
+// True: a tensor moved, the caller's graphs are void.
+bool llama_moe_cache_tensors_leave_fork(ggml_backend_sched_t sched);   // declared where it is called (llama-context.cpp), no header edit
+bool llama_moe_cache_tensors_leave_fork(ggml_backend_sched_t sched) {
+    moe_cache * mc = g_cache;
+    if (!mc || mc->dense_pool || mc->tensors.empty() || !mc->tens_claimed || !g_prompt_call.load(std::memory_order_relaxed)) { return false; }
+    if (sched) { ggml_backend_sched_synchronize(sched); }
+    const int64_t t0 = ggml_time_us();
+    size_t n = 0;
+    {
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (int32_t pc = 0; pc < (int32_t) mc->pool.size(); ++pc) {
+            auto & ps = mc->pool[pc];
+            if (!ps.tens) { continue; }
+            n += (size_t) std::count_if(ps.owner.begin(), ps.owner.end(), [](int32_t o) { return o >= 0; });
+            cls_home_pass(mc, ps, 0);   // no block of such a class is a home: every tensor leaves its block, every free block is another class's bytes again
+            for (int32_t b = 0; b < (int32_t) ps.owner.size(); ++b) { cls_give_bytes(mc, pc, b); }
+        }
+        mc->tens_claimed = false;
+    }
+    const bool moved = tensors_sync(mc);   // no expert left a block here: no card table changed
+    LLAMA_LOG_WARN("moe-cache: a prompt starts: %zu dense weight tensors left the card for RAM, their bytes are the experts' again (%.1f ms)\n", n, (ggml_time_us() - t0) / 1e3);
+    return moved;
 }
 
 bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_tokens, uint32_t ubatch) {
@@ -15078,6 +15240,50 @@ static void layer_state_size(layer_state & ls, int64_t n_expert, int32_t ns) {
     ls.adopt_mask.assign(n_expert, 0);
 }
 
+// A weight tensor's entry of the cache (moe_cache::tensors): tensor t of layer il in pool class pcls, n blocks of B bytes that start at `blocks` in the card's buffer buf
+// (pcls -1: no block of its class, it stays in RAM). tctx holds the entry's host table. ram_fixed: its place in RAM is its own host buffer for good (an expert model's
+// spilled weight: layer_state::w_ram_fixed), else its RAM pool element. One builder for a model without experts (dense_pool_start) and one with (expert_tensors_start).
+// Returns the entry's index
+static size_t tensor_entry_add(moe_cache * mc, ggml_context * tctx, ggml_tensor * t, int il, int32_t pcls, int32_t n, size_t B, ggml_backend_buffer_t buf, uint8_t * blocks, bool ram_fixed) {
+    const size_t li = mc->layers.size() + mc->tensors.size();
+    mc->tensors.emplace_back();
+    layer_state & ls = mc->tensors.back();
+    ls.pub.il         = il;
+    ls.pub.n_sl       = 1;
+    ls.pub.src[0]     = t;
+    ls.pub.n_slots    = pcls >= 0 ? n : 0;
+    ls.pub.host_table = ggml_new_tensor_2d(tctx, GGML_TYPE_I32, 1, 1);
+    ((int32_t *) ls.pub.host_table->data)[0] = ls.pub.n_slots;
+    ls.pcls      = pcls;
+    layer_state_size(ls, 1, ls.pub.n_slots);
+    ls.w         = t;
+    ls.w_ram     = (const char *) t->data;   // the hold the RAM pool's fill took is the entry's from here on
+    ls.w_ram_buf = t->buffer;
+    ls.w_ram_fixed = ram_fixed;
+    ls.w_c.type   = GGML_TYPE_I8;   // the class's blocks as a tensor of bytes, block b at b x nb[2] (slot_off)
+    ls.w_c.buffer = buf;
+    ls.w_c.data   = pcls >= 0 ? blocks : nullptr;
+    ls.w_c.ne[0]  = (int64_t) B; ls.w_c.ne[1] = 1; ls.w_c.ne[2] = std::max<int64_t>(1, n); ls.w_c.ne[3] = 1;
+    ls.w_c.nb[0]  = 1; ls.w_c.nb[1] = ls.w_c.nb[2] = B; ls.w_c.nb[3] = B * (size_t) ls.w_c.ne[2];
+    ls.pub.c[0]   = &ls.w_c;
+    mc->tensor_w.insert(t);
+    return li;
+}
+
+// a new size class of n blocks of B bytes on dev. home: its blocks are its own and free (a pool without experts). No home: every block is another class's bytes (-4)
+// until a weight tensor claims them (the tensors of an expert model's pool: tensors_claim)
+static int32_t pool_class_add(moe_cache * mc, ggml_backend_dev_t dev, size_t B, int32_t n, bool home) {
+    moe_cache::pool_state ps;
+    ps.dev  = dev;
+    ps.B    = B;
+    ps.tens = !home;
+    ps.owner.assign((size_t) n, home ? -1 : -4);
+    for (int32_t b = n - 1; home && b >= 0; --b) { ps.free.push_back(b); }
+    ps.home_hi = home ? n : 0;
+    mc->pool.push_back(std::move(ps));
+    return (int32_t) mc->pool.size() - 1;
+}
+
 static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
     const std::string section = profile_path(model);
@@ -15156,17 +15362,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             LLAMA_LOG_WARN("dense-pool: %s: --moe dense-layers=entries, but no weight of the card's layers is in the RAM pool (a mapped model, dense-rampool=0): no entries\n", ggml_backend_dev_name(dev));
         }
         const int32_t n_front = (int32_t) (((size_t) n * B - t_used) / B);   // without entries: the whole pool
-        auto add_class = [&](size_t cB, int32_t cn) {   // a class of cn free blocks of cB bytes: its pool class
-            moe_cache::pool_state ps;
-            ps.dev = dev;
-            ps.B   = cB;
-            ps.owner.assign(cn, -1);
-            for (int32_t b = cn - 1; b >= 0; --b) { ps.free.push_back(b); }
-            ps.home_hi = cn;
-            mc->pool.push_back(std::move(ps));
-            return (int32_t) mc->pool.size() - 1;
-        };
-        add_class(B, n_front);
+        pool_class_add(mc, dev, B, n_front, true);
         moe_cache::alias_pool ap;
         ap.buf  = buf;
         ap.dev  = dev;
@@ -15184,7 +15380,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             for (size_t c = 0; c < tcls.size(); ++c) { if (tcls[c].n > 0) { ord.push_back(c); } }
             std::stable_sort(ord.begin(), ord.end(), [&](size_t x, size_t y) { return tcls[x].B > tcls[y].B; });
             for (size_t c : ord) {
-                tpc[c] = add_class(tcls[c].B, tcls[c].n);
+                tpc[c] = pool_class_add(mc, dev, tcls[c].B, tcls[c].n, true);
                 tbase[c] = span;
                 moe_cache::alias_pool::seg s2;
                 s2.pcls = tpc[c]; s2.base = span; s2.B = tcls[c].B; s2.n = tcls[c].n;
@@ -15213,30 +15409,10 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             ggml_rampool_on_card_freed_fork(true);   // counted from here: a block whose element no graph has read goes back at its tier_up, not at the clock steps below
             for (size_t i = 0; i < tw.size(); ++i) {
                 const size_t c = (size_t) tcls_of[i];
-                const size_t li = mc->layers.size() + mc->tensors.size();
-                mc->tensors.emplace_back();
-                layer_state & ls = mc->tensors.back();
-                ls.pub.il         = tw[i].il;
-                ls.pub.n_sl       = 1;
-                ls.pub.src[0]     = tw[i].t;
-                ls.pub.n_slots    = tpc[c] >= 0 ? tcls[c].n : 0;
-                ls.pub.host_table = ggml_new_tensor_2d(tctx, GGML_TYPE_I32, 1, 1);
-                ((int32_t *) ls.pub.host_table->data)[0] = ls.pub.n_slots;
-                ls.pcls      = tpc[c];
-                layer_state_size(ls, 1, ls.pub.n_slots);
-                ls.w         = tw[i].t;
-                ls.w_ram     = (const char *) tw[i].t->data;   // the hold the RAM pool's fill took is the entry's from here on
-                ls.w_ram_buf = tw[i].t->buffer;
-                ls.w_c.type   = GGML_TYPE_I8;   // the class's blocks as a tensor of bytes, block b at b x nb[2] (slot_off)
-                ls.w_c.buffer = buf;
-                ls.w_c.data   = tpc[c] >= 0 ? base + tbase[c] : nullptr;
-                ls.w_c.ne[0]  = (int64_t) tcls[c].B; ls.w_c.ne[1] = 1; ls.w_c.ne[2] = std::max<int64_t>(1, tcls[c].n); ls.w_c.ne[3] = 1;
-                ls.w_c.nb[0]  = 1; ls.w_c.nb[1] = ls.w_c.nb[2] = tcls[c].B; ls.w_c.nb[3] = tcls[c].B * (size_t) ls.w_c.ne[2];
-                ls.pub.c[0]   = &ls.w_c;
-                mc->tensor_w.insert(tw[i].t);
+                const size_t li = tensor_entry_add(mc, tctx, tw[i].t, tw[i].il, tpc[c], tcls[c].n, tcls[c].B, buf, base + tbase[c], false);
                 if (i >= t_res) { continue; }   // no block at the start: it stays in RAM
                 GGML_ASSERT(tier_up(mc, li) && "dense-pool: a weight tensor's class has no free block at the start");
-                up_b += ggml_nbytes(ls.w);
+                up_b += ggml_nbytes(tw[i].t);
             }
             ggml_rampool_graph_fork();   // no graph runs at the start and the copies were blocking: the sent tensors' RAM blocks go back to the RAM pool now
             ggml_rampool_graph_fork();
@@ -15269,6 +15445,76 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     g_init_done = true;
     llama_moe_decision_fork("stage", "pool without experts ready", "");
     return true;
+}
+
+// --moe expert-dense-layers=K (the placement sets it when its calculated trigger says moving pays: common.cpp, expert_entries_auto): the weight tensors of the first K
+// layers of an expert model whose dense part waits in RAM (the dense spill) are entries of the card's pool, the same entries as a model without experts has
+// (dense_pool_start, tensor_entry_add). Their classes have no home: one region that ends where the tail area starts, the largest blocks first, over the experts' bytes.
+// All start in RAM: an answer brings them (tensors_for_call), a prompt call sends them back first (llama_moe_cache_tensors_leave_fork).
+// shortcut: one card, and only the size classes with the layer ring (the grid's claims move the bytes); upgrade when a two-card expert model's answers need it
+// shortcut: a tensor keeps its own pinned host buffer while it is on the card (w_ram_fixed: leaving copies nothing); on a model that does not fit RAM that place
+// must go back to the RAM pool while the weight is on the card (user 2026-12-25), upgrade before the Kimi work
+static void expert_tensors_start(moe_cache * mc, const llama_model & model) {
+    const char * opt = moe_opt("expert-dense-layers");
+    const int K = opt ? atoi(opt) : 0;
+    if (K <= 0) { return; }
+    const char * no = mc->alias.size() != 1 ? "the experts' pool is not on one card" : mc->pv2 || mc->v2.on ? "pool v2 places the experts" : mc->alias[0].rcls.empty() ? "the pool has no layer ring" : nullptr;
+    if (no) {
+        LLAMA_LOG_WARN("moe-cache: the dense weights of the first %d layers stay in RAM for answers too: %s\n", K, no);
+        return;
+    }
+    moe_cache::alias_pool & ap = mc->alias[0];
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(ap.dev);
+    std::vector<dense_tens> tw;
+    std::vector<size_t> tw_b;
+    for (int il = 0; il < K; ++il) {   // the first layers first: when the region is short, the walk ends at a whole layer's start
+        const std::string pre = "blk." + std::to_string(il) + ".";
+        for (const auto & kv : model.tensors_by_name) {
+            ggml_tensor * t = kv.second;
+            if (!t || !t->buffer || !t->data || t->view_src || t->extra || kv.first.compare(0, pre.size(), pre) != 0 || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
+            if (kv.first.find("_exps") != std::string::npos || mc->by_src.count(t) || llama_loader_noaccess_fork(t->data)) { continue; }   // an expert tensor is the cache's own; a weight only in the file has no RAM place
+            tw.push_back({ t, il });
+            tw_b.push_back(ggml_backend_buft_get_alloc_size(buft, t));
+        }
+    }
+    const size_t align = std::max<size_t>(1, ggml_backend_buft_get_alignment(buft));
+    std::vector<poolx_tclass> tcls;
+    std::vector<int32_t> tcls_of;
+    size_t t_res = 0;
+    const size_t t_used = poolx_tensor_classes(tw_b, align, ap.tail_end, tcls, tcls_of, t_res);
+    if (t_used == 0) {
+        LLAMA_LOG_WARN("moe-cache: the dense weights of the first %d layers stay in RAM for answers too: %zu of their tensors wait in RAM, none fits the pool\n", K, tw.size());
+        return;
+    }
+    std::vector<size_t> ord;
+    for (size_t c = 0; c < tcls.size(); ++c) { if (tcls[c].n > 0) { ord.push_back(c); } }
+    std::stable_sort(ord.begin(), ord.end(), [&](size_t x, size_t y) { return tcls[x].B > tcls[y].B; });
+    std::vector<int32_t> tpc(tcls.size(), -1);   // a tensor class's pool class (-1: no block of it, its tensors stay in RAM) and where its blocks start
+    std::vector<size_t>  tbase(tcls.size(), 0);
+    const size_t region = (ap.tail_end - t_used) / align * align;
+    size_t at = region;
+    std::string ct;
+    for (size_t c : ord) {
+        tpc[c]   = pool_class_add(mc, ap.dev, tcls[c].B, tcls[c].n, false);
+        tbase[c] = at;
+        moe_cache::alias_pool::seg sg;
+        sg.pcls = tpc[c]; sg.base = at; sg.B = tcls[c].B; sg.n = 0;   // no home block: the lend and the KV zone never walk it, the grid's rules find it by the seg
+        ap.segs.push_back(sg);
+        at += (size_t) tcls[c].n * tcls[c].B;
+        ct += tr_fmt("%s%d x %.2f MiB", ct.empty() ? "" : ", ", (int) tcls[c].n, tcls[c].B / 1048576.0);
+    }
+    ggml_init_params ip = { tw.size() * (ggml_tensor_overhead() + 64) + 4096, nullptr, false };   // the entries' host tables, one number each
+    ggml_context * tctx = ggml_init(ip);
+    GGML_ASSERT(tctx && "moe-cache: no memory for the weight tensors' tables");
+    mc->ctxs.push_back(tctx);
+    uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(ap.buf);
+    for (size_t i = 0; i < tw.size(); ++i) {
+        const size_t c = (size_t) tcls_of[i];
+        tensor_entry_add(mc, tctx, tw[i].t, tw[i].il, tpc[c], tcls[c].n, tcls[c].B, ap.buf, base + tbase[c], true);
+    }
+    LLAMA_LOG_WARN("moe-cache: %s: the dense weights of layers 0-%d are entries of the pool: %zu tensors, %zu of them with a block (%.0f MiB) in [%.0f, %.0f) MiB over the "
+            "experts' blocks, size classes %s; they wait in RAM, an answer brings them to the card and a prompt sends them back (--moe expert-dense-entries=0: they stay in RAM)\n",
+            ggml_backend_dev_name(ap.dev), K - 1, tw.size(), t_res, t_used / 1048576.0, region / 1048576.0, at / 1048576.0, ct.c_str());
 }
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
@@ -16440,6 +16686,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     ls.pub.il, ls.pub.src[0]->name, ls.pub.src[0]->nb[2]);
         }
 
+        expert_tensors_start(mc, model);   // before the upload workers exist: the pool's classes are complete from here on
         // fork: LLAMA_ASYNC_LOAD: the rest of the init needs no weight bytes on the default path, so it and the graph reserves after it run under the reads. What does read them waits
         // itself: the upload workers (below), resource_probe when it measures, the predictor's routers; the rampool setup fills from them
         if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { llama_model_wait_loaded_fork(&model); }
@@ -17875,7 +18122,7 @@ void llama_moe_cache_cs_range_fork(const llama_moe_cache_layer_fork * part, int3
     std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
-    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
+    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = cs_shadow_li(mc, i); } }
     if (x == SIZE_MAX) { return; }
     const auto at = std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), x);
     if (at == g_cs_order_graph.end()) { g_cs_order_graph.push_back(x); g_cs_rng_graph.push_back({ lo, hi }); }
@@ -17942,14 +18189,14 @@ void llama_moe_cache_cs_mix_fork(const llama_moe_cache_layer_fork * part, int ro
     std::lock_guard<llama_checked_mutex> lock(mc->mtx);
     size_t x = SIZE_MAX;
     for (size_t i = 0; i < mc->layers.size()  && x == SIZE_MAX; ++i) { if (&mc->layers[i].pub == part)  { x = i; } }
-    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = mc->layers.size() + i; } }
+    for (size_t i = 0; i < mc->shadows.size() && x == SIZE_MAX; ++i) { if (&mc->shadows[i].pub == part) { x = cs_shadow_li(mc, i); } }
     const auto at = std::find(g_cs_order_graph.begin(), g_cs_order_graph.end(), x);
     if (at == g_cs_order_graph.end()) { return; }
     g_cs_mix_graph.resize(g_cs_order_graph.size(), 0);
     g_cs_mix_graph[(size_t) (at - g_cs_order_graph.begin())] = (uint8_t) role;
     static int n_log = 0;
-    if (role == 2 && x >= mc->layers.size() && n_log++ < 2) {
-        const layer_state & sh = mc->shadows[x - mc->layers.size()];
+    if (role == 2 && cs_is_shadow(mc, x) && n_log++ < 2) {
+        const layer_state & sh = csl(mc, x);
         LLAMA_LOG_WARN("moe-cache: cstream mix: layer %d computes what its home card's blocks hold there and every other expert on %s, from a shadow the stream fills (further layers alike)\n",
                 sh.pub.il, ggml_backend_dev_name(mc->link_dev[sh.link]));
     }
@@ -18111,7 +18358,7 @@ static bool chain_claimable(moe_cache * mc, int32_t pc, int32_t b) {
         const int32_t o = mc->pool[q].owner[x];
         if (o == -1 || o == -4) { return true; }
         const int64_t lx = cs_li_of(mc, o);
-        if (lx < 0) { return false; }   // lent, under the KV rows
+        if (lx < 0 || cs_is_tensor(mc, (size_t) lx)) { return false; }   // lent, under the KV rows; a weight tensor's (a graph reads it there until the lend or the KV zone moves it and tensors_sync follows)
         const layer_state & lo = csl(mc, (size_t) lx);
         return !lo.slot_in_flight[x] && !lo.is_stream[x];
     });
@@ -18133,12 +18380,13 @@ static bool cls_claimable(moe_cache * mc, int32_t pc, int32_t b, size_t p, int32
         if (o == -1 || o == -4) { return true; }
         const int64_t lx = cs_li_of(mc, o);   // a layer's or a shadow's
         if (lx < 0) { return false; }
+        if (cs_is_tensor(mc, (size_t) lx)) { return false; }   // a weight tensor's block leaves only through the lend and the KV zone (evict_to_ram, tensors_sync), never to a ring
         layer_state & lo = csl(mc, (size_t) lx);
         const int32_t q = (size_t) lx < mc->cs_pos.size() ? mc->cs_pos[(size_t) lx] : -1;
         if (lo.is_stream[x] || (lo.slot_in_flight[x] && !(late && poolx_late_yields(false, q, p)))) { return false; }
         const int32_t e = lo.slot_expert[x];
         if (e < 0) { return true; }
-        if (q < 0 && (lm_done_layer(lo.pub.il) || (size_t) lx >= mc->layers.size())) { return true; }   // layer-major: a group the call finished (POOLX_TIER_LM_DONE); a shadow outside this graph
+        if (q < 0 && (lm_done_layer(lo.pub.il) || cs_is_shadow(mc, (size_t) lx))) { return true; }   // layer-major: a group the call finished (POOLX_TIER_LM_DONE); a shadow outside this graph
         if (q < 0 && lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, e))) {   // layer-major: a later group's expert, like a layer still to come, furthest first
             const int32_t lq = (int32_t) mc->cs_order.size() + lo.pub.il;   // past every entry of this graph: the nearest use counts (as below)
             fut_q = fut_q < 0 ? lq : std::min(fut_q, lq);
@@ -18226,12 +18474,29 @@ static void cs_shadow_drop(moe_cache * mc, bool all) {
         for (int64_t e = 0; e < ggml_nelements(sh.pub.host_table); ++e) { h[e] = sh.pub.n_slots; }
     }
 }
+// one pass of a class's way home (cache lock held, no kernel running; llama-poolalloc-fork.h poolx_home_pass)
+static void cls_home_pass(moe_cache * mc, moe_cache::pool_state & ps, int pass) {
+    poolx_home_pass(ps, pass, [&](int32_t b, int32_t o) { evict_slot(mc, csl(mc, (size_t) o), b); csl(mc, (size_t) o).n_own--; });
+}
+// class pc's block b gave its bytes up (it is -4 again: a weight tensor left): the home blocks under it are free again (cache lock held)
+static void cls_give_bytes(moe_cache * mc, int32_t pc, int32_t b) {
+    for (auto & ap : mc->alias) {
+        if (std::any_of(ap.segs.begin(), ap.segs.end(), [&](const auto & sg) { return sg.pcls == pc; })) { poolx_give_bytes(ap.segs, mc->pool, pc, b); return; }
+    }
+}
 // the end of a prompt call: every class back to its home blocks (the decode paths know no claims). First everything outside a home goes, then the homes are whole again.
-static void cls_home(moe_cache * mc) {   // cache lock held, no kernel running (llama-poolalloc-fork.h poolx_home_pass)
+// A class of weight tensors has no home and keeps its blocks (pass 0 would send a tensor out that stayed on the card): pass 1 frees the home blocks under
+// them too, so its blocks take their bytes again
+static void cls_home(moe_cache * mc) {   // cache lock held, no kernel running
     for (int pass = 0; pass < 2; ++pass) {
         for (auto & ps : mc->pool) {
-            poolx_home_pass(ps, pass, [&](int32_t b, int32_t o) { evict_slot(mc, csl(mc, (size_t) o), b); csl(mc, (size_t) o).n_own--; });
+            if (pass == 0 && ps.tens) { continue; }
+            cls_home_pass(mc, ps, pass);
         }
+    }
+    for (int32_t pc = 0; pc < (int32_t) mc->pool.size(); ++pc) {
+        if (!mc->pool[pc].tens) { continue; }
+        for (int32_t b = 0; b < (int32_t) mc->pool[pc].owner.size(); ++b) { if (mc->pool[pc].owner[b] != -4) { cls_take_bytes(mc, pc, b); } }
     }
 }
 // why the ring finds too few blocks for the layer at position p: its class's blocks by state, the -4 ones by what lies under them (cache lock held)
@@ -19138,7 +19403,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
             continue;
         }
         const int64_t lx = cs_li_of(mc, o);   // a layer's or a shadow's
-        if (lx < 0) { n_sk[1]++; continue; }   // lent to a graph, under the KV rows
+        if (lx < 0 || cs_is_tensor(mc, (size_t) lx)) { n_sk[1]++; continue; }   // lent to a graph, under the KV rows; a weight tensor's (it leaves through the lend and the KV zone only)
         layer_state & lo = csl(mc, (size_t) lx);
         if (lo.slot_in_flight[b] || lo.is_stream[b]) { n_sk[2]++; continue; }
         const int32_t x = lo.slot_expert[b];
@@ -19147,7 +19412,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         if (q < 0) {   // a layer outside the cstream graph (its path may read the block); layer-major: a group the call finished is not read again in it
             // a shadow outside this graph (a walked group's kept part after the split dropped or re-planned, k31ds6 K3.1 9k abort "286 outside the pass"):
             // no kernel of this graph reads it, so its block goes like a finished layer's (cs_evict unmaps it; the next graph with it uploads again)
-            if (lm_done_layer(lo.pub.il) || (size_t) lx >= mc->layers.size()) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
+            if (lm_done_layer(lo.pub.il) || cs_is_shadow(mc, (size_t) lx)) { c.push_back({ POOLX_TIER_LM_DONE, b, lx, i, -1, 0.0, 0.0 }); continue; }
             // layer-major: a later group's block is taken like a layer still to come (tier 4, only for the entry needed now), its furthest layer first; kept out, a
             // group of 12 layers of Qwen3.8 at 8 GiB found 130 takeable blocks with 727 held by layers 12-47 and the stream aborted (layer_major_v4 lmv-g12, 2026-12-01)
             if (lm_later_layer(lo.pub.il) && (force || !pinned(mc, lo, x))) {
@@ -19310,7 +19575,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
         out.push_back({ e, b });
     }
     mc->cs_n_up += want.size();
-    if (li >= mc->layers.size() && ls.home_li >= 0 && ls.pub.il != mc->layers[(size_t) ls.home_li].pub.il) { mc->cs_n_up_loop += want.size(); mc->cs_n_loop_ent++; }   // a later run's shadow
+    if (cs_is_shadow(mc, li) && ls.home_li >= 0 && ls.pub.il != mc->layers[(size_t) ls.home_li].pub.il) { mc->cs_n_up_loop += want.size(); mc->cs_n_loop_ent++; }   // a later run's shadow
     ls.ring_pending = true;
     return true;
 }
@@ -19883,7 +20148,7 @@ static void cs_begin(moe_cache * mc) {
     mc->cs_mix   = g_cs_mix_built;
     if (mc->cs_mix.size() != mc->cs_order.size()) { mc->cs_mix.assign(mc->cs_order.size(), 0); }
     cs_shadow_drop(mc);   // normally done at the lend already (llama_moe_cache_alias_fork)
-    mc->cs_pos.assign(mc->layers.size() + mc->shadows.size(), -1);
+    mc->cs_pos.assign(cs_n(mc), -1);
     int max_il = 0;
     for (const auto & l : mc->layers) { max_il = std::max(max_il, l.pub.il); }
     max_il = std::max(max_il, (int) mc->slot_owner.size() - 1);
@@ -20063,7 +20328,7 @@ void llama_cut_layer_fork(int il);   // llama-context.cpp: the cut's mark per la
 static void cs_wait_all_pending(moe_cache * mc, ggml_backend_t cbe, int il, int shadow, const char * why, std::unique_lock<llama_checked_mutex> & lock) {
     struct pend { size_t li; int link; int32_t pos; };
     std::vector<pend> ps;
-    const size_t n = mc->layers.size() + mc->shadows.size();
+    const size_t n = cs_n(mc);   // a weight tensor has no ring upload pending: skipped by the test below
     for (size_t li = 0; li < n; ++li) {
         const layer_state & ls = csl(mc, li);
         if (ls.ring_pending && ls.ring_ev && ls.link >= 0 && ls.link < mc->n_links && mc->link_dev[ls.link] == ggml_backend_get_device(cbe)) {
@@ -20105,7 +20370,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
         if (mv == CS_MARKER_NOT_STREAMED) { return; }
         li = (size_t) mc->cs_li[(size_t) il];
         if (shadow >= 0) {
-            li = mc->layers.size() + (size_t) shadow;
+            li = cs_shadow_li(mc, (size_t) shadow);   // behind the layers and the weight tensors
         } else if (mc->layers[li].pub.il != il) {   // a later run of a looped layer with no shadow (the graph's own chain, not built into this graph): never the layer's entry
             return;
         }
@@ -20343,7 +20608,8 @@ void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         }
         if (!nc) { LLAMA_LOG_WARN("pool-v2: collision audit: %zu cached experts, no two share a byte\n", iv.size()); }
     }
-    for (size_t li = 0; li < mc->layers.size() + mc->shadows.size(); ++li) {   // the cstream shadows too: their blocks hold this pass's experts until the next lend
+    for (size_t li = 0; li < cs_n(mc); ++li) {   // the cstream shadows too: their blocks hold this pass's experts until the next lend
+        if (cs_is_tensor(mc, li)) { continue; }   // a weight tensor is no expert table: tensors_sync keeps its one pointer
         const layer_state & ls = csl(mc, li);
         const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
         const ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
@@ -20703,7 +20969,7 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
                         const int32_t oq = mc->pool[q].owner[x];
                         if (oq == -1 || oq == -4) { return true; }
                         const int64_t lx = cs_li_of(mc, oq);
-                        if (lx < 0) { return false; }
+                        if (lx < 0 || cs_is_tensor(mc, (size_t) lx)) { return false; }   // lent, under the KV rows; a weight tensor's (as chain_claimable)
                         const layer_state & lo = csl(mc, (size_t) lx);
                         if (lo.slot_in_flight[x] || lo.is_stream[x]) { return false; }
                         const int32_t e = lo.slot_expert[x];
@@ -26129,6 +26395,9 @@ void llama_moe_cache_free_fork() {
             ls.slot_expert[b] = -1;
         }
         tensors_sync(mc);
+    }
+    for (auto & ls : mc->tensors) {   // an expert model's dense weights point at their own host buffers again (their bytes never left them: w_ram_fixed)
+        if (ls.w_ram_fixed && ls.w) { ls.w->data = (void *) ls.w_ram; ls.w->buffer = ls.w_ram_buf; }
     }
     if (g_topic.on > 0) { topic_store_pending(mc); }   // the last request's map (hot maps per topic)
     exptok_save();   // --moe expids: the tokens of the last request

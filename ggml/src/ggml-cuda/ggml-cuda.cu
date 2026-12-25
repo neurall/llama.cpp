@@ -712,6 +712,23 @@ static thread_local const ggml_tensor * g_cuda_oom_node = nullptr;   // the node
 static thread_local int g_cuda_in_compute = 0;   // inside ggml_backend_cuda_graph_compute: a failure there is caught (ggml_cuda_oom)
 static std::atomic<bool> g_cuda_room_on_fork[GGML_CUDA_MAX_DEVICES] = {};      // the card's pool has a room for CUDA at its tail (ggml_backend_cuda_set_room_fork)
 static std::atomic<int>  g_cuda_load_trips_fork[GGML_CUDA_MAX_DEVICES] = {};   // guard trips in a row without room (ggml_cuda_kernel_load_guard_fork)
+// fork: graphs and CUDA's room, counted per card since the start for the cache (llama_moe_cache_vram_watch_fork holds the room's give-back for the first,
+// lends the tail area once more for the second; load-guard-fork.h ggml_cuda_graph_asks_room)
+static std::atomic<uint64_t> g_cuda_graph_wait_fork[GGML_CUDA_MAX_DEVICES] = {};   // graph runs in their warmup: the next run with the same tensors records the graph
+static std::atomic<uint64_t> g_cuda_graph_asks_fork[GGML_CUDA_MAX_DEVICES] = {};   // refused recordings that ask for room
+static std::atomic<uint64_t> g_cuda_graph_recs_fork[GGML_CUDA_MAX_DEVICES] = {};   // recordings
+// the most nodes a context's recorded graphs held on a card (ggml_cuda_graph_has_place). shortcut: one number per card, read against one context's graphs;
+// with a draft's context beside the main one the smaller of the two gets places it never held, bounded by the three quarters of the kept bytes
+// (ggml_cuda_graph_may_record); upgrade to a number per context when a draft's graphs are seen to take the main context's places
+static std::atomic<size_t> g_cuda_graph_peak_fork[GGML_CUDA_MAX_DEVICES] = {};
+static std::atomic<bool>   g_cuda_graph_place_fork { true };   // --moe graph-place=0: a destroyed graph's place is not used (ggml_backend_cuda_graph_place_set_fork)
+static void ggml_backend_cuda_graph_place_set_fork(int on) { g_cuda_graph_place_fork.store(on != 0); }
+static void ggml_backend_cuda_graph_counts_fork(int device, uint64_t * wait, uint64_t * asks, uint64_t * recs) {
+    const bool ok = device >= 0 && device < GGML_CUDA_MAX_DEVICES;
+    *wait = ok ? g_cuda_graph_wait_fork[device].load(std::memory_order_relaxed) : 0;
+    *asks = ok ? g_cuda_graph_asks_fork[device].load(std::memory_order_relaxed) : 0;
+    *recs = ok ? g_cuda_graph_recs_fork[device].load(std::memory_order_relaxed) : 0;
+}
 
 // fork (2026-11-16, gainers: glm-i, mimo-i, qni3-i, qni4-i): CUDA's own memory ran out inside a graph -- a kernel loaded on its first use (lazy loading:
 // cudaFuncGetAttributes, cudaFuncSetAttribute, a launch) or cuBLAS loading its kernels or workspace -- while the expert pool held the rest of the card
@@ -6416,11 +6433,17 @@ static bool ggml_cuda_graphs_trim_fork(ggml_backend_cuda_context * cuda_ctx, con
     if (ggml_cuda_graph_may_record(f, want, 1)) {   // the longest unused graph's memory serves the new one; shorter than that a drop helps nobody
         std::vector<const void *> keys;
         std::vector<int64_t>      used_at;
+        size_t live = 0, need = 0;   // the nodes of the recorded graphs, and of the graph about to run
         for (const auto & [key, g] : cuda_ctx->cuda_graphs) {
             keys.push_back(key);
-            used_at.push_back(key == keep || g->instances.empty() || now - g->last_used_time < 1'000'000 ? -1 : g->last_used_time);
+            used_at.push_back(key == keep || g->instances.empty() || now - g->last_used_time < GGML_CUDA_GRAPH_BUSY_US ? -1 : g->last_used_time);
+            if (key == keep) { need = g->node_props.size(); } else if (!g->instances.empty()) { live += g->node_props.size(); }
         }
-        if (const int i = ggml_cuda_graph_drop_pick(f, want, used_at); i >= 0) {
+        size_t peak = g_cuda_graph_peak_fork[device].load(std::memory_order_relaxed);
+        if (live > peak) { g_cuda_graph_peak_fork[device].store(peak = live, std::memory_order_relaxed); }
+        if (g_cuda_graph_place_fork.load(std::memory_order_relaxed) && ggml_cuda_graph_has_place(live, peak, need)) {
+            n = 1;   // the place of a graph destroyed since the most were recorded: no drop
+        } else if (const int i = ggml_cuda_graph_drop_pick(f, want, used_at); i >= 0) {
             CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
             cuda_ctx->cuda_graphs.erase(keys[i]);
             n = 1;
@@ -6436,6 +6459,28 @@ static bool ggml_cuda_graphs_trim_fork(ggml_backend_cuda_context * cuda_ctx, con
         }
     }
     return may;
+}
+// a recording the trim refused: counted for the cache when it asks for room (ggml_cuda_graph_asks_room). The table is read once per busy time at most: in a
+// run of refusals this is called for every graph of every token
+struct ggml_cuda_graph_short_fork { std::atomic<int64_t> since{0}, last{0}, looked{0}; std::atomic<bool> asks{false}; };
+static ggml_cuda_graph_short_fork g_cuda_graph_short_fork[GGML_CUDA_MAX_DEVICES];
+static void ggml_cuda_graph_refused_fork(ggml_backend_cuda_context * cuda_ctx) {
+    auto & st = g_cuda_graph_short_fork[cuda_ctx->device];
+    const int64_t now = ggml_time_us(), since = ggml_cuda_graph_short_since(st.since.load(), st.last.load(), now);
+    if (since == now) { st.asks = false; st.looked = 0; }   // a new run of refusals
+    st.since = since;
+    st.last  = now;
+    if (now - since >= GGML_CUDA_GRAPH_BUSY_US && now - st.looked.load() >= GGML_CUDA_GRAPH_BUSY_US) {
+        st.looked = now;
+        size_t n_rec = 0;
+        for (const auto & [key, g] : cuda_ctx->cuda_graphs) { n_rec += !g->instances.empty(); }
+        st.asks = ggml_cuda_graph_asks_room(now - since, n_rec);
+        if (st.asks.load()) {
+            GGML_LOG_WARN("%s: CUDA%d: recordings refused for %.1f s and no recorded graph to take the place of (%zu graphs known): they ask for room\n", __func__, cuda_ctx->device,
+                          (now - since) / 1e6, cuda_ctx->cuda_graphs.size());
+        }
+    }
+    if (st.asks.load(std::memory_order_relaxed)) { g_cuda_graph_asks_fork[cuda_ctx->device].fetch_add(1, std::memory_order_relaxed); }
 }
 #endif
 
@@ -6495,6 +6540,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
 
 #ifdef USE_CUDA_GRAPH
     graph_key = ggml_cuda_graph_get_key(cgraph);
+    bool graph_warms = false;   // fork: this run is the graph's warmup, the next with the same tensors records it (g_cuda_graph_wait_fork)
 
     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
 
@@ -6530,6 +6576,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
                     cuda_graph_update_required = graph->instances.empty();
                 }
             }
+            graph_warms = !use_cuda_graph;   // fork
         }
     }
 #endif // USE_CUDA_GRAPH
@@ -6537,7 +6584,16 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
 #ifdef USE_CUDA_GRAPH
     if (!use_cuda_graph || cuda_graph_update_required) {   // before the capture: it waits for the stream
         const bool may = ggml_cuda_graphs_trim_fork(cuda_ctx, graph_key);
-        if (!may && use_cuda_graph && cuda_ctx->cuda_graph(graph_key)->instances.empty()) { use_cuda_graph = false; cuda_graph_update_required = false; }   // runs unrecorded
+        if (!may && use_cuda_graph && cuda_ctx->cuda_graph(graph_key)->instances.empty()) {   // runs unrecorded
+            use_cuda_graph = false;
+            cuda_graph_update_required = false;
+            ggml_cuda_graph_refused_fork(cuda_ctx);
+        }
+    }
+    if (graph_warms) { g_cuda_graph_wait_fork[cuda_ctx->device].fetch_add(1, std::memory_order_relaxed); }
+    if (use_cuda_graph && cuda_graph_update_required) {   // a recording ends the run of refusals
+        g_cuda_graph_recs_fork[cuda_ctx->device].fetch_add(1, std::memory_order_relaxed);
+        g_cuda_graph_short_fork[cuda_ctx->device].since = 0;
     }
 #endif
     if (use_cuda_graph && cuda_graph_update_required) {
@@ -8389,6 +8445,12 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_last_oom_fork") == 0) {
         return (void *)ggml_backend_cuda_last_oom_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_graph_counts_fork") == 0) {   // fork: void (int device, uint64_t * wait, uint64_t * asks, uint64_t * recs)
+        return (void *)ggml_backend_cuda_graph_counts_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_graph_place_set_fork") == 0) {   // fork: void (int on)
+        return (void *)ggml_backend_cuda_graph_place_set_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_room_buffer_fork") == 0) {
         return (void *)ggml_backend_cuda_room_buffer_fork;

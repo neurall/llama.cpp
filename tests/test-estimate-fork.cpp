@@ -628,6 +628,14 @@ int main() {
         check("dense pool, no switch given: pinned RAM short of the card weights and a tenth more: the layers stay fixed",
               !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB) && !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB / 4) && dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB * 6 / 10));
         check("dense pool: a switch the user gave is kept (stay, 0, auto, entries)", !dense_entries_auto(true, 64, 23, 5 * GiB, 200 * GiB));
+        {   // an expert model in the dense spill: the first layers whose dense weights fit beside the stream ring's least move (GLM 5.3 Flash on 8 GB: 20 of 45)
+            check("expert model, dense spill with a held layer: the layers that fit beside the ring move", expert_entries_auto(false, 0, 20) == 20);
+            check("expert model, --moe spill-hold=0: the layers that fit are on the card for good, none moves", expert_entries_auto(false, 20, 20) == 0 && expert_entries_auto(false, 0, 0) == 0);
+            check("expert model, --moe expert-dense-entries=0: none moves", expert_entries_auto(true, 0, 20) == 0);
+            // the walk both arms share: 45 layers of 220 MiB, 4.5 GiB of room beside the ring: 20 fit; beside a held layer no room: none
+            const std::vector<double> dl(45, 220.0 * 1048576);
+            check("expert model: the fit walk gives the layers for the answer", moe_spill_from(dl, 4.5 * GiB) == 20 && moe_spill_from(dl, 1.0) == 0);
+        }
         {   // layers that leave for the prompt: Glimmer on 8 GB (24 card layers of 288 MB, 25 GB/s, 0.37 MiB of graph a token, room for 22 layers and 1856 tokens)
             dense_req_fork r;
             r.n_layer = r.n_card = 24; r.layer_b = 288e6; r.link_bps = 25e9; r.graph_tok_b = 0.369 * 1048576; r.room_b = 22 * r.layer_b + 1856 * r.graph_tok_b; r.pass_max = 4096;

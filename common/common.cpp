@@ -3167,6 +3167,19 @@ static void common_moe_cache_auto_impl(common_params & params) {
                         "card (%.1f GiB of room beside %.1f GiB of KV and buffers and one layer's experts): prompt passes take the spilled dense part to the card, decode "
                         "runs it on the CPU", k, dl.size() - 1, [&] { double t = 0; for (size_t i = k; i < dl.size(); ++i) { t += dl[i]; } return t / 1073741824.0; }(),
                         k - 1, room / 1073741824.0, fixed / 1073741824.0));
+                // layer moving (user 2026-12-24: the same calculated trigger as for a model without experts): the first layers' dense weights come to the card for
+                // an answer, where a stream ring's least is all the experts need beside them, and leave for a prompt (llama-moecache-fork.cpp expert_tensors_start).
+                // --moe expert-dense-entries=0: they stay in RAM; --moe expert-dense-layers=N: that many layers
+                const char * ee = llama_moe_get_opt("expert-dense-entries");
+                const double room_move = (double) vram_free - fixed - std::max(0.0, non_layer) - ring_least;
+                const int k_move = expert_entries_auto(ee && atoi(ee) == 0, k, moe_spill_from(dl, room_move));
+                if (k_move > 0 && !llama_moe_get_opt("expert-dense-layers")) {
+                    llama_moe_set_opt("expert-dense-layers", std::to_string(k_move).c_str());
+                    decide_fork("placement", "dense weights move", string_format("the dense weights of layers %d-%d (%.1f GiB) come to the card for an answer and leave "
+                            "for a prompt: they fit beside %.1f GiB of KV and buffers and a stream ring's least (%.1f GiB); --moe expert-dense-entries=0: they stay in RAM",
+                            k, k_move - 1, [&] { double t = 0; for (int i = k; i < k_move; ++i) { t += dl[i]; } return t / 1073741824.0; }(), fixed / 1073741824.0,
+                            ring_least / 1073741824.0));
+                }
             }
         }
         llama_moe_decision_fork("stage", "placement decided", "");
@@ -3190,7 +3203,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 const double f0 = (double) card_free[0] / std::max<double>(1.0, (double) (card_free[0] + card_free[1]));
                 const moe_loop_path lp = moe_loop_cross(n_phys, loop_s, loop_e, loop_n, (int) std::lround(n_slot * f0));
                 moe_cards_in in;
-                in.pass_tokens     = params.ubatch_user ? params.n_ubatch : 16384;   // the cache path's largest pass (lowered per request by its pass plan)
+                in.pass_tokens     = params.ubatch_user ? params.n_ubatch : (llama_moe_get_opt("pass-ceil") && atoi(llama_moe_get_opt("pass-ceil")) >= 512 ? (uint32_t) atoi(llama_moe_get_opt("pass-ceil")) : 16384);   // the cache path's largest pass (lowered per request by its pass plan)
                 in.passes_per_call = 2;                                              // n_batch = 2 x the pass (below)
                 // the micro-batch pipeline as llama_context decides it at the cache's start (src/llama-pipe-fork.h): the model fits one card, so on the split every
                 // card holds its layers' experts; --moe pipe-stock=0 turns it off (the room for the whole context is checked there, after the load)
@@ -3259,7 +3272,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
             ub = std::max<uint32_t>(512, ub);
             // cap: a pass as long as a big context makes the attention masks of some models grow with its square (GLM-5.3-Flash at -c 140000: the memory fit asked for
             // 432 GB and the server died before loading). Gains flatten from 8192 to 12416 tokens anyway; the per-prompt rule makes equal passes under this maximum.
-            ub = std::min<uint32_t>(ub, 16384);
+            // --moe pass-ceil=N: this ceiling forced to N tokens for a sweep (the default stays 16384 until a calculated load ceiling replaces it)
+            const char * o_ceil = llama_moe_get_opt("pass-ceil");
+            const uint32_t ceil_ub = o_ceil && atoi(o_ceil) >= 512 ? (uint32_t) atoi(o_ceil) : 16384;
+            ub = std::min<uint32_t>(ub, ceil_ub);
             decide_fork("ubatch", std::to_string(ub), "experts stream from RAM, the compute alias lends the graph (maximum = context, lowered to what the pool can lend)");
             LOG_INF("%s: ubatch %u: experts stream from RAM, the compute alias lends the graph (maximum = context, lowered to what the pool can lend; prompt passes are sized per request)\n", __func__, ub);
         } else {

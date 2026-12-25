@@ -71,6 +71,14 @@ static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_lay
     return !opt_given && n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
 }
 
+// An expert model whose dense weights wait in RAM (the dense spill, moe_spill_from): the first layers whose dense weights come to the card for an answer and leave
+// for a prompt (layer moving, as dense_entries_auto decides it for a model without experts: the spill itself says the model is not whole on the card, and a weight
+// must be there to move). k: the first layers that keep their dense weights on the card for good, k_fit: those whose dense weights fit beside the KV, the buffers and
+// the stream ring's least (moe_spill_from with that room; a prompt holds a whole layer of experts there instead). 0: none moves. No RAM is asked for: a weight's place
+// in RAM is its own host buffer, on the card or not. GLM 5.3 Flash, DeepSeek V4 Flash and ERNIE 5.5 on a simulated 8 GB card, 2026-12-25: answers 66, 135 and 28 %
+// faster with the first layers' dense weights on the card for good, prompts 30, 39 and 3 % slower: moving takes the first without the second
+static inline int expert_entries_auto(bool opt_off, int k, int k_fit) { return !opt_off && k_fit > k ? k_fit : 0; }
+
 // A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
 // model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default: on,
 // for a model that fits the card too (user 2026-12-23: "make pool default for those fitting card too as speed same and dynamic ctx is worth it for long ctx"): the KV grows in place and

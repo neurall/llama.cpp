@@ -2506,9 +2506,11 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
                 LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB%s: f16\n", __func__, n_tokens, e0 / 1048576.0, e1 / 1048576.0,
                                q8_holds ? "" : " (q8_0 does not hold the request)");
             } else if (!probed || blk.empty()) {
-                t2 = pref.quality ? tier : kvx_keep_experts(tier, e0, e1, q8_holds);
-                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB: %s (no time estimate: %s; the byte rule)\n", __func__, n_tokens,
-                               e0 / 1048576.0, e1 / 1048576.0, t2 == 1 ? "q8_0" : "f16", gbs <= 0.0 ? "no cached blocks or link rate" : "no attention probe");
+                static const bool byte_rule = [] { const char * e = llama_moe_get_opt("kv-byte-rule"); return e && atoi(e) != 0; }();   // =1: the byte rule decides without a time estimate, as until 2026-12-25
+                t2 = pref.quality ? tier : kvx_keep_no_estimate(tier, e0, e1, q8_holds, byte_rule);
+                LLAMA_LOG_WARN("%s: kv-keep-experts: %u tokens: f16 takes %.0f MiB of experts, q8_0 %.0f MiB: %s (no time estimate: %s; %s)\n", __func__, n_tokens,
+                               e0 / 1048576.0, e1 / 1048576.0, t2 == 1 ? "q8_0" : "f16", gbs <= 0.0 ? "no cached blocks or link rate" : "no attention probe",
+                               byte_rule ? "the byte rule" : "the format in force stays");
             } else {
                 const auto & hp = model.hparams;
                 const double pass_tok = std::max(1.0, std::min(n_prompt, (double) (n_pass > 64 ? n_pass : cparams.n_ubatch)));
@@ -3374,7 +3376,9 @@ void llama_context::sched_reserve() {
     if (!moe_alias_bufs.empty() && !model.no_alloc() && ub_fitted != this && n_tokens > 512) {
         ub_fitted = this;
         const uint32_t u = fit_ub(n_tokens, 0);
-        if (const uint32_t p = llama_pipe_dense(cparams.pipeline_parallel && cparams.moe_cache, model.hparams.n_expert == 0, llama_moe_get_opt("dense-split")) ? llama_pipe_dense_pass(u) : 0; p > 0) {
+        // --moe pipe-dense-pass=N: the pipeline's pass forced to N tokens for a sweep (the default stays llama_pipe_dense_pass's 512 until the pass advisor calculates it)
+        const uint32_t pd_force = [] { const char * o = llama_moe_get_opt("pipe-dense-pass"); return o ? (uint32_t) std::max(0, atoi(o)) : 0u; }();
+        if (const uint32_t p = llama_pipe_dense(cparams.pipeline_parallel && cparams.moe_cache, model.hparams.n_expert == 0, llama_moe_get_opt("dense-split")) ? (pd_force ? (u >= pd_force ? pd_force : 0) : llama_pipe_dense_pass(u)) : 0; p > 0) {
             llama_moe_decision_fork("pipeline", "on", format("a dense model on several cards: they overlap passes of %u tokens (%u fit)", p, u).c_str());
             void llama_graph_cs_pieces_set_fork(bool on);   // llama-graph.cpp (no header edit)
             llama_graph_cs_pieces_set_fork(false);
@@ -8324,6 +8328,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // log lines, 10-20 ms a call against 7 ms for a token (Qwen4 16k, two cards, n-gram drafts, 2026-12-12: 85 against 136 o/s)
         return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && pass_call && !cparams.embeddings)) && !cparams.ctx_other;
     }(), nested);
+    // fork: an expert model's dense weights that came to the card for the answer leave before the prompt is planned (the planner sees the pool the passes get)
+    bool llama_moe_cache_tensors_leave_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
+    if (cparams.moe_cache && memory && !nested && llama_moe_cache_tensors_leave_fork(sched.get())) { gf_res_prev_active = nullptr; }   // its weights moved
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_decide_fork(n_tokens_all, n_ubatch_lim); }
     if (!nested) { g_decode_n_tokens = n_tokens_all; }
     // fork: the dense split sizes its ranges against the one-card limit (no card gets more than it, ds_plan); a pass of a call sized pass by pass
