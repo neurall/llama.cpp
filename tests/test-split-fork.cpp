@@ -177,6 +177,30 @@ static void test_nc_target() {
         const auto s2 = dsb_target({ { 10.0, 1e9 }, { 10.0, 0.0 } }, 8000, 0.02, 1);
         report("a card whose KV reads alone take longer than the whole pass gets no tokens", s2[0] == 0.0 && s2[1] == 1.0, fmt("%.3f %.3f", s2[0], s2[1]));
     }
+    {   // memory: a card takes no more than it holds, the others take the rest by their speeds (tokens of a pass and parts of a matrix alike)
+        const auto s1 = dsb_target({ { 10.0, 0.0, 0.3 }, { 10.0, 0.0 } }, 8000, 0.02, -1);
+        report("2 equal cards, one holds 30% of the job: 30/70%", s1.size() == 2 && std::fabs(s1[0] - 0.3) < 1e-9 && std::fabs(s1[1] - 0.7) < 1e-9);
+        const auto s2 = dsb_target({ { 10.0, 0.0, 0.2 }, { 10.0, 0.0, 0.3 }, { 10.0, 0.0 } }, 8000, 0.02, -1);
+        report("3 equal cards holding 20%, 30%, all: 20/30/50%", s2.size() == 3 && std::fabs(s2[0] - 0.2) < 1e-9 && std::fabs(s2[1] - 0.3) < 1e-9 && std::fabs(s2[2] - 0.5) < 1e-9);
+        const auto s3 = dsb_target({ { 10.0, 0.0, 0.8 }, { 30.0, 0.0, 0.9 } }, 8000, 0.02, -1);
+        report("memory that does not bind changes nothing: a 3x slower card takes 25%", s3.size() == 2 && std::fabs(s3[1] - 0.25) < 1e-9);
+        report("cards that hold 40% and 50% and may not upload: the job does not fit, no shares", dsb_target({ { 10.0, 0.0, 0.4 }, { 10.0, 0.0, 0.5 } }, 8000, 0.02, -1).empty());
+        report("a card that holds less than the smallest share and may not upload takes nothing", dsb_target({ { 10.0, 0.0, 0.01 }, { 10.0, 0.0 } }, 8000, 0.02, -1)[0] == 0.0);
+    }
+    {   // user 2026-12-25: "card with half mem but twice speed computes just as fast": what it cannot hold comes over its link while the job runs
+        const double T = 8000;
+        const std::vector<dsb_card> hard = { { 10.0, 0.0, 0.25 }, { 20.0, 0.0 } };
+        std::vector<dsb_card> fast = hard, slow = hard;
+        fast[0].up = 2.0 * T;    // the whole job over the link in a fifth of the fast card's compute
+        slow[0].up = 40.0 * T;   // ... in four times its compute
+        const auto sh = dsb_target(hard, T, 0.02, -1), sf = dsb_target(fast, T, 0.02, -1), ss = dsb_target(slow, T, 0.02, -1);
+        report("twice as fast, holds 25%, no upload: 25%, the pass takes the slow card's 75%", std::fabs(sh[0] - 0.25) < 1e-9);
+        report("... a fast link: 2/3 as if it held everything (uploads end before its compute)", std::fabs(sf[0] - 2.0 / 3.0) < 1e-9, fmt("%.4f", sf[0]));
+        report("... a slow link: 50%, it ends when its upload does, as late as the other card", std::fabs(ss[0] - 0.5) < 1e-9 &&
+               std::fabs((ss[0] - 0.25) * slow[0].up - card_time(slow[1], ss[1], T)) < 1e-6 * T, fmt("%.4f", ss[0]));
+        const double th = card_time(hard[1], sh[1], T), ts = card_time(slow[1], ss[1], T), tf = card_time(fast[1], sf[1], T);
+        report("the pass: fast link < slow link < no upload", tf < ts && ts < th, fmt("%.0f %.0f %.0f us", tf, ts, th));
+    }
 }
 
 static void test_nc_counts() {

@@ -106,7 +106,13 @@ static inline dsx_out dsx_plan(const dsx_in & in) {
 // least min_share where a card's threshold is passed, so lambda is the smallest value where the sum reaches 1 (found by bisection); when that is at a jump,
 // the card that joins there takes what is left (it finishes a little early, the others at lambda). The expert card always keeps at least min_share (the
 // router and the expert chains of the pass run there).
-struct dsb_card { double a = 0.0, k = 0.0; };
+// The same rule gives the cards' parts of a matrix (user 2026-12-25: "splits dont need to be equal", "guided by mem size pciebw gpu compute speed"), so a card has
+// two more numbers, for tokens and matrix parts alike:
+//   cap  the share of the job its memory holds (1: all of it)
+//   up   us to bring the whole job over its link: a share past cap is uploaded while the job runs and takes (s_i - cap) up, so the card ends at the later of its
+//        compute and that upload (0: it takes nothing past cap). A fast card with little memory takes more parts than it holds at once this way.
+// Caps that leave part of the job to nobody (no card may upload, and the caps add up to less than 1): no shares, an empty vector.
+struct dsb_card { double a = 0.0, k = 0.0, cap = 1.0, up = 0.0; };
 static inline std::vector<double> dsb_target(const std::vector<dsb_card> & c, double T, double min_share, int x) {
     const int n = (int) c.size();
     std::vector<double> s(n, 0.0);
@@ -114,14 +120,18 @@ static inline std::vector<double> dsb_target(const std::vector<dsb_card> & c, do
     if (T <= 0.0) { T = 1.0; }
     auto share = [&](int i, double lam) {   // card i's share at lambda (0 below its threshold)
         if (c[i].a <= 0.0) { return 0.0; }
-        const double v = (lam - c[i].k) / (T * c[i].a);
+        double v = (lam - c[i].k) / (T * c[i].a);
+        if (c[i].cap < 1.0) { v = std::min(v, std::max(0.0, c[i].cap) + (c[i].up > 0.0 ? lam / c[i].up : 0.0)); }
         if (i == x) { return std::max(min_share, v); }
-        return lam >= c[i].k + min_share * T * c[i].a ? v : 0.0;
+        return lam >= c[i].k + min_share * T * c[i].a && v >= min_share * (1.0 - 1e-12) ? v : 0.0;
     };
     auto total = [&](double lam) { double t = 0.0; for (int i = 0; i < n; ++i) { t += share(i, lam); } return t; };
     double lo = 0.0, hi = 0.0;
-    for (int i = 0; i < n; ++i) { if (c[i].a > 0.0) { hi = std::max(hi, c[i].k + T * c[i].a); } }   // any card alone with all the tokens
+    for (int i = 0; i < n; ++i) {   // any card alone with all the tokens (and all its uploads past its memory)
+        if (c[i].a > 0.0) { hi = std::max({ hi, c[i].k + T * c[i].a, c[i].cap < 1.0 ? (1.0 - c[i].cap) * c[i].up : 0.0 }); }
+    }
     if (hi <= 0.0) { if (x >= 0 && x < n) { s[x] = 1.0; } return s; }
+    if (total(hi) < 1.0 - 1e-9) { return {}; }   // the cards' memory does not hold the job
     if (total(lo) >= 1.0) { hi = lo; }
     for (int it = 0; it < 200 && hi - lo > 1e-12 * hi; ++it) {
         const double mid = 0.5 * (lo + hi);
