@@ -240,6 +240,7 @@ public:
 
     void set_input_k_idxs(ggml_tensor * dst) const;
     void set_input_attn_mask(const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const;
+    bool get_ubatch_run_fork(const llama_ubatch & ubatch, llama_kv_run_fork & run) const;   // fork: llama_kv_cache::ubatch_run_fork
 
     // the base (full context) half of kv_raw, used by the non-SWA layers of DSV4 hybrids (ERNIE 5.5 MLA layers)
     uint32_t get_n_kv_full() const;

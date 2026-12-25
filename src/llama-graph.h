@@ -686,6 +686,11 @@ public:
     llm_attn_mask self_attn_mask_idx;
     uint32_t      idx_n_window = 0;
 
+    // fork: where the pass's tokens sit among the window's cells (h = -1: it attends whole). A long pass attends in blocks of queries that cut their K
+    // range on it (llama_model_deepseek4::graph::build_window_attention); such a graph (blk_used) is reused only for the same cells
+    llama_kv_run_fork blk_run;
+    bool              blk_used = false;
+
     const llama_cparams cparams;
 
     const llama_kv_cache_dsv4_raw_context * mctx;

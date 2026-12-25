@@ -1500,10 +1500,19 @@ struct llama_model_deepseek4 : public llama_model_base {
                 const char * name,
                 int il) const;
 
+        // fork: the queries of a window layer's attention, for the tokens [t0, t0 + nt) of the pass: a long pass attends in blocks of queries, and each block
+        // makes its own q and turns its own output into the layer's (build_window_attention)
+        struct att_queries {
+            std::function<ggml_tensor * (int64_t t0, int64_t nt)>                      make;     // q [n_embd_head, n_head, nt]
+            std::function<ggml_tensor * (ggml_tensor * out, int64_t t0, int64_t nt)>   finish;   // the attention's output -> [n_embd, nt]
+            int64_t nt;    // the pass's tokens
+            bool    cut;   // may be cut into blocks
+        };
+
         ggml_tensor * build_csa_lid_attention(
                 llm_graph_input_dsv4 * inp_dsv4,
                 llm_graph_input_dsv4_raw * inp_attn,
-                ggml_tensor * q,
+                const att_queries & aq,
                 ggml_tensor * kv,
                 ggml_tensor * qr,
                 ggml_tensor * cur,
@@ -1512,20 +1521,15 @@ struct llama_model_deepseek4 : public llama_model_base {
                 float kq_scale,
                 int il) const;
 
-        ggml_tensor * build_hca_attention(
-                llm_graph_input_dsv4 * inp_dsv4,
+        // attention over the raw window cache, with the rows of a compressed cache behind the window's cells (comp_k and its mask, nullptr: none)
+        ggml_tensor * build_window_attention(
                 llm_graph_input_dsv4_raw * inp_attn,
-                ggml_tensor * q,
+                const att_queries & aq,
                 ggml_tensor * kv,
+                ggml_tensor * comp_k,
+                ggml_tensor * comp_mask,
                 ggml_tensor * sinks,
-                float kq_scale,
-                int il) const;
-
-        ggml_tensor * build_raw_attention(
-                llm_graph_input_dsv4_raw * inp_attn,
-                ggml_tensor * q,
-                ggml_tensor * kv,
-                ggml_tensor * sinks,
+                int64_t n_kv_max,
                 float kq_scale,
                 int il) const;
 

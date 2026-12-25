@@ -2210,6 +2210,12 @@ void llama_kv_cache_dsv4_raw_context::set_input_attn_mask(const llm_attn_mask & 
     kv_swa->set_input_attn_mask(attn_mask, ubatch, causal_attn);
 }
 
+bool llama_kv_cache_dsv4_raw_context::get_ubatch_run_fork(const llama_ubatch & ubatch, llama_kv_run_fork & run) const {
+    run = llama_kv_run_fork();
+    // coupled sequences write every token once per stream: no one run of cells
+    return !ubatches_write.empty() && ubatches_write[i_next].n_tokens == ubatch.n_tokens && kv_swa->ubatch_run_fork(sinfos_write[i_next], ubatch, run);
+}
+
 const llama_kv_cache_context * llama_kv_cache_dsv4_raw_context::get_base_ctx() const {
     if (ctx_base_mem) {
         return static_cast<const llama_kv_cache_context *>(ctx_base_mem.get());

@@ -680,7 +680,8 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
     ggml_tensor * out = nullptr;
     if (ratio == 0 || !ci.kq_mask) {
         // no compressed row visible yet: window only
-        out = build_raw_attention(inp_attn, q, kv, layer.attn_sinks, kq_scale, il);
+        const att_queries aq = { [&](int64_t, int64_t) { return q; }, [](ggml_tensor * o, int64_t, int64_t) { return o; }, nt, false };
+        out = build_window_attention(inp_attn, aq, kv, nullptr, nullptr, layer.attn_sinks, 0, kq_scale, il);
     } else {
         const int64_t n_comp = ci.kq_mask->ne[0];
 
@@ -835,7 +836,7 @@ ggml_tensor * llama_model_deepseek41::graph::build_attention41(
         }
         GGML_ASSERT(top_k && "DeepSeek-V4.1: top-k source layer produced no top-k");
 
-        // a quantized K cache stores the window Hadamard-rotated (as build_raw_attention)
+        // a quantized K cache stores the window Hadamard-rotated (as build_window_attention)
         ggml_tensor * k_rot = inp_attn->self_k_rot[il];
         if (k_rot) {
             q  = llama_mul_mat_hadamard(ctx0, q, k_rot);

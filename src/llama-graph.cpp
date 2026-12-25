@@ -1396,7 +1396,8 @@ void llm_graph_input_attn_kv_iswa::set_input(const llama_ubatch * ubatch) {
 
 // fork: where the ubatch's tokens sit when the query blocks of build_attn (relative bias, sliding-window layers) may cut their K/V range on it (h = -1: they read all cells): flash attention
 // (V cells in dim 2), causal, one stream, and a mask over all of K's cells (a mask narrower than K is a trimmed start to the kernels, kq_mask_k0)
-static llama_kv_run_fork rel_run_fork(const llama_kv_cache_context * kv, const ggml_tensor * raw, const llama_ubatch & ubatch, const llama_cparams & cparams) {
+template <typename KV>   // llama_kv_cache_context, llama_kv_cache_dsv4_raw_context
+static llama_kv_run_fork rel_run_fork(const KV * kv, const ggml_tensor * raw, const llama_ubatch & ubatch, const llama_cparams & cparams) {
     llama_kv_run_fork run;
     if (raw && cparams.flash_attn && cparams.causal_attn && raw->ne[3] == 1 && raw->ne[0] == (int64_t) kv->get_n_kv()) {
         kv->get_ubatch_run_fork(ubatch, run);
@@ -1781,6 +1782,9 @@ bool llm_graph_input_dsv4::can_reuse(const llm_graph_params & params) {
     }
     if (inp_raw->self_attn_mask.raw && inp_raw->self_attn_mask.raw->buffer) {
         res &= dsv4_can_reuse_raw_kq_mask(inp_raw->self_attn_mask.raw, raw_ctx, params.ubatch, n_stream);
+    }
+    if (inp_raw->blk_used) {   // fork: the window layers' blocks cut their K ranges for these cells
+        res &= rel_run_fork(raw_ctx, inp_raw->self_attn_mask.raw, params.ubatch, params.cparams) == inp_raw->blk_run;
     }
     if (inp_raw->self_k_idxs_full && inp_raw->self_k_idxs_full->buffer) {
         res &= inp_raw->self_k_idxs_full->ne[0] == params.ubatch.n_tokens;
@@ -6497,6 +6501,7 @@ llm_graph_input_dsv4 * llm_graph_context::build_inp_dsv4() const {
 
     inp_raw->self_k_idxs = raw_ctx->build_input_k_idxs(ctx0, ubatch);
     inp_raw->self_attn_mask.raw = dsv4_build_raw_kq_mask(ctx0, raw_ctx, ubatch, cparams, n_stream);
+    inp_raw->blk_run = rel_run_fork(raw_ctx, inp_raw->self_attn_mask.raw, ubatch, cparams);
 
     // DSV4 hybrids keep their non-SWA layers (ERNIE 5.5 MLA) in the base half of the raw cache
     bool has_full = false;

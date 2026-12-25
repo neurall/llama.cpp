@@ -206,6 +206,7 @@ static void usage(char ** argv) {
     LOG("  --quant-k                Check a q8_0 K cache (rotated and not) against f32 K (CPU only)\n");
     LOG("  --rot-decode             The same over single-token decodes after a prompt\n");
     LOG("  --rot-blocks             The same over a prompt of several query blocks\n");
+    LOG("  --window-blocks          Sliding-window layers: a long pass in blocks of queries against short passes\n");
     LOG("  --rot-draft              The same over decode steps with rejected drafts\n");
     LOG("  -h, --help               Show this help message\n\n");
     LOG("Examples:\n");
@@ -2363,6 +2364,63 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
     return n_fail == 0 ? 0 : 1;
 }
 
+// fork: a long pass of a sliding-window layer attends in blocks of queries, each over the cells its window can reach (--moe swa-block, llama_kv_block_cells_fork):
+// 1100 tokens in one pass, in blocks of 64, against the same tokens in passes of 64, which attend whole. The cells a block leaves out are masked for all its
+// queries, so only the order of the float sums differs; a block that reads too few cells or a wrong part of the mask is an O(1) error. The architectures that
+// keep their window in the raw cache of DeepSeek V4 (llama_model_deepseek4::graph::build_window_attention) must say that they cut their pass
+static int test_window_blocks(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; int n_said; };
+    user_data_t ud { nullptr, nullptr, verbosity, 0 };
+    llama_log_get(&ud.cb, &ud.ud);
+    llama_log_set([](ggml_log_level level, const char * text, void * p) {
+        user_data_t * u = (user_data_t *) p;
+        if (strstr(text, "attend in blocks of 64 queries")) { u->n_said++; }
+        if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
+    }, &ud);
+    llama_moe_set_opt("swa-block", "64");   // read once per process: this mode runs alone
+
+    const uint32_t n_long = 1100;
+    const std::vector<llama_token> tokens = get_tokens(n_long, 128, seed);
+    int n_fail = 0, n_ok = 0;
+    for (const llm_arch & arch : llama_arch_all()) {
+        if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        std::vector<float> l[2];   // passes of 64 tokens, one pass
+        bool made = true;
+        ud.n_said = 0;
+        try {
+            gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
+            llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, {});
+            if (llama_model_n_swa(model.get()) <= 0) { continue; }
+            for (int k = 0; k < 2 && made; ++k) {
+                llama_context_params cp = llama_context_default_params();
+                cp.n_ctx = 2048; cp.n_batch = n_long; cp.n_ubatch = k == 0 ? 64 : n_long; cp.n_threads = 4; cp.n_threads_batch = 4;
+                cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;   // the blocks are flash attention's
+                llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                if (!lctx) { made = false; break; }
+                l[k] = get_logits(model.get(), lctx.get(), tokens);
+            }
+        } catch (const std::exception &) {
+            made = false;
+        }
+        const bool raw = arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_ERNIE5_5;
+        if (!made) {
+            if (raw) { n_fail++; }
+            if (raw || verbosity >= LOG_LEVEL_INFO) { fprintf(stderr, "%s: %-16s no context%s\n", __func__, llama_arch_name(arch), raw ? "  FAIL" : ", not tested"); }
+            continue;
+        }
+        const double e = nmse(l[0], l[1]);
+        const bool ok = std::isfinite(e) && e <= 1e-6 && (!raw || ud.n_said > 0);
+        (ok ? n_ok : n_fail)++;
+        if (!ok || verbosity >= LOG_LEVEL_INFO) {
+            fprintf(stderr, "%s: %-16s nmse %.2e, %s  %s\n", __func__, llama_arch_name(arch), e, ud.n_said ? "in blocks" : "whole", ok ? "ok" : "FAIL");
+        }
+    }
+    llama_log_set(ud.cb, ud.ud);
+    fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    return n_fail == 0 ? 0 : 1;
+}
+
 static int test_graph_size(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
     struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; };
     user_data_t ud { nullptr, nullptr, verbosity };
@@ -2564,6 +2622,7 @@ int main(int argc, char ** argv) {
     const char * target_backend = nullptr;
     bool kv_shift = false;
     bool graph_size = false;
+    bool window_blocks = false;   // fork: a long pass in blocks of queries vs short passes (test_window_blocks)
     bool quant_k    = false;   // fork: quantized K cache vs f32 K (test_quant_k)
     quant_k_mode qk_mode = QK_PROMPT;
 
@@ -2647,6 +2706,8 @@ int main(int argc, char ** argv) {
             kv_shift = true;
         } else if (strcmp(argv[i], "--graph-size") == 0) {
             graph_size = true;
+        } else if (strcmp(argv[i], "--window-blocks") == 0) {
+            window_blocks = true;
         } else if (strcmp(argv[i], "--quant-k") == 0) {
             quant_k = true;
         } else if (strcmp(argv[i], "--rot-decode") == 0 || strcmp(argv[i], "--rot-blocks") == 0 || strcmp(argv[i], "--rot-draft") == 0) {
@@ -2675,6 +2736,9 @@ int main(int argc, char ** argv) {
         }
         if (graph_size) {
             return test_graph_size(arch_filter, seed, stdev, verbosity);
+        }
+        if (window_blocks) {
+            return test_window_blocks(arch_filter, seed, stdev, verbosity);
         }
         if (quant_k) {
             return test_quant_k(arch_filter, seed, stdev, verbosity, qk_mode);

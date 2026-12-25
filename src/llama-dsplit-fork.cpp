@@ -1417,6 +1417,11 @@ int64_t llama_dsplit_att_block_fork() {
     static const int64_t fix = [] { const char * e = llama_moe_get_opt("swa-block"); return e ? (int64_t) atoll(e) : (int64_t) -1; }();
     return fix >= 0 ? fix : g_att_block.load(std::memory_order_relaxed);
 }
+// --moe window-blocks=0: the window layers of DeepSeek V4's graph (ERNIE 5.5 too) attend over their whole pass, as until 2026-12-25; the graph and the pass planner ask here
+bool llama_window_blocks_fork() {
+    static const bool on = [] { const char * e = llama_moe_get_opt("window-blocks"); return !e || atoi(e) != 0; }();
+    return on;
+}
 static bool g_mm_done = false;
 static double dsplit_mm_rate(ggml_backend_dev_t d) {
     auto it = g_mm_rate.find(d);
