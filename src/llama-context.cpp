@@ -1556,10 +1556,25 @@ node_sums_state & g_node_sums() { static node_sums_state s; return s; }
 bool node_sums_cb(struct ggml_tensor * t, bool ask, void * ud) {
     GGML_UNUSED(ud);
     const auto has = [&](const char * p) { return strstr(t->name, p) != nullptr; };
-    const bool mine = (t->type == GGML_TYPE_F32 || t->type == GGML_TYPE_F16) && ggml_is_contiguous(t) && !has("node_") &&
-                      (has("norm") || has("Qcur") || has("attn_out") || has("scaled") || has("proj") || has("inp") || has("result") || has("nextn") || has("cache_"));
+    // LLAMA_NODE_SUMS_ONLY=a,b: only the tensors whose names hold one of these words (the run is cut and waited for behind each of them: which cut makes a wrong
+    // graph right); LLAMA_NODE_SUMS_QUIET=1: the cuts and the waits, nothing read
+    static const std::vector<std::string> only = [] {
+        std::vector<std::string> w;
+        const char * e = getenv("LLAMA_NODE_SUMS_ONLY");
+        const std::string s = e ? e : "";
+        for (size_t a = 0; a < s.size(); ) {
+            size_t b = s.find(',', a);
+            if (b == std::string::npos) { b = s.size(); }
+            if (b > a) { w.push_back(s.substr(a, b - a)); }
+            a = b + 1;
+        }
+        return w; }();
+    static const bool quiet = getenv("LLAMA_NODE_SUMS_QUIET") != nullptr;
+    bool named = has("norm") || has("Qcur") || has("attn_out") || has("scaled") || has("proj") || has("inp") || has("result") || has("nextn") || has("cache_");
+    if (!only.empty()) { named = false; for (const std::string & w : only) { named = named || has(w.c_str()); } }
+    const bool mine = (t->type == GGML_TYPE_F32 || t->type == GGML_TYPE_F16) && ggml_is_contiguous(t) && !has("node_") && named;
     if (ask) { return mine; }
-    if (mine) {
+    if (mine && !quiet) {
         const size_t n = (size_t) ggml_nelements(t);
         std::vector<float> v(n);
         if (t->type == GGML_TYPE_F16) {
