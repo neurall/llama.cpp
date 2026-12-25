@@ -580,6 +580,37 @@ int main() {
               dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2.5 * G) && dense_pool_cap((size_t) (2 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2 * G) &&
               dense_pool_cap((size_t) (20 * G), true, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (20 * G) && dense_pool_cap((size_t) (20 * G), false, (size_t) G, 0, 131072, 4096, 0) == (size_t) (20 * G) &&
               dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, (size_t) G) == (size_t) (3.5 * G));
+        {   // two cards, a dense model: whole layers per card or every matrix halved over both. us of one layer from the measured rows of 2026-12-25 (two RTX 3090, 1024-token
+            // answers, no draft): an answer's token whole = 1e6 / (o/s) / layers, halved the same; a prompt token whole on one card from the one-card rows (i/s)
+            struct row { const char * name; int layers; double one_ps, half_ps, whole_os, half_os; };   // i/s on one card, i/s halved, o/s with whole layers, o/s halved
+            const row gemma = { "Gemma 4 31B", 60, 1034.7, 1489.6, 34.05, 48.53 }, glim = { "Glimmer 1.5 30B", 52, 1430.1, 1804.3, 47.70, 65.61 };
+            auto est = [](const row & r, double n_p, double n_g) {
+                halves_in in;
+                in.n_layer = r.layers;
+                in.toks    = { 1, 512 };
+                in.a = in.b = { 1e6 / r.whole_os / r.layers, 512e6 / r.one_ps / r.layers };
+                in.half     = { 1e6 / r.half_os / r.layers, 512e6 / r.half_ps / r.layers };
+                return halves_pick(in, n_p, n_g);
+            };
+            const halves_est g = est(gemma, 15795, 1024), m = est(glim, 12685, 1024);
+            check("halves: Gemma 15795 / 1024 and Glimmer 12685 / 1024 halve, the estimate within 5 % of the measured 31.70 and 22.64 s",
+                  g.halve && m.halve && fabs(g.halves_ms / 31700 - 1) < 0.05 && fabs(m.halves_ms / 22640 - 1) < 0.05);
+            check("halves: ... and whole layers within 5 % of the measured 39.06 and 26.62 s", fabs(g.layers_ms / 39060 - 1) < 0.05 && fabs(m.layers_ms / 26620 - 1) < 0.05);
+            check("halves: a coding turn (6000 / 600) halves", est(gemma, 6000, 600).halve && est(glim, 6000, 600).halve);
+            check("halves: a long prompt with a short answer keeps the layers", !est(gemma, 100000, 200).halve && !est(glim, 100000, 200).halve);
+            check("halves: prompt only (--prefer input) keeps the layers, answers only (--prefer output) halve", !est(gemma, 6000, 0).halve && est(gemma, 0, 600).halve);
+            halves_in small;   // a 4B model: 30 us of reading a layer, two merges of 45 us beside its half
+            small.n_layer = 28; small.toks = { 1, 512 }; small.a = small.b = { 60, 2000 }; small.half = { 30 + 90, 1000 + 300 };
+            check("halves: a small model keeps the layers, its merges cost more than the half it saves", !halves_pick(small, 6000, 600).halve);
+            halves_in slow = small;   // one card at a third of the other's rate: halved both wait for it
+            slow.a = { 500, 8000 }; slow.b = { 1500, 24000 }; slow.half = { 1500 / 2 + 90, 24000 / 2 + 300 };
+            check("halves: a slow second card is priced by what the halves measured, not by the fast card", fabs(halves_pick(slow, 0, 1).halves_ms - 28 * 0.84) < 0.01);
+            small.half[1] = 0;
+            check("halves: nothing measured, nothing changes", !halves_pick(small, 6000, 600).halve && !halves_pick(halves_in(), 6000, 600).halve);
+            halves_in longer = small;
+            longer.toks = { 1, 512, 2048 }; longer.a = longer.b = { 400, 9000, 36000 }; longer.half = { 250, 5400, 19000 };
+            check("halves: the prompt's pass is the one with the least time a token", halves_pick(longer, 6000, 600).pass == 2048 && halves_pick(longer, 6000, 600).halve);
+        }
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
               kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&
               kv_ram_ctx_cap(262144, 32768, 8ull << 30, 2ull << 30) == 98304 && kv_ram_ctx_cap(262144, 32768, 1ull << 30, 2ull << 30) == 4096);

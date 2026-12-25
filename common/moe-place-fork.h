@@ -97,6 +97,35 @@ static inline uint32_t dense_pool_ubatch(uint32_t n_ctx, bool prefer_in, bool pr
     return std::max<uint32_t>(512, std::min(n, n_ctx));
 }
 
+// A dense model on two cards: whole layers per card, or every matrix halved over both (-sm tensor) (user 2026-12-25: "can you call and use halved matrices on demand
+// without switch"). Layers: a prompt's passes overlap on the cards, an answer's token goes through one card after the other. Halves: both cards compute every token
+// and merge twice a layer, so an answer gains and a prompt pays for the merges. Priced from one layer of the model timed at this start (llama_gpu_probe_halves_fork):
+// us for each pass length toks[i], toks[0] = 1 (an answer's token), whole on card a, whole on card b, halved. The request of n_p prompt and n_g answer tokens:
+//   layers  half of the layers on each card, n_p / p passes of the slower card and one more of the faster (the start and the end of the overlap), then the sum of both
+//   halves  n_p / p passes over all layers, then the halved token
+// each at its best pass length. The faster way wins; a gain under 3 % keeps the layers (user: two cards' ways that differ by less count as equal).
+// Two RTX 3090, 1024-token answers, 2026-12-25 (i/s, o/s; layers -> halves): Gemma 4 31B 1757.7, 34.05 -> 1489.6, 48.53; Glimmer 1.5 30B 2463.1, 47.7 -> 1804.3, 65.61
+struct halves_in  { int n_layer = 0; std::vector<int> toks; std::vector<double> a, b, half; };
+struct halves_est { bool halve = false; int pass = 0; double layers_ms = 0, halves_ms = 0; };   // pass: the halves' best pass length
+static inline halves_est halves_pick(const halves_in & in, double n_p, double n_g) {
+    halves_est r;
+    const size_t n = in.toks.size();
+    if (n < 2 || in.toks[0] != 1 || in.a.size() != n || in.b.size() != n || in.half.size() != n) { return r; }
+    double layers_p = 0, halves_p = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (!(in.a[i] > 0 && in.b[i] > 0 && in.half[i] > 0)) { return halves_est(); }
+        if (i == 0) { continue; }
+        const double passes = std::max(1.0, n_p / in.toks[i]);
+        const double l = in.n_layer / 2.0 * (passes * std::max(in.a[i], in.b[i]) + std::min(in.a[i], in.b[i])) / 1e3, h = in.n_layer * passes * in.half[i] / 1e3;
+        if (i == 1 || l < layers_p) { layers_p = l; }
+        if (i == 1 || h < halves_p) { halves_p = h; r.pass = in.toks[i]; }
+    }
+    r.layers_ms = (n_p > 0 ? layers_p : 0) + n_g * in.n_layer / 2.0 * (in.a[0] + in.b[0]) / 1e3;
+    r.halves_ms = (n_p > 0 ? halves_p : 0) + n_g * in.n_layer * in.half[0] / 1e3;
+    r.halve     = r.halves_ms < 0.97 * r.layers_ms;
+    return r;
+}
+
 // One card or the layer split on the cache path, estimated for this start (no stored verdicts). The stock path's estimate (place_start_pick) priced only
 // weights left in RAM, so on the cache path (every expert in the pools) it always tied and the tie kept the split: a broken estimate. Priced here, as the
 // split's time minus one card's for n_p prompt and n_g answer tokens:

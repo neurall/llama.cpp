@@ -1355,6 +1355,17 @@ static size_t common_model_tensor_bytes(const std::string & path_model, bool (*m
     return bytes;
 }
 
+// the type most bytes of the file's (first split's) matrices have
+static ggml_type common_model_main_type(const std::string & path_model) {
+    std::map<ggml_type, size_t> bytes;
+    if (gguf_context * g = gguf_init_from_file(path_model.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr })) {
+        for (int64_t t = 0; t < gguf_get_n_tensors(g); t++) { bytes[gguf_get_tensor_type(g, t)] += gguf_get_tensor_size(g, t); }
+        gguf_free(g);
+    }
+    const auto it = std::max_element(bytes.begin(), bytes.end(), [](const auto & x, const auto & y) { return x.second < y.second; });
+    return it == bytes.end() ? GGML_TYPE_Q4_K : it->first;
+}
+
 // bytes of the routed-expert tensors (*_exps), over all splits: the rest of the file is what the GPU has to hold before a cache slot fits
 // bytes of the tensors that need no VRAM for the expert cache to fit: the experts and the (per-layer) token embeddings
 static size_t common_model_expert_bytes(const std::string & path_model) {
@@ -2863,6 +2874,113 @@ static int g_dense_movable_fork = 0;   // the layer count of a dense model whose
 static bool g_dense_stay_fork = false;   // --moe dense-layers=stay: no layer is loaded to pinned RAM to come and go; a model that is not whole on the cards is fitted with fixed layers (dense_stay_refit)
 static bool g_dense_layers_given_fork = false;   // --moe dense-layers was given: the default's own choice between stay and entries is off (dense_entries_auto)
 static uint32_t g_dense_ubatch_fixed_fork = 0;   // the pass of a model with fixed layers (before the raise the moving layers made room for)
+LLAMA_API bool llama_gpu_probe_halves_fork(ggml_backend_dev_t a, ggml_backend_dev_t b, int type, int64_t n_embd, double layer_bytes, const int * toks, int n,
+                                           double * us_a, double * us_b, double * us_half);   // src/llama-gpu-probe-fork.cpp
+static bool g_halves_on_fork = false;   // this start halves every matrix over two cards by its own pick (common_dense_halves)
+
+// The context two cards hold with every matrix halved over them (-sm tensor): its KV is allocated whole at the start, so it is what the weights, a draft and the compute
+// buffers (each card has a whole one) leave, from dry runs at two sizes as in common_auto_ctx. params: the split mode and the two cards are set. 0: the model does not fit
+static uint32_t common_halves_ctx(common_params & params) {
+    const uint32_t C[2] = { 8192, 32768 };
+    const bool draft = params.speculative.has_dft();
+    const bool mtp   = std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
+    common_params pd = common_base_params_to_speculative(params);
+    double need[2] = { 0, 0 };
+    uint32_t trained = 0;
+    try {
+        for (int i : { 0, 1 }) {
+            for (int k = 0; k < (draft || mtp ? 2 : 1); ++k) {
+                common_params & p = k ? pd : params;
+                auto mp = common_model_params_to_llama(p);
+                auto cp = common_context_params_to_llama(p);
+                cp.n_ctx = C[i];
+                if (k) {
+                    cp.n_rs_seq = 0;
+                    cp.n_ubatch = std::min<uint32_t>(cp.n_ubatch, 512);   // a draft reads the prompt in passes of its own, 512 tokens at most count (common_speculative_draft_ubatch)
+                    if (mtp) { cp.ctx_type = LLAMA_CONTEXT_TYPE_MTP; }
+                }
+                std::vector<ggml_backend_dev_t> devs;
+                uint32_t ngl = 0, nskip = 0, nctx = 0, nexp = 0;
+                const auto dmd = common_get_device_memory_data(p.model.get_paths(), &mp, &cp, devs, ngl, nskip, nctx, nexp, GGML_LOG_LEVEL_ERROR);
+                for (size_t d = 0; d < devs.size() && d < dmd.size(); ++d) {   // weights and KV: the whole of both halves
+                    need[i] += (k && !draft ? 0.0 : (double) dmd[d].model) + (double) dmd[d].context + 2.0 * (double) dmd[d].compute;
+                }
+                if (!k) { trained = nctx; }
+            }
+        }
+    } catch (const std::exception & e) {
+        LOG_WRN("%s: dry run failed (%s): whole layers per card\n", __func__, e.what());
+        return 0;
+    }
+    double room = 0;   // both cards take the same: twice what the fuller one has
+    for (size_t d = 0; d < 2; ++d) {
+        size_t f = 0, t = 0;
+        ggml_backend_dev_memory(params.devices[d], &f, &t);
+        const double r = 2.0 * ((double) f - (d < params.fit_params_target.size() ? (double) params.fit_params_target[d] : 0.0));
+        room = d ? std::min(room, r) : r;
+    }
+    if (need[0] > room || trained == 0) { return 0; }
+    const double slope = (need[1] - need[0]) / (double) (C[1] - C[0]);   // bytes a token of context
+    const double c = slope > 0 ? std::min((double) trained, C[0] + (room - need[0]) / slope) : (double) trained;
+    LOG_INF("%s: halved over two cards: %.1f of %.1f GiB at %u tokens of context, %.1f KiB a token: %.0f tokens fit (the model's maximum %u)\n", __func__,
+            need[0] / 1073741824.0, room / 1073741824.0, C[0], slope / 1024.0, slope > 0 ? C[0] + (room - need[0]) / slope : (double) trained, trained);
+    return (uint32_t) c / 256 * 256;
+}
+
+// A model without experts and two cards that hold it together: every matrix halved over both when the request is faster that way (halves_pick). true: params are set
+// for it. --moe dense-halves=0: never, 1: whenever it fits. A split mode, layer shares or an adapter given by the user keep the layers
+static bool common_dense_halves(common_params & params, const std::string & arch, int n_layer, uint32_t n_embd, bool plain, bool prefer_in, bool prefer_out) {
+    const char * o = llama_moe_get_opt("dense-halves");
+    const bool given = o && atoi(o) != 0;
+    g_halves_on_fork = false;
+    if (params.fork_off || (o && !given) || !plain || n_layer <= 0 || n_embd == 0 || params.embedding || params.split_mode != LLAMA_SPLIT_MODE_LAYER ||
+        g_gpu_used.size() != 2 || g_gpu_shared_only || !params.lora_adapters.empty() || !params.control_vectors.empty() ||
+        std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; }) ||
+        !llama_arch_supports_sm_tensor(llama_arch_from_string(arch))) {
+        return false;
+    }
+    const size_t bytes = common_model_file_size(params.model.path);
+    size_t room = 0;
+    for (ggml_backend_dev_t d : g_gpu_used) { size_t f = 0, t = 0; ggml_backend_dev_memory(d, &f, &t); room += f; }
+    if (bytes >= room) { return false; }
+    halves_in in;
+    in.n_layer = n_layer;
+    in.toks    = { 1, 512, 1024, 2048 };
+    for (auto * v : { &in.a, &in.b, &in.half }) { v->assign(in.toks.size(), 0.0); }
+    const int64_t t0 = ggml_time_us();
+    const ggml_type type = common_model_main_type(params.model.path);
+    if (!llama_gpu_probe_halves_fork(g_gpu_used[0], g_gpu_used[1], type, n_embd, (double) bytes / n_layer, in.toks.data(), (int) in.toks.size(), in.a.data(), in.b.data(), in.half.data())) {
+        decide_fork("dense_halves", "off", "the cards have no merge of their own, or one could not run the probe layer: whole layers per card");
+        return false;
+    }
+    const halves_est e = halves_pick(in, prefer_out && !prefer_in ? 0.0 : moe_auto_est_prompt(params), prefer_in && !prefer_out ? 0.0 : moe_auto_est_gen(params));
+    std::string probe;
+    for (size_t i = 0; i < in.toks.size(); ++i) { probe += string_format("%s%d: %.0f, %.0f, %.0f", i ? "; " : "", in.toks[i], in.a[i], in.b[i], in.half[i]); }
+    const std::string why = string_format("a request of %.0f prompt and %.0f answer tokens: whole layers per card %.2f s, halved %.2f s (one %s layer of %.0f MiB, us at tokens: card, card, halved: %s; "
+            "probe %.2f s); --moe dense-halves=0|1 sets it", moe_auto_est_prompt(params), moe_auto_est_gen(params), e.layers_ms / 1e3, e.halves_ms / 1e3, ggml_type_name(type),
+            (double) bytes / n_layer / 1048576.0, probe.c_str(), (ggml_time_us() - t0) / 1e6);
+    if (!e.halve && !given) {
+        decide_fork("dense_halves", "off", why);
+        return false;
+    }
+    const common_params before = params;
+    params.split_mode = LLAMA_SPLIT_MODE_TENSOR;
+    params.devices    = { g_gpu_used[0], g_gpu_used[1], nullptr };
+    if (!params.ubatch_user && e.pass > 0) { params.n_ubatch = e.pass; }
+    if (const char * p = llama_moe_get_opt("halves-pass")) { params.n_ubatch = std::max(32, atoi(p)); }   // tests
+    params.n_batch = std::max(params.n_batch, params.n_ubatch);
+    const uint32_t c = common_halves_ctx(params);
+    if (c == 0 || c < (uint32_t) std::max(0, params.n_ctx)) {
+        params = before;
+        decide_fork("dense_halves", "off", string_format("%u tokens of context fit halved, %d wanted: whole layers per card", c, params.n_ctx) + "; " + why);
+        return false;
+    }
+    if (params.n_ctx == 0) { params.n_ctx = params.ctx_cap > 0 ? std::min(c, params.ctx_cap) : c; }
+    params.fit_params = false;   // nothing left to fit: the cards hold it all, both the same
+    g_halves_on_fork  = true;
+    decide_fork("dense_halves", string_format("on: both cards compute every token, context %d, passes of %d", params.n_ctx, params.n_ubatch), why);
+    return true;
+}
 static void common_moe_cache_auto_impl(common_params & params) {
     if (params.n_moe_cache_slots != -2) {
         COM_DBG("expert cache set by user (%d), no auto setup\n", params.n_moe_cache_slots);
@@ -2902,12 +3020,17 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const int      n_phys = (int) get_uint(arch + ".block_count"), loop_s = (int) get_uint(arch + ".loop.start"), loop_e = (int) get_uint(arch + ".loop.end"),
                    loop_n = (int) get_uint(arch + ".loop.count");
     const uint32_t n_embd = get_uint(arch + ".embedding_length");
+    const bool     folded = gguf_find_key(gguf, "prism.hadamard.version") >= 0;   // folded weights: no half of them (llama-model.cpp refuses -sm tensor)
     gguf_free(gguf);
     if (n_expert == 0) {
         size_t vf = 0, vm = 0;
         int    ng = 0;
         common_gpu_free(vf, vm, ng, params.devices);
-        if (!dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding)) {
+        const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
+        const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
+        // the joint device of -sm tensor keeps its own buffers: no pool under it (given by hand, or picked here)
+        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out) ||
+            !dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding)) {
             COM_DBG("%s\n", "not a MoE model, no expert cache");
             return;
         }
@@ -2920,8 +3043,6 @@ static void common_moe_cache_auto_impl(common_params & params) {
             llama_moe_set_opt("kv-budget-ctx", std::to_string(c).c_str());
             params.n_ctx = c ? c : 17408;
         }
-        const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
-        const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
         if (!params.ubatch_user) { params.n_ubatch = dense_pool_ubatch(params.n_ctx, pf_in, pf_out); }
         // --moe dense-layers. "stay" (default, user 2026-12-24): the layers the fit leaves in RAM stay there, as in stock: the layers that came and went in the pool were a
         // mechanism of their own beside the cache and come back as cache entries. A model that is whole on the cards keeps the fit it had with "auto" (none of its layers
@@ -4520,6 +4641,14 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
     if (params.embedding) { params.sampling.backend_sampling = false; }   // an embedding or rerank context samples nothing
     const common_params orig = params; // before the placement and tuning below change it
     common_init_result_ptr res(new common_init_result(params, model_only));
+
+    if (g_halves_on_fork && (res->model() == NULL || (!model_only && res->context() == NULL))) {
+        LOG_WRN("%s: initialisation with every matrix halved over two cards failed, starting over with whole layers per card (as --moe dense-halves=0)\n", __func__);
+        res.reset();
+        params = orig;
+        llama_moe_set_opt("dense-halves", "0");
+        res.reset(new common_init_result(params, model_only));
+    }
 
     // last resort: the fork could not even load or create a context (out of memory) where upstream stock would run. Free everything and start over
     // with the fork off exactly as --moe cache=0 does (cache off, autotune off, the placement of upstream); not when the user forced a placement

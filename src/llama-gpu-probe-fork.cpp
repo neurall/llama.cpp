@@ -246,7 +246,83 @@ double graph_compute(ggml_backend_dev_t dev, double * res_us = nullptr, double *
     return result;
 }
 
+// The weights of the probe layer below on the joint device: "cut1": every card half of the outputs, "cut0": every card half of the inputs (its partial sums are merged),
+// anything else whole on both cards.
+static ggml_backend_meta_split_state halves_state(const ggml_tensor * t, void *) {
+    ggml_backend_meta_split_state s = {};
+    s.n_segments = 1;
+    s.nr[0]      = 1;
+    s.axis       = strncmp(t->name, "cut0", 4) == 0 ? GGML_BACKEND_SPLIT_AXIS_0 : strncmp(t->name, "cut1", 4) == 0 ? GGML_BACKEND_SPLIT_AXIS_1 : GGML_BACKEND_SPLIT_AXIS_MIRRORED;
+    if (s.axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) { s.ne[0] = s.ne[1] = t->ne[s.axis] / 2; }
+    return s;
+}
+
+// us of one layer of a dense model on dev (a card, or the joint device of two), per pass length: norms, two square matrices of the model's width, three feed-forward
+// ones that fill the layer up to layer_bytes. The scheduler runs it as it runs a model's graph (one graph id, so recorded launches and the joint device's merges count)
+static bool layer_us(ggml_backend_dev_t dev, ggml_type type, int64_t n_embd, double layer_bytes, const int * toks, int n, double * us) {
+    const int64_t blk = 2 * std::max<int64_t>(256, ggml_blck_size(type));   // a half stays whole blocks
+    const int64_t E   = std::max<int64_t>(1, (n_embd + blk / 2) / blk) * blk;
+    const double  row = (double) ggml_row_size(type, E);
+    const int64_t F   = std::max<int64_t>(1, (int64_t) ((layer_bytes - 2.0 * row * E) / (3.0 * row) / blk + 0.5)) * blk;
+    ggml_backend_t be[2] = { ggml_backend_dev_init(dev, nullptr), ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr) };
+    bool ok = be[0] && be[1];
+    if (ok) {
+        dev_ctx w(ggml_tensor_overhead() * 8);
+        auto weight = [&](const char * name, int64_t a, int64_t b) { ggml_tensor * t = ggml_new_tensor_2d(w.ctx, type, a, b); ggml_set_name(t, name); return t; };
+        ggml_tensor * q = weight("cut1.q", E, E), * o = weight("cut0.o", E, E), * up = weight("cut1.up", E, F), * gate = weight("cut1.gate", E, F), * down = weight("cut0.down", F, E);
+        ggml_tensor * norm = ggml_new_tensor_1d(w.ctx, GGML_TYPE_F32, E);
+        ok = w.alloc(dev);
+        if (ok) {
+            ggml_backend_buffer_set_usage(w.buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            ggml_backend_buffer_clear(w.buf, 0);
+        }
+        for (int i = 0; ok && i < n; ++i) {
+            const int layers = toks[i] == 1 ? 8 : 2;   // enough launches beside the graph's own start and end
+            dev_ctx in(0), g(ggml_tensor_overhead() * 16 * layers);
+            ggml_tensor * x = ggml_new_tensor_2d(in.ctx, GGML_TYPE_F32, E, toks[i]);
+            ok = in.alloc(dev);
+            if (!ok) { break; }
+            ggml_backend_buffer_clear(in.buf, 0);
+            for (int l = 0; l < layers; ++l) {
+                ggml_tensor * a = ggml_mul(g.ctx, ggml_rms_norm(g.ctx, x, 1e-6f), norm);
+                x = ggml_add(g.ctx, ggml_mul_mat(g.ctx, o, ggml_mul_mat(g.ctx, q, a)), x);
+                ggml_tensor * f = ggml_mul(g.ctx, ggml_rms_norm(g.ctx, x, 1e-6f), norm);
+                f = ggml_mul(g.ctx, ggml_silu(g.ctx, ggml_mul_mat(g.ctx, gate, f)), ggml_mul_mat(g.ctx, up, f));
+                x = ggml_add(g.ctx, ggml_mul_mat(g.ctx, down, f), x);
+            }
+            ggml_cgraph * gf = ggml_new_graph(g.ctx);
+            ggml_build_forward_expand(gf, x);
+            ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, GGML_DEFAULT_GRAPH_SIZE, false, false);
+            const int warm = toks[i] == 1 ? 6 : 2, reps = toks[i] == 1 ? 24 : 3;
+            std::vector<double> v;
+            for (int r = 0; ok && r < warm + reps; ++r) {
+                const int64_t t0 = ggml_time_us();
+                ok = ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS;
+                if (r >= warm) { v.push_back((double) (ggml_time_us() - t0) / layers); }
+            }
+            ok = ok && ggml_backend_sched_get_n_splits(sched) == 1;   // an op the card does not have would time the CPU
+            ggml_backend_sched_free(sched);
+            us[i] = median(v);
+        }
+    }
+    for (ggml_backend_t b : be) { if (b) { ggml_backend_free(b); } }
+    return ok;
+}
+
 }  // namespace
+
+// Two cards and a dense model (common/moe-place-fork.h, halves_pick): us of one of its layers for each pass length on card a, on card b, and with every matrix halved
+// over both (-sm tensor), its merges and launches included. false: a card could not run it, or the backend has no merge of its own between two cards.
+// Measured at every start (a few tenths of a second), nothing is stored.
+LLAMA_API bool llama_gpu_probe_halves_fork(ggml_backend_dev_t a, ggml_backend_dev_t b, int type, int64_t n_embd, double layer_bytes, const int * toks, int n,
+                                           double * us_a, double * us_b, double * us_half) {
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(a);
+    if (reg != ggml_backend_dev_backend_reg(b) || !ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init")) { return false; }
+    llama_moe_kernel_probe_wait_fork();   // not timed beside the kernel-memory probe processes
+    ggml_backend_dev_t both[2] = { a, b };
+    return layer_us(a, (ggml_type) type, n_embd, layer_bytes, toks, n, us_a) && layer_us(b, (ggml_type) type, n_embd, layer_bytes, toks, n, us_b) &&
+           layer_us(ggml_backend_meta_device(both, 2, halves_state, nullptr), (ggml_type) type, n_embd, layer_bytes, toks, n, us_half);
+}
 
 double llama_link_gbs_fork(ggml_backend_dev_t dev) {
     static std::mutex mu;

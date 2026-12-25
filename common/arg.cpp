@@ -3053,6 +3053,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.split_mode = LLAMA_SPLIT_MODE_NONE;
             } else if (value == "layer") {
                 params.split_mode = LLAMA_SPLIT_MODE_LAYER;
+                llama_moe_set_opt("dense-halves", "0");   // fork: asked for by name: a dense model does not halve its matrices by itself (common_dense_halves)
             } else if (value == "row") {
                 params.split_mode = LLAMA_SPLIT_MODE_ROW;
             } else if (value == "tensor") {
