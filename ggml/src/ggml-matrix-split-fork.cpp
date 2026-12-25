@@ -547,7 +547,7 @@ static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor *
                     return {assume_sync ? GGML_BACKEND_SPLIT_AXIS_MIRRORED : GGML_BACKEND_SPLIT_AXIS_PARTIAL, {0}, {1}, 1};
                 }
             } else if (tensor->op == GGML_OP_CPY) {
-                GGML_ASSERT(src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_NONE);
+                GGML_ASSERT(tensor->src[1] == tensor || src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_NONE);   // a cast names itself as its target
             } else if (tensor->op == GGML_OP_SET_ROWS) {
                 GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_NONE);
             } else if (tensor->op == GGML_OP_SET || tensor->op == GGML_OP_ACC) {
@@ -1012,6 +1012,12 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
         if (ne_sum == 0) {
             t->flags &= ~GGML_TENSOR_FLAG_COMPUTE;
         }
+    }
+    // no operation at all where the result has no elements on this card: a backend picks its kernels from the sizes before it looks at the flag
+    // (CUDA's attention divided by the 0 KV heads, 2026-12-25)
+    if ((t->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 && t->view_src == nullptr && ggml_nelements(t) == 0) {
+        t->op = GGML_OP_NONE;
+        std::fill(t->src, t->src + GGML_MAX_SRC, nullptr);
     }
     return t;
 }

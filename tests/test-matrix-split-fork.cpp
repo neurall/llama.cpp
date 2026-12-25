@@ -21,7 +21,7 @@ namespace {
 
 // 20 tokens: up to 16 the CUDA backend multiplies F32 weights whose width is a multiple of 32 on tensor cores in TF32 (10 bits of mantissa), and which
 // kernel a matrix gets follows its shape, so the whole graph and its parts would not share their arithmetic (measured: 3.6e-03 apart, 1e-06 with 20)
-const int N_EMBD = 32, N_HEAD = 4, D_HEAD = 8, N_FF = 64, N_VOCAB = 40, N_TOK = 20, N_LAYER = 2;
+const int N_EMBD = 32, N_HEAD = 4, D_HEAD = 64, N_FF = 64, N_VOCAB = 40, N_TOK = 20, N_LAYER = 2;
 
 struct weights {
     ggml_context_ptr        ctx;
@@ -105,10 +105,16 @@ graph make_graph(const weights & w, int n_out = -1) {
         q = ggml_permute(c, q, 0, 2, 1, 3);
         k = ggml_permute(c, k, 0, 2, 1, 3);
         v = ggml_permute(c, v, 0, 2, 1, 3);
-        ggml_tensor * kq = ggml_soft_max(c, ggml_scale(c, ggml_mul_mat(c, k, q), 1.0f / std::sqrt((float) D_HEAD)));
-        v = ggml_cont(c, ggml_transpose(c, v));
-        ggml_tensor * o = ggml_permute(c, ggml_mul_mat(c, v, kq), 0, 2, 1, 3);
-        o = ggml_cont_2d(c, o, D_HEAD * N_HEAD, N_TOK);
+        ggml_tensor * o;
+        if (l % 2 == 1) {   // the fused attention, as the models run it
+            o = ggml_flash_attn_ext(c, ggml_cont(c, q), ggml_cast(c, k, GGML_TYPE_F16), ggml_cast(c, v, GGML_TYPE_F16), nullptr, 1.0f / std::sqrt((float) D_HEAD), 0.0f, 0.0f);
+            o = ggml_reshape_2d(c, o, D_HEAD * N_HEAD, N_TOK);
+        } else {
+            ggml_tensor * kq = ggml_soft_max(c, ggml_scale(c, ggml_mul_mat(c, k, q), 1.0f / std::sqrt((float) D_HEAD)));
+            v = ggml_cont(c, ggml_transpose(c, v));
+            o = ggml_permute(c, ggml_mul_mat(c, v, kq), 0, 2, 1, 3);
+            o = ggml_cont_2d(c, o, D_HEAD * N_HEAD, N_TOK);
+        }
         o = ggml_mul_mat(c, W("wo" + s), o);
         ggml_format_name(o, "attn_out.%d", l);
         x = ggml_add(c, o, x);
@@ -210,7 +216,7 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
 int fails = 0;
 // how far a value of the cut graph may lie from the whole graph's. The CPU reads GELU from a table of f16 values: an input that falls beside a table step on
 // one side gives the next entry, half an f16 step (2^-11) away; a card computes GELU, so there only the order of the sums differs
-double tolerance = 1e-4;
+double tolerance = std::ldexp(1.0, -10);   // one step of an f16 value: the fused attention reads keys and values as f16, and a sum of parts may round to the next one
 
 void check(const char * what, const std::vector<float> & want, const ggml_tensor * got, const std::string & of) {
     const float * g = (const float *) got->data;
@@ -306,7 +312,6 @@ int main(int argc, char ** argv) {
     if (!host || !cards.back()) { printf("no backend\n"); return 1; }
     const weights w = make_weights(host.get());
 
-    if (argc <= 1) { tolerance = std::ldexp(1.0, -11); }
     printf("matrix split of our own against the whole graph, %zu cards (%s):\n", cards.size(), argc > 1 ? argv[1] : "CPU backends");
     run_case(host.get(), cards, w, { 4 },          { 64 },             { 40 });
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 });
