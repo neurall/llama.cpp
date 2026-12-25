@@ -6,9 +6,12 @@
 // free 5950 < 8737 MiB: HTTP 500 before; without op offload at 8192 tokens the KV got 10240 cells and the 18642-token prompt did not fit.
 // test: tests/test-opoffload-fork.cpp
 
+#include "ggml.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 struct opoff_plan_fork {
     bool     off     = false;   // run this context without op offload
@@ -32,6 +35,20 @@ static inline bool opoff_check_due_fork(bool op_offload, int n_gpu_layers, uint3
 // rows 56361-56372, 2026-12-25). On the card it takes one query up and one result down. other_card_part: a part --moe attn-split computes on another card on purpose
 static inline bool attn_on_kv_card_fork(bool opt_on, bool kv_on_card, bool card_runs_op, bool other_card_part) {
     return opt_on && kv_on_card && card_runs_op && !other_card_part;
+}
+
+// The device that holds the stored rows an attention's K is made of: t through its views, and through the concats a model with several caches builds its K from
+// (DeepSeek V4: the window's rows joined with the compressed ones). dev_of(a tensor with a buffer): where its bytes are, nullptr for host memory. nullptr: host
+// memory, two devices, or a K computed another way. made: the concats on the way, they run where the rows are (left on the CPU they would copy every cache down
+// and the joined K up again). Until 2026-12-25 04:35 only views were followed: DeepSeek V4 Flash kept its 21 attentions on the CPU (row 56396: 6.81 o/s against
+// the release's 6.88, "sched time" 920 splits in both)
+template <typename F> static inline void * attn_rows_dev_fork(ggml_tensor * t, F && dev_of, std::vector<ggml_tensor *> & made) {
+    while (t->view_src) { t = t->view_src; }
+    if (t->buffer) { return dev_of(t); }
+    if (t->op != GGML_OP_CONCAT || !t->src[0] || !t->src[1]) { return nullptr; }
+    made.push_back(t);
+    void * d0 = attn_rows_dev_fork(t->src[0], dev_of, made);
+    return d0 && d0 == attn_rows_dev_fork(t->src[1], dev_of, made) ? d0 : nullptr;
 }
 
 // the micro-batch cut from free VRAM: room = free - margins; graph_tok = graph bytes a token. kv_half (op offload off): the graph takes at most half of the
