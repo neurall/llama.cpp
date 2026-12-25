@@ -5376,10 +5376,15 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         }
         {   // fork: the attention runs beside its KV, not beside the layer's weights (attn_on_kv_card_fork). --moe attn-on-kv-card=0: the scheduler places it, as before
             static const bool on = [] { const char * e = llama_moe_get_opt("attn-on-kv-card"); return !e || atoi(e) != 0; }();
-            const ggml_tensor * kr = k;
-            while (kr->view_src) { kr = kr->view_src; }
-            ggml_backend_t kb = on && kr->buffer && !ggml_backend_buffer_is_host(kr->buffer) ? ds_backend(ggml_backend_buft_get_device(ggml_backend_buffer_get_type(kr->buffer))) : nullptr;
-            if (attn_on_kv_card_fork(on, kb != nullptr, kb && ggml_backend_supports_op(kb, cur), g_attn_part_other_card)) { ggml_backend_sched_set_tensor_backend(sched, cur, kb); }
+            std::vector<ggml_tensor *> made;   // the concats a K of several caches is joined by
+            ggml_backend_t kb = on ? ds_backend((ggml_backend_dev_t) attn_rows_dev_fork(k, [](ggml_tensor * t) -> void * {
+                return ggml_backend_buffer_is_host(t->buffer) ? nullptr : (void *) ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer)); }, made)) : nullptr;
+            bool runs = kb && ggml_backend_supports_op(kb, cur);
+            for (ggml_tensor * m : made) { runs = runs && ggml_backend_supports_op(kb, m); }
+            if (attn_on_kv_card_fork(on, kb != nullptr, runs, g_attn_part_other_card)) {
+                for (ggml_tensor * m : made) { ggml_backend_sched_set_tensor_backend(sched, m, kb); }
+                ggml_backend_sched_set_tensor_backend(sched, cur, kb);
+            }
         }
         if (!g_attn_part_other_card) { res->add_fused_node({kv_rows ? LLM_FUSED_OP_FLASH_ATTN_KV_ROWS : LLM_FUSED_OP_FLASH_ATTN, cur, il}); }   // the check of the node's card (llama_context) is about the layer's own part
 
