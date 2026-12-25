@@ -607,6 +607,18 @@ template <class SEGS, class PSV, class F> static void poolx_take_bytes(const SEG
         return true;
     });
 }
+// Class pc's block b gave its bytes up (the caller made it -4 again: a weight tensor left its grid block for a prompt). Every home block of another class over
+// those bytes is free again, unless another class's block still lies over it (a neighbour tensor that stays, a ring's claim). The inverse of poolx_take_bytes
+// for one block; poolx_home_pass does the same for every class at once, and only at a prompt call's end.
+template <class SEGS, class PSV> static void poolx_give_bytes(const SEGS & segs, PSV & ps, int32_t pc, int32_t b) {
+    const auto gn = [&](int32_t q) { return (int32_t) ps[q].owner.size(); };
+    poolx_over(segs, gn, pc, b, [&](int32_t q, int32_t x) {
+        auto & qs = ps[q];
+        if (qs.owner[x] != -4 || x < qs.home_lo || x >= qs.home_hi) { return true; }
+        if (poolx_over(segs, gn, q, x, [&](int32_t r, int32_t y) { return ps[r].owner[y] == -4; })) { poolx_give_back(qs, x); }
+        return true;
+    });
+}
 // The end of a prompt call: every class back to its home. Pass 0 (over every class first): a block outside its home that holds bytes goes (an expert evicted:
 // evict(block, owner), a free one off the list) and is -4 again; lent or zone blocks are never outside a home. Pass 1: a home block another class held is free.
 template <class PS, class F> static void poolx_home_pass(PS & ps, int pass, F evict) {
