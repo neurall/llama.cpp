@@ -241,11 +241,6 @@ bool make_parts(state & s, const matrix_split_ctx & c, const std::vector<std::pa
             out.clear(); ctx.clear(); buf.clear();
             return false;
         }
-        if (t == c.model.output && t != c.model.tok_embd && p.st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && t->ne[2] * t->ne[3] == 1) {
-            // the embeddings used as the output matrix (Gemma): the rule goes by the name and copies them; as an output each card computes its share of the vocabulary
-            p.st.axis = GGML_BACKEND_SPLIT_AXIS_1;
-            for (size_t j = 0; j < s.n; ++j) { p.st.ne[j] = t->ne[1] * (int64_t) (j + 1) / (int64_t) s.n - t->ne[1] * (int64_t) j / (int64_t) s.n; }
-        }
         const size_t h    = std::find(c.bufts.begin(), c.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - c.bufts.begin();
         const bool   cut  = p.st.axis >= 0 && p.st.axis < GGML_MAX_DIMS;
         if (cut && h < s.n && s.whole.count(attn_layer(t, c.model))) {   // a draft reads this layer's KV in place: all of its heads on the card it lies on
