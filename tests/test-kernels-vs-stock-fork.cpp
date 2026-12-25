@@ -22,6 +22,7 @@
 
 using T = ggml_tensor;
 struct G { ggml_context * in, * g; };   // inputs and weights | the graph
+static ggml_cgraph * g_graph = nullptr;     // the graph being built, for a piece with a second result (a state store)
 
 static T * f32(const G & c, int64_t a, int64_t b = 1, int64_t d = 1) { return ggml_new_tensor_3d(c.in, GGML_TYPE_F32, a, b, d); }
 static T * w(const G & c, ggml_type t, int64_t a, int64_t b, int64_t d = 1) { return ggml_new_tensor_3d(c.in, t, a, b, d); }
@@ -85,6 +86,19 @@ static std::vector<kase> cases() {
             return P{ f32(c, 2048, 8, n), [=](T * x) { return ggml_mul_mat_id(c.g, b, ggml_mul_mat_id(c.g, a, x, i), i); } }; } });
         v.push_back({ "router: softmax, order" + s, "softmax.cu, argsort.cu", "topk-moe.cu", r, [=](const G & c) {
             return P{ f32(c, 64, n), [=](T * x) { return ggml_cast(c.g, ggml_argsort(c.g, ggml_soft_max(c.g, x), GGML_SORT_ORDER_DESC), GGML_TYPE_F32); } }; } });
+        v.push_back({ "recurrent step (gated delta net)" + s, "gated_delta_net.cu", "-", r / 4, [=](const G & c) {
+            const int64_t d = 128, h = 32;
+            T * q = f32(c, d, h, n), * k = f32(c, d, h, n), * a = f32(c, d, h, n), * g = f32(c, 1, h, n), * b = f32(c, 1, h, n);
+            return P{ f32(c, d, d, h), [=](T * x) {   // x: the state, from step to step
+                T * o = ggml_gated_delta_net_ext(c.g, q, k, a, g, b, x, nullptr, nullptr, nullptr, nullptr, false);
+                return ggml_view_3d(c.g, o, d, d, h, d * 4, d * d * 4, d * h * n * 4); } }; } });
+        v.push_back({ "recurrent short convolution, stored, SiLU" + s, "ssm-conv.cu, concat.cu, unary.cu", "conv-step-fork.cu", r / 4, [=](const G & c) {
+            const int64_t C = 8192;
+            T * past = f32(c, 3, C), * k = f32(c, 4, C), * cell = f32(c, 3 * C);
+            return P{ f32(c, C, n), [=](T * x) {
+                T * in = ggml_concat(c.g, past, ggml_cont(c.g, ggml_transpose(c.g, x)), 0);
+                ggml_build_forward_expand(g_graph, ggml_cpy(c.g, ggml_view_2d(c.g, in, 3, C, in->nb[1], n * in->nb[0]), cell));
+                return ggml_reshape_2d(c.g, ggml_silu(c.g, ggml_ssm_conv(c.g, in, k)), C, n); } }; } });
         v.push_back({ "add, multiply" + s, "binbcast.cu", "ew-chain-fork.cu", r, [=](const G & c) { T * y = f32(c, E, n), * m = f32(c, E); return P{ f32(c, E, n), [=](T * x) { return ggml_mul(c.g, ggml_add(c.g, x, y), m); } }; } });
     }
     return v;
@@ -106,7 +120,7 @@ static int time_side(const char * dir, const char * only) {
         const int n_short = std::max(1, k.reps / 2), n_long = n_short + k.reps;
         ggml_cgraph * gf[2] = { ggml_new_graph(c.g), ggml_new_graph(c.g) };
         for (int g = 0; g < 2; ++g) {
-            T * x = piece.first;
+            T * x = piece.first; g_graph = gf[g];
             for (int i = 0; i < (g ? n_long : n_short); ++i) { x = piece.second(x); }
             ggml_set_output(x); ggml_build_forward_expand(gf[g], x);
         }
