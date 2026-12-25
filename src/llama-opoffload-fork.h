@@ -26,6 +26,14 @@ static inline bool opoff_check_due_fork(bool op_offload, int n_gpu_layers, uint3
     return n_tokens > 512 || (op_offload && n_gpu_layers > 0 && n_tokens >= 128);
 }
 
+// Where a layer's attention runs: on the card that holds its K and V, when that card runs the op (llama-graph.cpp, build_attn_mha). Left to the scheduler, a node
+// without weights takes its neighbours' backend: in a layer whose weights wait in RAM those are CPU matmuls, so the attention ran on the CPU and every answer
+// token copied the layer's whole KV down from the card (GLM 5.3 Flash at 3.5k cells: 70 MB, 71 of 232 ms a token; ERNIE 5.5: 68 ms; DeepSeek V4 Flash: 27 ms;
+// rows 56361-56372, 2026-12-25). On the card it takes one query up and one result down. other_card_part: a part --moe attn-split computes on another card on purpose
+static inline bool attn_on_kv_card_fork(bool opt_on, bool kv_on_card, bool card_runs_op, bool other_card_part) {
+    return opt_on && kv_on_card && card_runs_op && !other_card_part;
+}
+
 // the micro-batch cut from free VRAM: room = free - margins; graph_tok = graph bytes a token. kv_half (op offload off): the graph takes at most half of the
 // room and the KV the other half, as the op offload off plan does; otherwise the pass takes all of it with one KV cell a token. With --no-op-offload on an
 // 8 GB 4060 the full cut gave the KV 4608 cells and a 12k prompt failed with "Context size has been exceeded" (Inkling 2 Mini, 2026-11-27)
