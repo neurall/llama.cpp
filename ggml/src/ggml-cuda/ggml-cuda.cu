@@ -717,6 +717,12 @@ static std::atomic<int>  g_cuda_load_trips_fork[GGML_CUDA_MAX_DEVICES] = {};   /
 static std::atomic<uint64_t> g_cuda_graph_wait_fork[GGML_CUDA_MAX_DEVICES] = {};   // graph runs in their warmup: the next run with the same tensors records the graph
 static std::atomic<uint64_t> g_cuda_graph_asks_fork[GGML_CUDA_MAX_DEVICES] = {};   // refused recordings that ask for room
 static std::atomic<uint64_t> g_cuda_graph_recs_fork[GGML_CUDA_MAX_DEVICES] = {};   // recordings
+// the most nodes a context's recorded graphs held on a card (ggml_cuda_graph_has_place). shortcut: one number per card, read against one context's graphs;
+// with a draft's context beside the main one the smaller of the two gets places it never held, bounded by the three quarters of the kept bytes
+// (ggml_cuda_graph_may_record); upgrade to a number per context when a draft's graphs are seen to take the main context's places
+static std::atomic<size_t> g_cuda_graph_peak_fork[GGML_CUDA_MAX_DEVICES] = {};
+static std::atomic<bool>   g_cuda_graph_place_fork { true };   // --moe graph-place=0: a destroyed graph's place is not used (ggml_backend_cuda_graph_place_set_fork)
+static void ggml_backend_cuda_graph_place_set_fork(int on) { g_cuda_graph_place_fork.store(on != 0); }
 static void ggml_backend_cuda_graph_counts_fork(int device, uint64_t * wait, uint64_t * asks, uint64_t * recs) {
     const bool ok = device >= 0 && device < GGML_CUDA_MAX_DEVICES;
     *wait = ok ? g_cuda_graph_wait_fork[device].load(std::memory_order_relaxed) : 0;
@@ -6427,11 +6433,17 @@ static bool ggml_cuda_graphs_trim_fork(ggml_backend_cuda_context * cuda_ctx, con
     if (ggml_cuda_graph_may_record(f, want, 1)) {   // the longest unused graph's memory serves the new one; shorter than that a drop helps nobody
         std::vector<const void *> keys;
         std::vector<int64_t>      used_at;
+        size_t live = 0, need = 0;   // the nodes of the recorded graphs, and of the graph about to run
         for (const auto & [key, g] : cuda_ctx->cuda_graphs) {
             keys.push_back(key);
             used_at.push_back(key == keep || g->instances.empty() || now - g->last_used_time < GGML_CUDA_GRAPH_BUSY_US ? -1 : g->last_used_time);
+            if (key == keep) { need = g->node_props.size(); } else if (!g->instances.empty()) { live += g->node_props.size(); }
         }
-        if (const int i = ggml_cuda_graph_drop_pick(f, want, used_at); i >= 0) {
+        size_t peak = g_cuda_graph_peak_fork[device].load(std::memory_order_relaxed);
+        if (live > peak) { g_cuda_graph_peak_fork[device].store(peak = live, std::memory_order_relaxed); }
+        if (g_cuda_graph_place_fork.load(std::memory_order_relaxed) && ggml_cuda_graph_has_place(live, peak, need)) {
+            n = 1;   // the place of a graph destroyed since the most were recorded: no drop
+        } else if (const int i = ggml_cuda_graph_drop_pick(f, want, used_at); i >= 0) {
             CUDA_CHECK(cudaStreamSynchronize(cuda_ctx->stream()));
             cuda_ctx->cuda_graphs.erase(keys[i]);
             n = 1;
@@ -8436,6 +8448,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_graph_counts_fork") == 0) {   // fork: void (int device, uint64_t * wait, uint64_t * asks, uint64_t * recs)
         return (void *)ggml_backend_cuda_graph_counts_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_graph_place_set_fork") == 0) {   // fork: void (int on)
+        return (void *)ggml_backend_cuda_graph_place_set_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_room_buffer_fork") == 0) {
         return (void *)ggml_backend_cuda_room_buffer_fork;

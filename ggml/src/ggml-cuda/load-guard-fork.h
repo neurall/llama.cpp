@@ -30,6 +30,13 @@ static inline bool ggml_cuda_graph_may_record(size_t free_b, size_t keep_b, size
     return free_b >= keep_b || (n_dropped > 0 && free_b >= keep_b / 4 * 3);
 }
 
+// Is the place of a recorded graph free in CUDA's own memory? A graph destroyed after its 10 s without use (a pause between two requests) gives its memory
+// to the next recording, not back to the card, as a dropped one does: the next graph is recorded there without a drop, and without the card's free bytes
+// rising. live: the nodes of the context's recorded graphs now, peak: the most they were, need: the nodes of the graph about to run (0: it records nothing)
+static inline bool ggml_cuda_graph_has_place(size_t live_nodes, size_t peak_nodes, size_t need_nodes) {
+    return live_nodes + need_nodes <= peak_nodes;
+}
+
 // A recorded graph counts as in use for this long after its last run: it is not dropped for another (ggml_cuda_graphs_trim_fork), and recordings refused for
 // this long were offered the place of every graph that went idle meanwhile
 static constexpr int64_t GGML_CUDA_GRAPH_BUSY_US = 1000000;

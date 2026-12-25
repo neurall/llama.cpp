@@ -511,7 +511,7 @@ struct moe_cache {
         // recorded graphs and the room (poolx_room_graphs_hold, poolx_room_graphs_lend): the backend's counts at the last call (graph runs in their warmup,
         // refused recordings that ask, recordings), what the call that ended last added to them, the give-backs held in a row, the area lent for an ask
         uint64_t              gr_n[3] = { 0, 0, 0 };
-        bool                  gr_warming = false, gr_asked = false, gr_lent = false;
+        bool                  gr_warming = false, gr_asked = false, gr_lent = false, gr_place_set = false;
         int                   gr_held = 0;
         size_t                base_off = 0;     // where the graph being built starts: mirror_b when it splits (the copies before it), else 0
         size_t                fit_short = 0;    // bytes the last worst-case reserve's graph ran over what the pool lends (llama_moe_cache_alias_fit_fork), 0: it fit
@@ -13936,6 +13936,11 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             typedef void (*counts_t)(int, uint64_t *, uint64_t *, uint64_t *);
             const auto fn = ap.room_max > 0 ? (counts_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_graph_counts_fork") : nullptr;
             if (!fn) { continue; }
+            if (!ap.gr_place_set) {   // --moe graph-place=0: a destroyed graph's place is not used for the next recording (ggml_cuda_graph_has_place)
+                ap.gr_place_set = true;
+                const char * v = moe_opt("graph-place");
+                if (auto set = (void (*)(int)) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_graph_place_set_fork")) { set(!v || atoi(v) != 0); }
+            }
             uint64_t n[3] = { 0, 0, 0 };
             fn(llama_fork_dev_index(ap.dev), &n[0], &n[1], &n[2]);
             ap.gr_warming = n[0] != ap.gr_n[0];

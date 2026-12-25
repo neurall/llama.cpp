@@ -54,6 +54,12 @@ int main() {
         CHECK(!ggml_cuda_graph_asks_room(busy / 2, 0));     // refused for less than a graph stays in use: an idle graph's place may still come
         CHECK( ggml_cuda_graph_asks_room(busy, 0));         // no recorded graph and none came: the room is asked (the old rule never asked)
         CHECK(!ggml_cuda_graph_asks_room(60 * busy, 468));  // recorded graphs in turn (a draft's graphs of every length): the rest runs unrecorded, no room taken
+        // a request after a pause: the 10 s sweep destroyed every recording, their memory is CUDA's still
+        CHECK( ggml_cuda_graph_has_place(0, 2340, 5));       // the new graph takes a place: no drop, no lend
+        CHECK( ggml_cuda_graph_may_record(63 * M, 64 * M, ggml_cuda_graph_has_place(0, 2340, 5)));   // ... and is recorded under the kept bytes (refused before: nothing to drop)
+        CHECK(!ggml_cuda_graph_has_place(2340, 2340, 5));    // every place is a graph in turn
+        CHECK(!ggml_cuda_graph_has_place(0, 0, 5));          // nothing was ever recorded: no place (the first ones get their memory from the room)
+        CHECK( ggml_cuda_graph_has_place(2340, 2340, 0));    // a graph that records nothing needs no drop
     }
     // GLM 5.3's draft on 8 GB: 2048 rows at positions 1134 to 3181 ran out of memory, a share of their tokens x cells is the ceiling
     const uint64_t tc = 4798687 < 2048ull * 3182 ? 4798687 : 0;
