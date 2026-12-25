@@ -25,6 +25,7 @@ namespace {
 // kernel a matrix gets follows its shape, so the whole graph and its parts would not share their arithmetic (measured: 3.6e-03 apart, 1e-06 with 20)
 const int N_EMBD = 32, N_HEAD = 4, D_HEAD = 64, N_FF = 64, N_VOCAB = 40, N_TOK = 20, N_LAYER = 2;
 const int N_CELL = 48, CELL_0 = 7;   // the KV of the layers with the fused attention, and the cell the pass's first token is written to
+const int N_EXP = 8, N_EXP_USED = 3, N_FF_EXP = 16;   // the routed experts of an expert layer
 
 struct weights {
     ggml_context_ptr        ctx;
@@ -49,7 +50,7 @@ struct graph {
 // quant: the matrices cut by rows in q8_0, whose products take scratch memory on a card
 weights make_weights(ggml_backend_t host, bool shared_rows = false, bool quant = false) {
     weights w;
-    ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
+    ggml_init_params ip = { 96 * ggml_tensor_overhead(), nullptr, true };
     w.ctx.reset(ggml_init(ip));
     const auto add = [&](const std::string & name, int64_t n0, int64_t n1) {
         const bool by_rows = name[0] == 'u' || (name[0] == 'w' && name[1] != 'o');
@@ -80,6 +81,12 @@ weights make_weights(ggml_backend_t host, bool shared_rows = false, bool quant =
             }
             ggml_set_name(w.t[k + s], (k + s).c_str());
         }
+        // an expert layer: the router, the experts in the order of their slots, and the table that says which slot holds an expert
+        add("router" + s, N_EMBD, N_EXP);
+        w.t["exp_up" + s]   = ggml_new_tensor_3d(w.ctx.get(), GGML_TYPE_F32, N_EMBD, N_FF_EXP, N_EXP);
+        w.t["exp_down" + s] = ggml_new_tensor_3d(w.ctx.get(), GGML_TYPE_F32, N_FF_EXP, N_EMBD, N_EXP);
+        w.t["exp_slots" + s] = ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_I32, 1, N_EXP);
+        for (const char * n : { "exp_up", "exp_down", "exp_slots" }) { ggml_set_name(w.t[n + s], (n + s).c_str()); }
     }
     add("norm_f", N_EMBD, 0);
     add("out", N_EMBD, N_VOCAB);
@@ -87,6 +94,10 @@ weights make_weights(ggml_backend_t host, bool shared_rows = false, bool quant =
     std::mt19937 rng(7);
     std::uniform_real_distribution<float> d(-0.5f, 0.5f);
     for (auto & kv : w.t) {
+        if (kv.second->type == GGML_TYPE_I32) {
+            for (int i = 0; i < N_EXP; i++) { ((int32_t *) kv.second->data)[i] = (3 * i + 1) % N_EXP; }
+            continue;
+        }
         if (is_kv(kv.first)) { memset(kv.second->data, 0, ggml_nbytes(kv.second)); continue; }
         std::vector<float> f(ggml_nelements(kv.second));
         const bool norm = kv.first.compare(0, 4, "norm") == 0;
@@ -99,7 +110,7 @@ weights make_weights(ggml_backend_t host, bool shared_rows = false, bool quant =
 // the same weights on a card: the whole graph runs there, so both sides share the card's arithmetic (the CPU's GELU is a table of f16 values)
 weights copy_weights(const weights & w, ggml_backend_t card) {
     weights c;
-    ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
+    ggml_init_params ip = { 96 * ggml_tensor_overhead(), nullptr, true };
     c.ctx.reset(ggml_init(ip));
     for (const auto & kv : w.t) {
         c.t[kv.first] = ggml_dup_tensor(c.ctx.get(), kv.second);
@@ -115,7 +126,7 @@ weights copy_weights(const weights & w, ggml_backend_t card) {
 }
 
 // big: the graph's first node is larger than 4 MiB, as those of a long pass
-graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = false) {
+graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = false, bool experts = false) {
     graph g;
     ggml_init_params ip = { (512 + n_deep) * ggml_tensor_overhead() + ggml_graph_overhead_custom(2048 + n_deep, false), nullptr, true };
     g.ctx.reset(ggml_init(ip));
@@ -167,6 +178,23 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = f
         xn = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm2" + s));
         ggml_tensor * f = ggml_mul_mat(c, W("down" + s), ggml_gelu(c, ggml_mul_mat(c, W("up" + s), xn)));
         ggml_format_name(f, "ffn_out.%d", l);
+        if (experts) {   // the routed experts beside the dense feed-forward, which is then the layer's shared expert
+            ggml_tensor * probs = ggml_soft_max(c, ggml_mul_mat(c, W("router" + s), xn));
+            ggml_tensor * picks = ggml_argsort_top_k(c, probs, N_EXP_USED);
+            ggml_tensor * share = ggml_get_rows(c, ggml_reshape_3d(c, probs, 1, N_EXP, N_TOK), picks);
+            ggml_tensor * slots = ggml_get_rows(c, W("exp_slots" + s), ggml_reshape_1d(c, ggml_cont(c, picks), N_EXP_USED * N_TOK));
+            slots = ggml_reshape_2d(c, slots, N_EXP_USED, N_TOK);
+            ggml_tensor * e = ggml_gelu(c, ggml_mul_mat_id(c, W("exp_up" + s), ggml_reshape_3d(c, xn, N_EMBD, 1, N_TOK), slots));
+            e = ggml_mul(c, ggml_mul_mat_id(c, W("exp_down" + s), e, slots), share);
+            ggml_tensor * sum = nullptr;
+            for (int k = 0; k < N_EXP_USED; k++) {
+                ggml_tensor * one = ggml_view_2d(c, e, N_EMBD, N_TOK, e->nb[2], k * e->nb[1]);
+                sum = sum ? ggml_add(c, sum, one) : one;
+            }
+            sum = ggml_mul(c, ggml_rms_norm(c, sum, 1e-6f), W("norm2" + s));   // a norm behind the experts: no sum of parts can be made later than it
+            ggml_format_name(sum, "exp_out.%d", l);
+            f = ggml_add(c, sum, f);
+        }
         x = ggml_add(c, f, x);
     }
     for (int i = 0; i < n_deep; i++) { x = ggml_scale(c, x, 1.0f); }   // a graph as deep as a large model's
@@ -216,6 +244,10 @@ ggml_msplit_state state_of(const order & o, const ggml_tensor * t) {
     else if (is("down."))                    { st.axis = GGML_BACKEND_SPLIT_AXIS_0; share = &o.ff; }
     else if (is("out"))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.vocab; }
     if (share) { for (size_t j = 0; j < o.n; j++) { st.ne[j] = (int64_t) (*share)[j] * unit; } }
+    if (is("exp_")) {
+        st.axis = GGML_BACKEND_SPLIT_AXIS_NONE;
+        st.ne[name.back() == '0' ? 0 : o.n - 1] = 1;
+    }
     if (share == &o.head && o.lone >= 0 && name.compare(3, std::string::npos, std::to_string(o.lone)) == 0) {
         for (size_t j = 0; j < o.n; j++) { st.ne[j] = j + 1 == o.n ? N_HEAD * D_HEAD : 0; }
     }
@@ -234,11 +266,12 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
     o.ctx.resize(o.n);
     o.buf.resize(o.n);
     for (size_t j = 0; j < o.n; j++) {
-        ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
+        ggml_init_params ip = { 96 * ggml_tensor_overhead(), nullptr, true };
         o.ctx[j].reset(ggml_init(ip));
         for (const auto & kv : w.t) {
             const ggml_msplit_state st = state_of(o, kv.second);
             if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { continue; }
+            if (st.axis == GGML_BACKEND_SPLIT_AXIS_NONE && st.ne[j] == 0) { continue; }   // whole on another card: no part here
             ggml_tensor * p = ggml_msplit_part_shape(o.ctx[j].get(), kv.second, &st, o.n, j);
             if (o.gaps && kv.first[0] == 'c' && p->ne[0] > 0) { std::copy(kv.second->nb, kv.second->nb + GGML_MAX_DIMS, p->nb); }
             if (!o.gaps && kv.second->view_src != nullptr && p->ne[0] > 0) {   // in the rows of another record: that card holds other layers
@@ -256,6 +289,10 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
         if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { continue; }
         int64_t at = 0;   // the card's first row or column
         for (size_t j = 0; j < o.n; j++) {
+            if (st.axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+                if (st.ne[j] != 0) { ggml_backend_tensor_set(o.part.at({ t, j }), t->data, 0, ggml_nbytes(t)); }
+                continue;
+            }
             ggml_tensor * p = o.part.at({ t, j });
             const int64_t cnt = st.ne[j];
             part.assign(ggml_nbytes(p), 0);
@@ -288,7 +325,7 @@ void check(const char * what, const std::vector<float> & want, const ggml_tensor
 }
 
 void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
-              const std::vector<int> & vocab, int n_out = -1, int lone = -1, int n_deep = 0, bool big = false, bool gaps = false) {
+              const std::vector<int> & vocab, int n_out = -1, int lone = -1, int n_deep = 0, bool big = false, bool gaps = false, bool experts = false) {
     if (head.size() > all_cards.size()) { return; }   // more cards than were given
     order o;
     o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab; o.lone = lone; o.gaps = gaps;
@@ -301,13 +338,14 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     if (n_deep > 0) { of += ", " + std::to_string(n_deep) + " more nodes"; }
     if (ggml_is_quantized(w.t.at("wq.0")->type)) { of += ", q8_0 matrices"; }
     if (big) { of += ", a node over 4 MiB"; }
+    if (experts) { of += ", expert layers"; }
     if (lone >= 0) { of += ", the heads of layer " + std::to_string(lone) + " on the last card"; }
     if (w.t.at("ck.1")->view_src != nullptr) { of += ", the KV in rows it shares with other layers"; }
     if (gaps) { of += ", the KV's parts in rows of the whole KV's length"; }
     make_parts(o, w, cards);
 
     const weights w0 = copy_weights(w, cards[0]);
-    graph whole = make_graph(w0, n_out, n_deep, big), cut = make_graph(w, n_out, n_deep, big);
+    graph whole = make_graph(w0, n_out, n_deep, big, experts), cut = make_graph(w, n_out, n_deep, big, experts);
     ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
     if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
 
@@ -415,7 +453,7 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     }
     printf("  KV     %s: %s\n", of.c_str(), kv_ok ? "equal (every row in its place, nothing between them)" : "DIFFERENT");
     fails += !kv_ok;
-    if (!gaps) { run_case(host, all_cards, w, head, ff, vocab, n_out, lone, n_deep, big, true); }
+    if (!gaps) { run_case(host, all_cards, w, head, ff, vocab, n_out, lone, n_deep, big, true, experts); }
 }
 
 // The model's side of the change of mode (src/llama-halves-fork.h): tensors whole on their cards, then in parts in the same memory, then whole again. Cards are byte arrays here. late: a
@@ -580,6 +618,10 @@ int main(int argc, char ** argv) {
     run_case(host.get(), cards, ws, { 2, 1, 1 },    { 24, 24, 16 },     { 10, 20, 10 });
     run_case(host.get(), cards, ws, { 2, 2, 0 },    { 32, 32, 0 },      { 20, 20, 0 });
     run_case(host.get(), cards, ws, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 1);
+    // expert layers: the experts whole on one card (layer 0's on the first, layer 1's on the last), every other matrix cut over all cards
+    run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, -1, 0, false, false, true);
+    run_case(host.get(), cards, w, { 2, 1, 1 },    { 24, 24, 16 },     { 10, 20, 10 }, 1, -1, 0, false, false, true);
+    run_case(host.get(), cards, w, { 1, 1, 1, 1 }, { 16, 16, 16, 16 }, { 10, 10, 10, 10 }, -1, -1, 0, false, false, true);
     // a deep graph (the cut ran out of stack: Qwen3.8 27B, 64 layers, 2026-12-25)
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, -1, 8000);
     // the scratch of a cut graph was planned for all of a card's nodes together. One over 4 MiB among them says no side streams, but the pieces without it ran some and took more than was

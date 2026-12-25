@@ -30,6 +30,7 @@ struct msplit_rules {
     ggml_msplit_leaf_t leaf = nullptr;   // the planner's order for a weight or a KV tensor
     void *             ud   = nullptr;
     std::set<const ggml_tensor *> host;  // made on the host and sent to every card: the same on all
+    std::set<const ggml_tensor *> handed;   // made whole on one card and wanted by all: zeros on the other cards, and the sum of the parts hands it over
     std::map<std::pair<const ggml_tensor *, bool>, msplit_state> cache;   // of the graph being cut
 };
 
@@ -567,8 +568,9 @@ static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor *
                 // the synchronization pattern is to sync and restore MIRRORED after 2 matrix multiplications,
                 //   therefore if src1 is already NONE, then we should transition back to PARTIAL/MIRRORED
                 // a product per head (keys with queries, values with their weights) is no end of such a pair: it stays on its card
+                // a product per expert neither: the experts' chain stays on its card up to the layer's result (msplit_hand_source says where it ends)
                 if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_NONE && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_NONE &&
-                        (tensor->op == GGML_OP_MUL_MAT_ID || tensor->src[0]->ne[2] == 1)) {
+                        tensor->op == GGML_OP_MUL_MAT && tensor->src[0]->ne[2] == 1) {
                     return {assume_sync ? GGML_BACKEND_SPLIT_AXIS_MIRRORED : GGML_BACKEND_SPLIT_AXIS_PARTIAL, {0}, {1}, 1};
                 }
             } else if (tensor->op == GGML_OP_CPY) {
@@ -577,6 +579,9 @@ static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor *
                 GGML_ASSERT(src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_NONE);
             } else if (tensor->op == GGML_OP_SET || tensor->op == GGML_OP_ACC) {
                 GGML_ASSERT(src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_NONE);
+            }
+            if (R.handed.count(tensor) != 0) {
+                return {assume_sync ? GGML_BACKEND_SPLIT_AXIS_MIRRORED : GGML_BACKEND_SPLIT_AXIS_PARTIAL, {0}, {1}, 1};
             }
             return single_dev_ss;
         }
@@ -854,6 +859,38 @@ static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor *
     return ret;
 }
 
+// The source of a node that lies whole on one card and that every card must get, or null. A node made of such a source and of nothing else but sources
+// that every card holds stays whole on that card (an expert layer: the slot table, the products per expert, what is made of them). The value must go to
+// every card where it is read together with a source that is cut or in parts, or one that lies whole on another card, and where it is added to a value
+// the cards computed (the experts' result meets the hidden state).
+static const ggml_tensor * msplit_hand_source(msplit_rules & R, const ggml_tensor * node) {
+    const ggml_tensor * lone   = nullptr;
+    msplit_state        lone_st = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+    bool                wanted = false;
+    for (int i = 0; i < GGML_MAX_SRC; i++) {
+        const ggml_tensor * s = node->src[i];
+        if (s == nullptr || s == node) {
+            continue;
+        }
+        const msplit_state st = msplit_state_of(R, s, /*assume_sync =*/ true);
+        if (st.axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+            if (lone == nullptr) {
+                lone    = s;
+                lone_st = st;
+            } else {
+                for (size_t j = 0; j < R.n; j++) {
+                    wanted = wanted || (st.ne[j] == 0) != (lone_st.ne[j] == 0);
+                }
+            }
+        } else if (st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+            wanted = wanted || ((node->op == GGML_OP_ADD || node->op == GGML_OP_SUB) && s->op != GGML_OP_NONE);
+        } else {
+            wanted = wanted || ggml_nelements(s) != 0;
+        }
+    }
+    return wanted ? lone : nullptr;
+}
+
 // ---- the cut of a graph, its run and the sums ----
 
 struct ggml_msplit {
@@ -999,6 +1036,11 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     ggml_set_name(t, tensor->name);
     of[tensor] = t;
 
+    if (leaf && d == GGML_BACKEND_SPLIT_AXIS_NONE && st.ne[j] == 0) {   // whole on another card: nothing of it here, and no part is asked of the planner
+        t->op     = GGML_OP_NONE;
+        t->flags &= ~(GGML_TENSOR_FLAG_COMPUTE | GGML_TENSOR_FLAG_OUTPUT);
+        return t;
+    }
     if (leaf || host_made) {   // its values come from the host at each run
         if (d != GGML_BACKEND_SPLIT_AXIS_MIRRORED && ggml_nelements(tensor) != 0) {   // a tensor without elements has no state: an input of no rows
             GGML_ABORT("matrix split: '%s' is cut over the cards but no card holds a part of it", tensor->name);
@@ -1049,6 +1091,7 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     }
 
     // nothing to compute where the card holds nothing of the tensor, or nothing of one it is made of
+    const int32_t flags_whole = t->flags;
     if (st.axis == GGML_BACKEND_SPLIT_AXIS_NONE && st.ne[j] == 0) {
         t->flags &= ~GGML_TENSOR_FLAG_COMPUTE;
     }
@@ -1079,6 +1122,15 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     if ((t->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 && t->view_src == nullptr && ggml_nelements(t) == 0) {
         t->op = GGML_OP_NONE;
         std::fill(t->src, t->src + GGML_MAX_SRC, nullptr);
+    }
+    // a value another card makes whole and hands to all: zeros here, written as a step of this card, so that the sum can be made as late as that of any
+    // other parts (with the shared expert's: one sum behind the feed-forward)
+    if (t->flags != flags_whole && m.R.handed.count(tensor) != 0) {
+        t->op    = GGML_OP_FILL;
+        t->flags = flags_whole;
+        std::fill(t->src, t->src + GGML_MAX_SRC, nullptr);
+        t->src[0] = t;   // read for its type only
+        memset(t->op_params, 0, sizeof(t->op_params));
     }
     return t;
 }
@@ -1180,6 +1232,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     m.gf = nullptr;
     m.R.cache.clear();
     m.R.host.clear();
+    m.R.handed.clear();
     m.up.clear();
     m.out.clear();
     m.last.clear();
@@ -1248,6 +1301,27 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
                 from.push_back(node->view_src);
             }
             if (std::none_of(from.begin(), from.end(), [&](const ggml_tensor * t) { return after.count(t) != 0 || cut_result(t); })) {
+                if (const ggml_tensor * lone = msplit_hand_source(m.R, node)) {
+                    // the memory of a value is its own or that of what it is a view of: that is what the cards sum. Its state changes, and with it the
+                    // states of what was made of it up to this node: asked again from there
+                    const ggml_tensor * root = lone->view_src != nullptr ? lone->view_src : lone;
+                    int at = i;
+                    while (at >= 0 && gf->nodes[at] != root) {
+                        at--;
+                    }
+                    if (at < 0 || !m.R.handed.insert(root).second) {
+                        GGML_ABORT("matrix split: '%s' reads '%s', which lies whole on one card and cannot be handed to the others", node->name, lone->name);
+                    }
+                    for (int k = at; k < i; k++) {
+                        m.R.cache.erase(std::make_pair((const ggml_tensor *) gf->nodes[k], true));
+                        if (after.erase(gf->nodes[k]) != 0) {
+                            on_host[k] = 0;
+                            after_nodes.erase(std::find(after_nodes.begin(), after_nodes.end(), gf->nodes[k]));
+                        }
+                    }
+                    i = at - 1;
+                    continue;
+                }
                 (void) msplit_state_of(m.R, node, /*assume_sync =*/ true);   // in the graph's order: asked for a late node first, the rules recurse through every node before it
                 continue;
             }
