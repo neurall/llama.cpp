@@ -18,6 +18,25 @@ int main() {
         CHECK(!attn_on_kv_card_fork(true, true, true, true));     // a part the attention split computes on another card: left there
         CHECK(!attn_on_kv_card_fork(false, true, true, false));   // --moe attn-on-kv-card=0: as before
     }
+    {   // where the rows of an attention's K are stored (DeepSeek V4 Flash, 2026-12-25: its K is a concat of two caches on the card; only views were followed,
+        // so no card was found and its 21 attentions stayed on the CPU)
+        ggml_tensor raw{}, csa{}, host{}, rv{}, cv{}, hv{}, cat{}, cat_view{}, mixed{}, other{};
+        raw.buffer = (ggml_backend_buffer *) 0x10; csa.buffer = (ggml_backend_buffer *) 0x20; host.buffer = (ggml_backend_buffer *) 0x30;
+        rv.view_src = &raw; cv.view_src = &csa; hv.view_src = &host;
+        cat.op = GGML_OP_CONCAT; cat.src[0] = &rv; cat.src[1] = &cv; cat_view.view_src = &cat;
+        mixed.op = GGML_OP_CONCAT; mixed.src[0] = &rv; mixed.src[1] = &hv;
+        other.op = GGML_OP_MUL_MAT; other.src[0] = &rv; other.src[1] = &cv;
+        const auto one_card  = [&](ggml_tensor * t) -> void * { return t == &host ? nullptr : (void *) 0x1; };
+        const auto two_cards = [&](ggml_tensor * t) -> void * { return t == &raw ? (void *) 0x1 : (void *) 0x2; };
+        std::vector<ggml_tensor *> made;
+        CHECK(attn_rows_dev_fork(&rv, one_card, made) == (void *) 0x1 && made.empty());                              // a view of one cache: its card
+        CHECK(attn_rows_dev_fork(&cat_view, one_card, made) == (void *) 0x1 && made.size() == 1 && made[0] == &cat);   // two caches of one card joined: that card, and the concat runs there
+        made.clear();
+        CHECK(attn_rows_dev_fork(&cat_view, two_cards, made) == nullptr);   // the caches on two cards: the scheduler's pick
+        CHECK(attn_rows_dev_fork(&mixed, one_card, made) == nullptr);       // one cache in host memory: the scheduler's pick
+        CHECK(attn_rows_dev_fork(&hv, one_card, made) == nullptr);          // a cache in host memory
+        CHECK(attn_rows_dev_fork(&other, one_card, made) == nullptr);       // a K computed another way: the scheduler's pick
+    }
     {   // a run without the expert cache (Inkling 2 Mini, 7154 MiB simulated card, 3964 MiB free): 13218152448 bytes at 8192 tokens; the graph is linear through the origin
         const size_t lt = 13218152448ull, lt2 = lt / 2, free_b = 3964 * MiB, margin = 484 * MiB;
         const uint32_t u = ub_fit_nocache_fork(lt, lt2, 8192, free_b, margin);
