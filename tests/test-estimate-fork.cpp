@@ -704,6 +704,7 @@ int main() {
                   ppx_cut_best_pass(m, ew, 0.0) > 2 * best);
             std::vector<ppx_cut_pass> flat(ran.begin(), ran.begin() + 1);
             check("cut pass: one pass is no model", !ppx_cut_fit(flat, 52000).ok);
+            check("cut pass: no fixed cost measured is no model", !ppx_cut_fit(ran, 0.0).ok && ppx_cut_fit(ran, 1.0).ok);
             flat.push_back(ran[0]);
             const ppx_cut_model f = ppx_cut_fit(flat, 52000);
             check("cut pass: passes at one position say nothing of a cell: no best reserve from them (the largest that fits stays)", f.ok && f.elem_us == 0.0 && ppx_cut_best_pass(f, ew, es) == 0);

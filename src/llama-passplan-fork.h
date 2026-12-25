@@ -470,7 +470,8 @@ static inline ppx_cut_model ppx_cut_fit(const std::vector<ppx_cut_pass> & v, dou
         lo = n > 0.0 ? std::min(lo, x) : x; hi = std::max(hi, x);
         n += 1.0; sx += x; sy += y; sxx += x * x; sxy += x * y;
     }
-    if (n < 2.0) { return m; }
+    // no fixed cost measured is no model: taken as zero, the smallest passes look best (65 to 72 tokens on a pair of two backends, whose cards report no times, 2026-12-25)
+    if (n < 2.0 || !(fixed_us > 0.0)) { return m; }
     const double den = n * sxx - sx * sx;
     if (hi > 0.0 && hi - lo > 0.05 * hi && den > 0.0) { m.elem_us = std::max(0.0, (n * sxy - sx * sy) / den); }
     m.tok_us = std::max(0.0, (sy - m.elem_us * sx) / n);
