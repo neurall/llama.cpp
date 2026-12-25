@@ -635,6 +635,30 @@ int main() {
             check("cut memory: a card that does not hold its own graphs: no cut", cut_room_ctx(rm, 262144) == 0);
             rm.room = { 8.0 * 1073741824.0, 8.0 * 1073741824.0 };
             check("cut memory: two 8 GB cards do not hold an 18 GiB model: no cut", cut_room_ctx(rm, 262144) == 0);
+            // the logged start (Gemma 4 31B on two cards with 22.25 GiB free each, 2026-12-25): 20.5 GiB cut by the parts and 0.7 GiB of graphs a card at 8192
+            // tokens, 21.5 GiB of KV at the model's 262144. The start took all 262144 tokens for itself and did not check given parts: 60/40 asked card 0 for
+            // 0.6 x 41.3 GiB and the server stopped at "cudaMalloc failed: out of memory" (runs.db 56658, 75/25 56659)
+            const double G = 1073741824.0, kv = 21.5 * G / 262144;
+            cut_room lg;
+            lg.ctx[0] = 8192; lg.ctx[1] = 32768; lg.fixed[0] = lg.fixed[1] = 0.7 * G;
+            lg.shared[0] = 20.5 * G; lg.shared[1] = 20.5 * G + (32768 - 8192) * kv;
+            lg.room = { 22.25 * G, 22.25 * G };
+            check("cut context: the start takes the expected request in whole steps of 256, a longer request makes it grow", cut_start_ctx(6600, 4096, 262144, true) == 6656);
+            check("cut context: a short expected request starts at the least context, never above what the cards hold", cut_start_ctx(100, 4096, 262144, true) == 4096 &&
+                  cut_start_ctx(6600, 4096, 5120, true) == 5120);
+            check("cut context: without growth (ctx-grow=0) all the cards hold, as before", cut_start_ctx(6600, 4096, 262144, false) == 262144);
+            check("cut parts: the logged 60/40 at the whole 262144 tokens: card 0 does not hold its part (the old start did not look)",
+                  cut_parts_over({ 0.6, 0.4 }, cut_room_caps(lg, 262144)) == 0);
+            check("cut parts: the same parts at the start's 6656 tokens fit both cards, 75/25 too", cut_parts_over({ 0.6, 0.4 }, cut_room_caps(lg, 6656)) == -1 &&
+                  cut_parts_over({ 0.75, 0.25 }, cut_room_caps(lg, 6656)) == -1);
+            check("cut parts: a card left out of the cut (part 0) is never over", cut_parts_over({ 1.0, 0.0 }, { 1.2, 0.0 }) == -1 && cut_parts_over({ 0.5, 0.5 }, { 0.6 }) == 1);
+            const uint32_t g55 = cut_room_ctx_parts(lg, { 0.5, 0.5 }, 262144), g64 = cut_room_ctx_parts(lg, { 0.6, 0.4 }, 262144), g71 = cut_room_ctx_parts(lg, { 0.75, 0.25 }, 262144);
+            check("cut growth: equal parts reach the model's maximum, 60/40 stops where card 0 is full (about 196k tokens), 75/25 sooner (about 108k)",
+                  g55 == 262144 && g64 > 190000 && g64 < 200000 && g64 % 256 == 0 && g71 > 104000 && g71 < 112000 && g71 < g64);
+            lg.room = { 22.25 * G, 4.0 * G };
+            check("cut growth: a card that does not hold its part at any context: 0; parts for other cards than the rooms: 0", cut_room_ctx_parts(lg, { 0.5, 0.5 }, 262144) == 0 &&
+                  cut_room_ctx_parts(lg, { 1.0 }, 262144) == 0);
+            check("cut growth: the small card with the part its memory holds grows as far as that part allows", cut_room_ctx_parts(lg, { 0.86, 0.14 }, 262144) > 8192);
         }
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
               kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&

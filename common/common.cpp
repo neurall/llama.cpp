@@ -2881,8 +2881,8 @@ LLAMA_API bool llama_gpu_probe_cut_fork(const ggml_backend_dev_t * devs, int n_d
                                         int n, double * us);
 static bool g_halves_on_fork = false;   // this start cuts every matrix over the cards by its own pick (common_dense_halves)
 
-// The memory of the cards with every matrix cut over them (-sm tensor): its KV is allocated whole at the start, so the context is what the weights, a draft and the
-// graphs' buffers (each card has whole ones) leave, from dry runs at two sizes as in common_auto_ctx. params: the split mode, the cards and the pass are set.
+// The memory of the cards with every matrix cut over them (-sm tensor), from dry runs at two context sizes as in common_auto_ctx: what is cut by the cards' parts (the
+// weights, a draft's, the KV) and what each card has whole (the graphs' buffers). params: the split mode, the cards and the pass are set.
 // false: a dry run failed
 static bool common_cut_room(common_params & params, cut_room & r, uint32_t & trained) {
     r = cut_room();
@@ -2994,7 +2994,9 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const auto off = [&](const std::string & why) { params = before; decide_fork("dense_halves", "off", why); return false; };
     halves_est e;
     std::string why;
-    uint32_t ctx = 0;
+    uint32_t ctx = 0, trained = 0;
+    cut_room rm;
+    const bool grow = !params.fork_off && (!llama_moe_get_opt("ctx-grow") || atoi(llama_moe_get_opt("ctx-grow")) != 0);   // the server's rule (ctx_grow_steps)
     std::vector<ggml_backend_dev_t> devs;
     std::vector<double> sh;
     for (int round = 0; round < 3; ++round) {
@@ -3027,8 +3029,6 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         if (!params.ubatch_user && e.pass > 0) { params.n_ubatch = e.pass; }
         if (const char * p = llama_moe_get_opt("halves-pass")) { params.n_ubatch = std::max(32, atoi(p)); }   // tests
         params.n_batch = std::max(params.n_batch, params.n_ubatch);
-        cut_room rm;
-        uint32_t trained = 0;
         if (!common_cut_room(params, rm, trained)) { return off("a dry run failed: whole layers per card; " + why); }
         const uint32_t c = cut_room_ctx(rm, trained);
         LOG_INF("%s: cut over %zu cards: %.1f GiB cut by the parts and %.1f GiB on each card at %u tokens of context, %.1f GiB free in all: %u tokens fit (the model's maximum %u)\n",
@@ -3036,12 +3036,21 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         if (c == 0 || c < (uint32_t) std::max(0, before.n_ctx)) {
             return off(string_format("%u tokens of context fit with the matrices cut, %d wanted: whole layers per card", c, before.n_ctx) + "; " + why);
         }
-        ctx = before.n_ctx > 0 ? (uint32_t) before.n_ctx : params.ctx_cap > 0 ? std::min(c, params.ctx_cap) : c;
-        if (forced) { break; }
-        // what each card's memory holds at this context, for the cards in the cut; a part that does not fit moves to the others, and the cut is timed again
+        // the KV is not in the pool here: the context starts at the expected request and a longer one makes it grow (the server's ctx_grow_for), so no card holds KV
+        // for a length nobody asked for and the parts are checked against the memory the request in hand needs (cut_start_ctx)
+        const uint32_t start = cut_start_ctx(moe_auto_est_prompt(params) + moe_auto_est_gen(params), (uint32_t) std::max(0, params.fit_params_min_ctx), c, grow);
+        ctx = before.n_ctx > 0 ? (uint32_t) before.n_ctx : params.ctx_cap > 0 ? std::min(start, params.ctx_cap) : start;
+        // what each card's memory holds at this context, for the cards in the cut
         const std::vector<double> held = cut_room_caps(rm, ctx);
         cap.assign(N, 0.0);
         for (size_t j = 0, k = 0; j < N; ++j) { if (share[j] > 0.0) { cap[j] = k < held.size() ? held[k] : 0.0; ++k; } }
+        if (forced) {   // given parts are not moved: a card that does not hold its own keeps the layers (it ran out of memory in the load until 2026-12-25)
+            if (const int j = cut_parts_over(share, cap); j >= 0) {
+                return off(string_format("card %d holds %.2f of the model at %u tokens of context, its given part is %.2f: whole layers per card", j, cap[j], ctx, share[j]) + "; " + why);
+            }
+            break;
+        }
+        // a part that does not fit moves to the others, and the cut is timed again
         std::vector<double> t(N, 0.0);
         for (size_t j = 0; j < N; ++j) { if (share[j] > 0.0) { t[j] = alone[j]; } }
         const std::vector<double> next = dsb_matrix_shares(t, cap, min_share);
@@ -3053,9 +3062,13 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         share = next;
     }
     params.n_ctx      = (int32_t) ctx;
+    // where the growth stops: the context the cards hold with these parts (the server's cap, as -ccap); a context given by hand does not grow
+    const uint32_t most = std::max(ctx, cut_room_ctx_parts(rm, sh, trained));
+    if (grow && before.n_ctx <= 0) { params.ctx_cap = params.ctx_cap > 0 ? std::min(params.ctx_cap, most) : most; }
     params.fit_params = false;   // nothing left to fit: the cards hold it all, each its part
     g_halves_on_fork  = true;
-    decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s, context %d, passes of %d", devs.size(), list(sh, "%.3f").c_str(), params.n_ctx, params.n_ubatch), why);
+    decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s, context %d%s, passes of %d", devs.size(), list(sh, "%.3f").c_str(), params.n_ctx,
+            grow && before.n_ctx <= 0 ? string_format(" growing with the requests up to %u", params.ctx_cap).c_str() : " fixed", params.n_ubatch), why);
     return true;
 }
 static void common_moe_cache_auto_impl(common_params & params) {

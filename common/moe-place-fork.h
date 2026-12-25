@@ -174,6 +174,34 @@ static inline std::vector<double> cut_room_caps(const cut_room & r, uint32_t ctx
     for (double v : r.room) { cap.push_back(shared > 0 ? std::max(0.0, (v - fixed) / shared) : 1.0); }
     return cap;
 }
+// The context a start gets with the matrices split over the cards. Its KV is not in the pool yet, so it follows the rule of every model without the pool: it starts at
+// the expected request (prompt + answer + 1, in whole steps of 256 tokens, at least `least`) and a longer request makes it grow (llama_kv_grow): nothing is held for a
+// length nobody asked for. Never above `fit`, what the cards hold. grow false (--moe ctx-grow=0): all the cards hold, fixed, as until 2026-12-25
+static inline uint32_t cut_start_ctx(double n_req, uint32_t least, uint32_t fit, bool grow) {
+    if (!grow) { return fit; }
+    const uint64_t want = ((uint64_t) std::max(0.0, n_req) + 1 + 255) / 256 * 256;
+    return (uint32_t) std::min<uint64_t>(std::max<uint64_t>(want, least), fit);
+}
+// The largest context the cards hold with these parts: card j holds share[j] of what is cut and its own graphs, the card that fills first decides. At most
+// `trained`, in whole steps of 256; 0: a card does not hold its part at any context. This is where the growth stops.
+// shortcut: the parts as planned. The loader rounds a card's part of the attention matrices and of the KV to whole head groups (62.5% of them for a planned 60% with
+// four groups), so a card within that step of full misses at the limit: its buffer is then refused without an abort and the context stays. Exact bytes a card need
+// the loader's own split states in the dry run
+static inline uint32_t cut_room_ctx_parts(const cut_room & r, const std::vector<double> & share, uint32_t trained) {
+    if (r.room.empty() || r.room.size() != share.size() || r.ctx[1] <= r.ctx[0]) { return 0; }
+    const double span = (double) (r.ctx[1] - r.ctx[0]), ds = (r.shared[1] - r.shared[0]) / span, df = (r.fixed[1] - r.fixed[0]) / span;   // bytes a token: cut, whole
+    double c = (double) trained;
+    for (size_t j = 0; j < share.size(); ++j) {
+        const double left = r.room[j] - share[j] * r.shared[0] - r.fixed[0], slope = share[j] * ds + df;   // free at ctx[0], bytes a token on this card
+        if (slope > 0) { c = std::min(c, r.ctx[0] + left / slope); } else if (left < 0) { return 0; }
+    }
+    return c > 0 ? (uint32_t) c / 256 * 256 : 0;
+}
+// the first card whose memory does not hold its part (share above cap); -1: every card holds its own
+static inline int cut_parts_over(const std::vector<double> & share, const std::vector<double> & cap) {
+    for (size_t j = 0; j < share.size(); ++j) { if (share[j] > (j < cap.size() ? cap[j] : 0.0) + 1e-9) { return (int) j; } }
+    return -1;
+}
 
 // One card or the layer split on the cache path, estimated for this start (no stored verdicts). The stock path's estimate (place_start_pick) priced only
 // weights left in RAM, so on the cache path (every expert in the pools) it always tied and the tie kept the split: a broken estimate. Priced here, as the
