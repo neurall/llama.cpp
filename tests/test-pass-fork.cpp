@@ -485,6 +485,68 @@ static void test_refused_rerun() {
     report("logits on every token, first pass refused: from token 0", ppx_refused_rerun_from(false, 0) == 0);
 }
 
+// ---- a card's part of a cut matrix as places in the one RAM copy ----------------------------------------------------------------------------------
+static void test_part_cut() {
+    printf("a card's part of a cut matrix is read from the whole matrix in RAM: a byte range (rows) or strided rows (columns)\n");
+    // every byte of the whole tensor lies in exactly one card's part, and a part's bytes follow each other in the part's own layout
+    const auto covers = [](size_t total, size_t run, size_t ub, size_t un, const std::vector<int64_t> & ne, const std::vector<uint32_t> & nr, size_t n) {
+        std::vector<int> seen(total, 0);
+        bool ok = true;
+        for (size_t j = 0; j < n; ++j) {
+            const msplit_cut c = msplit_part_cut(total, run, ub, un, ne.data(), nr.data(), (uint32_t) nr.size(), n, j);
+            std::vector<int> part(msplit_part_bytes(c), 0);
+            for (size_t i = 0; i < c.count; ++i) {
+                for (const msplit_piece & p : c.piece) {
+                    for (size_t b = 0; b < p.bytes; ++b) { seen[i * c.run + p.off + b]++; part[i * c.part_run + p.at + b]++; }
+                }
+            }
+            for (int v : part) { ok = ok && v == 1; }
+        }
+        for (int v : seen) { ok = ok && v == 1; }
+        return ok;
+    };
+    // f16 [64 columns, 10 rows] cut by rows 6/3/1 over three unequal cards: the last axis, one pass
+    {
+        const std::vector<int64_t> ne = { 6, 3, 1 };
+        const std::vector<uint32_t> nr = { 1 };
+        const size_t row = 64 * 2, total = 10 * row;
+        const msplit_cut c = msplit_part_cut(total, total, row, 1, ne.data(), nr.data(), 1, 3, 1);
+        report("rows: the second card's part is one byte range behind the first card's rows", c.count == 1 && c.piece.size() == 1 && c.piece[0].off == 6 * row && c.piece[0].bytes == 3 * row,
+               fmt("%zu pieces x %zu passes", c.piece.size(), c.count));
+        report("rows: its bytes are its rows", msplit_part_bytes(c) == 3 * row);
+        report("rows: the three parts hold every byte once", covers(total, total, row, 1, ne, nr, 3));
+    }
+    // the same matrix cut by columns 40/24: every row gives each card one run of its columns
+    {
+        const std::vector<int64_t> ne = { 40, 24 };
+        const std::vector<uint32_t> nr = { 1 };
+        const size_t row = 64 * 2, total = 10 * row;
+        const msplit_cut c = msplit_part_cut(total, row, 2, 1, ne.data(), nr.data(), 1, 2, 1);
+        report("columns: the second card reads 10 runs of its 24 columns, a row apart, into rows of its own width",
+               c.count == 10 && c.run == row && c.part_run == 48 && c.piece.size() == 1 && c.piece[0].off == 80 && c.piece[0].bytes == 48, fmt("%zu x %zu B, stride %zu -> %zu", c.count, c.part_run, c.run, c.part_run));
+        report("columns: the two parts hold every byte once", covers(total, row, 2, 1, ne, nr, 2));
+    }
+    // a quantized row is cut at its blocks: 32 elements in 18 bytes (Q4_0), 96 columns as 64/32
+    {
+        const std::vector<int64_t> ne = { 64, 32 };
+        const std::vector<uint32_t> nr = { 1 };
+        const size_t row = 96 / 32 * 18, total = 5 * row;
+        const msplit_cut c = msplit_part_cut(total, row, 18, 32, ne.data(), nr.data(), 1, 2, 1);
+        report("columns of a quantized matrix: whole blocks", c.piece.size() == 1 && c.piece[0].off == 36 && c.piece[0].bytes == 18 && covers(total, row, 18, 32, ne, nr, 2));
+    }
+    // a fused matrix (query, key and value rows in one): cut inside each of its three blocks, a card that holds nothing of the second kind of block, four cards
+    {
+        const std::vector<int64_t> ne = { 2, 1, 1, 0,   3, 0, 1, 0 };
+        const std::vector<uint32_t> nr = { 2, 1 };
+        const size_t row = 16 * 4, total = 12 * row;   // 2 x (2 + 1 + 1) + 4 rows
+        const msplit_cut c = msplit_part_cut(total, total, row, 1, ne.data(), nr.data(), 2, 4, 2);
+        report("a fused matrix: a card's part is one piece of each block it holds rows of", c.piece.size() == 3 && c.piece[0].off == 3 * row && c.piece[1].off == 7 * row && c.piece[2].off == 11 * row &&
+               c.piece[1].at == row && msplit_part_bytes(c) == 3 * row);
+        report("a fused matrix: the four parts hold every byte once, the empty card none", covers(total, total, row, 1, ne, nr, 4) &&
+               msplit_part_bytes(msplit_part_cut(total, total, row, 1, ne.data(), nr.data(), 2, 4, 3)) == 0);
+    }
+}
+
 static void test_outputs_rows() {
     printf("graph bytes carry the logits of the pass's outputs (Inkling 2 Mini PPL, 2026-11-28)\n");
     // second call of the chunk (-c 18432, -b 8192): outputs from position 9216 on. Pass 1 (2731 tokens at positions 8192..) held 1707 output rows and borrowed 2914.8 MiB;
@@ -1056,6 +1118,7 @@ int main(int argc, char ** argv) {
     test_ring_floor();
     test_refused_rerun();
     test_outputs_rows();
+    test_part_cut();
     test_split_points_without_copies();
     test_cap_admits_what_ran();
     test_floor_fallback();

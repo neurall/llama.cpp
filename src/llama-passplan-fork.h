@@ -518,3 +518,32 @@ static inline msplit_rows msplit_rows_in(int64_t r0, int64_t r1, int64_t a, int6
     const int64_t lo = r0 > a ? r0 : a, hi = r1 < b ? r1 : b;
     return { lo, hi > lo ? hi - lo : 0 };
 }
+
+// Where card j's part of a tensor cut along one axis lies in the whole tensor's bytes, the one RAM copy included: `count` passes along the axis, `run` bytes
+// apart, and in each pass the card's pieces (one for each block of a fused matrix it has elements of). In the part the pieces of a pass lie one behind the
+// other and the passes part_run bytes apart. A cut along the last axis is one pass: a byte range. A cut by columns is `count` rows of a piece's bytes with
+// the two strides: what a 2D tensor write takes. No copy of the tensor in the parts' layout is needed for either.
+//   total, run      the tensor's bytes, and those of one pass along the axis (the axis after it steps by them; the last axis: all bytes)
+//   unit_b, unit_n  unit_n elements along the axis take unit_b bytes (a quantized row: one block of the type)
+//   ne, nr, n_seg   the cut: block g repeats nr[g] times and card k holds ne[g * n + k] elements of each
+struct msplit_piece { size_t off, at, bytes; };   // of one pass: where it starts in the whole tensor's pass and in the part's
+struct msplit_cut   { size_t run = 0, part_run = 0, count = 0; std::vector<msplit_piece> piece; };
+static inline msplit_cut msplit_part_cut(size_t total, size_t run, size_t unit_b, size_t unit_n, const int64_t * ne, const uint32_t * nr, uint32_t n_seg, size_t n, size_t j) {
+    msplit_cut c;
+    c.run   = run;
+    c.count = run > 0 ? total / run : 0;
+    const auto at = [&](int64_t x) { return (size_t) x * unit_b / unit_n; };
+    int64_t x = 0;
+    for (uint32_t g = 0; g < n_seg; ++g) {
+        for (uint32_t i = 0; i < nr[g]; ++i) {
+            for (size_t k = 0; k < n; ++k) {
+                const int64_t e = ne[g * n + k];
+                if (k == j && e > 0) { c.piece.push_back({ at(x), c.part_run, at(x + e) - at(x) }); c.part_run += at(x + e) - at(x); }
+                x += e;
+            }
+        }
+    }
+    return c;
+}
+// the bytes card j's part takes: what the planner prices before a part is made
+static inline size_t msplit_part_bytes(const msplit_cut & c) { return c.part_run * c.count; }

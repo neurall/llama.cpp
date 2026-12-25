@@ -97,22 +97,16 @@ constexpr size_t LAND = (size_t) 32 << 20;  // the landing memory in all (user 2
 struct chunk { const placed * p; int64_t r0, r1; };   // the rows (nb[1] bytes each) that go in one step
 
 // card j's bytes of a tensor cut along one axis: fn(offset in the whole tensor, bytes), in the order they lie in the part
-template <typename F> void part_ranges(const ggml_tensor * t, const ggml_msplit_state & st, size_t n, size_t j, F fn) {
+msplit_cut part_cut(const ggml_tensor * t, const ggml_msplit_state & st, size_t n, size_t j) {
     const int    d     = st.axis;
     const size_t total = ggml_nbytes(t);
-    const size_t run   = d + 1 < GGML_MAX_DIMS ? t->nb[d + 1] : total;   // one pass along the axis
-    const auto   at    = [&](int64_t x) { return d == 0 ? ggml_row_size(t->type, x) : (size_t) x * t->nb[d]; };
-    for (size_t o = 0; run > 0 && o < total; o += run) {
-        int64_t x = 0;
-        for (uint32_t g = 0; g < st.n_segments; ++g) {   // a fused matrix (Q, K and V in one) is cut inside each of its blocks
-            for (uint32_t i = 0; i < st.nr[g]; ++i) {
-                for (size_t k = 0; k < n; ++k) {
-                    const int64_t ne = st.ne[g * n + k];
-                    if (k == j && ne > 0) { fn(o + at(x), at(x + ne) - at(x)); }
-                    x += ne;
-                }
-            }
-        }
+    const bool   blk   = d == 0;   // a quantized row is cut at its blocks
+    return msplit_part_cut(total, d + 1 < GGML_MAX_DIMS ? t->nb[d + 1] : total, blk ? ggml_type_size(t->type) : t->nb[d], blk ? (size_t) ggml_blck_size(t->type) : 1, st.ne, st.nr, st.n_segments, n, j);
+}
+template <typename F> void part_ranges(const ggml_tensor * t, const ggml_msplit_state & st, size_t n, size_t j, F fn) {
+    const msplit_cut c = part_cut(t, st, n, j);
+    for (size_t i = 0; i < c.count; ++i) {
+        for (const msplit_piece & p : c.piece) { fn(i * c.run + p.off, p.bytes); }
     }
 }
 
