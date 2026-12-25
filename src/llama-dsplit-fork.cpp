@@ -1812,7 +1812,7 @@ double llama_dsplit_att_cell_us_fork(const llama_model & model) {
     }
     if (!c && !g_att_cell.empty()) { c = &g_att_cell.begin()->second; }
     const auto & hp = model.hparams;
-    if (!c || c->us.empty() || c->of.size() != hp.n_layer()) { return -1.0; }
+    if (!c || c->us.empty() || (c->us.size() > 1 && c->of.size() != hp.n_layer())) { return -1.0; }   // one shape: every attention layer of this model
     double us = 0.0;
     for (uint32_t i = 0; i < hp.n_layer(); ++i) {
         if (hp.is_recr(i) || hp.is_swa(i)) { continue; }
