@@ -3,6 +3,7 @@
 #include "../src/llama-threadstart-fork.h"
 #include "../src/llama-place-fork.h"
 #include "../src/llama-passplan-fork.h"
+#include "../src/llama-passbalance-fork.h"
 #include "../src/llama-pipe-fork.h"
 #include "../common/cpu-topo-fork.h"
 #include "../common/moe-place-fork.h"
@@ -683,6 +684,33 @@ int main() {
             const int64_t r3[6] = { 1600, 2300, 3000,   1400, 0, 2800 };
             check("joint times: a stamp that was never written: no times, and no parts from them", joint_card_times(r3, merged, 2, 3, 1000).empty() &&
                   joint_alone_us({}, { 0.5, 0.5 }).empty() && joint_alone_us(t, { 1.0, 0.0 }).empty());
+        }
+        {   // a cut model's prompt pass by time: Gemma 4 31B on two RTX 3090 (10 whole-context layers of 4 KV heads x 512, 50 window layers of 16 x 256, window 1024)
+            const double ew = 10 * 4 * 1024.0, es = 50 * 16 * 512.0, win = 1024;
+            ppx_cut_model truth; truth.fixed_us = 52000; truth.tok_us = 489; truth.elem_us = 1.25e-3 / ew; truth.ok = true;   // 1.25 ns a token and cell of the whole-context layers
+            check("cut pass: the window layers' elements a cell are 10 x the whole-context layers', as the measured costs (12.5 against 1.25 ns)", std::fabs(es / ew - 10.0) < 1e-9);
+            std::vector<ppx_cut_pass> ran;
+            for (int k = 1; k <= 6; ++k) { ppx_cut_pass s; s.p = 2048; s.elems = ppx_cut_elems(ew, es, win, 2048, 2048.0 * k); s.us = ppx_cut_us(truth, s.p, s.elems); ran.push_back(s); }
+            const ppx_cut_model m = ppx_cut_fit(ran, 52000);
+            check("cut pass: six passes of one size at growing cells give back a token's time and an element's", m.ok && std::fabs(m.tok_us - 489) < 1.0 &&
+                  std::fabs(m.elem_us / truth.elem_us - 1.0) < 0.01);
+            const uint32_t best = ppx_cut_best_pass(m, ew, es);
+            check("cut pass: the best reserve of that model is near 2000 tokens (sqrt(52 ms / 13.1 ns)), so 2048 is within 3 % of the best and 512 and 8192 are not",
+                  best > 1900 && best < 2100 &&
+                  ppx_cut_prompt_us(m, ew, es, win, 15795, 2048) < 1.03 * ppx_cut_prompt_us(m, ew, es, win, 15795, best) &&
+                  ppx_cut_prompt_us(m, ew, es, win, 15795, 512) > 1.03 * ppx_cut_prompt_us(m, ew, es, win, 15795, best) &&
+                  ppx_cut_prompt_us(m, ew, es, win, 15795, 8192) > 1.03 * ppx_cut_prompt_us(m, ew, es, win, 15795, best));
+            check("cut pass: every layer sees the whole context (no window): larger passes, sqrt(2 x fixed / cost of a cell)",
+                  ppx_cut_best_pass(m, ew, 0.0) > 2 * best);
+            std::vector<ppx_cut_pass> flat(ran.begin(), ran.begin() + 1);
+            check("cut pass: one pass is no model", !ppx_cut_fit(flat, 52000).ok);
+            flat.push_back(ran[0]);
+            const ppx_cut_model f = ppx_cut_fit(flat, 52000);
+            check("cut pass: passes at one position say nothing of a cell: no best reserve from them (the largest that fits stays)", f.ok && f.elem_us == 0.0 && ppx_cut_best_pass(f, ew, es) == 0);
+            // within one reserve the planner's search keeps the fewest equal passes: a shorter pass only pays the fixed part again
+            const auto cost = [&](uint32_t done, uint32_t p) { plx_pass e; e.us = ppx_cut_us(m, p, ppx_cut_elems(ew, es, win, 2048, (double) done + p)); return e; };
+            const std::vector<plx_pass> plan = plx_schedule(13747, 2048, 64, 0.0, cost);
+            check("cut pass: 13747 tokens under a reserve of 2048: 7 passes, none shorter than 1900", plan.size() == 7 && plan.front().n >= 1900 && plan.back().n >= 1900);
         }
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
               kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&

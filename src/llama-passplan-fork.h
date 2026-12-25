@@ -445,3 +445,46 @@ static inline std::vector<uint32_t> ppx_pass_plan(uint32_t n, double cells0, uin
     for (uint32_t left = n; p.pass > 0 && left > 0; left -= v.back()) { v.push_back(std::min(left, p.pass)); }
     return v;
 }
+
+// ---- A model whole on the cards with every matrix cut over them (the joint device): its prompt pass by time ----
+// us(a pass of p tokens that ends at c cells) = fixed + p x (tok + elem x the K and V elements a token reads there).
+//   fixed: what a pass costs whatever its tokens, measured apart: the host's part of a pass (its time less the cards') and a one-token pass
+//   elements: e_whole a cell in the layers that see the whole context (all cells up to the pass's end), e_win a cell in the sliding-window layers, which read their
+//             window and the RESERVED pass whatever the pass that runs (the ring holds both): Gemma 4 31B, a reserve of 4096 with passes of 2048 ran 4 % slower
+// Measured (two RTX 3090, Gemma 4 31B, 112 passes of 400 to 2048 tokens, 2026-12-25): fixed 52 ms, 0.49 ms a token, 1.25 ns a token and cell in the 10
+// whole-context layers, 12.5 ns in the 50 window layers: the ratio 10 is the kinds' elements a cell (4 KV heads x 512 x 2 x 10 layers against 16 x 256 x 2 x 50).
+struct ppx_cut_model { double fixed_us = 0.0, tok_us = 0.0, elem_us = 0.0; bool ok = false; };
+struct ppx_cut_pass  { uint32_t p = 0; double elems = 0.0, us = 0.0; };   // a pass that ran: tokens, the elements a token read, its time
+static inline double ppx_cut_elems(double e_whole, double e_win, double win, double reserve, double c_end) { return e_whole * c_end + e_win * std::min(c_end, win + reserve); }
+static inline double ppx_cut_us(const ppx_cut_model & m, uint32_t p, double elems) { return m.fixed_us + (double) p * (m.tok_us + m.elem_us * elems); }
+// tok and elem by least squares over the passes of 256 tokens or more: a token's time less the fixed part against the elements it read. No model under two passes.
+// Passes that read within 5 % of the same elements (one position, or no layer that sees the whole context) say nothing of a cell: elem 0, all of it a token's time
+static inline ppx_cut_model ppx_cut_fit(const std::vector<ppx_cut_pass> & v, double fixed_us) {
+    ppx_cut_model m;
+    m.fixed_us = std::max(0.0, fixed_us);
+    double n = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, lo = 0.0, hi = 0.0;
+    for (const auto & s : v) {
+        if (s.p < 256 || !(s.us > 0.0)) { continue; }
+        const double x = s.elems, y = std::max(0.0, s.us - m.fixed_us) / (double) s.p;
+        lo = n > 0.0 ? std::min(lo, x) : x; hi = std::max(hi, x);
+        n += 1.0; sx += x; sy += y; sxx += x * x; sxy += x * y;
+    }
+    if (n < 2.0) { return m; }
+    const double den = n * sxx - sx * sx;
+    if (hi > 0.0 && hi - lo > 0.05 * hi && den > 0.0) { m.elem_us = std::max(0.0, (n * sxy - sx * sy) / den); }
+    m.tok_us = std::max(0.0, (sy - m.elem_us * sx) / n);
+    m.ok = true;
+    return m;
+}
+// The pass a context is best reserved for (reserve = pass). A token costs fixed / p + elem x (e_win x (win + p) + e_whole x p / 2) beside what no pass size
+// changes: the least is at p = sqrt(fixed / (elem x (e_win + e_whole / 2))). 0: no cost of a cell known (nothing to weigh the fixed part against: the largest that fits)
+static inline uint32_t ppx_cut_best_pass(const ppx_cut_model & m, double e_whole, double e_win) {
+    const double per_p = m.elem_us * (e_win + e_whole / 2.0);
+    return m.ok && per_p > 0.0 && m.fixed_us > 0.0 ? (uint32_t) std::sqrt(m.fixed_us / per_p) : 0u;
+}
+// what a prompt of n tokens from 0 cells costs in equal passes of p with the context reserved for p, us (the planner's reason in the log, and its 3 % rule)
+static inline double ppx_cut_prompt_us(const ppx_cut_model & m, double e_whole, double e_win, double win, uint32_t n, uint32_t p) {
+    double us = 0.0, c = 0.0;
+    for (uint32_t left = n; left > 0 && p > 0; ) { const uint32_t q = std::min(left, p); left -= q; c += q; us += ppx_cut_us(m, q, ppx_cut_elems(e_whole, e_win, win, p, c)); }
+    return us;
+}

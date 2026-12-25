@@ -72,6 +72,8 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-threadstart-fork.h"   // thread_ladder: the thread search before the first request
 #include "llama-kvpad-fork.h"      // the pad of a decode pass from what a rebuild costs
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
+#include "llama-passbalance-fork.h"   // plx_schedule: the shared pass planner
+#include "../ggml/src/ggml-jointtimes-fork.h"   // joint_alone_us: the parts' feedback
 // fork: the attention kinds of the pass pick (ppx_pass_pick, llama_moe_cache_dense_pass_pick_fork), filled for this model: the layers that see the whole context and
 // the sliding windows, each at the load probe's cost of one layer per cell (the KV type in use) times its layers; a sparse selection stops a full layer's cells at
 // its gate; a recurrent layer reads no cells. No probe: no kinds, no pick. Window layers with a selection beside the window (DeepSeek V4) have their own attention,
@@ -121,29 +123,46 @@ void llama_moe_prompt_pass_note_fork(const char * note);   // llama-moestate-for
 // fork: what a prompt pass's attention read, for its line in the log (the run view colours a pass by its kind): the K and V elements a token reads in the layers
 // that see the whole context (cells: all up to the pass's end), in the sliding-window layers (their window and the reserved pass: the ring holds both) and the
 // layers that read none (recurrent). kind: the larger of the two, "recurrent" when no layer reads cells
-static std::string pass_att_note(const llama_model & model, uint64_t cells_end, uint32_t reserve) {
+struct pass_att_elems { double whole = 0.0, win = 0.0; int n_whole = 0, n_win = 0, n_recr = 0; };   // K and V elements a cell, each kind's layers together
+static pass_att_elems pass_att_elems_of(const llama_model & model) {
     const auto & hp = model.hparams;
-    double full = 0.0, win = 0.0;
-    int n_full = 0, n_win = 0, n_recr = 0;
-    const uint64_t rows_w = std::min<uint64_t>(cells_end, (uint64_t) hp.n_swa + reserve);
+    pass_att_elems e;
     for (uint32_t i = 0; i < hp.n_layer(); ++i) {
-        if (hp.is_recr(i)) { n_recr++; continue; }
+        if (hp.is_recr(i)) { e.n_recr++; continue; }
         const double row = (double) std::max<uint32_t>(1, hp.n_head_kv(i)) * (hp.n_embd_head_k(i) + hp.n_embd_head_v(i));
-        if (hp.is_swa(i)) { n_win++; win += row * (double) rows_w; } else { n_full++; full += row * (double) cells_end; }
+        if (hp.is_swa(i)) { e.n_win++; e.win += row; } else { e.n_whole++; e.whole += row; }
     }
-    const double sum = full + win;
-    if (!(sum > 0.0)) { return format("attention kind recurrent: %d recurrent layers, no layer reads cells", n_recr); }
-    return format("attention kind %s: whole context %.0f%% (%d layers x %llu cells), window %.0f%% (%d layers x %llu cells), recurrent %d layers", full >= win ? "whole" : "window",
-            100.0 * full / sum, n_full, (unsigned long long) cells_end, 100.0 * win / sum, n_win, (unsigned long long) rows_w, n_recr);
+    return e;
 }
+static std::string pass_att_note(const llama_model & model, uint64_t cells_end, uint32_t reserve) {
+    const pass_att_elems e = pass_att_elems_of(model);
+    const uint64_t rows_w = std::min<uint64_t>(cells_end, (uint64_t) model.hparams.n_swa + reserve);
+    const double full = e.whole * (double) cells_end, win = e.win * (double) rows_w, sum = full + win;
+    if (!(sum > 0.0)) { return format("attention kind recurrent: %d recurrent layers, no layer reads cells", e.n_recr); }
+    return format("attention kind %s: whole context %.0f%% (%d layers x %llu cells), window %.0f%% (%d layers x %llu cells), recurrent %d layers", full >= win ? "whole" : "window",
+            100.0 * full / sum, e.n_whole, (unsigned long long) cells_end, 100.0 * win / sum, e.n_win, (unsigned long long) rows_w, e.n_recr);
+}
+// fork: the pass planner's knowledge of a context on the joint device (ppx_cut_model): the passes that ran, the host's part of a pass (its time less the cards'),
+// the time of a one-token pass (the period of an answer's tokens). Asked at every prompt call; the decode thread of the context only
+struct joint_plan_state {
+    std::vector<ppx_cut_pass> ran;        // the last 64 passes of 256 tokens or more
+    double  host_us = 0.0, one_us = 0.0;  // running means
+    int64_t t_one = 0;                    // the last one-token call came in
+    double  est_us = 0.0;                 // the planner's estimate of the pass that runs
+    std::vector<double> alone;            // the last stamped pass: what each card would take alone (joint_alone_us)
+};
+static std::mutex g_joint_plan_mu;
+static std::map<const llama_context *, joint_plan_state> g_joint_plan;
 // fork: each card's times of the pass the joint device just ran (stamped, synchronized): compute, wait for another card's piece, merges. Empty: not stamped
-static std::string joint_cards_note(ggml_backend_sched_t sched) {
+static std::string joint_cards_note(ggml_backend_sched_t sched, std::vector<double> * compute_us = nullptr, double * card_us = nullptr) {
     ggml_backend_t meta = nullptr;
     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched) && !meta; ++i) { if (ggml_backend_is_meta(ggml_backend_sched_get_backend(sched, i))) { meta = ggml_backend_sched_get_backend(sched, i); } }
     double c[16], w[16], m[16];
     int n_step = 0;
     const int n = meta ? ggml_backend_meta_card_times_fork(c, w, m, 16, &n_step) : 0;
     if (n <= 0 || (size_t) n != ggml_backend_meta_n_backends(meta)) { return ""; }
+    if (compute_us) { compute_us->assign(c, c + n); }
+    if (card_us) { *card_us = c[0] + w[0] + m[0]; }   // a card's compute, wait and merge add up to the run
     std::string s = "cards:";
     for (int j = 0; j < n; ++j) {
         s += format("%s %s compute %.3f wait %.3f merge %.3f s", j ? " |" : "", ggml_backend_dev_name(ggml_backend_get_device(ggml_backend_meta_simple_backend(meta, (size_t) j))), c[j] / 1e6, w[j] / 1e6, m[j] / 1e6);
@@ -917,7 +936,10 @@ llama_context::llama_context(
     cparams.auto_fcdw        = hparams.ple_conv_kernel > 0;
 
     // with causal attention, the batch size is limited by the context size
-    cparams.n_batch = cparams.causal_attn ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
+    // fork: a context that starts at the expected request and grows before a longer one (the server's ctx_grow_for; common sets --moe ctx-grow-batch for the
+    // joint device) takes a call of the size asked, as the pool's contexts do: the pass planner cuts it, not the context the start happened to have
+    const bool batch_over_ctx = model.split_mode() == LLAMA_SPLIT_MODE_TENSOR && llama_moe_get_opt("ctx-grow-batch") && atoi(llama_moe_get_opt("ctx-grow-batch")) != 0;
+    cparams.n_batch = cparams.causal_attn && !batch_over_ctx ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
 
     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
 
@@ -1616,6 +1638,7 @@ static void draft_exps_save(const llama_model & draft);
 llama_context::~llama_context() {
     layer_inp_slots_empty();   // no copy may still run into the pinned slots
     { std::lock_guard<std::mutex> lk(lm_buf_mtx); lm_bufs.erase(this); }
+    { std::lock_guard<std::mutex> lk(g_joint_plan_mu); g_joint_plan.erase(this); }   // another context at this address starts without these passes
     lm_carry_unpin_fork(this);
     llama_tokheat_dump_fork();   // --moe tokheat=DIR: whatever the last request left
     if (g_lt.ctx == this) { g_lt.ctx = nullptr; }   // research trace (log=l, log=x): the callback state must not point at a freed context
@@ -7652,6 +7675,43 @@ static void lm_est_log(const char * rule, const lm_in & in, uint32_t pass_cap, d
             in.max_entries, t_lm / 1e6, k_lm, chunk, t_pass / 1e6, cards.c_str());
 }
 
+// fork: the pass planner for a context on the joint device (every matrix cut over the cards; --moe pass-planner=0: the stock rule's passes)
+static bool joint_plan_on_fork(const llama_model & model, const llama_cparams & cparams) {
+    static const bool on = [] { const char * e = llama_moe_get_opt("pass-planner"); return !e || atoi(e) != 0; }();
+    return on && !cparams.moe_cache && !cparams.ctx_other && !cparams.embeddings && model.split_mode() == LLAMA_SPLIT_MODE_TENSOR;
+}
+// Asked before every prompt pass: the length of the next pass of `left` tokens behind cells0 cells, none above fit (the reserved pass). The shared planner
+// (plx_schedule, llama-passbalance-fork.h) searches the passes with the least time by the model fitted to this context's own passes (ppx_cut_model: a fixed
+// part, a token, the cells its attention kinds read at this position); the next pass is one of that many equal passes (a pass of another length has its
+// graph built again). No model yet (the first passes of a start): the fewest passes that fit.
+static uint32_t joint_pass_next_fork(const llama_context * ctx, const llama_model & model, const llama_cparams & cparams, uint32_t left, uint32_t cells0, uint32_t fit, int pass_i) {
+    std::lock_guard<std::mutex> lk(g_joint_plan_mu);
+    joint_plan_state & st = g_joint_plan[ctx];
+    const pass_att_elems e = pass_att_elems_of(model);
+    const double win = (double) model.hparams.n_swa;
+    const ppx_cut_model m = ppx_cut_fit(st.ran, st.host_us + st.one_us);
+    const auto cost = [&](uint32_t done, uint32_t p) { plx_pass x; x.us = ppx_cut_us(m, p, ppx_cut_elems(e.whole, e.win, win, (double) cparams.n_ubatch, (double) cells0 + done + p)); return x; };
+    uint32_t k = (left + fit - 1) / fit;
+    if (m.ok) { const std::vector<plx_pass> v = plx_schedule(left, fit, KVZ_LEAST_PASS, 0.0, cost); if (!v.empty()) { k = (uint32_t) v.size(); } }
+    const uint32_t len = (left + k - 1) / k;
+    double all_us = 0.0;
+    for (uint32_t done = 0; m.ok && done < left; done += len) { all_us += cost(done, std::min(len, left - done)).us; }
+    st.est_us = m.ok ? cost(0, std::min(len, left)).us : 0.0;
+    std::string res = "no cost of a cell measured yet";
+    if (const uint32_t best = ppx_cut_best_pass(m, e.whole, e.win); best > 0) {
+        const double now_us = ppx_cut_prompt_us(m, e.whole, e.win, win, cells0 + left, cparams.n_ubatch), best_us = ppx_cut_prompt_us(m, e.whole, e.win, win, cells0 + left, best);
+        res = format("the best reserve by calculation %u tokens (this prompt %.0f ms against %.0f ms with the reserve now: %s)", best, best_us / 1e3, now_us / 1e3,
+                now_us > 1.03 * best_us ? "more than 3 % apart" : "within 3 %, the reserve stays");
+    }
+    LLAMA_LOG_WARN("DECISION pass_planner: pass %d: tokens=%u cells=%u fit=%u passes=%u est_ms=%.0f by=%s next pass %u tokens (est %.0f ms, attention %s); a pass costs %.1f ms fixed "
+            "(host %.1f + a one-token pass %.1f), %.1f us a token, %.3f ns a token and cell in %d whole-context layers, %.3f ns in %d window layers (window %u + reserve %u cells), "
+            "%d recurrent layers; %s\n", pass_i, left, cells0, fit, k, all_us / 1e3, m.ok ? "measured passes" : "fit only (no pass measured yet)", std::min(len, left), st.est_us / 1e3,
+            e.whole * ((double) cells0 + len) >= e.win * std::min((double) cells0 + len, win + cparams.n_ubatch) ? (e.whole + e.win > 0.0 ? "whole" : "recurrent") : "window",
+            m.fixed_us / 1e3, st.host_us / 1e3, st.one_us / 1e3, m.tok_us, m.elem_us * e.whole * 1e3, e.n_whole, m.elem_us * e.win * 1e3, e.n_win, model.hparams.n_swa,
+            cparams.n_ubatch, e.n_recr, res.c_str());
+    return len;
+}
+
 int llama_context::decode(const llama_batch_ext & batch_inp) {
     // --moe draft-check: 1 the weights and the memory below, 2 without the weights' read back (GB a call)
     if (cparams.ctx_other && !cparams.moe_cache && !g_draft_w.empty() && !draft_restore_fork(cparams.ctx_other)) { return -1; }   // fork: the weights back from the prompt's lend
@@ -7666,22 +7726,31 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     moe_decoded = true;
     // fork: the shared pass planner (llama-passbalance-fork.h). A call runs one pass length (the KV cache cuts all of its passes at once), so a plan with several
     // lengths runs one stretch of equal passes a sub-call; the rest is planned again after each, with the cards' speeds measured by then. A prompt only: one sequence, the output on its last token
-    if (!g_split_sub && g_plan_len == 0 && cparams.moe_cache && memory && !cparams.ctx_other && !cparams.embeddings && batch_inp.tokens.size() >= 1024) {
+    const bool joint_loop = joint_plan_on_fork(model, cparams);   // the joint device: one pass a sub-call, the planner asked before each (joint_pass_next_fork)
+    if (!g_split_sub && g_plan_len == 0 && (cparams.moe_cache || joint_loop) && memory && !cparams.ctx_other && !cparams.embeddings && batch_inp.tokens.size() >= 1024) {
         const auto & tk = batch_inp.tokens;
         const uint32_t n = (uint32_t) tk.size();
         bool ok = tk[0].seq_ids.size() == 1;
         for (uint32_t i = 0; ok && i < n; ++i) { ok = tk[i].seq_ids == tk[0].seq_ids && (!tk[i].output || i == n - 1); }
         uint32_t off = 0, last_off = 0;
+        int joint_i = 0;
         while (ok && off < n) {
             uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
             const uint32_t left = n - off, cells0 = (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1);
+            std::vector<uint32_t> plan;
+            uint32_t run = 0, len = 0;
+            if (joint_loop) {
+                len = joint_pass_next_fork(this, model, cparams, left, cells0, cparams.n_ubatch, ++joint_i);
+                run = std::min(left, len);
+                plan.assign(1, run);
+            } else {
             pass_att_set(model, kv_type_k);
             llama_moe_cache_pp_cells_fork((uint64_t) cells0 + left);
             (void) llama_dsplit_plan_get_fork(model, std::min(left, cparams.n_ubatch));   // the split model's inputs at this call's cells: the passes are priced with them
-            std::vector<uint32_t> plan;
             if (left >= 1024) { llama_moe_cache_dense_pass_pick_fork(left, cells0, std::min(cparams.n_ubatch, llama_moe_cache_pass_fit_fork(cells0 + left, cparams.n_ubatch)), off > 0, &plan); }
-            uint32_t run = 0, len = plan.empty() ? 0 : plan[0];
+            len = plan.empty() ? 0 : plan[0];
             for (uint32_t v : plan) { if (v + 1 < len || v > len + 1) { break; } run += v; len = std::max(len, v); }   // the grid rounds by one token
+            }
             if (off == 0 && (plan.empty() || run == left)) { break; }   // one length: the call as it is
             if (run == 0) { run = left; len = left; }
             llama_batch_ext sub(batch_inp);
@@ -8483,6 +8552,16 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     uint32_t n_ubatch_call = n_ubatch_split > 0 ? n_ubatch_split
         : pipe_cache ? std::min(n_ubatch_lim, ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, pipe_cap > 0 ? std::min(pipe_cap, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim)) : llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pipe_stages), 0))
         : cparams.moe_cache ? llama_moe_ubadapt_cache_fork(n_tokens_all, llama_moe_cache_prefill_ubatch_fork(n_tokens_all, n_ubatch_lim), pool_ceil) : ppx_equal_pass((uint32_t) n_tokens_all, llama_moe_ubadapt_next_fork(n_tokens_all, n_ubatch_lim, pipe_stages), 0);   // equal passes, same count: a short tail pass costs nearly a full one (Qwen3.6 split: 768 tokens 0.7 s, 2048 1.0 s)
+    // fork: a context on the joint device (every matrix cut over the cards): the pass planner's samples (joint_pass_next_fork). The period of an answer's
+    // one-token calls is a one-token pass: the cards' part of what a pass costs whatever its tokens
+    const bool joint_plan = joint_plan_on_fork(model, cparams) && memory;
+    if (joint_plan && !nested) {
+        std::lock_guard<std::mutex> lk(g_joint_plan_mu);
+        joint_plan_state & st = g_joint_plan[this];
+        const int64_t now = ggml_time_us();
+        if (n_tokens_all == 1 && st.t_one > 0 && now - st.t_one < 1000000) { st.one_us = st.one_us > 0.0 ? 0.9 * st.one_us + 0.1 * (double) (now - st.t_one) : (double) (now - st.t_one); }
+        st.t_one = n_tokens_all == 1 ? now : 0;
+    }
     if (n_ubatch_call == 0) {
         // the pool caps said no pass fits (pp_cap_to_pool's 0 passes through ubadapt under 512): the least pass, said, and the refusal path below shrinks or
         // fails it. Before, 0 reached the DECISION lines below, which divide by it (item 3 of the hardening list: no silent floor, no 0 read as a size).
@@ -9282,6 +9361,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
         continue;
     }
+    int64_t joint_t_pass = ggml_time_us();   // fork: the pass in hand began (the planner's sample of a joint context)
     do {
         const auto & ubatch_m = mctx->get_ubatch();
         llama_ubatch lm_ub;   // a later group's pass: the same tokens, the residual stream rows as its input
@@ -9882,8 +9962,39 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             std::string note = memory ? pass_att_note(model, (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), cparams.n_ubatch) : std::string();
             if (joint_stamp) {
                 ggml_backend_sched_synchronize(sched.get());
-                const std::string cards = joint_cards_note(sched.get());
+                std::vector<double> comp;
+                double card_us = 0.0;
+                const std::string cards = joint_cards_note(sched.get(), &comp, &card_us);
                 if (!cards.empty()) { note += (note.empty() ? "" : "; ") + cards; }
+                const int64_t now = ggml_time_us();
+                const double wall = (double) (now - joint_t_pass);
+                joint_t_pass = now;
+                if (joint_plan && memory) {   // the planner's sample: this pass's time, the cells its tokens read, the host's part
+                    std::lock_guard<std::mutex> lk(g_joint_plan_mu);
+                    joint_plan_state & st = g_joint_plan[this];
+                    const pass_att_elems e = pass_att_elems_of(model);
+                    ppx_cut_pass smp;
+                    smp.p = ubatch.n_tokens; smp.us = wall;
+                    smp.elems = ppx_cut_elems(e.whole, e.win, (double) model.hparams.n_swa, (double) cparams.n_ubatch, (double) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1));
+                    if (smp.p >= 256) { st.ran.push_back(smp); if (st.ran.size() > 64) { st.ran.erase(st.ran.begin()); } }
+                    if (card_us > 0.0 && wall > card_us) { st.host_us = st.host_us > 0.0 ? 0.8 * st.host_us + 0.2 * (wall - card_us) : wall - card_us; }
+                    if (!comp.empty()) {   // what each card would take alone for all of every matrix: the share rule's input (the parts' feedback)
+                        const float * ts = model.tensor_split();
+                        std::vector<joint_card_us> t(comp.size());
+                        std::vector<double> part(comp.size(), 1.0 / (double) comp.size());
+                        double sum = 0.0;
+                        for (size_t j = 0; ts && j < comp.size(); ++j) { sum += ts[j]; }
+                        for (size_t j = 0; j < comp.size(); ++j) { t[j].compute = comp[j]; if (sum > 0.0) { part[j] = ts[j] / sum; } }
+                        st.alone = joint_alone_us(t, part);
+                        if (ubatch.n_tokens >= 1024 && st.alone.size() == comp.size()) {
+                            const std::vector<double> sh = dsb_matrix_shares(st.alone, {}, 0.0);
+                            std::string a, b, c;
+                            for (size_t j = 0; j < comp.size(); ++j) { a += format("%s%.3f", j ? "/" : "", part[j]); b += format("%s%.3f", j ? "/" : "", j < sh.size() ? sh[j] : 0.0); c += format("%s%.0f", j ? "/" : "", st.alone[j] / 1e3); }
+                            LLAMA_LOG_WARN("DECISION matrix_parts: parts now %s; the cards' times of the last pass say %s (a card alone would take %s ms for it; cards within 3 %% count as equal); "
+                                    "this pass: the planner's estimate %.0f ms, measured %.0f ms\n", a.c_str(), b.c_str(), c.c_str(), st.est_us / 1e3, wall / 1e3);
+                        }
+                    }
+                }
             }
             llama_moe_prompt_pass_note_fork(note.c_str());
         }

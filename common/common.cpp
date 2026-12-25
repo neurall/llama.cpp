@@ -3029,6 +3029,12 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         if (!params.ubatch_user && e.pass > 0) { params.n_ubatch = e.pass; }
         if (const char * p = llama_moe_get_opt("halves-pass")) { params.n_ubatch = std::max(32, atoi(p)); }   // tests
         params.n_batch = std::max(params.n_batch, params.n_ubatch);
+        // the pass planner cuts a prompt call into its passes (llama_context::decode): the server hands it the whole prompt, not calls of one pass each.
+        // shortcut: a prompt over 64k tokens takes two calls, as in the pool's modes. --moe pass-planner=0: calls of one pass, as before
+        if (const char * p = llama_moe_get_opt("pass-planner"); !p || atoi(p) != 0) {
+            params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);
+            llama_moe_set_opt("ctx-grow-batch", "1");   // the context starts small and grows before a request: a call is not held to the start context
+        }
         if (!common_cut_room(params, rm, trained)) { return off("a dry run failed: whole layers per card; " + why); }
         const uint32_t c = cut_room_ctx(rm, trained);
         LOG_INF("%s: cut over %zu cards: %.1f GiB cut by the parts and %.1f GiB on each card at %u tokens of context, %.1f GiB free in all: %u tokens fit (the model's maximum %u)\n",
