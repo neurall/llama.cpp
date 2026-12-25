@@ -7580,6 +7580,60 @@ void llama_moe_cache_kv_tail_detach_fork() {
     for (auto & r : g_kvt) { if (r.detach && kvt_pool_bound(r.owner)) { r.detach(); } }   // the pool's own records: a draft's KV in its arena may hold cells
 }
 
+// The uploads into blocks `take` (ascending numbers) of class pcls end before those blocks change hands: a queued job is dropped (its victim saved, its expert no
+// longer queued), an adoption is cancelled, a copy a worker runs right now is awaited. For the regions that take blocks (the KV zone, CUDA's room, the draft's
+// area: kv_blocks_apply) and for the weight tensors that take expert blocks back when an answer starts (tensors_claim). The caller holds no lock.
+static void uploads_into_end(moe_cache * mc, int32_t pcls, const std::vector<int32_t> & take, size_t * n_dropped) {
+    auto & ps = mc->pool[pcls];
+    const int32_t want_pcls = pcls;
+    auto in_zone = [&](const upload_job & j) {   // (pool-v2: a slot is an expert, pv2_sync drops the heap's uploads in the zone)
+        return j.layer_idx < mc->layers.size() && mc->layers[j.layer_idx].pcls == want_pcls && !mc->layers[j.layer_idx].v2u && std::binary_search(take.begin(), take.end(), j.slot);
+    };
+    auto drop_job = [&](const upload_job & j) {
+        job_victim_save(mc, j, 2);
+        layer_state & lo = mc->layers[j.layer_idx];
+        lo.slot_in_flight[j.slot] = false;
+        if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
+        if (n_dropped && !j.stream && !j.skipped) { (*n_dropped)++; }   // an expert the cache was to hold: lost like an evicted one
+    };
+    int64_t busy_t0 = 0;
+    for (int spin = 0; ; ++spin) {
+        bool busy = false;
+        {
+            std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
+            std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
+            for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
+                if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
+            }
+            for (size_t k = 0; k < mc->done.size(); ) {
+                if (in_zone(mc->done[k])) { drop_job(mc->done[k]); mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; }
+            }
+            for (int32_t b : take) {
+                const int32_t o = ps.owner[b];
+                if (o < 0 || !csl(mc, (size_t) o).slot_in_flight[b]) { continue; }
+                layer_state & lo = csl(mc, (size_t) o);
+                bool adoption = false;
+                for (size_t i = 0; i < lo.adopted.size(); ++i) {
+                    const int32_t e = lo.adopted[i];
+                    if (lo.adopt_slot[e] == b) {
+                        lo.adopt_slot[e] = -1; lo.adopt_mask[e] = 0;
+                        lo.adopted.erase(lo.adopted.begin() + (ptrdiff_t) i);
+                        lo.slot_in_flight[b] = false;
+                        adoption = true;
+                        break;
+                    }
+                }
+                if (!adoption) { busy = true; break; }   // a worker is copying into it right now
+            }
+        }
+        if (!busy) { break; }
+        if (spin == 0) { busy_t0 = ggml_time_us(); }
+        if (spin == 20000) { LLAMA_LOG_WARN("moe-cache: kv-tail: the zone waits for an upload into a block it takes (%.2f s so far)\n", (ggml_time_us() - busy_t0) / 1e6); }
+        GGML_ASSERT(spin < 200000 && "kv-tail: an upload into the blocks taken for the KV never finished");
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+}
+
 // ---- the KV zone of a card (kv-tail, fork/docs/kv-grow.md) ----
 // [kv_start, kv_start + kv_h * kv_row) of the pool buffer holds the combined rows of the card's records (kv_row = the sum of their rows, row c = cell c). The
 // blocks under it belong to the KV (owner -3): experts in blocks the zone takes are evicted (uploads into them dropped or awaited, as the compute alias does),
@@ -7598,53 +7652,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
             n_give += poolx_zone_give(ps, give, tag);
         }
         if (take.empty()) { continue; }
-        const int32_t want_pcls = sg.pcls;
-        auto in_zone = [&](const upload_job & j) {   // (pool-v2: a slot is an expert, pv2_sync drops the heap's uploads in the zone)
-            return j.layer_idx < mc->layers.size() && mc->layers[j.layer_idx].pcls == want_pcls && !mc->layers[j.layer_idx].v2u && std::binary_search(take.begin(), take.end(), j.slot);
-        };
-        auto drop_job = [&](const upload_job & j) {
-            job_victim_save(mc, j, 2);
-            layer_state & lo = mc->layers[j.layer_idx];
-            lo.slot_in_flight[j.slot] = false;
-            if (j.expert >= 0 && j.expert < (int32_t) lo.queued.size()) { lo.queued[j.expert] = 0; }
-            if (n_dropped && !j.stream && !j.skipped) { (*n_dropped)++; }   // an expert the cache was to hold: lost like an evicted one
-        };
-        int64_t busy_t0 = 0;
-        for (int spin = 0; ; ++spin) {
-            bool busy = false;
-            {
-                std::lock_guard<llama_checked_mutex> lk(mc->mtx);    // the state lock first, the queue's last (moe_cache::mtx)
-                std::lock_guard<llama_checked_mutex> wlk(mc->wmtx);
-                for (auto it = mc->todo.begin(); it != mc->todo.end(); ) {
-                    if (in_zone(*it)) { drop_job(*it); it = mc->todo.erase(it); } else { ++it; }
-                }
-                for (size_t k = 0; k < mc->done.size(); ) {
-                    if (in_zone(mc->done[k])) { drop_job(mc->done[k]); mc->done[k] = mc->done.back(); mc->done.pop_back(); } else { ++k; }
-                }
-                for (int32_t b : take) {
-                    const int32_t o = ps.owner[b];
-                    if (o < 0 || !csl(mc, (size_t) o).slot_in_flight[b]) { continue; }
-                    layer_state & lo = csl(mc, (size_t) o);
-                    bool adoption = false;
-                    for (size_t i = 0; i < lo.adopted.size(); ++i) {
-                        const int32_t e = lo.adopted[i];
-                        if (lo.adopt_slot[e] == b) {
-                            lo.adopt_slot[e] = -1; lo.adopt_mask[e] = 0;
-                            lo.adopted.erase(lo.adopted.begin() + (ptrdiff_t) i);
-                            lo.slot_in_flight[b] = false;
-                            adoption = true;
-                            break;
-                        }
-                    }
-                    if (!adoption) { busy = true; break; }   // a worker is copying into it right now
-                }
-            }
-            if (!busy) { break; }
-            if (spin == 0) { busy_t0 = ggml_time_us(); }
-            if (spin == 20000) { LLAMA_LOG_WARN("moe-cache: kv-tail: the zone waits for an upload into a block it takes (%.2f s so far)\n", (ggml_time_us() - busy_t0) / 1e6); }
-            GGML_ASSERT(spin < 200000 && "kv-tail: an upload into the blocks taken for the KV never finished");
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
-        }
+        uploads_into_end(mc, sg.pcls, take, n_dropped);
         std::lock_guard<llama_checked_mutex> lk(mc->mtx);
         poolx_zone_take(ps, take, &sg.blocked, [&](int32_t o, int32_t b) {
             if (o < 0) { cs_unmap(mc, (size_t) cs_li_of(mc, o), b); return; }   // a kept shadow's block (lm + expert split)
