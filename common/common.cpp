@@ -3126,6 +3126,13 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const uint32_t n_embd = get_uint(arch + ".embedding_length");
     const bool     folded = gguf_find_key(gguf, "prism.hadamard.version") >= 0;   // folded weights: no half of them (llama-model.cpp refuses -sm tensor)
     gguf_free(gguf);
+    // --moe split-by-pass=1 with an expert model: its answers run on every matrix's parts too, the experts cut like any other matrix, when the cards hold it all.
+    // shortcut: only on the switch and without the expert cache (a model that streams its experts needs the cache's run between the pieces); the planner's times pick it next
+    const char * by_pass = llama_moe_get_opt("split-by-pass");
+    if (n_expert > 0 && by_pass && atoi(by_pass) != 0 && !params.fork_off && common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, false, false)) {
+        if (!llama_moe_get_opt("pool-first")) { llama_moe_set_opt("pool-first", "1"); }
+        return;
+    }
     if (n_expert == 0) {
         size_t vf = 0, vm = 0;
         int    ng = 0;
