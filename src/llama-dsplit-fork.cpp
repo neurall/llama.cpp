@@ -1802,8 +1802,14 @@ static void dsplit_att_cell_bench(const llama_model & model, ggml_backend_dev_t 
 }
 // What one more cell costs a one-token pass of the whole model (us), from the probe above on the card the experts run on (the last of the split's cards, as
 // llama_dsplit_att_kv_fork): each shape's slope times its layers that read every cell (a sliding window's read stays at its window, a recurrent layer reads
-// none). 0: probed, and no layer reads every cell. Below 0: not probed.
+// none). 0: no layer reads every cell, a calculated fact that needs no probe (not said of a model with a sparse selection, indexer_top_k > 0: its window
+// layers also read cells selected from the whole context). Below 0: no value.
 double llama_dsplit_att_cell_us_fork(const llama_model & model) {
+    {
+        int n_all = 0;   // the layers that read every cell
+        for (uint32_t i = 0; i < model.hparams.n_layer(); ++i) { n_all += !model.hparams.is_recr(i) && !model.hparams.is_swa(i) ? 1 : 0; }
+        if (n_all == 0) { return model.hparams.indexer_top_k == 0 ? 0.0 : -1.0; }
+    }
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
     const dsplit_att_cell * c = nullptr;
     for (auto it = g_cards.rbegin(); it != g_cards.rend() && !c; ++it) {
