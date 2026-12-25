@@ -1422,6 +1422,13 @@ bool llama_window_blocks_fork() {
     static const bool on = [] { const char * e = llama_moe_get_opt("window-blocks"); return !e || atoi(e) != 0; }();
     return on;
 }
+// --moe attn-ranges=0: in a dense split pass of DeepSeek V4's graph (ERNIE 5.5 too) a layer's attention with its matrices runs whole on the card that holds the
+// layer's KV, as until 2026-12-25: the other card waited there, half of every pass (ERNIE 5.5, 11.5k tokens: 9.1 and 7.8 s of 18.5 s). On: every card attends for
+// its own tokens
+bool llama_attn_ranges_fork() {
+    static const bool on = [] { const char * e = llama_moe_get_opt("attn-ranges"); return !e || atoi(e) != 0; }();
+    return on;
+}
 static bool g_mm_done = false;
 static double dsplit_mm_rate(ggml_backend_dev_t d) {
     auto it = g_mm_rate.find(d);

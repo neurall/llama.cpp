@@ -31,11 +31,12 @@ struct llama_model_ernie5_5 : public llama_model_deepseek4 {
             ggml_tensor * q_c;
             ggml_tensor * gate;
         };
-        mla_qk build_mla_qk(ggml_tensor * cur, ggml_tensor * inp_pos, int il) const;
+        mla_qk build_mla_qk(const llama_layer & layer, ggml_tensor * cur, ggml_tensor * inp_pos, int il) const;
 
         // the cells the lightning indexer picks: top_k of the older ones plus the window (idx_mask, see
         // llama_kv_cache_dsv4_raw_context::set_input_attn_mask_idx)
         ggml_tensor * build_mla_top_k(
+                const llama_layer & layer,
                 ggml_tensor * cur,
                 ggml_tensor * q_c,
                 ggml_tensor * k,
@@ -44,18 +45,36 @@ struct llama_model_ernie5_5 : public llama_model_deepseek4 {
                 int il) const;
 
         // attention over the cache rows k, then VHA, gate and the output projection; n_kv_max > 0 bounds the cells
-        // kq_mask leaves visible per query (the indexer's selection), see ggml_flash_attn_ext_set_n_kv_max
+        // kq_mask leaves visible per query (the indexer's selection), see ggml_flash_attn_ext_set_n_kv_max; r >= 0: range r of a dense split pass
         ggml_tensor * build_mla_out(
+                const llama_layer & layer,
                 ggml_tensor * q,
                 ggml_tensor * k,
                 ggml_tensor * kq_mask,
                 ggml_tensor * gate,
                 int64_t n_kv_max,
-                int il) const;
+                int il,
+                int r = -1) const;
 
         ggml_tensor * build_mla_attention(
                 llm_graph_input_dsv4 * inp_dsv4,
                 ggml_tensor * cur,
+                ggml_tensor * inp_pos,
+                int il) const;
+        // the queries of the tokens in qk over the cache rows k: the whole pass, or range r of a dense split pass
+        ggml_tensor * build_mla_attend(
+                llm_graph_input_dsv4_raw * inp_attn,
+                const llama_layer & layer,
+                const mla_qk & qk,
+                ggml_tensor * k,
+                ggml_tensor * cur,
+                ggml_tensor * inp_pos,
+                int il,
+                int r = -1) const;
+        std::vector<ggml_tensor *> build_mla_attention_ranges(   // as build_attention_ranges
+                llm_graph_input_dsv4 * inp_dsv4,
+                const std::vector<llama_layer> & layer,
+                const std::vector<ggml_tensor *> & cur,
                 ggml_tensor * inp_pos,
                 int il) const;
 

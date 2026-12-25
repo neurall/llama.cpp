@@ -8,6 +8,8 @@
 
 // fork (llama-graph.cpp): the index in ds_r of the expert card's range (as deepseek4.cpp)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+bool   llama_attn_ranges_fork();   // llama-dsplit-fork.cpp: --moe attn-ranges
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);
 
 #include <algorithm>
 #include <cmath>
@@ -260,11 +262,10 @@ llama_model_deepseek4::graph::hc_pre llama_model_ernie5_5::graph::build_hc_pre_e
 }
 
 llama_model_ernie5_5::graph::mla_qk llama_model_ernie5_5::graph::build_mla_qk(
+        const llama_layer & layer,
         ggml_tensor * cur,
         ggml_tensor * inp_pos,
         int il) const {
-    const auto & layer = model.layers[il];
-
     const int64_t n_embd_rope  = hparams.n_rot();
     const int64_t kv_lora_rank = hparams.n_lora_kv;
     const int64_t qk_nope      = hparams.ernie_mla_qk_nope;
@@ -327,14 +328,13 @@ llama_model_ernie5_5::graph::mla_qk llama_model_ernie5_5::graph::build_mla_qk(
 }
 
 ggml_tensor * llama_model_ernie5_5::graph::build_mla_top_k(
+        const llama_layer & layer,
         ggml_tensor * cur,
         ggml_tensor * q_c,
         ggml_tensor * k,
         ggml_tensor * idx_mask,
         ggml_tensor * inp_pos,
         int il) const {
-    const auto & layer = model.layers[il];
-
     const int64_t n_embd_rope = hparams.n_rot();
     const int64_t n_embd_idx  = hparams.indexer_head_size;
     const int64_t n_idx_head  = hparams.indexer_n_head;
@@ -389,14 +389,14 @@ ggml_tensor * llama_model_ernie5_5::graph::build_mla_top_k(
 }
 
 ggml_tensor * llama_model_ernie5_5::graph::build_mla_out(
+        const llama_layer & layer,
         ggml_tensor * q,
         ggml_tensor * k,
         ggml_tensor * kq_mask,
         ggml_tensor * gate,
         int64_t n_kv_max,
-        int il) const {
-    const auto & layer = model.layers[il];
-
+        int il,
+        int r) const {
     const int64_t kv_lora_rank = hparams.n_lora_kv;
     const int64_t n_embd_rope  = hparams.n_rot();
     const int64_t v_mla        = hparams.ernie_mla_v;
@@ -414,7 +414,7 @@ ggml_tensor * llama_model_ernie5_5::graph::build_mla_out(
     cb(out, "attn_mla", il);
 
     out = ggml_reshape_3d(ctx0, out, v_mla, n_head, nt);
-    out = build_head_mix(out, layer.attn_vha, il);
+    out = build_head_mix(out, model.layers[il].attn_vha, il, r >= 0 ? ds_r[r].dev : nullptr);
     out = ggml_reshape_2d(ctx0, out, v_mla*n_head, nt);
 
     out = ggml_mul(ctx0, out, gate);
@@ -434,22 +434,78 @@ ggml_tensor * llama_model_ernie5_5::graph::build_mla_attention(
 
     GGML_ASSERT(inp_attn->self_k_idxs_full && inp_attn->self_attn_mask_full.raw);
 
-    const mla_qk qk = build_mla_qk(cur, inp_pos, il);
+    const auto & layer = model.layers[il];
+
+    const mla_qk qk = build_mla_qk(layer, cur, inp_pos, il);
 
     ggml_build_forward_expand(gf, qk.q);
     ggml_build_forward_expand(gf, mctx_raw->cpy_k_full(ctx0, qk.k, inp_attn->self_k_idxs_full, il));
 
-    ggml_tensor * k = mctx_raw->get_k_full(ctx0, il);
+    return build_mla_attend(inp_attn, layer, qk, mctx_raw->get_k_full(ctx0, il), cur, inp_pos, il);
+}
 
-    ggml_tensor * kq_mask  = inp_attn->self_attn_mask_full.raw;
+ggml_tensor * llama_model_ernie5_5::graph::build_mla_attend(
+        llm_graph_input_dsv4_raw * inp_attn,
+        const llama_layer & layer,
+        const mla_qk & qk,
+        ggml_tensor * k,
+        ggml_tensor * cur,
+        ggml_tensor * inp_pos,
+        int il,
+        int r) const {
+    const auto rows = [&](ggml_tensor * x) { return r >= 0 ? ds_rows(x, r) : x; };
+
+    ggml_tensor * kq_mask  = rows(inp_attn->self_attn_mask_full.raw);
     int64_t       n_kv_max = 0;
     if (inp_attn->self_attn_mask_idx.raw) {
-        ggml_tensor * top_k = build_mla_top_k(cur, qk.q_c, k, inp_attn->self_attn_mask_idx.raw, inp_pos, il);
+        ggml_tensor * top_k = build_mla_top_k(layer, cur, qk.q_c, k, rows(inp_attn->self_attn_mask_idx.raw), inp_pos, il);
         kq_mask  = llm_graph_context::build_top_k_mask(kq_mask, top_k, il);
         n_kv_max = top_k->ne[0];
     }
 
-    return build_mla_out(qk.q, k, kq_mask, qk.gate, n_kv_max, il);
+    return build_mla_out(layer, qk.q, k, kq_mask, qk.gate, n_kv_max, il, r);
+}
+
+// fork: a dense split pass: every range makes its queries and its cache rows on its card and attends there, once the rows of all ranges are in the cache
+std::vector<ggml_tensor *> llama_model_ernie5_5::graph::build_mla_attention_ranges(
+        llm_graph_input_dsv4 * inp_dsv4,
+        const std::vector<llama_layer> & layer,
+        const std::vector<ggml_tensor *> & cur,
+        ggml_tensor * inp_pos,
+        int il) const {
+    if (!llama_attn_ranges_fork()) {
+        return build_attention_whole(cur, [&](ggml_tensor * all) { return build_mla_attention(inp_dsv4, all, inp_pos, il); }, il);
+    }
+    llm_graph_input_dsv4_raw * inp_attn = inp_dsv4->get_raw();
+    const llama_kv_cache_dsv4_raw_context * mctx_raw = inp_attn->mctx;
+
+    GGML_ASSERT(inp_attn->self_k_idxs_full && inp_attn->self_attn_mask_full.raw);
+
+    std::vector<mla_qk> qk;
+    std::vector<ggml_backend_dev_t> cards;
+    for (size_t r = 0; r < ds_r.size(); ++r) {
+        ds_skip();
+        qk.push_back(build_mla_qk(layer[r], cur[r], ds_rows(inp_pos, r), il));
+        ds_pin(ds_r[r].b);
+        ggml_build_forward_expand(gf, qk[r].q);
+        ggml_build_forward_expand(gf, qk[r].k);
+        cards.push_back(ds_r[r].dev);
+    }
+    for (size_t r = 0; r < ds_r.size(); ++r) {
+        ggml_build_forward_expand(gf, mctx_raw->cpy_k_full(ctx0, qk[r].k, ds_rows(inp_attn->self_k_idxs_full, r), il));
+    }
+    std::vector<ggml_tensor *> out(ds_r.size());
+    for (size_t r : llama_dsplit_attn_order_fork(cards, mctx_raw->get_k_full(ctx0, il))) {   // the range on the cache's own card last (see there)
+        ds_skip();
+        ggml_tensor * k = mctx_raw->get_k_full(ctx0, il);
+        if (!ds_here(k, r)) {   // one copy of the rows on the range's card: their latent, their rope part and their indexer key are views of it
+            k = ggml_cont(ctx0, k);
+        }
+        out[r] = build_mla_attend(inp_attn, layer[r], qk[r], k, cur[r], ds_rows(inp_pos, r), il, (int) r);
+        ds_pin(ds_r[r].b);
+        ggml_build_forward_expand(gf, out[r]);
+    }
+    return out;
 }
 
 // the latent MoE's routing of `cur` with `layer`'s weights (a dense split range passes its card's copies): split-feature routing (sigmoid(router 0) +
@@ -665,10 +721,11 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
     cb(inpL, "hc_init", -1);
 
     // ---- fork: dense split (token ranges, one per card; as deepseek4.cpp) --------------------------------------------------------------------------------
-    // The attention block stays whole (its compressed caches keep a running state over the tokens): the ranges' attention input is gathered on the layer's card,
-    // runs there with the one-card builder and is cut again. Per range, on its card with its own copies of the dense weights: the hyper-connection mix and
-    // merge, the norms, the latent MoE's routing (split-feature routers, bias-corrected top-k, the per-expert scale) and its down / up projections, the shared
-    // expert and the leading dense FFNs. The routed experts are shared by id range (build_moe_ffn in range mode with the ranges' probabilities and selections).
+    // The compressed caches keep a running state over the tokens, so they are filled in one piece on the layer's card; the queries, their attention and its
+    // output matrices run per range (build_attention_ranges, build_mla_attention_ranges). Per range too, on its card with its own copies of the dense weights:
+    // the hyper-connection mix and merge, the norms, the latent MoE's routing (split-feature routers, bias-corrected top-k, the per-expert scale) and its
+    // down / up projections, the shared expert and the leading dense FFNs. The routed experts are shared by id range (build_moe_ffn in range mode with the
+    // ranges' probabilities and selections).
     bool ds_done = false;
     {
         const bool ds_ok = lm_lo == 0 && lm_hi == n_layer && lm_phase == 0 && !ubatch.embd && !cparams.embeddings_nextn &&
@@ -680,7 +737,6 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
             for (int il = 0; il < n_layer; ++il) {
                 std::vector<llama_layer> L;
                 for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, model.layers[il], ds_r[r].dev)); }
-                ggml_backend_t bl = ds_backend(model.dev_layer(il));
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
                     residual[r] = x[r];
@@ -688,17 +744,11 @@ llama_model_ernie5_5::graph::graph(const llm_graph_params & params) :
                     cur_r[r] = build_norm(cur_r[r], L[r].attn_norm, nullptr, LLM_NORM_RMS, il);
                     ds_pin(ds_r[r].b);
                 }
-                ds_skip();
-                ggml_tensor * all = cur_r[0];
-                for (size_t r = 1; r < NR; ++r) { all = ggml_concat(ctx0, all, cur_r[r], 1); }
-                ds_pin(bl);
-                ds_skip();
-                ggml_tensor * att = hparams.is_swa(il) ? build_attention(inp_dsv4, all, inp_pos, il) : build_mla_attention(inp_dsv4, all, inp_pos, il);
-                ds_pin(bl);
+                const std::vector<ggml_tensor *> att = hparams.is_swa(il) ? build_attention_ranges(inp_dsv4, L, cur_r, inp_pos, il) : build_mla_attention_ranges(inp_dsv4, L, cur_r, inp_pos, il);
                 const bool dense = (uint32_t) il < hparams.n_layer_dense_lead;
                 for (size_t r = 0; r < NR; ++r) {
                     ds_skip();
-                    ggml_tensor * h = build_hc_post(ggml_cont(ctx0, ds_rows(att, r)), residual[r], post[r], comb[r], il);
+                    ggml_tensor * h = build_hc_post(att[r], residual[r], post[r], comb[r], il);
                     residual[r] = h;
                     { hc_pre hp = build_hc_pre_ernie(h, L[r].hc_ffn_fn, L[r].hc_ffn_scale, L[r].hc_ffn_base, il); cur_r[r] = hp.cur; post[r] = hp.post; comb[r] = hp.comb; }
                     ffn_in[r] = build_norm(cur_r[r], L[r].ffn_norm, nullptr, LLM_NORM_RMS, il);
@@ -882,13 +932,13 @@ llama_model_ernie5_5::graph_mtp::graph_mtp(const llm_graph_params & params) :
     {
         GGML_ASSERT(!hparams.is_swa(il) && "the ERNIE 5.5 MTP block is an MLA layer");
 
-        const mla_qk qk = build_mla_qk(cur, inp_pos, il);
+        const mla_qk qk = build_mla_qk(layer, cur, inp_pos, il);
         const auto * mctx_base = inp_attn->mctx->get_base();
 
         ggml_build_forward_expand(gf, qk.q);
         ggml_build_forward_expand(gf, mctx_base->cpy_k(ctx0, qk.k, inp_attn->get_k_idxs(), il));
 
-        cur = build_mla_out(qk.q, mctx_base->get_k(ctx0, il), inp_attn->self_attn_mask.raw, qk.gate, 0, il);
+        cur = build_mla_out(layer, qk.q, mctx_base->get_k(ctx0, il), inp_attn->self_attn_mask.raw, qk.gate, 0, il);
     }
 
     inpL = build_hc_post(cur, residual, attn_hc.post, attn_hc.comb, il);

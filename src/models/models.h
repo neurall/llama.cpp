@@ -1388,11 +1388,12 @@ struct llama_model_deepseek4 : public llama_model_base {
         // mean over the hyper-connection streams: [n_embd, hc, n_tokens] -> [n_embd, n_tokens]
         ggml_tensor * build_hc_mean(ggml_tensor * x) const;
 
-        // mix the heads of x [n_embd_head, n_head, n_tokens] with mix [n_head, n_head] (ERNIE 5.5 VHA)
+        // mix the heads of x [n_embd_head, n_head, n_tokens] with mix [n_head, n_head] (ERNIE 5.5 VHA); dev: with this card's copies of it (a dense split's range)
         ggml_tensor * build_head_mix(
                 ggml_tensor * x,
                 ggml_tensor * mix,
-                int il) const;
+                int il,
+                ggml_backend_dev_t dev = nullptr) const;
 
         // all outputs of the hc mix builders:
         //   build_hc_pre   - cur is the collapsed input, post / comb feed build_hc_post
@@ -1407,6 +1408,25 @@ struct llama_model_deepseek4 : public llama_model_base {
             ggml_tensor * pre;
             ggml_tensor * post;
             ggml_tensor * comb;
+        };
+
+        // fork: the queries' side of a layer's attention: the pass's tokens, or one token range of a dense split pass on its card. A long window layer attends in
+        // blocks of queries, the tokens [t0, t0 + nt) of these, and each block makes its own q and turns its own output into the layer's (build_window_attention)
+        struct att_queries {
+            std::function<ggml_tensor * (int64_t t0, int64_t nt)>                      make;     // q [n_embd_head, n_head, nt]
+            std::function<ggml_tensor * (ggml_tensor * out, int64_t t0, int64_t nt)>   finish;   // the attention's output -> [n_embd, nt]
+            int64_t nt  = 0;       // the tokens
+            bool    cut = false;   // may be cut into blocks
+            int     r   = -1;      // the token range (ds_r), -1: the whole pass
+            const llama_layer * layer = nullptr;   // the layer's weights, a range's: its card's copies
+            ggml_tensor * cur = nullptr;           // the layer's normed input,
+            ggml_tensor * qr  = nullptr;           // its q latent
+            ggml_tensor * pos = nullptr;           // and the positions
+        };
+        struct att_ranges {   // what build_attention_impl takes and gives for a dense split pass (build_attention_ranges)
+            const std::vector<llama_layer>   & layer;
+            const std::vector<ggml_tensor *> & cur;
+            std::vector<ggml_tensor *>         out;
         };
 
         hc_pre build_hc_pre(
@@ -1464,7 +1484,8 @@ struct llama_model_deepseek4 : public llama_model_base {
                 llm_graph_input_attn_k_iswa * inp_mtp,
                 ggml_tensor * cur,
                 ggml_tensor * inp_pos,
-                int il) const;
+                int il,
+                att_ranges * rg = nullptr) const;
 
         ggml_tensor * build_hca_compressed_kv_from_state(
                 ggml_tensor * kv_state,
@@ -1489,9 +1510,7 @@ struct llama_model_deepseek4 : public llama_model_base {
 
         ggml_tensor * build_lid_top_k(
                 llm_graph_input_dsv4 * inp_dsv4,
-                ggml_tensor * qr,
-                ggml_tensor * cur,
-                ggml_tensor * inp_pos,
+                const att_queries & aq,
                 int il) const;
 
         ggml_tensor * build_top_k_mask(
@@ -1500,28 +1519,36 @@ struct llama_model_deepseek4 : public llama_model_base {
                 const char * name,
                 int il) const;
 
-        // fork: the queries of a window layer's attention, for the tokens [t0, t0 + nt) of the pass: a long pass attends in blocks of queries, and each block
-        // makes its own q and turns its own output into the layer's (build_window_attention)
-        struct att_queries {
-            std::function<ggml_tensor * (int64_t t0, int64_t nt)>                      make;     // q [n_embd_head, n_head, nt]
-            std::function<ggml_tensor * (ggml_tensor * out, int64_t t0, int64_t nt)>   finish;   // the attention's output -> [n_embd, nt]
-            int64_t nt;    // the pass's tokens
-            bool    cut;   // may be cut into blocks
-        };
+        // fork: a layer's attention in a dense split pass: each card's copies of the layer's weights and its range's rows of the normed input in, the ranges'
+        // attention out. The caches and their compressor states stay on the layer's card, every range's queries, their attention and its output matrices run
+        // on the range's card. --moe attn-ranges=0: build_attention_whole
+        std::vector<ggml_tensor *> build_attention_ranges(
+                llm_graph_input_dsv4 * inp_dsv4,
+                const std::vector<llama_layer> & layer,
+                const std::vector<ggml_tensor *> & cur,
+                ggml_tensor * inp_pos,
+                int il) const;
+        // the ranges' input together on the layer's card, the one-card builder there, its output cut again
+        std::vector<ggml_tensor *> build_attention_whole(
+                const std::vector<ggml_tensor *> & cur,
+                const std::function<ggml_tensor * (ggml_tensor *)> & build,
+                int il) const;
+        // whether this view of a cache lies on range r's card
+        bool ds_here(const ggml_tensor * cache, size_t r) const;
 
         ggml_tensor * build_csa_lid_attention(
                 llm_graph_input_dsv4 * inp_dsv4,
                 llm_graph_input_dsv4_raw * inp_attn,
                 const att_queries & aq,
                 ggml_tensor * kv,
-                ggml_tensor * qr,
-                ggml_tensor * cur,
-                ggml_tensor * inp_pos,
-                ggml_tensor * sinks,
                 float kq_scale,
                 int il) const;
 
-        // attention over the raw window cache, with the rows of a compressed cache behind the window's cells (comp_k and its mask, nullptr: none)
+        // the pass's rows into the raw window cache
+        void build_window_write(llm_graph_input_dsv4_raw * inp_attn, ggml_tensor * kv, int il) const;
+
+        // attention over the raw window cache, with the rows of a compressed cache behind the window's cells (comp_k and its mask, nullptr: none);
+        // kv: the pass's rows to write first, nullptr: written already (the ranges of a dense split pass)
         ggml_tensor * build_window_attention(
                 llm_graph_input_dsv4_raw * inp_attn,
                 const att_queries & aq,
