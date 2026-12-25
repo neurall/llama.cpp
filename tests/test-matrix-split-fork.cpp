@@ -35,6 +35,7 @@ struct graph {
     ggml_tensor *    tokens = nullptr;
     ggml_tensor *    hidden = nullptr;
     ggml_tensor *    logits = nullptr;
+    ggml_tensor *    out_ids = nullptr;   // the rows of the hidden state the logits are wanted of; none: of all
 };
 
 weights make_weights(ggml_backend_t host) {
@@ -85,7 +86,7 @@ weights copy_weights(const weights & w, ggml_backend_t card) {
     return c;
 }
 
-graph make_graph(const weights & w) {
+graph make_graph(const weights & w, int n_out = -1) {
     graph g;
     ggml_init_params ip = { 512 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
     g.ctx.reset(ggml_init(ip));
@@ -119,7 +120,14 @@ graph make_graph(const weights & w) {
     g.hidden = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm_f"));
     ggml_set_name(g.hidden, "hidden");
     ggml_set_output(g.hidden);
-    g.logits = ggml_mul_mat(c, W("out"), g.hidden);
+    ggml_tensor * rows = g.hidden;
+    if (n_out >= 0) {   // as an answer pass does: the logits of the wanted rows only, and of none when a pass wants no output
+        g.out_ids = ggml_new_tensor_1d(c, GGML_TYPE_I32, n_out);
+        ggml_set_name(g.out_ids, "out_ids");
+        ggml_set_input(g.out_ids);
+        rows = ggml_get_rows(c, g.hidden, g.out_ids);
+    }
+    g.logits = ggml_mul_mat(c, W("out"), rows);
     ggml_set_name(g.logits, "logits");
     ggml_set_output(g.logits);
     g.gf = ggml_new_graph(c);
@@ -207,7 +215,7 @@ void check(const char * what, const std::vector<float> & want, const ggml_tensor
 }
 
 void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
-              const std::vector<int> & vocab) {
+              const std::vector<int> & vocab, int n_out = -1) {
     if (head.size() > all_cards.size()) { return; }   // more cards than were given
     order o;
     o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab;
@@ -216,10 +224,11 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     for (int h : head) { of += " " + std::to_string(h); }
     of += ", rows";
     for (int r : ff) { of += " " + std::to_string(r); }
+    if (n_out >= 0) { of += ", logits of " + std::to_string(n_out) + " rows"; }
     make_parts(o, w, cards);
 
     const weights w0 = copy_weights(w, cards[0]);
-    graph whole = make_graph(w0), cut = make_graph(w);
+    graph whole = make_graph(w0, n_out), cut = make_graph(w, n_out);
     ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
     if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
 
@@ -229,17 +238,24 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     if (n_sums != want_sums) { printf("  %s: %d sums, %d expected (one behind each attention and each feed-forward)\n", of.c_str(), n_sums, want_sums); fails++; }
 
     for (int pass = 0; pass < 2; pass++) {   // the second pass runs the cut again with other tokens
+        const std::string nth = pass ? ", again" : "";
         std::vector<int32_t> tok(N_TOK);
         for (int i = 0; i < N_TOK; i++) { tok[i] = (7 * i + 3 + 11 * pass) % N_VOCAB; }
         ggml_backend_tensor_set(whole.tokens, tok.data(), 0, ggml_nbytes(whole.tokens));
         ggml_backend_tensor_set(cut.tokens,   tok.data(), 0, ggml_nbytes(cut.tokens));
+        if (n_out > 0) {   // the last rows
+            std::vector<int32_t> ids(n_out);
+            for (int i = 0; i < n_out; i++) { ids[i] = N_TOK - n_out + i; }
+            ggml_backend_tensor_set(whole.out_ids, ids.data(), 0, ggml_nbytes(whole.out_ids));
+            ggml_backend_tensor_set(cut.out_ids,   ids.data(), 0, ggml_nbytes(cut.out_ids));
+        }
         if (ggml_backend_graph_compute(cards[0], whole.gf) != GGML_STATUS_SUCCESS) { printf("  the whole graph did not run\n"); fails++; break; }
         std::vector<float> hid(ggml_nelements(whole.hidden)), log(ggml_nelements(whole.logits));
         ggml_backend_tensor_get(whole.hidden, hid.data(), 0, ggml_nbytes(whole.hidden));
         ggml_backend_tensor_get(whole.logits, log.data(), 0, ggml_nbytes(whole.logits));
         if (ggml_msplit_run(m) != GGML_STATUS_SUCCESS) { printf("  %s: the cut graph did not run\n", of.c_str()); fails++; break; }
-        check("hidden", hid, cut.hidden, of + (pass ? ", again" : ""));
-        check("logits", log, cut.logits, of + (pass ? ", again" : ""));
+        check("hidden", hid, cut.hidden, of + nth);
+        if (!log.empty()) { check("logits", log, cut.logits, of + nth); }
     }
     ggml_msplit_free(m);
 }
@@ -289,6 +305,9 @@ int main(int argc, char ** argv) {
     run_case(host.get(), cards, w, { 2, 1, 1 },    { 24, 24, 16 },     { 10, 20, 10 });
     run_case(host.get(), cards, w, { 2, 2, 0 },    { 32, 32, 0 },      { 20, 20, 0 });   // a card that holds nothing
     run_case(host.get(), cards, w, { 1, 1, 1, 1 }, { 16, 16, 16, 16 }, { 10, 10, 10, 10 });
+    // as an answer pass: the logits of the last row only, and a pass that wants no output (the cut aborted on its empty row list: Gemma 4 31B, 2026-12-25)
+    run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1);
+    run_case(host.get(), cards, w, { 3, 1 },       { 40, 24 },         { 25, 15 }, 0);
     printf("%s\n", fails ? "FAILED" : "all equal");
     return fails ? 1 : 0;
 }

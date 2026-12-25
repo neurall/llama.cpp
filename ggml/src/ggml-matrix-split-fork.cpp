@@ -936,7 +936,7 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     of[tensor] = t;
 
     if (leaf || host_made) {   // its values come from the host at each run
-        if (d != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+        if (d != GGML_BACKEND_SPLIT_AXIS_MIRRORED && ggml_nelements(tensor) != 0) {   // a tensor without elements has no state: an input of no rows
             GGML_ABORT("matrix split: '%s' is cut over the cards but no card holds a part of it", tensor->name);
         }
         if (leaf && tensor->buffer != nullptr && !ggml_backend_buffer_is_host(tensor->buffer)) {
@@ -1614,6 +1614,9 @@ static enum ggml_status msplit_sum(ggml_msplit & m, const std::vector<ggml_tenso
 
 // a result's values, from the cards' parts into the host memory of the graph's own tensor
 static void msplit_gather(ggml_msplit & m, const ggml_tensor * tensor) {
+    if (ggml_nelements(tensor) == 0) {   // a result of no rows (a pass that wants no output)
+        return;
+    }
     GGML_ASSERT(ggml_is_contiguous(tensor));
     const msplit_state st = msplit_state_of(m.R, tensor, /*assume_sync =*/ false);
     GGML_ASSERT(st.n_segments == 1);
@@ -1668,7 +1671,7 @@ enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
     }
     for (const ggml_tensor * t : m.up) {
         const size_t nb = ggml_nbytes(t);
-        for (size_t j = 0; j < m.n; j++) {
+        for (size_t j = 0; j < m.n && nb > 0; j++) {
             ggml_backend_tensor_set_async(m.cards[j], m.of[j].at(t), t->data, 0, nb);
         }
     }
