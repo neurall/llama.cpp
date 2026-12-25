@@ -438,6 +438,7 @@ struct moe_cache {
         int32_t               ring_lo = 0;
         int32_t               cs_tail_lo = INT32_MAX;   // --moe cs-tail: the class's first block behind the floor (the stream's upload area); INT32_MAX none
         int32_t               ring_hi = INT32_MAX;   // the ring's blocks end here: the tail area (CUDA's room) holds cached experts only, no upload of the stream lands there
+        bool                  tens = false;          // a class of weight tensors over an expert pool (expert_tensors_start): no home, a block holds bytes only while its tensor is on the card
     };
     std::vector<pool_state> pool;
     // --moe pool-v2=1 (fork/docs/pool-v2.md, stage 1): the views of a class step by its unit (pv2_shape_of) instead of its block, the device tables hold a block as
@@ -701,6 +702,7 @@ struct moe_cache {
     std::unordered_set<const ggml_tensor *> tensor_w;   // those tensors (llama_moe_cache_dense_is_movable_fork)
     bool                     tensors_back = false;   // the answer after the last prompt got its tensors back already (tensors_for_call)
     bool                     dense_pool  = false;    // the pool of a model without experts (dense_pool_start)
+    bool                     tens_claimed = false;   // a weight tensor took bytes of an expert pool since the last leave (llama_moe_cache_tensors_leave_fork)
     size_t                   dense_ram_b = 0;        // that model's layer weights that are no entries and wait in RAM (the layers the fit left there): every prompt pass sends them over the link (dense_pass_pick)
     std::map<std::pair<size_t, int>, size_t> shadow_of;   // (layer, link) -> index into shadows, SIZE_MAX: that card has no class of the layer's shape
     // a class WITHOUT home blocks on a card (alloc_group): the shape of another card's layers that no layer of this card has. A grid over the card's whole pool
@@ -18258,12 +18260,29 @@ static void cs_shadow_drop(moe_cache * mc, bool all) {
         for (int64_t e = 0; e < ggml_nelements(sh.pub.host_table); ++e) { h[e] = sh.pub.n_slots; }
     }
 }
+// one pass of a class's way home (cache lock held, no kernel running; llama-poolalloc-fork.h poolx_home_pass)
+static void cls_home_pass(moe_cache * mc, moe_cache::pool_state & ps, int pass) {
+    poolx_home_pass(ps, pass, [&](int32_t b, int32_t o) { evict_slot(mc, csl(mc, (size_t) o), b); csl(mc, (size_t) o).n_own--; });
+}
+// class pc's block b gave its bytes up (it is -4 again: a weight tensor left): the home blocks under it are free again (cache lock held)
+static void cls_give_bytes(moe_cache * mc, int32_t pc, int32_t b) {
+    for (auto & ap : mc->alias) {
+        if (std::any_of(ap.segs.begin(), ap.segs.end(), [&](const auto & sg) { return sg.pcls == pc; })) { poolx_give_bytes(ap.segs, mc->pool, pc, b); return; }
+    }
+}
 // the end of a prompt call: every class back to its home blocks (the decode paths know no claims). First everything outside a home goes, then the homes are whole again.
-static void cls_home(moe_cache * mc) {   // cache lock held, no kernel running (llama-poolalloc-fork.h poolx_home_pass)
+// A class of weight tensors has no home and keeps its blocks (pass 0 would send a tensor out that stayed on the card): pass 1 frees the home blocks under
+// them too, so its blocks take their bytes again
+static void cls_home(moe_cache * mc) {   // cache lock held, no kernel running
     for (int pass = 0; pass < 2; ++pass) {
         for (auto & ps : mc->pool) {
-            poolx_home_pass(ps, pass, [&](int32_t b, int32_t o) { evict_slot(mc, csl(mc, (size_t) o), b); csl(mc, (size_t) o).n_own--; });
+            if (pass == 0 && ps.tens) { continue; }
+            cls_home_pass(mc, ps, pass);
         }
+    }
+    for (int32_t pc = 0; pc < (int32_t) mc->pool.size(); ++pc) {
+        if (!mc->pool[pc].tens) { continue; }
+        for (int32_t b = 0; b < (int32_t) mc->pool[pc].owner.size(); ++b) { if (mc->pool[pc].owner[b] != -4) { cls_take_bytes(mc, pc, b); } }
     }
 }
 // why the ring finds too few blocks for the layer at position p: its class's blocks by state, the -4 ones by what lies under them (cache lock held)
