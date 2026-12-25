@@ -317,6 +317,12 @@ static bool llama_prepare_model_devices(const llama_model_params & params, llama
         }
     }
 
+    if (!params.no_alloc && params.split_mode != LLAMA_SPLIT_MODE_TENSOR) {   // fork: the pool first, whole layers load into it as matrix parts do (--moe pool-first)
+        std::vector<ggml_backend_dev_t> cards;
+        for (const llama_device & d : model->devices) { cards.push_back(d.dev); }
+        llama_pool_open_fork(cards);
+    }
+
     // fork: which GPU the big-batch ops on host weights (e.g. MoE experts with --cpu-moe) are offloaded to. Its upload bandwidth bounds prompt processing,
     // and GPUs are numbered by bus order, not by slot speed: the host -> GPU upload of every local GPU is measured and the fastest one is taken (x4 / x16,
     // PCIe generation and chipset sharing all count, on any OS and backend). The ORDER of the devices stays as it is: layers keep bus order (moving them

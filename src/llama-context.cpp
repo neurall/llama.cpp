@@ -9,6 +9,7 @@
 #include "llama-park-fork.h"
 #include "llama-schedreuse-fork.h"
 #include "llama-jointreuse-fork.h"
+#include "llama-matrix-split-fork.h"
 #include "llama-layermajor-fork.h"
 #include "llama-lmdense-fork.h"
 #include "llama-model.h"
@@ -664,6 +665,11 @@ static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
     if (!draft.output_norm) { draft.output_norm = tgt->output_norm; draft.output_norm_b = tgt->output_norm_b; }
 }
 
+// fork: --moe split-by-pass=1 (common's planner sets it): a prompt goes through whole layers, the answer runs on every matrix's parts (llama-matrix-split-fork.h)
+static bool split_by_pass_on() { static const bool on = [] { const char * e = llama_moe_get_opt("split-by-pass"); return e && atoi(e) != 0; }(); return on; }
+// what a context lends for a change of mode: its private members, so it is written where they are visible
+#define MATRIX_SPLIT_CTX(name) matrix_split_ctx name = { this, model, memory.get(), backend_ptrs, backend_buft, sched, gf_res_prev.data(), gf_res_prev_active, sched_params_cur.max_nodes, sched_params_cur.op_offload }
+
 llama_context::llama_context(
         const llama_model & model,
               llama_context_params params) :
@@ -940,7 +946,7 @@ llama_context::llama_context(
     // with causal attention, the batch size is limited by the context size
     // fork: a context that starts at the expected request and grows before a longer one (the server's ctx_grow_for; common sets --moe ctx-grow-batch for the
     // joint device) takes a call of the size asked, as the pool's contexts do: the pass planner cuts it, not the context the start happened to have
-    const bool batch_over_ctx = model.split_mode() == LLAMA_SPLIT_MODE_TENSOR && llama_moe_get_opt("ctx-grow-batch") && atoi(llama_moe_get_opt("ctx-grow-batch")) != 0;
+    const bool batch_over_ctx = (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR || split_by_pass_on()) && llama_moe_get_opt("ctx-grow-batch") && atoi(llama_moe_get_opt("ctx-grow-batch")) != 0;
     cparams.n_batch = cparams.causal_attn && !batch_over_ctx ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
 
     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
@@ -1664,6 +1670,7 @@ llama_context::~llama_context() {
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
     draft_park_drop(this, true); tgt_park_drop(this, true);   // the schedulers parked for the draft's call shapes go before the backends
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_split_free_fork(ms); }   // the model's tensors back on their whole places, the parts go
 
     // the MoE cache reads its counters from the devices
     moe_cache.reset();
@@ -8275,6 +8282,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     // fork: before this call's tokens are counted (as encode does): the reserve synchronizes, and a synchronize after the count reported this call as a
     // prompt call done in ~12 us (the pass planner and the dense split learned 341 million tokens a second) and the real call afterwards not at all
+    // fork: matrix split by pass (llama-matrix-split-fork.h). Passes overlap on whole layers inside a call of several, so such a call runs card after card; a call of one pass
+    // has nothing to overlap with and runs on the matrices' parts, all cards at once. A reserve is for the whole layers.
+    // shortcut: the KV's way between the two places (about 0.1 s at 16k tokens) is not weighed, a chat turn of two passes pays it twice; the planner's times decide next
+    const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings;
+    const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch;
+    if (by_pass && (!on_parts || sched_need_reserve)) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }
     sched_reserve();
 
     if (t_compute_start_us == 0) {
@@ -8300,6 +8313,15 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
     // handle any pending shifts/copies
     memory_update(false);
+
+    if (on_parts) {
+        MATRIX_SPLIT_CTX(ms);
+        bool fresh = false;
+        if (matrix_split_fork(ms, fresh) && fresh) {   // its compute buffers hold the longest context from the start: no growth during the answer
+            const auto full = memory->init_full();
+            if (!full || !graph_reserve(1, 1, 1, full.get(), false, nullptr)) { LLAMA_LOG_WARN("%s: matrix split: the answer's graph could not be reserved: it is placed as it runs\n", __func__); }
+        }
+    }
 
     llama_memory_context_ptr mctx;
 
@@ -11073,7 +11095,7 @@ llm_graph_cb llama_context::graph_get_cb() const {
         // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
         // FIXME: fix in ggml_backend_sched
         const bool full_offload = model.n_gpu_layers() > model.hparams.n_layer_all;
-        if (ubatch.n_tokens < 32 || full_offload) {
+        if ((ubatch.n_tokens < 32 || full_offload) && !matrix_split_on_fork(this)) {   // fork: on the parts no layer has a card of its own
             if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
                 const auto & dev_layer = model.dev_layer(il);
                 for (const auto & backend : backends) {
@@ -13289,6 +13311,7 @@ bool llama_context::kv_grow(uint32_t n_ctx_seq, bool host) {
         sched_need_reserve = true;
         sched_reserve();
     };
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_split_drop_kv_fork(ms); }   // the KV is made again: its parts too
     const int64_t t0 = ggml_time_us();
     // the text in the KV moves along (a chat's history, an answer that is running): saved to host memory, read back into the new KV
     synchronize();

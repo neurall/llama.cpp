@@ -490,3 +490,10 @@ static inline double ppx_cut_prompt_us(const ppx_cut_model & m, double e_whole, 
     for (uint32_t left = n; left > 0 && p > 0; ) { const uint32_t q = std::min(left, p); left -= q; c += q; us += ppx_cut_us(m, q, ppx_cut_elems(e_whole, e_win, win, p, c)); }
     return us;
 }
+
+// where the rows [r0, r1) of a tensor cut by rows lie in a card's part that holds the rows [a, b): the first row of both and their number (0: none)
+struct msplit_rows { int64_t first, n; };
+static inline msplit_rows msplit_rows_in(int64_t r0, int64_t r1, int64_t a, int64_t b) {
+    const int64_t lo = r0 > a ? r0 : a, hi = r1 < b ? r1 : b;
+    return { lo, hi > lo ? hi - lo : 0 };
+}

@@ -704,6 +704,15 @@ int main() {
                   ppx_cut_best_pass(m, ew, 0.0) > 2 * best);
             std::vector<ppx_cut_pass> flat(ran.begin(), ran.begin() + 1);
             check("cut pass: one pass is no model", !ppx_cut_fit(flat, 52000).ok);
+            {   // the rows of a landed piece that belong to a card's part (llama-matrix-split-fork.cpp: every row goes to one card, in its place)
+                const int64_t at[4] = { 0, 3, 3, 10 };   // three cards: rows 0-2, none, 3-9
+                int64_t seen[10] = {}, sum = 0;
+                for (int64_t r0 = 0; r0 < 10; r0 += 4) {
+                    const int64_t r1 = std::min<int64_t>(10, r0 + 4);
+                    for (int j = 0; j < 3; ++j) { const msplit_rows r = msplit_rows_in(r0, r1, at[j], at[j + 1]); for (int64_t i = 0; i < r.n; ++i) { seen[r.first + i] += r.first + i >= at[j] && r.first + i < at[j + 1]; } sum += r.n; }
+                }
+                check("matrix split: every row of a landed piece goes to the one card that holds it", sum == 10 && std::all_of(seen, seen + 10, [](int64_t x) { return x == 1; }));
+            }
             check("cut pass: no fixed cost measured is no model", !ppx_cut_fit(ran, 0.0).ok && ppx_cut_fit(ran, 1.0).ok);
             flat.push_back(ran[0]);
             const ppx_cut_model f = ppx_cut_fit(flat, 52000);

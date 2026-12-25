@@ -3072,6 +3072,14 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const uint32_t most = std::max(ctx, cut_room_ctx_parts(rm, sh, trained));
     if (grow && before.n_ctx <= 0) { params.ctx_cap = params.ctx_cap > 0 ? std::min(params.ctx_cap, most) : most; }
     params.fit_params = false;   // nothing left to fit: the cards hold it all, each its part
+    // --moe split-by-pass=1: a prompt goes through whole layers, card after card and several passes at once, the answer runs on every matrix's parts (llama-matrix-split-fork.h):
+    // the layers lie whole on their cards and the parts beside them.
+    // shortcut: asked for by the switch, equal parts only, and the cards' room for both is checked when the parts are made; picked by the calculated times once measured
+    if (const char * p = llama_moe_get_opt("split-by-pass"); p && atoi(p) != 0) {
+        params.split_mode = LLAMA_SPLIT_MODE_LAYER;
+        params.n_ubatch   = before.n_ubatch;
+        std::fill(std::begin(params.tensor_split), std::end(params.tensor_split), 0.0f);
+    }
     g_halves_on_fork  = true;
     decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s%s, context %d%s, passes of %d", devs.size(), list(sh, "%.3f").c_str(), forced ? " (given by matrix-shares, not picked)" : "", params.n_ctx,
             grow && before.n_ctx <= 0 ? string_format(" growing with the requests up to %u", params.ctx_cap).c_str() : " fixed", params.n_ubatch), why);

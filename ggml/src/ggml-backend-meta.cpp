@@ -1951,6 +1951,42 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer(ggml_bac
     return ggml_backend_buffer_init(buft, ggml_backend_meta_buffer_iface, buf_ctx, max_size);
 }
 
+// fork: matrix split by pass (src/llama-matrix-split-fork.cpp): the parts of a model whose layers also lie whole on their cards. The rows a card holds in a whole matrix are
+// its part of it, a tensor every card needs whole is there already: such a part is no allocation, it points into the whole tensor. Set while the parts are allocated.
+extern "C" {
+    typedef const struct ggml_tensor * (*ggml_backend_meta_whole_t)(const struct ggml_tensor * t, void * ud);
+    GGML_API void                 ggml_backend_meta_whole_fork(ggml_backend_meta_whole_t whole, void * ud);
+    GGML_API void                 ggml_backend_meta_alias_fork(const struct ggml_tensor * t, const struct ggml_tensor * parts);
+    GGML_API struct ggml_tensor * ggml_backend_meta_part_fork(const struct ggml_tensor * t, size_t j, struct ggml_backend_meta_split_state * st);
+}
+static ggml_backend_meta_whole_t g_meta_whole    = nullptr;
+static void *                    g_meta_whole_ud = nullptr;
+void ggml_backend_meta_whole_fork(ggml_backend_meta_whole_t whole, void * ud) { g_meta_whole = whole; g_meta_whole_ud = ud; }
+// t runs as `parts` does while it points at the parts' buffer
+void ggml_backend_meta_alias_fork(const struct ggml_tensor * t, const struct ggml_tensor * parts) {
+    auto & m = ((ggml_backend_meta_buffer_context *) parts->buffer->context)->stc_static.simple_tensors;
+    m[t] = m.at(parts);
+}
+struct ggml_tensor * ggml_backend_meta_part_fork(const struct ggml_tensor * t, size_t j, struct ggml_backend_meta_split_state * st) {
+    *st = ggml_backend_meta_get_split_state(t, /*assume_sync =*/ false);
+    return ggml_backend_meta_buffer_simple_tensor(t, j);
+}
+static void ggml_backend_meta_parts_in_whole(ggml_backend_buffer_type_t buft, const ggml_tensor * t, const std::vector<ggml_tensor *> & parts) {
+    const ggml_tensor * w = t->view_src ? nullptr : g_meta_whole(t, g_meta_whole_ud);
+    if (w == nullptr) { return; }
+    const ggml_backend_meta_split_state st = ggml_backend_meta_get_split_state(t, /*assume_sync =*/ true);
+    const bool rows = st.axis == GGML_BACKEND_SPLIT_AXIS_1 && st.n_segments == 1 && st.nr[0] == 1 && t->ne[2] * t->ne[3] == 1;
+    if (!rows && st.axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) { return; }
+    int64_t first = 0;
+    for (size_t j = 0; j < parts.size(); j++) {
+        if (ggml_nelements(parts[j]) > 0 && ggml_backend_buffer_get_type(w->buffer) == ggml_backend_meta_buft_simple_buft(buft, j)) {
+            parts[j]->data   = (char *) w->data + (rows ? (size_t) first * t->nb[1] : 0);
+            parts[j]->buffer = w->buffer;
+        }
+        first += parts[j]->ne[1];
+    }
+}
+
 static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_backend_buffer_type_t buft, ggml_tensor ** tensors, int n_tensors) {
     const size_t n_simple_bufts = ggml_backend_meta_buft_n_bufts(buft);
 
@@ -1978,6 +2014,7 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
         ggml_tensor * t = tensors[i];
         t->buffer = meta_buf;
         ggml_backend_meta_buffer_init_tensor_impl(meta_buf_ctx->stc_static, t);
+        if (g_meta_whole) { ggml_backend_meta_parts_in_whole(buft, t, meta_buf_ctx->stc_static.simple_tensors.at(t)); }   // fork
         t->data = (void *) 0x2000000000000000; // FIXME
     }
     for (size_t i = 0; i < n_simple_bufts; i++) {

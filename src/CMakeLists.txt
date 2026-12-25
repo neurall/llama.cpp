@@ -46,6 +46,7 @@ set(LLAMA_CORE_SOURCES
     llama-belllut-avx512-fork.cpp
     llama-gpu-probe-fork.cpp
     llama-dsplit-fork.cpp
+    llama-matrix-split-fork.cpp
     llama-moestate-fork.cpp
     llama-devpick-fork.cpp
     llama-rowread-fork.cpp
