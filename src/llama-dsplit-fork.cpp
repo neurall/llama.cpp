@@ -1751,7 +1751,7 @@ static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d,
         none = none || at[s] < 0;
     }
     if (none || hp.is_mla() || hp.n_lora_kv > 0) {   // MLA reads K unquantized (ERNIE 5.5: f16 only): no q8_0 to time
-        BENCH_LOG("kv-keep-experts: no attention probe on %s (%s): the KV tier falls back to the byte rule\n", ggml_backend_dev_name(d), none ? "no attention layer" : "MLA layout");
+        BENCH_LOG("kv-keep-experts: no attention probe on %s (%s): no time estimate for the KV format, the one in force stays (--moe kv-byte-rule=1: the byte rule)\n", ggml_backend_dev_name(d), none ? "no attention layer" : "MLA layout");
         return;
     }
     for (size_t s = 0; s < shapes.size(); ++s) {
