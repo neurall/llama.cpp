@@ -862,6 +862,7 @@ struct ggml_msplit {
     std::vector<const ggml_tensor *>                          up;         // sent from the host to every card at each run
     std::vector<const ggml_tensor *>                          out;        // gathered to the host at the end of a run
     ggml_cgraph *                                             hgraph = nullptr;   // what the host makes
+    ggml_cgraph *                                             after = nullptr;    // what the host makes of the results, once the cards have ended
     ggml_backend_buffer_ptr                                   hbuf;       // host memory: inputs, the host's nodes, the results
     // msplit_sum
     size_t                                                    n_steps = 0, tmp_size = 0;
@@ -1129,6 +1130,48 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         }
     }
 
+    //    And behind the cards: what reads a result that is cut (the sampler's steps over the vocabulary) runs on the host, where the result is whole.
+    std::vector<ggml_tensor *> after_nodes;
+    {
+        std::set<const ggml_tensor *> after;
+        const auto cut_result = [&](const ggml_tensor * t) {
+            if (t->op == GGML_OP_NONE || (t->flags & GGML_TENSOR_FLAG_OUTPUT) == 0 || m.R.host.count(t) != 0) {
+                return false;
+            }
+            const int axis = msplit_state_of(m.R, t, /*assume_sync =*/ true).axis;
+            return axis >= 0 && axis < GGML_MAX_DIMS;
+        };
+        for (int i = 0; i < gf->n_nodes; i++) {
+            ggml_tensor * node = gf->nodes[i];
+            if (on_host[i]) {
+                continue;
+            }
+            std::vector<const ggml_tensor *> from;
+            for (int s = 0; s < GGML_MAX_SRC; s++) {
+                if (node->src[s] != nullptr && node->src[s] != node) {
+                    from.push_back(node->src[s]);
+                }
+            }
+            if (node->view_src != nullptr) {
+                from.push_back(node->view_src);
+            }
+            if (std::none_of(from.begin(), from.end(), [&](const ggml_tensor * t) { return after.count(t) != 0 || cut_result(t); })) {
+                continue;
+            }
+            for (const ggml_tensor * t : from) {
+                const bool leaf = t->op == GGML_OP_NONE && t->view_src == nullptr;
+                if (leaf ? t->buffer != nullptr && !ggml_backend_buffer_is_host(t->buffer) : after.count(t) == 0 && m.R.host.count(t) == 0 && (t->flags & GGML_TENSOR_FLAG_OUTPUT) == 0) {
+                    GGML_ABORT("matrix split: '%s' runs on the host behind the cards and reads '%s', which only the cards hold", node->name, t->name);
+                }
+            }
+            after.insert(node);
+            after_nodes.push_back(node);
+            on_host[i] = 1;
+        }
+    }
+    std::vector<ggml_tensor *> host_all = host_nodes;
+    host_all.insert(host_all.end(), after_nodes.begin(), after_nodes.end());
+
     // 2. Every card's tensors, node for node.
     const size_t cap = (size_t) gf->n_nodes + (size_t) gf->n_leafs + 256;
     for (size_t j = 0; j < m.n; j++) {
@@ -1367,7 +1410,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
                 want.push_back(t);
             }
         }
-        for (ggml_tensor * t : host_nodes) {
+        for (ggml_tensor * t : host_all) {
             if (t->view_src != nullptr) {
                 t->buffer = nullptr;
                 t->data   = nullptr;
@@ -1405,7 +1448,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             t->data   = at;
             at += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
         }
-        for (ggml_tensor * t : host_nodes) {
+        for (ggml_tensor * t : host_all) {
             if (t->view_src != nullptr) {
                 ggml_backend_view_init(t);
             }
@@ -1433,7 +1476,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         mem += ggml_graph_overhead_custom(full_cap, false);
         mem += n_sums * steps * (3 * ggml_tensor_overhead() + 2 * ggml_graph_overhead_custom(1, false));
         mem *= m.n;
-        mem += ggml_graph_overhead_custom(host_nodes.size() + 1, false);
+        mem += ggml_graph_overhead_custom(host_nodes.size() + 1, false) + ggml_graph_overhead_custom(after_nodes.size() + 1, false);
         const ggml_init_params ip = { mem + mem / 8 + 4096, nullptr, true };
         m.gctx.reset(ggml_init(ip));
     }
@@ -1493,17 +1536,22 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     for (ggml_cgraph * & g : m.aux_g) {
         g = ggml_new_graph_custom(m.gctx.get(), 1, false);
     }
-    m.hgraph = nullptr;
-    if (!host_nodes.empty()) {
-        m.hgraph = ggml_new_graph_custom(m.gctx.get(), host_nodes.size(), false);
-        for (ggml_tensor * t : host_nodes) {
-            m.hgraph->nodes[m.hgraph->n_nodes++] = t;
-            const size_t h0 = ggml_hash_find(&gf->visited_hash_set, t);
-            const size_t h1 = ggml_hash_insert(&m.hgraph->visited_hash_set, t);
-            m.hgraph->use_counts[h1] = gf->use_counts[h0];
+    const auto host_graph = [&](const std::vector<ggml_tensor *> & of) -> ggml_cgraph * {
+        if (of.empty()) {
+            return nullptr;
         }
-        m.hgraph->uid = ggml_graph_next_uid();
-    }
+        ggml_cgraph * g = ggml_new_graph_custom(m.gctx.get(), of.size(), false);
+        for (ggml_tensor * t : of) {
+            g->nodes[g->n_nodes++] = t;
+            const size_t h0 = ggml_hash_find(&gf->visited_hash_set, t);
+            const size_t h1 = ggml_hash_insert(&g->visited_hash_set, t);
+            g->use_counts[h1] = gf->use_counts[h0];
+        }
+        g->uid = ggml_graph_next_uid();
+        return g;
+    };
+    m.hgraph = host_graph(host_nodes);
+    m.after  = host_graph(after_nodes);
     m.gf = gf;
     return true;
 }
@@ -1741,5 +1789,5 @@ enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
     for (size_t j = 0; j < m.n; j++) {   // the results are read from host memory after this call: every card has ended before it returns
         ggml_backend_synchronize(m.cards[j]);
     }
-    return GGML_STATUS_SUCCESS;
+    return m.after != nullptr ? ggml_backend_graph_compute(m.host, m.after) : GGML_STATUS_SUCCESS;
 }

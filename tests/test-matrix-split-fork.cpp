@@ -1,3 +1,4 @@
+#include <algorithm>
 // fork: matrix split of our own (ggml/src/ggml-matrix-split-fork.cpp) against the same graph run whole. The cards are CPU backends: 1 to 4 of them, with
 // equal and unequal rows per card and with a card that holds nothing. No GPU, no model: a token table on the host, two layers of attention and feed-forward
 // with their matrices cut as the planner orders them (query, key, value and up by output rows; out and down by input columns; the vocabulary matrix by rows).
@@ -35,6 +36,7 @@ struct graph {
     ggml_tensor *    tokens = nullptr;
     ggml_tensor *    hidden = nullptr;
     ggml_tensor *    logits = nullptr;
+    ggml_tensor *    best   = nullptr;    // a sampler's steps behind the logits: they read whole rows of a result cut by vocabulary (aborted: Qwen3.8 27B, 2026-12-25)
     ggml_tensor *    out_ids = nullptr;   // the rows of the hidden state the logits are wanted of; none: of all
 };
 
@@ -138,6 +140,12 @@ graph make_graph(const weights & w, int n_out = -1) {
     ggml_set_output(g.logits);
     g.gf = ggml_new_graph(c);
     ggml_build_forward_expand(g.gf, g.logits);
+    if (n_out != 0) {
+        g.best = ggml_argmax(c, ggml_scale(c, ggml_view_2d(c, g.logits, g.logits->ne[0], 1, g.logits->nb[1], 0), 0.5f));
+        ggml_set_name(g.best, "best");
+        ggml_set_output(g.best);
+        ggml_build_forward_expand(g.gf, g.best);
+    }
     return g;
 }
 
@@ -270,6 +278,12 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         if (ggml_msplit_run(m) != GGML_STATUS_SUCCESS) { printf("  %s: the cut graph did not run\n", of.c_str()); fails++; break; }
         check("hidden", hid, cut.hidden, of + nth);
         if (!log.empty()) { check("logits", log, cut.logits, of + nth); }
+        if (cut.best != nullptr) {
+            int32_t got = -1;
+            ggml_backend_tensor_get(cut.best, &got, 0, sizeof(got));
+            const int32_t want = (int32_t) (std::max_element(log.begin(), log.begin() + whole.logits->ne[0]) - log.begin());
+            if (got != want) { printf("  %s: the sampler behind the logits picked %d, not %d\n", (of + nth).c_str(), got, want); fails++; }
+        }
     }
     ggml_msplit_free(m);
 }
