@@ -2388,13 +2388,14 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
         std::vector<float> l[2];   // passes of 64 tokens, one pass
-        bool made = true;
+        bool made = true, long_window = false;
         int64_t read = 0, of = 0;   // the long pass's last block read `read` of `of` cells; 0 of 0: no blocks
         const bool raw = arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_ERNIE5_5;   // llama_model_n_swa says 0 for them, their window layers are there
         try {
             gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
             llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, {});
             if (!raw && llama_model_n_swa(model.get()) <= 0) { continue; }
+            long_window = llama_model_n_swa(model.get()) >= (int32_t) n_long;   // the window is longer than the pass: its last query sees every cell
             for (int k = 0; k < 2 && made; ++k) {
                 llama_context_params cp = llama_context_default_params();
                 cp.n_ctx = 2048; cp.n_batch = n_long; cp.n_ubatch = k == 0 ? 64 : n_long; cp.n_threads = 4; cp.n_threads_batch = 4;
@@ -2414,7 +2415,7 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
             continue;
         }
         const double e = nmse(l[0], l[1]);
-        const bool ok = std::isfinite(e) && e <= 1e-6 && (!raw || of > 0) && (of == 0 || read < of);   // the last window lies in the lowest cells
+        const bool ok = std::isfinite(e) && e <= 1e-6 && (!raw || of > 0) && (of == 0 || read < of || long_window);   // the last window lies in the lowest cells
         (ok ? n_ok : n_fail)++;
         if (of == 0) { whole += std::string(" ") + llama_arch_name(arch); }
         if (!ok || raw || verbosity >= LOG_LEVEL_INFO) {
