@@ -29,3 +29,23 @@ static inline int ggml_cuda_graph_drop_pick(size_t free_b, size_t want_b, const 
 static inline bool ggml_cuda_graph_may_record(size_t free_b, size_t keep_b, size_t n_dropped) {
     return free_b >= keep_b || (n_dropped > 0 && free_b >= keep_b / 4 * 3);
 }
+
+// A recorded graph counts as in use for this long after its last run: it is not dropped for another (ggml_cuda_graphs_trim_fork), and recordings refused for
+// this long were offered the place of every graph that went idle meanwhile
+static constexpr int64_t GGML_CUDA_GRAPH_BUSY_US = 1000000;
+
+// When the refusals in turn started. since: their start so far (0: none, or a recording ended them), last: the last refusal. Refusals with no gap as long
+// as a graph stays in use are one run of them; after a recording or a longer gap a new run starts now
+static inline int64_t ggml_cuda_graph_short_since(int64_t since, int64_t last, int64_t now) {
+    return since > 0 && last > 0 && now - last < GGML_CUDA_GRAPH_BUSY_US ? since : now;
+}
+
+// Do refused recordings ask the cache for CUDA's room (llama_moe_cache_vram_watch_fork lends the tail area once more)? A graph is recorded at its second
+// run, and the room's give-back in between builds the call's graphs again: they then find only the bytes the give-back leaves, which the rule above keeps
+// for kernels and scratch, and with no recorded graph to take the place of none is recorded for the rest of the run (ERNIE 5.5, GLM 5.3, DeepSeek V4 Flash
+// on 8 GB, 2026-12-24: 131072 graph runs unrecorded, answers 11 to 24 % slower than the release). Only a context with no recorded graph asks, once its
+// recordings were refused for as long as a graph stays in use: with a recorded one the next takes its place when it goes idle, and graphs in turn beyond
+// those run unrecorded as before (a draft's graphs of every length took 475 MiB of the room, Inkling 2 Mini, 2026-12-22)
+static inline bool ggml_cuda_graph_asks_room(int64_t refused_for_us, size_t n_recorded) {
+    return n_recorded == 0 && refused_for_us >= GGML_CUDA_GRAPH_BUSY_US;
+}
