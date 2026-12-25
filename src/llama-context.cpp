@@ -75,43 +75,35 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
 #include "llama-passbalance-fork.h"   // plx_schedule: the shared pass planner
 #include "../ggml/src/ggml-jointtimes-fork.h"   // joint_alone_us: the parts' feedback
-// fork: the attention kinds of the pass pick (ppx_pass_pick, llama_moe_cache_dense_pass_pick_fork), filled for this model: the layers that see the whole context and
-// the sliding windows, each at the load probe's cost of one layer per cell (the KV type in use) times its layers; a sparse selection stops a full layer's cells at
-// its gate; a recurrent layer reads no cells. No probe: no kinds, no pick. Window layers with a selection beside the window (DeepSeek V4) have their own attention,
-// which knows no blocks of queries: a token reads its whole pass
+// fork: the attention kinds of the pass pick (ppx_pass_pick, llama_moe_cache_dense_pass_pick_fork), filled for this model: each layer at the load probe's cost of one
+// cell (llama_dsplit_att_layer_us_fork), the layers that read the same cells together. A layer that sees the whole context reads all cells, with a sparse selection the
+// cells up to its gate; a window layer its window and its block of queries; a recurrent layer none. The window layers of DeepSeek V4's graph beside compressed rows
+// attend in blocks too (ratio 128, --moe window-blocks), those with a top-k selection (ratio 4) read up to the gate, and without blocks a token reads its whole pass.
+// No probe: no kinds, no pick
 static void pass_att_set(const llama_model & model, ggml_type type_k) {
-    bool    llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp (no header edit)
+    double  llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8);   // llama-dsplit-fork.cpp (no header edit)
     int64_t llama_dsplit_att_block_fork();
+    bool    llama_window_blocks_fork();
     int32_t llama_dsplit_sparse_min_fork();
     void    llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n);   // llama-moecache-fork.cpp
-    std::vector<kvx_att_pts> pts;   // one probe per distinct attention shape (heads and head sizes), of: each layer's shape
-    std::vector<int> of;
-    ppx_att_kind k[2];
-    int n = 0;
     const auto & hp = model.hparams;
-    bool   ok = llama_dsplit_att_kv_fork(pts, of);
-    if (pts.size() == 1) { of.assign(hp.n_layer(), 0); for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (hp.is_recr(i)) { of[i] = -1; } } }   // one shape: every attention layer of this model, as when one probed layer stood for all
-    ok = ok && of.size() == hp.n_layer();
-    double us_full = 0.0, us_swa = 0.0;   // us a token per cell, the layers of the kind together, each shape's layers at its own cost
-    for (size_t s = 0; s < pts.size() && ok; ++s) {
-        const kvx_att_pts & att = pts[s];
-        const int np = att.n_pp > 0 ? att.n_pp : att.n;
-        ok = np >= 2 && att.C[np - 1] > att.C[0] && att.T > 0.0;
-        if (!ok) { break; }
-        const int    ty   = type_k == GGML_TYPE_Q8_0 ? 1 : 0;
-        const double cell = std::max(0.0, (att.pp[ty][np - 1] - att.pp[ty][0]) / (att.C[np - 1] - att.C[0]) / att.T);   // one layer, us a token per cell
-        int full = 0, swa = 0;
-        for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (of[i] == (int) s) { (hp.is_swa(i) ? swa : full)++; } }
-        us_full += cell * full;
-        us_swa  += cell * swa;
+    const bool   rows = model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_ERNIE5_5, sparse = hp.indexer_top_k > 0;
+    const double gate = sparse ? (double) llama_dsplit_sparse_min_fork() : 0.0, blk = (double) llama_dsplit_att_block_fork();
+    std::vector<ppx_att_kind> k;
+    for (uint32_t i = 0; i < hp.n_layer(); ++i) {
+        if (hp.is_recr(i)) { continue; }
+        ppx_att_kind a;
+        a.us_cell = llama_dsplit_att_layer_us_fork(model, (int) i, type_k == GGML_TYPE_Q8_0);
+        if (a.us_cell < 0.0) { k.clear(); break; }
+        a.until = gate;
+        if (hp.is_swa(i) && !(rows && hp.dsv4_compress_ratios[i] == 4)) {
+            a.until = (double) hp.n_swa;
+            a.block = blk > 0.0 && (rows ? llama_window_blocks_fork() : !sparse) ? blk : 1e18;
+        }
+        const auto same = std::find_if(k.begin(), k.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block; });
+        if (same == k.end()) { k.push_back(a); } else { same->us_cell += a.us_cell; }
     }
-    if (ok) {
-        int full = 0, swa = 0;
-        for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { (hp.is_swa(i) ? swa : full)++; } }
-        if (full > 0) { k[n].us_cell = us_full; k[n].until = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0; n++; }
-        if (swa > 0)  { const int64_t blk = hp.indexer_top_k > 0 ? 0 : llama_dsplit_att_block_fork(); k[n].us_cell = us_swa; k[n].until = (double) hp.n_swa; k[n].block = blk > 0 ? (double) blk : 1e18; n++; }
-    }
-    llama_moe_cache_pass_att_fork(k, n);
+    llama_moe_cache_pass_att_fork(k.data(), (int) k.size());
 }
 extern "C" {   // the joint device (ggml-backend-meta.cpp, no header edit)
     bool           ggml_backend_is_meta(ggml_backend_t backend);

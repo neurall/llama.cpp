@@ -1992,6 +1992,35 @@ bool llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> &
     return true;
 }
 
+// What the attention of layer il costs a token per cell it reads, us, on the card that holds the layer (cards differ: at 100 W one RTX 3090 took 8.6 ns where the
+// other took 2.7, 2026-12-25), else on the split's last card. From the prompt curve of the KV type in use; a layout without curves (MLA rows: one KV type, nothing to
+// compare) takes the latency probe's mean slope over its 2k to 32k cells. ERNIE 5.5 had no cost at all: the planner took the fewest passes, one of 12560 tokens at
+// 254-267 prompt t/s against 394 in two. < 0: not measured. --moe pass-att-lat=0: no cost without curves, as before
+double llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8) {
+    static const bool lat = [] { const char * e = llama_moe_get_opt("pass-att-lat"); return !e || atoi(e) != 0; }();
+    std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
+    std::vector<ggml_backend_dev_t> at = { model.dev_layer(il) };
+    at.insert(at.end(), g_cards.rbegin(), g_cards.rend());
+    for (const auto & e : g_att_kv) { at.push_back(e.first); }
+    for (ggml_backend_dev_t d : at) {
+        const auto e = g_att_kv.find(d);
+        if (e == g_att_kv.end()) { continue; }
+        const dsplit_att_kv & kv = e->second;
+        const int s = kv.pts.size() == 1 ? 0 : il >= 0 && (size_t) il < kv.of.size() ? kv.of[il] : -1;   // one shape: every attention layer
+        if (s < 0 || (size_t) s >= kv.pts.size()) { return -1.0; }
+        const kvx_att_pts & p = kv.pts[s];
+        const int np = p.n_pp > 0 ? p.n_pp : p.n;
+        if (np < 2 || p.C[np - 1] <= p.C[0] || p.T <= 0.0) { return -1.0; }
+        return std::max(0.0, (p.pp[q8 ? 1 : 0][np - 1] - p.pp[q8 ? 1 : 0][0]) / (p.C[np - 1] - p.C[0]) / p.T);
+    }
+    for (ggml_backend_dev_t d : at) {
+        const auto e = g_att_fit.find(d);
+        const dsplit_att_fit * f = lat && e != g_att_fit.end() ? e->second.at(il) : nullptr;
+        if (f) { return std::max(0.0, f->b + f->g * (2048.0 + 32768.0)) / (double) ATT_T; }
+    }
+    return -1.0;
+}
+
 // --moe attn-split=2: from how many cells a request runs the attention on several cards (--moe attn-split-cells: by hand). A layer's attention over c cells takes t(c) per token, on p cards
 // t(c)/p on each, plus the query heads to the other cards and their outputs back over the slowest link (the home card's part alone needs no copy). It pays from t(c) = 2 x copy for
 // two cards. The factor 2.2 on the copy is measured: Qwen3.6 on x16 + x4 crossed near 40k cells (-3% at 32k, +12-16% at 65k) where bytes / link rate alone say 18k: the copies go

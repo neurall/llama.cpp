@@ -865,6 +865,16 @@ static void test_pass_pick() {
         report("2 against 5 passes within 30% of the measured 39.6 s", std::fabs(at(2) - at(5) - 39.6) < 0.3 * 39.6, fmt("%.1f s", at(2) - at(5)));
         report("DeepSeek, 3.8k tokens on a simulated 8 GB card: one pass", ppx_pass_pick(3770, 0, 3770, 2.95e6, 0.0, dn, 1).k == 1);
     }
+    {   // ERNIE 5.5 Flash, 12560 tokens, two RTX 3090, the second at 100 W, 2026-12-25: 37 window layers (15 on the first card at 2.7 ns a cell, 22 on the second at 8.6), 6
+        // full ones up to a gate of 4464 cells, 4.6 s of experts a pass. Whole prompts without blocks of queries: 1 pass 47.0-49.4 s, 2 passes 31.8 s. It ran as 1: no kinds
+        const double win = 15 * 0.0027 + 22 * 0.0086;
+        const ppx_att_kind whole[2] = { { win, 128.0, 1e18 }, { 6 * 0.0027, 4464.0, 0.0 } }, blocks[2] = { { win, 128.0, 256.0 }, { 6 * 0.0027, 4464.0, 0.0 } };
+        auto at = [&](uint32_t k) { return ppx_passes_us(12560, 0, (12560 + k - 1) / k, 4.6e6, 0.0, whole, 2).us / 1e6; };
+        p = ppx_pass_pick(12560, 0, 16384, 4.6e6, 0.0, whole, 2);
+        report("ERNIE, 12.6k tokens, windows that read their whole pass: more than one pass", p.k >= 2 && p.k <= 3, fmt("%u passes of %u", p.k, p.pass));
+        report("1 against 2 passes within 30% of the measured 16.4 s", std::fabs(at(1) - at(2) - 16.4) < 0.3 * 16.4, fmt("%.1f s", at(1) - at(2)));
+        report("ERNIE with blocks of 256 queries: one pass", ppx_pass_pick(12560, 0, 16384, 4.6e6, 0.0, blocks, 2).k == 1);
+    }
     const ppx_att_kind sp[1] = { { 0.0127, 4096.0, 0.0 } };   // a sparse selection: its cells grow up to the gate, then stay
     p = ppx_pass_pick(16384, 8192, 8192, 300000.0, 0.0, sp, 1);
     report("past a sparse gate: the fewest passes that fit", p.k == 2, fmt("%u passes of %u", p.k, p.pass));
