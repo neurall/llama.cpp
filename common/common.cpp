@@ -23,6 +23,7 @@
 #include "../src/llama-ext.h"
 
 #include "fit.h"
+#include "fit-retry-fork.h"
 #include "log.h"
 #include "llama.h"
 #include "llama-fork-hooks.h"   // fork: llama_arch_layer_major_fork
@@ -2901,7 +2902,23 @@ static uint32_t common_halves_ctx(common_params & params) {
                 }
                 std::vector<ggml_backend_dev_t> devs;
                 uint32_t ngl = 0, nskip = 0, nctx = 0, nexp = 0;
-                const auto dmd = common_get_device_memory_data(p.model.get_paths(), &mp, &cp, devs, ngl, nskip, nctx, nexp, GGML_LOG_LEVEL_ERROR);
+                const auto measure = [&] { return common_get_device_memory_data(p.model.get_paths(), &mp, &cp, devs, ngl, nskip, nctx, nexp, GGML_LOG_LEVEL_ERROR); };
+                common_device_memory_data_vec dmd;
+                try {
+                    dmd = measure();
+                } catch (const std::runtime_error & e) {   // a draft that reads the target's context (Gemma 4's MTP head) is measured beside a dry one, as in common_fit_params
+                    if (!k || !fit_retry_with_dry_target_fork(e.what())) { throw; }
+                    auto mt = common_model_params_to_llama(params);
+                    auto ct = common_context_params_to_llama(params);
+                    mt.no_alloc  = true;
+                    mt.load_mode = LLAMA_LOAD_MODE_NONE;
+                    ct.n_ctx     = C[i];
+                    llama_model_ptr   m(common_model_load(params.model.get_paths(), mt));
+                    llama_context_ptr t(m ? llama_init_from_model(m.get(), ct) : nullptr);
+                    if (!t) { throw; }
+                    cp.ctx_other = t.get();
+                    dmd = measure();
+                }
                 for (size_t d = 0; d < devs.size() && d < dmd.size(); ++d) {   // weights and KV: the whole of both halves
                     need[i] += (k && !draft ? 0.0 : (double) dmd[d].model) + (double) dmd[d].context + 2.0 * (double) dmd[d].compute;
                 }
