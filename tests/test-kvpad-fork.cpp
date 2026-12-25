@@ -482,7 +482,7 @@ int main() {
             std::vector<uint32_t> w;
             for (uint32_t t = 0; t < 1024; ++t) {
                 const uint32_t pad = t < 40 ? 1024 : pad2, used = 14330 + t, need = pad256(used);
-                h = std::max<size_t>(h, whole ? kvz_answer_cells(need, kvz_read_cells(used, pad), floor, lend, rings, row) : need);
+                h = kvz_zone_cells(h, whole ? kvz_answer_cells(need, kvz_read_cells(used, pad), floor, lend, rings, row) : need, 262144, (floor - lend - rings) / row);
                 w.push_back(llama_kv_n_kv_decode_fork(need, 262144, pad, h, false, whole));
                 CHECK(w.back() >= used && w.back() <= h);   // every cell in use is read, none the zone does not back
             }

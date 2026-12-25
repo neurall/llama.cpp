@@ -47,6 +47,12 @@ static inline size_t kvz_read_cells(size_t cells, size_t pad, size_t cap = (size
 static inline size_t kvz_answer_cells(size_t need, size_t wide, size_t floor, size_t lend, size_t rings, size_t row) {
     return wide > need && floor > lend + rings + wide * row ? wide : need;
 }
+// The cells the zone is laid out with for a call. `laid`: the cells it keeps (0: it may shrink); `eff`: the cells the call needs (kvz_answer_cells for an answer);
+// at most the record's `cells_max` and the `hard` cells that fit behind the lend in front of the experts' floor. In one place for the engine and its test: the
+// engine took the larger of `laid` and `eff` before the answer's wide count was known, so the zone never got it (2026-12-26)
+static inline size_t kvz_zone_cells(size_t laid, size_t eff, size_t cells_max, size_t hard) {
+    return std::min({ std::max(laid, eff), cells_max, hard });
+}
 // the cells the zone can hold in whole pads: behind the least lend and the fixed part (the rings at full size), in front of `floor`. The KV's slot limit
 static inline size_t kvz_slot_cells(size_t floor, size_t lend, size_t fixed, size_t cell_b, size_t pad) {
     pad = pad > 0 ? pad : 1;

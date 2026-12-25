@@ -8174,7 +8174,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         }
         const size_t hard = fe > lr + F_call ? (fe - lr - F_call) / ap.kv_row : 0;
         const size_t room = hard;   // the zone may take every expert block behind the lend down to the floor (KV and micro-batch first, the cache gets what is left)
-        h = std::min({ h, cells_max, std::max(room, eff), hard });
+        h = kvz_zone_cells(h, eff, cells_max, hard);
         // a decode graph keeps its cells for a whole decode pad of tokens when the zone backs them (otherwise it is built again every 256 tokens, 62 ms on
         // Qwen3.8): as many of those rows as fit in front of the experts' floor; the next call that is not a one-token call plans without them
         // Only where the zone keeps its start: rows that would move it (a copy of every row in use) cost more than the rebuilds they save.
