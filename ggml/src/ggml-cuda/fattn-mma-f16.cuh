@@ -1502,7 +1502,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
     // Q in registers is faster, but register pressure is the biggest bottleneck.
     // The loading is done with decreasing granularity for D for better memory bandwidth.
     const half2 scale_h2 = make_half2(scale, scale);
-#pragma unroll
+#pragma unroll 1   // a real loop, as upstream's loop over a list compiles: unrolled, the kernel grows by a third (7300 to 9900 instructions on sm_86) and every call pays about 4 us more
     for (int ik = 0; ik < 4; ++ik) {   // (no initializer list: its begin() is host-only in a HIP build with -fno-cuda-host-device-constexpr)
         const int stride_k = warp_size >> ik;
         const int k0_start  = stride_k == warp_size ? 0 : DKQp/2 - (DKQp/2) % (2*stride_k);
@@ -2106,7 +2106,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
             // The values after that are for the partial results of the individual blocks.
             float2 * dstk_fixup_data = dstk_fixup + gridDim.x*(2*ncols) + blockIdx.x*(ncols*(DV/2));
 
-#pragma unroll
+#pragma unroll 1   // a real loop, as upstream's loop over a list compiles: unrolled, the kernel grows by a third (7300 to 9900 instructions on sm_86) and every call pays about 4 us more
             for (int ik = 0; ik < 4; ++ik) {   // (no initializer list: its begin() is host-only in a HIP build with -fno-cuda-host-device-constexpr)
                 const int stride_k = warp_size >> ik;
                 const int k0_start  = stride_k == warp_size ? 0 : nbatch_combine - nbatch_combine % (2*stride_k);
