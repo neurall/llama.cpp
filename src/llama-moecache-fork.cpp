@@ -322,6 +322,9 @@ struct layer_state {
     ggml_tensor *         w         = nullptr;
     const char *          w_ram     = nullptr;
     ggml_backend_buffer_t w_ram_buf = nullptr;
+    // an expert model's dense weight (expert_tensors_start): its place in RAM is the pinned host buffer the loader gave it, kept for good (user 2026-12-25: an exception
+    // to one tier at a time, so that leaving the card copies nothing and RAM use is what it was). w_ram stays set while the tensor is on the card
+    bool                  w_ram_fixed = false;
     ggml_tensor           w_c       = {};
     std::vector<uint8_t>  is_stream;      // slot -> holds streamed (predicted) experts, not the cache
     std::unique_ptr<std::atomic<const char *>[]> pin_ptr[llama_moe_cache_layer_fork::MAX_SL];   // tensor (up, gate, down) -> expert -> its pinned copy (--moe pinr), nullptr = not pinned
@@ -3122,6 +3125,7 @@ GGML_FORK_API int ggml_rampool_state_fork(const void * key, int64_t e);   // dia
 static std::atomic<uint64_t> g_evref[3];   // diag: evict_to_ram copies refused by the element's state: 0 out (no block: the copy is lost), 1 being read, 2 in RAM already
 static void evict_to_ram(moe_cache * mc, layer_state & lo, int32_t b, int32_t v) {
     g_evr[EVR_CALLS].fetch_add(1, std::memory_order_relaxed);
+    if (lo.w_ram_fixed) { return; }   // its bytes never left its own host buffer (layer_state::w_ram_fixed)
     if ((!mc->rp_on && !lo.w) || !lo.pub.host_table) { g_evr[EVR_NO_RP].fetch_add(1, std::memory_order_relaxed); return; }
     if (t_swap_defer) { t_swap_victim = v; g_evr[EVR_DEFER].fetch_add(1, std::memory_order_relaxed); return; }   // the upload into this slot copies it out first (swap_out_victim)
     const int32_t tv = ((const int32_t *) lo.pub.host_table->data)[v];
@@ -3168,6 +3172,7 @@ static std::atomic<uint64_t> g_swref[4];   // diag: swap copies refused by the e
 static void swap_out_victim(moe_cache * mc, size_t li, int32_t e, int32_t slot) {
     if (li >= mc->layers.size() + mc->tensors.size() || e < 0) { return; }
     layer_state & lo = csl(mc, li);
+    if (lo.w_ram_fixed) { return; }   // as evict_to_ram
     if (!copy_out_ready(mc, lo, slot, nullptr)) { g_swref[3].fetch_add(1, std::memory_order_relaxed); return; }   // blocking copies below: an upload still landing in the slot is synchronized first (bug-log 41)
     for (int k = 0; k < lo.pub.n_sl; ++k) {
         const ggml_tensor * src = lo.pub.src[k];
@@ -14709,9 +14714,11 @@ static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
     const int32_t b = pool_alloc_free(mc, li, floor);
     if (b < 0) { return false; }
     pool_set(nullptr, &ls.w_c, ls.w_ram, slot_off(&ls.w_c, ls, b), ggml_nbytes(ls.w));
-    ggml_rampool_drop_fork(ls.w, 0);
-    ggml_rampool_free_fork(ls.w, 0);
-    ls.w_ram = nullptr; ls.w_ram_buf = nullptr;
+    if (!ls.w_ram_fixed) {   // a fixed RAM place is no RAM pool element and stays the entry's
+        ggml_rampool_drop_fork(ls.w, 0);
+        ggml_rampool_free_fork(ls.w, 0);
+        ls.w_ram = nullptr; ls.w_ram_buf = nullptr;
+    }
     ls.slot_expert[b] = 0;
     ls.expert_slot[0] = b;
     set_table_entry(ls.pub, 0, b);
@@ -14779,7 +14786,7 @@ bool llama_moe_cache_dense_short_fork() {
     if (!g_cache) { return false; }
     if (g_dense_cpu_layers) { return true; }
     for (const auto & dc : g_dense_cards) { if (dc.n_cpu > 0 || dc.in < dc.l.size()) { return true; } }
-    for (const auto & ls : g_cache->tensors) { if (ls.expert_slot[0] < 0) { return true; } }   // entries: a card weight waits in the RAM pool
+    for (const auto & ls : g_cache->tensors) { if (g_cache->dense_pool && ls.expert_slot[0] < 0) { return true; } }   // entries: a card weight waits in the RAM pool (an expert model's dense weights are out for every prompt: no reason for the draft to leave)
     return false;
 }
 
@@ -15092,6 +15099,36 @@ static void layer_state_size(layer_state & ls, int64_t n_expert, int32_t ns) {
     ls.adopt_mask.assign(n_expert, 0);
 }
 
+// A weight tensor's entry of the cache (moe_cache::tensors): tensor t of layer il in pool class pcls, n blocks of B bytes that start at `blocks` in the card's buffer buf
+// (pcls -1: no block of its class, it stays in RAM). tctx holds the entry's host table. ram_fixed: its place in RAM is its own host buffer for good (an expert model's
+// spilled weight: layer_state::w_ram_fixed), else its RAM pool element. One builder for a model without experts (dense_pool_start) and one with (expert_tensors_start).
+// Returns the entry's index
+static size_t tensor_entry_add(moe_cache * mc, ggml_context * tctx, ggml_tensor * t, int il, int32_t pcls, int32_t n, size_t B, ggml_backend_buffer_t buf, uint8_t * blocks, bool ram_fixed) {
+    const size_t li = mc->layers.size() + mc->tensors.size();
+    mc->tensors.emplace_back();
+    layer_state & ls = mc->tensors.back();
+    ls.pub.il         = il;
+    ls.pub.n_sl       = 1;
+    ls.pub.src[0]     = t;
+    ls.pub.n_slots    = pcls >= 0 ? n : 0;
+    ls.pub.host_table = ggml_new_tensor_2d(tctx, GGML_TYPE_I32, 1, 1);
+    ((int32_t *) ls.pub.host_table->data)[0] = ls.pub.n_slots;
+    ls.pcls      = pcls;
+    layer_state_size(ls, 1, ls.pub.n_slots);
+    ls.w         = t;
+    ls.w_ram     = (const char *) t->data;   // the hold the RAM pool's fill took is the entry's from here on
+    ls.w_ram_buf = t->buffer;
+    ls.w_ram_fixed = ram_fixed;
+    ls.w_c.type   = GGML_TYPE_I8;   // the class's blocks as a tensor of bytes, block b at b x nb[2] (slot_off)
+    ls.w_c.buffer = buf;
+    ls.w_c.data   = pcls >= 0 ? blocks : nullptr;
+    ls.w_c.ne[0]  = (int64_t) B; ls.w_c.ne[1] = 1; ls.w_c.ne[2] = std::max<int64_t>(1, n); ls.w_c.ne[3] = 1;
+    ls.w_c.nb[0]  = 1; ls.w_c.nb[1] = ls.w_c.nb[2] = B; ls.w_c.nb[3] = B * (size_t) ls.w_c.ne[2];
+    ls.pub.c[0]   = &ls.w_c;
+    mc->tensor_w.insert(t);
+    return li;
+}
+
 static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
     const std::string section = profile_path(model);
@@ -15227,30 +15264,10 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             ggml_rampool_on_card_freed_fork(true);   // counted from here: a block whose element no graph has read goes back at its tier_up, not at the clock steps below
             for (size_t i = 0; i < tw.size(); ++i) {
                 const size_t c = (size_t) tcls_of[i];
-                const size_t li = mc->layers.size() + mc->tensors.size();
-                mc->tensors.emplace_back();
-                layer_state & ls = mc->tensors.back();
-                ls.pub.il         = tw[i].il;
-                ls.pub.n_sl       = 1;
-                ls.pub.src[0]     = tw[i].t;
-                ls.pub.n_slots    = tpc[c] >= 0 ? tcls[c].n : 0;
-                ls.pub.host_table = ggml_new_tensor_2d(tctx, GGML_TYPE_I32, 1, 1);
-                ((int32_t *) ls.pub.host_table->data)[0] = ls.pub.n_slots;
-                ls.pcls      = tpc[c];
-                layer_state_size(ls, 1, ls.pub.n_slots);
-                ls.w         = tw[i].t;
-                ls.w_ram     = (const char *) tw[i].t->data;   // the hold the RAM pool's fill took is the entry's from here on
-                ls.w_ram_buf = tw[i].t->buffer;
-                ls.w_c.type   = GGML_TYPE_I8;   // the class's blocks as a tensor of bytes, block b at b x nb[2] (slot_off)
-                ls.w_c.buffer = buf;
-                ls.w_c.data   = tpc[c] >= 0 ? base + tbase[c] : nullptr;
-                ls.w_c.ne[0]  = (int64_t) tcls[c].B; ls.w_c.ne[1] = 1; ls.w_c.ne[2] = std::max<int64_t>(1, tcls[c].n); ls.w_c.ne[3] = 1;
-                ls.w_c.nb[0]  = 1; ls.w_c.nb[1] = ls.w_c.nb[2] = tcls[c].B; ls.w_c.nb[3] = tcls[c].B * (size_t) ls.w_c.ne[2];
-                ls.pub.c[0]   = &ls.w_c;
-                mc->tensor_w.insert(tw[i].t);
+                const size_t li = tensor_entry_add(mc, tctx, tw[i].t, tw[i].il, tpc[c], tcls[c].n, tcls[c].B, buf, base + tbase[c], false);
                 if (i >= t_res) { continue; }   // no block at the start: it stays in RAM
                 GGML_ASSERT(tier_up(mc, li) && "dense-pool: a weight tensor's class has no free block at the start");
-                up_b += ggml_nbytes(ls.w);
+                up_b += ggml_nbytes(tw[i].t);
             }
             ggml_rampool_graph_fork();   // no graph runs at the start and the copies were blocking: the sent tensors' RAM blocks go back to the RAM pool now
             ggml_rampool_graph_fork();
@@ -26145,6 +26162,9 @@ void llama_moe_cache_free_fork() {
             ls.slot_expert[b] = -1;
         }
         tensors_sync(mc);
+    }
+    for (auto & ls : mc->tensors) {   // an expert model's dense weights point at their own host buffers again (their bytes never left them: w_ram_fixed)
+        if (ls.w_ram_fixed && ls.w) { ls.w->data = (void *) ls.w_ram; ls.w->buffer = ls.w_ram_buf; }
     }
     if (g_topic.on > 0) { topic_store_pending(mc); }   // the last request's map (hot maps per topic)
     exptok_save();   // --moe expids: the tokens of the last request
