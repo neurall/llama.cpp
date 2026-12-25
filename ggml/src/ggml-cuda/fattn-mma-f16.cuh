@@ -1502,9 +1502,14 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
     // Q in registers is faster, but register pressure is the biggest bottleneck.
     // The loading is done with decreasing granularity for D for better memory bandwidth.
     const half2 scale_h2 = make_half2(scale, scale);
-#pragma unroll 1   // a real loop, as upstream's loop over a list compiles: unrolled, the kernel grows by a third (7300 to 9900 instructions on sm_86) and every call pays about 4 us more
-    for (int ik = 0; ik < 4; ++ik) {   // (no initializer list: its begin() is host-only in a HIP build with -fno-cuda-host-device-constexpr)
+#ifdef GGML_USE_HIP   // no initializer list there: its begin() is host-only with -fno-cuda-host-device-constexpr
+#pragma unroll 1
+    for (int ik = 0; ik < 4; ++ik) {
         const int stride_k = warp_size >> ik;
+#else                 // upstream's loop: with the strides computed as above the compiler puts integer divisions into it (sm_86: 183 instructions a round against 102)
+#pragma unroll
+    for (int stride_k : {warp_size, warp_size/2, warp_size/4, warp_size/8}) {
+#endif // GGML_USE_HIP
         const int k0_start  = stride_k == warp_size ? 0 : DKQp/2 - (DKQp/2) % (2*stride_k);
         const int k0_stop   =                             DKQp/2 - (DKQp/2) % (1*stride_k);
         const int stride_jc = warp_size / stride_k;
@@ -2106,9 +2111,14 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
             // The values after that are for the partial results of the individual blocks.
             float2 * dstk_fixup_data = dstk_fixup + gridDim.x*(2*ncols) + blockIdx.x*(ncols*(DV/2));
 
-#pragma unroll 1   // a real loop, as upstream's loop over a list compiles: unrolled, the kernel grows by a third (7300 to 9900 instructions on sm_86) and every call pays about 4 us more
-            for (int ik = 0; ik < 4; ++ik) {   // (no initializer list: its begin() is host-only in a HIP build with -fno-cuda-host-device-constexpr)
+#ifdef GGML_USE_HIP   // no initializer list there: its begin() is host-only with -fno-cuda-host-device-constexpr
+#pragma unroll 1
+            for (int ik = 0; ik < 4; ++ik) {
                 const int stride_k = warp_size >> ik;
+#else                 // upstream's loop: with the strides computed as above the compiler puts integer divisions into it (sm_86: 183 instructions a round against 102)
+#pragma unroll
+            for (int stride_k : {warp_size, warp_size/2, warp_size/4, warp_size/8}) {
+#endif // GGML_USE_HIP
                 const int k0_start  = stride_k == warp_size ? 0 : nbatch_combine - nbatch_combine % (2*stride_k);
                 const int k0_stop   =                             nbatch_combine - nbatch_combine % (1*stride_k);
                 const int stride_jc = warp_size / stride_k;
