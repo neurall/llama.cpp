@@ -5879,6 +5879,15 @@ static bool draft_weights_out_fork(llama_context * tgt) {
     }
     return true;
 }
+// the last call of a prompt on a dense model's pipeline (llama_pipe_last_call); 0: this context has none, the caller's own plan stays
+LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t n, uint32_t end) {
+    const auto & cp = ctx->get_cparams();
+    if (!cp.pipeline_parallel || !cp.moe_cache || ctx->get_model().hparams.n_expert != 0 || g_pipe_sync_call || llama_moe_get_opt("pipe-dense-pass")) { return 0; }
+    static const bool on = [] { const char * e = llama_moe_get_opt("pipe-last-call"); return !e || atoi(e) != 0; }();   // 0: the largest pass that fits, as before
+    if (!on) { return 0; }
+    const uint32_t cap = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0);
+    return llama_pipe_last_call(n, end, 256, (int) layer_cards_fork(ctx->get_model()).size(), g_pipe_toks, g_pipe_us, cap > 0 ? std::min(llama_n_ubatch(ctx), cap) : llama_n_ubatch(ctx));
+}
 LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_t n_total, int32_t n_ubatch) {
     if (!tgt || g_pool_front_owner != tgt || n_left <= 1) { return; }
     if (!g_draft_lend_ok) {   // this draft runs during the prompt: the copies made at the start serve nothing

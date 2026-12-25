@@ -98,3 +98,11 @@ static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::ve
     }
     return best;
 }
+// The end of a prompt that is cut off as its own call, so that the server can save a checkpoint before it: one pass of the prompt's own calculated size, the cut on a multiple of
+// `align` cells (the KV's pads). The pipeline runs empty at the cut, so the tokens behind it pay the cards' waiting a second time: the end was the largest pass that fits
+// (Gemma 4 31B, 15795 tokens: 2632 of them took 1.85 s of 8.97, 1420 i/s against 1880 before the cut; 2026-12-25). n tokens end at `end` cells. 0: nothing measured
+static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t align, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit) {
+    const uint32_t p = llama_pipe_best_pass(n, cards, toks, us, fit);
+    if (p == 0 || align == 0 || end < n) { return p; }
+    return std::min(n, p + (end - p) % align);
+}

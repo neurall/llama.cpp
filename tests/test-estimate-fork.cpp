@@ -766,6 +766,15 @@ int main() {
             check("pipeline pass: a short prompt takes smaller passes, a longer one larger", p2k > 300 && p2k < 600 && llama_pipe_best_pass(100000, 2, toks, us, 4096) > 2 * p16k);
             check("pipeline pass: never past what fits, never past the prompt", llama_pipe_best_pass(15795, 2, toks, us, 992) <= 992 && llama_pipe_best_pass(40, 2, toks, us, 4096) == 40);
             check("pipeline pass: no pass is quicker among all equal cuts", [&] { for (uint32_t k = 1; k <= 400; ++k) { if (total(15795, (15795 + k - 1) / k) < total(15795, p16k) - 1e-6) { return false; } } return true; }());
+            {   // the prompt's end behind the checkpoint's cut: Gemma 4 31B, 15791 tokens before the 4-token tail, the start's probe of row 56824; the largest pass that fits was 2675
+                const std::vector<int> t2 = { 512, 2048 };
+                const std::vector<double> u2 = { 6517.0, 25012.0 };
+                auto best = [&](uint32_t n) { const uint32_t p = llama_pipe_best_pass(n, 2, t2, u2, 2675), k = (n + p - 1) / p; return (k + 1) * (6517.0 + (25012.0 - 6517.0) * ((double) p - 512.0) / 1536.0); };
+                const uint32_t q = llama_pipe_last_call(15791, 15791, 256, 2, t2, u2, 2675);
+                check("pipeline: the prompt's last call is one calculated pass with the cut on a pad of 256 cells, not the 2632 tokens that fit", q >= 600 && q < 1024 && (15791 - q) % 256 == 0);
+                check("pipeline: that end takes less time in all than the largest that fits", best(15791 - q) + best(q) < best(15791 - 2632) + best(2632));
+                check("pipeline: nothing measured: no last call; never more than the prompt", llama_pipe_last_call(15791, 15791, 256, 2, {}, {}, 2675) == 0 && llama_pipe_last_call(300, 1300, 256, 2, t2, u2, 2675) <= 300);
+            }
             check("pipeline pass: one card waits for nobody: the largest that fits; nothing measured: no pick", llama_pipe_best_pass(8192, 1, toks, us, 4096) == 4096 && llama_pipe_best_pass(8192, 2, {}, {}, 4096) == 0);
         }
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));
