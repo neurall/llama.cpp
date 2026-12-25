@@ -136,9 +136,17 @@ struct rms_norm_convert_dst {
     int64_t     stride_sample  = 0;
 };
 
+// fork: exact = IEEE divide and sqrt (-use_fast_math would use the MUFU approximations, which no CPU can repeat); else upstream's faster forms
+template <bool exact> static __device__ __forceinline__ float rms_norm_div(const float a, const float b) {
+    if constexpr (exact) { return __fdiv_rn(a, b); } else { return a / b; }
+}
+template <bool exact> static __device__ __forceinline__ float rms_norm_scale(const float sum, const int ncols, const float eps) {
+    if constexpr (exact) { return __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(__fdiv_rn(sum, (float) ncols), eps))); } else { return rsqrtf(sum / ncols + eps); }
+}
+
 // x and dst are float or nv_bfloat16, mul is float, add is float or the type of x
 // T_convert block_q8_1: also write dst as q8_1 rows in the MMVQ src1 layout, same bits as quantize_q8_1
-template <typename T, int block_size, int vpt, bool do_vec, bool do_multiply = false, bool do_add = false, bool do_scale = false, typename T_add = float, typename T_convert = void>
+template <typename T, int block_size, int vpt, bool do_vec, bool do_multiply = false, bool do_add = false, bool do_scale = false, typename T_add = float, typename T_convert = void, bool exact = true>
 static __global__ void rms_norm_f32(const T *     x,
                                     T *           dst,
                                     const int     ncols,
@@ -225,9 +233,7 @@ static __global__ void rms_norm_f32(const T *     x,
                     }
                 }
                 tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
-                // IEEE divide and sqrt (-use_fast_math would use the MUFU approximations, which no CPU can repeat)
-                const float mean  = __fdiv_rn(tmp, (float) ncols);
-                const float scale = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(mean, eps)));
+                const float scale = rms_norm_scale<exact>(tmp, ncols, eps);
 
 #pragma unroll
                 for (int k = 0; k < vpt; k++) {
@@ -280,11 +286,11 @@ static __global__ void rms_norm_f32(const T *     x,
                         float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
                         amax = warp_reduce_max<8>(amax);
 
-                        const float d = __fdiv_rn(amax, 127.0f);   // fork: the IEEE division of quantize_q8_1 (30e6fc8981): fast-math's amax*(1/127) is 1 ulp off, and these rows must be the bits the unfused quantizer writes
-                        const int8_t q0 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.x, d));
-                        const int8_t q1 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.y, d));
-                        const int8_t q2 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.z, d));
-                        const int8_t q3 = amax == 0.0f ? 0 : roundf(__fdiv_rn(v.w, d));
+                        const float d = rms_norm_div<exact>(amax, 127.0f);   // fork: the IEEE division of quantize_q8_1 (30e6fc8981): fast-math's amax*(1/127) is 1 ulp off, and these rows must be the bits the unfused quantizer writes
+                        const int8_t q0 = amax == 0.0f ? 0 : roundf(rms_norm_div<exact>(v.x, d));
+                        const int8_t q1 = amax == 0.0f ? 0 : roundf(rms_norm_div<exact>(v.y, d));
+                        const int8_t q2 = amax == 0.0f ? 0 : roundf(rms_norm_div<exact>(v.z, d));
+                        const int8_t q3 = amax == 0.0f ? 0 : roundf(rms_norm_div<exact>(v.w, d));
 
                         const int sum = warp_reduce_sum<8>((int) q0 + q1 + q2 + q3);
 
@@ -320,8 +326,7 @@ static __global__ void rms_norm_f32(const T *     x,
                 // sum up partial sums
                 tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
 
-                const float mean  = __fdiv_rn(tmp, (float) ncols);
-                const float scale = __fdiv_rn(1.0f, __fsqrt_rn(__fadd_rn(mean, eps)));
+                const float scale = rms_norm_scale<exact>(tmp, ncols, eps);
 
                 for (int col = tid; col < ncols; col += block_size) {
                     const float xi = ggml_cuda_cast<float>(xc[col]);
@@ -567,11 +572,18 @@ static void group_norm_f32_cuda(
     }
 }
 
+// fork: GGML_CUDA_NORM_EXACT=0 takes upstream's approximate divide and square root (faster, the CPU cannot repeat the bits)
+static bool rms_norm_exact_fork() {
+    static const bool exact = [] { const char * e = getenv("GGML_CUDA_NORM_EXACT"); return e == nullptr || atoi(e) != 0; }();
+    return exact;
+}
+
 #define RMS_NORM_LAUNCH(BLOCK_SIZE, VPT, VEC) \
     do { \
         const dim3 block_dims(BLOCK_SIZE, 1, 1); \
         const ggml_cuda_kernel_launch_params launch_params{ blocks_num, block_dims, block_dims.x > WARP_SIZE ? 32 * sizeof(float) : 0, stream }; \
-        ggml_cuda_kernel_launch(rms_norm_f32<T, BLOCK_SIZE, VPT, VEC, do_multiply, do_add, do_scale, T_add, T_convert>, launch_params, \
+        ggml_cuda_kernel_launch(rms_norm_exact_fork() ? rms_norm_f32<T, BLOCK_SIZE, VPT, VEC, do_multiply, do_add, do_scale, T_add, T_convert, true> \
+                                                      : rms_norm_f32<T, BLOCK_SIZE, VPT, VEC, do_multiply, do_add, do_scale, T_add, T_convert, false>, launch_params, \
             x, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps, \
             mul, mul_stride_row, mul_stride_channel, mul_stride_sample, \
             mul_ncols_packed, mul_nrows_packed, mul_nchannels_packed, mul_nsamples_packed, \
