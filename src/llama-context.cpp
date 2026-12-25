@@ -80,7 +80,9 @@ void llama_moe_set_opt(const char * key, const char * value);
 // cells up to its gate; a window layer its window and its block of queries; a recurrent layer none. The window layers of DeepSeek V4's graph beside compressed rows
 // attend in blocks too (ratio 128, --moe window-blocks), those with a top-k selection (ratio 4) read up to the gate, and without blocks a token reads its whole pass.
 // No probe: no kinds, no pick
+static ggml_type g_target_type_k = GGML_TYPE_F16;   // the target's KV type as pass_att_set saw it last (it runs at every change)
 static void pass_att_set(const llama_model & model, ggml_type type_k) {
+    g_target_type_k = type_k;
     double  llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8);   // llama-dsplit-fork.cpp (no header edit)
     int64_t llama_dsplit_att_block_fork();
     bool    llama_window_blocks_fork();
@@ -6616,6 +6618,57 @@ struct st_piece {
 };
 void     llama_kv_decode_pad_set_fork(uint32_t pad);   // llama-kv-cache.cpp (declared here, no header edit)
 uint32_t llama_kv_decode_pad_get_fork(void);
+// What one more cell costs a one-token pass of this model (us): each attention shape's probe slope (one layer, f16 or q8_0 as the cache is) times that shape's
+// layers that read every cell (a sliding window's read stays at its window, a recurrent layer reads none). known: a value, so 0 is a cost of zero.
+static double decode_cell_us(const llama_model & model, ggml_type type_k, bool & known) {
+    bool llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp (no header edit)
+    known = false;
+    double cell_us = 0.0;
+    std::vector<kvx_att_pts> pts;   // one probe per distinct attention shape, of: each layer's shape (-1: recurrent)
+    std::vector<int> of;
+    bool ok = llama_dsplit_att_kv_fork(pts, of);
+    if (pts.size() == 1) { of.assign(model.hparams.n_layer(), 0); for (uint32_t i = 0; i < model.hparams.n_layer(); ++i) { if (model.hparams.is_recr(i)) { of[i] = -1; } } }   // one shape: every attention layer of this model
+    ok = ok && of.size() == model.hparams.n_layer();
+    for (size_t s = 0; s < pts.size() && ok; ++s) {
+        const kvx_att_pts & att = pts[s];
+        ok = att.n >= 2 && att.C[att.n - 1] > att.C[0];
+        if (!ok) { break; }
+        const int ty = type_k == GGML_TYPE_Q8_0 ? 1 : 0;
+        const double per_layer = (att.dec[ty][att.n - 1] - att.dec[ty][0]) / (att.C[att.n - 1] - att.C[0]);
+        int n_full = 0;
+        for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { n_full += of[il] == (int) s && !model.hparams.is_swa(il) ? 1 : 0; }
+        cell_us += std::max(0.0, per_layer) * n_full;
+    }
+    if (!ok) { cell_us = 0.0; }
+    // --moe pad-cell-any=0 (default 1): as before, a model without that probe (MLA layout: f16 only, no q8_0 to compare) had no cell cost and the 0 was
+    // read as "unknown": the rule by rebuild share alone, which shrinks the pad when the token is slow (GLM 5.3 Flash 2026-12-25: 226.1 ms a rebuild,
+    // 282.32 ms a token, 1024 to 256). Now such a model's one-token attention read is timed at load (llama_dsplit_att_cell_us_fork) and a value of 0
+    // (no layer reads every cell) is a known cost. Below 0: no value (no card probe, no buffer, no kernel for the shape, no rising time): as before.
+    static const bool pad_cell_any = [] { const char * e = llama_moe_get_opt("pad-cell-any"); return !(e && atoi(e) == 0); }();
+    if (!(cell_us > 0.0) && pad_cell_any) {
+        double llama_dsplit_att_cell_us_fork(const llama_model & model);   // llama-dsplit-fork.cpp (no header edit)
+        const double c = llama_dsplit_att_cell_us_fork(model);
+        if (c >= 0.0) { cell_us = c; known = true; }
+    }
+    return cell_us;
+}
+// The pad of the answer's reads, decided before the first request (llama_kv_decode_pad_start_fork, llama-kvpad-fork.h). us: the times of answer tokens the
+// server's warm-up decoded one by one so far (common_warmup_decode_fork); returns how many it wants, 0 when the pad is set. --moe pad-at-start=0: in request 1
+static bool g_pad_at_start = false;
+LLAMA_API int llama_kv_pad_start_fork(const llama_context * ctx, const double * us, int n) {
+    const char * off = getenv("LLAMA_KV_DECODE_PAD"), * o = llama_moe_get_opt("pad-at-start");
+    if ((off && atoi(off) == 0) || (o && atoi(o) == 0) || ctx->get_cparams().ctx_other) { return 0; }
+    bool known = false;
+    uint32_t pad = 0;
+    const double cell_us = decode_cell_us(ctx->get_model(), g_target_type_k, known);
+    const int want = llama_kv_decode_pad_start_fork(us, n, cell_us, known, pad);
+    if (want > n) { return want; }
+    g_pad_at_start = true;
+    llama_kv_decode_pad_set_fork(pad);
+    LLAMA_LOG_WARN("%s: answer passes read the cells in use rounded up to %u (%d tokens timed: the first with its graph %.1f ms, the last %.2f ms; a cell %.3f us%s)\n",
+            __func__, pad, n, n > 0 ? us[0] / 1e3 : 0.0, n > 0 ? us[n - 1] / 1e3 : 0.0, cell_us, known || cell_us > 0.0 ? "" : ", no value");
+    return 0;
+}
 static int64_t g_lm_sync_us[3] = {};   // layer-major: of marks 1-2, the time the dsplit synchronizes waited for the previous graph (the GPU's work, not host overhead)
 static int64_t g_lm_prep_us[3] = {}, g_lm_ub_n[3] = {}, g_lm_step_us[3][7] = {}, g_lm_bld_us[3] = {};   // + build_graph, alloc_graph, allocs (all phases)   // layer-major: process_ubatch time before the compute, and graphs, per half (said at the call's head)
 static int64_t g_st_m[8] = {0}, g_st_ms[8] = {0};   // dev: marks inside process_ubatch (entry, after apply+tail, graph decided, reuse/build done, inputs set, freeze/verify done)
@@ -7198,15 +7251,12 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
     // weighed against 4 steady ones (passes at least 8 behind any rebuild, running mean) once 32 passes followed it. Decided once per process: the first
     // passes of a request are slow anyway (the cache refills, the thread search alternates), a later sample would only move the pad and build again.
     static const bool decode_pad_on = !getenv("LLAMA_KV_DECODE_PAD") || atoi(getenv("LLAMA_KV_DECODE_PAD")) != 0;   // =0: every pass rounds up to 256 (the A/B switch)
-    // --moe pad-samples=0 (default 1): the sampling and the layer count as they were. The window after a rebuild was timed from the end of the one-token
-    // pass before it, whenever that was. The graph is built again at the first answer token of a request, so the first window held the prompt passes or the
-    // pause between two requests, and the one decision of the process was taken from it. Gemma 4 31B on two RTX 3090, a prompt of 12k tokens (2026-12-24):
-    // "building a decode graph again costs 28139.2 ms against 29.39 ms a token, a cell 0.000 us", where LLAMA_GRAPH_WHY=1 gave 2.0 to 4.3 ms a rebuild. Now
-    // llama_kv_pad_sampler_fork (llama-kvpad-fork.h) sees every pass of the target and times a token only between two consecutive one-token passes of one
-    // request: a request's start is the server's slot launch (llama_cut_request_fork), a prompt call's pass is g_decode_pass. The decision is taken at the
-    // first valid window, once per process as before. The cell's cost counted the recurrent layers, which read no cells (Qwen3.8 27B: 48 of its 64 layers).
-    static const bool pad_samples = [] { const char * e = llama_moe_get_opt("pad-samples"); return !(e && atoi(e) == 0); }();
-    if (decode_pad_on && pad_samples && !cparams.ctx_other) {
+    // Only where no start decided it (llama_kv_pad_start_fork: a tool without the server's warm-up, or --moe pad-at-start=0). llama_kv_pad_sampler_fork
+    // (llama-kvpad-fork.h) sees every pass of the target and times a token only between two consecutive one-token passes of one request: a request's start is
+    // the server's slot launch (llama_cut_request_fork), a prompt call's pass is g_decode_pass. Timed from the last one-token pass whenever that was, the first
+    // window held the prompt or the pause between two requests: "building a decode graph again costs 28139.2 ms against 29.39 ms a token" for a rebuild of
+    // 2.0 to 4.3 ms (Gemma 4 31B on two RTX 3090, 2026-12-24). The decision is taken at the first valid window, once per process.
+    if (decode_pad_on && !g_pad_at_start && !cparams.ctx_other) {
         static llama_kv_pad_sampler_fork smp;
         static uint32_t req_seen = 0;
         const uint32_t req = g_req_seq_fork.load();
@@ -7214,100 +7264,13 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
         req_seen = req;
         double reb_us = 0.0, tok_us = 0.0;
         if (smp.pass(ubatch.n_tokens, ggml_time_us(), graph_rebuilt, other, reb_us, tok_us)) {
-            // what one more cell costs a one-token pass: each attention shape's probe slope (one layer, f16 or q8_0 as the cache is) times that shape's layers
-            // that read every cell (a sliding window's read stays at its window, a recurrent layer reads none). 0 without a probe: the rule by rebuild share alone.
-            bool llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp (no header edit)
-            double cell_us = 0.0;
-            std::vector<kvx_att_pts> pts;   // one probe per distinct attention shape, of: each layer's shape (-1: recurrent)
-            std::vector<int> of;
-            bool ok = llama_dsplit_att_kv_fork(pts, of);
-            if (pts.size() == 1) { of.assign(model.hparams.n_layer(), 0); for (uint32_t i = 0; i < model.hparams.n_layer(); ++i) { if (model.hparams.is_recr(i)) { of[i] = -1; } } }   // one shape: every attention layer of this model
-            ok = ok && of.size() == model.hparams.n_layer();
-            for (size_t s = 0; s < pts.size() && ok; ++s) {
-                const kvx_att_pts & att = pts[s];
-                ok = att.n >= 2 && att.C[att.n - 1] > att.C[0];
-                if (!ok) { break; }
-                const int ty = kv_type_k == GGML_TYPE_Q8_0 ? 1 : 0;
-                const double per_layer = (att.dec[ty][att.n - 1] - att.dec[ty][0]) / (att.C[att.n - 1] - att.C[0]);
-                int n_full = 0;
-                for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { n_full += of[il] == (int) s && !model.hparams.is_swa(il) ? 1 : 0; }
-                cell_us += std::max(0.0, per_layer) * n_full;
-            }
-            if (!ok) { cell_us = 0.0; }
-            // --moe pad-cell-any=0 (default 1): as before, a model without that probe (MLA layout: f16 only, no q8_0 to compare) had no cell cost and the 0 was
-            // read as "unknown": the rule by rebuild share alone, which shrinks the pad when the token is slow (GLM 5.3 Flash 2026-12-25: 226.1 ms a rebuild,
-            // 282.32 ms a token, 1024 to 256). Now such a model's one-token attention read is timed at load (llama_dsplit_att_cell_us_fork) and a value of 0
-            // (no layer reads every cell) is a known cost. Below 0: no value (no card probe, no buffer, no kernel for the shape, no rising time): as before.
-            static const bool pad_cell_any = [] { const char * e = llama_moe_get_opt("pad-cell-any"); return !(e && atoi(e) == 0); }();
             bool cell_known = false;
-            if (!(cell_us > 0.0) && pad_cell_any) {
-                double llama_dsplit_att_cell_us_fork(const llama_model & model);   // llama-dsplit-fork.cpp (no header edit)
-                const double c = llama_dsplit_att_cell_us_fork(model);
-                if (c >= 0.0) { cell_us = c; cell_known = true; }
-            }
+            const double cell_us = decode_cell_us(model, kv_type_k, cell_known);
             const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us, cell_known);
             LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us%s: decode passes read the cells in use rounded up to %u%s\n",
-                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad_cell_any && !cell_known && !(cell_us > 0.0) ? " (no value)" : "", pad, pad == was ? "" : " (1024 until now)");
+                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, !cell_known && !(cell_us > 0.0) ? " (no value)" : "", pad, pad == was ? "" : " (1024 until now)");
             if (pad != was) { llama_kv_decode_pad_set_fork(pad); }
         }
-    }
-    if (decode_pad_on && !pad_samples && ubatch.n_tokens == 1 && !cparams.ctx_other) {
-        static double tok_us = 0.0, win_us = 0.0;
-        static int    n_since = 1 << 30;   // passes since the last rebuild
-        static bool   win_open = false, decided = false;
-        // a token = the time between the ends of two passes: this call's own start-to-return is only its launches when the backend runs async (stock path, Qwen3.6 2026-11-25:
-        // "0.11 ms a token" against a real 29 ms, so 1024 kept and every token read up to 1000 empty cells; the cache path syncs per token and read 24.65 ms)
-        static int64_t prev_end = 0;
-        const int64_t now = ggml_time_us();
-        const double t_call = prev_end > 0 ? (double) (now - prev_end) : (double) (now - g_st_m[0]);
-        prev_end = now;
-        if (graph_rebuilt) { n_since = 0; win_us = 0.0; win_open = !decided; }
-        if (n_since < 4) {
-            win_us += t_call;
-        } else if (n_since >= 8) {
-            tok_us = tok_us > 0.0 ? 0.9 * tok_us + 0.1 * t_call : t_call;
-        }
-        if (win_open && n_since == 32) {
-            win_open = false;
-            decided  = true;
-            const double   reb_us = std::max(0.0, win_us - 4.0 * tok_us);
-            // what one more cell costs a one-token pass: the attention probe's slope (one layer, f16 or q8_0 as the cache is) times the attention layers that read
-            // every cell (a sliding window's read stays at its window). 0 without a probe: the rule by rebuild share alone.
-            bool llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp (no header edit)
-            double cell_us = 0.0;
-            std::vector<kvx_att_pts> pts;   // one probe per distinct attention shape (heads and head sizes), of: each layer's shape
-            std::vector<int> of;
-            bool ok = llama_dsplit_att_kv_fork(pts, of);
-            if (pts.size() == 1) { of.assign(model.hparams.n_layer(), 0); for (uint32_t i = 0; i < model.hparams.n_layer(); ++i) { if (model.hparams.is_recr(i)) { of[i] = -1; } } }   // one shape: every attention layer of this model, as when one probed layer stood for all
-            ok = ok && of.size() == model.hparams.n_layer();
-            for (size_t s = 0; s < pts.size() && ok; ++s) {
-                const kvx_att_pts & att = pts[s];
-                ok = att.n >= 2 && att.C[att.n - 1] > att.C[0];
-                if (!ok) { break; }
-                const int ty = kv_type_k == GGML_TYPE_Q8_0 ? 1 : 0;
-                const double per_layer = (att.dec[ty][att.n - 1] - att.dec[ty][0]) / (att.C[att.n - 1] - att.C[0]);
-                int n_full = 0;   // the layers of this shape that are no sliding window; a recurrent layer (no shape) is counted with the first shape, as it was before the shapes
-                for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { n_full += !model.hparams.is_swa(il) && (of[il] == (int) s || (of[il] < 0 && s == 0)) ? 1 : 0; }
-                cell_us += std::max(0.0, per_layer) * n_full;
-            }
-            if (!ok) { cell_us = 0.0; }
-            // --moe pad-cell-any=0 (default 1): as before, a model without that probe (MLA layout: f16 only, no q8_0 to compare) had no cell cost and the 0 was
-            // read as "unknown": the rule by rebuild share alone, which shrinks the pad when the token is slow (GLM 5.3 Flash 2026-12-25: 226.1 ms a rebuild,
-            // 282.32 ms a token, 1024 to 256). Now such a model's one-token attention read is timed at load (llama_dsplit_att_cell_us_fork) and a value of 0
-            // (no layer reads every cell) is a known cost. Below 0: no value (no card probe, no buffer, no kernel for the shape, no rising time): as before.
-            static const bool pad_cell_any = [] { const char * e = llama_moe_get_opt("pad-cell-any"); return !(e && atoi(e) == 0); }();
-            bool cell_known = false;
-            if (!(cell_us > 0.0) && pad_cell_any) {
-                double llama_dsplit_att_cell_us_fork(const llama_model & model);   // llama-dsplit-fork.cpp (no header edit)
-                const double c = llama_dsplit_att_cell_us_fork(model);
-                if (c >= 0.0) { cell_us = c; cell_known = true; }
-            }
-            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us, cell_known);
-            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us%s: decode passes read the cells in use rounded up to %u%s\n",
-                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad_cell_any && !cell_known && !(cell_us > 0.0) ? " (no value)" : "", pad, pad == was ? "" : " (1024 until now)");
-            if (pad != was) { llama_kv_decode_pad_set_fork(pad); }
-        }
-        if (n_since < (1 << 30)) { n_since++; }
     }
     if (want_key) {
         dynkey_fetch(sched.get(), res->get_gf());

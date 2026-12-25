@@ -470,6 +470,36 @@ int main() {
         CHECK(kvz_answer_cells(14592, 15360, lend + rings + 15360 * row + 1, lend, rings, row) == 15360);
         CHECK(kvz_answer_cells(14592, 0, floor, lend, rings, row) == 14592);                               // a prompt call has no wide count
     }
+    {   // the pad decided at the start (measured: a rebuild, a token, a cell; ms, ms, us)
+        struct { const char * model; double reb, tok, cell; bool known; int tokens; uint32_t pad; } m[] = {
+            { "Gemma 4 31B, two cards",            6.1,  28.52, 0.093, false,  5, 1024 },   // the pick went to 256 in the middle of request 1 for 0.1% of a token
+            { "Qwen3.8 27B, two cards",            7.8,  22.42, 0.074, false,  5, 1024 },
+            { "Muse Glimmer 1.5 30B",             23.3,  15.06, 0.0,   true,   5, 1024 },
+            { "MiMo-V2.6 Flash",                  20.0,  20.80, 0.029, false,  5, 1024 },
+            { "DeepSeek V4 Flash",                85.4,  34.88, 0.0,   true,   5, 1024 },
+            { "GLM 5.3 Flash on an 8 GB card",   226.1, 282.32, 0.5,   true,   5, 1024 },
+            { "GLM 5.3 Flash, two cards",        733.2,  32.90, 0.098, true,  16, 2048 },   // a rebuild as long as 22 tokens: every 2048 tokens
+            { "OLMoE on one card",                 4.3,   2.25, 0.17,  false, 16,  256 },
+            { "no cost of a cell known",           6.1,  28.52, 0.0,   false,  0, 1024 },
+        };
+        uint32_t rnd = 12345;
+        for (const auto & c : m) {
+            for (int start = 0; start < 200; ++start) {   // 200 starts, each token up to 8% off: one pick for a model
+                std::vector<double> us;
+                uint32_t pad = 0;
+                int want = llama_kv_decode_pad_start_fork(us.data(), 0, c.cell, c.known, pad);
+                while (want > (int) us.size()) {
+                    while ((int) us.size() < want) {
+                        rnd = rnd * 1664525u + 1013904223u;
+                        const double off = 1.0 + ((double) (rnd >> 16) / 65536.0 - 0.5) * 0.16, reb = us.empty() ? 0.7 : us.size() == 1 ? 0.3 : 0.0;
+                        us.push_back((c.tok * off + c.reb * reb) * 1000.0);
+                    }
+                    want = llama_kv_decode_pad_start_fork(us.data(), (int) us.size(), c.cell, c.known, pad);
+                }
+                if ((int) us.size() != c.tokens || pad != c.pad) { fprintf(stderr, "%s: %d tokens, pad %u, expected %d and %u\n", c.model, (int) us.size(), pad, c.tokens, c.pad); return 1; }
+            }
+        }
+    }
     printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
     return 0;
 }

@@ -4969,6 +4969,27 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     llama_synchronize(lctx);
     llama_perf_context_reset(lctx);
     LOG_INF("%s: warmed the decode graphs of 1..%d and %d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), rounds.back(), done, (ggml_time_us() - t0) / 1e6);
+    {   // the pad of the answer's reads (llama-kvpad-fork.h), decided here and kept: single tokens behind a pass of another size, so the first builds its graph again
+        LLAMA_API int llama_kv_pad_start_fork(const llama_context * ctx, const double * us, int n);   // llama-context.cpp (no header edit)
+        const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(vocab));
+        std::vector<double> us;
+        const auto run = [&](int n) {
+            std::vector<llama_token> tmp;
+            for (int i = 0; i < n; ++i) { tmp.push_back((llama_token) ((us.size() * 2 + i + 1) * 7919u % n_vocab)); }   // tokens that differ: experts change with them as in an answer
+            common_batch batch = common_batch_get_one(lctx, tmp);
+            std::vector<float> zeros;
+            common_batch_set_zero_state(batch, model, zeros);
+            const int64_t t = ggml_time_us();
+            const bool ok = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+            llama_synchronize(lctx);
+            return ok ? (double) (ggml_time_us() - t) : -1.0;
+        };
+        int want = llama_kv_pad_start_fork(lctx, nullptr, 0);
+        for (bool ok = want > 0 && run(2) > 0.0; ok && want > (int) us.size(); want = llama_kv_pad_start_fork(lctx, us.data(), (int) us.size())) {
+            while (ok && (int) us.size() < want) { const double t = run(1); ok = t > 0.0; if (ok) { us.push_back(t); } }
+        }
+        llama_memory_clear(llama_get_memory(lctx), true);
+    }
     {   // a dense model's pipeline: one pass of the real graph timed at up to three lengths, each twice (the first builds its graph), for the calculated pass sizes
         LLAMA_API int  llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap);   // llama-context.cpp (no header edit)
         LLAMA_API void llama_pipe_probe_end_fork(const int * lens, const double * us, int n);

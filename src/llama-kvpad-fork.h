@@ -47,6 +47,27 @@ static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuil
     return (uint64_t) m * 4 <= cur ? m : cur;
 }
 
+// The pad decided at the start, before the first request, and kept as long as the process runs. The rule above ran in the middle of request 1 (32 tokens behind its
+// first rebuild), so that request read one width and every later one another, and a prompt asked twice got two texts (Gemma 4 31B, 2026-12-25: 1024, then 256).
+// us: the times of answer tokens decoded one by one, the first of them building its graph again. Returns how many tokens it wants timed before it can say, 0
+// when `pad` holds the answer: the pad of the least cost by llama_kv_decode_pad_cost_fork when that saves more than half a percent of a token against 1024,
+// else 1024. A smaller gain lies inside the noise of a few tokens: the pick would flip from start to start, and the texts with it. Five tokens tell most
+// models (a rebuild of 6 ms against 28 ms a token cannot matter once in 1024 tokens); the others get 16, the steady ones behind the first eight.
+static inline int llama_kv_decode_pad_start_fork(const double * us, int n, double cell_us, bool cell_known, uint32_t & pad) {
+    pad = 1024;
+    if (!(cell_us > 0.0) && !cell_known) { return 0; }   // what a cell costs is not known: nothing to weigh
+    if (n < 5) { return 5; }
+    std::vector<double> steady(us + (n < 16 ? 4 : 8), us + (n < 16 ? 5 : 16));
+    std::sort(steady.begin(), steady.end());
+    const double token = steady[steady.size() / 2], rebuild = std::max(0.0, us[0] + us[1] + us[2] + us[3] - 4.0 * token);
+    const auto   cost  = [&](uint32_t p) { return rebuild / p + cell_us * (p - 256) / 2.0; };
+    const uint32_t best = llama_kv_decode_pad_cost_fork(rebuild, token, cell_us, true);
+    if (cost(1024) - cost(best) <= 0.005 * token) { return 0; }
+    if (n < 16) { return 16; }
+    pad = best;
+    return 0;
+}
+
 // The two measured numbers of that rule, from the passes of the target context in the order they end. A token's time is the time between the ends of two
 // consecutive one-token passes of one request with nothing else between them. The first one-token pass after anything else (a pass of more tokens, a new
 // request, the idle time before it) has no time: its sample is dropped, and a rebuild at it opens no window, because the time since the one-token pass
