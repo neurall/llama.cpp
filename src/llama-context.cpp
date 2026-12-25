@@ -8302,6 +8302,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // log lines, 10-20 ms a call against 7 ms for a token (Qwen4 16k, two cards, n-gram drafts, 2026-12-12: 85 against 136 o/s)
         return !prefill_cpu && n_tokens_all > 1 && (n_out <= 1 || (out_prompt && pass_call && !cparams.embeddings)) && !cparams.ctx_other;
     }(), nested);
+    // fork: an expert model's dense weights that came to the card for the answer leave before the prompt is planned (the planner sees the pool the passes get)
+    bool llama_moe_cache_tensors_leave_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
+    if (cparams.moe_cache && memory && !nested && llama_moe_cache_tensors_leave_fork(sched.get())) { gf_res_prev_active = nullptr; }   // its weights moved
     if (cparams.moe_cache && memory) { llama_moe_cache_pp_decide_fork(n_tokens_all, n_ubatch_lim); }
     if (!nested) { g_decode_n_tokens = n_tokens_all; }
     // fork: the dense split sizes its ranges against the one-card limit (no card gets more than it, ds_plan); a pass of a call sized pass by pass

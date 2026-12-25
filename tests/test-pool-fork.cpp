@@ -453,7 +453,7 @@ static void tensor_grid_run(std::mt19937_64 & rng, long steps, bool give, std::s
     auto home = [&] {   // cls_home: the expert classes go home, the tensors keep their blocks and take their bytes again
         for (int pass = 0; pass < 2; ++pass) { for (size_t i = 0; i < n_exp; ++i) { poolx_home_pass(p.ps[i], pass, [](int32_t, int32_t) {}); } }
         for (size_t i = n_exp; i < p.segs.size(); ++i) {
-            for (int32_t b = 0; b < gn((int32_t) i); ++b) { if (p.ps[i].owner[b] >= 0) { poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, [](int32_t, int32_t) {}); n_kept++; } }
+            for (int32_t b = 0; b < gn((int32_t) i); ++b) { if (p.ps[i].owner[b] != -4) { poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, [](int32_t, int32_t) {}); n_kept += p.ps[i].owner[b] >= 0; } }   // as cls_home: a claimed block no tensor took keeps its bytes too
         }
     };
     int32_t li = 0;
@@ -516,6 +516,7 @@ static void tensor_grid_run(std::mt19937_64 & rng, long steps, bool give, std::s
             if (p.ps[i].owner[b] != -4) { continue; }
             if (!poolx_over(p.segs, gn, (int32_t) i, b, [&](int32_t q, int32_t x) { const int32_t o = p.ps[q].owner[x]; return o != -2 && o != -3; })) { continue; }
             poolx_take_bytes(p.segs, p.ps, (int32_t) i, b, evict);
+            if (rng() % 4 == 0) { p.ps[i].owner[b] = -1; p.ps[i].free.push_back(b); continue; }   // claimed (cls_claim), and no tensor took it (tier_up found the block in front of its floor)
             p.ps[i].owner[b] = T_TENSOR;
             n_up++;
         } else if (op == 11) {   // the end of a prompt call
@@ -523,13 +524,9 @@ static void tensor_grid_run(std::mt19937_64 & rng, long steps, bool give, std::s
         } else {   // a prompt starts: every tensor leaves; behind a call's end (the classes at home) no home block may stay another class's
             const bool at_home = rng() % 2;
             if (at_home) { home(); }
-            for (size_t i = n_exp; i < p.segs.size(); ++i) {
-                for (int32_t b = 0; b < gn((int32_t) i); ++b) {
-                    if (p.ps[i].owner[b] < 0) { continue; }
-                    p.ps[i].owner[b] = -4;
-                    if (give) { poolx_give_bytes(p.segs, p.ps, (int32_t) i, b); }
-                    n_left++;
-                }
+            for (size_t i = n_exp; i < p.segs.size(); ++i) {   // as llama_moe_cache_tensors_leave_fork: the class's way home (it has none), then every block's bytes
+                poolx_home_pass(p.ps[i], 0, [&](int32_t, int32_t) { n_left++; });
+                for (int32_t b = 0; give && b < gn((int32_t) i); ++b) { poolx_give_bytes(p.segs, p.ps, (int32_t) i, b); }
             }
             for (size_t i = 0; i < n_exp && at_home && e.empty(); ++i) {
                 for (int32_t b = p.ps[i].home_lo; b < p.ps[i].home_hi && e.empty(); ++b) { if (p.ps[i].owner[b] == -4) { e = fmt("every tensor left, but home block %d of class %zu is still another class's", (int) b, i); } }
