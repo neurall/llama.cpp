@@ -24441,7 +24441,8 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     double miss[NC];
     (void) ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait);   // the estimates alone
     const ppx_costs costs = { extra, up_us, c_us, CS_ENTRY_COST * c_us, wait };
-    { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); ppx_run_miss(g_cs_runs, n, cap, cs_pick_cand, us, NC, miss, c_us > 0.0 ? &costs : nullptr); }
+    static const bool carry = [] { const char * e = moe_opt("untried-miss"); return !e || atoi(e) != 0; }();   // --moe untried-miss=0: an untried pass count keeps its bare estimate, as before
+    { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); ppx_run_miss(g_cs_runs, n, cap, cs_pick_cand, us, NC, miss, c_us > 0.0 ? &costs : nullptr, carry); }
     const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait, miss);
     if (b < 0 || !cs_apply(mc, cs_pick_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
         std::string why;

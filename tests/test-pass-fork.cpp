@@ -789,6 +789,22 @@ static void test_run_miss() {
     }
     ppx_run_miss(seen, 6400, cap, chunks, us, 5, miss, &costs);
     if (bo[0] != 1 || bo[1] != 3 || miss[3] != 1.0) { printf("test_run_miss: other size: picks %d %d, far miss %.2f\n", bo[0], bo[1], miss[3]); n_failed++; }
+    {   // GLM 5.3 on 8 GB, 11457 tokens (2026-12-25, rows 56424, 56425): 2 passes took 17.1 s, the untried 3 passes (they take 23.1 s) must not win by a bare estimate
+        const uint32_t gc[4] = { 4672, 8096, 9056, 9344 };
+        const int gk[4] = { 1, 2, 3, 4 }, ge[4] = { 0, 1, 2, 3 };
+        const double gw[4] = { 0.14, 0.07, 0.0, 0.0 };
+        const ppx_costs gcost = { ge, 4043e3, 803, 80, gw };
+        std::vector<ppx_run> gr;
+        ppx_run_add(gr, { 11457, 2, 2, 17.1e6 });
+        int g[3];
+        for (int k = 0; k < 3; ++k) {
+            if (k == 2) { ppx_run_add(gr, { 11457, 2, 2, 9.0e6 }); }   // it ran faster than its estimate: nothing is made cheaper by that
+            (void) ppx_pick_chunks(11457, gc, ge, 4, 4043e3, 803, 80, us, nullptr, gw);
+            ppx_run_miss(gr, 11457, gc, gk, us, 4, miss, &gcost, k > 0);
+            g[k] = ppx_pick_chunks(11457, gc, ge, 4, 4043e3, 803, 80, us, nullptr, gw, miss);
+        }
+        if (g[0] != 0 || g[1] == 0 || miss[0] != 1.0) { printf("test_run_miss: untried pass count: picks %d %d, miss %.2f\n", g[0], g[1], miss[0]); n_failed++; }
+    }
     ppx_run_miss(runs, 6000, cap, chunks, us, 5, miss);   // another size: the estimates alone
     if (b2 != 1 || b3 != 3 || !other || b4 != 1 || runs.size() != 2 || miss[1] != 1.0) {
         printf("test_run_miss: picks %d %d %d, runs %zu, miss %.2f\n", b2, b3, b4, runs.size(), miss[1]);

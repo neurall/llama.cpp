@@ -241,7 +241,7 @@ static inline void ppx_run_add(std::vector<ppx_run> & runs, const ppx_run & r) {
     runs.push_back(r);
 }
 static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, const uint32_t * cap, const int * chunks, const double * est, int n_cand, double * miss,
-                                const ppx_costs * c = nullptr) {
+                                const ppx_costs * c = nullptr, bool carry = false) {
     const auto own = [&](int i, const ppx_run & r) {   // this candidate's run at this size
         return cap[i] > 0 && est[i] > 0.0 && r.n > 0 && ppx_run_near(r.n, n) && r.chunks == chunks[i] && r.passes == (n + cap[i] - 1) / cap[i];
     };
@@ -266,6 +266,12 @@ static inline void ppx_run_miss(const std::vector<ppx_run> & runs, uint32_t n, c
             }
         }
     }
+    // carry: a pass count that never ran is priced at least as wrong as the best known of those that did. GLM 5.3 on 8 GB, 11457 tokens, 2026-12-25: 2 passes ran at
+    // x1.50 of their estimate (16.1 s), the untried 3 passes kept their bare 13.4 s, were picked and took 23.1 s
+    if (!carry) { return; }
+    double least = 0.0;
+    for (int i = 0; i < n_cand; ++i) { if (miss[i] != 1.0 && (least == 0.0 || miss[i] < least)) { least = miss[i]; } }
+    for (int i = 0; i < n_cand; ++i) { if (miss[i] == 1.0 && cap[i] > 0 && est[i] > 0.0) { miss[i] = std::max(1.0, least); } }
 }
 
 // The chunk count of a stream call: candidate i (listed by rising chunk count) leaves passes of at most cap[i] tokens (0: it cannot run) and costs extra[i] entries
