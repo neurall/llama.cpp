@@ -576,6 +576,7 @@ struct moe_cache {
         size_t                hsize = 0, hused = 0, host_cells = 0;
     };
     std::atomic<bool> kv_gave_back{false};   // kv-tail: blocks came back from the KV (a new, shorter request): the next step refills them with the hottest missing experts
+    size_t kv_call = 0;                 // kv-tail: the tokens of the call the zone was planned for last (kv_tail_plan)
     std::atomic<bool> starved{false};   // kv-tail: the KV holds every expert block of the cards that have a record: no expert can be cached, the per-step cache logic is off
     std::vector<alias_pool> alias;   // block pool: the lifetime count of the busiest expert of ANY layer, the common scale of scores compared across layers
     bool pf_count_on      = false;   // prompt hit counters on the cards (see pf-count)
@@ -7691,6 +7692,7 @@ static void kv_blocks_apply(moe_cache * mc, moe_cache::alias_pool & ap, size_t l
 // the zone templates of the header so they find it for this pool type
 static size_t kvz_fixed_at(const moe_cache::alias_pool & ap, size_t h);
 #include "llama-kvzone-fork.h"
+#include "llama-kvpad-fork.h"   // the cells an answer call reads
 static size_t kvz_fixed_at(const moe_cache::alias_pool & ap, size_t h) {
     size_t F = 0;
     for (const auto & r : ap.kvt) { if (r.fixed) { F += kvz_ring_bytes(h, r.cells_max, r.row); } }
@@ -8096,8 +8098,15 @@ static bool kv_layout(moe_cache * mc, moe_cache::alias_pool & ap, size_t h, size
 // The lend in front of it is the most a graph of this size needed before (moe_alias remembers it), so a known size never moves the zone after its graph is built.
 static size_t cache_free_bytes(moe_cache * mc, const moe_cache::alias_pool & ap);   // below: the free blocks' bytes of a card's cache
 uint32_t llama_kv_decode_pad_get_fork(void);   // llama-kv-cache.cpp: the pad of a one-token pass (declared here, no header edit)
+bool     llama_kv_whole_pads_fork(void);
 static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, bool allow_shrink, int32_t n_tokens, bool dry) {
     bool any = false;
+    // an answer call: by its tokens, the rule its graph reads by (llama_kv_cache_context::get_n_kv), also when only the graph's lend is laid out (plan_extra 0).
+    // The size limit of the cache's own path stood here: it is 0 for a dense model, whose answers never got the rows of their pad
+    if (plan_extra > 0) { mc->kv_call = plan_extra; }
+    const bool whole  = llama_kv_whole_pads_fork();
+    const bool answer = whole ? llama_kv_decode_sized_fork((uint32_t) std::min<size_t>(mc->kv_call, UINT32_MAX))
+                              : plan_extra >= 1 && (int64_t) plan_extra <= llama_moe_cache_max_batch_fork();
     for (auto & ap : mc->alias) {
         if (ap.kvt.empty() || ap.kv_row == 0) { continue; }
         size_t eff = 0, cells = 0, cells_max = 0, pad_g = 1;   // cells_max: the most cells of any growing record (a compressed cache's fewer rows never cap the others)
@@ -8114,7 +8123,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
             size_t e = std::max(c, plan);
             // every decode-size call, not only a one-token one: a draft's verify call (2+ rows) planned without the decode pad and shrank the zone the draft's own
             // one-token step had just grown: 830 moves of the zone in a 1024-token answer against 10 without a draft (W10 Qwen4 + MTP, 2026-12-06)
-            if (plan_extra >= 1 && (int64_t) plan_extra <= llama_moe_cache_max_batch_fork()) { wide = std::max(wide, kvz_read_cells(e, std::max<size_t>(r.pad, llama_kv_decode_pad_get_fork()))); }
+            if (answer) { wide = std::max(wide, kvz_read_cells(e, std::max<size_t>(r.pad, llama_kv_decode_pad_get_fork()))); }
             e = kvz_read_cells(e, r.pad);
             eff = std::max(eff, e);
             cells = std::max(cells, c);
@@ -8157,6 +8166,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         // the experts' floor is a hard limit (behind floor_end each size class keeps one layer's experts, past tail_end nothing is the KV's). When the cells this call
         // needs do not fit behind the lend, the lend shrinks (the call's passes get smaller: pp_cap_to_pool sees the zone), never below what a decode graph borrows.
         const size_t fe = poolx_floor(ap);
+        if (whole) { eff = kvz_answer_cells(eff, std::min(wide, cells_max), fe, lend_min, F_call, ap.kv_row); }
         if (fe <= lr + F_call + eff * ap.kv_row) {
             const size_t floor_l = kv_lend_round(ap, ap.dec_need);   // what a decode graph borrows (measured), on its block edge
             const size_t zone_b  = F_call + eff * ap.kv_row;
@@ -8168,7 +8178,7 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
         // a decode graph keeps its cells for a whole decode pad of tokens when the zone backs them (otherwise it is built again every 256 tokens, 62 ms on
         // Qwen3.8): as many of those rows as fit in front of the experts' floor; the next call that is not a one-token call plans without them
         // Only where the zone keeps its start: rows that would move it (a copy of every row in use) cost more than the rebuilds they save.
-        if (wide > eff) {
+        if (!whole && wide > eff) {
             const size_t hw = std::max(h, std::min({ wide, cells_max, hard }));
             const size_t l_r = kv_lend_round(ap, lr), lm_r = std::min(l_r, kv_lend_round(ap, lend_min)), bm = std::max<size_t>(1, kv_bmax(ap));   // as kv_layout rounds them
             if (hw > h && kv_gap_place(ap, bm, lm_r, l_r, F_call + hw * ap.kv_row) == kv_gap_place(ap, bm, lm_r, l_r, F_call + h * ap.kv_row)) { h = hw; }

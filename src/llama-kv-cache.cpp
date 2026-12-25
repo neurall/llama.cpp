@@ -49,6 +49,8 @@ uint64_t llama_moe_cache_kv_backed_of_fork(const void * owner);   // fork: the s
 static std::atomic<uint32_t> g_kv_decode_pad_fork { [] { const char * e = getenv("LLAMA_KV_DECODE_PAD"); return e && atoi(e) == 0 ? 256u : 1024u; }() };
 void     llama_kv_decode_pad_set_fork(uint32_t pad) { g_kv_decode_pad_fork.store(pad); }
 uint32_t llama_kv_decode_pad_get_fork(void) { return g_kv_decode_pad_fork.load(std::memory_order_relaxed); }
+// --moe kv-whole-pads=0 (default 1): an answer call's zone and its read follow the zone's history, as before 2026-12-25 (kvz_answer_cells, llama-kvzone-fork.h)
+bool llama_kv_whole_pads_fork(void) { static const bool on = [] { const char * e = llama_moe_get_opt("kv-whole-pads"); return !e || atoi(e) != 0; }(); return on; }
 GGML_FORK_API void ggml_backend_sched_inputs_settle_fork(ggml_backend_sched_t sched);   // ggml-backend.cpp (bug-log 29)
 
 // fork: the token-major record's row (kv-token-major, fork/docs/kv-grow.md): K and V of each layer of the record, in layer order, each at a multiple of the
@@ -4098,11 +4100,16 @@ const llama_ubatch & llama_kv_cache_context::get_ubatch() const {
 uint32_t llama_kv_cache_context::get_n_kv() const {
     // fork: a one-token pass reads further cells while the cache backs them, so its graph lasts for more tokens (llama-kvpad-fork.h). Worked out at every
     // use, not kept from apply(): the pass's lend may move the zone before its graph is built, and the graph must read what the zone backs then.
-    // (a decode-sized call: one token, or the few of a draft window's verify call, llama_kv_decode_sized_fork)
-    if (i_cur >= ubatches.size() || !llama_kv_decode_sized_fork(ubatches[i_cur].n_tokens)) { return n_kv; }
+    // (a decode-sized call: one token, or the few of a draft window's verify call, llama_kv_decode_sized_fork). The call's tokens decide, as they do for the
+    // rows the zone backs: a prompt whose last pass is short had those rows only when an earlier request had left them
+    if (i_cur >= ubatches.size()) { return n_kv; }
+    const bool whole = llama_kv_whole_pads_fork();
+    uint32_t   n_call = 0;
+    for (const auto & u : ubatches) { n_call += u.n_tokens; }
+    if (!llama_kv_decode_sized_fork(whole ? n_call : ubatches[i_cur].n_tokens)) { return n_kv; }
     // a ring that stays near its window reads no further (the cache whose rows these are decides: a draft reads its target's ring)
     return llama_kv_n_kv_decode_fork(n_kv, kv->get_size(), llama_kv_decode_pad_get_fork(), llama_moe_cache_kv_backed_of_fork((const void *) kv->rows_owner_fork()),
-                                     kv->rows_owner_fork()->ring_low_fork());
+                                     kv->rows_owner_fork()->ring_low_fork(), whole);
 }
 
 uint32_t llama_kv_cache_context::get_n_kv_rows() const {

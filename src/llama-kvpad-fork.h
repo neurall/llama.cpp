@@ -97,10 +97,13 @@ struct llama_kv_pad_sampler_fork {
 // rebuild: every cell past `base` is read and masked for nothing. Gemma 4 31B on two cards (2026-12-24; window 1024 from its GGUF, a ring of 5120 cells
 // in the pool, 1535 in use): each of its 50 window layers read 2048 cells and more for an answer token, where the stock path's ring of 1536 cells capped
 // the read at 1536: 50 and 66 us a layer against 42, 2.7% of the answer speed.
-static inline uint32_t llama_kv_n_kv_decode_fork(uint32_t base, uint32_t size, uint32_t pad, uint64_t backed, bool ring = false) {
+// `whole`: the wide count or `base`, nothing between them: a count that follows how far the zone happens to reach differs from one request to the next, and the
+// attention rounds each width differently (kvz_answer_cells, llama-kvzone-fork.h). False: as many of the wide rows as are backed, as before 2026-12-25.
+static inline uint32_t llama_kv_n_kv_decode_fork(uint32_t base, uint32_t size, uint32_t pad, uint64_t backed, bool ring = false, bool whole = true) {
     if (pad <= 256 || ring) { return base; }
     const uint64_t wide = ((uint64_t) base + pad - 1) / pad * pad;
     const uint64_t cap  = backed / 256 * 256;
+    if (whole) { return (uint32_t) (cap >= std::min<uint64_t>(size, wide) ? std::min<uint64_t>(size, wide) : base); }
     return (uint32_t) std::min<uint64_t>(size, std::max<uint64_t>(base, std::min(wide, cap)));
 }
 

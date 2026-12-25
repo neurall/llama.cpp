@@ -1,5 +1,6 @@
 // How many cells a decode graph reads (src/llama-kvpad-fork.h). Standalone: clang++ -std=c++17 -O1 -I src tests/test-kvpad-fork.cpp -o tkp && ./tkp
 #include "../src/llama-kvpad-fork.h"
+#include "../src/llama-kvzone-fork.h"
 #include "../src/llama-touch-fork.h"
 
 #include <algorithm>
@@ -83,7 +84,8 @@ int main() {
         CHECK(seen.size() <= 6000 / P + 2);
     }
     // only rows the zone backs: the horizon stops the wide count, the old rule is the floor (the zone grows before the pass, as before)
-    CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 13000) == 12800);   // 13312 wanted, 13000 rows backed: whole pads of 256 below it
+    CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 13000) == 12544);   // 13312 wanted, 13000 rows backed: the whole pad or none of it
+    CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 13000, false, false) == 12800);   // until 2026-12-25: as far as the zone happened to reach
     CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 12544) == 12544);
     CHECK(llama_kv_n_kv_decode_fork(12544, 65536, 1024, 12000) == 12544);   // fewer rows backed than the old rule reads: the old rule, the zone code grows it
     CHECK(llama_kv_n_kv_decode_fork(12544, 13000, 1024, all) == 13000);     // the cache's size is the last limit
@@ -445,6 +447,28 @@ int main() {
         n_told = 0; t = 1000000;
         for (int i = 0; i < 80; ++i) { t += 29000; n_told += s3.pass(i == 50 ? 2 : 1, t, i == 40, false, reb, tok); }
         CHECK(n_told == 0);
+    }
+    {   // a prompt asked twice reads the same cells at every answer token, wherever the first request left the KV zone. Qwen3.8 27B on two RTX 3090 (2026-12-25): the
+        // zone held 14336 cells after the prompt of request 1 and grew by 256 a step under its answer, request 2 found it at 14848: the texts part at the first
+        // token whose width differs. The zone, the plan of a call and the read as the engine puts them together (kv_tail_plan, llama_kv_cache_context::get_n_kv)
+        const size_t row = 196608, rings = 0, lend = (size_t) 600 << 20, floor = (size_t) 9000 << 20;
+        const auto widths = [&](size_t h, bool whole, uint32_t pad2) {   // h: where the zone stands when the answer starts; pad2: the pad from token 40 on
+            std::vector<uint32_t> w;
+            for (uint32_t t = 0; t < 1024; ++t) {
+                const uint32_t pad = t < 40 ? 1024 : pad2, used = 14330 + t, need = pad256(used);
+                h = std::max<size_t>(h, whole ? kvz_answer_cells(need, kvz_read_cells(used, pad), floor, lend, rings, row) : need);
+                w.push_back(llama_kv_n_kv_decode_fork(need, 262144, pad, h, false, whole));
+                CHECK(w.back() >= used && w.back() <= h);   // every cell in use is read, none the zone does not back
+            }
+            return w;
+        };
+        CHECK(widths(14336, true, 1024) == widths(16384, true, 1024));    // whole pads: the same reads after any history
+        CHECK(widths(14336, true, 1024) == widths(0, true, 1024));
+        CHECK(widths(14336, false, 1024) != widths(16384, false, 1024));   // the old rule: two histories, two widths
+        CHECK(widths(16384, true, 256) != widths(16384, true, 1024));     // a pad changed inside request 1: request 2 reads another width from its first token on
+        CHECK(kvz_answer_cells(14592, 15360, lend + rings + 15360 * row, lend, rings, row) == 14592);       // no room for the whole pad: the call's own cells
+        CHECK(kvz_answer_cells(14592, 15360, lend + rings + 15360 * row + 1, lend, rings, row) == 15360);
+        CHECK(kvz_answer_cells(14592, 0, floor, lend, rings, row) == 14592);                               // a prompt call has no wide count
     }
     printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
     return 0;

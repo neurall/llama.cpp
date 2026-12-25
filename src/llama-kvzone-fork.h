@@ -38,6 +38,15 @@ static inline size_t kvz_read_cells(size_t cells, size_t pad, size_t cap = (size
     pad = pad > 0 ? pad : 1;
     return std::min((cells + pad - 1) / pad * pad, cap);
 }
+// The cells the zone backs for an answer call. `need`: the cells the call itself needs, in whole pads; `wide`: the cells its graph reads (rounded up to the
+// answer's pad, llama-kvpad-fork.h). The wide count, whole, whenever the card can hold it: between the experts' floor and the least this graph borrows (`lend`,
+// on a block edge) with the rings behind it. Where earlier calls left the zone does not count: it moves when it must (a copy on the card, once per pad).
+// It took the wide rows only when they fitted without a move, or a part of them, so the width an answer token read followed the zone's history: request 1 of a
+// server read 14848 cells where request 2 read 15360, the attention rounds each width differently, and a prompt asked twice got two texts (Qwen3.8 27B and
+// Gemma 4 31B on two RTX 3090, 2026-12-25: they part after about 590 tokens; stock and the last release give the same text twice).
+static inline size_t kvz_answer_cells(size_t need, size_t wide, size_t floor, size_t lend, size_t rings, size_t row) {
+    return wide > need && floor > lend + rings + wide * row ? wide : need;
+}
 // the cells the zone can hold in whole pads: behind the least lend and the fixed part (the rings at full size), in front of `floor`. The KV's slot limit
 static inline size_t kvz_slot_cells(size_t floor, size_t lend, size_t fixed, size_t cell_b, size_t pad) {
     pad = pad > 0 ? pad : 1;
