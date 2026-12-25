@@ -43,6 +43,9 @@ struct matrix_split_ctx {
 bool matrix_split_fork(matrix_split_ctx & c, bool & fresh);
 void matrix_merge_fork(matrix_split_ctx & c);
 bool matrix_split_on_fork(const void * key);        // is the context on the parts now
+// A draft whose own graph reads the KV of layer il of the context key, on that layer's card. From the next change to the parts on, the attention of that layer lies
+// whole on its card: its KV's part is the KV itself, so the draft reads what the parts wrote. il < 0: the draft is gone
+void matrix_split_draft_reads_fork(const void * key, int il);
 // a pass on the parts: its graph cut over the cards (per-card graphs, their memory, the places of the sums), then run. A graph cut once runs again without a cut
 bool        matrix_split_cut_fork(const void * key, ggml_cgraph * gf);
 bool        matrix_split_cut_has_fork(const void * key, const ggml_cgraph * gf);    // is this graph's cut in force

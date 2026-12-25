@@ -43,8 +43,23 @@ struct state {
     bool off     = false;                   // tried once and refused
     bool kv_off  = false;                   // refused for this KV: a memory made again is asked again
     bool kv_made = false;                   // the KV has its parts
+    std::set<int> whole;                    // the layers whose KV a draft reads in place: their attention is not cut
 };
 std::map<const void *, state> g_state;      // a context's calls come from one thread
+std::map<const void *, std::set<int>> g_draft_reads;   // a target's context: the layers its draft reads
+
+// the layer whose KV a tensor of the attention works on ("blk.58.attn_q.weight", "cache_k_l58"), -1: none
+int attn_layer(const ggml_tensor * t, const llama_model & model) {
+    const std::string name = t->name;
+    if (name.compare(0, 4, "blk.") == 0 && name.find(".attn_") != std::string::npos) { return (int) model.hparams.kv_source((uint32_t) std::stoul(name.substr(4))); }
+    const size_t l = name.compare(0, 6, "cache_") == 0 ? name.find("_l", 6) : std::string::npos;
+    return l == std::string::npos || l + 2 >= name.size() || !isdigit((unsigned char) name[l + 2]) ? -1 : std::stoi(name.substr(l + 2));
+}
+
+// all of a cut tensor lies on its home card h, and its part there is the tensor itself: nothing to move
+bool stays(const placed & p, size_t h) {
+    return p.st.axis >= 0 && p.st.axis < GGML_MAX_DIMS && p.st.ne[h] == p.t->ne[p.st.axis] && p.part[h]->buffer == p.t->buffer;
+}
 
 constexpr size_t LAND = (size_t) 32 << 20;  // the landing memory in all (user 2026-12-08: 32 MB at most)
 
@@ -159,6 +174,7 @@ size_t move(state & s, const matrix_split_ctx & c, const std::vector<placed> & p
         }
         const size_t h = std::find(c.bufts.begin(), c.bufts.end(), ggml_backend_buffer_get_type(p.t->buffer)) - c.bufts.begin();
         if (h >= s.n) { GGML_ABORT("matrix split: '%s' lies in a buffer of no card of this context", p.t->name); }
+        if (stays(p, h)) { continue; }
         const int64_t rows = ggml_nrows(p.t), step = std::max<int64_t>(1, (int64_t) (LAND / (2 * s.n) / p.t->nb[1]));
         int64_t n = rows, per = rows;   // a weight: all
         if (p.kv) {
@@ -208,13 +224,19 @@ bool make_parts(state & s, const matrix_split_ctx & c, const std::vector<std::pa
             return false;
         }
         const size_t h    = std::find(c.bufts.begin(), c.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - c.bufts.begin();
+        const bool   cut  = p.st.axis >= 0 && p.st.axis < GGML_MAX_DIMS;
+        if (cut && h < s.n && s.whole.count(attn_layer(t, c.model))) {   // a draft reads this layer's KV in place: all of its heads on the card it lies on
+            for (size_t j = 0; j < s.n; ++j) { p.st.ne[j] = j == h ? t->ne[p.st.axis] : 0; }
+        }
+        const bool   all  = cut && h < s.n && p.st.ne[h] == t->ne[p.st.axis];
         const bool   rows = p.st.axis == GGML_BACKEND_SPLIT_AXIS_1 && t->ne[2] * t->ne[3] == 1;
         const bool   same = p.st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED || p.st.axis == GGML_BACKEND_SPLIT_AXIS_NONE;
         int64_t first = 0;
         for (size_t j = 0; j < s.n; ++j) {
             ggml_tensor * q = ggml_msplit_part_shape(ctx[j].get(), t, &p.st, s.n, j);
-            // a weight's rows lie in the whole matrix already: on the card of its layer the part is that memory. A KV's part is cut by columns: a copy of its own
-            if (kind == 2 && j == h && ggml_nbytes(q) > 0 && (rows || same)) {
+            // a weight's rows lie in the whole matrix already: on the card of its layer the part is that memory, as is all of a tensor that is not cut there.
+            // Else a KV's part is cut by columns: a copy of its own
+            if (j == h && ggml_nbytes(q) > 0 && (all || (kind == 2 && (rows || same)))) {
                 q->buffer = t->buffer;
                 q->data   = (char *) t->data + (rows ? (size_t) first * t->nb[1] : 0);
             }
@@ -283,9 +305,19 @@ state * on_parts(const void * key) { const auto it = g_state.find(key); return i
 
 bool matrix_split_on_fork(const void * key) { return on_parts(key) != nullptr; }
 
+void matrix_split_draft_reads_fork(const void * key, int il) {
+    if (il < 0) { g_draft_reads.erase(key); } else { g_draft_reads[key].insert(il); }
+}
+
 bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
     state & s = g_state[c.key];
     fresh = false;
+    if (const std::set<int> & whole = g_draft_reads[c.key]; s.whole != whole) {   // a draft came or went: the parts are made again
+        matrix_split_drop_kv_fork(c);
+        s.w.clear(); s.w_buf.clear(); s.w_ctx.clear(); s.cards.clear();
+        s.whole = whole;
+        parts_changed(s);
+    }
     if (s.on) { return true; }
     if (s.off || s.kv_off || !c.memory) { return false; }
     const int64_t t0 = ggml_time_us();
@@ -309,8 +341,10 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
         const size_t b = move(s, c, s.w, true);
         size_t own = 0;
         for (const auto & bf : s.w_buf) { own += bf ? ggml_backend_buffer_get_size(bf.get()) : 0; }
-        LLAMA_LOG_WARN("matrix split: %zu weight tensors (%.0f MiB) also lie in parts on %zu cards (%.0f MiB of them not rows of a whole matrix), %.2f s\n", s.w.size(), b / 1048576.0, s.n,
-                       own / 1048576.0, (ggml_time_us() - t0) / 1e6);
+        std::string kept;
+        for (const int il : s.whole) { kept += (kept.empty() ? "; a draft reads the KV of layers " : ", ") + std::to_string(il); }
+        LLAMA_LOG_WARN("matrix split: %zu weight tensors (%.0f MiB) also lie in parts on %zu cards (%.0f MiB of them not rows of a whole matrix), %.2f s%s%s\n", s.w.size(), b / 1048576.0, s.n,
+                       own / 1048576.0, (ggml_time_us() - t0) / 1e6, kept.c_str(), kept.empty() ? "" : ": their attention stays whole on their card");
     }
     if (!s.kv_made) {
         std::vector<std::pair<ggml_tensor *, const llama_kv_cache *>> ts;
@@ -373,6 +407,7 @@ void matrix_split_drop_kv_fork(matrix_split_ctx & c) {
 void matrix_split_free_fork(matrix_split_ctx & c) {
     matrix_split_drop_kv_fork(c);
     g_state.erase(c.key);
+    g_draft_reads.erase(c.key);
 }
 
 bool matrix_split_cut_fork(const void * key, ggml_cgraph * gf) {

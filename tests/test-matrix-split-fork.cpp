@@ -139,6 +139,7 @@ graph make_graph(const weights & w, int n_out = -1) {
 struct order {
     size_t n = 0;
     std::vector<int> head, ff, vocab;
+    int lone = -1;   // a layer whose heads all lie on the last card (matrix split keeps the attention of a layer whole whose KV a draft reads)
     std::vector<ggml_context_ptr>        ctx;
     std::vector<ggml_backend_buffer_ptr> buf;
     std::map<std::pair<const ggml_tensor *, size_t>, ggml_tensor *> part;
@@ -156,6 +157,9 @@ ggml_msplit_state state_of(const order & o, const ggml_tensor * t) {
     else if (is("down."))                    { st.axis = GGML_BACKEND_SPLIT_AXIS_0; share = &o.ff; }
     else if (is("out"))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.vocab; }
     if (share) { for (size_t j = 0; j < o.n; j++) { st.ne[j] = (int64_t) (*share)[j] * unit; } }
+    if (share == &o.head && o.lone >= 0 && name.compare(3, std::string::npos, std::to_string(o.lone)) == 0) {
+        for (size_t j = 0; j < o.n; j++) { st.ne[j] = j + 1 == o.n ? N_HEAD * D_HEAD : 0; }
+    }
     return st;
 }
 
@@ -218,16 +222,17 @@ void check(const char * what, const std::vector<float> & want, const ggml_tensor
 }
 
 void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
-              const std::vector<int> & vocab, int n_out = -1) {
+              const std::vector<int> & vocab, int n_out = -1, int lone = -1) {
     if (head.size() > all_cards.size()) { return; }   // more cards than were given
     order o;
-    o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab;
+    o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab; o.lone = lone;
     std::vector<ggml_backend_t> cards(all_cards.begin(), all_cards.begin() + o.n);
     std::string of = std::to_string(o.n) + " cards, heads";
     for (int h : head) { of += " " + std::to_string(h); }
     of += ", rows";
     for (int r : ff) { of += " " + std::to_string(r); }
     if (n_out >= 0) { of += ", logits of " + std::to_string(n_out) + " rows"; }
+    if (lone >= 0) { of += ", the heads of layer " + std::to_string(lone) + " on the last card"; }
     make_parts(o, w, cards);
 
     const weights w0 = copy_weights(w, cards[0]);
@@ -312,6 +317,9 @@ int main(int argc, char ** argv) {
     // as an answer pass: the logits of the last row only, and a pass that wants no output (the cut aborted on its empty row list: Gemma 4 31B, 2026-12-25)
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1);
     run_case(host.get(), cards, w, { 3, 1 },       { 40, 24 },         { 25, 15 }, 0);
+    // a layer whose attention is not cut, between cut ones
+    run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 1);
+    run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 0);
     printf("%s\n", fails ? "FAILED" : "all equal");
     return fails ? 1 : 0;
 }

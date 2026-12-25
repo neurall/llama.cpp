@@ -3720,6 +3720,13 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
     }
 
     memory_layers layers = get_memory_layers(params, cparams);
+    if (cparams.ctx_other && layers.share) {   // fork: a draft that reads its target's KV in place: which layers (matrix split keeps their attention whole)
+        void matrix_split_draft_reads_fork(const void * key, int il);   // llama-matrix-split-fork.cpp
+        const llama_model * target = llama_get_model(cparams.ctx_other);
+        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+            if (const int32_t i = layers.share((int32_t) il); i >= 0) { matrix_split_draft_reads_fork(cparams.ctx_other, (int) target->hparams.kv_source((uint32_t) i)); }
+        }
+    }
 
     if (!llm_arch_is_hybrid(arch)) {
         return create_memory_attn(params, cparams, layers);

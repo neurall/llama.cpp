@@ -1721,6 +1721,7 @@ llama_context::~llama_context() {
         llama_moe_observe_save();
     }
     if (cparams.ctx_other) { draft_exps_save(model); }   // the last request's counts
+    if (cparams.ctx_other) { matrix_split_draft_reads_fork(cparams.ctx_other, -1); }
     if (moe_decoded) { moe_snap_save(moe_state_section(model)); }   // research (--moe log=s): the model's state section after the run's last write
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
@@ -8387,10 +8388,10 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork: matrix split by pass (llama-matrix-split-fork.h). Passes overlap on whole layers inside a call of several, so such a call runs card after card; a call of one pass
     // has nothing to overlap with and runs on the matrices' parts, all cards at once.
     // shortcut: the KV's way between the two places (about 0.1 s at 16k tokens) is not weighed, a chat turn of two passes pays it twice; the planner's times decide next
-    // shortcut: with a draft the target stays on whole layers. The draft's own graph reads the KV of the target's last layers on its whole place, which is stale
-    // while the parts run; it goes once the planner's order keeps those layers whole on their card (all rows on one card, so the part is the whole KV)
-    const bool has_draft = [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }();   // set by the server once its drafts are loaded
-    const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings && !has_draft;
+    // shortcut: a target whose draft reads the inputs of its layers (DSpark, Eagle) stays on whole layers: that draft's graph takes them from the pass' graph on a
+    // card, and a graph cut over the cards has none there; goes once such a draft is measured on this mode. A draft that reads the KV (Gemma 4) runs beside the parts
+    const bool layer_inputs = std::any_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](auto b) { return (bool) b; });
+    const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings && !layer_inputs;
     // a call that wants no output is a piece of a prompt, not of an answer: it runs where the KV lies. (The server ends a prompt with such a call and saves the KV
     // behind it: the KV went to the parts, back for the save and to the parts again, three ways for one. Gemma 4 31B, 2.4 GiB a way, 2026-12-25)
     const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch && (n_outputs_all > 0 || matrix_split_on_fork(this));
