@@ -305,6 +305,7 @@ static bool layer_us(ggml_backend_dev_t dev, ggml_type type, int64_t n_embd, dou
                 x = ggml_add(g.ctx, ggml_mul_mat(g.ctx, down, f), x);
             }
             ggml_cgraph * gf = ggml_new_graph(g.ctx);
+            ggml_set_output(x);   // the layer's result: without the mark the allocator reported it as computed for nothing, and the harness failed every start with this probe
             ggml_build_forward_expand(gf, x);
             ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, GGML_DEFAULT_GRAPH_SIZE, false, false);
             const int warm = toks[i] == 1 ? 6 : 2, reps = toks[i] == 1 ? 24 : 3;
