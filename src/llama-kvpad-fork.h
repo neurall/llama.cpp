@@ -207,6 +207,37 @@ static inline void llama_kv_block_cells_fork(const llama_kv_run_fork & run, int6
     c1 = std::min(n_kv, (mx + pad - 1) / pad * pad);
 }
 
+// The cells a block of queries reads as one or two runs, [a0, a1) and behind it [b0, b1) (b0 == b1: one run). Two when its window reaches over the jump of a
+// pass in a sliding-window ring: the pass's last window lies in the lowest cells, the tokens before it behind them (llama_kv_ring_place_fork), so the block
+// over that jump sees the end of the one run and the start of the other. As one range (llama_kv_block_cells_fork) it read every cell between: ERNIE 5.5 Flash,
+// a pass of 11484 tokens, window 128: 11520 cells for the last block against 512 for each of the 44 before it, a third of the layer's window attention
+// (2026-12-25). Each run on the pad, so their sum is on it too.
+struct llama_kv_runs_fork {
+    int64_t a0 = 0, a1 = 0, b0 = 0, b1 = 0;
+    int64_t size() const { return a1 - a0 + b1 - b0; }
+};
+static inline llama_kv_runs_fork llama_kv_block_runs_fork(const llama_kv_run_fork & run, int64_t t0, int64_t nt, int64_t n_kv, int64_t n_swa, int64_t pad) {
+    llama_kv_runs_fork c;
+    llama_kv_block_cells_fork(run, t0, nt, n_kv, n_swa, pad, c.a0, c.a1);
+    const int64_t last = t0 + nt - 1, j0 = t0 - n_swa + 1;
+    if (n_swa <= 0 || !run.older || j0 <= 0 || j0 >= run.n1 || last < run.n1) { return c; }
+    const auto lo = [&](int64_t x) { return x / pad * pad; };
+    const auto hi = [&](int64_t x) { return std::min(n_kv, (x + pad - 1) / pad * pad); };
+    llama_kv_runs_fork s;
+    s.a0 = lo(run.h + j0);  s.a1 = hi(run.h + run.n1);
+    s.b0 = lo(run.h2);      s.b1 = hi(run.h2 + last - run.n1 + 1);
+    if (s.b0 < s.a0) { std::swap(s.a0, s.b0); std::swap(s.a1, s.b1); }
+    return s.b0 > s.a1 ? s : c;   // they touch: one range
+}
+// The runs c of cells as columns of a tensor that holds the runs of w (each run of c lies in one of them)
+static inline llama_kv_runs_fork llama_kv_runs_in_fork(const llama_kv_runs_fork & w, const llama_kv_runs_fork & c) {
+    const auto col = [&](int64_t x) { return w.b1 > w.b0 && x >= w.b0 ? w.a1 - w.a0 + x - w.b0 : x - w.a0; };
+    llama_kv_runs_fork r;
+    r.a0 = col(c.a0);  r.a1 = r.a0 + c.a1 - c.a0;
+    if (c.b1 > c.b0) { r.b0 = col(c.b0);  r.b1 = r.b0 + c.b1 - c.b0; }
+    return r;
+}
+
 // The stride between two cells of a token-major KV record: the bytes of one cell's rows in whole units, and an odd number of them. With an even number
 // the rows of consecutive cells of a layer fall on the same few places of every power-of-two block of the card's memory (cache sets, pages); an odd
 // number walks through every multiple of the unit's power of two in any such block. At most one unit (256 B for float rows) more a cell.

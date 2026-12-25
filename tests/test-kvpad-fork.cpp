@@ -299,7 +299,7 @@ int main() {
     }
     {   // the cells a block of queries reads, against a cache laid out cell by cell: every cell one of its queries can see is inside [c0, c1)
         struct lay { int64_t n_kv, h, n1, h2, n_tok, n_old; bool old_after; };
-        int n = 0, cut = 0;
+        int n = 0, cut = 0, two = 0;
         for (const lay & L : { lay{ 4096,     0,  3000,     0,  3000,    0, false },     // a first pass
                                lay{24064, 12000, 11983,     0, 11983, 12000, false },    // a second pass behind the first (full layers)
                                lay{13056,     0, 10976, 12000, 11983,  1024, true  },    // a sliding-window ring: from cell 0 again, over the live window at 10976 .. 11999
@@ -336,12 +336,38 @@ int main() {
                                 CHECK(!seen);
                             }
                             n++; cut += c1 - c0 < L.n_kv;
+                            // the same cells as runs: nothing a query of the block may see lies outside them, and never more cells than the one range
+                            const llama_kv_runs_fork c = llama_kv_block_runs_fork(run, t0, nb, L.n_kv, n_swa, 256);
+                            CHECK(c.a0 >= c0 && c.a1 <= c1 && c.a1 > c.a0 && c.size() <= c1 - c0 && (c.b1 == c.b0 || (c.b0 > c.a1 && c.b1 > c.b0 && c.b1 <= c1)));
+                            for (int64_t x = 0; x < L.n_kv; ++x) {
+                                if (pos[x] < 0 || (x >= c.a0 && x < c.a1) || (x >= c.b0 && x < c.b1)) { continue; }
+                                const int64_t q_lo = pos0 + t0, q_hi = pos0 + t0 + nb - 1;
+                                CHECK(!(pos[x] <= q_hi && (n_swa == 0 || std::max(q_lo, pos[x]) - pos[x] < n_swa)));
+                            }
+                            two += c.b1 > c.b0;
+                            // inside the runs of a longer stretch of tokens around the block (a dense split's token range): the columns there hold the same cells
+                            for (int64_t s0 : { t0, t0 / 512 * 512, (int64_t) 0 }) for (int64_t s1 : { t0 + nb, std::min(L.n_tok, t0 + 2*nb), L.n_tok }) {
+                                const llama_kv_runs_fork w = llama_kv_block_runs_fork(run, s0, s1 - s0, L.n_kv, n_swa, 256), in = llama_kv_runs_in_fork(w, c);
+                                std::vector<int64_t> held;
+                                for (int64_t x = w.a0; x < w.a1; ++x) { held.push_back(x); }
+                                for (int64_t x = w.b0; x < w.b1; ++x) { held.push_back(x); }
+                                CHECK(in.size() == c.size() && in.a0 >= 0 && in.a1 <= (int64_t) held.size() && in.b1 <= (int64_t) held.size());
+                                for (int64_t x = c.a0; x < c.a1; ++x) { CHECK(held[in.a0 + x - c.a0] == x); }
+                                for (int64_t x = c.b0; x < c.b1; ++x) { CHECK(held[in.b0 + x - c.b0] == x); }
+                            }
                         }
                     }
                 }
             }
         }
-        CHECK(n > 1000 && cut > n / 2);
+        CHECK(n > 1000 && cut > n / 2 && two > 0);
+        {   // ERNIE 5.5 Flash, a pass of 11484 tokens in a ring of 128: the last block read all 11520 cells, now 256 before the jump and 256 behind it
+            llama_kv_run_fork e; e.h = 128; e.n1 = 11356; e.h2 = 0; e.older = true;
+            const llama_kv_runs_fork c = llama_kv_block_runs_fork(e, 11264, 220, 11520, 128, 256);
+            CHECK(c.a0 == 0 && c.a1 == 256 && c.b0 == 11264 && c.b1 == 11520);
+            const llama_kv_runs_fork d = llama_kv_block_runs_fork(e, 11008, 256, 11520, 128, 256);   // the block before it: one run
+            CHECK(d.a0 == 11008 && d.a1 == 11520 && d.b0 == d.b1);
+        }
         llama_kv_run_fork r2; r2.h = 12000; r2.n1 = 11983; r2.out_max_p1 = 12000; r2.older = true;   // Inkling 2 Mini, second pass of 12000, base cache
         int64_t c0, c1;
         llama_kv_block_cells_fork(r2, 4096, 128, 24064, 0, 256, c0, c1);      // a full layer: up to the block's end
