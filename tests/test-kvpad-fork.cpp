@@ -1,5 +1,6 @@
 // How many cells a decode graph reads (src/llama-kvpad-fork.h). Standalone: clang++ -std=c++17 -O1 -I src tests/test-kvpad-fork.cpp -o tkp && ./tkp
 #include "../src/llama-kvpad-fork.h"
+#include "../src/llama-touch-fork.h"
 
 #include <algorithm>
 #include <cmath>
@@ -270,6 +271,29 @@ int main() {
         for (uint32_t T : { 1u, 4u, 17u, 32u }) { CHECK(misses(128, T, true) == 0); CHECK(misses(1024, T, true) == 0); }
         CHECK(misses(128, 4, false) > 0);   // the old rule: the far end of the window was gone after a rejection
         CHECK(llama_kv_take_back_fork(1) == 0 && llama_kv_take_back_fork(5) == 4 && llama_kv_take_back_fork(2048) == 0);
+    }
+    {   // the pages of a state buffer (src/llama-touch-fork.h): every page of a tensor's part is touched, no byte outside the parts
+        struct part { size_t data_offset, size; };
+        std::vector<part> parts;
+        size_t at = 100;
+        for (int i = 0; i < 400; ++i) { const size_t size = 1 + (size_t) i * i * 37 % 90000; parts.push_back({ at, size }); at += size + 1 + i % 24; }   // cells' data between the parts
+        const size_t bytes = at, page = 4096;
+        for (size_t k : { 1, 2, 7, 64 }) {
+            std::vector<char> hit(bytes / page + 1, 0);
+            for (size_t i = 0; i < k; ++i) {
+                llama_touch_points_fork(parts, bytes * i / k, bytes * (i + 1) / k, page, [&](size_t o) {
+                    bool in = false;
+                    for (const part & p : parts) { in = in || (o >= p.data_offset && o < p.data_offset + p.size); }
+                    CHECK(in);
+                    hit[o / page] = 1;
+                });
+            }
+            for (const part & p : parts) { for (size_t o = p.data_offset; o < p.data_offset + p.size; ++o) { CHECK(hit[o / page]); } }
+        }
+        std::vector<unsigned char> buf(64u << 20, 7);   // through the threads: the bytes between the parts stay
+        std::vector<part> two = { { 5000, (30u << 20) }, { (40u << 20) + 13, (24u << 20) - 13 } };
+        llama_touch_pages_fork(buf.data(), buf.size(), two);
+        CHECK(buf[4999] == 7 && buf[5000] == 0 && buf[5000 + (30u << 20)] == 7 && buf[(40u << 20) + 12] == 7 && buf[(40u << 20) + 13] == 0);
     }
     {   // the cells a block of queries reads, against a cache laid out cell by cell: every cell one of its queries can see is inside [c0, c1)
         struct lay { int64_t n_kv, h, n1, h2, n_tok, n_old; bool old_after; };

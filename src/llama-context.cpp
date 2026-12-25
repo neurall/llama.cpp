@@ -66,6 +66,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-draftexp-fork.h"
 #include "llama-dsplit-fork.h"
 #include "llama-pipe-fork.h"
+#include "llama-touch-fork.h"
 #include "llama-estimate-fork.h"   // thread_search: the decode thread search's rule
 #include "llama-threadstart-fork.h"   // thread_ladder: the thread search before the first request
 #include "llama-kvpad-fork.h"      // the pad of a decode pass from what a rebuild costs
@@ -11038,6 +11039,8 @@ public:
         }
         const int64_t t0 = ggml_time_us();
         const long    f0 = state_thread_faults();
+        static const bool touch = [] { const char * e = moe_opt("state-touch"); return !e || atoi(e) != 0; }();   // --moe state-touch=0: the copy faults its pages in itself
+        if (touch) { llama_touch_pages_fork(base_ptr, (size_t) (ptr - base_ptr), winfos); }
 
         std::vector<ggml_tensor *> tensors;
         std::vector<size_t> offsets;
