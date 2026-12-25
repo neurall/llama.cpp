@@ -2060,6 +2060,47 @@ static bool ggml_sched_split_has_bell(const struct ggml_cgraph * g) {
     return false;
 }
 
+// fork: what is done around a card's graph for the expert cache, one path for the scheduler's split and for a piece of a matrix split
+// (ggml-matrix-split-fork.cpp). The steps asked for run in this order:
+//   1  the cache's tables are flushed and its uploads published before the card's graph (g_split_cb)
+//   2  a graph with bells: the host's ring counts start and the bell thread gets the graph, before the launch
+//   4  the launch
+//   8  the caller launched the graph itself, with the status given in `launched`
+//   16 every bell of the graph is served
+// A failed launch (4 or 8) of a graph with bells: what it had launched ends, then the bell thread is told to stop waiting; it stays told until step 16.
+// Returns the launch's status.
+GGML_FORK_API enum ggml_status ggml_backend_split_steps_fork(ggml_backend_t backend, struct ggml_cgraph * graph, int steps, enum ggml_status launched) {
+    if ((steps & 1) && g_split_cb && ggml_backend_dev_type(ggml_backend_get_device(backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+        g_split_cb(backend, g_split_ud);
+    }
+    const bool bells = (steps & (2 | 4 | 8)) && g_split_bell_cb && ggml_sched_split_has_bell(graph);
+    if ((steps & 2) && bells) {
+        if (!g_bell_thread) { g_bell_thread = new ggml_sched_bell_thread; g_bell_thread->thread = std::thread([] { g_bell_thread->run(); }); }
+        if (g_split_bell_arm_cb) { g_split_bell_arm_cb(backend, graph, g_split_bell_ud); }   // nothing of the split has rung: the host's ring counts start here
+        g_bell_thread->post(backend, graph);
+    }
+    if (steps & 4) {
+        const int64_t tl0 = ggml_time_us();
+        launched = ggml_backend_graph_compute_async(backend, graph);
+        g_sched_tl_fork += ggml_time_us() - tl0;
+    }
+    if ((steps & (4 | 8)) && bells && launched != GGML_STATUS_SUCCESS) {
+        // fork: the launch failed: the bells behind the point where it stopped never ring. What it had launched ends first (the bell thread serves
+        // those layers meanwhile), then the bell thread is told to stop waiting. It waited its 10 s for layer 0 and aborted the process ("bell: a
+        // layer never rang") where the caller was to grow CUDA's room and run the call again: the CUDA backend's guard for a kernel that loads on
+        // its first use had found 13 MiB free before a 4-token verify graph (Qwen3.8 Flash Next with its MTP draft at depth 3, 2026-11-28)
+        ggml_backend_synchronize(backend);
+        g_bell_cancel_fork.store(1);
+    }
+    if ((steps & 16) && g_bell_thread) {
+        const int64_t tw0 = ggml_time_us();
+        g_bell_thread->wait();
+        g_sched_tb_fork += ggml_time_us() - tw0;
+        g_bell_cancel_fork.store(0);
+    }
+    return launched;
+}
+
 void ggml_backend_set_split_bell_callback(ggml_backend_split_bell_cb_t cb, void * user_data) {
     if (!cb && g_bell_thread) {   // no split is under way here
         { std::lock_guard<std::mutex> lk(g_bell_thread->mu); g_bell_thread->quit = true; }
@@ -5729,7 +5770,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     } graph_time{ tg0, sched->n_splits, dt_arm, &graph_bells, &dt };
     struct bell_pending_t {
         bool on = false;
-        void wait() { if (on) { const int64_t tw0 = ggml_time_us(); g_bell_thread->wait(); g_sched_tb_fork += ggml_time_us() - tw0; g_bell_cancel_fork.store(0); on = false; } }
+        void wait() { if (on) { ggml_backend_split_steps_fork(nullptr, nullptr, 16, GGML_STATUS_SUCCESS); on = false; } }
         ~bell_pending_t() { wait(); }   // every way out of the loop, the failed launches' returns included
     } bell_pending;
     // fork: the pipeline (n_copies > 1): every card's user inputs are queued on its stream before any split, so on a later card they run behind that card's
@@ -5960,9 +6001,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         const int64_t p_t1 = prof ? ggml_time_us() : 0;
         const int64_t tr_tc = tracing ? ggml_time_us() : 0;
 
-        if (g_split_cb && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
-            g_split_cb(split_backend, g_split_ud);
-        }
+        ggml_backend_split_steps_fork(split_backend, &split->graph, 1, GGML_STATUS_SUCCESS);
         ch_tail[split_backend_id] = -1;
         if (ch_set >= 0 && ch_first[split_id] >= 0) {
             g_stamp_fn(split_backend, &g_chain_buf[ch_set][ch_first[split_id]].t_start);
@@ -6091,14 +6130,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             if (split_id == 0 && nan_mode == 2) { nan_graph2++; }
             // fork: the decode bell: this split's bells are served from here on, on the bell thread (before the launch, see ggml_sched_bell_thread)
             const bool bells = g_split_bell_cb && ggml_sched_split_has_bell(&split->graph);
-            if (bells) {
-                if (!g_bell_thread) { g_bell_thread = new ggml_sched_bell_thread; g_bell_thread->thread = std::thread([] { g_bell_thread->run(); }); }
-                if (g_split_bell_arm_cb) { g_split_bell_arm_cb(split_backend, &split->graph, g_split_bell_ud); }   // nothing of the split has rung: the host's ring counts start here
-                g_bell_thread->post(split_backend, &split->graph);
-            }
             if (nan_mode == 2 && sched->n_splits >= ggml_sched_nan_min_splits() &&
                     (!nan_only || (split->graph.n_nodes > 0 && strstr(split->head->name, nan_only)))) {
                 ggml_sched_trace_install();
+                ggml_backend_split_steps_fork(split_backend, &split->graph, 2, GGML_STATUS_SUCCESS);
                 for (int nj = 0; nj < split->graph.n_nodes && ec == GGML_STATUS_SUCCESS; nj++) {
                     ggml_sched_trace_note(sched, split_id, nj, nan_graph2);
                     struct ggml_cgraph gv = ggml_graph_view(&split->graph, nj, nj + 1);
@@ -6107,19 +6142,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                     ggml_backend_sched_nan_check_node(sched, split_id, nj, nan_graph2);
                     ggml_sched_node_dump(sched, split_id, nj, nan_graph2);
                 }
+                ec = ggml_backend_split_steps_fork(split_backend, &split->graph, 8, ec);
             } else {
-                NVTX_PUSH("LAUNCH graph_compute_async"); { const int64_t tl0 = ggml_time_us(); ec = ggml_backend_graph_compute_async(split_backend, &split->graph); g_sched_tl_fork += ggml_time_us() - tl0; } NVTX_POP();
+                NVTX_PUSH("LAUNCH graph_compute_async"); ec = ggml_backend_split_steps_fork(split_backend, &split->graph, 2 | 4, GGML_STATUS_SUCCESS); NVTX_POP();
             }
             if (ec == GGML_STATUS_SUCCESS && g_sched_gpu_ran_fork == 0 && ggml_sched_split_writes_state_fork(&split->graph)) { g_sched_state_ran_fork++; }
             if (ec == GGML_STATUS_SUCCESS && ggml_backend_dev_type(ggml_backend_get_device(split_backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) { g_sched_gpu_ran_fork++; }
-            if (bells && ec != GGML_STATUS_SUCCESS) {
-                // fork: the launch failed: the bells behind the point where it stopped never ring. What it had launched ends first (the bell thread serves
-                // those layers meanwhile), then the bell thread is told to stop waiting. It waited its 10 s for layer 0 and aborted the process ("bell: a
-                // layer never rang") where the caller was to grow CUDA's room and run the call again: the CUDA backend's guard for a kernel that loads on
-                // its first use had found 13 MiB free before a 4-token verify graph (Qwen3.8 Flash Next with its MTP draft at depth 3, 2026-11-28)
-                ggml_backend_synchronize(split_backend);
-                g_bell_cancel_fork.store(1);
-            }
             if (bells) {   // every bell of the split is served before the next split that may use the host (see bell_pending)
                 graph_bells = true;
                 bell_pending.on = true;

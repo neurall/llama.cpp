@@ -22,6 +22,10 @@
 #include <utility>
 #include <vector>
 
+// ggml-backend.cpp: what the scheduler does around a card's split for the expert cache. Steps: 1 the cache's tables and uploads, 2 the graph's bells go
+// to the bell thread, 4 the launch (a failed one stops the bell thread's wait), 16 every bell is served
+extern "C" enum ggml_status ggml_backend_split_steps_fork(ggml_backend_t backend, struct ggml_cgraph * graph, int steps, enum ggml_status launched);
+
 typedef struct ggml_backend_meta_split_state msplit_state;   // the public struct of ggml-backend.h
 typedef enum ggml_backend_meta_split_axis    msplit_axis;
 
@@ -922,6 +926,7 @@ struct ggml_msplit {
     struct place_t { ggml_backend_buffer_t buf = nullptr; size_t off = 0, cap = 0; };
     std::vector<place_t>                                      place;      // per card: where the caller wants them (no buffer: ga takes memory of its own)
     std::vector<std::vector<ggml_cgraph *>>                   piece;      // per card, per piece
+    std::vector<std::vector<char>>                            bell;       // per card, per piece: it rings for the host (an expert layer whose experts stream)
     std::vector<int>                                          last;       // per sum: the node of gf whose parts are summed; a piece ends there
     std::vector<const ggml_tensor *>                          up;         // sent from the host to every card at each run
     std::vector<const ggml_tensor *>                          out;        // gathered to the host at the end of a run
@@ -1150,6 +1155,7 @@ struct ggml_msplit * ggml_msplit_new(ggml_backend_t * cards, size_t n_cards, ggm
     m->of.resize(n_cards);
     m->leafs.resize(n_cards);
     m->piece.resize(n_cards);
+    m->bell.resize(n_cards);
     m->tmp.resize(n_cards);
     m->full.resize(n_cards);
     m->place.resize(n_cards);
@@ -1662,6 +1668,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             return false;
         }
         m.piece[j].clear();
+        m.bell[j].assign(n_pieces, 0);
         int a = 0;
         for (size_t p = 0; p < n_pieces; p++) {
             const int b = p < n_sums ? m.last[p] + 1 : gf->n_nodes;
@@ -1672,6 +1679,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
                     continue;
                 }
                 pg->nodes[pg->n_nodes++] = t;
+                m.bell[j][p] = m.bell[j][p] || t->op == GGML_OP_MOE_BELL;
                 const size_t h0 = ggml_hash_find(&gf->visited_hash_set, gf->nodes[i]);
                 const size_t h1 = ggml_hash_insert(&pg->visited_hash_set, t);
                 pg->use_counts[h1] = gf->use_counts[h0];
@@ -1686,7 +1694,8 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     bool every = m.n > 1 && n_sums > 0;
     for (size_t j = 0; j < m.n; j++) {
         for (size_t p = 0; p < n_pieces; p++) {
-            every = every && m.piece[j][p]->n_nodes > 0;
+            // shortcut: a cut with a bell runs piece by piece at every run, the one call records kernels only; record it when the bell's wait can be replayed
+            every = every && m.piece[j][p]->n_nodes > 0 && !m.bell[j][p];
             m.flat.push_back(m.piece[j][p]);
         }
     }
@@ -1934,11 +1943,14 @@ enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
     m.ran = true;
     const bool all = again && m.comm_all != nullptr && !m.flat.empty() && m.comm_all(m.comm_ctx, m.flat.data(), n_pieces, m.uid);
     for (size_t p = 0; p < n_pieces && !all; p++) {
-        for (size_t j = 0; j < m.n; j++) {
-            if (m.piece[j][p]->n_nodes == 0) {
+        // a piece that rings is launched behind the other cards' pieces, and its bells are served before anything else is launched: the bell thread
+        // serves one graph at a time, and the cards without the experts compute meanwhile
+        for (size_t k = 0; k < 2 * m.n; k++) {
+            const size_t j = k % m.n;
+            if (m.piece[j][p]->n_nodes == 0 || (m.bell[j][p] != 0) != (k >= m.n)) {
                 continue;
             }
-            const ggml_status status = ggml_backend_graph_compute_async(m.cards[j], m.piece[j][p]);
+            const ggml_status status = ggml_backend_split_steps_fork(m.cards[j], m.piece[j][p], 1 | 2 | 4 | (m.bell[j][p] ? 16 : 0), GGML_STATUS_SUCCESS);
             if (status != GGML_STATUS_SUCCESS) {
                 return status;
             }
