@@ -4124,6 +4124,8 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I32, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F8_E4M3, GGML_TYPE_I64, { 512, 256, 1, 1 }, { 1, 1 }, 128, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_Q8_0, GGML_TYPE_I32, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_I64, { 512, 64, 1, 1 }, { 1, 1 }, 32, false));    // fork: run with GGML_VK_SET_ROWS_RANGE=4096: windows of 3 rows
+    test_cases.emplace_back(new test_set_rows(GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_I64, { 512, 64, 1, 1 }, { 1, 1 }, 32, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I64, { 256, 5, 1, 3 }, { 1, 1, }, 1, false));   // fork: TBQ3_0 KV rows
     if (tbq3_rows_ok_fork(GGML_TYPE_TBQ3_0, 576)) {
         test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_TBQ3_0, GGML_TYPE_I32, { 576, 7, 2, 1 }, { 1, 1, }, 3, false));

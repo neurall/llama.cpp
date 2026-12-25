@@ -15103,6 +15103,15 @@ void ggml_vk_cpy(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_t
     ggml_vk_op_f32(ctx, subctx, src0, nullptr, nullptr, nullptr, dst, GGML_OP_CPY, std::move(p));
 }
 
+// fork: the rows of a row write's destination that one binding holds: all of them, or a window (2 dimensions only)
+static size_t ggml_vk_set_rows_window(const vk_device & device, const ggml_tensor * dst) {
+    static const char * env = getenv("GGML_VK_SET_ROWS_RANGE");   // tests: a small range
+    const size_t range = env ? (size_t) std::stoull(env) : (size_t) device->properties.limits.maxStorageBufferRange;
+    const size_t align = device->properties.limits.minStorageBufferOffsetAlignment * ggml_type_size(dst->type);   // how far a binding may start before its window (ggml_vk_descriptor_offset)
+    if (dst->ne[2] * dst->ne[3] != 1 || ggml_nbytes(dst) + align <= range || dst->nb[1] + align > range) { return (size_t) dst->ne[1]; }
+    return (range - align) / dst->nb[1];
+}
+
 void ggml_vk_set_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const uint32_t src0_type_size = ggml_type_size(src0->type);
     const uint32_t src1_type_size = ggml_type_size(src1->type);
@@ -15115,14 +15124,24 @@ void ggml_vk_set_rows(ggml_backend_vk_context * ctx, vk_context& subctx, const g
         return;
     }
 
-    ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, dst, GGML_OP_SET_ROWS, {
-        (uint32_t)ggml_nelements(src0),
-        (uint32_t)src0->ne[0], (uint32_t)src0->ne[1], (uint32_t)src0->ne[2],(uint32_t)src0->ne[3], (uint32_t)src0->nb[0] / src0_type_size, (uint32_t)src0->nb[1] / src0_type_size, (uint32_t)src0->nb[2] / src0_type_size, (uint32_t)src0->nb[3] / src0_type_size,
-        (uint32_t)src1->ne[0], (uint32_t)src1->ne[1], (uint32_t)src1->ne[2],(uint32_t)src1->ne[3], (uint32_t)src1->nb[0] / src1_type_size, (uint32_t)src1->nb[1] / src1_type_size, (uint32_t)src1->nb[2] / src1_type_size, (uint32_t)src1->nb[3] / src1_type_size,
-        (uint32_t) dst->ne[0], (uint32_t) dst->ne[1], (uint32_t) dst->ne[2],(uint32_t) dst->ne[3], (uint32_t) dst->nb[0] /  dst_type_size, (uint32_t) dst->nb[1] /  dst_type_size, (uint32_t) dst->nb[2] /  dst_type_size, (uint32_t) dst->nb[3] /  dst_type_size,
-        0,
-        0.0f, 0.0f, 0,
-    });
+    // fork: a destination past one binding (a KV record: the context's cells times every layer's bytes a cell) is written in windows of rows, each bound by itself. The shader
+    // writes the rows of its window (param3: the first one, ne21: their number) and leaves the others to the next. Rows past the buffer's end (ggml_vk_tensor_subbuffer) exist only in the view
+    const size_t  step = ggml_vk_set_rows_window(ctx->device, dst);
+    const size_t  held = [&] { const vk_subbuffer b = ggml_vk_tensor_subbuffer(ctx, dst, true); return b.buffer->size - b.offset; }();
+    for (int64_t r0 = 0; r0 < dst->ne[1] && (r0 == 0 || (size_t) r0 * dst->nb[1] < held); r0 += (int64_t) step) {
+        ggml_tensor w = *dst;
+        w.ne[1]      = std::min<int64_t>((int64_t) step, dst->ne[1] - r0);
+        w.view_offs += (size_t) r0 * dst->nb[1];
+        w.data       = (char *) dst->data + (size_t) r0 * dst->nb[1];
+        ggml_vk_op_f32<vk_op_binary_push_constants>(ctx, subctx, src0, src1, nullptr, nullptr, &w, GGML_OP_SET_ROWS, {
+            (uint32_t)ggml_nelements(src0),
+            (uint32_t)src0->ne[0], (uint32_t)src0->ne[1], (uint32_t)src0->ne[2],(uint32_t)src0->ne[3], (uint32_t)src0->nb[0] / src0_type_size, (uint32_t)src0->nb[1] / src0_type_size, (uint32_t)src0->nb[2] / src0_type_size, (uint32_t)src0->nb[3] / src0_type_size,
+            (uint32_t)src1->ne[0], (uint32_t)src1->ne[1], (uint32_t)src1->ne[2],(uint32_t)src1->ne[3], (uint32_t)src1->nb[0] / src1_type_size, (uint32_t)src1->nb[1] / src1_type_size, (uint32_t)src1->nb[2] / src1_type_size, (uint32_t)src1->nb[3] / src1_type_size,
+            (uint32_t) dst->ne[0], (uint32_t) w.ne[1], (uint32_t) dst->ne[2],(uint32_t) dst->ne[3], (uint32_t) dst->nb[0] /  dst_type_size, (uint32_t) dst->nb[1] /  dst_type_size, (uint32_t) dst->nb[2] /  dst_type_size, (uint32_t) dst->nb[3] /  dst_type_size,
+            0,
+            0.0f, 0.0f, (int32_t) r0,
+        });
+    }
 }
 
 void ggml_vk_silu_back(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
@@ -18767,6 +18786,9 @@ bool ggml_vk_can_fuse_rope_set_rows(ggml_backend_vk_context * ctx, const struct 
     if (rope->src[0]->ne[3] != 1) {
         return false;
     }
+    if (ggml_vk_set_rows_window(ctx->device, set_rows) < (size_t) set_rows->ne[1]) {   // fork: written in windows, by the write alone
+        return false;
+    }
 
     if (set_rows->type != GGML_TYPE_F32 && set_rows->type != GGML_TYPE_F16 && set_rows->type != GGML_TYPE_BF16) {
         return false;
@@ -18815,6 +18837,9 @@ bool ggml_vk_can_fuse_rms_norm_set_rows(ggml_backend_vk_context * ctx, const str
     const ggml_tensor * view = cgraph->nodes[node_idx + 1];
     const ggml_tensor * set_rows = cgraph->nodes[node_idx + 2];
 
+    if (ggml_vk_set_rows_window(ctx->device, set_rows) < (size_t) set_rows->ne[1]) {   // fork: written in windows, by the write alone
+        return false;
+    }
     // The RMS kernel reads F32 and writes directly to the F32 or F16 SET_ROWS destination.
     if (rms->src[0]->type != GGML_TYPE_F32 || rms->type != GGML_TYPE_F32 ||
         (set_rows->type != GGML_TYPE_F32 && set_rows->type != GGML_TYPE_F16) ||
@@ -20876,7 +20901,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
     };
     // non-compute ops are never executed here; their size is bounded by the buffer allocation limit
     const bool non_compute = ggml_op_is_empty(op->op);
+    // fork: a row write binds its destination (src2, and the op's own view of it) in windows of rows (ggml_vk_set_rows): a row must fit, not the whole
+    const bool rows_win = op->op == GGML_OP_SET_ROWS && op->ne[2] * op->ne[3] == 1;
     for (int i = 0; i < GGML_MAX_SRC; i++) {
+        if (rows_win && i == 2) { continue; }
         // fork: flash attention binds K and V whole on the 64-bit indexing pipeline or in chunks of cells that fit a binding (ggml_vk_flash_attn): only the
         // buffer limit counts for them
         const bool fa_kv = op->op == GGML_OP_FLASH_ATTN_EXT && (i == 1 || i == 2);
@@ -20890,7 +20918,7 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             }
         }
     }
-    if (!non_compute && !tensor_size_supported(ggml_nbytes(op))) {
+    if (!non_compute && !tensor_size_supported(rows_win ? 2 * op->nb[1] : ggml_nbytes(op))) {
         return false;
     }
 

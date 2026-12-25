@@ -326,7 +326,11 @@ void main() {
     uint i11 = fastmod(i02, p.ne11);
     uint i10 = i01;
 
-    uint i1 = data_i[src1_idx(i10, i11, i12, 0) + get_boffset()] DATA_I_SWIZZLE;
+    // fork: the destination is a window of rows (param3: its first row, ne21: its rows; the whole tensor: 0 and all): a row outside it is another window's
+    uint i1 = data_i[src1_idx(i10, i11, i12, 0) + get_boffset()] DATA_I_SWIZZLE - uint(p.param3);
+    if (i1 >= p.ne21) {
+        return;
+    }
 
     uint src0_idx = src0_idx(i00, i01, i02, i03) + get_aoffset();
     uint dst_idx = dst_idx(i00 / QUANT_K, i1, i02, i03) + get_doffset();
