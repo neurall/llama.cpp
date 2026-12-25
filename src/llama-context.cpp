@@ -72,7 +72,8 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
 // fork: the attention kinds of the pass pick (ppx_pass_pick, llama_moe_cache_dense_pass_pick_fork), filled for this model: the layers that see the whole context and
 // the sliding windows, each at the load probe's cost of one layer per cell (the KV type in use) times its layers; a sparse selection stops a full layer's cells at
-// its gate; a recurrent layer reads no cells. No probe: no kinds, no pick.
+// its gate; a recurrent layer reads no cells. No probe: no kinds, no pick. Window layers with a selection beside the window (DeepSeek V4) have their own attention,
+// which knows no blocks of queries: a token reads its whole pass
 static void pass_att_set(const llama_model & model, ggml_type type_k) {
     bool    llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> & of);   // llama-dsplit-fork.cpp (no header edit)
     int64_t llama_dsplit_att_block_fork();
@@ -103,7 +104,7 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
         int full = 0, swa = 0;
         for (uint32_t i = 0; i < hp.n_layer(); ++i) { if (!hp.is_recr(i)) { (hp.is_swa(i) ? swa : full)++; } }
         if (full > 0) { k[n].us_cell = us_full; k[n].until = hp.indexer_top_k > 0 ? (double) llama_dsplit_sparse_min_fork() : 0.0; n++; }
-        if (swa > 0)  { const int64_t blk = llama_dsplit_att_block_fork(); k[n].us_cell = us_swa; k[n].until = (double) hp.n_swa; k[n].block = blk > 0 ? (double) blk : 1e18; n++; }
+        if (swa > 0)  { const int64_t blk = hp.indexer_top_k > 0 ? 0 : llama_dsplit_att_block_fork(); k[n].us_cell = us_swa; k[n].until = (double) hp.n_swa; k[n].block = blk > 0 ? (double) blk : 1e18; n++; }
     }
     llama_moe_cache_pass_att_fork(k, n);
 }

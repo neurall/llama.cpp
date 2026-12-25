@@ -843,6 +843,17 @@ static void test_pass_pick() {
     p = ppx_pass_pick(13746, 2, 8192, 300000.0, 10.0, ds, 1);
     report("windows only: the fewest passes that fit", p.k == 2, fmt("%u passes of %u", p.k, p.pass));
     report("windows only, the whole prompt fits: one pass", ppx_pass_pick(13746, 2, 16384, 300000.0, 10.0, ds, 1).k == 1);
+    {   // DeepSeek V4 Flash, 35849 tokens, two RTX 3090, 2026-12-25: 43 window layers without blocks of queries at 2.35 ns a cell, 75.17 GB of experts a pass over two links of
+        // 26.5 GB/s. Whole prompts: 2 passes 113.8 s, 3 passes 89.2-100.3 s, 5 passes 74.2 s, 9 passes 62.7-71.0 s. The fewest that fit (16384) were 3
+        const ppx_att_kind dn[1] = { { 0.101, 128.0, 1e18 } };
+        const double up = 1.418e6;
+        auto at = [&](uint32_t k) { return ppx_passes_us(35849, 0, (35849 + k - 1) / k, up, 0.0, dn, 1).us / 1e6; };
+        p = ppx_pass_pick(35849, 0, 16384, up, 0.0, dn, 1);
+        report("DeepSeek, 35.8k tokens, no blocks: 8 to 11 passes, not the fewest 3", p.k >= 8 && p.k <= 11, fmt("%u passes of %u", p.k, p.pass));
+        report("the equation orders the measured counts 2 > 3 > 5 > 9", at(2) > at(3) && at(3) > at(5) && at(5) > at(9));
+        report("2 against 5 passes within 30% of the measured 39.6 s", std::fabs(at(2) - at(5) - 39.6) < 0.3 * 39.6, fmt("%.1f s", at(2) - at(5)));
+        report("DeepSeek, 3.8k tokens on a simulated 8 GB card: one pass", ppx_pass_pick(3770, 0, 3770, 2.95e6, 0.0, dn, 1).k == 1);
+    }
     const ppx_att_kind sp[1] = { { 0.0127, 4096.0, 0.0 } };   // a sparse selection: its cells grow up to the gate, then stay
     p = ppx_pass_pick(16384, 8192, 8192, 300000.0, 0.0, sp, 1);
     report("past a sparse gate: the fewest passes that fit", p.k == 2, fmt("%u passes of %u", p.k, p.pass));
