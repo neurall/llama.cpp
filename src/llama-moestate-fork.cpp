@@ -463,6 +463,8 @@ void llama_moe_set_opt(const char * key, const char * value) {
     }
     // sim-moe-repeat=N / sim-dense-repeat=N: run prompt-sized expert / dense matmuls (and attention) N times in the CUDA backend, to give a small model the compute-to-upload
     // ratio of a big one in scheduler tests (OLMoE standing in for GLM). The backend reads GGML_CUDA_MMID_REPEAT / GGML_CUDA_DENSE_REPEAT at its first prompt graph.
+    // merge-graph=0: the halved matrices' merges between the two cards run as calls of their own, not inside the recorded token (ggml-cuda.cu ggml_backend_cuda_comm_graphs_fork)
+    if (value && strcmp(key, "merge-graph") == 0)      { setenv("GGML_CUDA_MERGE_GRAPH", value, 1); }
     if (value && strcmp(key, "sim-moe-repeat") == 0)   { setenv("GGML_CUDA_MMID_REPEAT", value, 1); }
     if (value && strcmp(key, "sim-dense-repeat") == 0) { setenv("GGML_CUDA_DENSE_REPEAT", value, 1); }
     // pass-stats=1 (off by default; debugging and measurement runs): every split pass's time per card by cause and its link bytes, measured with extra stream

@@ -5,6 +5,7 @@
 #if !defined(GGML_USE_MUSA)
 
 #include "convert.cuh"
+#include "merge-slots-fork.h"
 #include "ggml-impl.h"
 
 #include <algorithm>
@@ -117,7 +118,9 @@ static __global__ void ggml_cuda_ar_kernel(
         int                         count,
         int *                       arrival_mine,
         int *                       arrival_other,
-        int                         token) {
+        int                         token,
+        int *                       counter,        // fork: nullptr, or this card's count of merges (ggml_cuda_ar_merge_recorded_fork): it gives the token and the slot
+        size_t                      slot_elems) {
 
     // Vector unit for the wire type, sized to the arch's widest single-instruction
     // copy (16 B on Volta+).  Each phase-1 iter writes one vector to host memory;
@@ -132,6 +135,12 @@ static __global__ void ggml_cuda_ar_kernel(
     const int gnt       = gridDim.x * nt;
     const int count_vec = count / ELEMS_PER_VEC;
     const int tail      = count_vec * ELEMS_PER_VEC;
+
+    if (counter != nullptr) {   // every thread reads the block's count before the barrier behind phase 1, thread 0 raises it behind that barrier
+        token = counter[bid * ARRIVAL_INTS] + 1;
+        host_mine  += ggml_cuda_merge_slot(token) * slot_elems;
+        host_other += ggml_cuda_merge_slot(token) * slot_elems;
+    }
 
     // Phase 1: cast sendbuf (T_dst) -> host_mine (T_wire) and store as vectors.
     {
@@ -160,10 +169,11 @@ static __global__ void ggml_cuda_ar_kernel(
         int       * my_slot    = arrival_mine  + bid * ARRIVAL_INTS;
         const int * other_slot = arrival_other + bid * ARRIVAL_INTS;
 
+        if (counter != nullptr) { counter[bid * ARRIVAL_INTS] = token; }
         ggml_cuda_ar_signal_set(my_slot, token);
         __threadfence_system(); // make our signal visible system-wide
 
-        while (ggml_cuda_ar_signal_get(other_slot) != token) {
+        while (!ggml_cuda_merge_there(ggml_cuda_ar_signal_get(other_slot), token)) {
 #ifdef GGML_USE_HIP
             // Equals ~100ns at 2500 MHz (sleeps for n * [1,64] clock cycles)
             __builtin_amdgcn_s_sleep(4);
@@ -337,6 +347,10 @@ struct ggml_cuda_ar_pipeline {
     // memory; CPU never reads/writes -- only the kernel and cudaMemset.
     // Use ggml_cuda_ar_arrival_ptr() to index.
     ggml_cuda_ar_host_mapping arrival;
+
+    // fork: the merges of a recorded graph (ggml_cuda_ar_merge_recorded_fork): two data slots a card, then one arrival word a block; each card's count of them
+    ggml_cuda_ar_host_mapping rec_buf[GGML_CUDA_MAX_DEVICES];
+    int *                     rec_count[GGML_CUDA_MAX_DEVICES];
 };
 
 // Base pointer for the (slot, rank) per-block token block.  The kernel adds
@@ -557,6 +571,11 @@ void ggml_cuda_ar_pipeline_free(ggml_cuda_ar_pipeline * p) {
     for (int i = 0; i < p->n_devices; ++i) {
         p->host_buf[i].free();
         p->host_large[i].free();
+        p->rec_buf[i].free();
+        if (p->rec_count[i]) {
+            ggml_cuda_set_device(p->devices[i]);
+            CUDA_CHECK(cudaFree(p->rec_count[i]));
+        }
         if (p->dev_tmp[i]) {
             ggml_cuda_set_device(p->devices[i]);
             CUDA_CHECK(cudaFree(p->dev_tmp[i]));
@@ -932,7 +951,7 @@ bool ggml_cuda_ar_allreduce(
                     static_cast<int>(chunk_elems), \
                     ggml_cuda_ar_arrival_ptr(p, slot, i), \
                     ggml_cuda_ar_arrival_ptr(p, slot, peer), \
-                    token)
+                    token, nullptr, 0)
 
                 if (use_bf16) {
                     GGML_ASSERT(input_type == GGML_TYPE_F32);
@@ -959,6 +978,65 @@ bool ggml_cuda_ar_allreduce(
     return ok;
 }
 
+// fork: a merge as a kernel of a recorded CUDA graph (merge-slots-fork.h: the count, the two data slots and the word the cards wait on)
+static constexpr size_t GGML_CUDA_AR_REC_WORDS = GGML_CUDA_AR_KERNEL_BLOCKS * GGML_CUDA_AR_ARRIVAL_STRIDE;
+
+static size_t ggml_cuda_ar_rec_wire_fork(const ggml_cuda_ar_pipeline * p, const ggml_tensor * t) {   // bytes a merge of t sends, 0: not a type of this path
+    if (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_F16 && t->type != GGML_TYPE_BF16) { return 0; }
+    const bool bf16 = t->type == GGML_TYPE_F32 && p->bf16_threshold > 0 && ggml_nbytes(t) >= p->bf16_threshold;
+    return (size_t) ggml_nelements(t) * (bf16 ? sizeof(nv_bfloat16) : ggml_type_size(t->type));
+}
+
+bool ggml_cuda_ar_can_record_fork(const ggml_cuda_ar_pipeline * p, const ggml_tensor * t) {
+    const size_t wire = ggml_cuda_ar_rec_wire_fork(p, t);
+    return wire > 0 && wire <= p->buf_bytes && ggml_is_contiguously_allocated(t) && ((uintptr_t) t->data & 0xF) == 0;
+}
+
+bool ggml_cuda_ar_record_open_fork(ggml_cuda_ar_pipeline * p) {
+    if (p->rec_buf[0].host != nullptr && p->rec_buf[p->n_devices - 1].host != nullptr && p->rec_count[p->n_devices - 1] != nullptr) {
+        return true;
+    }
+    for (int i = 0; i < p->n_devices; ++i) {
+        ggml_cuda_set_device(p->devices[i]);
+        if ((p->rec_buf[i].host == nullptr && p->rec_buf[i].alloc(2 * p->buf_bytes + GGML_CUDA_AR_REC_WORDS) != cudaSuccess) ||
+                (p->rec_count[i] == nullptr && cudaMalloc((void **) &p->rec_count[i], GGML_CUDA_AR_REC_WORDS) != cudaSuccess)) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        memset(p->rec_buf[i].host, 0, 2 * p->buf_bytes + GGML_CUDA_AR_REC_WORDS);
+        CUDA_CHECK(cudaMemset(p->rec_count[i], 0, GGML_CUDA_AR_REC_WORDS));
+    }
+    return true;
+}
+
+void ggml_cuda_ar_merge_recorded_fork(ggml_cuda_ar_pipeline * p, ggml_backend_t * backends, ggml_tensor ** tensors) {
+    GGML_ASSERT(p->n_devices == 2);
+    for (int i = 0; i < p->n_devices; ++i) {
+        const int peer = 1 - i;
+        ggml_tensor * t = tensors[i];
+        ggml_cuda_set_device(p->devices[i]);
+        cudaStream_t stream = static_cast<ggml_backend_cuda_context *>(backends[i]->context)->stream();
+        if ((t->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {   // a card without a part of this tensor adds nothing
+            CUDA_CHECK(cudaMemsetAsync(t->data, 0, ggml_nbytes(t), stream));
+        }
+        const auto launch = [&](auto * data, auto wire) {
+            using T_dst  = std::remove_pointer_t<decltype(data)>;
+            using T_wire = decltype(wire);
+            ggml_cuda_ar_kernel<T_dst, T_wire><<<dim3(GGML_CUDA_AR_KERNEL_BLOCKS), dim3(256), 0, stream>>>(
+                data, data, reinterpret_cast<T_wire *>(p->rec_buf[i].dev), reinterpret_cast<const T_wire *>(p->rec_buf[peer].dev), (int) ggml_nelements(t),
+                reinterpret_cast<int *>(p->rec_buf[i].dev + 2 * p->buf_bytes), reinterpret_cast<int *>(p->rec_buf[peer].dev + 2 * p->buf_bytes), 0, p->rec_count[i], p->buf_bytes / sizeof(T_wire));
+        };
+        if (t->type == GGML_TYPE_F32) {
+            if (ggml_cuda_ar_rec_wire_fork(p, t) < ggml_nbytes(t)) { launch((float *) t->data, nv_bfloat16{}); } else { launch((float *) t->data, float{}); }
+        } else if (t->type == GGML_TYPE_F16) {
+            launch((half *) t->data, half{});
+        } else {
+            launch((nv_bfloat16 *) t->data, nv_bfloat16{});
+        }
+        CUDA_CHECK(cudaGetLastError());
+    }
+}
+
 #else // defined(GGML_USE_MUSA)
 
 // MUSA lacks the host-mapped pinned-memory APIs (cudaHostAllocPortable
@@ -975,5 +1053,8 @@ void ggml_cuda_ar_pipeline_free(ggml_cuda_ar_pipeline *) {
 bool ggml_cuda_ar_allreduce(ggml_cuda_ar_pipeline *, ggml_backend_t *, ggml_tensor **) {
     return false;
 }
+bool ggml_cuda_ar_can_record_fork(const ggml_cuda_ar_pipeline *, const ggml_tensor *) { return false; }
+bool ggml_cuda_ar_record_open_fork(ggml_cuda_ar_pipeline *) { return false; }
+void ggml_cuda_ar_merge_recorded_fork(ggml_cuda_ar_pipeline *, ggml_backend_t *, ggml_tensor **) {}
 
 #endif // !defined(GGML_USE_MUSA)

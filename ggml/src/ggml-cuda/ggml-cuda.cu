@@ -2451,6 +2451,16 @@ ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
 // (NCCL communicators or the internal AllReduce pipeline) are initialised
 // eagerly during comm_init so any init failure surfaces at startup rather
 // than mid-run.
+// fork: a token of the joint device as recorded CUDA graphs, merges included (ggml_backend_cuda_comm_graphs_fork)
+struct ggml_cuda_comm_rec_fork {
+    uint64_t     uid = 0;                               // the joint graph it was made for, 0: none
+    const void * scratch[GGML_CUDA_MAX_DEVICES] = {};   // the scratch region its kernels use (ggml_cuda_scratch_now_fork)
+    size_t       scratch_cap[GGML_CUDA_MAX_DEVICES] = {};
+#ifdef USE_CUDA_GRAPH
+    std::vector<cudaGraphExec_t> chunks[GGML_CUDA_MAX_DEVICES];   // none: this graph runs piece by piece
+#endif
+};
+
 struct ggml_backend_cuda_comm_context {
     using try_allreduce_fn = bool(*)(ggml_backend_cuda_comm_context *, struct ggml_tensor **);
 
@@ -2465,6 +2475,21 @@ struct ggml_backend_cuda_comm_context {
     try_allreduce_fn            try_allreduce = nullptr;
 
     ggml_cuda_ar_pipeline *     ar_pipeline = nullptr;
+    ggml_cuda_comm_rec_fork     rec;
+
+    // fork: the recording's graphs, once the cards are done with them
+    void rec_drop() {
+#ifdef USE_CUDA_GRAPH
+        for (size_t j = 0; j < backends.size(); ++j) {
+            if (rec.chunks[j].empty()) { continue; }
+            ggml_cuda_set_device(dev_ids[j]);
+            CUDA_CHECK(cudaStreamSynchronize(static_cast<ggml_backend_cuda_context *>(backends[j]->context)->stream()));
+            for (cudaGraphExec_t x : rec.chunks[j]) { CUDA_CHECK(cudaGraphExecDestroy(x)); }
+            rec.chunks[j].clear();
+        }
+#endif
+        rec.uid = 0;
+    }
 
     // Number of ranks in the communicator when each rank is a separate process. Zero unless
     // comm_init_rank created this context.
@@ -2483,6 +2508,7 @@ struct ggml_backend_cuda_comm_context {
 #endif // GGML_USE_NCCL
 
     ~ggml_backend_cuda_comm_context() {
+        rec_drop();
 #ifdef GGML_USE_NCCL
         for (ncclComm_t comm : comms) {
             NCCL_CHECK(ncclCommDestroy(comm));
@@ -6667,6 +6693,142 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
     return GGML_STATUS_SUCCESS;
 }
 
+#ifdef USE_CUDA_GRAPH
+// fork: records the pieces of a token (graphs: card j's piece i at [j * n_pieces + i]) with the merges between them, one capture a card, cut into chunks at piece ends. Every chunk
+// of both cards is instantiated here and none launched: a merge waits for the other card's, so a chunk that failed after its partner ran would leave that card waiting for ever.
+// false: these pieces cannot be recorded, or the card has no room for the graphs. Nothing ran.
+static bool ggml_cuda_comm_record_fork(ggml_backend_cuda_comm_context * c, ggml_cgraph ** graphs, size_t n_pieces) {
+    const size_t n_dev = c->backends.size();
+    const auto ctx_of   = [&](size_t j) { return static_cast<ggml_backend_cuda_context *>(c->backends[j]->context); };
+    const auto piece_of = [&](size_t j, size_t i) { return graphs[j * n_pieces + i]; };
+    if (ggml_cuda_info().device_count > ggml_cuda_info().physical_device_count || g_op_prof_every > 0 || !ggml_cuda_graph().is_enabled()) {
+        return false;   // two devices on one card would wait for each other in turn
+    }
+    std::vector<int> nodes(n_pieces);
+    int n_nodes = 0;
+    for (size_t i = 0; i < n_pieces; ++i) {
+        for (size_t j = 0; j < n_dev; ++j) {
+            ggml_cgraph * g = piece_of(j, i);
+            ggml_cuda_set_device(c->dev_ids[j]);
+            if (g->n_nodes == 0 || !ggml_cuda_graph_check_compability(g)) { return false; }
+            const ggml_tensor * t = g->nodes[g->n_nodes - 1], * t0 = piece_of(0, i)->nodes[piece_of(0, i)->n_nodes - 1];
+            if (i + 1 < n_pieces && (!ggml_cuda_ar_can_record_fork(c->ar_pipeline, t) || t->type != t0->type || ggml_nelements(t) != ggml_nelements(t0))) { return false; }
+        }
+        nodes[i] = piece_of(0, i)->n_nodes;
+        n_nodes += nodes[i];
+    }
+    for (size_t j = 0; j < n_dev; ++j) {
+        ggml_cuda_set_device(c->dev_ids[j]);
+        if (!ggml_cuda_graphs_trim_fork(ctx_of(j), nullptr)) { return false; }
+    }
+    if (!ggml_cuda_ar_record_open_fork(c->ar_pipeline)) { return false; }
+
+    // one thread launches every chunk on both cards: a card waits for two launch calls at the start
+    const int chunk_size = ggml_cuda_graph_chunk_size();
+    ggml_cuda_ramp_cost cost = ggml_cuda_ramp_cost_default();
+    cost.launch_base     *= (double) n_dev;
+    cost.launch_per_node *= (double) n_dev;
+    const std::vector<int> cuts = ggml_cuda_ramp_cuts(nodes, ggml_cuda_ramp_first(chunk_size, n_nodes, cost), chunk_size);
+
+    {
+        std::lock_guard<std::mutex> lock(ggml_cuda_lock);
+        ggml_cuda_lock_counter.fetch_add(1, std::memory_order_relaxed);
+    }
+    struct hold_t {
+        hold_t()  { g_cuda_in_compute++; g_cuda_chunks_run = 0; g_cuda_oom_node = nullptr; }
+        ~hold_t() {
+            g_cuda_in_compute--;
+            std::lock_guard<std::mutex> lock(ggml_cuda_lock);
+            if (ggml_cuda_lock_counter.fetch_sub(1, std::memory_order_relaxed) == 1) { ggml_cuda_lock_cv.notify_all(); }
+        }
+    } hold;
+    const auto begin = [&] {
+        for (size_t j = 0; j < n_dev; ++j) {
+            ggml_cuda_set_device(c->dev_ids[j]);
+            CUDA_CHECK(cudaStreamBeginCapture(ctx_of(j)->stream(), cudaStreamCaptureModeRelaxed));
+        }
+    };
+    const auto end = [&](bool ok) {
+        for (size_t j = 0; j < n_dev; ++j) {
+            ggml_cuda_set_device(c->dev_ids[j]);
+            cudaGraph_t     g = nullptr;
+            cudaGraphExec_t x = nullptr;
+            ok = cudaStreamEndCapture(ctx_of(j)->stream(), &g) == cudaSuccess && ok;
+            ok = ok && ggml_cuda_graph_instantiate_fork(&x, g) == cudaSuccess;
+            if (ok) { c->rec.chunks[j].push_back(x); }
+            if (g != nullptr) { (void) cudaGraphDestroy(g); }
+        }
+        (void) cudaGetLastError();
+        return ok;
+    };
+    bool ok = true;
+    begin();
+    try {
+        for (size_t i = 0, k = 0; i < n_pieces && ok; ++i) {
+            ggml_tensor * last[GGML_CUDA_MAX_DEVICES];
+            for (size_t j = 0; j < n_dev; ++j) {
+                ggml_cgraph * g = piece_of(j, i);
+                ggml_cuda_set_device(c->dev_ids[j]);
+                ggml_cuda_graph_evaluate_and_capture(ctx_of(j), g, false, false, ggml_cuda_graph_get_key(g));   // node by node, into the open capture
+                ctx_of(j)->convert_scratch_clear();
+                last[j] = g->nodes[g->n_nodes - 1];
+            }
+            if (i + 1 < n_pieces) { ggml_cuda_ar_merge_recorded_fork(c->ar_pipeline, c->backends.data(), last); }
+            if ((int) i + 1 == cuts[k]) {
+                ++k;
+                ok = end(true);
+                if (ok && i + 1 < n_pieces) { begin(); }
+            }
+        }
+    } catch (const ggml_cuda_oom &) {
+        ok = end(false);
+    }
+    return ok;
+}
+
+// fork: a token of the joint device (ggml-backend-meta.cpp), which cuts its graph at every merge of the two halves. Each piece and each merge was a call of its own: ~44 us a merge,
+// 121 merges a token on Gemma 4 31B (5.3 of 20 ms, 2026-12-25), about half of it the launches and the events around it. A graph that comes a second time unchanged (uid) is recorded
+// whole, merges included, and replayed from then on. graphs: card j's piece i at [j * n_pieces + i]. false: not for this path, nothing ran. GGML_CUDA_MERGE_GRAPH=0 (--moe merge-graph=0): off
+static bool ggml_backend_cuda_comm_graphs_fork(void * comm_ctx_v, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid) {
+    static const bool on = [] { const char * e = getenv("GGML_CUDA_MERGE_GRAPH"); return e == nullptr || atoi(e) != 0; }();
+    auto * c = static_cast<ggml_backend_cuda_comm_context *>(comm_ctx_v);
+    if (!on || c->ar_pipeline == nullptr || uid == 0 || n_pieces < 2 || ggml_backend_dry_fork()) { return false; }
+    const auto ctx_of = [&](size_t j) { return static_cast<ggml_backend_cuda_context *>(c->backends[j]->context); };
+    ggml_cuda_comm_rec_fork & rec = c->rec;
+    bool same = rec.uid == uid;
+    for (size_t j = 0; j < c->backends.size(); ++j) {
+        const ggml_cuda_graph_scratch_fork now = ggml_cuda_scratch_now_fork(ctx_of(j));
+        same = same && rec.scratch[j] == now.base && rec.scratch_cap[j] == now.cap;
+    }
+    if (!same) {
+        c->rec_drop();
+        for (size_t j = 0; j < c->backends.size(); ++j) {
+            const ggml_cuda_graph_scratch_fork now = ggml_cuda_scratch_now_fork(ctx_of(j));
+            rec.scratch[j]     = now.base;
+            rec.scratch_cap[j] = now.cap;
+        }
+        const int64_t t0 = ggml_time_us();
+        const bool ok = ggml_cuda_comm_record_fork(c, graphs, n_pieces);
+        if (!ok) { c->rec_drop(); }
+        rec.uid = uid;   // a graph that could not be recorded is not tried again
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1) < 6) {
+            GGML_LOG_WARN("%s: a graph of %zu pieces with a merge of the two cards between them: %s (%.1f ms)\n", __func__, n_pieces,
+                    ok ? (std::to_string(rec.chunks[0].size()) + " recorded chunks a card, merges included").c_str() : "piece by piece", (ggml_time_us() - t0) / 1e3);
+        }
+    }
+    if (rec.chunks[0].empty()) { return false; }
+    // both cards get chunk k before either gets the next: a card waits inside its chunk for the merges of the other's
+    for (size_t k = 0; k < rec.chunks[0].size(); ++k) {
+        for (size_t j = 0; j < c->backends.size(); ++j) {
+            ggml_cuda_set_device(c->dev_ids[j]);
+            CUDA_CHECK(cudaGraphLaunch(rec.chunks[j][k], ctx_of(j)->stream()));
+        }
+    }
+    return true;
+}
+#endif // USE_CUDA_GRAPH
+
 // fork: dev event log 'gpu' spans (ggml-evlog-fork.h): an event pair around each graph on its stream, read back later without waiting (cudaEventQuery), so the
 // card's own start/end land on the host clock beside the host spans. Clock: a reference event synchronized while nothing is pending, re-taken every 2 s
 // (cudaEventElapsedTime is float ms). a0 = nodes, a1 = device.
@@ -8565,6 +8727,11 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_comm_allreduce_tensor") == 0) {
         return (void *)ggml_backend_cuda_comm_allreduce_tensor;
     }
+#ifdef USE_CUDA_GRAPH
+    if (strcmp(name, "ggml_backend_comm_graphs_fork") == 0) {
+        return (void *)ggml_backend_cuda_comm_graphs_fork;
+    }
+#endif
 #ifdef GGML_USE_NCCL
     if (strcmp(name, "ggml_backend_comm_init_rank") == 0) {
         return (void *)ggml_backend_cuda_comm_init_rank;

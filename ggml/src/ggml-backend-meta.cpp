@@ -2042,6 +2042,8 @@ struct ggml_backend_meta_context {
 
     void *                               comm_ctx       = nullptr;
     ggml_backend_comm_allreduce_tensor_t comm_allreduce = nullptr;
+    // fork: runs every piece of an unchanged graph and the merges between them in one go; false: not this one, nothing ran (ggml-cuda.cu ggml_backend_cuda_comm_graphs_fork)
+    bool (*comm_graphs)(void * comm_ctx, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid) = nullptr;
 
     ggml_backend_meta_context(ggml_backend_dev_t meta_dev, const char * params) {
         const size_t n_devs = ggml_backend_meta_dev_n_devs(meta_dev);
@@ -2073,6 +2075,8 @@ struct ggml_backend_meta_context {
                 ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(
                     ggml_backend_get_device(simple_backends[0])), "ggml_backend_comm_allreduce_tensor");
             GGML_ASSERT(comm_allreduce != nullptr);
+            comm_graphs = (decltype(comm_graphs)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(
+                    ggml_backend_get_device(simple_backends[0])), "ggml_backend_comm_graphs_fork");
         }
     }
 
@@ -2696,6 +2700,17 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend, 
         return GGML_STATUS_SUCCESS;
     };
 
+
+    if (backend_ctx->comm_graphs != nullptr && !needs_rebuild) {   // fork: the same graph again (an answer's tokens)
+        std::vector<ggml_cgraph *> pieces;
+        pieces.reserve(n_backends * backend_ctx->n_subgraphs);
+        for (auto & bcj : backend_ctx->backend_configs) {
+            for (size_t i = 0; i < backend_ctx->n_subgraphs; i++) { pieces.push_back(bcj.cgraphs[i].cgraph_main); }
+        }
+        if (backend_ctx->comm_graphs(backend_ctx->comm_ctx, pieces.data(), backend_ctx->n_subgraphs, cgraph->uid)) {
+            return GGML_STATUS_SUCCESS;
+        }
+    }
 
     for (size_t i = 0; i < backend_ctx->n_subgraphs; i++) {
         for (size_t j = 0; j < n_backends; j++) {

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 struct ggml_cuda_ramp_cost {   // us
     double launch_base;       // a launch call, whatever its chunk holds
@@ -55,4 +56,17 @@ static inline int ggml_cuda_ramp_first(int chunk_size, int n_nodes, const ggml_c
         if (t < t_best - 1.0) { best = f; t_best = t; }
     }
     return best;
+}
+
+// the chunks of a graph made of pieces that stay whole (a card's nodes between two merges with the other card): the number of pieces up to each chunk's end. A chunk ends with the
+// first piece that reaches the ramp's length
+static inline std::vector<int> ggml_cuda_ramp_cuts(const std::vector<int> & nodes, int first, int chunk_size) {
+    std::vector<int> cuts;
+    int64_t len = 0;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        len += nodes[i];
+        const int want = ggml_cuda_ramp_len((int) cuts.size(), first, chunk_size);
+        if (i + 1 == nodes.size() || (want > 0 && len >= want)) { cuts.push_back((int) i + 1); len = 0; }
+    }
+    return cuts;
 }
