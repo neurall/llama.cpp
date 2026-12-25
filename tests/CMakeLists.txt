@@ -286,6 +286,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-recr-takeback-fork.cpp)   # a pass taken back before its graph ran restores the replay counters (src/llama-recr-takeback-fork.h), no GPU
     llama_build_and_test(test-matrix-split-fork.cpp)     # matrix split of our own against the whole graph: 1 to 4 CPU backends as cards, unequal rows (ggml/src/ggml-matrix-split-fork.cpp), no GPU
     llama_build_and_test(test-bell-ops-fork.cpp)         # the bell's two ops on the CPU backend and every GPU found (ggml_moe_bell, ggml_moe_rows)
+    llama_build_and_test(test-kernels-vs-stock-fork.cpp) # every kernel of a layer against stock's on the same card, fails when ours is slower (STOCK_DIR, OURS_DIR; skipped without)
     llama_build_and_test(test-queue-order-fork.cpp)      # uploads keep stream order with kernels and copies, every GPU (Vulkan transfer queue forced)
     llama_build_and_test(test-sched-mixed-fork.cpp)      # a graph split between GPUs of two backends (CUDA + Vulkan): cross-card copies, no copy events
     llama_build_and_test(test-bw-probe-fork.cpp LINK llama)   # the bandwidth probes (PCIe upload, VRAM, RAM read) against the machine's maximum on the same path
