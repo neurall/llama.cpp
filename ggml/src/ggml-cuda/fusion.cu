@@ -3555,28 +3555,6 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         }
     }
 
-    // fork: a dense decode matvec whose output a later quantized matvec reads also writes that matvec's q8_1 input (mmvq q8 tail: the last block of
-    // each 32-row group quantizes it), so the reader runs without its quantize kernel. GGML_CUDA_MMVQ_Q8=0 turns it off
-    if (node->op == GGML_OP_MUL_MAT && node->ne[2] == 1 && node->ne[3] == 1 && ggml_is_quantized(node->src[0]->type) && !node->src[2] &&
-            node->type == GGML_TYPE_F32 && ggml_is_contiguous(node) && node->ne[0] % MATRIX_ROW_PADDING == 0) {
-        static const bool q8_on = !getenv("GGML_CUDA_MMVQ_Q8") || atoi(getenv("GGML_CUDA_MMVQ_Q8")) != 0;
-        if (q8_on && ggml_cuda_should_fuse_mul_mat_vec_q_gate(node)) {
-            unsigned * cnt = ggml_cuda_q8_cnt_fork(*cuda_ctx, (size_t) node->ne[0] / QK8_1);
-            int ne_pad = 0;
-            void * slot = cnt ? ggml_cuda_q8_producer_slot_fork(*cuda_ctx, cgraph, i, i, node, &ne_pad, false) : nullptr;
-            if (slot) {
-                GGML_ASSERT(ne_pad == node->ne[0]);
-                ggml_cuda_mm_fusion_args_host fusion{};
-                fusion.q8_out = slot;
-                fusion.q8_cnt = cnt;
-                ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, node, &fusion);
-                g_q8r_revive.device = -1;   // one node, nothing skipped after it: the claim stands
-                nodes_fused[i] = true;
-                return 0;
-            }
-        }
-    }
-
     // fork: this move and the later independent moves of a window (GET_ROWS / CPY / CONT / FILL) in one launch (multimove-fork.cu): the recurrent state
     // block of a layer. Members past i are marked; the stream note takes them from g_mm_multi_far
     if ((node->op == GGML_OP_GET_ROWS || node->op == GGML_OP_CPY || node->op == GGML_OP_CONT || node->op == GGML_OP_FILL) &&
