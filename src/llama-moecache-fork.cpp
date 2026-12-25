@@ -90,6 +90,7 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include "llama-classpick-fork.h"   // pool v2: one block size (--moe pv2-block=1)   // pool v2: the card's pool map, the alloc kernel's report
 #include "llama-moetopic-fork.h"
 #include "llama-passplan-fork.h"
+#include "llama-passbalance-fork.h"   // plx_schedule: the shared pass planner
 #include "llama-layermajor-fork.h"   // lm_in: the layer-major planner's inputs
 #include "llama-kvtier-fork.h"
 #include "../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
@@ -24806,10 +24807,38 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
         if (g > 0.0 && (gbs <= 0.0 || g < gbs)) { gbs = g; }
         tok_b = std::max(tok_b, a.graph_tok + a.scr_tok);
     }
-    if (ram_b == 0 || gbs <= 0.0) { return 0; }
+    // the shared pass planner (llama-passbalance-fork.h): each pass at its own position, cut over the cards or on one, experts beside the compute; its lengths may
+    // differ along the prompt. --moe pass-planner=0: one length a call, uploads added to the attention, as before
+    static const bool shared = [] { const char * e = moe_opt("pass-planner"); return !e || atoi(e) != 0; }();
+    bool llama_dsplit_pass_cost_fork(double c0, uint32_t p, const ppx_att_kind * att, int n_att, double & us, std::vector<double> & s);   // llama-dsplit-fork.cpp (no header edit)
+    double probe_us = 0.0; std::vector<double> probe_s;
+    const bool priced = shared && gbs > 0.0 && llama_dsplit_pass_cost_fork((double) cells0, std::min(n, fit), g_pass_att.data(), (int) g_pass_att.size(), probe_us, probe_s);
+    if ((ram_b == 0 && !priced) || gbs <= 0.0) { return 0; }
     const double fixed_us = ppx_upload_us((double) ram_b, gbs), back_us_tok = mc->tensors.empty() ? 0.0 : ppx_upload_us((double) tok_b, gbs);
     ppx_pick p;
-    const std::vector<uint32_t> plan = ppx_pass_plan(n, (double) cells0, fit, fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size(), KVZ_LEAST_PASS, &p);
+    std::vector<uint32_t> plan;
+    if (shared) {
+        const double ram_us = ppx_upload_us((double) (ram_b - (size_t) ex_b), gbs);   // the split's price holds the experts already
+        const std::vector<plx_pass> v = plx_schedule(n, fit, KVZ_LEAST_PASS, back_us_tok, [&](uint32_t done, uint32_t t) {
+            plx_pass e;
+            if (priced && llama_dsplit_pass_cost_fork((double) cells0 + done, t, g_pass_att.data(), (int) g_pass_att.size(), e.us, e.s)) { e.us += ram_us; return e; }
+            e.us = ppx_passes_us(t, (double) cells0 + done, t, fixed_us, 0.0, g_pass_att.data(), (int) g_pass_att.size()).us;
+            return e;
+        });
+        std::string l;
+        for (size_t i = 0; i < v.size(); ++i) {
+            plan.push_back(v[i].n);
+            if (i >= 16) { continue; }
+            l += tr_fmt("%s%u", i ? " " : "", v[i].n);
+            for (size_t c = 0; c < v[i].s.size() && v[i].s.size() > 1; ++c) { l += tr_fmt("%s%.0f", c ? "/" : " (", 100.0 * v[i].s[c]); }
+            if (v[i].s.size() > 1) { l += "%)"; }
+        }
+        if (say) { LLAMA_LOG_WARN("DECISION pass_planner: tokens=%u cells=%u fit=%u passes=%zu est_ms=%.0f by=%s lengths (shares by card): %s%s\n", n, cells0, fit, v.size(),
+                    plx_total_us(v) / 1e3, priced ? "cards" : "upload+attention", l.c_str(), v.size() > 16 ? " ..." : ""); }
+        p = ppx_passes_us(n, (double) cells0, plan.empty() ? n : (uint32_t) ((n + plan.size() - 1) / plan.size()), fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size());
+    } else {
+        plan = ppx_pass_plan(n, (double) cells0, fit, fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size(), KVZ_LEAST_PASS, &p);
+    }
     if (plan.empty()) { return 0; }
     if (passes) { *passes = plan; }
     if (say) {
@@ -24832,7 +24861,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
                 "%.2f s, passes of 512 %.2f s\n", n, cells0, p.k, lens.c_str(), fit, ram_b / 1048576.0, gbs, fixed_us / 1e3, mc->tensors.empty() ? 0.0 : tok_b / 1048576.0, kinds.c_str(),
                 p.us / 1e6, few.k, few.pass, few.us / 1e6, p512.us / 1e6);
     }
-    return plan.front();
+    return (uint32_t) ((n + plan.size() - 1) / plan.size());   // one length for a caller that runs equal passes: the plan's count; `passes` has every length
 }
 int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
     static const bool on = [] { const char * e = moe_opt("request-pass"); return !e || atoi(e) != 0; }();
@@ -24852,7 +24881,8 @@ int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
     if (pp_no_staging()) { cap = cs_cap(mc, (uint32_t) n, cap, (size_t) cells_end, cs_chunks()); }
     else { for (const auto & a : mc->alias) { cap = pp_cap_to_pool(a, (uint32_t) n, cap, (size_t) cells_end); } }
     if (cap == 0) { return 0; }
-    if (const uint32_t p = llama_moe_cache_dense_pass_pick_fork((uint32_t) n, (uint32_t) std::max(0, cells_end - n), cap, false, nullptr)) { return (int32_t) p; }
+    std::vector<uint32_t> plan;   // the server counts the passes: the mean length gives the plan's count
+    if (llama_moe_cache_dense_pass_pick_fork((uint32_t) n, (uint32_t) std::max(0, cells_end - n), cap, false, &plan) > 0) { return (int32_t) ((n + plan.size() - 1) / plan.size()); }
     const uint32_t passes = ((uint32_t) n + cap - 1) / cap;
     return (int32_t) (((uint32_t) n + passes - 1) / passes);
 }

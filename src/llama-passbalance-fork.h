@@ -51,14 +51,3 @@ static inline std::vector<plx_pass> plx_schedule(uint32_t n, uint32_t fit, uint3
     return best;
 }
 static inline double plx_total_us(const std::vector<plx_pass> & v) { double t = 0.0; for (const auto & p : v) { t += p.us; } return t; }
-
-// What the passes measured against the plan, per card: factors on its compute and on its link. A card's pass was as long as the longer of the two, so its
-// measured time corrects only the part that set it (upload: the card waited for its uploads). The first pass corrects all the way, later ones half (noise).
-struct plx_card_fix { double comp = 1.0, link = 1.0; bool comp_seen = false, link_seen = false; };
-static inline void plx_learn(plx_card_fix & f, double plan_us, double meas_us, bool upload) {
-    if (!(plan_us > 0.0) || !(meas_us > 0.0)) { return; }
-    double & v = upload ? f.link : f.comp;
-    bool & seen = upload ? f.link_seen : f.comp_seen;
-    v *= seen ? 0.5 * (1.0 + meas_us / plan_us) : meas_us / plan_us;
-    seen = true;
-}

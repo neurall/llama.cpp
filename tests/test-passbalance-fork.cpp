@@ -7,13 +7,12 @@
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
 struct model { double c_us, expert_b, xf; std::vector<double> rel, B; std::vector<ppx_att_kind> att; int L = 40; };
-static plx_pass pass_cost(const model & m, double c0, uint32_t p, const std::vector<plx_card_fix> & fix = {}) {
+static plx_pass pass_cost(const model & m, double c0, uint32_t p) {
     dsxn_in in;
     in.T = p; in.L = m.L; in.w_sum = m.L; in.c_base = m.c_us; in.b_in = in.b_out = 8192; in.c0 = c0;
     for (const auto & a : m.att) { in.att_tok += a.us_cell * ppx_att_rows(a, p, c0 + p); }
     in.w.assign(m.L, 1.0); in.xf.assign(m.L, m.xf); in.E.assign(m.L, m.expert_b / m.L); in.kv_b.assign(m.L, 0.0); in.att_w.assign(m.L, 1.0 / m.L);
     in.lcard.assign(m.L, 0); in.lB.assign(m.L, 25.0); in.rel = m.rel; in.B = m.B;
-    for (size_t i = 0; i < fix.size(); ++i) { in.rel[i] /= fix[i].comp; in.B[i] /= fix[i].link; }
     in.held.assign(m.rel.size(), std::vector<double>(m.L, 0.0));
     const dsxn_out o = dsxn_plan(in);
     plx_pass r; r.n = p;
@@ -56,15 +55,5 @@ int main() {
     const auto d = plan(dense, 12000, 12000);
     show("dense, second card 3x slower", d);
     for (const auto & p : d) { CHECK(p.s[1] > 0.15 && p.s[1] < 0.30); }
-    // feedback: planned as equal cards, the second is 3x slower; the measured times bring the shares there
-    model wrong = dense; wrong.rel[1] = 1.0;
-    std::vector<plx_card_fix> fix(2);
-    std::vector<double> sh;
-    for (int i = 0; i < 4; ++i) {
-        sh = pass_cost(wrong, 0, 2000, fix).s;
-        for (int c = 0; c < 2; ++c) { plx_learn(fix[c], sh[c] * fix[c].comp / wrong.rel[c], sh[c] / dense.rel[c], false); }
-    }
-    printf("learned share of the slow card %.3f, planned with its true speed %.3f\n", sh[1], pass_cost(dense, 0, 2000).s[1]);
-    CHECK(std::fabs(sh[1] - pass_cost(dense, 0, 2000).s[1]) < 0.01);
     printf("all passed\n");
 }

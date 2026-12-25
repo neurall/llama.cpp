@@ -332,6 +332,7 @@ void llama_memory_recurrent_no_compute_fork(bool on);    // llama-memory-recurre
 static std::atomic<double> g_lm_graph_us{0.0};
 double llama_lm_graph_us_fork() { return g_lm_graph_us.load(std::memory_order_relaxed); }   // llama-moecache-fork.cpp: the decode chain's fixed part before it is learned
 static void lm_graph_us_add(double us) { const double o = g_lm_graph_us.load(std::memory_order_relaxed); g_lm_graph_us.store(o > 0.0 ? o + (us - o) / 8.0 : us, std::memory_order_relaxed); }
+static thread_local uint32_t g_plan_len = 0;            // decode() runs one stretch of the pass planner's plan: its pass length, 0 otherwise
 static thread_local bool g_split_sub = false;          // decode() runs one pass of a call sized pass by pass (--moe split-pass=1)
 bool llama_dsplit_in_pass_loop_fork() { return g_split_sub; }   // llama-graph.cpp ds_plan: the pass was sized for all cards by the loop below (graph built on this thread)
 void llama_moe_prompt_progress_fork(uint32_t done);
@@ -7594,6 +7595,47 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     static const bool st_on_d = getenv("LLAMA_STEP_TIME") != nullptr;
     if (st_on_d) { g_st_entry = ggml_time_us(); g_st_submit = 0; g_st_one_prev = g_st_one; g_st_one = batch_inp.tokens.size() == 1; g_st_gap_sync = g_st_sync_us; g_st_sync_us = 0; }
     moe_decoded = true;
+    // fork: the shared pass planner (llama-passbalance-fork.h). A call runs one pass length (the KV cache cuts all of its passes at once), so a plan with several
+    // lengths runs one stretch of equal passes a sub-call; the rest is planned again after each, with the cards' speeds measured by then. A prompt only: one sequence, the output on its last token
+    if (!g_split_sub && g_plan_len == 0 && cparams.moe_cache && memory && !cparams.ctx_other && !cparams.embeddings && batch_inp.tokens.size() >= 1024) {
+        const auto & tk = batch_inp.tokens;
+        const uint32_t n = (uint32_t) tk.size();
+        bool ok = tk[0].seq_ids.size() == 1;
+        for (uint32_t i = 0; ok && i < n; ++i) { ok = tk[i].seq_ids == tk[0].seq_ids && (!tk[i].output || i == n - 1); }
+        uint32_t off = 0, last_off = 0;
+        while (ok && off < n) {
+            uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
+            const uint32_t left = n - off, cells0 = (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1);
+            pass_att_set(model, kv_type_k);
+            llama_moe_cache_pp_cells_fork((uint64_t) cells0 + left);
+            (void) llama_dsplit_plan_get_fork(model, std::min(left, cparams.n_ubatch));   // the split model's inputs at this call's cells: the passes are priced with them
+            std::vector<uint32_t> plan;
+            if (left >= 1024) { llama_moe_cache_dense_pass_pick_fork(left, cells0, std::min(cparams.n_ubatch, llama_moe_cache_pass_fit_fork(cells0 + left, cparams.n_ubatch)), off > 0, &plan); }
+            uint32_t run = 0, len = plan.empty() ? 0 : plan[0];
+            for (uint32_t v : plan) { if (v + 1 < len || v > len + 1) { break; } run += v; len = std::max(len, v); }   // the grid rounds by one token
+            if (off == 0 && (plan.empty() || run == left)) { break; }   // one length: the call as it is
+            if (run == 0) { run = left; len = left; }
+            llama_batch_ext sub(batch_inp);
+            sub.tokens.assign(tk.begin() + off, tk.begin() + off + run);
+            g_plan_len = len;
+            const int r = decode(sub);
+            g_plan_len = 0;
+            if (r != 0) {
+                if (off == 0) { return r; }
+                LLAMA_LOG_ERROR("%s: the pass plan's stretch of %u tokens failed (%d) after %u tokens of this call ran: the call fails\n", __func__, run, r, off);
+                return -2;
+            }
+            last_off = off; off += run;
+        }
+        if (off > 0) {
+            if (last_off > 0 && tk[n - 1].output) {   // the output of the last stretch: its index in the call
+                std::vector<int32_t> head(output_ids.begin(), output_ids.begin() + (n - last_off));
+                std::fill(output_ids.begin(), output_ids.end(), -1);
+                std::copy(head.begin(), head.end(), output_ids.begin() + last_off);
+            }
+            return 0;
+        }
+    }
     // fork (--moe split-pass, default 1; 2 = equal passes, 0 = the old pass, A/B; dense split forced; user 2026-10-24): a prompt pass of the dense split was cut by the ONE-card limit, so
     // with two cards each computed about half of what its buffers hold, for every upload of the experts. Here a call is run pass by pass, each pass sized
     // just before it runs: the expert card (fastest link) takes the whole one-card limit, every other card what it finishes in the expert card's time
@@ -8388,7 +8430,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         pass_att_set(model, kv_type_k);   // again: the KV may have changed its type in place since
         uint32_t fit = std::min(n_ubatch_lim, pool_ceil);
         if (pipe_cache && pipe_cap > 0) { fit = std::min(fit, pipe_cap); }
-        const uint32_t pick = llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), fit, true, nullptr);
+        const uint32_t pick = g_plan_len > 0 ? std::min(fit, g_plan_len) : llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), fit, true, nullptr);
         if (pick > 0) { n_ubatch_call = pipe_cache ? std::min(n_ubatch_call, pick) : pick; }   // under the pipeline its own rule's size is the most
     }
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)

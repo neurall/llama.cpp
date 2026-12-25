@@ -22,6 +22,7 @@
 #include "ggml-backend-fork.h"   // fork API
 #include "ggml-fork.h"   // fork API
 #include "llama-splitplan-fork.h"
+#include "llama-passplan-fork.h"   // ppx_att_kind: the attention kinds of the shared pass planner
 #include "llama-dsv41-prune-fork.h"   // the one-card pass of a pruning model
 #include "llama-gpu-probe-fork.h"
 #include "llama-moecache-fork.h"
@@ -1233,6 +1234,9 @@ static void dsplit_link_model(const llama_model & model, int64_t T) {
 }
 static double g_att_calc_us = 0.0;   // the attention of one token at the planned cells from the fitted latency curve (expert card), until passes are timed; under g_plan_mu
 static double dsplit_mm_rate(ggml_backend_dev_t d);   // below: the measured matmul rate of a card (weight bytes x tokens per second)
+static dsxn_in g_sched_in;                                  // the last plan's inputs (under g_plan_mu)
+static std::vector<double> g_sched_swa;                     // per layer: its sliding window, 0 none
+static double g_sched_cells = 0.0, g_sched_one = 1.0, g_sched_split = 1.0;
 static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_us, llama_dsplit_plan_fork & out, std::vector<double> & f_help, std::vector<double> & s_cards) {
     out = llama_dsplit_plan_fork();
     f_help.clear();
@@ -1325,6 +1329,8 @@ static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_u
         for (size_t r = 0; r < g_layer_order.size(); ++r) { g_layer_rank[g_layer_order[r]] = (int) r; }
     }
     const dsxn_out so = dsxn_plan(in);
+    g_sched_in = in; g_sched_cells = cells; g_sched_swa.assign(L, 0.0);   // the shared pass planner prices other lengths of this call with them (llama_dsplit_pass_cost_fork)
+    for (int il = 0; il < L; ++il) { if (model.hparams.is_swa(il)) { g_sched_swa[il] = (double) model.hparams.n_swa; } }
     // both estimates scaled by what passes of this size (or the nearest measured size) measured against the model (g_calib_split_b, g_calib_one_b)
     const int    bk      = dsplit_bucket_of(T);
     g_one_raw_b[bk] = so.t_one / (double) T;
@@ -1335,6 +1341,7 @@ static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_u
     // within 4% (Qwen3.8-Flash-Next: 2603 / 2697 ms at 3k, 2038 / 2104 at 1.9k), the split's was 21-26% short (waits the model does not see)
     const double raw_split  = so.t_split;
     double       best_split = raw_split * c_split;
+    g_sched_one = c_one; g_sched_split = c_split;
     // What the split costs after the prompt: its mirror copies of the dense weights sit in lent cache blocks, and the experts they displaced have to be
     // uploaded again before decode is back at full speed. How much of that a prompt really displaces grows with its length and saturates: the fraction of a
     // layer's experts that n tokens touch, 1 - (1 - k/E)^n (a 1-token prompt displaces nothing worth counting, a long one the whole lent area). The refill
@@ -2259,6 +2266,35 @@ llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int
     return pc.plan;
 }
 
+static void dsplit_sched_rel(dsxn_in & in);   // below: the cards' speeds as the last pass measured them
+// The shared pass planner's price of one pass: p tokens after c0 cells, on one card or cut over the cards (the faster, by the plan's own rule), each card's share in s.
+// Its attention comes from the model's kinds at the pass's own position, its fixed part is every weight read once by the kernels (measured at start, g_mm_read) and
+// the graph's build and launch. False: no plan of this model yet.
+bool llama_dsplit_pass_cost_fork(double c0, uint32_t p, const ppx_att_kind * att, int n_att, double & us, std::vector<double> & s) {
+    std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
+    if (g_sched_in.L <= 0 || p == 0 || g_cards.empty()) { return false; }
+    dsxn_in in = g_sched_in;
+    in.T = p; in.c0 = c0; in.att_tok = 0.0;
+    const double end = c0 + (double) p;
+    for (int i = 0; i < n_att; ++i) { in.att_tok += att[i].us_cell * ppx_att_rows(att[i], (double) p, end); }
+    for (int il = 0; il < in.L; ++il) {   // the other cards read the cells this pass sees
+        const double w = g_sched_swa[il], seen0 = w > 0.0 ? std::min(g_sched_cells, w + (double) g_sched_in.T) : g_sched_cells, seen = w > 0.0 ? std::min(end, w + (double) p) : end;
+        if (seen0 > 0.0) { in.kv_b[il] *= seen / seen0; }
+    }
+    dsplit_sched_rel(in);
+    const dsxn_out o = dsxn_plan(in);
+    const double one = o.t_one * g_sched_one, split = o.t_split * g_sched_split;
+    const bool cut = split > 0.0 && split < 0.80 * one;
+    us = cut ? split : one;
+    s = o.s;
+    if (!cut) { std::fill(s.begin(), s.end(), 0.0); s[in.x] = 1.0; }
+    const auto rd = g_mm_read.find(g_cards.back());
+    if (rd != g_mm_read.end() && rd->second > 0.0) { us += g_w_bytes_tok / rd->second * 1e6; }
+    double llama_lm_graph_us_fork();   // llama-context.cpp
+    us += llama_lm_graph_us_fork();
+    return true;
+}
+
 double llama_dsplit_plan_share_fork(int64_t n_tokens) {
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
     const int b = dsplit_bucket_of(n_tokens);
@@ -3135,6 +3171,14 @@ void dsplit_pass_step_locked() {   // under g_plan_mu: the balance step of the s
 
 // the token share of every card (in the order of `dev`, the cards of llama_dsplit_cards_fork) for a split pass of n_tokens: the zero-wait rule (dsplit_zw)
 bool llama_dsplit_in_pass_loop_fork();   // llama-context.cpp: the pass was sized for all cards by the forced pass loop
+// the feedback of the shared pass planner: each card's speed against the expert card's from its measured dense time a token (the live balance), the start's probe before
+static void dsplit_sched_rel(dsxn_in & in) {
+    const auto it = g_bal.find(g_bal_last);
+    if (g_bal_last < 0 || it == g_bal.end() || it->second.c.size() != in.rel.size()) { return; }
+    const std::vector<double> & c = it->second.c;
+    for (double v : c) { if (!(v > 0.0)) { return; } }
+    for (size_t i = 0; i < c.size(); ++i) { in.rel[i] = c[in.x] / c[i]; }
+}
 std::vector<double> llama_dsplit_bal_shares_fork(int64_t n_tokens, const std::vector<ggml_backend_dev_t> & dev) {
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
     g_bal_used = true;
