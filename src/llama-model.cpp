@@ -29,6 +29,7 @@ LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending);   /
 #include "llama-draftw-fork.h"
 #include "llama-gpu-probe-fork.h"
 #include "llama-dsplit-fork.h"
+#include "llama-pipe-fork.h"
 
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
@@ -2216,6 +2217,38 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     for (int il = 0; il < n_layer_all; ++il) {
         pimpl->dev_layer[il] = get_layer_buft_list(il);
     }
+    bool even_on = false;
+    {   // fork: a dense model whose layers all lie on several cards: as many layers a card as its speed asks for (llama_pipe_layers). --moe pipe-even=0: by free memory
+        const auto opt_is = [](const char * key, char c) { const char * e = llama_moe_get_opt(key); return e && e[0] == c; };
+        const bool cards_only = std::all_of(devices.begin(), devices.end(), [](const llama_device & d) { return ggml_backend_dev_type(d.dev) == GGML_BACKEND_DEVICE_TYPE_GPU; });
+        if (all_zero && !apply_plan && !dec_on && cards_only && n_devices() > 1 && i_gpu_start == 0 && act_gpu_layers == n_layer_all + 1 && split_mode == LLAMA_SPLIT_MODE_LAYER &&
+                hparams.n_expert == 0 && !opt_is("fork-off", '1') && !opt_is("pipe-even", '0')) {
+            std::vector<double> need(n_layer_all, 0.0), free_b, rate;
+            double out_b = 0.0, embd_b = 0.0;
+            for (const auto & kv : ml.weights_map) {
+                if (!kv.second.tensor) { continue; }
+                const double b = (double) ggml_nbytes(kv.second.tensor);
+                const int il = kv.first.compare(0, 4, "blk.") == 0 ? atoi(kv.first.c_str() + 4) : -1;
+                if (il >= 0 && il < n_layer_all) { need[il] += b; }
+                else if (kv.first.compare(0, 10, "token_embd") == 0) { embd_b = b; }
+                else { out_b += b; }
+            }
+            if (ml.weights_map.count("output.weight") == 0) { out_b += embd_b; }   // tied: the embeddings are the output matrix
+            for (int il = 0; il < n_layer_all; ++il) {   // the KV as f16 at the context the model was trained on, a window layer's at its window
+                const double cells = hparams.is_swa(il) ? std::min(hparams.n_swa, hparams.n_ctx_train) : hparams.n_ctx_train;
+                need[il] += hparams.is_recr(il) ? 0.0 : 2.0 * cells * (hparams.n_embd_k_gqa(il) + hparams.n_embd_v_gqa(il));
+            }
+            LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev);   // llama-gpu-probe-fork.cpp
+            for (const auto & d : devices) {
+                size_t f, t; ggml_backend_dev_memory(d.dev, &f, &t);
+                free_b.push_back((double) f); rate.push_back(llama_gpu_rate_fork(d.dev));   // measured once a process: a dry run and the load get the same layers
+            }
+            const std::vector<int> k = llama_pipe_layers(need, out_b, free_b, rate);
+            even_on = !k.empty();
+            int il = 0;
+            for (size_t i = 0; i < k.size(); ++i) { for (int j = 0; j < k[i]; ++j) { pimpl->dev_layer[il++] = { devices[i].dev, &pimpl->gpu_buft_list.at(devices[i].dev) }; } }
+        }
+    }
     {   // fork: --moe layer-heat=1 puts the expert layers whose caches hit most on the GPU with the slower host link (same count per GPU)
         std::vector<ggml_backend_dev_t> ld(n_layer_all);
         for (int il = 0; il < n_layer_all; ++il) { ld[il] = pimpl->dev_layer[il].dev; }
@@ -2239,7 +2272,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     {   // fork: the layer layout in one line, always (warning level: shown at the default -lv 3); fork/run.py records it. rule: ts (the user's -ts), bw (--moe split=bw, the default when a MoE model
         // does not fit), plan (prefill-plan=apply), dec (--moe split=dec), mem (free memory). The ranges show any move by layer-heat.
         const char * rule = !all_zero ? "ts" : apply_plan ? "bw" : (prefill_plan.size() == n_devices() && o_plan && strcmp(o_plan, "apply") == 0) ? "plan"
-                          : dec_on ? "dec" : "mem";
+                          : dec_on ? "dec" : even_on ? "even" : "mem";
         std::string txt;
         for (size_t i = 0; i < n_devices(); ++i) {
             std::string rng;

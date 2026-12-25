@@ -766,6 +766,13 @@ int main() {
             check("pipeline pass: a short prompt takes smaller passes, a longer one larger", p2k > 300 && p2k < 600 && llama_pipe_best_pass(100000, 2, toks, us, 4096) > 2 * p16k);
             check("pipeline pass: never past what fits, never past the prompt", llama_pipe_best_pass(15795, 2, toks, us, 992) <= 992 && llama_pipe_best_pass(40, 2, toks, us, 4096) == 40);
             check("pipeline pass: no pass is quicker among all equal cuts", [&] { for (uint32_t k = 1; k <= 400; ++k) { if (total(15795, (15795 + k - 1) / k) < total(15795, p16k) - 1e-6) { return false; } } return true; }());
+            {   // the layers a card: Gemma 4 31B, 60 layers of 0.3 GB, the output 1.1 GB, two cards of 23 GB
+                const std::vector<double> l(60, 0.3e9);
+                const auto two = llama_pipe_layers(l, 1.1e9, { 23e9, 23e9 }, {}), fast = llama_pipe_layers(l, 1.1e9, { 23e9, 23e9 }, { 1.0, 2.0 }), three = llama_pipe_layers(l, 1.1e9, { 23e9, 23e9, 23e9 }, { 0.0, 1.0, 1.0 });
+                check("pipeline: two equal cards take 30 and 30 layers, the output no layer (by memory: 31 and 29)", two == std::vector<int>({ 30, 30 }));
+                check("pipeline: a card twice as fast takes twice the layers; three cards, one not measured: equal", fast == std::vector<int>({ 20, 40 }) && three == std::vector<int>({ 20, 20, 20 }));
+                check("pipeline: a card that cannot hold its layers with their KV and the output: the split by memory stays", llama_pipe_layers(l, 1.1e9, { 23e9, 8e9 }, {}).empty() && llama_pipe_layers(l, 1.1e9, { 23e9, 9.5e9 }, {}).empty());
+            }
             {   // the prompt's end behind the checkpoint's cut: Gemma 4 31B, 15791 tokens before the 4-token tail, the start's probe of row 56824; the largest pass that fits was 2675
                 const std::vector<int> t2 = { 512, 2048 };
                 const std::vector<double> u2 = { 6517.0, 25012.0 };
