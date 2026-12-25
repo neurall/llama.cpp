@@ -1730,6 +1730,104 @@ static constexpr int64_t KVX_PP_T = 4096;
 struct dsplit_att_kv { std::vector<kvx_att_pts> pts; std::vector<int> of; };
 static std::map<ggml_backend_dev_t, dsplit_att_kv> g_att_kv;   // under g_plan_mu
 static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, int il, int n_l, int64_t rec_e, const std::vector<int64_t> & cells, kvx_att_pts & pts);
+// What one more cell costs a one-token pass on a model the probe below does not time (MLA layout: f16 only, so nothing to compare with q8_0, and g_att_kv
+// stays empty for the KV tier rule and the pass planner). Without it the decode pad (llama-kvpad-fork.h) read "no probe" as its input and fell back to the
+// rebuild share alone: GLM 5.3 Flash (2026-12-25) 226.1 ms a rebuild against 282.32 ms a token went from 1024 to 256, the size with the most rebuilds.
+// One flash-attention op per attention shape in the cache's layout (K rows [latent | rope], V the latent, one KV head), one query token, f16, every cell
+// visible, at 2048 and 8192 cells, the median of 5 after 2 warm runs. Both counts are read whole (no selection is set), so the slope is one read's and not
+// the step between two kernels. This is the read of a pass below the sparse gather's start; above it the attention reads only its selection, so the slope
+// is the upper end there. us[s]: us a cell for one layer of shape s; stored only when every shape gave a rising time. --moe pad-cell-any=0: not timed.
+struct dsplit_att_cell { std::vector<double> us; std::vector<int> of; };
+static std::map<ggml_backend_dev_t, dsplit_att_cell> g_att_cell;   // under g_plan_mu
+static void dsplit_att_cell_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, const std::vector<int> & at, const std::vector<int> & of) {
+    static const bool on = [] { const char * e = llama_moe_get_opt("pad-cell-any"); return !e || atoi(e) != 0; }();
+    if (!on) { return; }
+    const auto & hp = model.hparams;
+    const int64_t C[2] = { 2048, 8192 };
+    dsplit_att_cell cell;
+    cell.of = of;
+    for (const int il : at) {
+        const bool mla = hp.is_mla() || (hp.n_lora_kv > 0 && hp.n_embd_head_k(il) >= hp.n_lora_kv + hp.n_rot());
+        const int64_t hsk = mla ? (int64_t) (hp.n_lora_kv + hp.n_rot()) : (int64_t) hp.n_embd_head_k(il);
+        const int64_t hsv = mla ? (int64_t) hp.n_lora_kv : (int64_t) hp.n_embd_head_v(il);
+        const int64_t nh = hp.n_head(il), nkv = mla ? 1 : std::max<int64_t>(1, hp.n_head_kv(il));
+        if (hsk <= 0 || hsv <= 0 || nh <= 0) { return; }
+        ggml_init_params ip = { 16 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr, true };
+        ggml_context * ctx = ggml_init(ip);
+        ggml_tensor * q = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, hsk, 1, nh, 1);
+        ggml_cgraph * g[2];
+        for (int k = 0; k < 2; ++k) {
+            ggml_tensor * kt = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, hsk, C[k], nkv, 1);
+            ggml_tensor * vt = mla ? ggml_view_4d(ctx, kt, hsv, C[k], nkv, 1, kt->nb[1], kt->nb[2], kt->nb[3], 0)
+                                   : ggml_new_tensor_4d(ctx, GGML_TYPE_F16, hsv, C[k], nkv, 1);
+            ggml_tensor * m  = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, C[k], 1, 1, 1);   // all zero: every cell visible
+            ggml_tensor * fa = ggml_flash_attn_ext(ctx, q, kt, vt, m, 1.0f / sqrtf((float) hsk), 0.0f, 0.0f);
+            if (!ggml_backend_dev_supports_op(d, fa)) {   // a shape the backend has no kernel for: no timing, not an abort at load
+                BENCH_LOG("decode pad: one-token attention probe skipped: %s has no flash attention for K %lld, V %lld\n", ggml_backend_dev_name(d), (long long) hsk, (long long) hsv);
+                ggml_free(ctx);
+                return;
+            }
+            g[k] = ggml_new_graph(ctx);
+            ggml_build_forward_expand(g[k], fa);
+        }
+        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, be);
+        double t[2] = { 0.0, 0.0 };
+        if (buf) {
+            ggml_backend_buffer_clear(buf, 0);
+            for (int k = 0; k < 2; ++k) {
+                for (int r = 0; r < 2; ++r) { ggml_backend_graph_compute(be, g[k]); }
+                ggml_backend_synchronize(be);
+                double tr[5];
+                for (int r = 0; r < 5; ++r) {
+                    const int64_t t0 = ggml_time_us();
+                    ggml_backend_graph_compute(be, g[k]);
+                    ggml_backend_synchronize(be);
+                    tr[r] = (double) (ggml_time_us() - t0);
+                }
+                std::sort(tr, tr + 5);
+                t[k] = tr[2];
+            }
+            ggml_backend_buffer_free(buf);
+        }
+        ggml_free(ctx);
+        if (!buf) { BENCH_LOG("decode pad: one-token attention probe on %s not measured (no buffer)\n", ggml_backend_dev_name(d)); return; }
+        const double us = (t[1] - t[0]) / (double) (C[1] - C[0]);
+        BENCH_LOG("decode pad: one-token attention probe on %s (layer %d, %lld heads / %lld KV heads, K %lld V %lld%s, f16, median of 5): %.0f us at %lld cells, %.0f us at "
+                  "%lld cells: %.5f us a cell for one layer%s\n", ggml_backend_dev_name(d), il, (long long) nh, (long long) nkv, (long long) hsk, (long long) hsv,
+                  mla ? ", MLA" : "", t[0], (long long) C[0], t[1], (long long) C[1], us, us > 0.0 ? "" : " (no rising time: not used)");
+        if (!(us > 0.0)) { return; }   // the larger read was not slower: timing noise, no cost of a cell
+        cell.us.push_back(us);
+    }
+    g_att_cell[d] = cell;
+}
+// What one more cell costs a one-token pass of the whole model (us), from the probe above on the card the experts run on (the last of the split's cards, as
+// llama_dsplit_att_kv_fork): each shape's slope times its layers that read every cell (a sliding window's read stays at its window, a recurrent layer reads
+// none). 0: no layer reads every cell, a calculated fact that needs no probe (not said of a model with a sparse selection, indexer_top_k > 0: its window
+// layers also read cells selected from the whole context). Below 0: no value.
+double llama_dsplit_att_cell_us_fork(const llama_model & model) {
+    {
+        int n_all = 0;   // the layers that read every cell
+        for (uint32_t i = 0; i < model.hparams.n_layer(); ++i) { n_all += !model.hparams.is_recr(i) && !model.hparams.is_swa(i) ? 1 : 0; }
+        if (n_all == 0) { return model.hparams.indexer_top_k == 0 ? 0.0 : -1.0; }
+    }
+    std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
+    const dsplit_att_cell * c = nullptr;
+    for (auto it = g_cards.rbegin(); it != g_cards.rend() && !c; ++it) {
+        auto f = g_att_cell.find(*it);
+        if (f != g_att_cell.end()) { c = &f->second; }
+    }
+    if (!c && !g_att_cell.empty()) { c = &g_att_cell.begin()->second; }
+    const auto & hp = model.hparams;
+    if (!c || c->us.empty() || (c->us.size() > 1 && c->of.size() != hp.n_layer())) { return -1.0; }   // one shape: every attention layer of this model
+    double us = 0.0;
+    for (uint32_t i = 0; i < hp.n_layer(); ++i) {
+        if (hp.is_recr(i) || hp.is_swa(i)) { continue; }
+        const int s = c->us.size() == 1 ? 0 : c->of[i];
+        if (s < 0 || (size_t) s >= c->us.size()) { return -1.0; }
+        us += c->us[s];
+    }
+    return us;
+}
 static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be) {
     const auto & hp = model.hparams;
     std::vector<att_layer> layers(hp.n_layer());
@@ -1752,6 +1850,7 @@ static void dsplit_att_kv_bench(const llama_model & model, ggml_backend_dev_t d,
     }
     if (none || hp.is_mla() || hp.n_lora_kv > 0) {   // MLA reads K unquantized (ERNIE 5.5: f16 only): no q8_0 to time
         BENCH_LOG("kv-keep-experts: no attention probe on %s (%s): the KV tier falls back to the byte rule\n", ggml_backend_dev_name(d), none ? "no attention layer" : "MLA layout");
+        if (!none) { dsplit_att_cell_bench(model, d, be, at, kv.of); }   // the decode pad still needs what a cell costs a one-token pass
         return;
     }
     for (size_t s = 0; s < shapes.size(); ++s) {

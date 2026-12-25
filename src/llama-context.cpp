@@ -6975,9 +6975,20 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
                 cell_us += std::max(0.0, per_layer) * n_full;
             }
             if (!ok) { cell_us = 0.0; }
-            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us);
-            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us: decode passes read the cells in use rounded up to %u%s\n",
-                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad, pad == was ? "" : " (1024 until now)");
+            // --moe pad-cell-any=0 (default 1): as before, a model without that probe (MLA layout: f16 only, no q8_0 to compare) had no cell cost and the 0 was
+            // read as "unknown": the rule by rebuild share alone, which shrinks the pad when the token is slow (GLM 5.3 Flash 2026-12-25: 226.1 ms a rebuild,
+            // 282.32 ms a token, 1024 to 256). Now such a model's one-token attention read is timed at load (llama_dsplit_att_cell_us_fork) and a value of 0
+            // (no layer reads every cell) is a known cost. Below 0: no value (no card probe, no buffer, no kernel for the shape, no rising time): as before.
+            static const bool pad_cell_any = [] { const char * e = llama_moe_get_opt("pad-cell-any"); return !(e && atoi(e) == 0); }();
+            bool cell_known = false;
+            if (!(cell_us > 0.0) && pad_cell_any) {
+                double llama_dsplit_att_cell_us_fork(const llama_model & model);   // llama-dsplit-fork.cpp (no header edit)
+                const double c = llama_dsplit_att_cell_us_fork(model);
+                if (c >= 0.0) { cell_us = c; cell_known = true; }
+            }
+            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us, cell_known);
+            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us%s: decode passes read the cells in use rounded up to %u%s\n",
+                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad_cell_any && !cell_known && !(cell_us > 0.0) ? " (no value)" : "", pad, pad == was ? "" : " (1024 until now)");
             if (pad != was) { llama_kv_decode_pad_set_fork(pad); }
         }
     }
@@ -7021,9 +7032,20 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
                 cell_us += std::max(0.0, per_layer) * n_full;
             }
             if (!ok) { cell_us = 0.0; }
-            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us);
-            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us: decode passes read the cells in use rounded up to %u%s\n",
-                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad, pad == was ? "" : " (1024 until now)");
+            // --moe pad-cell-any=0 (default 1): as before, a model without that probe (MLA layout: f16 only, no q8_0 to compare) had no cell cost and the 0 was
+            // read as "unknown": the rule by rebuild share alone, which shrinks the pad when the token is slow (GLM 5.3 Flash 2026-12-25: 226.1 ms a rebuild,
+            // 282.32 ms a token, 1024 to 256). Now such a model's one-token attention read is timed at load (llama_dsplit_att_cell_us_fork) and a value of 0
+            // (no layer reads every cell) is a known cost. Below 0: no value (no card probe, no buffer, no kernel for the shape, no rising time): as before.
+            static const bool pad_cell_any = [] { const char * e = llama_moe_get_opt("pad-cell-any"); return !(e && atoi(e) == 0); }();
+            bool cell_known = false;
+            if (!(cell_us > 0.0) && pad_cell_any) {
+                double llama_dsplit_att_cell_us_fork(const llama_model & model);   // llama-dsplit-fork.cpp (no header edit)
+                const double c = llama_dsplit_att_cell_us_fork(model);
+                if (c >= 0.0) { cell_us = c; cell_known = true; }
+            }
+            const uint32_t was = llama_kv_decode_pad_get_fork(), pad = llama_kv_decode_pad_next_fork(was, reb_us, tok_us, cell_us, cell_known);
+            LLAMA_LOG_WARN("%s: building a decode graph again costs %.1f ms against %.2f ms a token, a cell %.3f us%s: decode passes read the cells in use rounded up to %u%s\n",
+                    __func__, reb_us / 1e3, tok_us / 1e3, cell_us, pad_cell_any && !cell_known && !(cell_us > 0.0) ? " (no value)" : "", pad, pad == was ? "" : " (1024 until now)");
             if (pad != was) { llama_kv_decode_pad_set_fork(pad); }
         }
         if (n_since < (1 << 30)) { n_since++; }
