@@ -1,5 +1,5 @@
 // How many cells a decode graph reads (src/llama-kvpad-fork.h). Standalone: clang++ -std=c++17 -O1 -I src tests/test-kvpad-fork.cpp -o tkp && ./tkp
-#include "llama-kvpad-fork.h"
+#include "../src/llama-kvpad-fork.h"
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +36,28 @@ int main() {
     CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.1) == 1024);          // a 62 ms rebuild, a cheap cell: the wide read
     CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.3) == 512);           // the same at 0.3 us a cell: 159 us a token against 176 at 1024
     CHECK(llama_kv_decode_pad_cost_fork(62000.0, 12900.0, 0.0) == llama_kv_decode_pad_fork(62000.0, 12900.0));   // no cell cost: the old rule
+    // unknown and zero are different inputs (2026-12-25). GLM 5.3 Flash: 226.1 ms a rebuild, 282.32 ms a token, no probe on its MLA layout
+    CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 0.0) == 256);                // unknown: the rebuild share alone, 0.88 ms a token for rebuilds
+    CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 0.0, true) == 2048);         // known to cost nothing: the fewest rebuilds
+    CHECK(llama_kv_decode_pad_next_fork(1024, 226100.0, 282320.0, 0.0) == 256);          // the bug: 1024 given up for the costliest size
+    CHECK(llama_kv_decode_pad_next_fork(1024, 226100.0, 282320.0, 0.0, true) == 1024);   // the start value stays
+    CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 0.1, true) == 2048);         // measured: 2048 below 0.216 us a cell, 1024 below 0.86, 512 below 3.45
+    CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 0.5, true) == 1024);
+    CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 2.0, true) == 512);
+    CHECK(llama_kv_decode_pad_cost_fork(226100.0, 282320.0, 4.0, true) == 256);
+    CHECK(llama_kv_decode_pad_next_fork(1024, 226100.0, 282320.0, 2.0, true) == 1024);   // 512 is not a quarter of 1024: kept
+    CHECK(llama_kv_decode_pad_next_fork(1024, 185100.0, 326690.0, 0.5, true) == 1024);   // ERNIE 5.5: 185.1 ms a rebuild, 326.69 ms a token
+    CHECK(llama_kv_decode_pad_next_fork(1024, 185100.0, 326690.0, 0.0) == 256);          // and its old pick
+    // a known positive cost picks the same with and without the flag (DeepSeek V4 Flash's probe: (98 - 45) us / 6144 cells = 0.0086 us a cell for one layer)
+    for (double reb : { 4300.0, 62000.0, 226100.0 }) {
+        for (double tok : { 2250.0, 12900.0, 282320.0 }) {
+            for (double cell : { 0.0086, 0.17, 0.3, 0.37, 1.0, 5.0 }) {
+                CHECK(llama_kv_decode_pad_cost_fork(reb, tok, cell, true) == llama_kv_decode_pad_cost_fork(reb, tok, cell));
+                CHECK(llama_kv_decode_pad_next_fork(1024, reb, tok, cell, true) == llama_kv_decode_pad_next_fork(1024, reb, tok, cell));
+            }
+        }
+    }
+    CHECK(llama_kv_decode_pad_cost_fork(0.0, 282320.0, 0.0, true) == 256);               // no rebuild measured: nothing to weigh
 
     const uint64_t all = (uint64_t) -1;
     // pad 256 (or nothing measured) is the old rule exactly

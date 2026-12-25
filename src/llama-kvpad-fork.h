@@ -28,8 +28,11 @@ static inline uint32_t llama_kv_decode_pad_fork(double rebuild_us, double token_
 // 2048 that costs a token least: a rebuild per pad tokens plus the cells read past the 256-rounding, (pad - 256) / 2 on average. OLMoE (2026-12-10: 4.3 ms
 // a rebuild, 2.25 ms a token, 0.17 us a cell) read up to 1024 under the rule above: ~0.07 ms a token against 0.017 at 256, its whole gap to stock (504 vs
 // 519 o/s). Unknown cell cost (0): the rule above.
-static inline uint32_t llama_kv_decode_pad_cost_fork(double rebuild_us, double token_us, double cell_us) {
-    if (!(cell_us > 0.0) || !(rebuild_us > 0.0) || !(token_us > 0.0)) { return llama_kv_decode_pad_fork(rebuild_us, token_us); }
+// cell_known: cell_us is a measured or calculated value, so 0 is a cost of zero (no layer reads every cell) and not "unknown": the pad is then the largest,
+// the one with the fewest rebuilds. GLM 5.3 Flash (2026-12-25: 226.1 ms a rebuild, 282.32 ms a token, no probe on its MLA layout so cell_us 0) took 256
+// under the rule above, 0.88 ms a token for rebuilds against 0.11 at 2048, because a missing input was read as a value. False (the default): 0 is unknown.
+static inline uint32_t llama_kv_decode_pad_cost_fork(double rebuild_us, double token_us, double cell_us, bool cell_known = false) {
+    if (!(cell_us > 0.0 || (cell_known && cell_us == 0.0)) || !(rebuild_us > 0.0) || !(token_us > 0.0)) { return llama_kv_decode_pad_fork(rebuild_us, token_us); }
     uint32_t best = 256;
     double best_us = rebuild_us / 256.0;
     for (uint32_t p = 512; p <= 2048; p *= 2) {
@@ -39,8 +42,8 @@ static inline uint32_t llama_kv_decode_pad_cost_fork(double rebuild_us, double t
     return best;
 }
 
-static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuild_us, double token_us, double cell_us = 0.0) {
-    const uint32_t m = llama_kv_decode_pad_cost_fork(rebuild_us, token_us, cell_us);
+static inline uint32_t llama_kv_decode_pad_next_fork(uint32_t cur, double rebuild_us, double token_us, double cell_us = 0.0, bool cell_known = false) {
+    const uint32_t m = llama_kv_decode_pad_cost_fork(rebuild_us, token_us, cell_us, cell_known);
     return (uint64_t) m * 4 <= cur ? m : cur;
 }
 
