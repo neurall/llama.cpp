@@ -13997,16 +13997,15 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
             const size_t lo = poolx_room_give_back_chunks(rap->room_lo, rap->room_vsz - rap->room_unmapped, rap->tail_real, f, keep, rap->room_step, rap->room_gran);
             if (lo > rap->room_lo && poolx_room_graphs_hold(rap->gr_warming, rap->gr_held)) {   // the give-back would build the graphs again before their recording
                 held = true;
-                rap->gr_held++;
                 g_room_check = true;   // the next call looks again
                 LLAMA_LOG_WARN("moe-cache: CUDA's room on %s stays %.0f MiB for one more call (%d of %d): graphs of the last call are recorded at their next run, "
-                        "free %.0f MiB\n", ggml_backend_dev_name(d.dev), room_now(*rap) / 1048576.0, rap->gr_held, POOLX_ROOM_GRAPH_RUNS, f / 1048576.0);
+                        "free %.0f MiB\n", ggml_backend_dev_name(d.dev), room_now(*rap) / 1048576.0, rap->gr_held + 1, POOLX_ROOM_GRAPH_RUNS, f / 1048576.0);
             } else if (lo > rap->room_lo) {   // whole chunks of the free bytes: a block goes back only when every chunk it touches can be backed
                 room_ask(*rap, lo);
                 room_shrink(g_cache, *rap);
             }
         }
-        if (rap && !rap->gr_warming) { rap->gr_held = 0; }
+        if (rap) { rap->gr_held = poolx_room_graphs_held(rap->gr_held, held); }
         // with a preheat: once its classes are seen (room_preheat_ready); without: nothing pending and a prompt class seen, as before
         const bool ready = !g_room_preheat.empty() ? room_preheat_ready(g_room_preheat, g_room_seen)
                          : g_room_pending.empty() && std::any_of(g_room_seen.begin(), g_room_seen.end(), [](int64_t c) { return c >= poolx_room_class(room_least_prompt_n()); });

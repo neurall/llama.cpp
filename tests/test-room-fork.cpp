@@ -53,55 +53,59 @@ int main() {
     check(lo_of(vol_lo, false, room_max / 2) == vol_lo, "a larger room than asked stays (the room only grows here)");
     check(lo_of(tail_real, false, 0) == tail_real, "no room on the card (no VMM, --moe room=0): nothing changes");
 
-    {   // Recorded graphs on a card whose cache is full (ERNIE 5.5 on 8 GB, 2026-12-24): one decode graph, a call every 0.3 s. A graph is recorded at its
-        // second run as built; a change of the room builds it again; a give-back leaves 63 MiB free, under the 64 the recording rule keeps; a recording made
-        // with the room whole takes 65 MiB and leaves its place to the next once it is idle. Returns the first call that replays a recording (-1: none)
-        auto first_replay = [](bool hold_on, bool lend_on, bool whole_at_start, int n_calls) {
+    {   // Recorded graphs on a card whose cache is full (ERNIE 5.5 on 8 GB, 2026-12-24), in the call order of its server log: two warmup calls at the start
+        // (each a graph of its own, the cache full), the prompt (its graphs warm too; its lend's blocks are free, so no give-back is wanted), then the answer's
+        // tokens with the cache full again, one every 0.3 s. The answer's graph warms at its first run and asks for its recording at every run after that; a
+        // give-back leaves 63 MiB free, under the 64 the recording rule keeps; a recording takes 65 MiB. Returns the first call that replays a recording
+        // (-1: none). hold 0: no hold, 1: the holds in a row end only at a call without a warmup (the first rule), 2: poolx_room_graphs_held
+        // whole: the room is whole when the answer starts. others: the context's recorded graphs of other shapes (a prompt's), all in use
+        auto first_replay = [](int hold, bool lend_on, bool whole, size_t others, int n_calls) {
             const size_t keep = 64 * MiB, gen_b = 65 * MiB, free_whole = 531 * MiB, free_small = 63 * MiB;
-            size_t free_b = whole_at_start ? free_whole : free_small;
-            bool whole = whole_at_start, lend_due = false, lent = false;
-            int  runs = 0, held = 0;                       // runs of the graph as built now, give-backs held in a row
-            bool rec = false, old_rec = false;             // the graph as built now is recorded; a recording of an earlier build still holds its place
-            int64_t old_used = 0, since = 0, last = 0, now = 0;
-            auto rebuilt = [&]() { if (rec) { old_rec = true; old_used = now; } rec = false; runs = 0; };
+            size_t free_b = whole ? free_whole : free_small;
+            bool lend_due = false, lent = false, rec = false;
+            int  runs = 0, held = 0;
+            int64_t since = 0, last = 0, now = 0;
             for (int c = 0; c < n_calls; ++c, now += 300000) {
-                if (lend_due) { lend_due = false; whole = true; free_b += free_whole - free_small; rebuilt(); }   // the lend, before the graph runs
-                bool warming = false, asked = false, rec_now = false;
-                if (rec) { return c; }
-                if (runs == 0) {
-                    warming = true;
-                } else {
-                    const size_t place = old_rec && now - old_used >= GGML_CUDA_GRAPH_BUSY_US ? 1 : 0;
-                    if (ggml_cuda_graph_may_record(free_b, keep, place)) {
+                const bool answer = c >= 3, cache_full = c != 2;
+                if (lend_due) { lend_due = false; whole = true; free_b += free_whole - free_small; }   // the lend, before the graph runs
+                bool warming = !answer, asked = false, rec_now = false;
+                if (answer) {
+                    if (rec) { return c; }
+                    if (runs == 0) {
+                        warming = true;
+                    } else if (ggml_cuda_graph_may_record(free_b, keep, 0)) {
                         rec = rec_now = true;
                         since = 0;
-                        if (place) { old_rec = false; } else { free_b -= gen_b; }
+                        free_b -= gen_b;
                     } else {
                         since = ggml_cuda_graph_short_since(since, last, now);
                         last  = now;
-                        asked = ggml_cuda_graph_asks_room(now - since, old_rec ? 1 : 0);
+                        asked = ggml_cuda_graph_asks_room(now - since, others);
                     }
+                    runs++;
                 }
-                runs++;
                 // the watch after the call
                 if (rec_now) { lent = false; }
                 if (lend_on && poolx_room_graphs_lend(asked, lent)) { lent = true; lend_due = !whole; }
-                if (whole && !lend_due) {   // the cache is full: the room's free bytes go back
-                    if (hold_on && poolx_room_graphs_hold(warming, held)) { held++; }
-                    else { whole = false; free_b = free_small; rebuilt(); }
+                bool held_now = false;
+                if (whole && cache_full && !lend_due) {   // the room's free bytes go back
+                    held_now = hold != 0 && poolx_room_graphs_hold(warming, held);
+                    if (!held_now) { whole = false; free_b = std::min(free_b, free_small); }
                 }
-                if (!warming) { held = 0; }
+                held = hold == 2 ? poolx_room_graphs_held(held, held_now) : held_now ? held + 1 : warming ? held : 0;
             }
             return -1;
         };
-        check(first_replay(false, false, true, 400) < 0, "graphs: the old rule records nothing in 400 calls (the regression)");
-        const int a = first_replay(true, true, true, 400);
-        check(a >= 0 && a <= 8, "graphs: the give-back waits for the recording, the next build takes its place: replay within 8 calls");
-        check(first_replay(true, false, false, 400) < 0, "graphs: a give-back before the graph's first run: holding alone records nothing");
-        const int b = first_replay(true, true, false, 400);
-        check(b >= 0 && b <= 16, "graphs: ... the refused recordings ask, the area is lent once more: replay within 16 calls");
-        check(first_replay(false, true, false, 400) < 0, "graphs: the lend without the hold is given back before the recording");
+        check(first_replay(0, false, true, 0, 400) < 0, "graphs: no hold: the give-back after the first answer token leaves no room, nothing is recorded in 400 calls (the regression)");
+        check(first_replay(1, true, true, 1, 400) < 0, "graphs: the first rule's holds were used up by the start's warmup calls: nothing is recorded (the proof run of 2026-12-25)");
+        check(first_replay(2, true, true, 1, 400) == 5, "graphs: a look that held nothing ends the row: the first answer token holds the room, the second records, the third replays");
+        check(first_replay(2, false, true, 0, 400) == 5, "graphs: ... by the hold alone, no lend asked");
+        const int b = first_replay(2, true, false, 0, 400);
+        check(b >= 0 && b <= 12, "graphs: the room given back before the answer: the refused recordings ask after a second, the area is lent once more, the next run records");
+        check(first_replay(2, false, false, 0, 400) < 0, "graphs: ... and without the lend nothing is recorded");
+        check(first_replay(2, true, false, 468, 400) < 0, "graphs: ... a context with recorded graphs in turn does not ask (a draft's graphs of every length)");
         check(!poolx_room_graphs_hold(true, POOLX_ROOM_GRAPH_RUNS) && !poolx_room_graphs_hold(false, 0), "graphs: a graph that is new at every call holds the give-back two calls, no more");
+        check(poolx_room_graphs_held(2, false) == 0 && poolx_room_graphs_held(1, true) == 2 && poolx_room_graphs_held(0, false) == 0, "graphs: the holds in a row count up at a hold and end at any look without one");
         check(!poolx_room_graphs_lend(true, true) && !poolx_room_graphs_lend(false, false), "graphs: one lend per ask, until a graph was recorded");
     }
     {   // the tail area after the preheat
