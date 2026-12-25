@@ -3376,7 +3376,9 @@ void llama_context::sched_reserve() {
     if (!moe_alias_bufs.empty() && !model.no_alloc() && ub_fitted != this && n_tokens > 512) {
         ub_fitted = this;
         const uint32_t u = fit_ub(n_tokens, 0);
-        if (const uint32_t p = llama_pipe_dense(cparams.pipeline_parallel && cparams.moe_cache, model.hparams.n_expert == 0, llama_moe_get_opt("dense-split")) ? llama_pipe_dense_pass(u) : 0; p > 0) {
+        // --moe pipe-dense-pass=N: the pipeline's pass forced to N tokens for a sweep (the default stays llama_pipe_dense_pass's 512 until the pass advisor calculates it)
+        const uint32_t pd_force = [] { const char * o = llama_moe_get_opt("pipe-dense-pass"); return o ? (uint32_t) std::max(0, atoi(o)) : 0u; }();
+        if (const uint32_t p = llama_pipe_dense(cparams.pipeline_parallel && cparams.moe_cache, model.hparams.n_expert == 0, llama_moe_get_opt("dense-split")) ? (pd_force ? (u >= pd_force ? pd_force : 0) : llama_pipe_dense_pass(u)) : 0; p > 0) {
             llama_moe_decision_fork("pipeline", "on", format("a dense model on several cards: they overlap passes of %u tokens (%u fit)", p, u).c_str());
             void llama_graph_cs_pieces_set_fork(bool on);   // llama-graph.cpp (no header edit)
             llama_graph_cs_pieces_set_fork(false);

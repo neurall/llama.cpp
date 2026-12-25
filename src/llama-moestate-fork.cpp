@@ -943,7 +943,9 @@ uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stage
     std::lock_guard<std::mutex> lk(g_tok_mu);
     g_ub_ceil = ceil;
     if (!on || ceil <= 512 || n_tokens < 1024) { g_ub_cur = 0; return ceil; }   // a short prompt is one pass anyway; fewer than 2 passes of the start size measure nothing
-    if (g_ub_base == 0 || g_ub_base > ceil) { g_ub_base = std::min<uint32_t>(2048, ceil); }
+    // --moe ub-climb-start=N: the climb's first pass size forced for a sweep (the default stays 2048 until the pass advisor calculates it)
+    static const uint32_t start = [] { const char * e = moe_opt("ub-climb-start"); const int v = e ? atoi(e) : 0; return v >= 512 ? (uint32_t) v : 2048u; }();
+    if (g_ub_base == 0 || g_ub_base > ceil) { g_ub_base = std::min<uint32_t>(start, ceil); }
     if (g_ub_cur == 0 || g_ub_cur > ceil) { g_ub_cur = g_ub_base; }
     if (++g_ub_calls_since >= 16) { g_ub_calls_since = 0; const double keep = g_ub_tps.count(g_ub_base) ? g_ub_tps[g_ub_base] : 0; g_ub_tps.clear(); if (keep > 0) { g_ub_tps[g_ub_base] = keep; } }
     uint32_t skip_ub = 0; double skip_tps = 0.0;
