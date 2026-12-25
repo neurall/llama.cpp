@@ -3004,7 +3004,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         for (size_t j = 0; j < N && j < share.size(); ++j) { if (share[j] > 0.0) { devs.push_back(g_gpu_used[j]); sh.push_back(share[j]); } }
         if (devs.size() < 2) { return off("one card takes every matrix (parts " + list(share, "%.2f") + "): whole layers per card"); }
         if (!llama_gpu_probe_cut_fork(devs.data(), (int) devs.size(), sh.data(), type, n_embd, (double) bytes / n_layer, in.toks.data(), (int) n, in.cut.data())) {
-            return off("the cards have no merge of their own, or one could not run the cut probe layer: whole layers per card");
+            return off("a card could not run the cut probe layer: whole layers per card");
         }
         e = cut_pick(in, n_p, n_g);
         std::string probe;

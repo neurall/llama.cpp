@@ -339,14 +339,11 @@ LLAMA_API bool llama_gpu_probe_layer_fork(const ggml_backend_dev_t * devs, int n
     for (int j = 0; j < n_dev; ++j) { for (int i = 0; i < n; ++i) { g_layer_us[i] = std::max(g_layer_us[i], us[(size_t) j * n + i]); } }
     return true;
 }
-// ... and with every matrix cut over the cards by their shares (share[j] > 0 for every card given), merges and launches included: us[i]. false: the cards are not
-// of one backend with a merge between cards, or the layer could not run.
+// ... and with every matrix cut over the cards by their shares (share[j] > 0 for every card given), merges and launches included: us[i]. Cards of any make: those
+// without a merge of their own merge by plain copies, and the time measured here says what that costs. false: the layer could not run.
 LLAMA_API bool llama_gpu_probe_cut_fork(const ggml_backend_dev_t * devs, int n_dev, const double * share, int type, int64_t n_embd, double layer_bytes, const int * toks,
                                         int n, double * us) {
     if (n_dev < 2 || n_dev > GGML_BACKEND_META_MAX_DEVICES) { return false; }
-    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(devs[0]);
-    if (!ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init")) { return false; }
-    for (int j = 1; j < n_dev; ++j) { if (ggml_backend_dev_backend_reg(devs[j]) != reg) { return false; } }
     std::vector<ggml_backend_dev_t> d(devs, devs + n_dev);
     const auto * sh = new std::vector<double>(share, share + n_dev);   // lives as long as the device made below, which nothing frees
     llama_moe_kernel_probe_wait_fork();
