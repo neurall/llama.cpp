@@ -201,6 +201,25 @@ static void test_nc_target() {
         const double th = card_time(hard[1], sh[1], T), ts = card_time(slow[1], ss[1], T), tf = card_time(fast[1], sf[1], T);
         report("the pass: fast link < slow link < no upload", tf < ts && ts < th, fmt("%.0f %.0f %.0f us", tf, ts, th));
     }
+    {   // a link at a quarter of the other card's (user 2026-12-25: "simulate 1/4 pcie bw speed too so we see its balancing")
+        const double T = 8000;
+        std::vector<dsb_card> c = { { 10.0, 0.0, 0.0, 30.0 * T }, { 10.0, 0.0, 0.0, 120.0 * T } };   // equal compute, nothing held: every part comes over the link
+        const auto s = dsb_target(c, T, 0.02, -1);
+        report("equal cards that hold nothing, one link a quarter of the other: its part is a quarter of the other's (20/80%)", std::fabs(s[1] - 0.2) < 1e-9, fmt("%.3f", s[1]));
+        c[0].up = c[1].up = 0.0; c[0].cap = c[1].cap = 1.0;
+        const auto r = dsb_target(c, T, 0.02, -1);
+        report("the same cards holding their parts: the link moves nothing, 50/50", std::fabs(r[1] - 0.5) < 1e-9);
+    }
+    {   // the matrices of a model cut over the cards (the joint device)
+        report("matrix shares, two cards 2% apart: equal", dsb_matrix_shares({ 100.0, 102.0 }, {}, 0.01) == std::vector<double>({ 0.5, 0.5 }));
+        const auto m1 = dsb_matrix_shares({ 100.0, 300.0 }, {}, 0.01);
+        report("matrix shares, a card 3x slower: a quarter", std::fabs(m1[1] - 0.25) < 1e-9);
+        const auto m2 = dsb_matrix_shares({ 100.0, 100.0 }, { 0.35, 1.0 }, 0.01);
+        report("matrix shares, equal cards, one holds 35% of the model: 35/65", std::fabs(m2[0] - 0.35) < 1e-9 && std::fabs(m2[1] - 0.65) < 1e-9);
+        const auto m3 = dsb_matrix_shares({ 100.0, 200.0, 0.0, 400.0 }, {}, 0.01);
+        report("matrix shares, four cards, one not measured: 4/7, 2/7, 0, 1/7", std::fabs(m3[0] - 4.0 / 7) < 1e-9 && std::fabs(m3[1] - 2.0 / 7) < 1e-9 && m3[2] == 0.0 && std::fabs(m3[3] - 1.0 / 7) < 1e-9);
+        report("matrix shares, cards that hold 40% and 45%: no cut", dsb_matrix_shares({ 100.0, 100.0 }, { 0.4, 0.45 }, 0.01).empty());
+    }
 }
 
 static void test_nc_counts() {

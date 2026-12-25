@@ -246,14 +246,28 @@ double graph_compute(ggml_backend_dev_t dev, double * res_us = nullptr, double *
     return result;
 }
 
-// The weights of the probe layer below on the joint device: "cut1": every card half of the outputs, "cut0": every card half of the inputs (its partial sums are merged),
-// anything else whole on both cards.
-static ggml_backend_meta_split_state halves_state(const ggml_tensor * t, void *) {
+// The weights of the probe layer below cut over the cards by their shares (ud: one per card), as a model's are by its tensor split (llama-model.cpp: the borders
+// at the shares' running sum, down to whole blocks, the last card takes the rest): "cut1": the outputs, "cut0": the inputs at the same points (its partial sums
+// are merged), anything else whole on every card.
+static ggml_backend_meta_split_state cut_state(const ggml_tensor * t, void * ud) {
     ggml_backend_meta_split_state s = {};
     s.n_segments = 1;
     s.nr[0]      = 1;
     s.axis       = strncmp(t->name, "cut0", 4) == 0 ? GGML_BACKEND_SPLIT_AXIS_0 : strncmp(t->name, "cut1", 4) == 0 ? GGML_BACKEND_SPLIT_AXIS_1 : GGML_BACKEND_SPLIT_AXIS_MIRRORED;
-    if (s.axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) { s.ne[0] = s.ne[1] = t->ne[s.axis] / 2; }
+    if (s.axis != GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
+        const std::vector<double> & share = *(const std::vector<double> *) ud;
+        const int64_t n = t->ne[s.axis], blck = ggml_blck_size(t->type);
+        double sum = 0.0, run = 0.0;
+        for (double v : share) { sum += v; }
+        int64_t low = 0;
+        for (size_t j = 0; j + 1 < share.size(); ++j) {
+            run += share[j];
+            const int64_t high = std::max(low, (int64_t) ((double) n * run / sum) / blck * blck);
+            s.ne[j] = high - low;
+            low     = high;
+        }
+        s.ne[share.size() - 1] = n - low;
+    }
     return s;
 }
 
@@ -314,20 +328,28 @@ static bool layer_us(ggml_backend_dev_t dev, ggml_type type, int64_t n_embd, dou
 static std::vector<int>    g_layer_toks;   // the last probe's pass lengths and the slower card's us a layer (llama_gpu_layer_curve_fork)
 static std::vector<double> g_layer_us;
 
-// Two cards and a dense model (common/moe-place-fork.h, halves_pick): us of one of its layers for each pass length on card a, on card b, and with every matrix halved
-// over both (-sm tensor), its merges and launches included. false: a card could not run it, or the backend has no merge of its own between two cards.
-// Measured at every start (a few tenths of a second), nothing is stored.
-LLAMA_API bool llama_gpu_probe_halves_fork(ggml_backend_dev_t a, ggml_backend_dev_t b, int type, int64_t n_embd, double layer_bytes, const int * toks, int n,
-                                           double * us_a, double * us_b, double * us_half) {
-    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(a);
-    if (reg != ggml_backend_dev_backend_reg(b) || !ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init")) { return false; }
+// Any cards and a dense model (common/moe-place-fork.h, cut_pick): us of one of its layers for each pass length, whole on each card: us[j * n + i] for card j and
+// toks[i]. false: a card could not run it. Measured at every start (a few tenths of a second a card), nothing is stored.
+LLAMA_API bool llama_gpu_probe_layer_fork(const ggml_backend_dev_t * devs, int n_dev, int type, int64_t n_embd, double layer_bytes, const int * toks, int n, double * us) {
     llama_moe_kernel_probe_wait_fork();   // not timed beside the kernel-memory probe processes
-    ggml_backend_dev_t both[2] = { a, b };
-    if (!layer_us(a, (ggml_type) type, n_embd, layer_bytes, toks, n, us_a) || !layer_us(b, (ggml_type) type, n_embd, layer_bytes, toks, n, us_b)) { return false; }
+    for (int j = 0; j < n_dev; ++j) { if (!layer_us(devs[j], (ggml_type) type, n_embd, layer_bytes, toks, n, us + (size_t) j * n)) { return false; } }
     g_layer_toks.assign(toks, toks + n);
-    g_layer_us.assign(us_a, us_a + n);
-    for (int i = 0; i < n; ++i) { g_layer_us[i] = std::max(us_a[i], us_b[i]); }
-    return layer_us(ggml_backend_meta_device(both, 2, halves_state, nullptr), (ggml_type) type, n_embd, layer_bytes, toks, n, us_half);
+    g_layer_us.assign(n, 0.0);
+    for (int j = 0; j < n_dev; ++j) { for (int i = 0; i < n; ++i) { g_layer_us[i] = std::max(g_layer_us[i], us[(size_t) j * n + i]); } }
+    return true;
+}
+// ... and with every matrix cut over the cards by their shares (share[j] > 0 for every card given), merges and launches included: us[i]. false: the cards are not
+// of one backend with a merge between cards, or the layer could not run.
+LLAMA_API bool llama_gpu_probe_cut_fork(const ggml_backend_dev_t * devs, int n_dev, const double * share, int type, int64_t n_embd, double layer_bytes, const int * toks,
+                                        int n, double * us) {
+    if (n_dev < 2 || n_dev > GGML_BACKEND_META_MAX_DEVICES) { return false; }
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(devs[0]);
+    if (!ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init")) { return false; }
+    for (int j = 1; j < n_dev; ++j) { if (ggml_backend_dev_backend_reg(devs[j]) != reg) { return false; } }
+    std::vector<ggml_backend_dev_t> d(devs, devs + n_dev);
+    const auto * sh = new std::vector<double>(share, share + n_dev);   // lives as long as the device made below, which nothing frees
+    llama_moe_kernel_probe_wait_fork();
+    return layer_us(ggml_backend_meta_device(d.data(), d.size(), cut_state, (void *) sh), (ggml_type) type, n_embd, layer_bytes, toks, n, us);
 }
 
 // The curve a dense model's pipeline is cut by (llama_pipe_best_pass): us of one of its layers at each pass length on the slowest card. Two cards: the start's probe above

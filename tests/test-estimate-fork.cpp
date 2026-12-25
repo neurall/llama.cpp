@@ -610,6 +610,31 @@ int main() {
             halves_in longer = small;
             longer.toks = { 1, 512, 2048 }; longer.a = longer.b = { 400, 9000, 36000 }; longer.half = { 250, 5400, 19000 };
             check("halves: the prompt's pass is the one with the least time a token", halves_pick(longer, 6000, 600).pass == 2048 && halves_pick(longer, 6000, 600).halve);
+            cut_in three;   // three cards, the third at half the others' rate, the cut measured with its smaller part
+            three.n_layer = 60; three.toks = { 1, 512 }; three.card = { { 400, 6000 }, { 400, 6000 }, { 800, 12000 } }; three.cut = { 400 * 0.4 + 60, 6000 * 0.4 + 1400 };
+            const halves_est t3 = cut_pick(three, 6000, 600);
+            check("cut: three unequal cards, layers a third each: 6000 / 600 costs 20 x (11.7 passes of the slowest + the other two) and 600 x 20 x the three",
+                  fabs(t3.layers_ms - (20.0 * (6000.0 / 512 * 12000 + 12000) + 600.0 * 20 * 1600) / 1e3) < 1e-6 && t3.halve);
+            check("cut: the two-card form gives what it gave", fabs(halves_pick(longer, 6000, 600).halves_ms - cut_pick(cut_in { 28, longer.toks, { longer.a, longer.b }, longer.half }, 6000, 600).halves_ms) < 1e-9);
+            check("cut: a card alone, 6000 prompt tokens at its best pass and 600 answer tokens", fabs(cut_card_us(three, 2, 6000, 600) - (6000.0 * 12000 / 512 + 600.0 * 800)) < 1e-6 &&
+                  cut_card_us(three, 3, 6000, 600) == 0.0);
+            cut_room rm;   // an 18 GiB model, 90 KiB of KV a token, 1.5 GiB of graphs a card
+            rm.ctx[0] = 8192; rm.ctx[1] = 32768; rm.fixed[0] = rm.fixed[1] = 1.5 * 1073741824.0;
+            rm.shared[0] = 18.0 * 1073741824.0 + 8192 * 90.0 * 1024; rm.shared[1] = 18.0 * 1073741824.0 + 32768 * 90.0 * 1024;
+            rm.room = { 23.0 * 1073741824.0, 23.0 * 1073741824.0 };
+            const uint32_t c2 = cut_room_ctx(rm, 262144);
+            check("cut memory: two 24 GB cards hold the model with its largest context, each could hold more than half", c2 == 262144 && cut_room_caps(rm, c2)[0] > 0.5 && cut_room_caps(rm, c2)[0] < 1.0);
+            rm.room = { 23.0 * 1073741824.0, 11.0 * 1073741824.0 };
+            const uint32_t c3 = cut_room_ctx(rm, 262144);
+            const auto cap3 = cut_room_caps(rm, c3);
+            check("cut memory: a 24 and a 12 GB card: the context that fits both together, the small card holds its share only", c3 > 100000 && c3 < 262144 && c3 % 256 == 0 &&
+                  cap3[0] + cap3[1] >= 1.0 && cap3[0] + cap3[1] < 1.01 && cap3[1] < 0.35);
+            const auto cap8 = cut_room_caps(rm, 8192);
+            check("cut memory: the same cards at 8192 tokens: the small one holds half, the large one all", cap8[1] > 0.49 && cap8[1] < 0.53 && cap8[0] > 1.0);
+            rm.room = { 23.0 * 1073741824.0, 1.0 * 1073741824.0 };
+            check("cut memory: a card that does not hold its own graphs: no cut", cut_room_ctx(rm, 262144) == 0);
+            rm.room = { 8.0 * 1073741824.0, 8.0 * 1073741824.0 };
+            check("cut memory: two 8 GB cards do not hold an 18 GiB model: no cut", cut_room_ctx(rm, 262144) == 0);
         }
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
               kv_ram_ctx_cap(262144, 0, 0, 0) == 262144 && kv_ram_ctx_cap(262144, 32768, 200ull << 30, 4ull << 30) == 262144 &&

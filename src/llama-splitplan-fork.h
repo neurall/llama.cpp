@@ -152,6 +152,22 @@ static inline std::vector<double> dsb_target(const std::vector<dsb_card> & c, do
     return s;
 }
 
+// The cards' shares of every matrix of a model cut over them (the joint device, -sm tensor). t[j]: the time card j alone takes for the request (0: it could not be measured and
+// gets nothing); cap[j]: the share of the model and its context that its memory holds (missing: all). The weights stay on the cards, so nothing crosses a link in
+// proportion to a share (every card sends and gets a whole partial sum per merge, whatever its part): the shares follow the cards' speeds within their memory, and
+// the links decide in the measured cut layer whether the matrices are cut at all. Cards within 3 % of each other count as equal (user: ways that differ by less
+// count as equal; two probes of one card differ by that much). Empty: the cards' memory does not hold the model.
+static inline std::vector<double> dsb_matrix_shares(std::vector<double> t, const std::vector<double> & cap, double min_share) {
+    double lo = 0.0, hi = 0.0;
+    for (double v : t) { if (v > 0.0) { lo = lo > 0.0 ? std::min(lo, v) : v; hi = std::max(hi, v); } }
+    std::vector<dsb_card> c(t.size());
+    for (size_t j = 0; j < t.size(); ++j) {
+        c[j].a   = t[j] > 0.0 && hi < 1.03 * lo ? lo : t[j];
+        c[j].cap = j < cap.size() ? cap[j] : 1.0;
+    }
+    return dsb_target(c, 1.0, min_share, -1);
+}
+
 // The tokens of every card for a pass of T tokens: s_i T, rounded so that they add up to T (largest remainder). A card that would get fewer than min_tok
 // gives its share to the others (a range that small costs more in hand-offs than it saves); the expert card keeps at least min(min_tok, T).
 static inline std::vector<int64_t> dsb_counts(int64_t T, const std::vector<double> & s, int64_t min_tok, int x) {
