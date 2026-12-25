@@ -1,7 +1,9 @@
 // fork: every kernel a model's layer runs, ours against stock's, on the same card; fails when one of ours is slower (user 2026-12-25).
 //   test-kernels-vs-stock-fork STOCK_DIR OURS_DIR [ROUNDS]     stock's and our library folders (libggml*.so), run in turns, each round a new process
 //   test-kernels-vs-stock-fork --time DIR [PART_OF_A_NAME]     one side: "case<TAB>us" lines
-// Slower: our fastest round is behind stock's slowest one. No tolerance to choose: 7 rounds against 7 that only differ by noise separate like that once in 3432 cases.
+// Without noise: a piece is timed in a short and a long graph and only the difference counts (what a graph costs whatever is in it has a row of its own). Every round runs
+// stock, ours, stock again, and compares inside the round, so a warmer card or a lower clock hits all three. Stock against itself is the noise: ours is slower when the
+// middle of its rounds lies further behind stock than stock ever was from itself.
 // Only the public ggml functions are used, so the one program runs on both libraries (LD_LIBRARY_PATH). Without a stock folder or a CUDA card it is skipped.
 #include "ggml.h"
 #include "ggml-alloc.h"
@@ -31,6 +33,8 @@ struct kase {
     int reps;             // copies of the piece in the graph
     std::function<std::function<T *()>(const G &)> make;   // makes the inputs once, then one copy of the piece per call
 };
+
+static const char * const GRAPH_COST = "a graph's own cost, whatever is in it";
 
 static std::vector<kase> cases() {
     std::vector<kase> v;
@@ -91,8 +95,9 @@ static int time_side(const char * dir, const char * only) {
         ggml_init_params p = { ggml_tensor_overhead() * 4096 + ggml_graph_overhead(), nullptr, true };
         G c = { ggml_init(p), ggml_init(p) };
         auto piece = k.make(c);
-        std::vector<T *> outs;
-        for (int i = 0; i < k.reps; ++i) { outs.push_back(piece()); }
+        const int n_short = std::max(1, k.reps / 2), n_long = n_short + k.reps;
+        ggml_cgraph * gf[2] = { ggml_new_graph(c.g), ggml_new_graph(c.g) };
+        for (int i = 0; i < n_short + n_long; ++i) { T * o = piece(); ggml_set_output(o); ggml_build_forward_expand(gf[i >= n_short], o); }
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(c.in, be[0]);
         if (!buf) { fprintf(stderr, "%s: no memory\n", k.name.c_str()); return 2; }
         ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -103,19 +108,21 @@ static int time_side(const char * dir, const char * only) {
             if (!strcmp(t->name, "seq"))  { std::vector<int64_t> d(n); for (size_t i = 0; i < n; ++i) { d[i] = i; } ggml_backend_tensor_set(t, d.data(), 0, n * 8); }
             if (!strcmp(t->name, "ids"))  { std::vector<int32_t> d(n); for (size_t i = 0; i < n; ++i) { d[i] = (int) ((i / 8 * 7 + i % 8 * 5) % 64); } ggml_backend_tensor_set(t, d.data(), 0, n * 4); }
         }
-        ggml_cgraph * gf = ggml_new_graph(c.g);
-        for (T * o : outs) { ggml_set_output(o); ggml_build_forward_expand(gf, o); }
-        ggml_backend_sched_t s = ggml_backend_sched_new(be, nullptr, 2, GGML_DEFAULT_GRAPH_SIZE, false, false);
-        std::vector<double> us;
-        auto run = [&] { const int64_t t0 = ggml_time_us(); if (ggml_backend_sched_graph_compute(s, gf) != GGML_STATUS_SUCCESS) { exit(2); } return (double) (ggml_time_us() - t0); };
-        for (const int64_t t0 = ggml_time_us(); first && ggml_time_us() - t0 < 500000;) { run(); }   // the card's clocks come up
+        ggml_backend_sched_t sc[2];
+        for (auto & x : sc) { x = ggml_backend_sched_new(be, nullptr, 2, GGML_DEFAULT_GRAPH_SIZE, false, false); }
+        auto run = [&](int g) { const int64_t t0 = ggml_time_us(); if (ggml_backend_sched_graph_compute(sc[g], gf[g]) != GGML_STATUS_SUCCESS) { exit(2); } return (double) (ggml_time_us() - t0); };
+        for (const int64_t t0 = ggml_time_us(); first && ggml_time_us() - t0 < 500000;) { run(0); run(1); }   // the card's clocks come up
+        for (int i = 0; i < 4; ++i) { run(0); run(1); }   // the driver's graph is recorded in the first calls
+        std::vector<double> us[2];
+        for (const int64_t t0 = ggml_time_us(); us[0].size() < 9 || ggml_time_us() - t0 < 20000;) { for (int g = 0; g < 2; ++g) { us[g].push_back(run(g)); } }   // in turns
+        for (auto & v : us) { std::sort(v.begin(), v.end()); }
+        const double a = us[0][us[0].size() / 2], b = us[1][us[1].size() / 2], one = (b - a) / k.reps;
+        const bool cpu = ggml_backend_sched_get_n_splits(sc[0]) != 1;
+        if (first) { printf("%s\t%.3f\n", GRAPH_COST, a - n_short * one); }
+        printf("%s\t%.3f%s\n", k.name.c_str(), one, cpu ? "\tCPU" : "");
         first = false;
-        for (int i = 0; i < 4; ++i) { run(); }   // the driver's graph is recorded in the first calls
-        for (const int64_t t0 = ggml_time_us(); us.size() < 9 || ggml_time_us() - t0 < 15000;) { us.push_back(run()); }
-        std::sort(us.begin(), us.end());
-        const bool cpu = ggml_backend_sched_get_n_splits(s) != 1;
-        printf("%s\t%.3f%s\n", k.name.c_str(), us[us.size() / 2] / k.reps, cpu ? "\tCPU" : "");
-        ggml_backend_sched_free(s); ggml_backend_buffer_free(buf); ggml_free(c.g); ggml_free(c.in);
+        for (auto & x : sc) { ggml_backend_sched_free(x); }
+        ggml_backend_buffer_free(buf); ggml_free(c.g); ggml_free(c.in);
     }
     return 0;
 }
@@ -123,31 +130,35 @@ static int time_side(const char * dir, const char * only) {
 int main(int argc, char ** argv) {
     if (argc >= 3 && !strcmp(argv[1], "--time")) { return time_side(argv[2], argc > 3 ? argv[3] : nullptr); }
     const std::string dir[2] = { argc > 1 ? argv[1] : getenv("STOCK_DIR") ? getenv("STOCK_DIR") : "", argc > 2 ? argv[2] : getenv("OURS_DIR") ? getenv("OURS_DIR") : "" };
-    const int rounds = argc > 3 ? atoi(argv[3]) : 7;
+    const int rounds = argc > 3 ? atoi(argv[3]) : 5;
     if (dir[0].empty() || dir[1].empty()) { printf("skipped: no folders given (STOCK_DIR OURS_DIR)\n"); return 0; }
-    std::map<std::string, std::vector<double>> t[2];
+    std::map<std::string, std::vector<double>> t[3];   // stock, ours, stock again
     for (int r = 0; r < rounds; ++r) {
-        for (int i = 0; i < 2; ++i) {
-            const int s = (r + i) % 2;   // who goes first changes every round
+        for (int i = 0; i < 3; ++i) {
+            const int run = r % 2 ? 2 - i : i, s = run == 1;   // ours between the two of stock
             const std::string cmd = "LD_LIBRARY_PATH='" + dir[s] + "' CUDA_VISIBLE_DEVICES=" + (getenv("CUDA_VISIBLE_DEVICES") ? getenv("CUDA_VISIBLE_DEVICES") : "0") + " '" + argv[0] + "' --time '" + dir[s] + "' 2>/dev/null";
             FILE * f = popen(cmd.c_str(), "r");
             char line[512];
-            while (f && fgets(line, sizeof(line), f)) { if (char * tab = strchr(line, '\t')) { *tab = 0; t[s][line].push_back(atof(tab + 1)); if (strstr(tab + 1, "CPU")) { printf("%s: %s ran on the CPU\n", s ? "ours" : "stock", line); } } }
+            while (f && fgets(line, sizeof(line), f)) { if (char * tab = strchr(line, '\t')) { *tab = 0; t[run][line].push_back(atof(tab + 1)); if (strstr(tab + 1, "CPU")) { printf("%s: %s ran on the CPU\n", s ? "ours" : "stock", line); } } }
             if (!f || pclose(f) != 0) { printf("%s side failed: %s\n", s ? "our" : "stock's", cmd.c_str()); return 1; }
         }
     }
     int slow = 0, fast = 0;
-    printf("%-62s %10s %10s %8s\n", "us a call, middle of the rounds", "stock", "ours", "ours");
-    for (const kase & k : cases()) {
-        std::vector<double> & a = t[0][k.name], & b = t[1][k.name];
-        if (a.size() != (size_t) rounds || b.size() != (size_t) rounds) { printf("%-62s not measured on both sides\n", k.name.c_str()); ++slow; continue; }
-        std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
-        const double x = a[rounds / 2], y = b[rounds / 2];
-        const bool behind = b.front() > a.back(), ahead = b.back() < a.front();
-        slow += behind; fast += ahead;
-        printf("%-62s %10.2f %10.2f %+7.1f%% %s\n", k.name.c_str(), x, y, (y / x - 1.0) * 100.0, behind ? "SLOWER" : ahead ? "faster" : "same");
-        if (behind) { printf("    rebuild from stock: %s | fused kernels made from it: %s\n", k.file, k.fused); }
+    std::vector<kase> rows = cases();
+    rows.push_back({ GRAPH_COST, "ggml-cuda.cu (graph_compute)", "-", 1, nullptr });
+    printf("%-62s %10s %10s %8s %8s\n", "us a call, middle of the rounds", "stock", "ours", "ours", "noise");
+    for (const kase & k : rows) {
+        const std::vector<double> & a = t[0][k.name], & b = t[1][k.name], & c = t[2][k.name];
+        if (a.size() != (size_t) rounds || b.size() != a.size() || c.size() != a.size()) { printf("%-62s not measured on both sides\n", k.name.c_str()); ++slow; continue; }
+        std::vector<double> x, d;
+        double noise = 0.0;
+        for (int r = 0; r < rounds; ++r) { const double m = (a[r] + c[r]) / 2.0; x.push_back(m); d.push_back(b[r] / m - 1.0); noise = std::max(noise, std::fabs(a[r] - c[r]) / m); }
+        std::sort(x.begin(), x.end()); std::sort(d.begin(), d.end());
+        const double by = d[rounds / 2];
+        slow += by > noise; fast += by < -noise;
+        printf("%-62s %10.2f %10.2f %+7.1f%% %7.1f%% %s\n", k.name.c_str(), x[rounds / 2], x[rounds / 2] * (1.0 + by), by * 100.0, noise * 100.0, by > noise ? "SLOWER" : by < -noise ? "faster" : "same");
+        if (by > noise) { printf("    rebuild from stock: %s | fused kernels made from it: %s\n", k.file, k.fused); }
     }
-    printf("%d slower, %d faster, %zu cases: %s\n", slow, fast, cases().size(), slow ? "FAILED" : "ok");
+    printf("%d slower, %d faster, %zu cases: %s\n", slow, fast, rows.size(), slow ? "FAILED" : "ok");
     return slow > 0;
 }
