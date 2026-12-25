@@ -24777,15 +24777,28 @@ void llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n) { g_pass_att.a
 // A prompt call of n tokens after cells0 cells in a dense pool: the pass size with the least time under `fit` (the largest pass the pools lend). The equation's
 // blocks: a pass's fixed part is what it sends over the link whatever its tokens, the weights of the layers the fit left in RAM and of the entries without a block;
 // a larger pass's graph takes the blocks of more entries, but k passes of n / k tokens send those k times a k-th, the same for every k, and they come back once for
-// the answer (the bytes of a token's graph over the link, per token of the pass); the attention kinds. 0: no pick: not a dense pool, nothing waits in RAM (no upload
+// the answer (the bytes of a token's graph over the link, per token of the pass); the attention kinds. 0: no pick: nothing waits in RAM (no upload
 // to weigh against the attention: the pool's pass stays), no link rate, no attention probe. --moe pass-pick=0: off (the fewest passes that fit, as before)
 // passes (if asked): every pass's length, first to last: whoever plans around the prompt's passes (the server's cut, a prefetch) asks here
 uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes) {
     if (passes) { passes->clear(); }
     static const bool on = [] { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; }();
     moe_cache * mc = g_cache;
-    if (!on || !mc || !mc->dense_pool || n < 1024 || fit == 0 || g_pass_att.empty()) { return 0; }
-    size_t ram_b = mc->dense_ram_b, tok_b = 0;
+    if (!on || !mc || n < 1024 || fit == 0 || g_pass_att.empty()) { return 0; }
+    // An expert model's pool: every pass streams the experts again, so they join the fixed part, all of them (what stays on the card under the pass's graph is not known
+    // yet: the upload is at most this, the pick at most a few passes too few). Experts the drive must read again each pass, no link: the fewest passes, as before.
+    // DeepSeek V4 Flash, 35853 tokens, two RTX 3090: a window layer reads its pass's own tokens, 3 passes 357-402 prompt t/s, 5 passes 478-488, 9 passes 505-572
+    // (2026-12-25). --moe expert-pass-pick=0: the fewest passes that fit for expert models
+    static const bool ex_on = [] { const char * e = moe_opt("expert-pass-pick"); return !e || atoi(e) != 0; }();
+    double ex_b = 0.0;
+    if (!mc->dense_pool) {
+        if (!ex_on || mc->alias.empty() || mc->n_links <= 0 || !mc->link_dev[0]) { return 0; }
+        double held = 0.0, drive = 0.0;
+        pp_expert_bytes(mc, mc->link_dev[0], ex_b, held, &drive);
+        if (ex_b <= 0.0 || drive > 0.0) { return 0; }
+        ex_b *= cs_share(mc);   // the cards upload their shares side by side
+    }
+    size_t ram_b = mc->dense_ram_b + (size_t) ex_b, tok_b = 0;
     for (const auto & ls : mc->tensors) { if (ls.pcls < 0 || ls.expert_slot[0] < 0) { ram_b += ggml_nbytes(ls.w); } }
     double gbs = 0.0;   // shortcut: two cards send side by side; all bytes over the slowest link prices a pass too high there (passes at most 1.4 x too long); per card with the pipeline's estimator
     for (const auto & a : mc->alias) {
