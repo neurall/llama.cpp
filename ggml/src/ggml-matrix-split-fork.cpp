@@ -841,6 +841,11 @@ struct ggml_msplit {
     void *                               comm_ctx  = nullptr;
     ggml_backend_comm_allreduce_tensor_t comm_sum  = nullptr;
     ggml_backend_comm_free_t             comm_free = nullptr;
+    // every piece of every card and the sums between them in one call, for a cut that runs again (CUDA: recorded once, replayed); false: nothing ran
+    bool (*comm_all)(void * comm_ctx, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid) = nullptr;
+    std::vector<ggml_cgraph *> flat;         // card j's piece p at [j * n_pieces + p]; empty: a card has a piece without a node, piece by piece
+    uint64_t                   uid = 0;      // of the cut
+    bool                       ran = false;  // the cut ran once, piece by piece
 
     // of the graph cut last
     ggml_cgraph *                                             gf = nullptr;
@@ -1044,6 +1049,10 @@ struct ggml_msplit * ggml_msplit_new(ggml_backend_t * cards, size_t n_cards, ggm
             m->comm_sum  = (ggml_backend_comm_allreduce_tensor_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_allreduce_tensor");
             m->comm_free = (ggml_backend_comm_free_t)             ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_free");
             GGML_ASSERT(m->comm_sum != nullptr && m->comm_free != nullptr);
+            static const bool one_call = getenv("GGML_MSPLIT_ONE_CALL") == nullptr || atoi(getenv("GGML_MSPLIT_ONE_CALL")) != 0;   // =0: every run piece by piece
+            if (one_call) {
+                m->comm_all = (decltype(m->comm_all)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_graphs_fork");
+            }
         }
     }
     return m;
@@ -1454,6 +1463,20 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             a = b;
         }
     }
+    // each piece ends with the node that is summed: what the backend's one call expects
+    m.flat.clear();
+    bool every = m.n > 1 && n_sums > 0;
+    for (size_t j = 0; j < m.n; j++) {
+        for (size_t p = 0; p < n_pieces; p++) {
+            every = every && m.piece[j][p]->n_nodes > 0;
+            m.flat.push_back(m.piece[j][p]);
+        }
+    }
+    if (!every) {
+        m.flat.clear();
+    }
+    m.uid = ggml_graph_next_uid();
+    m.ran = false;
     m.aux_t.assign(m.n * n_sums * steps * 3, nullptr);
     for (ggml_tensor * & t : m.aux_t) {
         t = ggml_new_tensor_1d(m.gctx.get(), GGML_TYPE_F32, 1);
@@ -1679,7 +1702,10 @@ enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
     m.i_aux_g = 0;
     const size_t n_pieces = m.last.size() + 1;
     std::vector<ggml_tensor *> parts(m.n);
-    for (size_t p = 0; p < n_pieces; p++) {
+    const bool again = m.ran;   // the first run of a cut goes piece by piece
+    m.ran = true;
+    const bool all = again && m.comm_all != nullptr && !m.flat.empty() && m.comm_all(m.comm_ctx, m.flat.data(), n_pieces, m.uid);
+    for (size_t p = 0; p < n_pieces && !all; p++) {
         for (size_t j = 0; j < m.n; j++) {
             if (m.piece[j][p]->n_nodes == 0) {
                 continue;

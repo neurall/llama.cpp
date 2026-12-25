@@ -204,12 +204,15 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
 }
 
 int fails = 0;
+// how far a value of the cut graph may lie from the whole graph's. The CPU reads GELU from a table of f16 values: an input that falls beside a table step on
+// one side gives the next entry, half an f16 step (2^-11) away; a card computes GELU, so there only the order of the sums differs
+double tolerance = 1e-4;
 
 void check(const char * what, const std::vector<float> & want, const ggml_tensor * got, const std::string & of) {
     const float * g = (const float *) got->data;
     double worst = 0.0;
     for (size_t i = 0; i < want.size(); i++) { worst = std::max(worst, (double) std::fabs(want[i] - g[i]) / (1.0 + std::fabs(want[i]))); }
-    const bool ok = worst < 1e-4;
+    const bool ok = worst < tolerance;
     printf("  %-6s %s: %s (largest difference %.2e)\n", what, of.c_str(), ok ? "equal" : "DIFFERENT", worst);
     fails += ok ? 0 : 1;
 }
@@ -237,8 +240,8 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     const int n_sums = ggml_msplit_n_sums(m), want_sums = 2 * N_LAYER;
     if (n_sums != want_sums) { printf("  %s: %d sums, %d expected (one behind each attention and each feed-forward)\n", of.c_str(), n_sums, want_sums); fails++; }
 
-    for (int pass = 0; pass < 2; pass++) {   // the second pass runs the cut again with other tokens
-        const std::string nth = pass ? ", again" : "";
+    for (int pass = 0; pass < 3; pass++) {   // the cut runs again with other tokens: on two CUDA cards the second run records every piece and sum, the third replays them
+        const std::string nth = pass == 0 ? "" : pass == 1 ? ", again" : ", a third time";
         std::vector<int32_t> tok(N_TOK);
         for (int i = 0; i < N_TOK; i++) { tok[i] = (7 * i + 3 + 11 * pass) % N_VOCAB; }
         ggml_backend_tensor_set(whole.tokens, tok.data(), 0, ggml_nbytes(whole.tokens));
@@ -298,6 +301,7 @@ int main(int argc, char ** argv) {
     if (!host || !cards.back()) { printf("no backend\n"); return 1; }
     const weights w = make_weights(host.get());
 
+    if (argc <= 1) { tolerance = std::ldexp(1.0, -11); }
     printf("matrix split of our own against the whole graph, %zu cards (%s):\n", cards.size(), argc > 1 ? argv[1] : "CPU backends");
     run_case(host.get(), cards, w, { 4 },          { 64 },             { 40 });
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 });
