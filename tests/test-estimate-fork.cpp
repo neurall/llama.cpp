@@ -685,18 +685,18 @@ int main() {
             check("joint times: a stamp that was never written: no times, and no parts from them", joint_card_times(r3, merged, 2, 3, 1000).empty() &&
                   joint_alone_us({}, { 0.5, 0.5 }).empty() && joint_alone_us(t, { 1.0, 0.0 }).empty());
         }
-        {   // a cut model's prompt pass by time: Gemma 4 31B on two RTX 3090 (10 whole-context layers of 4 KV heads x 512, 50 window layers of 16 x 256, window 1024)
-            const double ew = 10 * 4 * 1024.0, es = 50 * 16 * 512.0, win = 1024;
-            ppx_cut_model truth; truth.fixed_us = 52000; truth.tok_us = 489; truth.elem_us = 1.25e-3 / ew; truth.ok = true;   // 1.25 ns a token and cell of the whole-context layers
-            check("cut pass: the window layers' elements a cell are 10 x the whole-context layers', as the measured costs (12.5 against 1.25 ns)", std::fabs(es / ew - 10.0) < 1e-9);
+        {   // a cut model's prompt pass by time: Gemma 4 31B on two RTX 3090 (32 query heads; 10 whole-context layers with keys and values of 512, 50 window layers of 256, window 1024)
+            const double ew = 10 * 32 * 1024.0, es = 50 * 32 * 512.0, win = 1024;
+            ppx_cut_model truth; truth.fixed_us = 52000; truth.tok_us = 489; truth.elem_us = 7.0e-3 / ew; truth.ok = true;   // 7 ns a token and cell of the whole-context layers (measured)
+            check("cut pass: a cell of the window layers costs 2.5 x one of the whole-context layers (query heads x key and value length, not the KV heads' 10 x)", std::fabs(es / ew - 2.5) < 1e-9);
             std::vector<ppx_cut_pass> ran;
             for (int k = 1; k <= 6; ++k) { ppx_cut_pass s; s.p = 2048; s.elems = ppx_cut_elems(ew, es, win, 2048, 2048.0 * k); s.us = ppx_cut_us(truth, s.p, s.elems); ran.push_back(s); }
             const ppx_cut_model m = ppx_cut_fit(ran, 52000);
             check("cut pass: six passes of one size at growing cells give back a token's time and an element's", m.ok && std::fabs(m.tok_us - 489) < 1.0 &&
                   std::fabs(m.elem_us / truth.elem_us - 1.0) < 0.01);
             const uint32_t best = ppx_cut_best_pass(m, ew, es);
-            check("cut pass: the best reserve of that model is near 2000 tokens (sqrt(52 ms / 13.1 ns)), so 2048 is within 3 % of the best and 512 and 8192 are not",
-                  best > 1900 && best < 2100 &&
+            check("cut pass: the best reserve of that model is near 1570 tokens (sqrt(52 ms / 21 ns)), so 2048 is within 3 % of the best and 512 and 8192 are not",
+                  best > 1500 && best < 1650 &&
                   ppx_cut_prompt_us(m, ew, es, win, 15795, 2048) < 1.03 * ppx_cut_prompt_us(m, ew, es, win, 15795, best) &&
                   ppx_cut_prompt_us(m, ew, es, win, 15795, 512) > 1.03 * ppx_cut_prompt_us(m, ew, es, win, 15795, best) &&
                   ppx_cut_prompt_us(m, ew, es, win, 15795, 8192) > 1.03 * ppx_cut_prompt_us(m, ew, es, win, 15795, best));

@@ -449,10 +449,11 @@ static inline std::vector<uint32_t> ppx_pass_plan(uint32_t n, double cells0, uin
 // ---- A model whole on the cards with every matrix cut over them (the joint device): its prompt pass by time ----
 // us(a pass of p tokens that ends at c cells) = fixed + p x (tok + elem x the K and V elements a token reads there).
 //   fixed: what a pass costs whatever its tokens, measured apart: the host's part of a pass (its time less the cards') and a one-token pass
-//   elements: e_whole a cell in the layers that see the whole context (all cells up to the pass's end), e_win a cell in the sliding-window layers, which read their
-//             window and the RESERVED pass whatever the pass that runs (the ring holds both): Gemma 4 31B, a reserve of 4096 with passes of 2048 ran 4 % slower
-// Measured (two RTX 3090, Gemma 4 31B, 112 passes of 400 to 2048 tokens, 2026-12-25): fixed 52 ms, 0.49 ms a token, 1.25 ns a token and cell in the 10
-// whole-context layers, 12.5 ns in the 50 window layers: the ratio 10 is the kinds' elements a cell (4 KV heads x 512 x 2 x 10 layers against 16 x 256 x 2 x 50).
+//   elements: what a token computes against a cell (query heads x key and value length, the kind's layers together): e_whole in the layers that see the whole
+//             context (all cells up to the pass's end), e_win in the sliding-window layers, which read their window and the RESERVED pass whatever the pass
+//             that runs (the ring holds both): Gemma 4 31B, a reserve of 4096 with passes of 2048 ran 4 % slower
+// Measured (two RTX 3090, Gemma 4 31B, passes of 2048 tokens, 2026-12-25): fixed about 52 ms (host 29 + a one-token pass 23), 0.43-0.49 ms a token, about 7 ns a
+// token and cell in the 10 whole-context layers (29 ms more a pass every 2048 cells), 12.5 ns in the 50 window layers by the reserve of 4096 against 2048.
 struct ppx_cut_model { double fixed_us = 0.0, tok_us = 0.0, elem_us = 0.0; bool ok = false; };
 struct ppx_cut_pass  { uint32_t p = 0; double elems = 0.0, us = 0.0; };   // a pass that ran: tokens, the elements a token read, its time
 static inline double ppx_cut_elems(double e_whole, double e_win, double win, double reserve, double c_end) { return e_whole * c_end + e_win * std::min(c_end, win + reserve); }

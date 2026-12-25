@@ -123,13 +123,15 @@ void llama_moe_prompt_pass_note_fork(const char * note);   // llama-moestate-for
 // fork: what a prompt pass's attention read, for its line in the log (the run view colours a pass by its kind): the K and V elements a token reads in the layers
 // that see the whole context (cells: all up to the pass's end), in the sliding-window layers (their window and the reserved pass: the ring holds both) and the
 // layers that read none (recurrent). kind: the larger of the two, "recurrent" when no layer reads cells
-struct pass_att_elems { double whole = 0.0, win = 0.0; int n_whole = 0, n_win = 0, n_recr = 0; };   // K and V elements a cell, each kind's layers together
+struct pass_att_elems { double whole = 0.0, win = 0.0; int n_whole = 0, n_win = 0, n_recr = 0; };   // what a token computes against one cell, each kind's layers together:
+// every query head reads the cell's key and mixes its value (the KV heads say what the cell stores, not what reading it costs: Gemma 4 31B measured about 7 ns a token
+// and cell in its 10 whole-context layers of 4 KV heads, far above a tenth of its 50 window layers of 16)
 static pass_att_elems pass_att_elems_of(const llama_model & model) {
     const auto & hp = model.hparams;
     pass_att_elems e;
     for (uint32_t i = 0; i < hp.n_layer(); ++i) {
         if (hp.is_recr(i)) { e.n_recr++; continue; }
-        const double row = (double) std::max<uint32_t>(1, hp.n_head_kv(i)) * (hp.n_embd_head_k(i) + hp.n_embd_head_v(i));
+        const double row = (double) std::max<uint32_t>(1, hp.n_head(i)) * (hp.n_embd_head_k(i) + hp.n_embd_head_v(i));
         if (hp.is_swa(i)) { e.n_win++; e.win += row; } else { e.n_whole++; e.whole += row; }
     }
     return e;
