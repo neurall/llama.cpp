@@ -6793,6 +6793,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         } else {
             gf_res_prev_active = nullptr;
             res->reset();
+            ggml_backend_sched_reset(sched.get());   // building a graph may name a tensor's backend to the scheduler: it forgets the graph before
             try {
                 gf = model.build_graph(gparams);
             } catch (const std::exception & err) {

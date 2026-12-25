@@ -158,6 +158,7 @@ size_t move(state & s, const matrix_split_ctx & c, const std::vector<placed> & p
             continue;
         }
         const size_t h = std::find(c.bufts.begin(), c.bufts.end(), ggml_backend_buffer_get_type(p.t->buffer)) - c.bufts.begin();
+        if (h >= s.n) { GGML_ABORT("matrix split: '%s' lies in a buffer of no card of this context", p.t->name); }
         const int64_t rows = ggml_nrows(p.t), step = std::max<int64_t>(1, (int64_t) (LAND / (2 * s.n) / p.t->nb[1]));
         int64_t n = rows, per = rows;   // a weight: all
         if (p.kv) {
@@ -314,7 +315,13 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
     if (!s.kv_made) {
         std::vector<std::pair<ggml_tensor *, const llama_kv_cache *>> ts;
         bool in_ram = false;
-        for (const llama_kv_cache * k : caches_of(c.memory)) { k->visit_tensors_fork([&](ggml_tensor * t) { ts.push_back({ t, k }); in_ram = in_ram || !t->buffer || ggml_backend_buffer_is_host(t->buffer); }); }
+        for (const llama_kv_cache * k : caches_of(c.memory)) {
+            k->visit_tensors_fork([&](ggml_tensor * t) {
+                if (t->view_src) { return; }   // the cache's view of one stream: no memory of its own
+                ts.push_back({ t, k });
+                in_ram = in_ram || !t->buffer || ggml_backend_buffer_is_host(t->buffer);
+            });
+        }
         if (in_ram || !make_parts(s, c, ts, s.kv_ctx, s.kv_buf, s.kv, 1, "the parts of the KV")) {
             s.kv_off = true;
             LLAMA_LOG_WARN("matrix split: %s: whole layers per card with this context\n", in_ram ? "the KV lies in RAM" : "the cards do not hold the KV's parts beside the KV");
@@ -346,6 +353,7 @@ void matrix_merge_fork(matrix_split_ctx & c) {
     const size_t moved = move(s, c, s.kv, false);
     for (int o = 0; o < 2; ++o) { std::swap(c.res[o], s.res[o]); }
     std::swap(c.active, s.active);
+    c.active = nullptr;   // the scheduler was reset for the parts' graphs: the whole layers' graph is placed again
     s.on = false;
     if (moved > 0) { LLAMA_LOG_WARN("matrix split: whole layers per card again: %.0f MiB of KV in %.1f ms\n", moved / 1048576.0, (ggml_time_us() - t0) / 1e3); }
 }
