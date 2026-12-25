@@ -8391,7 +8391,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // while the parts run; it goes once the planner's order keeps those layers whole on their card (all rows on one card, so the part is the whole KV)
     const bool has_draft = [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }();   // set by the server once its drafts are loaded
     const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings && !has_draft;
-    const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch;
+    // a call that wants no output is a piece of a prompt, not of an answer: it runs where the KV lies. (The server ends a prompt with such a call and saves the KV
+    // behind it: the KV went to the parts, back for the save and to the parts again, three ways for one. Gemma 4 31B, 2.4 GiB a way, 2026-12-25)
+    const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch && (n_outputs_all > 0 || matrix_split_on_fork(this));
     if (by_pass && !on_parts) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }
     sched_reserve();
 
