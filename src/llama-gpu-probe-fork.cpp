@@ -311,6 +311,9 @@ static bool layer_us(ggml_backend_dev_t dev, ggml_type type, int64_t n_embd, dou
 
 }  // namespace
 
+static std::vector<int>    g_layer_toks;   // the last probe's pass lengths and the slower card's us a layer (llama_gpu_layer_curve_fork)
+static std::vector<double> g_layer_us;
+
 // Two cards and a dense model (common/moe-place-fork.h, halves_pick): us of one of its layers for each pass length on card a, on card b, and with every matrix halved
 // over both (-sm tensor), its merges and launches included. false: a card could not run it, or the backend has no merge of its own between two cards.
 // Measured at every start (a few tenths of a second), nothing is stored.
@@ -320,8 +323,28 @@ LLAMA_API bool llama_gpu_probe_halves_fork(ggml_backend_dev_t a, ggml_backend_de
     if (reg != ggml_backend_dev_backend_reg(b) || !ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init")) { return false; }
     llama_moe_kernel_probe_wait_fork();   // not timed beside the kernel-memory probe processes
     ggml_backend_dev_t both[2] = { a, b };
-    return layer_us(a, (ggml_type) type, n_embd, layer_bytes, toks, n, us_a) && layer_us(b, (ggml_type) type, n_embd, layer_bytes, toks, n, us_b) &&
-           layer_us(ggml_backend_meta_device(both, 2, halves_state, nullptr), (ggml_type) type, n_embd, layer_bytes, toks, n, us_half);
+    if (!layer_us(a, (ggml_type) type, n_embd, layer_bytes, toks, n, us_a) || !layer_us(b, (ggml_type) type, n_embd, layer_bytes, toks, n, us_b)) { return false; }
+    g_layer_toks.assign(toks, toks + n);
+    g_layer_us.assign(us_a, us_a + n);
+    for (int i = 0; i < n; ++i) { g_layer_us[i] = std::max(us_a[i], us_b[i]); }
+    return layer_us(ggml_backend_meta_device(both, 2, halves_state, nullptr), (ggml_type) type, n_embd, layer_bytes, toks, n, us_half);
+}
+
+// The curve a dense model's pipeline is cut by (llama_pipe_best_pass): us of one of its layers at each pass length on the slowest card. Two cards: the start's probe above
+// has it; else measured here. false: a card could not run the layer
+bool llama_gpu_layer_curve_fork(const std::vector<ggml_backend_dev_t> & devs, ggml_type type, int64_t n_embd, double layer_bytes, std::vector<int> & toks, std::vector<double> & us) {
+    if (g_layer_toks.empty()) {
+        const std::vector<int> t = { 1, 512, 2048 };
+        std::vector<double> slow(t.size(), 0.0), one(t.size(), 0.0);
+        llama_moe_kernel_probe_wait_fork();
+        for (ggml_backend_dev_t d : devs) {
+            if (!layer_us(d, type, n_embd, layer_bytes, t.data(), (int) t.size(), one.data())) { return false; }
+            for (size_t i = 0; i < t.size(); ++i) { slow[i] = std::max(slow[i], one[i]); }
+        }
+        g_layer_toks = t; g_layer_us = slow;
+    }
+    toks = g_layer_toks; us = g_layer_us;
+    return true;
 }
 
 double llama_link_gbs_fork(ggml_backend_dev_t dev) {

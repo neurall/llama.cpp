@@ -70,11 +70,31 @@ static inline uint32_t llama_pipe_max_pass(double pool, double held, double kv, 
     return (uint32_t) std::min(4294967295.0, room / b) / 256 * 256;
 }
 
-// A dense model over several cards takes the expert models' split path (user 2026-12-25: "lets make dense use moedense path? so it benefits form ubatch autobalancing"): every pass cut into
-// one token range a card, sized by the live balance, so cards of unequal speed end together; the pipeline gives each card its layers and the faster one waits. split_opt: --moe dense-split;
-// "pipe" asks for the pipeline (its fixed passes of 512), the default before.
+// A dense model over several cards: each card its own layers, the passes of a prompt overlap (the pipeline). The split of every pass by tokens has the same balance but copies the weights,
+// refills them and cuts the graph into some 500 pieces a pass: Gemma 4 31B, 15795 tokens, two equal cards, 1431.5 against 1733.5 i/s, Glimmer 1.5 30B 2105.5 against 2439.7
+// (rows 56558-56571, 2026-12-25). split_opt: --moe dense-split, "1" asks for the split.
 static inline bool llama_pipe_dense(bool pipe_on, bool dense, const char * split_opt) {
-    return pipe_on && dense && split_opt && std::string(split_opt) == "pipe";
+    return pipe_on && dense && !(split_opt && std::string(split_opt) == "1");
 }
-// its pass where passes of `fits` tokens fit beside the pipeline's input copies; 0: no pipeline
+// its pass where nothing is measured and passes of `fits` tokens fit beside the pipeline's input copies; 0: no pipeline
 static inline uint32_t llama_pipe_dense_pass(uint32_t fits) { return fits >= 512 ? 512 : 0; }
+// The pass of a pipelined call of n tokens (it was 512 for every model and length): k equal passes over `cards` cards take k + cards - 1 times one card's pass, so small passes pay a
+// pass's fixed part more often and large ones leave the cards waiting longer at the start and the end. us: one layer's time on the slowest card at toks tokens (the start's
+// probe, llama_gpu_layer_curve_fork), a line between two lengths; every card holds the same share of the layers, so the layer count drops out. fit: the largest pass there is
+// room for. 0: nothing measured
+static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit) {
+    if (n == 0 || fit == 0 || cards < 1 || toks.size() < 2 || us.size() != toks.size()) { return 0; }
+    auto layer = [&](double p) {
+        size_t i = 1;
+        while (i + 1 < toks.size() && p > toks[i]) { ++i; }
+        return us[i - 1] + (us[i] - us[i - 1]) * (p - toks[i - 1]) / (toks[i] - toks[i - 1]);
+    };
+    uint32_t best = 0;
+    double   least = 0.0;
+    for (uint32_t k = (n + fit - 1) / fit; k <= std::max(1u, n / 32); ++k) {   // 32: the smallest prompt pass the engine takes
+        const uint32_t p = (n + k - 1) / k;
+        const double   t = (k + cards - 1) * layer(p);
+        if (best == 0 || t < least) { best = p; least = t; }
+    }
+    return best;
+}

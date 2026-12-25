@@ -636,8 +636,21 @@ int main() {
         check("dense pool: the card's layers move, the output does not", dense_movable_pattern(5, 3) == "^blk\\.(3|4)\\.");
         check("dense pool: nothing moves when the whole model or none of it is on the card", dense_movable_pattern(5, 6).empty() && dense_movable_pattern(5, 1).empty() && dense_movable_pattern(0, 3).empty());
         check("a dense model on several cards keeps the pipeline (992 tokens fit beside its copies, 4096 without): passes of 512", llama_pipe_dense_pass(992) == 512 && llama_pipe_dense_pass(4096) == 512 && llama_pipe_dense_pass(480) == 0);
-        check("a dense model on several cards takes the balanced split, the pipeline only when asked for; an expert model keeps its own rule", !llama_pipe_dense(true, true, nullptr) && !llama_pipe_dense(true, true, "auto")
+        check("a dense model on several cards takes the pipeline, the split by tokens only when asked for; an expert model keeps its own rule", llama_pipe_dense(true, true, nullptr) && llama_pipe_dense(true, true, "auto")
                 && !llama_pipe_dense(true, true, "1") && llama_pipe_dense(true, true, "pipe") && !llama_pipe_dense(false, true, "pipe") && !llama_pipe_dense(true, false, "pipe"));
+        {   // the pipeline's pass, calculated. A layer whose time is 1.2 ms a pass and 14.3 us a token (Gemma 4 31B, 60 layers on two cards: 37 ms and 0.43 ms a token for a card's half, the fit
+            // over the pass sweep of 2026-12-24)
+            const std::vector<int> toks = { 1, 512, 2048 };
+            std::vector<double> us;
+            for (int t : toks) { us.push_back(1233.0 + 14.3 * t); }
+            auto total = [&](uint32_t n, uint32_t p) { const uint32_t k = (n + p - 1) / p; return (k + 1) * (1233.0 + 14.3 * ((n + k - 1) / k)); };
+            const uint32_t p16k = llama_pipe_best_pass(15795, 2, toks, us, 4096), p2k = llama_pipe_best_pass(2000, 2, toks, us, 4096);
+            check("pipeline pass: a 15795-token prompt takes about sqrt(n x fixed / per token) = 1167 tokens, 4 % less time than 512", p16k > 1000 && p16k < 1350 && total(15795, p16k) < 0.965 * total(15795, 512));
+            check("pipeline pass: a short prompt takes smaller passes, a longer one larger", p2k > 300 && p2k < 600 && llama_pipe_best_pass(100000, 2, toks, us, 4096) > 2 * p16k);
+            check("pipeline pass: never past what fits, never past the prompt", llama_pipe_best_pass(15795, 2, toks, us, 992) <= 992 && llama_pipe_best_pass(40, 2, toks, us, 4096) == 40);
+            check("pipeline pass: no pass is quicker among all equal cuts", [&] { for (uint32_t k = 1; k <= 400; ++k) { if (total(15795, (15795 + k - 1) / k) < total(15795, p16k) - 1e-6) { return false; } } return true; }());
+            check("pipeline pass: one card waits for nobody: the largest that fits; nothing measured: no pick", llama_pipe_best_pass(8192, 1, toks, us, 4096) == 4096 && llama_pipe_best_pass(8192, 2, {}, {}, 4096) == 0);
+        }
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));
         check("dense pool: two card layers are the output and the last layer", dense_movable_pattern(2, 2) == "^blk\\.(1)\\.");
         check("dense pool, layers stay: a model that is whole on the cards keeps its fit (the fit changed nothing, or gave every layer and the output)",
