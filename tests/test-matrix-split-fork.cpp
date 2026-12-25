@@ -1,6 +1,7 @@
 // fork: matrix split of our own (ggml/src/ggml-matrix-split-fork.cpp) against the same graph run whole. The cards are CPU backends: 1 to 4 of them, with
 // equal and unequal rows per card and with a card that holds nothing. No GPU, no model: a token table on the host, two layers of attention and feed-forward
 // with their matrices cut as the planner orders them (query, key, value and up by output rows; out and down by input columns; the vocabulary matrix by rows).
+// With device names as the argument the cards are those devices, of one make or mixed: test-matrix-split-fork CUDA0,CUDA1 | CUDA0,Vulkan1 | Vulkan0,Vulkan1
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -9,6 +10,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <random>
@@ -17,7 +19,9 @@
 
 namespace {
 
-const int N_EMBD = 32, N_HEAD = 4, D_HEAD = 8, N_FF = 64, N_VOCAB = 40, N_TOK = 5, N_LAYER = 2;
+// 20 tokens: up to 16 the CUDA backend multiplies F32 weights whose width is a multiple of 32 on tensor cores in TF32 (10 bits of mantissa), and which
+// kernel a matrix gets follows its shape, so the whole graph and its parts would not share their arithmetic (measured: 3.6e-03 apart, 1e-06 with 20)
+const int N_EMBD = 32, N_HEAD = 4, D_HEAD = 8, N_FF = 64, N_VOCAB = 40, N_TOK = 20, N_LAYER = 2;
 
 struct weights {
     ggml_context_ptr        ctx;
@@ -65,6 +69,20 @@ weights make_weights(ggml_backend_t host) {
         for (int64_t i = 0; i < ggml_nelements(kv.second); i++) { f[i] = norm ? 1.0f + 0.2f * d(rng) : d(rng); }
     }
     return w;
+}
+
+// the same weights on a card: the whole graph runs there, so both sides share the card's arithmetic (the CPU's GELU is a table of f16 values)
+weights copy_weights(const weights & w, ggml_backend_t card) {
+    weights c;
+    ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
+    c.ctx.reset(ggml_init(ip));
+    for (const auto & kv : w.t) {
+        c.t[kv.first] = ggml_dup_tensor(c.ctx.get(), kv.second);
+        ggml_set_name(c.t[kv.first], kv.first.c_str());
+    }
+    c.buf.reset(ggml_backend_alloc_ctx_tensors(c.ctx.get(), card));
+    for (const auto & kv : w.t) { ggml_backend_tensor_set(c.t[kv.first], kv.second->data, 0, ggml_nbytes(kv.second)); }
+    return c;
 }
 
 graph make_graph(const weights & w) {
@@ -154,6 +172,7 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
         }
         o.buf[j].reset(ggml_backend_alloc_ctx_tensors(o.ctx[j].get(), cards[j]));
     }
+    std::vector<char> part;   // a part's values on the host, then to its card (a card's memory is not the host's)
     for (const auto & kv : w.t) {
         const ggml_tensor * t = kv.second;
         const ggml_msplit_state st = state_of(o, t);
@@ -162,13 +181,15 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
         for (size_t j = 0; j < o.n; j++) {
             ggml_tensor * p = o.part.at({ t, j });
             const int64_t cnt = st.ne[j];
+            part.resize(ggml_nbytes(p));
             if (cnt > 0 && st.axis == GGML_BACKEND_SPLIT_AXIS_1) {
-                memcpy(p->data, (const char *) t->data + at * t->nb[1], (size_t) cnt * t->nb[1]);
+                memcpy(part.data(), (const char *) t->data + at * t->nb[1], (size_t) cnt * t->nb[1]);
             } else if (cnt > 0) {
                 for (int64_t r = 0; r < t->ne[1]; r++) {
-                    memcpy((char *) p->data + r * p->nb[1], (const char *) t->data + r * t->nb[1] + at * t->nb[0], (size_t) cnt * t->nb[0]);
+                    memcpy(part.data() + r * p->nb[1], (const char *) t->data + r * t->nb[1] + at * t->nb[0], (size_t) cnt * t->nb[0]);
                 }
             }
+            if (cnt > 0) { ggml_backend_tensor_set(p, part.data(), 0, part.size()); }
             at += cnt;
         }
     }
@@ -187,6 +208,7 @@ void check(const char * what, const std::vector<float> & want, const ggml_tensor
 
 void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
               const std::vector<int> & vocab) {
+    if (head.size() > all_cards.size()) { return; }   // more cards than were given
     order o;
     o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab;
     std::vector<ggml_backend_t> cards(all_cards.begin(), all_cards.begin() + o.n);
@@ -196,8 +218,9 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     for (int r : ff) { of += " " + std::to_string(r); }
     make_parts(o, w, cards);
 
-    graph whole = make_graph(w), cut = make_graph(w);
-    ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(host)));
+    const weights w0 = copy_weights(w, cards[0]);
+    graph whole = make_graph(w0), cut = make_graph(w);
+    ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
     if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
 
     ggml_msplit * m = ggml_msplit_new(cards.data(), cards.size(), host, leaf_cb, part_cb, &o);
@@ -210,7 +233,7 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         for (int i = 0; i < N_TOK; i++) { tok[i] = (7 * i + 3 + 11 * pass) % N_VOCAB; }
         ggml_backend_tensor_set(whole.tokens, tok.data(), 0, ggml_nbytes(whole.tokens));
         ggml_backend_tensor_set(cut.tokens,   tok.data(), 0, ggml_nbytes(cut.tokens));
-        if (ggml_backend_graph_compute(host, whole.gf) != GGML_STATUS_SUCCESS) { printf("  the whole graph did not run\n"); fails++; break; }
+        if (ggml_backend_graph_compute(cards[0], whole.gf) != GGML_STATUS_SUCCESS) { printf("  the whole graph did not run\n"); fails++; break; }
         std::vector<float> hid(ggml_nelements(whole.hidden)), log(ggml_nelements(whole.logits));
         ggml_backend_tensor_get(whole.hidden, hid.data(), 0, ggml_nbytes(whole.hidden));
         ggml_backend_tensor_get(whole.logits, log.data(), 0, ggml_nbytes(whole.logits));
@@ -223,19 +246,43 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
 
 }   // namespace
 
-int main() {
+// a variable of the environment, unless the caller set it
+void env_default(const char * name, const char * value) {
+#ifdef _WIN32
+    if (!getenv(name)) { _putenv_s(name, value); }
+#else
+    setenv(name, value, 0);
+#endif
+}
+
+int main(int argc, char ** argv) {
+    // the comparison is of the cut, not of a card's number formats: NVIDIA's library multiplies F32 in TF32 where a shape suits it, and the CUDA backend's
+    // sum of two cards sends F32 as BF16. Both off, the parts equal the whole graph to 1e-06 on two RTX 3090 (with them 1.5e-02)
+    env_default("NVIDIA_TF32_OVERRIDE", "0");
+    env_default("GGML_CUDA_AR_BF16_THRESHOLD", "0");
     ggml_backend_load_all();
     ggml_backend_ptr host(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
     std::vector<ggml_backend_ptr> owned;
     std::vector<ggml_backend_t>   cards;
-    for (int j = 0; j < 4; j++) {
-        owned.emplace_back(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+    std::string names = argc > 1 ? argv[1] : "";
+    for (int j = 0; names.empty() ? j < 4 : !names.empty(); j++) {
+        if (argc > 1) {
+            const size_t      c    = names.find(',');
+            const std::string name = names.substr(0, c);
+            names = c == std::string::npos ? "" : names.substr(c + 1);
+            ggml_backend_dev_t dev = ggml_backend_dev_by_name(name.c_str());
+            if (!dev) { printf("no device %s\n", name.c_str()); return 1; }
+            owned.emplace_back(ggml_backend_dev_init(dev, nullptr));
+        } else {
+            owned.emplace_back(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        }
         cards.push_back(owned.back().get());
+        if (argc > 1 && names.empty()) { break; }
     }
-    if (!host || !cards.back()) { printf("no CPU backend\n"); return 1; }
+    if (!host || !cards.back()) { printf("no backend\n"); return 1; }
     const weights w = make_weights(host.get());
 
-    printf("matrix split of our own against the whole graph:\n");
+    printf("matrix split of our own against the whole graph, %zu cards (%s):\n", cards.size(), argc > 1 ? argv[1] : "CPU backends");
     run_case(host.get(), cards, w, { 4 },          { 64 },             { 40 });
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 });
     run_case(host.get(), cards, w, { 3, 1 },       { 40, 24 },         { 25, 15 });   // unequal cards
