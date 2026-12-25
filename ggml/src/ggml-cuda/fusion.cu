@@ -2,6 +2,7 @@
 #include "common-context.cuh"
 #include "fusion.cuh"
 #include "fusion-fork.cuh"
+#include <functional>
 #include <set>
 #include "ew-epi-fork.cuh"   // ggml_cuda_ew_epi (the matvec epilogue chain)
 #include "graph.cuh"
@@ -573,6 +574,39 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_q_gate(const ggml_tensor * tensor)
     if (tensor->op == GGML_OP_MUL_MAT && tensor->src[0]->type == GGML_TYPE_PTQ1_0 && tensor->src[0]->ne[0] % 128 == 0) { max_cols = 1; }
 #endif
     return ggml_cuda_should_fuse_mul_mat_vec_q_cols(tensor, max_cols);
+}
+
+// fork: would fusing nodes [i, end] into the matmul i make it wait for another matmul it does not depend on? Apart, the two run at the same time; fused, the second starts when the
+// first has written the operand, and that costs more than the elementwise kernel it saves (a.x + b.x, q4_K 5376x2048 on an RTX 3090: 25.7 us fused, 21.1 apart, 2026-12-25).
+// True: an operand of the nodes behind the matmul comes, directly or through a few elementwise steps and views, from a matmul newer than the matmul's own input.
+// GGML_CUDA_FUSE_WAITS=1 fuses them all the same
+static bool ggml_cuda_fuse_waits_fork(const ggml_cgraph * cgraph, int i, int end) {
+    static const bool allow = getenv("GGML_CUDA_FUSE_WAITS") && atoi(getenv("GGML_CUDA_FUSE_WAITS")) != 0;
+    if (allow) { return false; }
+    const auto base = [](const ggml_tensor * t) {
+        while (t && t->src[0] && (t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE)) { t = t->src[0]; }
+        return t;
+    };
+    const auto index = [&](const ggml_tensor * t) {   // within the nodes a layer spans; older = -1, finished long before
+        for (int k = i - 1; k >= 0 && k >= i - 64; --k) { if (cgraph->nodes[k] == t) { return k; } }
+        return -1;
+    };
+    const int input = index(base(cgraph->nodes[i]->src[1]));
+    const std::function<bool(const ggml_tensor *, int)> newer_matmul = [&](const ggml_tensor * t, int depth) {
+        t = base(t);
+        const int k = t ? index(t) : -1;
+        if (k <= input) { return false; }
+        if (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) { return true; }
+        if (depth == 0) { return false; }
+        return newer_matmul(t->src[0], depth - 1) || newer_matmul(t->src[1], depth - 1);
+    };
+    for (int k = i + 1; k <= end; ++k) {
+        for (int j = 0; j < 2; ++j) {
+            const ggml_tensor * t = cgraph->nodes[k]->src[j];
+            if (t && newer_matmul(t, 3)) { return true; }
+        }
+    }
+    return false;
 }
 
 static bool ggml_cuda_match_shared_expert(const ggml_cgraph * graph, int routed_idx, int shared_idx) {
@@ -3284,7 +3318,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
     for (ggml_op op : { GGML_OP_MUL_MAT, GGML_OP_MUL_MAT_ID }) {
         const ggml_op bias_op = op == GGML_OP_MUL_MAT ? GGML_OP_ADD : GGML_OP_ADD_ID;
 
-        if (!ggml_can_fuse(cgraph, i, { op, bias_op })) {
+        if (!ggml_can_fuse(cgraph, i, { op, bias_op }) || ggml_cuda_fuse_waits_fork(cgraph, i, i + 1)) {
             continue;
         }
 
@@ -3513,7 +3547,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         extern bool ggml_cuda_ew_epi_build_fork(const ggml_cgraph * cgraph, int i, ggml_cuda_ew_epi & E, int & end);
         ggml_cuda_ew_epi epi;
         int end = 0;
-        if (epi_on && ggml_cuda_should_fuse_mul_mat_vec_q_gate(node) && ggml_cuda_ew_epi_build_fork(cgraph, i, epi, end)) {   // up to the compiled columns
+        if (epi_on && ggml_cuda_should_fuse_mul_mat_vec_q_gate(node) && ggml_cuda_ew_epi_build_fork(cgraph, i, epi, end) && !ggml_cuda_fuse_waits_fork(cgraph, i, end)) {   // up to the compiled columns
             ggml_cuda_mm_fusion_args_host fusion{};
             fusion.epi = &epi;
             ggml_cuda_mul_mat_vec_q(*cuda_ctx, node->src[0], node->src[1], nullptr, node, &fusion);
