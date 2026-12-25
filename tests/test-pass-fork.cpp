@@ -246,6 +246,11 @@ static void test_dense_split() {
     report("passes in whole steps of 128: 675 -> 768 (640 would add a pass)", ppx_step_pass(2025, 675, 4096, 128) == 768 && ppx_step_pass(2000, 675, 4096, 128) == 768);
     report("the multiple below when the count stays", ppx_step_pass(1900, 700, 700, 128) == 640);
     report("no room above: the pick stays, never a pass more", ppx_step_pass(14000, 7000, 7000, 128) == 7000);
+    // the sweep around the pick (--moe pass-bias)
+    report("bias: a pipeline's 512 becomes 768 and 256", ppx_step_pass(13312, ppx_bias_pass(13312, 512, 256, 2979, 128), 2979, 128) == 768 && ppx_step_pass(13312, ppx_bias_pass(13312, 512, -256, 2979, 128), 2979, 128) == 256);
+    report("bias: 6 passes of 5975 become 5 and 7 where 256 tokens leave the count", ppx_bias_pass(35849, 5975, 256, 11968, 128) == 7170 && ppx_bias_pass(35849, 5975, -256, 11968, 128) == 5122);
+    report("bias: no room above, one pass already, nothing below a step: the pick stays", ppx_bias_pass(35849, 11968, 256, 11968, 128) == 11968 && ppx_bias_pass(12000, 12000, 256, 16384, 128) == 12000 &&
+           ppx_bias_pass(13312, 128, -256, 2979, 128) == 128 && ppx_bias_pass(13312, 512, 0, 2979, 128) == 512);
     report("one pass, a small pool's pick and a multiple stay", ppx_step_pass(500, 600, 4096, 128) == 600 && ppx_step_pass(900, 96, 96, 128) == 96 && ppx_step_pass(9000, 1024, 4096, 128) == 1024);
     report("every pick: no more passes than before, never past the fit", [&]() { for (uint32_t n = 1; n < 6000; n += 37) { for (uint32_t p = 1; p < 3000; p += 41) {
         const uint32_t q = ppx_step_pass(n, p, 3000, 128); if (q == 0 || q > 3000 || (n + q - 1) / q > (n + p - 1) / p) { return false; } } } return true; }());

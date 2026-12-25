@@ -178,6 +178,17 @@ static inline uint32_t ppx_step_pass(uint32_t n, uint32_t pick, uint32_t fit, ui
     return up <= fit ? std::min(up, n) : pick;
 }
 
+// A sweep around the planner's pick (--moe pass-bias=N, run.py run -plannerbias): the equal passes of a call when each is `bias` tokens longer or shorter than the pick. Where that
+// leaves the count as it is (an expert model's pass of thousands of tokens), one pass fewer or more. The pick stays when no other length fits
+static inline uint32_t ppx_bias_pass(uint32_t n, uint32_t pick, int bias, uint32_t fit, uint32_t step) {
+    if (bias == 0 || n == 0 || pick == 0) { return pick; }
+    const uint32_t want = (uint32_t) std::max<int64_t>(std::max<uint32_t>(1, step), std::min<int64_t>(fit, (int64_t) pick + bias));
+    if ((bias > 0) != (want > pick) || want == pick) { return pick; }
+    const uint32_t k = (n + pick - 1) / pick, same = (n + want - 1) / want;
+    const uint32_t q = same != k ? same : bias > 0 ? std::max<uint32_t>(1, k - 1) : k + 1, len = (n + q - 1) / q;
+    return len <= fit ? len : pick;
+}
+
 // Dense split: the token where the first range (the card with the slower link) ends. share of the tokens, but each range keeps at least min_tokens (a range smaller than
 // that costs more in hand-offs than it saves). Both ranges are never empty: a pass of exactly min_tokens tokens gave the first range all of them and the second none.
 static inline int64_t ppx_ds_edge(int64_t n_tokens, int64_t min_tokens, double share) {

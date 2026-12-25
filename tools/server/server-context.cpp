@@ -7422,11 +7422,11 @@ void server_routes::init_routes() {
     };
 
     // fork: POST /moe-opts {"set": "layer-major=1,lm-split=auto"}: the --moe keys for the next requests (user 2026-12-05: one load for n modes, each cut at 30 s,
-    // to tune the planner on many models). Only on a test server (--moe cut given): a served model takes no settings from its clients
+    // to tune the planner on many models). Only on a test server (--moe cut or pass-bias given): a served model takes no settings from its clients
     this->post_moe_opts = [this](const server_http_req & req) {
         auto res = create_response();
-        if (!llama_moe_get_opt("cut")) {
-            res->error(format_error_response("/moe-opts needs a test server (--moe cut=S)", ERROR_TYPE_NOT_SUPPORTED));
+        if (!llama_moe_get_opt("cut") && !llama_moe_get_opt("pass-bias")) {
+            res->error(format_error_response("/moe-opts needs a test server (--moe cut=S or pass-bias=N)", ERROR_TYPE_NOT_SUPPORTED));
             return res;
         }
         const json body = json::parse(req.body);

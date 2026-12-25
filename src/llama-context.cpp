@@ -7882,6 +7882,10 @@ static uint32_t joint_pass_next_fork(const llama_context * ctx, const llama_mode
     return len;
 }
 
+// --moe pass-bias=N on a test server (run.py run -plannerbias): every prompt call runs the planner's pass N tokens longer or shorter (ppx_bias_pass), so one loaded model shows
+// whether the pick was the best. Read at each call: /moe-opts changes it between requests
+static bool pass_bias_on(int & bias) { const char * e = llama_moe_get_opt("pass-bias"); bias = e ? atoi(e) : 0; return e != nullptr; }
+
 int llama_context::decode(const llama_batch_ext & batch_inp) {
     // --moe draft-check: 1 the weights and the memory below, 2 without the weights' read back (GB a call)
     if (cparams.ctx_other && !cparams.moe_cache && !g_draft_w.empty() && !draft_restore_fork(cparams.ctx_other)) { return -1; }   // fork: the weights back from the prompt's lend
@@ -7897,7 +7901,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // fork: the shared pass planner (llama-passbalance-fork.h). A call runs one pass length (the KV cache cuts all of its passes at once), so a plan with several
     // lengths runs one stretch of equal passes a sub-call; the rest is planned again after each, with the cards' speeds measured by then. A prompt only: one sequence, the output on its last token
     const bool joint_loop = joint_plan_on_fork(model, cparams);   // the joint device: one pass a sub-call, the planner asked before each (joint_pass_next_fork)
-    if (!g_split_sub && g_plan_len == 0 && (cparams.moe_cache || joint_loop) && memory && !cparams.ctx_other && !cparams.embeddings && batch_inp.tokens.size() >= 1024 && !pipe_plan_set(model, cparams)) {   // the pipeline: one call, its passes overlap
+    int bias = 0;
+    const bool bias_on = pass_bias_on(bias);   // a biased call runs one length: no stretches of the plan
+    if (bias == 0 && !g_split_sub && g_plan_len == 0 && (cparams.moe_cache || joint_loop) && memory && !cparams.ctx_other && !cparams.embeddings && batch_inp.tokens.size() >= 1024 && !pipe_plan_set(model, cparams)) {   // the pipeline: one call, its passes overlap
         const auto & tk = batch_inp.tokens;
         const uint32_t n = (uint32_t) tk.size();
         bool ok = tk[0].seq_ids.size() == 1;
@@ -8778,6 +8784,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
     }
     if (!g_pipe_probe && n_ubatch_split == 0) { n_ubatch_call = ppx_step_pass((uint32_t) n_tokens_all, n_ubatch_call, std::min(n_ubatch_lim, pool_ceil), llama_pass_step_fork()); }
+    if (bias_on && !g_pipe_probe && n_ubatch_split == 0 && cparams.ctx_other == nullptr && n_tokens_all >= 1024) {
+        const uint32_t pick = n_ubatch_call, most = std::min(n_ubatch_lim, pool_ceil), step = llama_pass_step_fork();
+        n_ubatch_call = ppx_step_pass((uint32_t) n_tokens_all, ppx_bias_pass((uint32_t) n_tokens_all, pick, bias, most, step), most, step);
+        LLAMA_LOG_WARN("DECISION pass_bias: tokens=%u planner=%u bias=%+d pass=%u passes=%u fit=%u\n", (uint32_t) n_tokens_all, pick, bias, n_ubatch_call,
+                       ((uint32_t) n_tokens_all + n_ubatch_call - 1) / n_ubatch_call, most);
+    }
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row
     static const uint32_t lm_chunk_opt = [] { const char * x = llama_moe_get_opt("lm-chunk"); return x ? (uint32_t) std::max(0, atoi(x)) : 0u; }();
