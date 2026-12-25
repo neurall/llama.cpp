@@ -5,6 +5,9 @@
 #include "llama-impl.h"
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
+#include "llama-memory-hybrid.h"
+#include "llama-memory-hybrid-iswa.h"
+#include "llama-memory-recurrent.h"
 #include "llama-model.h"
 #include "ggml-backend.h"
 #include "../ggml/src/ggml-matrix-split-fork.h"   // a graph cut over the cards, its run and its sums: functions, no device
@@ -22,7 +25,7 @@ struct placed {
     ggml_tensor *              t;      // the model's or the cache's tensor: it stays on its whole place
     ggml_msplit_state          st;     // how it is cut over the cards (the weights' and the KV's rule, asked once when the parts are made)
     std::vector<ggml_tensor *> part;   // per card: its part
-    const llama_kv_cache *     kv;     // the cache it belongs to, null: a weight
+    const llama_kv_cache *     kv;     // the cache it belongs to, null: a weight or a recurrent state (all of it moves)
 };
 
 struct state {
@@ -73,9 +76,14 @@ template <typename F> void part_ranges(const ggml_tensor * t, const ggml_msplit_
     const auto   at    = [&](int64_t x) { return d == 0 ? ggml_row_size(t->type, x) : (size_t) x * t->nb[d]; };
     for (size_t o = 0; run > 0 && o < total; o += run) {
         int64_t x = 0;
-        for (size_t k = 0; k < n; ++k) {
-            if (k == j && st.ne[k] > 0) { fn(o + at(x), at(x + st.ne[k]) - at(x)); }
-            x += st.ne[k];
+        for (uint32_t g = 0; g < st.n_segments; ++g) {   // a fused matrix (Q, K and V in one) is cut inside each of its blocks
+            for (uint32_t i = 0; i < st.nr[g]; ++i) {
+                for (size_t k = 0; k < n; ++k) {
+                    const int64_t ne = st.ne[g * n + k];
+                    if (k == j && ne > 0) { fn(o + at(x), at(x + ne) - at(x)); }
+                    x += ne;
+                }
+            }
         }
     }
 }
@@ -150,9 +158,12 @@ void copy_rows(state & s, const std::vector<std::vector<chunk>> & jobs, bool to_
     wait();
 }
 
-// a tensor whose rows do not go in steps: cut along a later axis, or by rows with more than two dimensions
+// cut inside each of several blocks (the fused matrices and the states of recurrent layers)
+bool in_blocks(const ggml_msplit_state & st) { return st.n_segments != 1 || st.nr[0] != 1; }
+
+// a tensor whose rows do not go in steps: cut inside blocks, along a later axis, or by rows with more than two dimensions
 bool no_steps(const placed & p) {
-    return p.st.axis == GGML_BACKEND_SPLIT_AXIS_2 || p.st.axis == GGML_BACKEND_SPLIT_AXIS_3 || (p.st.axis == GGML_BACKEND_SPLIT_AXIS_1 && p.t->ne[2] * p.t->ne[3] != 1);
+    return in_blocks(p.st) || p.st.axis == GGML_BACKEND_SPLIT_AXIS_2 || p.st.axis == GGML_BACKEND_SPLIT_AXIS_3 || (p.st.axis == GGML_BACKEND_SPLIT_AXIS_1 && p.t->ne[2] * p.t->ne[3] != 1);
 }
 
 // the rows in use of the tensors in ps (a weight: all), cut into steps by home card
@@ -218,8 +229,8 @@ bool make_parts(state & s, const matrix_split_ctx & c, const std::vector<std::pa
     for (const auto & [t, kv] : ts) {
         placed p = { t, llama_meta_device_get_split_state(t, &s.ud), std::vector<ggml_tensor *>(s.n, nullptr), kv };
         if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { p.st.axis = GGML_BACKEND_SPLIT_AXIS_MIRRORED; }   // no rule: a copy on every card
-        if (t->view_src || p.st.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || p.st.n_segments != 1 || p.st.nr[0] != 1) {
-            LLAMA_LOG_WARN("matrix split: %s is %s: this mode has no parts for it\n", t->name, t->view_src ? "a view of another tensor" : "cut in several segments");
+        if (t->view_src || p.st.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL) {
+            LLAMA_LOG_WARN("matrix split: %s is %s: this mode has no parts for it\n", t->name, t->view_src ? "a view of another tensor" : "a sum in parts");
             out.clear(); ctx.clear(); buf.clear();
             return false;
         }
@@ -227,9 +238,10 @@ bool make_parts(state & s, const matrix_split_ctx & c, const std::vector<std::pa
         const bool   cut  = p.st.axis >= 0 && p.st.axis < GGML_MAX_DIMS;
         if (cut && h < s.n && s.whole.count(attn_layer(t, c.model))) {   // a draft reads this layer's KV in place: all of its heads on the card it lies on
             for (size_t j = 0; j < s.n; ++j) { p.st.ne[j] = j == h ? t->ne[p.st.axis] : 0; }
+            p.st.n_segments = 1; p.st.nr[0] = 1;
         }
-        const bool   all  = cut && h < s.n && p.st.ne[h] == t->ne[p.st.axis];
-        const bool   rows = p.st.axis == GGML_BACKEND_SPLIT_AXIS_1 && t->ne[2] * t->ne[3] == 1;
+        const bool   all  = cut && !in_blocks(p.st) && h < s.n && p.st.ne[h] == t->ne[p.st.axis];
+        const bool   rows = p.st.axis == GGML_BACKEND_SPLIT_AXIS_1 && !in_blocks(p.st) && t->ne[2] * t->ne[3] == 1;
         const bool   same = p.st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED || p.st.axis == GGML_BACKEND_SPLIT_AXIS_NONE;
         int64_t first = 0;
         for (size_t j = 0; j < s.n; ++j) {
@@ -289,7 +301,16 @@ void parts_changed(state & s) {
 std::vector<const llama_kv_cache *> caches_of(const llama_memory_i * m) {
     if (const auto * k = dynamic_cast<const llama_kv_cache *>(m))      { return { k }; }
     if (const auto * w = dynamic_cast<const llama_kv_cache_iswa *>(m)) { return { w->get_base(), w->get_swa() }; }
+    if (const auto * h = dynamic_cast<const llama_memory_hybrid *>(m))      { return caches_of(h->get_mem_attn()); }
+    if (const auto * h = dynamic_cast<const llama_memory_hybrid_iswa *>(m)) { return caches_of(h->get_mem_attn()); }
     return {};
+}
+
+// the states of a memory's recurrent layers, null: it has none
+const llama_memory_recurrent * recurrent_of(const llama_memory_i * m) {
+    if (const auto * h = dynamic_cast<const llama_memory_hybrid *>(m))      { return h->get_mem_recr(); }
+    if (const auto * h = dynamic_cast<const llama_memory_hybrid_iswa *>(m)) { return h->get_mem_recr(); }
+    return nullptr;
 }
 
 bool refuse(state & s, const char * why) {
@@ -325,7 +346,7 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
         s.n = c.model.devices.size();
         if (s.n < 2 || c.backends.size() < s.n + 1) { return refuse(s, "one card"); }
         for (size_t j = 0; j < s.n; ++j) { if (ggml_backend_get_device(c.backends[j]) != c.model.devices[j].dev) { return refuse(s, "the context's cards are not the model's"); } }
-        if (caches_of(c.memory).empty()) { return refuse(s, "a memory with recurrent states"); }
+        if (caches_of(c.memory).empty()) { return refuse(s, "a memory without a KV cache"); }
         s.ud.n_devices = s.n; s.ud.model = &c.model;
         ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(c.model.devices[0].dev);
         s.land.reset(ggml_backend_buft_alloc_buffer(host ? host : ggml_backend_cpu_buffer_type(), LAND));
@@ -349,13 +370,15 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
     if (!s.kv_made) {
         std::vector<std::pair<ggml_tensor *, const llama_kv_cache *>> ts;
         bool in_ram = false;
-        for (const llama_kv_cache * k : caches_of(c.memory)) {
-            k->visit_tensors_fork([&](ggml_tensor * t) {
-                if (t->view_src) { return; }   // the cache's view of one stream: no memory of its own
-                ts.push_back({ t, k });
-                in_ram = in_ram || !t->buffer || ggml_backend_buffer_is_host(t->buffer);
-            });
-        }
+        const llama_kv_cache * k = nullptr;
+        const auto take = [&](ggml_tensor * t) {
+            if (t->view_src) { return; }   // the cache's view of one stream: no memory of its own
+            ts.push_back({ t, k });
+            in_ram = in_ram || !t->buffer || ggml_backend_buffer_is_host(t->buffer);
+        };
+        for (const llama_kv_cache * one : caches_of(c.memory)) { k = one; one->visit_tensors_fork(take); }
+        k = nullptr;
+        if (const llama_memory_recurrent * m = recurrent_of(c.memory)) { m->visit_tensors_fork(take); }
         if (in_ram || !make_parts(s, c, ts, s.kv_ctx, s.kv_buf, s.kv, 1, "the parts of the KV")) {
             s.kv_off = true;
             LLAMA_LOG_WARN("matrix split: %s: whole layers per card with this context\n", in_ram ? "the KV lies in RAM" : "the cards do not hold the KV's parts beside the KV");
