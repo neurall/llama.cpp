@@ -1937,7 +1937,12 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer(ggml_bac
     bufs.reserve(n_simple_bufts);
     for (size_t i = 0; i < n_simple_bufts; i++) {
         bufs.push_back(ggml_backend_buft_alloc_buffer(ggml_backend_meta_buft_simple_buft(buft, i), size));
-        GGML_ASSERT(bufs.back() != nullptr);
+        if (bufs.back() == nullptr) {   // fork: a card that does not hold it: the caller gets no buffer (it reports, or tries a smaller size), no abort
+            GGML_LOG_ERROR("%s: device %zu of %zu holds no buffer of %.1f MiB\n", __func__, i, n_simple_bufts, size / 1048576.0);
+            bufs.pop_back();
+            for (ggml_backend_buffer_t b : bufs) { ggml_backend_buffer_free(b); }
+            return nullptr;
+        }
         max_size = std::max(max_size, ggml_backend_buffer_get_size(bufs.back()));
     }
     ggml_backend_meta_buffer_context * buf_ctx = new ggml_backend_meta_buffer_context(stc_static, stc_compute_0, stc_compute_1, bufs);
@@ -1995,7 +2000,12 @@ static ggml_backend_buffer_t ggml_backend_meta_buffer_type_alloc_buffer_n(ggml_b
                 t->buffer = meta_buf_ctx->bufs[i].get();
             }
         }
-        GGML_ASSERT(meta_buf_ctx->bufs[i]);
+        if (!meta_buf_ctx->bufs[i]) {   // fork: a card that does not hold its part: the caller gets no buffer, no abort (parts 60/40 beside a KV of 262144 tokens, 2026-12-25)
+            GGML_LOG_ERROR("%s: device %zu of %zu does not hold its part of %d tensors\n", __func__, i, n_simple_bufts, n_tensors);
+            for (int k = 0; k < n_tensors; k++) { tensors[k]->buffer = nullptr; tensors[k]->data = nullptr; }
+            ggml_backend_buffer_free(meta_buf);
+            return nullptr;
+        }
         meta_buf->size = std::max(meta_buf->size, ggml_backend_buffer_get_size(meta_buf_ctx->bufs[i].get()));
     }
     return meta_buf;
