@@ -14966,26 +14966,31 @@ static size_t tensors_claim(moe_cache * mc, moe_cache::alias_pool & ap, size_t f
     size_t lo = 0, hi = 0, n = 0;
     if (!tensors_region(mc, ap, lo, hi)) { return 0; }
     lo = std::max(lo, floor);
+    if (lo >= hi) { return 0; }
+    pool_move_begin(ap, lo, hi);   // as every taker of a region: no upload runs there and none starts until the blocks changed hands (the refill after the prompt is on its way now)
     for (const auto & sg : ap.segs) {   // the experts' home blocks over the region: no upload into one is on its way when it changes hands
         if (mc->pool[sg.pcls].tens || sg.n <= 0 || sg.B == 0) { continue; }
         std::vector<int32_t> take;
         for (int32_t b = lo > sg.base ? (int32_t) ((lo - sg.base) / sg.B) : 0; b < sg.n && sg.base + (size_t) b * sg.B < hi; ++b) { take.push_back(b); }
         if (!take.empty()) { uploads_into_end(mc, sg.pcls, take, nullptr); }
     }
-    std::lock_guard<llama_checked_mutex> lk(mc->mtx);
-    for (const auto & sg : ap.segs) {
-        const auto & ps = mc->pool[sg.pcls];
-        if (!ps.tens) { continue; }
-        size_t wait = 0;   // the class's tensors in RAM that have no free block of it yet
-        for (const auto & ls : mc->tensors) { wait += ls.pcls == sg.pcls && ls.expert_slot[0] < 0; }
-        wait -= std::min(wait, (size_t) std::count(ps.owner.begin(), ps.owner.end(), -1));
-        for (int32_t b = (int32_t) ps.owner.size() - 1; b >= 0 && wait > 0; --b) {
-            if (ps.owner[b] != -4 || sg.base + (size_t) b * sg.B < floor || !chain_claimable(mc, sg.pcls, b)) { continue; }
-            cls_claim(mc, sg.pcls, b);
-            n++; wait--;
+    {
+        std::lock_guard<llama_checked_mutex> lk(mc->mtx);
+        for (const auto & sg : ap.segs) {
+            const auto & ps = mc->pool[sg.pcls];
+            if (!ps.tens) { continue; }
+            size_t wait = 0;   // the class's tensors in RAM that have no free block of it yet
+            for (const auto & ls : mc->tensors) { wait += ls.pcls == sg.pcls && ls.expert_slot[0] < 0; }
+            wait -= std::min(wait, (size_t) std::count(ps.owner.begin(), ps.owner.end(), -1));
+            for (int32_t b = (int32_t) ps.owner.size() - 1; b >= 0 && wait > 0; --b) {
+                if (ps.owner[b] != -4 || sg.base + (size_t) b * sg.B < floor || !chain_claimable(mc, sg.pcls, b)) { continue; }
+                cls_claim(mc, sg.pcls, b);
+                n++; wait--;
+            }
         }
+        mc->tens_claimed = mc->tens_claimed || n > 0;
     }
-    mc->tens_claimed = mc->tens_claimed || n > 0;
+    pool_move_end(ap);
     return n;
 }
 static bool tensors_for_call(moe_cache * mc, ggml_backend_sched_t sched, uint32_t n_tokens) {
