@@ -1547,7 +1547,43 @@ const char * llama_context::trace_backend_name(const ggml_tensor * t) const {
     return b ? ggml_backend_name(b) : "?";
 }
 
+// fork: --moe node-sums=N: the first N graphs of a draft context after its warm-up, sum and first values of every tensor all cards hold the same or cut by an axis (one
+// that waits for a merge is left out: a graph that ends there leaves it unmerged). The same start on whole layers and on the cards' parts, the logs side by side:
+// the first line that differs names the tensor (a draft that guessed 0 of 15 words under matrix split and 15 of 15 on whole layers, 2026-12-25)
+namespace {
+struct node_sums_state { int graph = 0; int left = [] { const char * o = llama_moe_get_opt("node-sums"); return o ? atoi(o) : 0; }(); };
+node_sums_state & g_node_sums() { static node_sums_state s; return s; }
+bool node_sums_cb(struct ggml_tensor * t, bool ask, void * ud) {
+    GGML_UNUSED(ud);
+    const auto has = [&](const char * p) { return strstr(t->name, p) != nullptr; };
+    const bool mine = (t->type == GGML_TYPE_F32 || t->type == GGML_TYPE_F16) && ggml_is_contiguous(t) && !has("node_") &&
+                      (has("norm") || has("Qcur") || has("attn_out") || has("scaled") || has("proj") || has("inp") || has("result") || has("nextn") || has("cache_"));
+    if (ask) { return mine; }
+    if (mine) {
+        const size_t n = (size_t) ggml_nelements(t);
+        std::vector<float> v(n);
+        if (t->type == GGML_TYPE_F16) {
+            std::vector<ggml_fp16_t> h(n);
+            ggml_backend_tensor_get(t, h.data(), 0, n * sizeof(ggml_fp16_t));
+            ggml_fp16_to_fp32_row(h.data(), v.data(), (int64_t) n);
+        } else {
+            ggml_backend_tensor_get(t, v.data(), 0, n * sizeof(float));
+        }
+        double sum = 0, mag = 0;
+        for (float x : v) { sum += x; mag += std::fabs(x); }
+        LLAMA_LOG_WARN("node sums: graph %d %s %s [%lld %lld %lld %lld] sum %.5g size %.5g first %.4g %.4g %.4g last %.4g\n", g_node_sums().graph, t->name, ggml_op_desc(t),
+                (long long) t->ne[0], (long long) t->ne[1], (long long) t->ne[2], (long long) t->ne[3], sum, mag, v[0], n > 1 ? v[1] : 0.0f, n > 2 ? v[2] : 0.0f, v[n - 1]);
+    }
+    return true;
+}
+}  // namespace
+
 void llama_context::set_eval_cb() {
+    if (cparams.ctx_other && g_node_sums().left > 0) {
+        g_node_sums().left--; g_node_sums().graph++;
+        ggml_backend_sched_set_eval_callback(sched.get(), node_sums_cb, nullptr);
+        return;
+    }
     if ((moe_log_has("l") || moe_log_has("x")) && moe_state_enabled() && (g_lt.ctx == nullptr || g_lt.ctx == this)) {   // the first context only: a draft context has its own layers and would interleave
         g_lt.ids_only = !moe_log_has("l");
         g_lt.ctx = this; g_lt.user_cb = cparams.cb_eval; g_lt.user_data = cparams.cb_eval_user_data;
