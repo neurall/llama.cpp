@@ -605,8 +605,8 @@ int main() {
         check("dense pool: the card's layers move, the output does not", dense_movable_pattern(5, 3) == "^blk\\.(3|4)\\.");
         check("dense pool: nothing moves when the whole model or none of it is on the card", dense_movable_pattern(5, 6).empty() && dense_movable_pattern(5, 1).empty() && dense_movable_pattern(0, 3).empty());
         check("a dense model on several cards keeps the pipeline (992 tokens fit beside its copies, 4096 without): passes of 512", llama_pipe_dense_pass(992) == 512 && llama_pipe_dense_pass(4096) == 512 && llama_pipe_dense_pass(480) == 0);
-        check("... unless the split was asked for; an expert model keeps its own rule", llama_pipe_dense(true, true, nullptr) && llama_pipe_dense(true, true, "auto") && !llama_pipe_dense(true, true, "1") && !llama_pipe_dense(true, true, "one")
-                && !llama_pipe_dense(false, true, nullptr) && !llama_pipe_dense(true, false, nullptr));
+        check("a dense model on several cards takes the balanced split, the pipeline only when asked for; an expert model keeps its own rule", !llama_pipe_dense(true, true, nullptr) && !llama_pipe_dense(true, true, "auto")
+                && !llama_pipe_dense(true, true, "1") && llama_pipe_dense(true, true, "pipe") && !llama_pipe_dense(false, true, "pipe") && !llama_pipe_dense(true, false, "pipe"));
         check("the fit counts a draft, but not for a dense model in the pool", fit_counts_draft(true, 0) && !fit_counts_draft(true, 64) && !fit_counts_draft(false, 0));
         check("dense pool: two card layers are the output and the last layer", dense_movable_pattern(2, 2) == "^blk\\.(1)\\.");
         check("dense pool, layers stay: a model that is whole on the cards keeps its fit (the fit changed nothing, or gave every layer and the output)",
