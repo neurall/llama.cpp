@@ -205,6 +205,7 @@ static const int MM_MULTI_WIN = [] { const char * e = getenv("GGML_CUDA_MM_MULTI
 void ggml_cuda_rms_norm_q8_fork(const float * x, int64_t s_x, const float * w, float * dst, int64_t s_dst, void * q8,
         int ne0, int ne_pad, int rows, float eps, cudaStream_t stream, const float * g = nullptr, int act = 0,
         const int64_t * m = nullptr, const int64_t * gs = nullptr);   // norm-q8-fork.cu
+bool ggml_cuda_rms_norm_mul_q8_fork(ggml_backend_cuda_context & ctx, const ggml_tensor * rms, const ggml_tensor * w, float * dst, void * q8, int ne_pad);   // norm.cu
 
 // fork: producer writes q8 (any producer kernel): the q8_1 slot of `out` that a later quantized matvec reading it (the output or a reshape of it)
 // looks up in the reuse cache (q8reuse-fork.h), claimed for the producer to fill beside its f32 output; nodes first..last are the producer's.
@@ -383,8 +384,13 @@ static int ggml_cuda_try_fuse_norm_q8_fork(ggml_backend_cuda_context & ctx, cons
     memcpy(&eps, rms->op_params, sizeof(float));
     const int64_t gm_ne[3] = { out->ne[0], out->ne[1], out->ne[2] };
     const int64_t g_s[3] = { gsrc ? (int64_t) (gsrc->nb[1]/sizeof(float)) : 0, gsrc ? (int64_t) (gsrc->nb[2]/sizeof(float)) : 0, gsrc ? (int64_t) (gsrc->nb[3]/sizeof(float)) : 0 };
-    ggml_cuda_rms_norm_q8_fork((const float *) x->data, x->nb[1]/sizeof(float), w ? (const float *) w->data : nullptr, (float *) out->data, ne0, slot,
-            (int) ne0, (int) ne_pad, (int) rows, eps, ctx.stream(), gsrc ? (const float *) gsrc->data : nullptr, act, gm_ne, g_s);
+    // the vector kernel (four values a thread, 1024 threads) takes half the time of norm-q8-fork.cu's: 5.1 against 10.4 us for a row of 5376, Gemma 4 31B, RTX 3090,
+    // 2026-12-25. That one stays for a gate, a bare norm and rows the vector path does not take. GGML_CUDA_NORM_Q8=2: always that one
+    static const bool vec_on = !getenv("GGML_CUDA_NORM_Q8") || atoi(getenv("GGML_CUDA_NORM_Q8")) != 2;
+    if (!vec_on || gate || !w || !ggml_cuda_rms_norm_mul_q8_fork(ctx, rms, w, (float *) out->data, slot, (int) ne_pad)) {
+        ggml_cuda_rms_norm_q8_fork((const float *) x->data, x->nb[1]/sizeof(float), w ? (const float *) w->data : nullptr, (float *) out->data, ne0, slot,
+                (int) ne0, (int) ne_pad, (int) rows, eps, ctx.stream(), gsrc ? (const float *) gsrc->data : nullptr, act, gm_ne, g_s);
+    }
     if (last == i) {   // a bare norm: no written() calls follow, the claim stands
         g_q8r_revive.device = -1;
         return -1;

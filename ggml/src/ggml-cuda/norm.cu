@@ -1047,6 +1047,21 @@ void ggml_cuda_op_rms_norm_fused(ggml_backend_cuda_context & ctx, ggml_tensor * 
     });
 }
 
+// fork: RMS_NORM of f32 rows times the one-row weight w, written to dst (contiguous f32) and as q8_1 rows of ne_pad values to q8 (the reuse slot, q8reuse-fork.h).
+// False, nothing launched: a row the vector path does not take (norm-q8-fork.cu does those)
+bool ggml_cuda_rms_norm_mul_q8_fork(ggml_backend_cuda_context & ctx, const ggml_tensor * rms, const ggml_tensor * w, float * dst, void * q8, int ne_pad) {
+    const ggml_tensor * x = rms->src[0];
+    float eps;
+    memcpy(&eps, rms->op_params, sizeof(float));
+    rms_norm_convert_dst<block_q8_1> convert;
+    convert.data           = (block_q8_1 *) q8;
+    convert.stride_row     = ne_pad/QK8_1;
+    convert.stride_channel = convert.stride_row*x->ne[1];
+    convert.stride_sample  = convert.stride_channel*x->ne[2];
+    return rms_norm_mul_f32_cuda(x, w, nullptr, dst, x->ne[0], x->ne[1], x->ne[2], x->ne[3], x->nb[1]/sizeof(float), x->nb[2]/sizeof(float), x->nb[3]/sizeof(float),
+                                 0, 0, 0, w->ne[0], 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, eps, ctx.stream(), convert);
+}
+
 void ggml_cuda_op_rms_norm_fused_add(ggml_backend_cuda_context & ctx,
                                      ggml_tensor *               dst,
                                      ggml_tensor *               mul_tensor,
