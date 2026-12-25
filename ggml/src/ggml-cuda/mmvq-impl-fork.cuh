@@ -1473,9 +1473,10 @@ void mul_mat_vec_q_switch_ncols_dst(
         // Trigger when the full thread block covers all K blocks in a single loop iteration.
         const int  nwarps = calc_nwarps(type, c_ncols_dst, table_id);
         bool       use    = nwarps > 1 && blocks_per_row_x <= nwarps * blocks_per_iter_1warp;
-        // Ampere (RTX 3090 at 100 W): rows of up to 4 K loop trips gain from the small-K rows per block too, each row's sum is the same
-        // (q5_K 12288x2048 133 -> 100 us, q8_0 8192x2048 108 -> 75 us); 8 trips lost (q8_0 260x8192, 65 blocks). Whole blocks only.
-        if (is_ampere && c_ncols_dst == 1 && blocks_per_row_x <= 4 * nwarps * blocks_per_iter_1warp &&
+        // Ampere: types under 4 bits a weight gain from the small-K rows per block at up to 4 K loop trips too, each row's sum is the same (RTX 3090 at 280 W,
+        // test-kernels-vs-stock-fork: q3_K 2 to 6 %, iq3_s, iq2_xxs, iq1_m 2 to 12 %). From 4 bits on memory is the limit and one row a block is 1 to 2.5 % faster.
+        const bool under_4_bits = 8 * ggml_type_size(type) < 4 * (size_t) qk;
+        if (is_ampere && under_4_bits && c_ncols_dst == 1 && blocks_per_row_x <= 4 * nwarps * blocks_per_iter_1warp &&
                 nrows_x % calc_rows_per_block(type, c_ncols_dst, table_id, true, nwarps) == 0) {
             use = true;
         }

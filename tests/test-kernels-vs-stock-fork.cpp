@@ -55,6 +55,10 @@ static std::vector<kase> cases() {
             v.push_back({ std::string("matrix ") + ggml_type_name(t) + ", there and back" + s, !q ? "mmf.cu / mmvf.cu" : n == 1 ? "mmvq.cu, quantize.cu" : "mmq.cuh, quantize.cu", !q ? "-" : n == 1 ? VF : "mmq-few.cu, mmq-load-tiles.cuh", n == 1 ? 8 : 2,
                           [=](const G & c) { T * a = w(c, t, E, 8192), * b = w(c, t, 8192, E); return P{ f32(c, E, n), [=](T * x) { return ggml_mul_mat(c.g, b, ggml_mul_mat(c.g, a, x)); } }; } });
         }
+        for (ggml_type t : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q8_0, GGML_TYPE_Q3_K }) {   // few long rows, then many short ones
+            v.push_back({ std::string("matrix ") + ggml_type_name(t) + ", 12288 to 2048 and back" + s, n == 1 ? "mmvq.cu, quantize.cu" : "mmq.cuh, quantize.cu", n == 1 ? VF : "mmq-few.cu, mmq-load-tiles.cuh", n == 1 ? 8 : 2,
+                          [=](const G & c) { T * a = w(c, t, 12288, 2048), * b = w(c, t, 2048, 12288); return P{ f32(c, 12288, n), [=](T * x) { return ggml_mul_mat(c.g, b, ggml_mul_mat(c.g, a, x)); } }; } });
+        }
         for (int glu = 0; glu < 2; ++glu) {   // both ways models write it: one GLU operation (Gemma), activation and multiply apart
             v.push_back({ std::string("feed-forward, ") + (glu ? "one GLU" : "activation, multiply") + s, "mmvq.cu / mmq.cuh, unary.cu", "ew-epi-fork.cuh, glu-q8-fork.cu, gated-add-fork.cu, fusion.cu", 2, [=](const G & c) {
                 T * a = w(c, GGML_TYPE_Q4_K, E, F), * b = w(c, GGML_TYPE_Q4_K, E, F), * d = w(c, GGML_TYPE_Q4_K, F, E);
