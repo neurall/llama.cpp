@@ -5808,7 +5808,10 @@ private:
                         n_pass_plan = n_left > 0 ? (int) ppx_cut_last((uint32_t) n_left, (uint32_t) (n_total - 4), 256, passes) : 0;
                         if (n_pass_plan > 0 && n_pass_plan < n_left) {   // a dense model's pipeline: the end is one of its calculated passes, not the largest that fits
                             LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t n, uint32_t end);   // src/llama-context.cpp
-                            if (const uint32_t q = llama_pipe_last_call_fork(ctx_tgt, (uint32_t) n_left, (uint32_t) (n_total - 4))) { n_pass_plan = (int) q; }
+                            // planned from all tokens of the request, so every call finds the same cut: planned from the tokens left, the end was cut again at each call
+                            // (Qwen3.8 27B, 13746 tokens: 13056 + 256 + 256 + 174, each a checkpoint and both cards standing still; 2026-12-26)
+                            const int n_req = n_total - slot.stats.n_prompt_cached - 4;
+                            if (const uint32_t q = llama_pipe_last_call_fork(ctx_tgt, (uint32_t) std::max(n_left, n_req), (uint32_t) (n_total - 4))) { n_pass_plan = std::min((int) q, n_left); }
                         }
                     }
                     // add prompt tokens for processing in the current batch

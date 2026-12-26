@@ -782,6 +782,19 @@ int main() {
                 check("pipeline: that end takes less time in all than the largest that fits", best(15791 - q) + best(q) < best(15791 - 2632) + best(2632));
                 check("pipeline: nothing measured: no last call; never more than the prompt", llama_pipe_last_call(15791, 15791, 256, 2, {}, {}, 2675) == 0 && llama_pipe_last_call(300, 1300, 256, 2, t2, u2, 2675) <= 300);
             }
+            {   // the end is cut off once a request: Qwen3.8 27B, 13742 tokens before the 4-token tail, the start's pass times of row 56980 (2026-12-26)
+                const std::vector<int> t = { 128, 256, 1024 };
+                const std::vector<double> u = { 137.0, 234.0, 892.5 };
+                auto calls = [&](bool whole) {   // the server asks for the end's size at every call: from the request's tokens, or as before from the tokens left
+                    std::vector<uint32_t> c;
+                    for (uint32_t left = 13742; left > 0; ) {
+                        const uint32_t q = std::min(left, llama_pipe_last_call(whole ? 13742 : left, 13742, 256, 2, t, u, 2048, 128)), n = q < left ? left - q : left;
+                        c.push_back(n); left -= n;
+                    }
+                    return c;
+                };
+                check("pipeline: the end of a prompt is one call; planned from the tokens left it was cut again at every call", calls(true).size() == 2 && calls(false).size() > 2);
+            }
             {   // Qwen3.8 27B, 11008 tokens on two RTX 3090 (2026-12-25): the probe layer (norms and matrices, 32 layers a card) against the passes the prompt really ran, ms at 304 and 612 tokens
                 const std::vector<int> probe = { 512, 2048 }, real = { 304, 612 };
                 const uint32_t small = llama_pipe_best_pass(11008, 2, probe, { 4579.0, 17512.0 }, 2979), right = llama_pipe_best_pass(11008, 2, real, { 136.0, 213.0 }, 2979);
