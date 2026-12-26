@@ -507,6 +507,50 @@ static inline std::vector<uint32_t> ppx_pass_plan(uint32_t n, double cells0, uin
     return v;
 }
 
+// ---- What each further pass of an expert model costs beside its compute ----
+// The price of a pass takes a layer's upload as hidden wherever its compute is longer, so a pass more looked free. GLM 5.3 Flash, 11457 tokens, second card at 100 W, 2026-12-26:
+// a pass brings 93-99 GB of experts; one pass took 11.89 s, passes of 3456 + 3228 + 4773 tokens 4.31 + 4.48 + 5.88 = 14.67 s with the first card's kernels at 7.85 and 8.15 s: the rest is waiting.
+// The time a pass's cards stood without a kernel (us): its wall time less the kernels. together: the cards worked side by side (a split pass), the busiest one counts; else one after the other
+static inline double ppx_card_wait_us(double wall_us, const double * kern_us, int n, bool together) {
+    double most = 0.0, sum = 0.0;
+    for (int i = 0; i < n; ++i) { most = std::max(most, kern_us[i]); sum += kern_us[i]; }
+    return std::max(0.0, wall_us - (together ? most : sum));
+}
+// The part of a pass's upload that its compute does not hide (us): the wait the last pass measured, less what the price already holds of it (the graph's launch), and
+// never more than the upload itself (the rest of a long pass's wait is hand-offs, which grow with the tokens and are the same for every plan). wait_us < 0: no pass measured yet
+static inline double ppx_upload_seen_us(double upload_us, double wait_us, double priced_us) { return std::min(std::max(0.0, upload_us), std::max(0.0, wait_us - priced_us)); }
+
+// The prompts that ran, pass by pass: what a plan really took stands above any estimate. A pass that starts where the last one ended belongs to the same prompt
+struct ppx_prompt_run { uint32_t cells0 = 0, n = 0; std::vector<uint32_t> lens; double us = 0.0; };
+static inline void ppx_prompt_run_add(std::vector<ppx_prompt_run> & ran, uint32_t cells0, uint32_t n, double us) {
+    if (ran.empty() || ran.back().cells0 + ran.back().n != cells0) {
+        if (ran.size() >= 64) { ran.erase(ran.begin()); }
+        ran.push_back({ cells0, 0, {}, 0.0 });
+    }
+    ran.back().n += n; ran.back().us += us; ran.back().lens.push_back(n);
+}
+// The lengths that ran faster than the plan of k passes for this prompt (n tokens within 3 %, after about the same cells), its newest run per count of passes; empty: the plan
+// stays, also when k passes never ran here (nothing to compare). fit: the largest pass the pools lend now
+static inline std::vector<uint32_t> ppx_prompt_run_faster(const std::vector<ppx_prompt_run> & ran, uint32_t n, uint32_t cells0, size_t k, uint32_t fit) {
+    std::vector<const ppx_prompt_run *> last;   // the newest run of each count
+    for (auto r = ran.rbegin(); r != ran.rend(); ++r) {
+        if (!ppx_run_near(r->n, n) || std::fabs((double) r->cells0 - (double) cells0) > 0.03 * (double) n) { continue; }
+        if (std::none_of(last.begin(), last.end(), [&](const ppx_prompt_run * x) { return x->lens.size() == r->lens.size(); })) { last.push_back(&*r); }
+    }
+    const auto per_tok = [](const ppx_prompt_run * r) { return r->us / (double) r->n; };
+    const ppx_prompt_run * own = nullptr, * best = nullptr;
+    for (const ppx_prompt_run * r : last) {
+        if (r->lens.size() == k) { own = r; }
+        if (best == nullptr || per_tok(r) < per_tok(best)) { best = r; }
+    }
+    if (own == nullptr || best == own) { return {}; }
+    std::vector<uint32_t> v = best->lens;
+    const int64_t end = (int64_t) v.back() + (int64_t) n - (int64_t) best->n;   // the last pass takes the few tokens this prompt has more or less
+    if (end <= 0) { return {}; }
+    v.back() = (uint32_t) end;
+    return *std::max_element(v.begin(), v.end()) <= fit ? v : std::vector<uint32_t>();
+}
+
 // ---- A model whole on the cards with every matrix cut over them (the joint device): its prompt pass by time ----
 // us(a pass of p tokens that ends at c cells) = fixed + p x (tok + elem x the K and V elements a token reads there).
 //   fixed: what a pass costs whatever its tokens, measured apart: the host's part of a pass (its time less the cards') and a one-token pass

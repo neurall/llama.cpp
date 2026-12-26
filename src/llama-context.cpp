@@ -8158,6 +8158,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             for (uint32_t v : plan) { if (v + 1 < len || v > len + 1) { break; } run += v; len = std::max(len, v); }   // the grid rounds by one token
             }
             if (off == 0 && (plan.empty() || run == left)) { break; }   // one length: the call as it is
+            if (off == 0 && !joint_loop) { llama_moe_cache_dense_pass_pick_fork(left, cells0, std::min(cparams.n_ubatch, llama_moe_cache_pass_fit_fork(cells0 + left, cparams.n_ubatch)), true, nullptr); }   // the whole plan in the log: only its rest was
             if (run == 0) { run = left; len = left; }
             llama_batch_ext sub(batch_inp);
             sub.tokens.assign(tk.begin() + off, tk.begin() + off + run);

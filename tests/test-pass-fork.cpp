@@ -1151,6 +1151,30 @@ static void test_pass_pick_models() {
     }
 }
 
+// The wait for uploads every pass pays, and the prompts that ran: GLM 5.3 Flash 3.0bit, 11457 tokens, first card 280 W, second 100 W (2026-12-26, logs *-glm-5.3-flash-12k-60-records*)
+static void test_pass_uploads() {
+    printf("the uploads a pass's compute does not hide, and the plans that ran:\n");
+    const double one[2] = { 4890.0e3, 12551.24e3 }, cut[2] = { 7845.49e3, 7772.88e3 }, p1[2] = { 2172.0e3, 2395.0e3 };
+    const double w1 = ppx_card_wait_us(17698597.0, one, 2, false), w2 = ppx_card_wait_us(11888333.0, cut, 2, true), w3 = ppx_card_wait_us(4305981.0, p1, 2, true);
+    report("one card after the other: 0.26 s of 17.7 s without a kernel", std::fabs(w1 - 257.4e3) < 1e3, fmt("%.0f ms", w1 / 1e3));
+    report("cut over the cards: 4.04 s of 11.9 s, 1.91 s of a pass of 3456 tokens", std::fabs(w2 - 4042.8e3) < 1e3 && std::fabs(w3 - 1911.0e3) < 1e3, fmt("%.0f and %.0f ms", w2 / 1e3, w3 / 1e3));
+    report("one card alone: its wall time less its kernels", ppx_card_wait_us(5.0e6, one, 1, true) == 110.0e3 && ppx_card_wait_us(5.0e6, one, 1, false) == 110.0e3);
+    report("never more than the upload, nothing before a pass was measured", ppx_upload_seen_us(3311114.0, w2, 84424.0) == 3311114.0 && ppx_upload_seen_us(3311114.0, -1.0, 84424.0) == 0.0);
+    {   // one card: the whole upload is in the price of every pass (4047 ms), so GLM stays in one pass there with and without the wait
+        const ppx_att_kind g[1] = { { 0.0641, 9145.0, 0.0, 1024.0 } };
+        report("one card, GLM 11457 tokens: one pass", ppx_pass_pick(11457, 0, 16384, 4047.0e3, 0.0, g, 1).k == 1);
+    }
+    std::vector<ppx_prompt_run> ran;
+    ppx_prompt_run_add(ran, 0, 3456, 4305981.0); ppx_prompt_run_add(ran, 3456, 3228, 4477878.0); ppx_prompt_run_add(ran, 6684, 4773, 5884775.0);
+    report("three passes in a row are one prompt: 11457 tokens, 14.67 s", ran.size() == 1 && ran[0].n == 11457 && ran[0].lens.size() == 3 && std::fabs(ran[0].us - 14668634.0) < 1.0);
+    report("one pass never ran: the estimate decides", ppx_prompt_run_faster(ran, 11457, 0, 1, 16384).empty() && ppx_prompt_run_faster(ran, 11457, 0, 3, 16384).empty());
+    ppx_prompt_run_add(ran, 0, 11457, 11888333.0);
+    const std::vector<uint32_t> v = ppx_prompt_run_faster(ran, 11457, 0, 3, 16384), l = ppx_prompt_run_faster(ran, 11500, 0, 3, 16384);
+    report("three passes picked, one ran faster: one", v == std::vector<uint32_t> { 11457 } && l == std::vector<uint32_t> { 11500 });
+    report("one pass picked, the fastest that ran: it stays", ppx_prompt_run_faster(ran, 11457, 0, 1, 16384).empty());
+    report("another size, another place or no room: the estimate decides", ppx_prompt_run_faster(ran, 32679, 0, 3, 16384).empty() && ppx_prompt_run_faster(ran, 11457, 20000, 3, 16384).empty() && ppx_prompt_run_faster(ran, 11457, 0, 3, 8192).empty());
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1186,6 +1210,7 @@ int main(int argc, char ** argv) {
     test_att_rows();
     test_pass_pick();
     test_pass_pick_models();
+    test_pass_uploads();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;
