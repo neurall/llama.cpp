@@ -4494,6 +4494,14 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         const size_t n = g_cards.size();
         std::vector<double> fh(n >= 1 ? n - 1 : 0, 0.0);
         if (fx.size() == n) { for (size_t i = 0; i + 1 < n; ++i) { fh[i] = fx[i]; if (fx[i] > 0.0) { xp = 1; } } }
+        // The plan's shares are an estimate (Flash-Next: 52:48 took the cards 1567 and 1245 ms). A measured pass gives the shares that end the cards' experts together, their own time and what
+        // they waited for uploads, merge included. --moe experts-live=0: the plan's shares stay
+        const bool live = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("experts-live"); return !e || atoi(e) != 0; });
+        if (const auto it = g_bal.find(g_bal_last); xp == 1 && live && it != g_bal.end() && it->second.dev == g_cards && it->second.uw.size() == n) {
+            const dsplit_bal & B = it->second;
+            const std::vector<double> t = dsb_expert_shares_after_pass(B.f_run, B.m, B.uw);
+            if (t.size() == n) { for (size_t i = 0; i + 1 < n; ++i) { fh[i] = t[i]; } }
+        }
         if (K > 0 && n == 2 && !g_layer_order.empty()) { fh[0] = std::min(1.0, (double) K / (double) g_layer_order.size()); xp = 2; }   // K whole layers (llama_dsplit_card_f_fork)
         g_xl_on.store(xp == 2);
         g_xt.f = fh;

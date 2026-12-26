@@ -307,6 +307,17 @@ static inline std::vector<double> dsb_expert_target(const std::vector<double> & 
     return out;
 }
 
+// The experts' shares of the pass after a measured one: f the shares it ran with, m and up each card's ms on its experts and waiting for their uploads. Empty: a card without experts or time
+static inline std::vector<double> dsb_expert_shares_after_pass(const std::vector<double> & f, const std::vector<double> & m, const std::vector<double> & up) {
+    if (f.empty() || m.size() != f.size() || up.size() != f.size()) { return {}; }
+    std::vector<double> t(m);
+    for (size_t i = 0; i < f.size(); ++i) {
+        if (!(f[i] > 0.0) || !(m[i] > 0.0)) { return {}; }
+        t[i] += up[i];
+    }
+    return dsb_expert_target(f, t);
+}
+
 // The planner's model of a split pass over N cards (the dense split alone: x computes the experts of every layer for all tokens). Per layer, the cards'
 // dense parts run at once, each on its own tokens; x's expert chain starts when every range's hidden state has arrived; its uploads run ahead of the compute.
 struct dsxn_in {

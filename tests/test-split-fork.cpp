@@ -705,6 +705,16 @@ static void test_ratio_search() {
     ok &= q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && !q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.passes == 2;
     report("the ratio search ends near equal finish in a few passes", ok);
 }
+// the experts' shares after a measured pass end the cards' experts together (Flash-Next, 2026-12-26: 48% took 1245 ms, 52% 1567)
+static void test_expert_shares_after_pass() {
+    const std::vector<double> f = { 0.48, 0.52 }, m = { 1245.0, 1567.0 };
+    const auto t = dsb_expert_shares_after_pass(f, m, { 0.0, 0.0 });
+    bool ok = t.size() == 2 && std::fabs(t[0] + t[1] - 1.0) < 1e-9 && std::fabs(t[0] * m[0] / f[0] - t[1] * m[1] / f[1]) < 1e-6 && t[0] > f[0];
+    const auto u = dsb_expert_shares_after_pass(f, m, { 322.0, 0.0 });   // a card that waits for its uploads as long keeps its share
+    ok &= u.size() == 2 && u[0] < t[0] && std::fabs(u[0] - f[0]) < 0.001;
+    ok &= dsb_expert_shares_after_pass({ 0.0, 1.0 }, m, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, { 0.0, 5.0 }, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, m, {}).empty();
+    report("the experts' shares after a pass end them together", ok);
+}
 // the passes after the first request follow the cards' speeds and stay near equal finish, whatever share a pass had (2026-12-26: 64 of 13696 tokens)
 static void test_shares_after_pass() {
     std::mt19937 rng(11);
@@ -871,6 +881,7 @@ int main(int argc, char ** argv) {
     test_ctx_can_range();
     test_arch_caps();
     test_ratio_search();
+    test_expert_shares_after_pass();
     test_shares_after_pass();
     test_no_start_factor();
     test_cs_bytes_counted();
