@@ -73,6 +73,9 @@ struct state {
     std::array<int64_t, 3> shape[2] = {};   // of the current graphs
     int     n_cut = 0;                      // cuts since the last change of place, and their time
     int64_t cut_us = 0;
+    double  token_us[2] = {};               // one token of an answer on whole layers and on the parts, 0: not timed
+    double  way_us[4]   = {};               // the last change of place: to the parts, the KV home, the weights home, the graphs cut in between
+    uint32_t said = 0;                      // the answer length whose "no" is in the log
     std::set<int> whole;                    // the layers whose KV a draft reads in place: their attention is not cut
     std::set<int> alone;                    // and those without a twin on every other card
     bool w_on = false;                      // the weights lie in parts now (the KV may be whole: read outside a graph between two calls of an answer)
@@ -696,6 +699,23 @@ state * on_parts(const void * key) { const auto it = g_state.find(key); return i
 
 bool matrix_split_on_fork(const void * key) { return on_parts(key) != nullptr; }
 
+void matrix_split_time_fork(const void * key, bool parts, double us) { if (const auto it = g_state.find(key); it != g_state.end()) { it->second.token_us[parts] = us; } }
+
+bool matrix_split_pays_fork(const void * key, uint32_t tokens) {
+    const auto it = g_state.find(key);
+    if (it == g_state.end() || it->second.w_on || it->second.off) { return true; }   // the weights lie in parts already, or never will
+    state & s = it->second;
+    // shortcut: a draft's round answers several tokens with one call, so it saves less a token than this counts; take the calls once drafts run on the parts by default
+    const double both = s.way_us[0] + s.way_us[1] + s.way_us[2] + s.way_us[3];
+    const bool   r    = msplit_pays(tokens, s.token_us[0], s.token_us[1], both);
+    if (tokens > 0 && s.token_us[0] > 0.0 && s.token_us[1] > 0.0 && (r || s.said != tokens)) {
+        LLAMA_LOG_WARN("DECISION answer_split: %s: an answer of %u tokens saves %.2f s on the matrices' parts (a token %.2f ms, %.2f on whole layers), the change of place takes %.2f s both ways\n",
+                       r ? "on" : "off", tokens, tokens * (s.token_us[0] - s.token_us[1]) / 1e6, s.token_us[1] / 1e3, s.token_us[0] / 1e3, both / 1e6);
+        s.said = r ? 0 : tokens;
+    }
+    return r;
+}
+
 void matrix_split_draft_reads_fork(const void * key, int il) {
     if (il < 0) { g_draft_reads.erase(key); } else { g_draft_reads[key].insert(il); }
 }
@@ -745,6 +765,7 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
     std::swap(c.active, s.active);
     if (fresh) { c.active = nullptr; }
     s.on = true;
+    if (swapped > 0) { s.way_us[0] = (double) (t3 - t1); }
     if (moved + swapped > 0) {
         LLAMA_LOG_WARN("matrix split: the answer runs on every card's parts: %.0f MiB of KV in %.1f ms, %.0f MiB of weights in %.1f ms\n", moved / 1048576.0, (t2 - t1) / 1e3, swapped / 1048576.0,
                        (t3 - t2) / 1e3);
@@ -767,9 +788,12 @@ void matrix_merge_fork(matrix_split_ctx & c, bool weights) {
         std::swap(c.active, s.active);
         c.active = nullptr;   // the scheduler was reset for the parts' graphs: the whole layers' graph is placed again
         s.on = false;
+        s.way_us[1] = (double) (ggml_time_us() - t0);
+        s.way_us[3] = (double) s.cut_us;
     }
+    const int64_t t1 = ggml_time_us();
     const size_t swapped = weights ? move(s, s.w, false, SWAPPED) : 0;
-    if (weights) { s.w_on = false; }
+    if (weights) { s.w_on = false; s.way_us[2] = (double) (ggml_time_us() - t1); }
     if (moved + swapped > 0) {
         LLAMA_LOG_WARN("matrix split: whole layers per card again: %.0f MiB of KV and %.0f MiB of weights in %.1f ms; %d graphs cut for the answer, %.0f ms\n", moved / 1048576.0, swapped / 1048576.0,
                        (ggml_time_us() - t0) / 1e3, s.n_cut, s.cut_us / 1e3);

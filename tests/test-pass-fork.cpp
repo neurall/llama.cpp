@@ -545,6 +545,14 @@ static void test_part_cut() {
         report("a fused matrix: the four parts hold every byte once, the empty card none", covers(total, total, row, 1, ne, nr, 4) &&
                msplit_part_bytes(msplit_part_cut(total, total, row, 1, ne.data(), nr.data(), 2, 4, 3)) == 0);
     }
+    {   // an answer pays for its change to the parts and back when its tokens save more: no fixed length. Muse Glimmer 30B: 20.98 ms a token whole, 14.83 on the parts, 0.90 s both ways
+        report("split: 1024 tokens pay", msplit_pays(1024, 20980, 14830, 900e3));
+        report("split: 8 tokens do not", !msplit_pays(8, 20980, 14830, 900e3));
+        report("split: the border is where both are equal", !msplit_pays(146, 20980, 14830, 900e3) && msplit_pays(147, 20980, 14830, 900e3));
+        report("split: half the way's time, half the tokens", !msplit_pays(73, 20980, 14830, 450e3) && msplit_pays(74, 20980, 14830, 450e3));
+        report("split: parts no faster never pay", !msplit_pays(100000, 14000, 14830, 900e3));
+        report("split: an unknown length or time leaves the start's pick", msplit_pays(0, 20980, 14830, 900e3) && msplit_pays(8, 0, 14830, 900e3) && msplit_pays(8, 20980, 0, 900e3) && msplit_pays(8, 20980, 14830, 0));
+    }
 }
 
 static void test_outputs_rows() {

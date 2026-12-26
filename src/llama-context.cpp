@@ -5947,6 +5947,15 @@ static bool draft_weights_out_fork(llama_context * tgt) {
 // calculated 147 ms a card, measured 213; 304 tokens 90 against 136; 2394 i/s against stock's 2520, 2026-12-25). A single pass visits the cards one after the other: its time is the
 // sum over the cards, which only scales every candidate's time. shortcut: measured on an empty context, so attention over a long one is not in it; add a term by cells when it moves a pick
 static bool g_pipe_probe = false;   // the call is one pass, whatever the line says
+static bool g_split_hold = false;   // the start times an answer's token on whole layers
+// The start times one token of an answer on the matrices' parts and on whole layers (common_warmup_decode_fork), for matrix_split_pays_fork. us 0: the calls from here run there.
+// false: this context has no such split
+LLAMA_API bool llama_split_time_fork(llama_context * ctx, bool parts, double us) {
+    const bool can = split_by_pass_on() && !ctx->get_cparams().ctx_other;
+    g_split_hold = can && !parts && us <= 0.0;
+    if (can && us > 0.0) { matrix_split_time_fork(ctx, parts, us); }
+    return can;
+}
 // the pass lengths to time, at most cap of them; 0: this context has no dense pipeline or the line stays as it is
 // The models whose passes the pass planner prices from whole passes measured at the start: dense ones, and expert models on the pipeline, which runs only while every expert lies on its
 // layer's card (a pass more uploads nothing). Those took the stock tuner's passes, 2048 tokens at first, and it never tried longer ones there because it knows no fixed cost of a pass:
@@ -8681,7 +8690,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // a call that wants no output is a piece of a prompt, not of an answer: it runs where the KV lies. (The server ends a prompt with such a call and saves the KV
     // behind it: the KV went to the parts, back for the save and to the parts again, three ways for one. Gemma 4 31B, 2.4 GiB a way, 2026-12-25)
     // The start's timing of the pipeline (g_pipe_probe) is a prompt's pass too: timed on the parts it gave the prompt's lengths another way's times (2026-12-26)
-    const bool on_parts = by_pass && !g_pipe_probe && n_tokens_all <= cparams.n_ubatch && (n_outputs_all > 0 || matrix_split_on_fork(this));
+    // An answer's call wants the logits of every row, a prompt's last piece those of one: that piece runs where the KV lies, so the first token waits for no change of place (0.85 s of a
+    // 12.7k prompt's 5.8 s: Muse Glimmer 30B, 2026-12-26). --moe split-after-token=0: every call of one pass that wants an output goes to the parts, as before (perplexity needs it)
+    const auto answers = [&] {
+        const bool after = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-after-token"); return !e || atoi(e) != 0; });
+        return after ? n_outputs_all == n_tokens_all && matrix_split_pays_fork(this, g_request_out_fork) : n_outputs_all > 0;
+    };
+    const bool on_parts = by_pass && !g_pipe_probe && !g_split_hold && n_tokens_all <= cparams.n_ubatch && (matrix_split_on_fork(this) || answers());
     if (!on_parts && (split_by_pass_on() || matrix_split_on_fork(this))) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
     sched_reserve();
 

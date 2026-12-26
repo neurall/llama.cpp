@@ -566,6 +566,11 @@ static inline msplit_rows msplit_rows_in(int64_t r0, int64_t r1, int64_t a, int6
 //   total, run      the tensor's bytes, and those of one pass along the axis (the axis after it steps by them; the last axis: all bytes)
 //   unit_b, unit_n  unit_n elements along the axis take unit_b bytes (a quantized row: one block of the type)
 //   ne, nr, n_seg   the cut: block g repeats nr[g] times and card k holds ne[g * n + k] elements of each
+// Does an answer of `tokens` tokens pay for its change to the matrices' parts and back? Each token takes whole_us on whole layers and parts_us on the parts; all values measured, none fixed.
+// One not known yet (0): yes, the start's pick stands
+static inline bool msplit_pays(double tokens, double whole_us, double parts_us, double both_ways_us) {
+    return !(tokens > 0.0 && whole_us > 0.0 && parts_us > 0.0 && both_ways_us > 0.0) || tokens * (whole_us - parts_us) > both_ways_us;
+}
 struct msplit_piece { size_t off, at, bytes; };   // of one pass: where it starts in the whole tensor's pass and in the part's
 struct msplit_cut   { size_t run = 0, part_run = 0, count = 0; std::vector<msplit_piece> piece; };
 static inline msplit_cut msplit_part_cut(size_t total, size_t run, size_t unit_b, size_t unit_n, const int64_t * ne, const uint32_t * nr, uint32_t n_seg, size_t n, size_t j) {

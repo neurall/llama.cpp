@@ -52,6 +52,10 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh);
 // weights: for a pass on whole layers. false: only the KV comes back, for who reads it outside a graph
 void matrix_merge_fork(matrix_split_ctx & c, bool weights);
 bool matrix_split_on_fork(const void * key);        // is the context on the parts now
+// Does an answer of `tokens` tokens (0: not known) pay for the change of place (msplit_pays)? The start times a token of an answer both ways (matrix_split_time_fork), every change of
+// place times itself
+bool matrix_split_pays_fork(const void * key, uint32_t tokens);
+void matrix_split_time_fork(const void * key, bool parts, double us);
 // The graph of the coming pass, by its shape (rows, and what else its graph was built for): a draft's rounds change their rows all the time, and every cut is kept
 // for the next round of its shape. cur is the context's current graph of this kind (o), active the one that may run again
 void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3> & shape, llm_graph_result_ptr & cur, llm_graph_result *& active);
