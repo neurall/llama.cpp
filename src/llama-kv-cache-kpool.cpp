@@ -1,5 +1,6 @@
 #include "llama-kv-cache-kpool.h"
 #include "ggml-fork.h"
+#include "llama-fork.h"   // llama_moe_get_opt
 
 #include "llama-impl.h"
 #include "llama-batch.h"
@@ -531,8 +532,6 @@ ggml_tensor * llama_kv_cache_kpool_context::kpool_access::store_key_gate(ggml_te
 ggml_tensor * llama_kv_cache_kpool_context::kpool_access::scatter_pooled(ggml_tensor * values, ggml_tensor * idxs) const {
     return ggml_set_rows(ctx, pooled, values, idxs);
 }
-
-const char * llama_moe_get_opt(const char * key);   // llama-moecache-fork.cpp
 
 ggml_tensor * llama_kv_cache_kpool_context::kpool_access::gather_pooled(ggml_tensor * idxs) const {
     ggml_tensor * rows = ggml_get_rows(ctx, pooled, idxs);
