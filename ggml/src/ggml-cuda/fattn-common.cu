@@ -428,7 +428,9 @@ void launch_fattn_impl(
         int32_t(nb11 / lk.K_stride), int32_t(nb12 / lk.K_stride), int64_t(nb13 / lk.K_stride),
         int32_t(nb21 / lk.V_stride), int32_t(nb22 / lk.V_stride), int64_t(nb23 / lk.V_stride),
         mask ? mask->ne[1] : 0, mask ? mask->ne[2] : 0, mask ? mask->ne[3] : 0,
-        mask ? int32_t(mask->nb[1] / sizeof(half)) : 0,
+        // fork: the kernels take the number of mask columns from this stride (k0, the cells before the first one, is K's cells less it): a single row cut out of a
+        // wider mask is contiguous to ggml and has the wider one's stride (a last block of one query, DeepSeek V4: zeros or NaN, 2026-12-26)
+        mask ? int32_t(mask->ne[1] == 1 ? mask->ne[0] : mask->nb[1] / sizeof(half)) : 0,
         mask ? int64_t(mask->nb[2] / sizeof(half)) : 0,
         mask ? int64_t(mask->nb[3] / sizeof(half)) : 0,
         fattn_bias_indexed{bias_indexed ? (const float   *) bias->data : nullptr,

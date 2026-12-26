@@ -2449,9 +2449,10 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
         if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
     }, &ud);
     // read once per process: this mode runs alone. No pipeline (it overlaps whole passes over the cards), the copies in buffers of their own (there is no pool
-    // without an expert cache), every pass from 64 tokens cut
+    // without an expert cache), every pass from 64 tokens cut, always at the same place: 101 of 550 tokens for the helper leave the other card 449, whose last block
+    // of 64 has one query (its mask is a single row cut out of a wider one: CUDA read it at the wrong place, zeros or NaN, 2026-12-26)
     for (const auto & kv : { std::make_pair("pipeline", "0"), std::make_pair("dense-split", "1"), std::make_pair("mirror-pool", "0"), std::make_pair("resident-exit", "0"),
-                             std::make_pair("dense-split-min", "64"), std::make_pair("swa-block", "64") }) { llama_moe_set_opt(kv.first, kv.second); }
+                             std::make_pair("dense-split-min", "64"), std::make_pair("dense-split-share", "0.18364"), std::make_pair("swa-block", "64") }) { llama_moe_set_opt(kv.first, kv.second); }
 
     for (ggml_backend_dev_t d : gpus) { if (d) { llama_moe_link_gbs_fork(d); } }
     const uint32_t n_long = 1100;
