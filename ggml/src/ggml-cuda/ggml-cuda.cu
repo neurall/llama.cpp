@@ -389,6 +389,24 @@ static bool ggml_cuda_hip_blas_has_arch(const char * gcn_arch) {
 }
 #endif // defined(GGML_USE_HIP)
 
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+// fork: the driver's launch queues at their largest, set when this library loads: the driver reads the value once, at its first call, and the kernel files' and the
+// backend score's card count come before ggml_cuda_init. Set there it was too late: 1021 launches a stream instead of 4093. A value the user set stays. A prompt pass
+// that is no CUDA graph (its shape changes with the cells) queues more than the default holds: the host blocked in cuLaunchKernel until the card drained, so under the
+// micro-batch pipeline the next pass reached the first card late (Qwen4 16k two cards, passes of 4096, 5598 / 6639 -> 6357 / 7525 prompt t/s, 2026-12-12; Qwen3.8 27B,
+// 2048 tokens in passes of 256: the first card waited 84-93 ms between passes, 6-21 with the queues at 4x, 2026-12-26)
+static const bool g_cuda_launch_queues_fork = [] {
+    if (getenv("CUDA_SCALE_LAUNCH_QUEUES") == nullptr) {
+#ifdef _WIN32
+        _putenv_s("CUDA_SCALE_LAUNCH_QUEUES", "4x");
+#else
+        setenv("CUDA_SCALE_LAUNCH_QUEUES", "4x", 0);
+#endif
+    }
+    return true;
+}();
+#endif
+
 #if !defined(GGML_USE_MUSA)
 extern "C" void ggml_kf_flush_fork();   // kfile-fork.cpp: registers the .cu files' kernels from the kernel folders of the cards present
 #endif
@@ -399,19 +417,6 @@ static ggml_cuda_device_info ggml_cuda_init() {
 #endif
     // fork: ggml-base and this backend must agree on the tbq3_0 block (QK_TBQ3_FORK, cmake GGML_TBQ3_QK), else the blocks are read at the wrong size
     GGML_ASSERT(ggml_blck_size(GGML_TYPE_TBQ3_0) == QK_TBQ3_0 && ggml_type_size(GGML_TYPE_TBQ3_0) == sizeof(block_tbq3_0));
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    // fork: the driver's launch queues at their largest (read once, before the driver starts; a value the user set stays). A prompt pass that is no CUDA
-    // graph (its shape changes with the cells) queues ~4000 launches a card; past the default queue the host blocked in cuLaunchKernel until the card
-    // drained, so under the micro-batch pipeline the next pass reached the first card late: Qwen4 16k two cards, passes of 4096, 5598 / 6639 -> 6357 / 7525
-    // prompt t/s (requests 1 / 2, 2026-12-12)
-    if (getenv("CUDA_SCALE_LAUNCH_QUEUES") == nullptr) {
-#ifdef _WIN32
-        _putenv_s("CUDA_SCALE_LAUNCH_QUEUES", "4x");
-#else
-        setenv("CUDA_SCALE_LAUNCH_QUEUES", "4x", 0);
-#endif
-    }
-#endif
     ggml_cuda_device_info info = {};
 
     cudaError_t err = cudaGetDeviceCount(&info.physical_device_count);
