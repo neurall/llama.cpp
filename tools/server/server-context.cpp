@@ -7490,13 +7490,14 @@ void server_routes::init_routes() {
         bool   llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
         auto res = std::make_unique<server_http_res>();
         const json body = json::parse(req.body);
-        const std::string set = json_value(body, "set", std::string());
+        std::string set = json_value(body, "set", std::string());
         if (body.contains("break_request")) { void llama_tokdbg_break_request_fork(int64_t at); llama_tokdbg_break_request_fork(body.at("break_request").get<int64_t>()); }
         if (body.contains("rewind")) { void llama_tokdbg_rewind_fork(int64_t pos); llama_tokdbg_rewind_fork(body.at("rewind").get<int64_t>()); }
         if (body.contains("tokenpass")) {   // {"tokens": N, "repeat": R}: answers when the waiting thread has run it
-            bool llama_tokdbg_tokenpass_fork(int32_t tokens, int32_t repeat, int64_t wait_s);
+            bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s);
             const json & tp = body.at("tokenpass");
-            if (!llama_tokdbg_tokenpass_fork(json_value(tp, "tokens", 1), json_value(tp, "repeat", 1), json_value(body, "wait_s", (int64_t) 0))) {
+            const std::string first = std::exchange(set, std::string());   // set before the token pass, not again behind it
+            if (!llama_tokdbg_tokenpass_fork(first.c_str(), json_value(tp, "tokens", 1), json_value(tp, "repeat", 1), json_value(body, "wait_s", (int64_t) 0))) {
                 res->status = 409; res->content_type = "text/plain"; res->data = "no token pass: the server does not wait at a stop, or the token pass did not end in time\n"; return res;
             }
         }

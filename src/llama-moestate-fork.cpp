@@ -917,8 +917,10 @@ bool llama_tokdbg_stops_fork(int64_t pos) {
 // it stands (a prompt: its next N tokens; an answer: its next token) and puts the context back after each run (user 2026-12-26: "repeat manual token run thru
 // all layers ... changing params and measure"; the name says token pass, not a prompt pass of the planner). Waits until it ran, at most wait_s seconds.
 // False: the server does not wait at a stop, or it did not finish in that time. GET /moe/debug has the runs' times under "tokenpass".
-bool llama_tokdbg_tokenpass_fork(int32_t tokens, int32_t repeat, int64_t wait_s) {
-    if (!tokdbg_on()) { return false; }
+// set: the request's options ("key=value,.."), in force before the token pass. Until 2026-12-26 they were set behind it: a sweep with one request a value measured each value one late.
+bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
+bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s) {
+    if (!llama_tokdbg_ctl_fork(set, INT64_MIN, 0, false, 0)) { return false; }
     std::unique_lock<std::mutex> lk(g_tdb.mtx);
     if (!g_tdb.paused || tokens <= 0 || g_tdb.tp_tokens > 0 || g_tdb.tp_running) { return false; }
     const int64_t seq = g_tdb.tp_seq;
