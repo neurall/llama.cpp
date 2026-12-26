@@ -2802,7 +2802,8 @@ struct dsplit_zw {
 dsplit_zw g_zw;
 // The ratio found before the first request (llama_dsplit_ratio_next_fork): per card its share x its time a token there. A later pass's shares are r_i / that card's time a token in the pass
 // before, so they follow the cards' speeds from pass to pass and keep what the waits asked for on top of equal dense time
-struct dsplit_found { std::vector<ggml_backend_dev_t> dev; std::vector<double> r; };
+// fixed: per card its us a pass that its tokens do not change, from the fastest passes of the first and the last length (n0, d0: the first one's tokens and us)
+struct dsplit_found { std::vector<ggml_backend_dev_t> dev; std::vector<double> r, fixed, d0; std::vector<int64_t> n0; };
 dsplit_found     g_found;            // under g_plan_mu
 dsb_ratio_search g_search;           // under g_plan_mu
 bool             g_searching = false;
@@ -3221,10 +3222,10 @@ std::vector<double> llama_dsplit_bal_shares_fork(int64_t n_tokens, const std::ve
         double sum = 0.0;
         bool ok = B.c.size() == dev.size();
         const bool found = g_found.dev == dev && g_found.r.size() == dev.size();
-        for (size_t i = 0; ok && i < dev.size(); ++i) {
-            const double per = B.c[i] + (i < B.hop.size() ? B.hop[i] : 0.0);
-            ok = per > 0.0;
-            if (ok) { r[i] = (found ? g_found.r[i] : 1.0) / per; sum += r[i]; }
+        if (ok) {
+            const std::vector<double> none, a = dsb_shares_after_pass(found ? g_found.r : none, found ? g_found.fixed : none, B.tok, B.c, B.hop);
+            ok = a.size() == dev.size();
+            if (ok) { r = a; sum = 1.0; }
         }
         // --moe split-pieces=1 (user 2026-10-25: "finish pieces"): the other cards' dense chains run beside the expert card's own range's experts, not beside its
         // dense part, so equal dense time is the wrong target. Each other card gets the tokens its dense + hand-offs finish in the time the expert card computes
@@ -3358,12 +3359,11 @@ int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok,
                 failed ? "the pass failed" : "the pass left no times for every card (it did not run in token ranges)");
         return stop();
     }
-    std::vector<double> w(n), next, per(n);
+    std::vector<double> w(n), next;
     std::string txt;
     for (size_t i = 0; i < n; ++i) {
-        w[i]   = B->xw[i] * 1e3;
-        per[i] = B->c[i] + B->hop[i];
-        txt += format("%s%s %lld tokens (%.1f%%), %.1f us a token, waited %.1f ms", i ? " | " : "", ggml_backend_dev_name(dev[i]), (long long) B->tok[i], 100.0 * B->tok[i] / (double) T, B->c[i], B->xw[i]);
+        w[i] = (B->xw[i] + B->st[i]) * 1e3;   // the time it stood still: without --moe pass-stats the waits for the other cards are counted under st
+        txt += format("%s%s %lld tokens (%.1f%%), %.1f us a token, waited %.1f ms", i ? " | " : "", ggml_backend_dev_name(dev[i]), (long long) B->tok[i], 100.0 * B->tok[i] / (double) T, B->c[i], w[i] / 1e3);
     }
     next = dsb_shares_by_waits(B->tok, B->c, w);
     LLAMA_LOG_WARN("card ratio: pass %d, %lld tokens%s: %.1f us a token: %s\n", g_search.passes + 1, (long long) T, g_search.fresh ? " (first of its length, not counted)" : "", B->v, txt.c_str());
@@ -3371,9 +3371,15 @@ int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok,
     const double v0 = g_search.v_best;
     const bool more = g_search.step(B->v, next, [&](const std::vector<double> & a, const std::vector<double> & b) { return cut(a) == cut(b); });
     if (counted && (v0 <= 0.0 || B->v < v0)) {   // the fastest pass of its length: what its shares were, beside its times
+        const int length = g_search.lengths - (more && g_search.fresh ? 1 : 0);   // of this pass: the step may have gone on to the next one
         g_found.dev = dev;
-        g_found.r.assign(n, 0.0);
-        for (size_t i = 0; i < n; ++i) { g_found.r[i] = (double) B->tok[i] / (double) T * per[i]; }
+        g_found.r.assign(n, 0.0); g_found.fixed.assign(n, 0.0); g_found.n0.resize(n, 0); g_found.d0.resize(n, 0.0);
+        for (size_t i = 0; i < n; ++i) {
+            const double d = B->c[i] * (double) B->tok[i];
+            if (length == 0) { g_found.n0[i] = B->tok[i]; g_found.d0[i] = d; }
+            g_found.fixed[i] = dsb_pass_fixed(g_found.n0[i], g_found.d0[i], B->tok[i], d);
+            g_found.r[i] = ((double) B->tok[i] * B->hop[i] + d - g_found.fixed[i]) / (double) T;
+        }
     }
     if (more) { g_tune_changed = true; return g_search.T; }
     txt.clear();
@@ -4361,7 +4367,8 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         if (const int r = g_ds_rot.load(std::memory_order_relaxed); r >= 0 &&
                    !llama_dsplit_ctx_refusal_fork(g_ctx_rs_seq.load(std::memory_order_relaxed), g_ctx_loras.load(std::memory_order_relaxed), llama_kv_parts_on_fork())) {
             choice = r;   // --moe ds-check=2: this call's option in turn
-            why = r == 1 ? "ds-check=2 rotation: split" : "ds-check=2 rotation: one card";
+            if (g_searching) { (void) dsf_decide(model, n_tokens); }   // the call's plan, for the experts' shares: the ratio is found on the passes a request runs
+            why = g_searching ? "the card ratio's search before the first request" : r == 1 ? "ds-check=2 rotation: split" : "ds-check=2 rotation: one card";
         } else if (dsplit_opt_one()) {
             choice = 0;   // forced to one card (tests)
             why = "forced: dense-split=one";

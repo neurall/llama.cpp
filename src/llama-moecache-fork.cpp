@@ -10056,6 +10056,7 @@ static std::vector<int64_t> g_room_preheat;   // the preheat's shape classes: th
                                               // call each request makes, gets the room up to the shrunk area at its lend; W10 Qwen3.8: the shrink waited for request 2)
 extern "C" GGML_API void ggml_backend_dry_set_fork(bool on);   // ggml-backend.cpp: the preheat's calls are dry (GPU: captured, not run; CPU: nothing)
 LLAMA_API void llama_moe_preheat_quiet_fork(bool on) { g_preheat_quiet.store(on); ggml_backend_dry_set_fork(on); }   // declared where it is used (common.cpp), no header edit
+LLAMA_API void llama_moe_heat_quiet_fork(bool on) { g_preheat_quiet.store(on); }   // the same without the dry calls: the kernels run (common.cpp, the card ratio's search)
 bool llama_moe_preheat_quiet_get_fork() { return g_preheat_quiet.load(std::memory_order_relaxed); }   // llama-dsplit-fork.cpp: a preheat pass teaches the split nothing
 // Off by default: on qni4 12k (two cards) every build that ran the preheat lost 37-50% of the prompt (MoE time per card 950 -> 3250 ms, uploads 3.55 ->
 // 4.39 MiB a token at 4.1 against 5.3 GB/s, the same misses), with or without its routing counted; --moe preheat=1 runs it until the cause is known

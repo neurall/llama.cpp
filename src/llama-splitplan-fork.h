@@ -257,6 +257,28 @@ static inline std::vector<double> dsb_shares_by_waits(const std::vector<int64_t>
     for (double & v : s) { v = sum > 0.0 ? v / sum : 0.0; }
     return s;
 }
+// A card's time a pass that does not depend on its tokens, from two passes of other lengths (tokens n, us d): the line through both at no tokens
+static inline double dsb_pass_fixed(int64_t n0, double d0, int64_t n1, double d1) {
+    const double f = n0 == n1 ? 0.0 : (d0 * (double) n1 - d1 * (double) n0) / (double) (n1 - n0);
+    return f > 0.0 && f < std::min(d0, d1) ? f : 0.0;   // more tokens took no longer: noise, no fixed part to tell
+}
+// The shares of the pass after a measured one: s_i is proportional to r_i / (card i's us a token without its fixed part + its hand-offs), r the ratio found before the first request (empty: 1
+// each). With the fixed part left in, a card with fewer tokens looked slower a token, got fewer still and ended at the least cut: 64 of 13696 tokens, Qwen3.8-Flash-Next, 2026-12-26: 6.1 s
+// a pass against 4.5. Empty: a card's time says nothing (its pass was all fixed part)
+static inline std::vector<double> dsb_shares_after_pass(const std::vector<double> & r, const std::vector<double> & fixed, const std::vector<int64_t> & n, const std::vector<double> & c, const std::vector<double> & hop) {
+    std::vector<double> s(c.size(), 0.0);
+    double sum = 0.0;
+    for (size_t i = 0; i < c.size(); ++i) {
+        const double f = i < fixed.size() && i < n.size() && n[i] > 0 ? fixed[i] / (double) n[i] : 0.0;
+        const double per = c[i] - f;
+        if (!(per > 0.0)) { return {}; }
+        s[i] = (r.size() == c.size() ? r[i] : 1.0) / (per + (i < hop.size() ? hop[i] : 0.0));
+        sum += s[i];
+    }
+    if (!(sum > 0.0)) { return {}; }
+    for (double & v : s) { v /= sum; }
+    return s;
+}
 // The search for the cards' ratio before the first request (user 2026-12-26: found live in a few token passes, nothing stored). A pass length runs twice, the first run builds its graph
 // and pins its memory; then the cut follows the waits while each new cut is faster than the best one, and the length doubles until a doubled length keeps the cut: the ratio no longer
 // depends on it. Every stop is a comparison of measured passes

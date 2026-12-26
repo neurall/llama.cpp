@@ -712,6 +712,37 @@ static void test_ratio_search() {
     ok &= (q.best == std::vector<double>({ 0.5, 0.5 }));
     report("the ratio search ends at equal finish times", ok);
 }
+// the passes after the first request follow the cards' speeds and stay near equal finish, whatever share a pass had (2026-12-26: 64 of 13696 tokens)
+static void test_shares_after_pass() {
+    std::mt19937 rng(11);
+    bool ok = std::fabs(dsb_pass_fixed(500, 60e3, 1500, 160e3) - 10e3) < 1e-6 && dsb_pass_fixed(500, 1.0, 500, 2.0) == 0.0 && dsb_pass_fixed(500, 50e3, 1000, 200e3) == 0.0 && dsb_pass_fixed(500, 60e3, 1000, 60e3) == 0.0;
+    for (int it = 0; it < 300; ++it) {
+        const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, a0 = rng() % 200000, a1 = rng() % 200000, drift = 0.8 + (rng() % 41) / 100.0;
+        const int64_t T = 13696, n = 6848;
+        const std::vector<double> r = { 0.5 * c0, 0.5 * c1 }, fixed = { a0, a1 };
+        std::vector<int64_t> k = { 64 + (int64_t) (rng() % 13000), 0 };   // any cut before
+        k[1] = T - k[0];
+        for (int pass = 0; pass < 6; ++pass) {
+            const auto s = dsb_shares_after_pass(r, fixed, k, { a0 / k[0] + c0 * drift, a1 / k[1] + c1 }, { 0.0, 0.0 });
+            ok &= s.size() == 2;
+            if (s.size() != 2) { break; }
+            k = dsb_counts_step(T, s, 1, 1, 128);
+        }
+        const double want = 1.0 / drift / (1.0 / drift + 1.0) * (double) T;   // card 0 slower by drift: it gets that much less
+        ok &= std::fabs((double) k[0] - want) <= 128.0 && k[0] + k[1] == 2 * n;
+    }
+    ok &= dsb_shares_after_pass({}, { 100.0, 0.0 }, { 1, 1 }, { 100.0, 5.0 }, {}).empty();   // all fixed part: no answer, the shares before stand
+    report("the shares after a pass do not run away from a small cut", ok);
+    std::string src;
+    {
+        std::string path = __FILE__;
+        path = path.substr(0, path.rfind('/') + 1) + "../common/common.cpp";
+        FILE * fp = fopen(path.c_str(), "r");
+        if (fp) { char buf[65536]; size_t m; while ((m = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, m); } fclose(fp); }
+    }
+    const size_t a = src.find("split_time(false);"), b = src.find("llama_split_ratio_pass_fork(lctx, true, false)"), e = b == std::string::npos ? b : src.find("\n}\n", b);
+    report("the ratio search runs behind the matrix timing, with its kernels", a != std::string::npos && e != std::string::npos && a < b && src.substr(a, e - a).find("preheat_quiet_fork(") == std::string::npos);
+}
 static void test_no_start_factor() {
     printf("the first token shares:\n");
     std::string src;
@@ -846,6 +877,7 @@ int main(int argc, char ** argv) {
     test_ctx_can_range();
     test_arch_caps();
     test_ratio_search();
+    test_shares_after_pass();
     test_no_start_factor();
     test_cs_bytes_counted();
     test_xstage_no_free_in_pass();

@@ -5064,15 +5064,17 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
                     ok ? "the prompt's pass sizes are calculated from it" : "failed, the probe layer's times stay", (ggml_time_us() - t1) / 1e3);
         }
     }
-    {   // the cards' shares of a prompt pass in token ranges, found on a few passes of mixed tokens, so request 1 starts with them (--moe split-preheat=0: off)
+    split_time(false);   // the weights lie whole from here on, for the first prompt too
+    {   // the cards' shares of a prompt pass in token ranges, found on a few passes of mixed tokens, so request 1 starts with them (--moe split-preheat=0: off).
+        // Behind split_time: on the matrices' parts such a pass has no cut (Qwen3.8 27B stopped here, 2026-12-26). The kernels run: a dry pass has no times
         LLAMA_API int  llama_split_ratio_pass_fork(llama_context * ctx, bool first, bool failed);   // llama-context.cpp (no header edit)
-        LLAMA_API void llama_moe_preheat_quiet_fork(bool on);   // llama-moecache-fork.cpp: the mixed tokens' experts are not counted as used
+        LLAMA_API void llama_moe_heat_quiet_fork(bool on);   // llama-moecache-fork.cpp: the mixed tokens' experts are not counted as used
         const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(vocab));
         uint32_t rnd = 2463534242u;
         const int64_t t1 = ggml_time_us();
         int passes = 0;
         bool ok = true;
-        llama_moe_preheat_quiet_fork(true);
+        llama_moe_heat_quiet_fork(true);
         for (int n = llama_split_ratio_pass_fork(lctx, true, false); n > 0; n = llama_split_ratio_pass_fork(lctx, false, !ok)) {
             std::vector<llama_token> tmp((size_t) n);
             for (auto & t : tmp) { rnd ^= rnd << 13; rnd ^= rnd >> 17; rnd ^= rnd << 5; t = (llama_token) (rnd % n_vocab); }
@@ -5084,10 +5086,9 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
             llama_memory_clear(llama_get_memory(lctx), true);
             ++passes;
         }
-        llama_moe_preheat_quiet_fork(false);
+        llama_moe_heat_quiet_fork(false);
         if (passes > 0) { COM_INF("card ratio: %d passes in %.0f ms\n", passes, (ggml_time_us() - t1) / 1e3); }
     }
-    split_time(false);   // last: the weights lie whole for the first prompt
 }
 
 // fork: the decode thread count, measured before the server is ready (user 2026-12-21: such decisions are made at the start, on measured data, and none
