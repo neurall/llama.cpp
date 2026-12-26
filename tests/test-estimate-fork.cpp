@@ -801,6 +801,7 @@ int main() {
                 check("pipeline: a card that cannot hold its layers with their KV and the output takes what fits, the other the rest", llama_pipe_layers(l, 1.1e9, { 23e9, 8.0e9 }, {}) == std::vector<int>({ 37, 23 })
                         && llama_pipe_layers(l, 1.1e9, { 9.0e9, 23e9 }, { 3.0, 1.0 }) == std::vector<int>({ 30, 30 }));
                 check("pipeline: cards that do not hold the model together: the split by memory stays", llama_pipe_layers(l, 1.1e9, { 9e9, 9e9 }, {}).empty() && llama_pipe_layers(l, 1.1e9, { 23e9, 0.5e9, 1e9 }, {}).empty());
+                check("pipeline: no work known in any layer: half of them a card, not all on the last", llama_pipe_layers(std::vector<double>(8, 0.0), 0.0, { 23e9, 23e9 }, {}, std::vector<double>(8, 0.0)) == std::vector<int>({ 4, 4 }));
                 check("pipeline: a third card with room for one layer takes one", llama_pipe_layers(l, 1.1e9, { 23e9, 0.5e9, 9e9 }, {}) == std::vector<int>({ 33, 1, 26 }));
                 {   // Qwen3.8 27B, 64 layers of 0.24 GB, one card at 100 W: 2.76 times slower (2026-12-26)
                     const std::vector<double> q(64, 0.24e9);

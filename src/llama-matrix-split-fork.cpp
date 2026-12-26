@@ -660,6 +660,7 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     const int64_t t0 = ggml_time_us();
     s.n = c.model.devices.size();
     if (s.n < 2 || c.backends.size() < s.n + 1) { return refuse(s, "one card"); }
+    if (!llm_arch_supports_sm_tensor(c.model.arch)) { return refuse(s, "no rules how this model's matrices are cut"); }   // MiniMax-01: a rule for heads its layers do not have, divide by zero
     for (size_t j = 0; j < s.n; ++j) { if (ggml_backend_get_device(c.backends[j]) != c.model.devices[j].dev) { return refuse(s, "the context's cards are not the model's"); } }
     if (caches_of(c.memory).empty()) { return refuse(s, "a memory without a KV cache"); }
     s.ud.n_devices = s.n; s.ud.model = &c.model;

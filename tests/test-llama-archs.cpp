@@ -2551,8 +2551,19 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
             std::vector<float> l[2];   // whole layers, the matrices' parts
             bool made = true, parts = false;
             try {
-                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe, 8);   // a layer swaps its halves with one of its kind on the other card
-                llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
+                // a layer swaps its halves with one of its kind on the other card: eight layers, or what the model's own lists are made for
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe, 8);
+                const std::string ff = std::string(llama_arch_name(arch)) + ".feed_forward_length";
+                if (const int64_t id = gguf_find_key(gguf_ctx.get(), ff.c_str()); id >= 0 && gguf_get_kv_type(gguf_ctx.get(), id) == GGUF_TYPE_UINT32 && gguf_get_val_u32(gguf_ctx.get(), id) % 256 != 0) {
+                    gguf_set_val_u32(gguf_ctx.get(), ff.c_str(), 512);   // halves of a whole number of steps of 128 rows
+                }
+                llama_model_ptr model;
+                try {
+                    model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
+                } catch (const std::exception &) {
+                    gguf_ctx = get_gguf_ctx(arch, moe);
+                    model    = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
+                }
                 const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
                 for (int k = 0; k < 2 && made; ++k) {
                     llama_moe_set_opt("split-by-pass", k == 0 ? "0" : "1");

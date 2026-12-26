@@ -198,7 +198,8 @@ static inline std::vector<int> llama_pipe_layers(const std::vector<double> & nee
     const size_t n = free_b.size(), L = need.size();
     if (n < 2 || L < n) { return {}; }
     if (rate.size() != n || std::any_of(rate.begin(), rate.end(), [](double r) { return !(r > 0.0); })) { rate.assign(n, 1.0); }
-    if (work.size() != L) { work.assign(L, 1.0); }
+    // no weight sizes known (a model made in memory): with no work anywhere every layer went to the last card, and the tests of two cards ran on one (2026-12-26)
+    if (work.size() != L || std::none_of(work.begin(), work.end(), [](double w) { return w > 0.0; })) { work.assign(L, 1.0); }
     std::vector<double> nb(L + 1, 0.0), wk(L + 1, 0.0);
     for (size_t l = 0; l < L; ++l) { nb[l + 1] = nb[l] + need[l]; wk[l + 1] = wk[l] + work[l]; }
     // one range of the row a card: pace[l] = the least time of the slowest card with the first l layers on the cards so far, from[i][l] = where card i's range starts then
