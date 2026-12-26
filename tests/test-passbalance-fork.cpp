@@ -93,6 +93,18 @@ static real_model mimo26() {   // MiMo V2.6 Flash 3bit, log ...-mimo-v2.6-flash-
     }
     return m;
 }
+static real_model deepseek4(bool blocks) {   // DeepSeek V4 Flash IQ2_XXS, log ...-deepseek-v4-flash-32k-prompt-256-answer; blocks false: its window layers read their whole pass, both cards
+                                             // at 280 W, log planner_expert_passes_by_attention_and_upload-deepseek-v4-flash-32k-prompt-calculated-passes
+    real_model m { "DeepSeek V4", 43, 151.333 + 1940.1, 1940.1, blocks ? 542.4 / 1622.3 : 722.7 / 941.2, 26.5,   // compute a token, attention in it [417], the cards' dense us a token [528; 524], link
+                   1.0 - 2394998.0 / 3161868.0, (2394998.0 - 1648525.0) / 3161868.0, 8354e6 / 200e9 * 1e6, 39296.0, 128.0, {}, {}, {}, {}, {}, {},   // [294, 522], [417, 106], [522]
+                   blocks ? std::vector<ppx_att_kind> { { 0.1075, 128.0, 256.0 }, { 0.1106, 4096.0, 0.0 } } : std::vector<ppx_att_kind> { { 0.1013, 128.0, 1e18 } } };   // [427]; [420]
+    for (int i = 0; i < m.L; ++i) {
+        m.dense.push_back(i < 2 ? 1.347e8 : i % 2 ? 1.382e8 : 1.531e8); m.act.push_back(6442450944.0 * 6.0 / 256.0);   // file
+        m.E.push_back(i == 26 ? 2516582400.0 : i == 42 ? 2248146944.0 : 1929379840.0);                                  // file: 83.87e9 bytes together
+        m.row.push_back(1024.0); m.swa.push_back(1); m.on.push_back(i <= 21);                                          // file; [76]
+    }
+    return m;
+}
 static plx_pass real_cost(const real_model & m, double skip, double c0, uint32_t p) {
     dsxn_in in;
     in.T = p; in.L = m.L; in.c0 = c0; in.c_base = m.comp_us - m.att_us; in.b_in = in.b_out = 4096 * 4.0; in.x = 1; in.rel = { m.rel, 1.0 }; in.B = { m.link, m.link };
@@ -111,7 +123,9 @@ static plx_pass real_cost(const real_model & m, double skip, double c0, uint32_t
     plx_pass r; r.n = p; r.us = (cut ? split : o.t_one) + m.read_us + m.graph_us; r.s = cut ? o.s : std::vector<double> { 0.0, 1.0 };
     return r;
 }
-static std::vector<plx_pass> real_plan(const real_model & m, double skip, uint32_t n, uint32_t fit) { return plx_schedule(n, fit, 64, 128, 0.0, [&](uint32_t d, uint32_t p) { return real_cost(m, skip, d, p); }); }
+static std::vector<plx_pass> real_plan(const real_model & m, double skip, uint32_t n, uint32_t fit, double seen_us = 0.0) {   // seen_us: the upload the compute does not hide (ppx_upload_seen_us)
+    return plx_schedule(n, fit, 64, 128, 0.0, [&](uint32_t d, uint32_t p) { plx_pass e = real_cost(m, skip, d, p); e.us += seen_us; return e; });
+}
 
 int main() {
     const uint32_t n = 32000, fit = 16000;
@@ -176,8 +190,8 @@ int main() {
         const auto m0 = real_plan(mimo, 0.0, 32768, 16384), m1 = real_plan(mimo, 1024.0, 32768, 16384);
         show("GLM 5.3 Flash, 11457 tokens, all cells", g0); show("GLM 5.3 Flash, 11457 tokens, cells read", g1);
         show("MiMo V2.6, 32768 tokens, all cells", m0); show("MiMo V2.6, 32768 tokens, cells read", m1);
-        // One pass is the fastest for GLM (925.8 prompt tokens a second against 757.5 in three). Its price is still above two passes', by less than one percent: no pass
-        // of the price holds the 1.33 s a split pass was measured to cost whatever its tokens
+        // One pass is the fastest for GLM (925.8 prompt tokens a second against 757.5 in three). This price is still above two passes', by less than one percent: it hides
+        // every upload behind the compute. What the uploads add is below
         const double one = real_cost(glm, 1024.0, 0.0, 11457).us;
         printf("GLM 5.3 Flash, 11457 tokens in one pass: %.1f ms, %.2f %% above the plan\n", one / 1e3, 100.0 * (one / plx_total_us(g1) - 1.0));
         CHECK(g0.size() == 3 && g1.size() < g0.size() && one < 1.01 * plx_total_us(g1));
@@ -193,6 +207,33 @@ int main() {
         printf("full attention, 2 passes against the best plan of 1024 tokens and more: x %.4f counting all cells, x %.4f counting the cells read\n", fewest_costs(full), fewest_costs(f));
         CHECK(fewest_costs(full) > 1.05);
         CHECK(fewest_costs(f) < 1.0 + 1e-6 && fewest_costs(recr) < 1.0 + 1e-6);
+    }
+    // the wait for uploads on top of every pass (--moe pick-uploads): the wait the pass before measured, from the logs' wall times and kernel times
+    {
+        const real_model glm = glm53(), blocks = deepseek4(true), whole = deepseek4(false);
+        real_model glm32 = glm53();   // the 32k prompt's server: its compute was calculated, 222.95 us a token and 678.1 of attention; launch 28.5 ms (log planner_expert_passes_...-glm-5.3-flash-3bit-32k-prompt-default-passes [412, 464])
+        glm32.comp_us = 222.951 + 678.1; glm32.att_us = 678.1; glm32.graph_us = 28468.0;
+        const auto total = [](const real_model & m, double skip, double seen, std::vector<uint32_t> lens) { double us = 0.0, c = 0.0; for (uint32_t p : lens) { us += real_cost(m, skip, c, p).us + seen; c += p; } return us / 1e6; };
+        const double one_k[2] = { 4890.0e3, 12551.24e3 }, cut_k[2] = { 7845.49e3, 7772.88e3 }, ds_k[2] = { 9191.0e3, 5739.0e3 }, g32_k[2] = { 9755.0e3, 9000.0e3 }, old_k[2] = { 3806.0e3, 3608.0e3 };
+        const double w1  = ppx_upload_seen_us(3311114.0, ppx_card_wait_us(17698597.0, one_k, 2, false), glm.graph_us);      // after GLM's first request, one card after the other
+        const double w2  = ppx_upload_seen_us(3311114.0, ppx_card_wait_us(11888333.0, cut_k, 2, true), glm.graph_us);       // after its second, cut over the cards
+        const double wd  = ppx_upload_seen_us(2394998.0, ppx_card_wait_us(10035.0e3, ds_k, 2, true), blocks.graph_us);
+        const double wo  = ppx_upload_seen_us(2376443.0, ppx_card_wait_us(7420.0e3, old_k, 2, true), whole.graph_us);
+        const double w32 = ppx_upload_seen_us(3320453.0, ppx_card_wait_us(13475.0e3, g32_k, 2, true), glm32.graph_us);
+        printf("the wait a pass pays for uploads: GLM after one card %.2f s, after a cut pass %.2f s, 32k %.2f s; DeepSeek %.2f s, with windows over the whole pass %.2f s\n", w1 / 1e6, w2 / 1e6, w32 / 1e6, wd / 1e6, wo / 1e6);
+        printf("GLM 11457 tokens, all cells counted (the build that lost 19 %%): 3 passes %.2f s, 1 pass %.2f s; measured 14.67 and 11.89 s\n", total(glm, 0.0, 0.0, { 3456, 3228, 4773 }), total(glm, 0.0, 0.0, { 11457 }));
+        const auto o = real_plan(glm, 1024.0, 11457, 16384), a = real_plan(glm, 1024.0, 11457, 16384, w1), b = real_plan(glm, 1024.0, 11457, 16384, w2);
+        show("GLM 11457 tokens, pick-uploads=0", o); show("GLM 11457 tokens, second request", a); show("GLM 11457 tokens, third request", b);
+        printf("GLM 11457 tokens, second request, in the two passes of the old rule: %.1f ms\n", 1e3 * total(glm, 1024.0, w1, { o[0].n, o[1].n }));
+        CHECK(o.size() == 2 && a.size() == 1 && b.size() == 1);
+        const auto do_ = real_plan(blocks, 1024.0, 35849, 16384), d = real_plan(blocks, 1024.0, 35849, 16384, wd), wh0 = real_plan(whole, 0.0, 35849, 16384), wh = real_plan(whole, 0.0, 35849, 16384, wo);
+        show("DeepSeek 35849 tokens, pick-uploads=0", do_); show("DeepSeek 35849 tokens", d); show("DeepSeek 35849 tokens, windows over the whole pass, pick-uploads=0", wh0); show("DeepSeek 35849 tokens, windows over the whole pass", wh);
+        CHECK(d.size() >= 3 && wh.size() > 3);                                                                                // 3 is the fewest that fit; there 6 passes measured 42.1 s, 3 passes 52.0
+        const auto g0 = real_plan(glm32, 1024.0, 32679, 16384), g = real_plan(glm32, 1024.0, 32679, 16384, w32);
+        show("GLM 32679 tokens, pick-uploads=0", g0); show("GLM 32679 tokens", g);
+        CHECK(g0.size() == 2 && g.size() == 2 && g[0].n == g0[0].n);
+        real_model even = glm; even.rel = 1.0;                                                                                 // two equal cards
+        CHECK(real_plan(even, 1024.0, 11457, 16384, w1).size() == 1 && real_plan(even, 1024.0, 11457, 16384, w2).size() == 1);
     }
     // every kind's pick at the ends of its sections beside the best equal passes of a multiple of 128 tokens under the same price: the search finds its price's optimum.
     // For a look beside measured sweeps

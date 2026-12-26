@@ -25006,6 +25006,9 @@ void llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n) { g_pass_att.a
 // one asked. toks, us: whole passes of the real graph measured at the start; cards 0: no pipeline. Attention over the cells before a pass comes from the load probe
 static struct { std::vector<int> toks; std::vector<double> us; int cards = 0; uint32_t step = 1; } g_pass_pipe;
 void llama_moe_cache_pass_pipe_fork(const std::vector<int> & toks, const std::vector<double> & us, int cards, uint32_t step) { g_pass_pipe = { toks, us, cards, step }; }
+// What the prompt passes of the expert pool cost: every prompt pass by pass, and the time the cards stood without a kernel in the last pass that has stamps (< 0: none yet)
+static std::vector<ppx_prompt_run> g_prompt_runs;   // under g_pp_mu
+static double g_pass_wait_us = -1.0;                // under g_pp_mu
 uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes) {
     if (passes) { passes->clear(); }
     const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; });
@@ -25045,12 +25048,13 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     // DeepSeek V4 Flash, 35853 tokens, two RTX 3090: a window layer reads its pass's own tokens, 3 passes 357-402 prompt t/s, 5 passes 478-488, 9 passes 505-572
     // (2026-12-25). --moe expert-pass-pick=0: the fewest passes that fit for expert models
     const bool ex_on = llama_live_opt([]() -> bool { const char * e = moe_opt("expert-pass-pick"); return !e || atoi(e) != 0; });
-    double ex_b = 0.0;
+    double ex_b = 0.0, ex_up_b = 0.0;   // ex_up_b: without the experts the card holds now
     if (!mc->dense_pool) {
         if (!ex_on || mc->alias.empty() || mc->n_links <= 0 || !mc->link_dev[0]) { return 0; }
         double held = 0.0, drive = 0.0;
         pp_expert_bytes(mc, mc->link_dev[0], ex_b, held, &drive);
         if (ex_b <= 0.0 || drive > 0.0) { return 0; }
+        ex_up_b = std::max(0.0, ex_b - held) * cs_share(mc);
         ex_b *= cs_share(mc);   // the cards upload their shares side by side
     }
     size_t ram_b = mc->dense_ram_b + (size_t) ex_b, tok_b = 0;
@@ -25074,12 +25078,41 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     if (shared) {
         const double ram_us = ppx_upload_us((double) (ram_b - (size_t) ex_b), gbs);   // the split's price holds the experts already
         uint32_t llama_pass_border_step_fork();   // llama-context.cpp (no header edit)
-        const std::vector<plx_pass> v = plx_schedule(n, fit, KVZ_LEAST_PASS, llama_pass_border_step_fork(), back_us_tok, [&](uint32_t done, uint32_t t) {
+        // The split's price hides a layer's upload behind its compute; what the cards really waited for in a pass comes on top of every pass (ppx_upload_seen_us), and a prompt that
+        // ran before is judged by its time (ppx_prompt_run_faster). The other price below adds the whole upload already. --moe pick-uploads=0: neither, as before
+        const char * pu = llama_moe_get_opt("pick-uploads");
+        const bool uploads = priced && ex_b > 0.0 && (!pu || atoi(pu) != 0);
+        double llama_lm_graph_us_fork();   // llama-context.cpp (no header edit)
+        double seen_us = 0.0;
+        if (uploads) { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); seen_us = ppx_upload_seen_us(ppx_upload_us(ex_up_b, gbs), g_pass_wait_us, llama_lm_graph_us_fork()); }
+        const auto cost = [&](uint32_t done, uint32_t t) {
             plx_pass e;
-            if (priced && llama_dsplit_pass_cost_fork((double) cells0 + done, t, att.data(), (int) att.size(), e.us, e.s)) { e.us += ram_us; return e; }
-            e.us = ppx_passes_us(t, (double) cells0 + done, t, fixed_us, 0.0, att.data(), (int) att.size()).us;
+            if (priced && llama_dsplit_pass_cost_fork((double) cells0 + done, t, att.data(), (int) att.size(), e.us, e.s)) { e.us += ram_us + seen_us; e.n = t; return e; }
+            e.us = ppx_passes_us(t, (double) cells0 + done, t, fixed_us, 0.0, att.data(), (int) att.size()).us; e.n = t;
             return e;
-        });
+        };
+        std::vector<plx_pass> v = plx_schedule(n, fit, KVZ_LEAST_PASS, llama_pass_border_step_fork(), back_us_tok, cost);
+        std::string others;   // the priced plan and its neighbours: equal passes, one fewer and one more than picked
+        if (say && uploads) {
+            others = tr_fmt("; each pass waits %.2f s for uploads its compute does not hide", seen_us / 1e6);
+            for (size_t k = v.size() > 1 ? v.size() - 1 : 1; k <= v.size() + 1; ++k) {
+                const uint32_t p = (uint32_t) ((n + k - 1) / k);
+                if (p > fit) { continue; }
+                double us = 0.0;
+                for (uint32_t done = 0; done < n; done += p) { us += cost(done, std::min(p, n - done)).us; }
+                others += tr_fmt("; %zu equal passes predicted %.2f s, %.2f s of it uploads", k, us / 1e6, (double) k * seen_us / 1e6);
+            }
+        }
+        if (uploads) {
+            std::vector<uint32_t> ran;
+            { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); ran = ppx_prompt_run_faster(g_prompt_runs, n, cells0, v.size(), fit); }
+            if (!ran.empty()) {
+                if (say) { others += tr_fmt("; %zu passes were priced best, but this prompt ran faster in %zu", v.size(), ran.size()); }
+                v.clear();
+                uint32_t done = 0;
+                for (uint32_t t : ran) { v.push_back(cost(done, t)); done += t; }
+            }
+        }
         std::string l;
         for (size_t i = 0; i < v.size(); ++i) {
             plan.push_back(v[i].n);
@@ -25088,8 +25121,8 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
             for (size_t c = 0; c < v[i].s.size() && v[i].s.size() > 1; ++c) { l += tr_fmt("%s%.0f", c ? "/" : " (", 100.0 * v[i].s[c]); }
             if (v[i].s.size() > 1) { l += "%)"; }
         }
-        if (say) { LLAMA_LOG_WARN("DECISION pass_planner: tokens=%u cells=%u fit=%u passes=%zu est_ms=%.0f by=%s lengths (shares by card): %s%s\n", n, cells0, fit, v.size(),
-                    plx_total_us(v) / 1e3, priced ? "cards" : "upload+attention", l.c_str(), v.size() > 16 ? " ..." : ""); }
+        if (say) { LLAMA_LOG_WARN("DECISION pass_planner: tokens=%u cells=%u fit=%u passes=%zu est_ms=%.0f by=%s lengths (shares by card): %s%s%s\n", n, cells0, fit, v.size(),
+                    plx_total_us(v) / 1e3, priced ? "cards" : "upload+attention", l.c_str(), v.size() > 16 ? " ..." : "", others.c_str()); }
         p = ppx_passes_us(n, (double) cells0, plan.empty() ? n : (uint32_t) ((n + plan.size() - 1) / plan.size()), fixed_us, back_us_tok, att.data(), (int) att.size());
     } else {
         plan = ppx_pass_plan(n, (double) cells0, fit, fixed_us, back_us_tok, att.data(), (int) att.size(), KVZ_LEAST_PASS, &p);
@@ -25377,6 +25410,17 @@ static void pp_trace_pass(uint32_t n, double us) {   // g_pp_mu held
         s += format(" | %s: ok %d est %.0f mean %.0f sd %.0f runs %d", pp_path_name(p).c_str(), (int) g_tr_ok[p], est, mean, std::sqrt(std::max(0.0, v)), pp_rls(p).n);
     }
     LLAMA_LOG_WARN("%s\n", s.c_str());
+}
+// A prompt pass ended: the shared pass planner's record of it (g_prompt_runs, g_pass_wait_us).
+// cells_left: the tokens of the call from this pass's first on; call_passes: how many the call ran, 0 before its last. Only the last pass is timed after the cards finished it, so the
+// stamps are its own; behind another pass its wall time holds that pass's end (DeepSeek V4 Flash: 10.9 s of wall, 10.0 s from first stamp to last)
+void llama_moe_cache_prompt_run_fork(uint32_t cells_left, uint32_t n, double us, uint32_t call_passes) {
+    double llama_dsplit_card_wait_us_fork(double wall_us);   // llama-dsplit-fork.cpp (no header edit)
+    std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
+    if (!g_cache || g_cache->dense_pool || n < 64 || !(us > 0.0) || g_pp_cells < cells_left || g_preheat_quiet.load(std::memory_order_relaxed) || g_pipe_on.load(std::memory_order_relaxed)) { return; }
+    ppx_prompt_run_add(g_prompt_runs, (uint32_t) (g_pp_cells - cells_left), n, us);
+    if (n < 1024 || call_passes == 0) { return; }   // the planner cuts no prompt this short
+    if (const double w = llama_dsplit_card_wait_us_fork(call_passes == 1 ? us : 0.0); w >= 0.0) { g_pass_wait_us = w; }
 }
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);

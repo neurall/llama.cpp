@@ -1612,6 +1612,8 @@ void llama_moe_prompt_progress_fork(uint32_t done) {
                 done - prev, s_pass, s_pass > 0 ? (done - prev) / s_pass : 0.0, hs2, done, tokens, s_all, pass_note.empty() ? "" : "; ", pass_note.c_str());
         LLAMA_LOG_WARN("%s: %s\n", __func__, pass_line.c_str());
         llama_moe_cache_pp_pass_learn_fork(done - prev, s_pass * 1e6);   // the pass teaches its prompt path now, not at the call's end
+        void llama_moe_cache_prompt_run_fork(uint32_t cells_left, uint32_t n, double us, uint32_t call_passes);   // llama-moecache-fork.cpp (no header edit)
+        llama_moe_cache_prompt_run_fork(tokens - std::min(tokens, prev), done - prev, s_pass * 1e6, done >= tokens ? pass : 0);   // and the pass planner what it cost
         const tok_snap pass_end = tok_snap_now();
         int ul = 0, nl = 0; double in_ms = 0, bs_ms = 0, w_ms = 0;
         llama_moe_cache_pass_uploads_fork(&ul, &nl, &in_ms, &bs_ms, &w_ms);

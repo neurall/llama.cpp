@@ -4297,6 +4297,25 @@ double llama_dsplit_kernel_share_fork(long * gen) {
     return t1 > t0 && k > 0 ? std::min(1.0, (double) k / (double) (t1 - t0)) : 0.0;
 }
 
+// How long the cards stood without a kernel in the pass that just ended after wall_us (ppx_card_wait_us); < 0: this pass has no stamps of its own (read once a pass).
+// wall_us 0: from the cards' first stamp to their last, for a pass whose wall time holds the end of the pass before
+double llama_dsplit_card_wait_us_fork(double wall_us) {
+    dsplit_card_stat st[16]; long g = 0;
+    const int nst = ggml_backend_sched_card_stats(st, 16, &g);
+    static long seen = -1;
+    if (g == seen) { return -1.0; }
+    seen = g;
+    double k[16]; int n = 0;
+    int64_t t0 = 0, t1 = 0;
+    for (int j = 0; j < nst; ++j) {
+        if (!st[j].backend || st[j].last_us <= st[j].first_us) { continue; }
+        k[n++] = (double) (st[j].dense_us + st[j].moe_us);
+        t0 = t0 ? std::min(t0, st[j].first_us) : st[j].first_us;
+        t1 = std::max(t1, st[j].last_us);
+    }
+    return n > 0 ? ppx_card_wait_us(wall_us > 0.0 ? wall_us : (double) (t1 - t0), k, n, llama_dsplit_cur_fork() == 1) : -1.0;
+}
+
 // Every card's parts of the last stamped pass in ms (scheduler stamps: dense and expert kernels, waits for uploads and for the other card, idle, link busy, span),
 // for the planner's trace (PPPARTS, llama-moestate-fork.cpp). "" when no pass was stamped since the last call. Reads nothing destructively.
 std::string llama_dsplit_card_parts_fork() {
