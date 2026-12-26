@@ -8456,7 +8456,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const bool by_pass = split_by_pass_on() && memory && !cparams.ctx_other && !cparams.embeddings && !layer_inputs;
     // a call that wants no output is a piece of a prompt, not of an answer: it runs where the KV lies. (The server ends a prompt with such a call and saves the KV
     // behind it: the KV went to the parts, back for the save and to the parts again, three ways for one. Gemma 4 31B, 2.4 GiB a way, 2026-12-25)
-    const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch && (n_outputs_all > 0 || matrix_split_on_fork(this));
+    // The start's timing of the pipeline (g_pipe_probe) is a prompt's pass too: timed on the parts it gave the prompt's lengths another way's times (2026-12-26)
+    const bool on_parts = by_pass && !g_pipe_probe && n_tokens_all <= cparams.n_ubatch && (n_outputs_all > 0 || matrix_split_on_fork(this));
     if (!on_parts && (split_by_pass_on() || matrix_split_on_fork(this))) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
     sched_reserve();
 
