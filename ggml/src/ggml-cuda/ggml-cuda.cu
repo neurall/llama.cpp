@@ -4785,6 +4785,17 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
 #include "rows-copy-fork.h"   // fork: ggml_cuda_rows_pitch / ggml_cuda_rows_copy_ok (tests/test-rows-copy-fork.cpp)
 #include "chunk-ramp-fork.h"   // the first CUDA-graph chunks of a graph are short (ggml_cuda_ramp_first)
 
+// the rows of a gappy view, on its own card, into the compact block at dst
+static void ggml_cuda_rows_gather(cudaStream_t stream, char * dst, const ggml_tensor * src) {
+    const ggml_cuda_rows_plan p = ggml_cuda_rows_plan_of(src);
+    for (int64_t b = 0; b < p.n[1]; b++) {
+        for (int64_t a = 0; a < p.n[0]; a++) {
+            CUDA_CHECK(cudaMemcpy2DAsync(dst + a*p.dst_step[0] + b*p.dst_step[1], p.dst_pitch, (const char *) src->data + a*p.src_step[0] + b*p.src_step[1], p.pitch, p.width, (size_t) p.rows,
+                                         cudaMemcpyDeviceToDevice, stream));
+        }
+    }
+}
+
 static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {
     ggml_backend_buffer_t buf_src = src->view_src ? src->view_src->buffer : src->buffer;
     ggml_backend_buffer_t buf_dst = dst->view_src ? dst->view_src->buffer : dst->buffer;
@@ -4843,13 +4854,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
         const void * sdata = src->data;
         if (rows_copy) {
             rows_tmp.alloc(ggml_nbytes(dst));
-            // K and V views have one plane per KV head (ne[2] > 1): one 2D copy per plane (a row-wise fallback was 2.3 million tiny copies per prompt, nsys, MiMo)
-            const size_t rowb = ggml_row_size(src->type, src->ne[0]);
-            for (int64_t i3 = 0; i3 < src->ne[3]; i3++) {
-                for (int64_t i2 = 0; i2 < src->ne[2]; i2++) {
-                    CUDA_CHECK(cudaMemcpy2DAsync(rows_tmp.get() + i3*dst->nb[3] + i2*dst->nb[2], rowb, (const char *) src->data + i3*src->nb[3] + i2*src->nb[2], ggml_cuda_rows_pitch(src), rowb, (size_t) src->ne[1], cudaMemcpyDeviceToDevice, cuda_ctx_src->stream()));
-                }
-            }
+            ggml_cuda_rows_gather(cuda_ctx_src->stream(), rows_tmp.get(), src);
             sdata = rows_tmp.get();
         }
         if (src_physical == dst_physical) {
@@ -4885,12 +4890,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
     } else {
         // src and dst are on the same backend
         if (rows_copy) {
-            const size_t rowb = ggml_row_size(src->type, src->ne[0]);
-            for (int64_t i3 = 0; i3 < src->ne[3]; i3++) {
-                for (int64_t i2 = 0; i2 < src->ne[2]; i2++) {
-                    CUDA_CHECK(cudaMemcpy2DAsync((char *) dst->data + i3*dst->nb[3] + i2*dst->nb[2], dst->nb[1], (const char *) src->data + i3*src->nb[3] + i2*src->nb[2], ggml_cuda_rows_pitch(src), rowb, (size_t) src->ne[1], cudaMemcpyDeviceToDevice, cuda_ctx_src->stream()));
-                }
-            }
+            ggml_cuda_rows_gather(cuda_ctx_src->stream(), (char *) dst->data, src);
         } else {
             ggml_cuda_dma(cuda_ctx_src->stream(), cuda_ctx_dst->device, dst->data, ggml_nbytes(dst), dst->name, [&] { CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(dst), cudaMemcpyDeviceToDevice, cuda_ctx_src->stream())); });
         }
