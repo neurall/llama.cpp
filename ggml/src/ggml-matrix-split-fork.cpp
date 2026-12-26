@@ -1569,7 +1569,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     {
         ggml_backend_buffer_type_t buft  = ggml_backend_get_default_buffer_type(m.host);
         const size_t               align = ggml_backend_buft_get_alignment(buft);
-        std::vector<ggml_tensor *> want;
+        std::vector<ggml_tensor *> want, views;   // views: results that lie in the memory of another node
         const auto mine = [&](ggml_tensor * t) {   // placed by a cut of this graph before: placed anew
             if (m.hbuf && t->buffer == m.hbuf.get()) {
                 t->buffer = nullptr;
@@ -1598,8 +1598,24 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             if (on_host[i] || (t->flags & GGML_TENSOR_FLAG_OUTPUT) == 0) {
                 continue;
             }
-            GGML_ASSERT(t->view_src == nullptr && "a result that is a view of another tensor");
+            if (ggml_tensor * of = t->view_src) {   // the memory is that of the node it is a view of (the wide state Flash-Next's draft reads: a reshape)
+                GGML_ASSERT(of->op != GGML_OP_NONE && "a result that is a view of a tensor no node makes");
+                if (std::find(want.begin(), want.end(), of) == want.end()) {
+                    mine(of);
+                    GGML_ASSERT(of->buffer == nullptr && "a node of this graph has memory of another run");
+                    want.push_back(of);
+                }
+                t->buffer = nullptr;
+                t->data   = nullptr;
+                views.push_back(t);
+                m.out.push_back(t);
+                continue;
+            }
             mine(t);
+            if (std::find(want.begin(), want.end(), t) != want.end()) {   // a view of it came before it
+                m.out.push_back(t);
+                continue;
+            }
             GGML_ASSERT(t->buffer == nullptr && "a node of this graph has memory of another run");
             want.push_back(t);
             m.out.push_back(t);
@@ -1620,6 +1636,9 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             t->buffer = m.hbuf.get();
             t->data   = at;
             at += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+        }
+        for (ggml_tensor * t : views) {
+            ggml_backend_view_init(t);
         }
         for (ggml_tensor * t : host_all) {
             if (t->view_src != nullptr) {

@@ -43,6 +43,7 @@ struct graph {
     ggml_cgraph *    gf     = nullptr;
     ggml_tensor *    tokens = nullptr;
     ggml_tensor *    hidden = nullptr;
+    ggml_tensor *    wide   = nullptr;    // a result that is a view of a node that is none (Flash-Next's state for its draft: aborted, 2026-12-26)
     ggml_tensor *    logits = nullptr;
     ggml_tensor *    best   = nullptr;    // a sampler's steps behind the logits: they read whole rows of a result cut by vocabulary (aborted: Qwen3.8 27B, 2026-12-25)
     ggml_tensor *    out_ids = nullptr;   // the rows of the hidden state the logits are wanted of; none: of all
@@ -209,6 +210,10 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = f
         x = ggml_add(c, f, x);
     }
     for (int i = 0; i < n_deep; i++) { x = ggml_scale(c, x, 1.0f); }   // a graph as deep as a large model's
+    g.wide = ggml_reshape_3d(c, x, x->ne[0]/2, 2, x->ne[1]);
+    ggml_set_name(g.wide, "wide");
+    ggml_set_output(g.wide);
+    ggml_build_forward_expand(g.gf, g.wide);
     g.hidden = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm_f"));
     ggml_set_name(g.hidden, "hidden");
     ggml_set_output(g.hidden);
@@ -413,14 +418,25 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
             ggml_backend_tensor_set(cut.out_ids,   ids.data(), 0, ggml_nbytes(cut.out_ids));
         }
         if (ggml_backend_graph_compute(cards[0], whole.gf) != GGML_STATUS_SUCCESS) { printf("  the whole graph did not run\n"); fails++; break; }
-        std::vector<float> hid(ggml_nelements(whole.hidden)), log(ggml_nelements(whole.logits));
+        std::vector<float> hid(ggml_nelements(whole.hidden)), wide(ggml_nelements(whole.wide)), log(ggml_nelements(whole.logits));
         ggml_backend_tensor_get(whole.hidden, hid.data(), 0, ggml_nbytes(whole.hidden));
+        ggml_backend_tensor_get(whole.wide, wide.data(), 0, ggml_nbytes(whole.wide));
         ggml_backend_tensor_get(whole.logits, log.data(), 0, ggml_nbytes(whole.logits));
         lend(true);
         const ggml_status ran = ggml_msplit_run(m);
         lend(false);
         if (ran != GGML_STATUS_SUCCESS) { printf("  %s: the cut graph did not run\n", of.c_str()); fails++; break; }
         check("hidden", hid, cut.hidden, of + nth);
+        {   // before the norm: in units of its own size, as the norm behind it takes it
+            std::vector<float> got((const float *) cut.wide->data, (const float *) cut.wide->data + wide.size());
+            double sq = 0.0;
+            for (float v : wide) { sq += (double) v * v; }
+            const float size = (float) std::sqrt(sq / wide.size());
+            for (size_t i = 0; i < wide.size(); i++) { wide[i] /= size; got[i] /= size; }
+            ggml_tensor t = *cut.wide;
+            t.data = got.data();
+            check("wide", wide, &t, of + nth);
+        }
         if (!log.empty()) { check("logits", log, cut.logits, of + nth); }
         if (cut.best != nullptr) {
             int32_t got = -1;
