@@ -110,35 +110,47 @@ struct halves_est { bool halve = false; int pass = 0; double layers_ms = 0, halv
 // The same for any number of cards and any parts (user 2026-12-25: "nowhere in design assume 2 equal 3090", "dont asume 2 gpus either"): card[j][i] us of a layer
 // whole on card j at toks[i], cut[i] with every matrix cut over the cards by the shares the probe ran with. Layers: as many a card as its speed asks for, as the
 // load places them (src/llama-pipe-fork.h, llama_pipe_layers), so every card takes as long for a pass. shortcut: without the limit of a card's memory
-struct cut_in { int n_layer = 0; std::vector<int> toks; std::vector<std::vector<double>> card; std::vector<double> cut; };
-// move_ms >= 0: the prompt on whole layers, only the answer on the cut, and move_ms for the KV's way to the parts and back (src/llama-matrix-split-fork.h); < 0: both on the cut
-// shortcut: beside the cut's parts the whole layers count as equal over the cards, whose memory seldom leaves the faster one more of them
+// placed: the layers each card holds in the start that cuts them for the answer, as its dry run placed them (a card's memory may hold fewer than its speed asks for); empty: by speed
+struct cut_in { int n_layer = 0; std::vector<int> toks; std::vector<std::vector<double>> card; std::vector<double> cut, placed; };
+// move_ms >= 0: the prompt on whole layers, the answer with the layers cut that have a twin on every card (src/llama-matrix-split-fork.h: as many as the slowest card holds, times
+// the cards), the faster cards' other layers whole; move_ms: what all the matrices and the KV would take to their parts and back (cut_move_ms). < 0: both on the cut
 static inline halves_est cut_pick(const cut_in & in, double n_p, double n_g, double move_ms = -1.0) {
     halves_est r;
     const size_t n = in.toks.size(), N = in.card.size();
     if (n < 2 || N < 2 || in.toks[0] != 1 || in.cut.size() != n) { return r; }
-    double layers_p = 0, equal_p = 0, halves_p = 0, one_g = 0;
     for (const auto & c : in.card) { if (c.size() != n || std::any_of(c.begin(), c.end(), [](double v) { return !(v > 0); })) { return r; } }
     if (std::any_of(in.cut.begin(), in.cut.end(), [](double v) { return !(v > 0); })) { return r; }
+    // whole layers, k[j] of them on card j: ms of the prompt in passes of toks[i], us of an answer's token with none and with all twins cut, the share of the layers that have twins
+    struct way { double p = 0, whole = 0, cut = 0, twins = 0; int pass = 0; } fast, own;
+    const auto price = [&](const std::vector<double> & k, size_t i, double passes) {
+        const double least = *std::min_element(k.begin(), k.end());
+        way  w;
+        double top = 0, sum = 0;
+        for (size_t j = 0; j < N; ++j) { const double t = k[j] * in.card[j][i]; top = std::max(top, t); sum += t; w.whole += k[j] * in.card[j][0]; w.cut += (k[j] - least) * in.card[j][0]; }
+        w.p = (passes * top + sum - top) / 1e3; w.cut += N * least * in.cut[0]; w.twins = N * least / in.n_layer; w.pass = in.toks[i];
+        return w;
+    };
+    double both_p = 0;
     for (size_t i = 1; i < n; ++i) {
-        double top = 0, sum = 0, inv = 0;
-        for (const auto & c : in.card) { top = std::max(top, c[i]); sum += c[i]; inv += 1.0 / c[i]; }
-        const double passes = std::max(1.0, n_p / in.toks[i]), each = in.n_layer / inv;   // each: us of a pass on every card with its layers by its speed
-        const double l = each * (passes + N - 1) / 1e3, q = in.n_layer / (double) N * (passes * top + (sum - top)) / 1e3, h = in.n_layer * passes * in.cut[i] / 1e3;
-        if (i == 1 || l < layers_p) {
-            layers_p = l; one_g = 0;
-            for (const auto & c : in.card) { one_g += each / c[i] * c[0]; }   // an answer's token through every card's layers
-            if (move_ms >= 0) { r.pass = in.toks[i]; }
-        }
-        if (i == 1 || q < equal_p) { equal_p = q; }
-        if (move_ms < 0 && (i == 1 || h < halves_p)) { halves_p = h; r.pass = in.toks[i]; }
+        const double passes = std::max(1.0, n_p / in.toks[i]), h = in.n_layer * passes * in.cut[i] / 1e3;
+        double inv = 0;
+        for (const auto & c : in.card) { inv += 1.0 / c[i]; }
+        std::vector<double> k;
+        for (const auto & c : in.card) { k.push_back(in.n_layer / inv / c[i]); }   // by speed: every card takes as long for a pass
+        const way f = price(k, i, passes), o = in.placed.size() == N ? price(in.placed, i, passes) : f;
+        if (i == 1 || f.p < fast.p) { fast = f; }
+        if (i == 1 || o.p < own.p)  { own  = o; }
+        if (move_ms < 0 && (i == 1 || h < both_p)) { both_p = h; r.pass = in.toks[i]; }
     }
-    if (move_ms >= 0) { halves_p = equal_p + move_ms; }
-    r.layers_ms = (n_p > 0 ? layers_p : 0) + n_g * one_g / 1e3;
-    r.halves_ms = (n_p > 0 ? halves_p : 0) + n_g * in.n_layer * in.cut[0] / 1e3;
+    if (move_ms >= 0) { r.pass = own.pass; }
+    r.layers_ms = (n_p > 0 ? fast.p : 0) + n_g * fast.whole / 1e3;
+    r.halves_ms = (n_p > 0 ? move_ms >= 0 ? own.p : both_p : 0) + (move_ms >= 0 ? move_ms * own.twins + n_g * own.cut / 1e3 : n_g * in.n_layer * in.cut[0] / 1e3);
     r.halve     = r.halves_ms < 0.97 * r.layers_ms;
     return r;
 }
+// ms the matrices and the KV (bytes in all) take to their parts for one answer and back: every card gives (N-1)/N of its N-th away and takes as much in, one after the other
+// on its link (gbs: GB/s). 0: the link is not measured
+static inline double cut_move_ms(double bytes, size_t N, double gbs) { return gbs > 0 && N > 0 ? 4.0 * (double) (N - 1) / (double) (N * N) * bytes / (gbs * 1e6) : 0.0; }
 static inline halves_est halves_pick(const halves_in & in, double n_p, double n_g) {
     cut_in c;
     c.n_layer = in.n_layer; c.toks = in.toks; c.card = { in.a, in.b }; c.cut = in.half;
@@ -159,7 +171,8 @@ static inline double cut_card_us(const cut_in & in, size_t j, double n_p, double
 }
 // The memory of a model cut over the cards, from dry runs at two context sizes ctx[0] < ctx[1]: shared[i] is cut by the cards' shares (weights, a draft's, the
 // KV), fixed[i] is whole on every card (the graphs' buffers); room[d]: what card d has free under its target. Any cards, each its own room.
-struct cut_room { std::vector<double> room; uint32_t ctx[2] = { 0, 0 }; double shared[2] = { 0, 0 }, fixed[2] = { 0, 0 }; };
+// card[i][d]: all of it on card d, as the dry run placed it (whole layers per card), model[d]: the model's own weights there
+struct cut_room { std::vector<double> room; uint32_t ctx[2] = { 0, 0 }; double shared[2] = { 0, 0 }, fixed[2] = { 0, 0 }; std::vector<double> card[2], model; };
 static inline double cut_room_at(const double v[2], const uint32_t c[2], double ctx) { return v[0] + (v[1] - v[0]) * (ctx - c[0]) / (double) (c[1] - c[0]); }
 // the largest context the cards hold together (shares by memory when it is tight), at most `trained`; 0: not even the smaller dry run's
 static inline uint32_t cut_room_ctx(const cut_room & r, uint32_t trained) {
@@ -192,15 +205,26 @@ static inline uint32_t cut_start_ctx(double n_req, uint32_t least, uint32_t fit,
 // shortcut: the parts as planned. The loader rounds a card's part of the attention matrices and of the KV to whole head groups (62.5% of them for a planned 60% with
 // four groups), so a card within that step of full misses at the limit: its buffer is then refused without an abort and the context stays. Exact bytes a card need
 // the loader's own split states in the dry run
-static inline uint32_t cut_room_ctx_parts(const cut_room & r, const std::vector<double> & share, uint32_t trained) {
-    if (r.room.empty() || r.room.size() != share.size() || r.ctx[1] <= r.ctx[0]) { return 0; }
-    const double span = (double) (r.ctx[1] - r.ctx[0]), ds = (r.shared[1] - r.shared[0]) / span, df = (r.fixed[1] - r.fixed[0]) / span;   // bytes a token: cut, whole
+static inline uint32_t room_ctx(const cut_room & r, const std::vector<double> & at0, const std::vector<double> & at1, uint32_t trained) {   // at0, at1: bytes a card at ctx[0], ctx[1]
+    if (r.room.empty() || at0.size() != r.room.size() || at1.size() != r.room.size() || r.ctx[1] <= r.ctx[0]) { return 0; }
     double c = (double) trained;
-    for (size_t j = 0; j < share.size(); ++j) {
-        const double left = r.room[j] - share[j] * r.shared[0] - r.fixed[0], slope = share[j] * ds + df;   // free at ctx[0], bytes a token on this card
+    for (size_t j = 0; j < r.room.size(); ++j) {
+        const double left = r.room[j] - at0[j], slope = (at1[j] - at0[j]) / (double) (r.ctx[1] - r.ctx[0]);   // free at ctx[0], bytes a token on this card
         if (slope > 0) { c = std::min(c, r.ctx[0] + left / slope); } else if (left < 0) { return 0; }
     }
     return c > 0 ? (uint32_t) c / 256 * 256 : 0;
+}
+static inline uint32_t cut_room_ctx_parts(const cut_room & r, const std::vector<double> & share, uint32_t trained) {
+    std::vector<double> at[2];
+    for (int i : { 0, 1 }) { for (double v : share) { at[i].push_back(v * r.shared[i] + r.fixed[i]); } }
+    return room_ctx(r, at[0], at[1], trained);
+}
+// The largest context with whole layers per card and the answer's parts in the memory of the whole matrices (src/llama-halves-fork.h): beside: what every card holds on top, the
+// matrices without a twin (the output's part, a place for the first group of columns)
+static inline uint32_t cut_room_ctx_layers(const cut_room & r, double beside, uint32_t trained) {
+    std::vector<double> at[2];
+    for (int i : { 0, 1 }) { for (double v : r.card[i]) { at[i].push_back(v + beside); } }
+    return room_ctx(r, at[0], at[1], trained);
 }
 // the first card whose memory does not hold its part (share above cap); -1: every card holds its own
 static inline int cut_parts_over(const std::vector<double> & share, const std::vector<double> & cap) {

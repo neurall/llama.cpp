@@ -2247,13 +2247,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 const double cells = hparams.is_swa(il) ? std::min((double) hparams.n_swa, longest) : longest;
                 need[il] += hparams.is_recr(il) ? 0.0 : value_b * cells * (hparams.n_embd_k_gqa(il) + hparams.n_embd_v_gqa(il));
             }
-            // the answer's parts of every matrix and of the KV lie beside the whole layers, the same bytes on every card (llama-matrix-split-fork.h)
-            const char * bp = llama_moe_get_opt("split-by-pass");
-            const double beside = bp && atoi(bp) != 0 ? (std::accumulate(need.begin(), need.end(), 0.0) + out_b) / n_devices() : 0.0;
             LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev);   // llama-gpu-probe-fork.cpp
             for (const auto & d : devices) {
                 size_t f, t; ggml_backend_dev_memory(d.dev, &f, &t);
-                free_b.push_back((double) f - beside); rate.push_back(llama_gpu_rate_fork(d.dev));   // measured once a process: a dry run and the load get the same layers
+                free_b.push_back((double) f); rate.push_back(llama_gpu_rate_fork(d.dev));   // measured once a process: a dry run and the load get the same layers
             }
             const std::vector<int> k = llama_pipe_layers(need, out_b, free_b, rate);
             even_on = !k.empty();

@@ -621,8 +621,15 @@ int main() {
             // Qwen3.8 27B with the second card at 100 W (row 56980, 2026-12-26: 47 and 18 layers, 13746 prompt tokens in 7.7 s, 34.3 o/s; 33 and 31 layers: 12.7 s, 29.7 o/s)
             const cut_in nq = { 64, { 1, 384 }, { { 337, 4270 }, { 730, 11760 } }, { 420, 9999.0 } };
             const halves_est ne = cut_pick(nq, 13746, 1024), nb = cut_pick(nq, 13746, 1024, 300.0);
-            check("cut: a card 2.75 times slower: whole layers by speed within 7 % of the measured 37.6 s; the answer's cut beside equal layers pays the slower prompt",
-                  fabs(ne.layers_ms / 37600 - 1) < 0.07 && nb.halves_ms > 1024 * 64 * 0.42 + 12000 && nb.halves_ms < 1024 * 64 * 0.42 + 14500);
+            check("cut: a card 2.75 times slower: whole layers by speed within 7 % of the measured 37.6 s", fabs(ne.layers_ms / 37600 - 1) < 0.07);
+            // 47 and 17 layers: 17 on each card have a twin and are cut, 30 stay whole on the fast card. The prompt keeps its layers by speed
+            check("cut: ... the answer cuts the slow card's layers and as many of the fast one's, the others stay whole: 24.4 ms a token instead of 28.3, the prompt as fast as before",
+                  fabs(nb.halves_ms - (ne.layers_ms - 1024 * (28.27 - 24.40) + 300.0 * 0.533)) < 20 && nb.halve);
+            cut_in np = nq;   // the same start with a memory that holds only 32 layers of the fast card's 47
+            np.placed = { 32, 32 };
+            const halves_est nm = cut_pick(np, 13746, 1024, 300.0);
+            check("cut: layers placed evenly for their memory: all of them cut (26.9 ms a token), the prompt waits for the slow card", fabs(nm.halves_ms - (13746.0 / 384 * 32 * 11.76 + 32 * 4.27 +
+                  1024 * 64 * 0.42 + 300.0)) < 1 && nm.layers_ms == ne.layers_ms);
             // the prompt on whole layers, the answer cut (Gemma 4 31B, rows 56789-56807, 2026-12-25: 30.1 s, KV moves 0.3 s): never slower than whole layers by more than the moves
             const cut_in gc = { 60, { 1, 512 }, { { 489.5, 494800 / 1000.0 * 15.0 }, { 489.5, 494800 / 1000.0 * 15.0 } }, { 1e6 / 48.8 / 60, 9999.0 } };
             const halves_est gl = cut_pick(gc, 15795, 1024, 300.0), gz = cut_pick(gc, 100000, 1, 300.0);
@@ -669,6 +676,22 @@ int main() {
             const uint32_t g55 = cut_room_ctx_parts(lg, { 0.5, 0.5 }, 262144), g64 = cut_room_ctx_parts(lg, { 0.6, 0.4 }, 262144), g71 = cut_room_ctx_parts(lg, { 0.75, 0.25 }, 262144);
             check("cut growth: equal parts reach the model's maximum, 60/40 stops where card 0 is full (about 196k tokens), 75/25 sooner (about 108k)",
                   g55 == 262144 && g64 > 190000 && g64 < 200000 && g64 % 256 == 0 && g71 > 104000 && g71 < 112000 && g71 < g64);
+            // whole layers per card with the answer's parts in their memory: the same start, 30 layers on each card, the output's 0.9 GiB on the second. Until 2026-12-26 the parts lay
+            // beside the layers: everything twice
+            for (int i : { 0, 1 }) { lg.card[i] = { 9.8 * G + 0.7 * G + i * (32768 - 8192) * kv / 2, 10.7 * G + 0.7 * G + i * (32768 - 8192) * kv / 2 }; }
+            const uint32_t g_cut = cut_room_ctx_layers(lg, (0.9 + 0.284) * G / 2, 262144);
+            cut_room twice = lg;
+            twice.shared[0] *= 2; twice.shared[1] *= 2;
+            check("cut in place: the answer is cut up to about 258k tokens, whole layers take the model's 262144; with the parts beside the layers both stopped below 40k", g_cut > 250000 && g_cut < 262144 &&
+                  cut_room_ctx_layers(lg, 0.0, 262144) == 262144 && cut_room_ctx_parts(twice, { 0.5, 0.5 }, 262144) < 40000);
+            printf("cut in place: %u tokens; beside: %u\n", g_cut, cut_room_ctx_parts(twice, { 0.5, 0.5 }, 262144));
+            lg.room = { 22.25 * G, 16.0 * G };
+            const uint32_t in_place = cut_room_ctx_layers(lg, 0.6 * G, 262144), alone = cut_room_ctx_layers(lg, 0.0, 262144);
+            check("cut in place: a smaller second card stops the growth, a little later without the parts", in_place > 8192 && in_place < alone && alone < 262144);
+            lg.room = { 22.25 * G, 11.0 * G };
+            check("cut in place: a card that does not hold its layers at any context: 0; no dry run: 0", cut_room_ctx_layers(lg, 0.0, 262144) == 0 && cut_room_ctx_layers(rm, 0.0, 262144) == 0);
+            check("cut in place: the matrices of Gemma 4 31B and 2.4 GB of KV to their parts and back over two links of 26 GB/s: 0.8 s; no measured link: 0",
+                  fabs(cut_move_ms(18.3e9 + 2.4e9, 2, 26.0) - 796.2) < 0.1 && cut_move_ms(1e9, 2, 0.0) == 0.0 && cut_move_ms(9e9, 3, 10.0) < cut_move_ms(9e9, 2, 10.0));
             lg.room = { 22.25 * G, 4.0 * G };
             check("cut growth: a card that does not hold its part at any context: 0; parts for other cards than the rooms: 0", cut_room_ctx_parts(lg, { 0.5, 0.5 }, 262144) == 0 &&
                   cut_room_ctx_parts(lg, { 1.0 }, 262144) == 0);

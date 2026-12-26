@@ -2881,8 +2881,8 @@ LLAMA_API bool llama_gpu_probe_cut_fork(const ggml_backend_dev_t * devs, int n_d
                                         int n, double * us);
 static bool g_halves_on_fork = false;   // this start cuts every matrix over the cards by its own pick (common_dense_halves)
 
-// The memory of the cards with every matrix cut over them (-sm tensor), from dry runs at two context sizes as in common_auto_ctx: what is cut by the cards' parts (the
-// weights, a draft's, the KV) and what each card has whole (the graphs' buffers). params: the split mode, the cards and the pass are set.
+// The memory of the cards from dry runs at two context sizes as in common_auto_ctx: what is cut by the cards' parts when every matrix is (the weights, a draft's, the KV), what
+// each card has whole (the graphs' buffers), and with whole layers per card (a layer split) what each holds. params: the split mode, the cards and the pass are set.
 // false: a dry run failed
 static bool common_cut_room(common_params & params, cut_room & r, uint32_t & trained) {
     r = cut_room();
@@ -2892,8 +2892,11 @@ static bool common_cut_room(common_params & params, cut_room & r, uint32_t & tra
     const bool draft = params.speculative.has_dft();
     const bool mtp   = std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
     common_params pd = common_base_params_to_speculative(params);
+    const auto cards_end = std::find(params.devices.begin(), params.devices.end(), nullptr);
     try {
         for (int i : { 0, 1 }) {
+            r.card[i].assign(cards_end - params.devices.begin(), 0.0);
+            if (i == 0) { r.model = r.card[0]; }
             for (int k = 0; k < (draft || mtp ? 2 : 1); ++k) {
                 common_params & p = k ? pd : params;
                 auto mp = common_model_params_to_llama(p);
@@ -2924,8 +2927,11 @@ static bool common_cut_room(common_params & params, cut_room & r, uint32_t & tra
                     dmd = measure();
                 }
                 for (size_t d = 0; d < devs.size() && d < dmd.size(); ++d) {   // weights and KV are cut by the cards' shares, the graphs' buffers are whole on each
-                    r.shared[i] += (k && !draft ? 0.0 : (double) dmd[d].model) + (double) dmd[d].context;
+                    const double held = (k && !draft ? 0.0 : (double) dmd[d].model) + (double) dmd[d].context;
+                    r.shared[i] += held;
                     r.fixed[i]  += (double) dmd[d].compute;
+                    const size_t c = std::find(params.devices.begin(), cards_end, devs[d]) - params.devices.begin();
+                    if (c < r.card[i].size()) { r.card[i][c] += held + (double) dmd[d].compute; if (!k && i == 0) { r.model[c] = (double) dmd[d].model; } }
                 }
                 if (!k) { trained = nctx; }
             }
@@ -2998,7 +3004,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const auto off = [&](const std::string & why) { params = before; decide_fork("dense_halves", "off", why); return false; };
     halves_est e;
     std::string why;
-    uint32_t ctx = 0, trained = 0;
+    uint32_t ctx = 0, trained = 0, most = 0;
     cut_room rm;
     const bool grow = !params.fork_off && (!llama_moe_get_opt("ctx-grow") || atoi(llama_moe_get_opt("ctx-grow")) != 0);   // the server's rule (ctx_grow_steps)
     std::vector<ggml_backend_dev_t> devs;
@@ -3024,14 +3030,16 @@ static bool common_dense_halves(common_params & params, const std::string & arch
                 cap.empty() ? "" : "; shares their memory holds: ", list(cap, "%.2f").c_str());
         if (!e.halve && !given) { return off(why); }
         params = before;
-        params.split_mode = LLAMA_SPLIT_MODE_TENSOR;
         params.devices.assign(devs.begin(), devs.end());
         params.devices.push_back(nullptr);
-        if (*std::max_element(sh.begin(), sh.end()) - *std::min_element(sh.begin(), sh.end()) > 1e-9) {   // equal parts stay the loader's own halves
-            for (size_t j = 0; j < sh.size(); ++j) { params.tensor_split[j] = (float) sh[j]; }
+        if (!by_pass) {
+            params.split_mode = LLAMA_SPLIT_MODE_TENSOR;
+            if (*std::max_element(sh.begin(), sh.end()) - *std::min_element(sh.begin(), sh.end()) > 1e-9) {   // equal parts stay the loader's own halves
+                for (size_t j = 0; j < sh.size(); ++j) { params.tensor_split[j] = (float) sh[j]; }
+            }
+            if (!params.ubatch_user && e.pass > 0) { params.n_ubatch = e.pass; }
+            if (const char * p = llama_moe_get_opt("halves-pass")) { params.n_ubatch = std::max(32, atoi(p)); }   // tests
         }
-        if (!params.ubatch_user && e.pass > 0) { params.n_ubatch = e.pass; }
-        if (const char * p = llama_moe_get_opt("halves-pass")) { params.n_ubatch = std::max(32, atoi(p)); }   // tests
         params.n_batch = std::max(params.n_batch, params.n_ubatch);
         // the pass planner cuts a prompt call into its passes (llama_context::decode): the server hands it the whole prompt, not calls of one pass each.
         // shortcut: a prompt over 64k tokens takes two calls, as in the pool's modes. --moe pass-planner=0: calls of one pass, as before
@@ -3040,16 +3048,30 @@ static bool common_dense_halves(common_params & params, const std::string & arch
             llama_moe_set_opt("ctx-grow-batch", "1");   // the context starts small and grows before a request: a call is not held to the start context
         }
         if (!common_cut_room(params, rm, trained)) { return off("a dry run failed: whole layers per card; " + why); }
+        uint32_t c = 0;   // the longest context the cut takes
+        double weights = 0.0, per_token = 0.0;
         if (by_pass) {
-            const double link = llama_moe_link_gbs_fork(devs[0]), kv = (rm.shared[1] - rm.shared[0]) / (double) (rm.ctx[1] - rm.ctx[0]) * (n_p + n_g);
-            const halves_est m = cut_pick(in, n_p, n_g, link > 0 ? 2.0 * kv / (link * 1e6) : 0.0);
-            if (!m.halve && !given) { return off(string_format("with the KV's two moves (%.0f MiB each) %.2f s; ", kv / 1048576.0, m.halves_ms / 1e3) + why); }
-            // shortcut: the parts counted as large as the whole layers they lie beside; rows of a whole matrix are not stored twice, so a model near the limit keeps the layers
-            rm.shared[0] *= 2; rm.shared[1] *= 2;
+            // Whole layers per card and the answer's parts in their memory: the twins on the cards change places (src/llama-halves-fork.h). Beside the layers lie only the other cards'
+            // rows of the output matrix and a place for one group of columns, at most a layer's part
+            const auto bytes_of = [&](bool (*match)(const char *)) { return (double) common_model_tensor_bytes(params.model.path, match); };
+            double out = bytes_of([](const char * name) { return strcmp(name, "output.weight") == 0; });
+            if (out == 0.0) { out = bytes_of([](const char * name) { return strcmp(name, "token_embd.weight") == 0; }); }   // tied
+            per_token = (rm.shared[1] - rm.shared[0]) / (double) (rm.ctx[1] - rm.ctx[0]);
+            weights   = rm.shared[0] - per_token * rm.ctx[0];
+            c         = cut_room_ctx_layers(rm, (out + (double) bytes / n_layer) / N, trained);
+            most      = cut_room_ctx_layers(rm, 0.0, trained);
+            in.placed = rm.model;   // the layers of each card, by their bytes: the output matrix lies on the last one and is none
+            in.placed.back() = std::max(0.0, in.placed.back() - out);
+            const double layers_b = std::accumulate(in.placed.begin(), in.placed.end(), 0.0);
+            for (double & v : in.placed) { v *= n_layer / std::max(1.0, layers_b); }
+            LOG_INF("%s: whole layers per card, the twins cut for the answer: %.1f GiB of weights, layers %s, %.1f and %.1f KiB of KV and graphs a token on the first two cards: %u tokens fit, "
+                    "%u without the cut (the model's maximum %u)\n", __func__, weights / 1073741824.0, list(in.placed, "%.1f").c_str(),
+                    (rm.card[1][0] - rm.card[0][0]) / (rm.ctx[1] - rm.ctx[0]) / 1024.0, (rm.card[1][1] - rm.card[0][1]) / (rm.ctx[1] - rm.ctx[0]) / 1024.0, c, most, trained);
+        } else {
+            c = cut_room_ctx(rm, trained);
+            LOG_INF("%s: cut over %zu cards: %.1f GiB cut by the parts and %.1f GiB on each card at %u tokens of context, %.1f GiB free in all: %u tokens fit (the model's maximum %u)\n",
+                    __func__, devs.size(), rm.shared[0] / 1073741824.0, rm.fixed[0] / 1073741824.0, rm.ctx[0], std::accumulate(rm.room.begin(), rm.room.end(), 0.0) / 1073741824.0, c, trained);
         }
-        const uint32_t c = cut_room_ctx(rm, trained);
-        LOG_INF("%s: cut over %zu cards: %.1f GiB cut by the parts and %.1f GiB on each card at %u tokens of context, %.1f GiB free in all: %u tokens fit (the model's maximum %u)\n",
-                __func__, devs.size(), rm.shared[0] / 1073741824.0, rm.fixed[0] / 1073741824.0, rm.ctx[0], std::accumulate(rm.room.begin(), rm.room.end(), 0.0) / 1073741824.0, c, trained);
         if (c == 0 || c < (uint32_t) std::max(0, before.n_ctx)) {
             return off(string_format("%u tokens of context fit with the matrices cut, %d wanted: whole layers per card", c, before.n_ctx) + "; " + why);
         }
@@ -3057,11 +3079,20 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         // for a length nobody asked for and the parts are checked against the memory the request in hand needs (cut_start_ctx)
         const uint32_t start = cut_start_ctx(moe_auto_est_prompt(params) + moe_auto_est_gen(params), (uint32_t) std::max(0, params.fit_params_min_ctx), c, grow);
         ctx = before.n_ctx > 0 ? (uint32_t) before.n_ctx : params.ctx_cap > 0 ? std::min(start, params.ctx_cap) : start;
+        if (by_pass) {
+            // the KV goes to the parts and back once a request, the weights too unless the cards hold their parts beside them at this context
+            const bool   beside = cut_room_ctx_layers(rm, (weights + per_token * ctx) / N, trained) >= ctx;
+            const double moved  = per_token * (n_p + n_g) + (beside ? 0.0 : weights), ms = cut_move_ms(moved, N, llama_moe_link_gbs_fork(devs[0]));
+            e = cut_pick(in, n_p, n_g, ms);
+            why = string_format("with the layers as placed (%s) and %.1f GiB that go to their parts and back (%.2f s for all of it) the cut takes %.2f s; ", list(in.placed, "%.1f").c_str(), moved / 1073741824.0, ms / 1e3, e.halves_ms / 1e3) + why;
+            if (!e.halve && !given) { return off(why); }
+            break;
+        }
         // what each card's memory holds at this context, for the cards in the cut
         const std::vector<double> held = cut_room_caps(rm, ctx);
         cap.assign(N, 0.0);
         for (size_t j = 0, k = 0; j < N; ++j) { if (share[j] > 0.0) { cap[j] = k < held.size() ? held[k] : 0.0; ++k; } }
-        if (forced || by_pass) {   // given parts are not moved: a card that does not hold its own keeps the layers (it ran out of memory in the load until 2026-12-25)
+        if (forced) {   // given parts are not moved: a card that does not hold its own keeps the layers (it ran out of memory in the load until 2026-12-25)
             if (const int j = cut_parts_over(share, cap); j >= 0) {
                 return off(string_format("card %d holds %.2f of the model at %u tokens of context, its given part is %.2f: whole layers per card", j, cap[j], ctx, share[j]) + "; " + why);
             }
@@ -3079,19 +3110,13 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         share = next;
     }
     params.n_ctx      = (int32_t) ctx;
-    // where the growth stops: the context the cards hold with these parts (the server's cap, as -ccap); a context given by hand does not grow
-    const uint32_t most = std::max(ctx, cut_room_ctx_parts(rm, sh, trained));
+    // where the growth stops: the context the cards hold with these parts (the server's cap, as -ccap); a context given by hand does not grow. Whole layers per card take a longer one
+    // than their parts at the same time: from there on the answer runs on whole layers too (matrix_split_fork looks at the memory left)
+    most = std::max(ctx, by_pass ? most : cut_room_ctx_parts(rm, sh, trained));
     if (grow && before.n_ctx <= 0) { params.ctx_cap = params.ctx_cap > 0 ? std::min(params.ctx_cap, most) : most; }
-    if (params.ctx_cap > 0) { llama_moe_set_opt("place-cells", std::to_string(params.ctx_cap).c_str()); }   // the KV the layers' placement keeps room for (llama-model.cpp)
     params.fit_params = false;   // nothing left to fit: the cards hold it all, each its part
-    // --moe split-by-pass=1: a prompt goes through whole layers, card after card and several passes at once, the answer runs on every matrix's parts (llama-matrix-split-fork.h):
-    // the layers lie whole on their cards and the parts beside them.
-    if (by_pass) {
-        if (!bp) { llama_moe_set_opt("split-by-pass", "1"); }   // the context reads it
-        params.split_mode = LLAMA_SPLIT_MODE_LAYER;
-        params.n_ubatch   = before.n_ubatch;
-        std::fill(std::begin(params.tensor_split), std::end(params.tensor_split), 0.0f);
-    }
+    // --moe split-by-pass=1: a prompt goes through whole layers, card after card and several passes at once, the answer runs on every matrix's parts (llama-matrix-split-fork.h)
+    if (by_pass && !bp) { llama_moe_set_opt("split-by-pass", "1"); }   // the context reads it
     g_halves_on_fork  = true;
     decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s%s, context %d%s, passes of %d", devs.size(), list(sh, "%.3f").c_str(), forced ? " (given by matrix-shares, not picked)" : by_pass ? " for the answer, the prompt on whole layers" : "", params.n_ctx,
             grow && before.n_ctx <= 0 ? string_format(" growing with the requests up to %u", params.ctx_cap).c_str() : " fixed", params.n_ubatch), why);
