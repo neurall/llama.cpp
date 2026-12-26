@@ -369,8 +369,7 @@ bool llama_gpu_layer_curve_fork(const std::vector<ggml_backend_dev_t> & devs, gg
 }
 
 // us of n_mat products on dev at each pass length (llama_pipe_curve_by_matrices): every shape timed alone, times how often a pass runs it. us ends early where four lengths
-// in a row cost the same a token within 2 %, the step between odd and even multiples that stays at every length (Qwen3.8 27B: from 1152 tokens on; timing all 32 lengths to 4096
-// took 6.3 s of the start). false: a product could not run
+// in a row cost the same a token within 1 %, less than the repeats differ: longer ones fill the card alike. false: a product could not run
 bool llama_gpu_matrices_us_fork(ggml_backend_dev_t dev, const llama_mat_shape_fork * m, int n_mat, const std::vector<int> & toks, std::vector<double> & us) {
     us.clear();
     dev_ctx w(ggml_tensor_overhead() * n_mat);
@@ -405,7 +404,7 @@ bool llama_gpu_matrices_us_fork(ggml_backend_dev_t dev, const llama_mat_shape_fo
         if (i >= 3) {
             double lo = us[i] / toks[i], hi = lo;
             for (size_t k = i - 3; k < i; ++k) { lo = std::min(lo, us[k] / toks[k]); hi = std::max(hi, us[k] / toks[k]); }
-            if (hi <= 1.02 * lo) { break; }
+            if (hi <= 1.01 * lo) { break; }
         }
     }
     ggml_backend_free(be);
