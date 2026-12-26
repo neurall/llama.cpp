@@ -37,6 +37,13 @@ int main() {
     // both files empty / one side empty
     CHECK(moe_state_merge({}, {}).empty());
     CHECK(moe_state_merge(hw, {}).size() == 3);   // no heat file yet: the heat the hardware file still holds is read
+
+    // speeds a start measures itself are not read back from an earlier start; how the model is used, memory needs and crash guards are
+    for (const char * x : { "dsf.dense.CUDA0.k1", "dsf.rls.one", "dsplit_calib4", "dsplit_arm4_b12", "pp.rls.x", "batch.cost2", "link.0000_41_00_0", "place.g2.b03d4f2b.v3.link.0000_41_00_0", "place.g2.b03d4f2b.v3.tune.up",
+                            "ssd_max_gbs.32", "rd_qd.nvme0", "threads_walk", "place.g1.x.v3.threads_walk", "kernel_pick.a", "cs.cap_err.1", "h2d_gbs.0." }) { CHECK(moe_state_is_speed_key(x)); }
+    for (const char * x : { "hot.3", "dhot.1", "phot.1", "dhead.0", "run.hit_pct", "run.upload_step", "vram_need.", "place.g2.b03d4f2b.v3.vram_need.0", "geom", "sparse.overlap", "rampool3.kept.ram0", "kvkeep.b1.f2", "" }) {
+        CHECK(!moe_state_is_speed_key(x));
+    }
     printf("test-moestate-route-fork: ok\n");
     return 0;
 }

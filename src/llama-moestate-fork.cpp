@@ -233,8 +233,17 @@ bool moe_state_enabled() {
     return !state_path().empty();
 }
 
+// the speeds this process measured and stored (section, key); under g_mtx
+static std::set<std::pair<std::string, std::string>> g_speeds_here;
+// a stored speed of an earlier start is not read (moe_state_is_speed_key). --moe state-speeds=1: it is, as before
+static bool stored_speed_off(const std::string & section, const std::string & key) {
+    static const bool old = [] { const char * e = llama_moe_get_opt("state-speeds"); return e && atoi(e) != 0; }();
+    return !old && moe_state_is_speed_key(key) && !g_speeds_here.count({ section, key });
+}
+
 bool moe_state_get(const std::string & section, const std::string & key, std::string & value) {
     std::lock_guard<std::mutex> lk(g_mtx);
+    if (stored_speed_off(section, key)) { return false; }
     const std::string path = moe_state_is_heat_key(key) ? heat_path() : state_path();
     if (path.empty() || section.empty()) {
         return false;
@@ -296,6 +305,7 @@ bool moe_state_section_kv(const std::string & section, std::vector<std::pair<std
             ok = true;
         }
     }
+    kv.erase(std::remove_if(kv.begin(), kv.end(), [&](const std::pair<std::string, std::string> & p) { return stored_speed_off(section, p.first); }), kv.end());
     return ok;
 }
 
@@ -316,6 +326,7 @@ bool moe_state_set(const std::string & section, const std::vector<std::pair<std:
     if (sp.empty() || section.empty() || g_suppress) {
         return false;
     }
+    for (const auto & p : kv) { if (moe_state_is_speed_key(p.first)) { g_speeds_here.insert({ section, p.first }); } }
     if (hp.empty() || hp == sp) {
         return set_at(sp, section, kv);
     }
