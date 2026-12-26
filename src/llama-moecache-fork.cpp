@@ -14590,9 +14590,25 @@ static void lm_read_ahead(int il_lo) {
 }
 // a layer-major call ended: the next decode step drops the walk's prompt-only residue (lm_drop_cold) and refills by decode score
 static std::atomic<bool> g_lm_ended{false};
+// The RAM pool follows the walk (--moe rp-layer-walk=0: off, its blocks go by the answers' rules as before): it is told the layer in work and whether the call's last chunk
+// of tokens runs, so a slice a later chunk uploads again keeps its RAM block, and only finished layers' blocks go (ggml_rampool_walk_fork, rp_walk_victim)
+GGML_FORK_API void ggml_rampool_walk_fork(int lo, int hi, bool last, int (*layer_of)(const void * key, void * ud));   // ggml-rampool-fork.cpp, no header edit
+static bool rp_layer_walk_on() { const char * v = moe_opt("rp-layer-walk"); return !v || atoi(v) != 0; }
+static int rp_layer_of(const void * key, void * ud) {
+    const moe_cache * mc = (const moe_cache *) ud;
+    const auto it = mc->by_src.find((const ggml_tensor *) key);
+    return it == mc->by_src.end() ? -1 : mc->layers[it->second.first].pub.il;
+}
+void llama_moe_cache_lm_chunk_fork(bool last) {
+    if (!g_cache || !g_cache->rp_on) { return; }
+    const bool on = rp_layer_walk_on();
+    ggml_rampool_walk_fork(on ? g_lm_lo.load() : -1, on ? g_lm_hi.load() : -1, last, rp_layer_of);
+}
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi) {
     if (il_hi < 0 && g_lm_hi.load() > 0) { g_lm_ended.store(true); }
     g_lm_lo.store(il_lo); g_lm_hi.store(il_hi);
+    if (il_lo >= 0 && g_cache && g_cache->rp_on && rp_layer_walk_on()) { ggml_rampool_async_reap_fork(true); }   // the caller synchronized the cards: the finished layer's uploads let go of their blocks
+    llama_moe_cache_lm_chunk_fork(false);
     if (il_hi == il_lo + 1) { lm_read_ahead(il_lo); }
 }
 bool llama_moe_cache_lm_split_hold_fork() { return g_lm_split_hold.load(std::memory_order_relaxed); }   // the walk holds one entry per card (expert split)

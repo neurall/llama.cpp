@@ -98,12 +98,15 @@ struct rp_tensor {
     int64_t      n    = 0;
     int          cls  = 0;
     int32_t      idx  = 0;
+    int32_t      il   = -1;             // its layer in the walk that runs (ggml_rampool_walk_fork), -1: none
+    bool         walked = false;        // the walk finished its layer: its blocks are in their class's walk list
     std::vector<rp_rec> rec;
     uint64_t     rd_b = 0;              // bytes read from the file on demand since ggml_rampool_key_read_fork last reset it (under the pool's lock)
     std::unique_ptr<std::atomic<const char *>[]> ptr;   // the table the readers use without the lock (see ggml_rampool_table_fork)
 };
 
 struct rp_owner { int32_t t = -1, e = -1; };
+struct rp_walk_el { bool fresh; double h; int32_t t, e; bool operator<(const rp_walk_el & o) const { return fresh != o.fresh ? o.fresh : h < o.h; } };   // greatest: goes first
 constexpr int32_t RP_HEAP = -2;   // owner.t of a block the pool heap took (rp_heap_take): never free, never evicted
 
 struct rp_class {
@@ -120,6 +123,7 @@ struct rp_class {
     uint64_t lent   = 0;                // bytes prompt passes borrowed from this class (ggml_rampool_lend_fork) a repay has not given back: where a repay goes first
     std::deque<uint32_t> prob;          // probation blocks, oldest first: a declined newcomer takes the oldest one nobody reads
     std::vector<uint8_t> left;          // block -> 1 once an element left it (evicted): the blocks still 0 and owned hold what came in first and never left (ggml_rampool_map_fork)
+    std::vector<rp_walk_el> walk;       // a heap: the slices of the layers the walk finished, the first to go on top (elements, not blocks: a shrink moves blocks)
     std::vector<int64_t> t_in;          // block -> when its element came (rp_now_us): the live map's churn split (ggml_rampool_live_fork); grown on first use
     char * at(uint32_t s) const { return chunks[s / per_chunk] + (size_t) (s % per_chunk) * size; }
 };
@@ -174,6 +178,9 @@ struct rp_pool {
     std::atomic<uint64_t> wait_total_us{0};   // st_wait_us without the per-request reset (ggml_rampool_wait_us_fork)
     std::atomic<uint64_t> rd_kept_b{0}, rd_hit_b{0}, rd_cold_b{0}, rd_ppmiss_b{0};   // bytes served since open, never reset (ggml_rampool_live_fork): hits on kept blocks, all hits, file reads, prompt-pass misses left to the SSD path
     bool (*admit)(const void * key, int64_t e, double victim, void * ud) = nullptr;   // ggml_rampool_admit_fork: may element e evict a block expected back at `victim`
+    int     walk_lo = -1, walk_hi = -1;   // a layer-by-layer prompt runs these layers now (ggml_rampool_walk_fork), -1: none
+    bool    walk_last = false;            // the layer's last chunk of tokens
+    int64_t walk_t0 = 0;                  // when the walk began: a block filled since is fresh (rp_walk_victim)
     std::atomic<uint64_t> st_admitted{0}, st_declined{0};
     std::atomic<uint64_t> st_ahead{0}, st_ahead_used{0};   // reads ahead started; of those, asked for before their block left
     uint64_t pool_bytes = 0;
@@ -358,6 +365,23 @@ static thread_local bool t_take_ahead = false;
 static std::atomic<bool> g_ahead_nores{false};   // set by the engine: decode only (ggml_rampool_ahead_nores_fork), a prompt's reads ahead keep the old rule
 static bool rp_ahead_nores() { return g_ahead_nores.load(std::memory_order_relaxed); }
 static std::atomic<bool> g_ahead_qcap{false};   // --moe rp-ahead-q=1 (ggml_rampool_ahead_qcap_fork): decode's reads-ahead queue capped at 2 ledger windows
+// the block a missing slice of tensor nt takes during a walk (rp_walk_victim), -1: none. The slice stays the owner: the caller drops it. The lock is held.
+static int32_t rp_walk_pick(rp_pool * p, rp_class & c, const rp_tensor & nt) {
+    std::vector<rp_walk_el> busy;   // an upload still reads it: back into the list
+    int32_t s = -1;
+    while (!c.walk.empty() && s < 0) {
+        const rp_walk_el x = c.walk.front();
+        const rp_tensor & t = *p->tensors[x.t];
+        const rp_rec & r = t.rec[x.e];
+        const bool in = r.state == RP_IN && r.slot >= 0;
+        if (in && rp_walk_victim(p->walk_lo, p->walk_hi, p->walk_last, nt.il, t_take_ahead, t.il, x.fresh) == 0) { break; }   // the newcomer takes none
+        if (in && rp_evictable(p, r)) { s = r.slot; break; }
+        std::pop_heap(c.walk.begin(), c.walk.end()); c.walk.pop_back();
+        if (in) { busy.push_back(x); }   // else it left since (a lend, a card's take)
+    }
+    for (const auto & x : busy) { c.walk.push_back(x); std::push_heap(c.walk.begin(), c.walk.end()); }
+    return s;
+}
 int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_tensor & nt, int64_t ne, bool & prob) {
     prob = false;
     t_take_kind = 3;
@@ -383,6 +407,16 @@ int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_
             return (int32_t) s;
         }
         return -1;
+    }
+    if (p->walk_lo >= 0) {   // a layer-by-layer prompt: only blocks of layers it has finished; the layers to come keep theirs
+        const int32_t s = rp_walk_pick(p, c, nt);
+        const bool cur = nt.il >= p->walk_lo && nt.il < p->walk_hi;   // another layer's read ahead still passes the admission
+        if (s >= 0 && (cur || force || cpu || p->admit == nullptr || p->admit(nt.key, ne, p->heat(p->tensors[c.owner[s].t]->key, c.owner[s].e, p->ud), p->ud))) {
+            rp_drop_owner(p, c, (uint32_t) s);
+            t_take_kind = 1;
+            return s;
+        }
+        if (!force && !cpu) { return -1; }   // straight to the card. A CPU kernel's demand and a card's give-back must have a block: the rule below
     }
     const uint32_t n = (uint32_t) c.owner.size();
     if (n == 0) { return -1; }
@@ -458,7 +492,9 @@ void rp_promote(rp_rec & r, uint32_t last_graph, uint32_t g) {
 // element e leaves for a block and a reader. The caller holds the lock. false: no block (refused). force: a block is taken from the fill's set even with eviction
 // off (a CPU kernel's demand: the only other source is the mapping, ggml_rampool_demand_fork)
 bool rp_start(rp_pool * p, rp_tensor & t, int64_t e, bool force = false, bool cpu = false, bool ahead = false) {
-    if (!force && p->heat(t.key, e, p->ud) == HUGE_VAL) { return false; }   // a card holds it (the fill): a RAM copy pays nothing
+    // a card holds it (the fill): a RAM copy pays nothing. Not for an upload of the walk's running layer: its block is named before the copy, and the next chunk uploads it again
+    const bool walk_up = !ahead && p->walk_lo >= 0 && t.il >= p->walk_lo && t.il < p->walk_hi;
+    if (!force && !walk_up && p->heat(t.key, e, p->ud) == HUGE_VAL) { return false; }
     rp_class & c = p->cls[t.cls];
     rp_rec & r = t.rec[e];
     bool prob = false;
@@ -1030,6 +1066,35 @@ void ggml_rampool_evict_fork(bool on) {
 // declared where they are used (llama-moecache-fork.cpp): no header edit
 GGML_API void ggml_rampool_admit_fork(bool (*admit)(const void * key, int64_t e, double victim, void * ud)) {
     if (g_rp) { std::lock_guard<std::mutex> lk(g_rp->mu); g_rp->admit = admit; }
+}
+// A layer-by-layer prompt (the walk) runs the layers [lo, hi) from now on, last: its last chunk of tokens; lo < 0: no walk. layer_of: a tensor's layer (-1: none), asked
+// once a walk. The caller has synchronized the graphs before a new lo and reaped their uploads' holds. The finished layers' blocks may go then whatever their stamp says:
+// the graph counter does not move inside a walk (the call is one step), so a layer's blocks stayed stamped to the call's end, after about 60 % of the layers no block
+// was evictable, and every later layer was read from the drive in full by each of its chunks (Kimi K3.1 2026-12-26: layers 59-91 at 3.0 x their bytes, 817 GiB a prompt)
+GGML_API void ggml_rampool_walk_fork(int lo, int hi, bool last, int (*layer_of)(const void * key, void * ud)) {
+    rp_pool * p = g_rp;
+    if (p == nullptr) { return; }
+    std::lock_guard<std::mutex> lk(p->mu);
+    if (lo < 0 || p->walk_lo < 0 || lo < p->walk_lo) {   // it ends, begins, or a looped model starts its layers again
+        for (auto & c : p->cls) { c.walk.clear(); }
+        for (auto & t : p->tensors) { t->il = lo < 0 ? -1 : layer_of(t->key, p->ud); t->walked = false; }
+        p->walk_t0 = rp_now_us();
+    }
+    p->walk_lo = lo; p->walk_hi = hi; p->walk_last = last;
+    for (auto & tp : p->tensors) {
+        rp_tensor & t = *tp;
+        if (t.walked || t.il < 0 || t.il >= lo) { continue; }
+        t.walked = true;
+        rp_class & c = p->cls[t.cls];
+        for (int64_t e = 0; e < t.n; ++e) {
+            rp_rec & r = t.rec[e];
+            if (r.state != RP_IN) { continue; }
+            r.graph = 0;
+            const bool fresh = (size_t) r.slot < c.t_in.size() && c.t_in[r.slot] >= p->walk_t0;
+            c.walk.push_back({ fresh, p->heat(t.key, e, p->ud), t.idx, (int32_t) e });
+            std::push_heap(c.walk.begin(), c.walk.end());
+        }
+    }
 }
 GGML_API void ggml_rampool_admit_stats_fork(uint64_t * admitted, uint64_t * declined, bool reset) {
     *admitted = g_rp ? g_rp->st_admitted.load() : 0;
