@@ -6134,7 +6134,8 @@ static ggml_tensor * build_attn_iswa_impl(
                 hparams.swa_type == LLAMA_SWA_TYPE_STANDARD && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[1] == n_q && kq_mask->ne[2] == 1 && kq_mask->ne[3] == 1 &&
                 kq_mask->ne[0] == k->ne[2] && v->nb[1] <= v->nb[2]) {
             const int64_t b = llama_dsplit_att_block_fork();
-            if (b > 0 && n_q >= 2 * b) {
+            // a block counts its queries as the pass's tokens: Gemma 4's layers that read another layer's KV run the output rows only and got the wrong cells (2026-12-26)
+            if (b > 0 && n_q >= 2 * b && n_q == gctx.n_tokens) {
                 n_block = b;
                 // one copy of the mask on the layer's card, the blocks view it (a view of a graph input is a split input of its own, see build_attn below)
                 ggml_tensor * m_all = ggml_cont(ctx0, kq_mask);
