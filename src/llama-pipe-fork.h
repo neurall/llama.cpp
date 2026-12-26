@@ -79,8 +79,6 @@ static inline uint32_t llama_pipe_max_pass(double pool, double held, double kv, 
 static inline bool llama_pipe_dense(bool pipe_on, bool dense, const char * split_opt) {
     return pipe_on && dense && !(split_opt && std::string(split_opt) == "1");
 }
-// its pass where nothing is measured and passes of `fits` tokens fit beside the pipeline's input copies; 0: no pipeline
-static inline uint32_t llama_pipe_dense_pass(uint32_t fits) { return fits >= 512 ? 512 : 0; }
 // The step of the pass lengths: the matmul's tiles fill the card only at some lengths (q4_K 5376x21504 on an RTX 3090, us a token: 512 tokens 2.38, 544 2.50, 576 2.59, 640 2.33, 675 2.60,
 // 704 2.50, 768 2.29; stock's matmul the same), so a calculated length between them loses 5 to 12 %. The smallest added length whose tokens cost no more than those of the base length.
 // us[0]: the base length toks[0]; then the longer ones. 1: every length is as good

@@ -3588,9 +3588,10 @@ void llama_context::sched_reserve() {
     if (!moe_alias_bufs.empty() && !model.no_alloc() && ub_fitted != this && n_tokens > 512) {
         ub_fitted = this;
         const uint32_t u = fit_ub(n_tokens, 0);
-        // the largest pass a call may take: the best one of a prompt as long as the context; each call takes its own (decode). --moe pipe-dense-pass=N: every pass N tokens (a sweep)
+        // the largest pass a call may take is what the pool holds; each call takes its own by the pass planner (decode). Until 2026-12-26 it was fixed here at the best one of a prompt as
+        // long as the context, from one probe layer's times: 1225 tokens for Qwen3.8 27B where 4096 fit. --moe pipe-dense-pass=N: every pass N tokens (a sweep)
         const uint32_t pd_force = [] { const char * o = llama_moe_get_opt("pipe-dense-pass"); return o ? (uint32_t) std::max(0, atoi(o)) : 0u; }();
-        if (const uint32_t p = llama_pipe_dense(cparams.pipeline_parallel && cparams.moe_cache, model.hparams.n_expert == 0, llama_moe_get_opt("dense-split")) ? (pd_force ? (u >= pd_force ? pd_force : 0) : g_pipe_toks.empty() ? llama_pipe_dense_pass(u) : llama_pipe_best_pass(cparams.n_ctx_seq, (int) layer_cards_fork(model).size(), g_pipe_toks, g_pipe_us, u)) : 0; p > 0) {
+        if (const uint32_t p = llama_pipe_dense(cparams.pipeline_parallel && cparams.moe_cache, model.hparams.n_expert == 0, llama_moe_get_opt("dense-split")) ? (pd_force ? (u >= pd_force ? pd_force : 0) : u) : 0; p > 0) {
             llama_moe_decision_fork("pipeline", "on", format("a dense model on several cards: they overlap passes of %u tokens (%u fit)", p, u).c_str());
             void llama_graph_cs_pieces_set_fork(bool on);   // llama-graph.cpp (no header edit)
             llama_graph_cs_pieces_set_fork(false);
@@ -5947,10 +5948,28 @@ static bool draft_weights_out_fork(llama_context * tgt) {
 // sum over the cards, which only scales every candidate's time. shortcut: measured on an empty context, so attention over a long one is not in it; add a term by cells when it moves a pick
 static bool g_pipe_probe = false;   // the call is one pass, whatever the line says
 // the pass lengths to time, at most cap of them; 0: this context has no dense pipeline or the line stays as it is
-// the pass planner prices the passes of a dense model's pipeline (llama_moe_cache_pass_pipe_fork); false: this call runs none
+// The models whose passes the pass planner prices from whole passes measured at the start: dense ones, and expert models on the pipeline, which runs only while every expert lies on its
+// layer's card (a pass more uploads nothing). Those took the stock tuner's passes, 2048 tokens at first, and it never tried longer ones there because it knows no fixed cost of a pass:
+// Qwen4 35B, two RTX 3090, a pass costs each card 28 ms and 0.082 ms a token, so 2048 is right at 12k tokens and 4700 at 64k (2026-12-26). --moe pipe-plan-experts=0: as before
+static bool pipe_plan_model(const llama_model & model) {
+    const char * e = llama_moe_get_opt("pipe-plan-experts");
+    return model.hparams.n_expert == 0 || !e || atoi(e) != 0;
+}
+// the largest prompt pass every pool lends beside its experts and the KV of the call's own cells. It was fixed at the start, for the most cells a pass of 2048 tokens fits beside, so it was
+// 2048 for every call (Qwen4 35B at 13.7k cells, 2026-12-26). 0: no limit of the pipeline's own (a dense pool)
+static uint32_t pipe_pass_cap_fork(const llama_context * ctx, uint32_t cells) {
+    const uint32_t start = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0);
+    if (start == 0 || !pipe_plan_model(ctx->get_model())) { return start; }
+    int64_t e = 0, h = 0;
+    int short_n = 0;
+    uint32_t most = 0;
+    llama_moe_cache_pipe_inputs_fork(cells, 512, &e, &h, &short_n, nullptr, &most);
+    return most > 0 ? most : start;
+}
+// the pass planner prices the passes of a model's pipeline (llama_moe_cache_pass_pipe_fork); false: this call runs none
 static bool pipe_plan_set(const llama_model & model, const llama_cparams & cp) {
     void llama_moe_cache_pass_pipe_fork(const std::vector<int> & toks, const std::vector<double> & us, int cards, uint32_t step);   // llama-moecache-fork.cpp (no header edit)
-    const bool on = cp.pipeline_parallel && cp.moe_cache && model.hparams.n_expert == 0 && g_pipe_whole && !g_pipe_sync_call && !llama_moe_get_opt("pipe-dense-pass");
+    const bool on = cp.pipeline_parallel && cp.moe_cache && pipe_plan_model(model) && g_pipe_whole && !g_pipe_sync_call && !llama_moe_get_opt("pipe-dense-pass");
     llama_moe_cache_pass_pipe_fork(g_pipe_toks, g_pipe_us, on ? (int) layer_cards_fork(model).size() : 0, llama_pass_step_fork());
     return on;
 }
@@ -5986,12 +6005,14 @@ static void pipe_matrices_measure_fork(const llama_model & model, uint32_t n_uba
 LLAMA_API int llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap) {
     const auto & cp = ctx->get_cparams();
     const char * e = llama_moe_get_opt("pipe-measure");
-    if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || ctx->get_model().hparams.n_expert != 0 || llama_moe_get_opt("pipe-dense-pass")) { return 0; }
-    const uint32_t c = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0), fit = std::min({ c > 0 ? c : UINT32_MAX, llama_n_ubatch(ctx), llama_n_batch(ctx) });
+    if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || !pipe_plan_model(ctx->get_model()) || llama_moe_get_opt("pipe-dense-pass")) { return 0; }
+    const uint32_t c = pipe_pass_cap_fork(ctx, llama_n_ubatch(ctx)), fit = std::min({ c > 0 ? c : UINT32_MAX, llama_n_ubatch(ctx), llama_n_batch(ctx) });
     int n = 0;
     // one step first: the shortest pass the pick may take is measured, never the line of the longer ones drawn on below them (Gemma 4 31B: 195 ms at 256 tokens and 1073 at 1408 left a
     // pass no fixed cost, so 128 tokens were picked: 1696-1721 i/s against 1752-1765 with 581; 2026-12-25). The other two far enough apart for the slope
-    for (const uint32_t t : { g_pipe_step, fit / 8, fit / 2 }) { const uint32_t a = std::max(16u, g_pipe_step), l = t / a * a; if (n < cap && l >= 64 && (n == 0 || (int) l > lens[n - 1])) { lens[n++] = (int) l; } }
+    // An expert model's line bends: few tokens leave each expert's matrices a tile part empty (Qwen4 35B, ms a token: 256 0.41, 512 0.29, 1024 0.22, 2048 0.18): the lengths between too
+    const std::vector<uint32_t> at = ctx->get_model().hparams.n_expert == 0 ? std::vector<uint32_t>{ g_pipe_step, fit / 8, fit / 2 } : std::vector<uint32_t>{ g_pipe_step, fit / 32, fit / 16, fit / 8, fit / 4, fit / 2 };
+    for (const uint32_t t : at) { const uint32_t a = std::max(16u, g_pipe_step), l = t / a * a; if (n < cap && l >= 64 && (n == 0 || (int) l > lens[n - 1])) { lens[n++] = (int) l; } }
     g_pipe_probe = n >= 2;
     return g_pipe_probe ? n : 0;
 }
@@ -6056,7 +6077,7 @@ private:
 LLAMA_API bool llama_state_mark_fork(llama_context * ctx, llama_seq_id seq, uint32_t n, uint32_t end, llama_state_seq_flags flags) {
     const char * e = llama_moe_get_opt("save-in-call");
     const auto & cp = ctx->get_cparams();
-    if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || g_pipe_sync_call || n < 2 || !pipe_plan_set(ctx->get_model(), cp)) { return false; }
+    if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || ctx->get_model().hparams.n_expert != 0 || g_pipe_sync_call || n < 2 || !pipe_plan_set(ctx->get_model(), cp)) { return false; }
     uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
     const uint32_t cap = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0);
     std::vector<uint32_t> lens;
@@ -8943,7 +8964,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // the pipeline fills (P + n - 1) / (n P) of the cards: 0.625 against 0.75 for the 2 halves the cache path ran).
     const bool pipe_cache = cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024 && !parts;
     const int pipe_stages = cparams.pipeline_parallel ? std::max(1, (int) layer_cards_fork(model).size()) : 1;   // fork: the cards the pipeline runs a call's passes over (ub_climb_step's estimate)
-    const uint32_t pipe_cap = ctx_rec_get_fork(g_pipe_pass_cap, this, 0);
+    const uint32_t pipe_cap = cparams.pipeline_parallel && memory && n_tokens_all > 32 ? pipe_pass_cap_fork(this, (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + (uint32_t) n_tokens_all) : 0;
     if (cparams.pipeline_parallel && memory && n_tokens_all > 1) {   // a call past the cells the pipeline has room for: its passes run one after the other (g_pipe_cells)
         const uint32_t held = ctx_rec_get_fork(g_pipe_cells, this, UINT32_MAX);
         const uint64_t end = (uint64_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1) + (uint64_t) n_tokens_all;

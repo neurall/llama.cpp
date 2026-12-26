@@ -5023,16 +5023,19 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
         }
         llama_memory_clear(llama_get_memory(lctx), true);
     }
-    {   // a dense model's pipeline: one pass of the real graph timed at up to three lengths, each twice (the first builds its graph), for the calculated pass sizes
+    {   // the pipeline over several cards: one pass of the real graph timed at a few lengths, each twice (the first builds its graph), for the calculated pass sizes
         LLAMA_API int  llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap);   // llama-context.cpp (no header edit)
         LLAMA_API void llama_pipe_probe_end_fork(const int * lens, const double * us, int n);
-        int    lens[3];
-        double us[3] = { 0.0, 0.0, 0.0 };
+        int    lens[8];
+        double us[8] = { 0.0 };
         const int64_t t1 = ggml_time_us();
-        const int k = llama_pipe_probe_begin_fork(lctx, lens, 3);
+        const int k = llama_pipe_probe_begin_fork(lctx, lens, 8);
+        const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(llama_model_get_vocab(model)));
+        uint32_t rnd = 2463534242u;   // mixed tokens: one repeated token sends the whole pass to the same few experts of every layer
         bool ok = k > 0;
         for (int r = 0; ok && r < 2 * k; ++r) {
-            std::vector<llama_token> tmp((size_t) lens[r / 2], tok);
+            std::vector<llama_token> tmp((size_t) lens[r / 2]);
+            for (auto & t : tmp) { rnd ^= rnd << 13; rnd ^= rnd >> 17; rnd ^= rnd << 5; t = (llama_token) (rnd % n_vocab); }
             common_batch batch = common_batch_get_one(lctx, tmp);
             std::vector<float> zeros;
             common_batch_set_zero_state(batch, model, zeros);

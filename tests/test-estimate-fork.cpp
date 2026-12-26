@@ -780,7 +780,6 @@ int main() {
               dense_pool_ubatch(1048576, true, true) == 2048 && dense_pool_ubatch(1048576, true, false) == 4096 && dense_pool_ubatch(1048576, false, true) == 1024);
         check("dense pool: the card's layers move, the output does not", dense_movable_pattern(5, 3) == "^blk\\.(3|4)\\.");
         check("dense pool: nothing moves when the whole model or none of it is on the card", dense_movable_pattern(5, 6).empty() && dense_movable_pattern(5, 1).empty() && dense_movable_pattern(0, 3).empty());
-        check("a dense model on several cards keeps the pipeline (992 tokens fit beside its copies, 4096 without): passes of 512", llama_pipe_dense_pass(992) == 512 && llama_pipe_dense_pass(4096) == 512 && llama_pipe_dense_pass(480) == 0);
         check("a dense model on several cards takes the pipeline, the split by tokens only when asked for; an expert model keeps its own rule", llama_pipe_dense(true, true, nullptr) && llama_pipe_dense(true, true, "auto")
                 && !llama_pipe_dense(true, true, "1") && llama_pipe_dense(true, true, "pipe") && !llama_pipe_dense(false, true, "pipe") && !llama_pipe_dense(true, false, "pipe"));
         {   // the pipeline's pass, calculated. A layer whose time is 1.2 ms a pass and 14.3 us a token (Gemma 4 31B, 60 layers on two cards: 37 ms and 0.43 ms a token for a card's half, the fit
