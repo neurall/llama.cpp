@@ -3845,6 +3845,7 @@ void llama_context::synchronize() {
     if (decode_in_progress_fork(this)) {
         return;
     }
+    { void llama_tokdbg_done_fork(void); if (!(cparams.ctx_other != nullptr && !cparams.moe_cache)) { llama_tokdbg_done_fork(); } }   // fork: the token debugger: the call's result is on the host
 
     // FIXME: if multiple single tokens are evaluated without a synchronization,
     // the stats will be added to the prompt evaluation stats
@@ -7883,7 +7884,17 @@ static uint32_t joint_pass_next_fork(const llama_context * ctx, const llama_mode
 // whether the pick was the best. Read at each call: /moe-opts changes it between requests
 static bool pass_bias_on(int & bias) { const char * e = llama_moe_get_opt("pass-bias"); bias = e ? atoi(e) : 0; return e != nullptr; }
 
+static thread_local int g_tokdbg_depth = 0;   // decode calls itself for the stretches of a pass plan: the token debugger sees the outermost call only
+
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+    {   // fork: the token debugger (--moe token-debug, POST /moe/debug; src/llama-moestate-fork.cpp): the main context's outermost call waits here on a breakpoint,
+        // before anything of the call is read or run, so an option changed during the wait holds for the whole call. A draft's context does not stop
+        void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens);   // src/llama-moestate-fork.cpp (no header edit)
+        if (g_tokdbg_depth == 0 && !(cparams.ctx_other != nullptr && !cparams.moe_cache) && !batch_inp.tokens.empty()) {
+            llama_tokdbg_call_fork(memory ? (int64_t) std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1 : 0, (int32_t) batch_inp.tokens.size());
+        }
+    }
+    struct tokdbg_depth_t { tokdbg_depth_t() { g_tokdbg_depth++; } ~tokdbg_depth_t() { g_tokdbg_depth--; } } tokdbg_depth;
     // --moe draft-check: 1 the weights and the memory below, 2 without the weights' read back (GB a call)
     if (cparams.ctx_other && !cparams.moe_cache && !g_draft_w.empty() && !draft_restore_fork(cparams.ctx_other)) { return -1; }   // fork: the weights back from the prompt's lend
     if (cparams.ctx_other && !g_draft_exps.empty()) { draft_exps_refresh(this, (int64_t) batch_inp.tokens.size()); }

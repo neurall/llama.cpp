@@ -2,6 +2,7 @@
 #include "llama-fork.h"   // fork API
 #include "llama-moestate-route-fork.h"
 #include "llama-estimate-fork.h"
+#include "llama-tokdbg-fork.h"   // the token debugger's rules (pure)
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -41,6 +42,8 @@
 #include <sstream>
 #include <map>
 #include <mutex>
+#include <condition_variable>
+#include <iomanip>
 
 // the user's cache directory of the fork's files (created): <XDG_CACHE_HOME or ~/.cache>/llama.cpp, %LOCALAPPDATA%\llama.cpp on Windows; "" when there is none
 std::string moe_user_dir() {
@@ -450,6 +453,10 @@ int moe_log_num(char letter, int dflt) {
 // --moe settings
 static std::map<std::string, std::string> g_moe_opts;   // node based: the returned pointers stay valid
 static std::mutex g_opt_mtx;                             // its own lock: the state file code reads options while it holds g_mtx
+// the token debugger (below): while it is on every option read is counted by name, so a stop can say whether the code looked at an option since it was
+// changed (0 reads: its value was taken once at start, a change while the server runs cannot have had an effect)
+static std::atomic<bool> g_tdb_on{false};
+static std::map<std::string, uint64_t> g_opt_reads;   // under g_opt_mtx
 
 void llama_moe_set_opt(const char * key, const char * value) {
     std::lock_guard<std::mutex> lk(g_opt_mtx);
@@ -481,6 +488,7 @@ void llama_moe_set_opt(const char * key, const char * value) {
 
 const char * llama_moe_get_opt(const char * key) {
     std::lock_guard<std::mutex> lk(g_opt_mtx);
+    if (g_tdb_on.load(std::memory_order_relaxed)) { g_opt_reads[key]++; }
     const auto it = g_moe_opts.find(key);
     return it == g_moe_opts.end() ? nullptr : it->second.c_str();
 }
@@ -526,6 +534,162 @@ int llama_moe_live_json(char * buf, int cap) {
     const int n = std::min<int>((int) o.size(), cap - 1);
     memcpy(buf, o.data(), n); buf[n] = 0;
     return n;
+}
+
+// ---- token debugger ----------------------------------------------------------------------------------------------------------------------------
+// --moe token-debug=N (a test server; user 2026-12-26: "set breakpoint at token pos 10, server waits for instructions, you change params, call continue and
+// set the next breakpoint, server runs and reports"): the main context's decode call that starts at or after position N stops before anything of it is read
+// or run, and waits. GET /moe/debug shows where it stands and what the calls since the last stop took; POST /moe/debug sets options, the next breakpoint
+// and lets it go on. One load then answers many questions: change a switch at a place of the prompt or the answer, run 100 tokens, read the token time,
+// change it back. N = -1: on, no first breakpoint. The rules are in llama-tokdbg-fork.h (tests/test-tokdbg-fork.cpp).
+// While a call waits the log gets a line every 5 s: run.py takes a silent log with idle cards for a dead server (its post()).
+namespace {
+struct tokdbg_t {
+    std::mutex mtx; std::condition_variable cv;
+    int64_t at = -1;                 // the breakpoint (-1: none)
+    bool    paused = false;
+    int64_t pos = -1;                // where the waiting call stands, else the end of the last call
+    int64_t stops = 0, wait_s = 1800;   // 30 minutes without a go-on: the call goes on by itself (a harness that died must not hold the cards for ever)
+    std::vector<tdb_call> calls;     // since the last stop
+    tdb_seg seg;                     // what the last stop closed
+    std::vector<tdb_call> seg_calls;
+    std::map<std::string, std::string> set;               // the options set through the debugger, with their values
+    std::map<std::string, uint64_t> reads0, seg_reads;    // their read counts when the running segment started; their reads in the closed segment
+};
+tokdbg_t g_tdb;
+bool tokdbg_on() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char * e = llama_moe_get_opt("token-debug");
+        if (!e || !*e || strcmp(e, "off") == 0) { return; }
+        g_tdb.at = atoll(e);
+        g_tdb_on.store(true);
+        LLAMA_LOG_WARN("token debugger on (--moe token-debug=%s): %s. GET /moe/debug shows the state; POST /moe/debug {\"set\":\"key=value,..\", \"break_at\":N or \"break_in\":N, \"continue\":true}\n",
+                       e, g_tdb.at >= 0 ? "the first call at or after that position waits" : "no breakpoint yet");
+    });
+    return g_tdb_on.load(std::memory_order_relaxed);
+}
+uint64_t tokdbg_reads(const std::string & key) {
+    std::lock_guard<std::mutex> lk(g_opt_mtx);
+    const auto it = g_opt_reads.find(key);
+    return it == g_opt_reads.end() ? 0 : it->second;
+}
+std::string tokdbg_quote(const std::string & v) {
+    std::string o = "\"";
+    for (char c : v) { if (c == '"' || c == '\\') { o += '\\'; } if ((unsigned char) c >= 32) { o += c; } }
+    return o + "\"";
+}
+}
+
+// the server's prompt loop: the most tokens of the call that starts at pos, so that a call starts on the breakpoint (0: no limit)
+int64_t llama_tokdbg_cap_fork(int64_t pos) {
+    if (!tokdbg_on()) { return 0; }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    return tdb_cap(g_tdb.at, pos);
+}
+
+// the entry of the main context's outermost decode call, before anything of it is read or run: it waits here on a breakpoint
+void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens) {
+    if (!tokdbg_on()) { return; }
+    std::unique_lock<std::mutex> lk(g_tdb.mtx);
+    int64_t now = ggml_time_us();
+    if (tdb_stops(g_tdb.at, pos)) {
+        g_tdb.seg = tdb_figures(g_tdb.calls, now, pos);
+        g_tdb.seg_calls.swap(g_tdb.calls);
+        g_tdb.calls.clear();
+        g_tdb.seg_reads.clear();
+        for (const auto & kv : g_tdb.set) { g_tdb.seg_reads[kv.first] = tokdbg_reads(kv.first) - g_tdb.reads0[kv.first]; }
+        g_tdb.at = -1; g_tdb.paused = true; g_tdb.pos = pos; g_tdb.stops++;
+        const tdb_seg & s = g_tdb.seg;
+        LLAMA_LOG_WARN("TOKDBG stop %lld at position %lld: since the last stop positions %lld..%lld, %lld tokens in %lld calls, %.3f ms a token (median call %.3f ms; %.3f ms until the result, %.3f ms on the host)\n",
+                       (long long) g_tdb.stops, (long long) pos, (long long) s.pos0, (long long) s.pos1, (long long) s.tokens, (long long) s.calls, s.ms_tok, s.med_ms_call, s.in_ms_tok, s.host_ms_tok);
+        while (g_tdb.paused) {
+            if (g_tdb.cv.wait_for(lk, std::chrono::seconds(5), [] { return !g_tdb.paused; })) { break; }
+            const int64_t waited = (ggml_time_us() - now) / 1000000;
+            if (waited >= g_tdb.wait_s) {
+                LLAMA_LOG_WARN("TOKDBG no go-on in %lld s: the call goes on, no breakpoint is set\n", (long long) waited);
+                g_tdb.paused = false;
+                break;
+            }
+            LLAMA_LOG_WARN("TOKDBG waiting at position %lld for POST /moe/debug (%lld s)\n", (long long) pos, (long long) waited);
+        }
+        for (const auto & kv : g_tdb.set) { g_tdb.reads0[kv.first] = tokdbg_reads(kv.first); }   // the new segment's reads count from here
+        now = ggml_time_us();   // the wait is no part of the next segment
+    }
+    if (g_tdb.calls.size() >= (1u << 17)) { g_tdb.calls.erase(g_tdb.calls.begin(), g_tdb.calls.begin() + (1u << 16)); }   // a run without stops keeps its newest calls only
+    g_tdb.calls.push_back({ pos, n_tokens, now, 0 });
+    g_tdb.pos = pos + n_tokens;
+}
+
+// the first wait for the running call's result is over (llama_context::synchronize): its time until the result was on the host
+void llama_tokdbg_done_fork(void) {
+    if (!g_tdb_on.load(std::memory_order_relaxed)) { return; }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    if (!g_tdb.calls.empty() && g_tdb.calls.back().in_us == 0) { g_tdb.calls.back().in_us = std::max<int64_t>(1, ggml_time_us() - g_tdb.calls.back().t0_us); }
+}
+
+// POST /moe/debug. In this order: the options ("key=value,key=value"; a name in capitals, digits and underscores is an environment variable, the rule
+// common_features_pick uses), the breakpoint (at >= 0: that position; at < 0 but not INT64_MIN: none; in > 0: that many positions after the place it
+// stands), the go-on. False when the debugger is off.
+bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s) {
+    if (!tokdbg_on()) { return false; }
+    std::vector<std::pair<std::string, std::string>> kvs;
+    const std::string all = set ? set : "";
+    for (size_t i = 0; i < all.size(); ) {
+        const size_t j = std::min(all.find(',', i), all.size());
+        const std::string kv = all.substr(i, j - i);
+        const size_t eq = kv.find('=');
+        if (eq != std::string::npos && eq > 0) { kvs.push_back({ kv.substr(0, eq), kv.substr(eq + 1) }); }
+        i = j + 1;
+    }
+    for (const auto & kv : kvs) {
+        const bool env = std::all_of(kv.first.begin(), kv.first.end(), [](unsigned char c) { return c == '_' || isdigit(c) || isupper(c); });
+        if (env) { setenv(kv.first.c_str(), kv.second.c_str(), 1); } else { llama_moe_set_opt(kv.first.c_str(), kv.second.c_str()); }
+        LLAMA_LOG_WARN("TOKDBG set %s=%s%s\n", kv.first.c_str(), kv.second.c_str(), env ? " (environment: its reads are not counted)" : "");
+    }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    for (const auto & kv : kvs) {
+        g_tdb.set[kv.first] = kv.second;
+        if (!g_tdb.reads0.count(kv.first)) { g_tdb.reads0[kv.first] = tokdbg_reads(kv.first); }
+    }
+    if (wait_s > 0) { g_tdb.wait_s = wait_s; }
+    if (at != INT64_MIN) { g_tdb.at = at < 0 ? -1 : at; } else if (in > 0) { g_tdb.at = std::max<int64_t>(0, g_tdb.pos) + in; }
+    if (go && g_tdb.paused) {
+        LLAMA_LOG_WARN("TOKDBG go on from position %lld, next breakpoint %lld\n", (long long) g_tdb.pos, (long long) g_tdb.at);
+        g_tdb.paused = false;
+        g_tdb.cv.notify_all();
+    }
+    return true;
+}
+
+// GET /moe/debug: the state as JSON text (malloc'd: free it), NULL when the debugger is off. "seg" is what the last stop closed, "calls" its last n_calls
+// calls as [position, tokens, ms to the next call's entry, ms until the result], "reads" how often each option set through the debugger was read in it
+// (0: the code never looked, the value cannot have had an effect). Times are ggml_time_us (the event log's clock in microseconds).
+char * llama_tokdbg_state_fork(int n_calls) {
+    if (!tokdbg_on()) { return nullptr; }
+    std::ostringstream o;
+    o << std::fixed << std::setprecision(3);
+    {
+        std::lock_guard<std::mutex> lk(g_tdb.mtx);
+        const tdb_seg & s = g_tdb.seg;
+        o << "{\"on\":true,\"paused\":" << (g_tdb.paused ? "true" : "false") << ",\"pos\":" << g_tdb.pos << ",\"break_at\":" << g_tdb.at << ",\"stops\":" << g_tdb.stops
+          << ",\"calls_running\":" << g_tdb.calls.size() << ",\"now_us\":" << ggml_time_us()
+          << ",\"seg\":{\"pos0\":" << s.pos0 << ",\"pos1\":" << s.pos1 << ",\"tokens\":" << s.tokens << ",\"calls\":" << s.calls << ",\"t0_us\":" << s.t0_us << ",\"t1_us\":" << s.t1_us
+          << ",\"ms\":" << s.ms << ",\"ms_tok\":" << s.ms_tok << ",\"med_ms_call\":" << s.med_ms_call << ",\"in_ms_tok\":" << s.in_ms_tok << ",\"host_ms_tok\":" << s.host_ms_tok << "},\"calls\":[";
+        const size_t n = g_tdb.seg_calls.size(), from = n_calls >= 0 && n > (size_t) n_calls ? n - (size_t) n_calls : 0;
+        for (size_t i = from; i < n; ++i) {
+            const tdb_call & c = g_tdb.seg_calls[i];
+            o << (i > from ? "," : "") << "[" << c.pos << "," << c.n << "," << (double) ((i + 1 < n ? g_tdb.seg_calls[i + 1].t0_us : s.t1_us) - c.t0_us) / 1e3 << "," << (double) c.in_us / 1e3 << "]";
+        }
+        o << "],\"set\":{";
+        bool first = true;
+        for (const auto & kv : g_tdb.set) { o << (first ? "" : ",") << tokdbg_quote(kv.first) << ":" << tokdbg_quote(kv.second); first = false; }
+        o << "},\"reads\":{";
+        first = true;
+        for (const auto & kv : g_tdb.seg_reads) { o << (first ? "" : ",") << tokdbg_quote(kv.first) << ":" << kv.second; first = false; }
+        o << "}}";
+    }
+    return strdup(o.str().c_str());
 }
 
 std::string llama_moe_bw_json_fork();   // src/llama-moecache-fork.cpp

@@ -5785,6 +5785,12 @@ private:
                             batch_cap = std::min<size_t>(n_batch, batch.size() + (size_t) size);
                         }
                     }
+                    {   // fork: the token debugger (POST /moe/debug): the call ends on the breakpoint, so the next call starts on it and waits there. Without the cut a
+                        // prompt call of thousands of tokens would run through the breakpoint
+                        int64_t llama_tokdbg_cap_fork(int64_t pos);   // src/llama-moestate-fork.cpp (no header edit)
+                        const int64_t dbg_cap = llama_tokdbg_cap_fork((int64_t) slot.prompt.tokens.pos_next());
+                        if (dbg_cap > 0) { batch_cap = std::min<size_t>(batch_cap, batch.size() + (size_t) dbg_cap); }
+                    }
                     // fork: the checkpoint's cut lies one planned pass before the tail. The passes of what the request still has to process are equal and sized
                     // under the pools' cap at the request's LAST cells (llama_moe_request_pass_fork). Upstream's offset is the context's micro-batch, the cap
                     // at an empty KV: the call it cut off no longer fit one pass once the KV had grown and ran as two (Qwen3.8 --moe staging=0, 13.7k tokens:
@@ -7322,6 +7328,37 @@ void server_routes::init_routes() {
         res->data = t;
         ggml_evlog_free(t);
         res->headers["X-Evlog-Next"] = std::to_string(next);
+        return res;
+    };
+    // fork: the token debugger (--moe token-debug=N; src/llama-moestate-fork.cpp). A decode call of the main context waits at a breakpoint (a token position)
+    // while this thread answers: GET shows where it stands and what the calls since the last stop took (?calls=N: the last N calls of that segment, each
+    // with its times); POST sets options ("set"), the next breakpoint ("break_at": a position, below 0 none; or "break_in": positions from where it stands),
+    // lets the waiting call go on ("continue": true) and sets how long a call waits at most ("wait_s"). Both answer the state. /moe/stats and /evlog answer
+    // while a call waits, so a client reads the cards' waits, the hit rates and the drive's rate of the segment there.
+    this->get_moe_debug = [](const server_http_req & req) {
+        char * llama_tokdbg_state_fork(int n_calls);   // src/llama-moestate-fork.cpp (no header edit)
+        auto res = std::make_unique<server_http_res>();
+        char * t = llama_tokdbg_state_fork(std::atoi(req.get_param("calls", "64").c_str()));
+        if (!t) { res->status = 404; res->content_type = "text/plain"; res->data = "the token debugger is off (start the server with --moe token-debug=N)\n"; return res; }
+        res->content_type = "application/json";
+        res->data = t;
+        free(t);
+        return res;
+    };
+    this->post_moe_debug = [](const server_http_req & req) {
+        char * llama_tokdbg_state_fork(int n_calls);   // src/llama-moestate-fork.cpp (no header edit)
+        bool   llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
+        auto res = std::make_unique<server_http_res>();
+        const json body = json::parse(req.body);
+        const std::string set = json_value(body, "set", std::string());
+        if (!llama_tokdbg_ctl_fork(set.c_str(), body.contains("break_at") ? body.at("break_at").get<int64_t>() : INT64_MIN, json_value(body, "break_in", (int64_t) 0),
+                                   json_value(body, "continue", false), json_value(body, "wait_s", (int64_t) 0))) {
+            res->status = 404; res->content_type = "text/plain"; res->data = "the token debugger is off (start the server with --moe token-debug=N)\n"; return res;
+        }
+        char * t = llama_tokdbg_state_fork(0);
+        res->content_type = "application/json";
+        res->data = t ? t : "{}";
+        free(t);
         return res;
     };
     this->get_status = [this](const server_http_req &) {
