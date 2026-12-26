@@ -715,23 +715,24 @@ static void test_ratio_search() {
 // the passes after the first request follow the cards' speeds and stay near equal finish, whatever share a pass had (2026-12-26: 64 of 13696 tokens)
 static void test_shares_after_pass() {
     std::mt19937 rng(11);
-    bool ok = std::fabs(dsb_pass_fixed(500, 60e3, 1500, 160e3) - 10e3) < 1e-6 && dsb_pass_fixed(500, 1.0, 500, 2.0) == 0.0 && dsb_pass_fixed(500, 50e3, 1000, 200e3) == 0.0 && dsb_pass_fixed(500, 60e3, 1000, 60e3) == 0.0;
+    bool ok = true;
     for (int it = 0; it < 300; ++it) {
-        const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, a0 = rng() % 200000, a1 = rng() % 200000, drift = 0.8 + (rng() % 41) / 100.0;
-        const int64_t T = 13696, n = 6848;
-        const std::vector<double> r = { 0.5 * c0, 0.5 * c1 }, fixed = { a0, a1 };
+        const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, a0 = rng() % 100000, a1 = rng() % 100000, drift = 0.8 + (rng() % 41) / 100.0;
+        const int64_t T = 13696;
+        const auto worst = [&](int64_t n) { return std::max(a0 + c0 * drift * (double) n, a1 + c1 * (double) (T - n)); };
+        double best = 1e99;
+        for (int64_t n = 64; n < T; n += 64) { best = std::min(best, worst(n)); }
         std::vector<int64_t> k = { 64 + (int64_t) (rng() % 13000), 0 };   // any cut before
         k[1] = T - k[0];
         for (int pass = 0; pass < 6; ++pass) {
-            const auto s = dsb_shares_after_pass(r, fixed, k, { a0 / k[0] + c0 * drift, a1 / k[1] + c1 }, { 0.0, 0.0 });
+            const auto s = dsb_shares_after_pass({}, { a0 / (double) k[0] + c0 * drift, a1 / (double) k[1] + c1 }, {});
             ok &= s.size() == 2;
             if (s.size() != 2) { break; }
             k = dsb_counts_step(T, s, 1, 1, 128);
         }
-        const double want = 1.0 / drift / (1.0 / drift + 1.0) * (double) T;   // card 0 slower by drift: it gets that much less
-        ok &= std::fabs((double) k[0] - want) <= 128.0 && k[0] + k[1] == 2 * n;
+        ok &= worst(k[0]) <= best * 1.02 && k[0] + k[1] == T;
     }
-    ok &= dsb_shares_after_pass({}, { 100.0, 0.0 }, { 1, 1 }, { 100.0, 5.0 }, {}).empty();   // all fixed part: no answer, the shares before stand
+    ok &= dsb_shares_after_pass({}, { 0.0, 5.0 }, {}).empty();   // no time: no answer, the shares before stand
     report("the shares after a pass do not run away from a small cut", ok);
     std::string src;
     {

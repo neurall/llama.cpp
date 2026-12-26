@@ -2802,8 +2802,7 @@ struct dsplit_zw {
 dsplit_zw g_zw;
 // The ratio found before the first request (llama_dsplit_ratio_next_fork): per card its share x its time a token there. A later pass's shares are r_i / that card's time a token in the pass
 // before, so they follow the cards' speeds from pass to pass and keep what the waits asked for on top of equal dense time
-// fixed: per card its us a pass that its tokens do not change, from the fastest passes of the first and the last length (n0, d0: the first one's tokens and us)
-struct dsplit_found { std::vector<ggml_backend_dev_t> dev; std::vector<double> r, fixed, d0; std::vector<int64_t> n0; };
+struct dsplit_found { std::vector<ggml_backend_dev_t> dev; std::vector<double> r; };
 dsplit_found     g_found;            // under g_plan_mu
 dsb_ratio_search g_search;           // under g_plan_mu
 bool             g_searching = false;
@@ -3223,7 +3222,7 @@ std::vector<double> llama_dsplit_bal_shares_fork(int64_t n_tokens, const std::ve
         bool ok = B.c.size() == dev.size();
         const bool found = g_found.dev == dev && g_found.r.size() == dev.size();
         if (ok) {
-            const std::vector<double> none, a = dsb_shares_after_pass(found ? g_found.r : none, found ? g_found.fixed : none, B.tok, B.c, B.hop);
+            const std::vector<double> none, a = dsb_shares_after_pass(found ? g_found.r : none, B.c, B.hop);
             ok = a.size() == dev.size();
             if (ok) { r = a; sum = 1.0; }
         }
@@ -3371,15 +3370,9 @@ int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok,
     const double v0 = g_search.v_best;
     const bool more = g_search.step(B->v, next, [&](const std::vector<double> & a, const std::vector<double> & b) { return cut(a) == cut(b); });
     if (counted && (v0 <= 0.0 || B->v < v0)) {   // the fastest pass of its length: what its shares were, beside its times
-        const int length = g_search.lengths - (more && g_search.fresh ? 1 : 0);   // of this pass: the step may have gone on to the next one
         g_found.dev = dev;
-        g_found.r.assign(n, 0.0); g_found.fixed.assign(n, 0.0); g_found.n0.resize(n, 0); g_found.d0.resize(n, 0.0);
-        for (size_t i = 0; i < n; ++i) {
-            const double d = B->c[i] * (double) B->tok[i];
-            if (length == 0) { g_found.n0[i] = B->tok[i]; g_found.d0[i] = d; }
-            g_found.fixed[i] = dsb_pass_fixed(g_found.n0[i], g_found.d0[i], B->tok[i], d);
-            g_found.r[i] = ((double) B->tok[i] * B->hop[i] + d - g_found.fixed[i]) / (double) T;
-        }
+        g_found.r.assign(n, 0.0);
+        for (size_t i = 0; i < n; ++i) { g_found.r[i] = (double) B->tok[i] / (double) T * (B->c[i] + B->hop[i]); }
     }
     if (more) { g_tune_changed = true; return g_search.T; }
     txt.clear();
