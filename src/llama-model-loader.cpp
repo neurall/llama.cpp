@@ -1,3 +1,4 @@
+#include "llama-liveopt-fork.h"
 #include "../ggml/src/ggml-read-fork.h"
 #include "llama-fork.h"   // fork API
 #include "llama-model-loader.h"
@@ -1756,7 +1757,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             // a table read by rows on demand is never pinned, whatever the budget: a token touches a few hundred of its bytes (DeepSeek's Engram table: 103 GiB, 144 bytes
             // a row, 48 rows a token), and it comes first in tensor order, so pinning it would eat the budget of the experts, which are read whole in every pass
             // --moe rampool=1 on a model over the budget: no expert tensor is pinned in tensor order, the RAM pool (llama-moecache-fork.cpp) pins expert slices by heat from what is left
-            static const bool rampool = [] { const char * v = llama_moe_get_opt("rampool"); return v && atoi(v) != 0; }();
+            const bool rampool = llama_live_opt([]() -> bool { const char * v = llama_moe_get_opt("rampool"); return v && atoi(v) != 0; });
             const bool pool_exps = pin_plan_fork_pool_tensor(ggml_get_name(t_meta), rampool && n_bytes > pin_budget, pin_used + ggml_nbytes(t_meta) <= pin_budget);   // a fused gate_up that fits is pinned (src/llama-pinplan-fork.h)
             if (pool_exps && g_pool_nomap && !(flags & TENSOR_READ_LAZY)) {
                 buft = noaccess_buft();   // the pool's: address space only
@@ -1781,7 +1782,7 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         // fork: --moe dense-vram=MIB: dense weights (every token reads them all) take that much VRAM before the expert pool sizes itself, in tensor order (layer
         // order). A token reads a VRAM dense byte instead of a drive byte for sure; the pool's last blocks save only their hit rate (W10 Ergo: 6.4 GB of expert
         // blocks saved 2.7 GB of drive reads a token). A/B first (-ot rows eb-dv*/ex-dv*), the planner's measured share after.
-        static const size_t dv_budget = [] { const char * e = llama_moe_get_opt("dense-vram"); return e ? (size_t) atoll(e) << 20 : (size_t) 0; }();
+        const size_t dv_budget = llama_live_opt([]() -> size_t { const char * e = llama_moe_get_opt("dense-vram"); return e ? (size_t) atoll(e) << 20 : (size_t) 0; });
         static size_t dv_used = 0;
         if (dv_budget > 0 && t_meta->ne[2] <= 1 && op != GGML_OP_GET_ROWS && !(flags & TENSOR_READ_LAZY) && ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU) &&
                 buft == ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) && dv_used + ggml_nbytes(t_meta) <= dv_budget) {
@@ -1920,8 +1921,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         return nullptr;
     }
     {   // fork: --moe hc-q8=1 (llama-hcq8-fork.h): this BF16 matrix becomes Q8_0 in its device buffer; load_all_data converts the file's bytes
-        static const bool hc_on = [] { const char * e = llama_moe_get_opt("hc-q8"); return !e || atoi(e) != 0; }();   // on unless --moe hc-q8=0 (2026-11-19)
-        static const bool dense_on = [] { const char * e = llama_moe_get_opt("dense-q8"); return !e || atoi(e) != 0; }();   // on unless --moe dense-q8=0 (2026-11-29)
+        const bool hc_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("hc-q8"); return !e || atoi(e) != 0; });   // on unless --moe hc-q8=0 (2026-11-19)
+        const bool dense_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("dense-q8"); return !e || atoi(e) != 0; });   // on unless --moe dense-q8=0 (2026-11-29)
         static const char * dense_opt = llama_moe_get_opt("dense-type");   // --moe dense-type=q6_k (default), q8_0, q5_k, q4_k, off
         const bool bf16 = t_meta.type == GGML_TYPE_BF16, host = ggml_backend_buft_is_host(buft);
         ggml_type to = GGML_TYPE_COUNT;

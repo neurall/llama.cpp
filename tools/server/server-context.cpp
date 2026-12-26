@@ -4667,15 +4667,31 @@ private:
 
     // fork: the token debugger's token pass (POST /moe/debug "tokenpass"; src/llama-moestate-fork.cpp): the given tokens run through all layers at the place the
     // slot stands, `repeat` times, and leave the context again after each run: every run has the same input, so only the options changed between two token passes
-    // differ. Returns the runs done; lost: the cells of a run stayed in the context (the caller must start the prompt again). Not for a model with a recurrent
-    // state: it cannot take a token back. A window layer's cache drops its oldest cells as the context grows and does not get them back: said in err, with how
-    // many (--swa-full keeps them)
+    // differ. Returns the runs done; lost: the cells of a run stayed in the context (the caller must start the prompt again). A recurrent state and a window
+    // layer's cells cannot take a token back: they are saved before the first run and put back after each one, as a chat's checkpoint is
+    bool tokdbg_keeps_state() const { return llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt) || n_swa > 0; }
+    std::map<llama_pos, common_prompt_checkpoint> tokdbg_states;   // of the prompt in hand (tokdbg_task), by position: what a rewind goes back to
+    int tokdbg_task = -1;
+    void tokdbg_state_keep(server_slot & slot, llama_pos pos) {
+        if (tokdbg_task != slot.task->id) { tokdbg_states.clear(); tokdbg_task = slot.task->id; }
+        if (pos <= 0 || !tokdbg_keeps_state() || tokdbg_states.count(pos)) { return; }
+        tokdbg_states[pos].update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    }
+    // the slot's context as it was at pos: false: it is not (no state of that position)
+    bool tokdbg_state_back(server_slot & slot, llama_pos pos) {
+        llama_memory_t mem = llama_get_memory(ctx_tgt);
+        if (pos <= 0) { return llama_memory_seq_rm(mem, slot.id, -1, -1); }
+        if (tokdbg_keeps_state()) {
+            const auto it = tokdbg_states.find(pos);
+            if (it == tokdbg_states.end() || !it->second.load_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) { return false; }
+        }
+        return llama_memory_seq_rm(mem, slot.id, pos, -1);
+    }
     int tokdbg_tokenpass(server_slot & slot, const std::vector<llama_token> & tk, bool logits, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n, bool & lost) {
         lost = false;
         if (tk.empty() || tk[0] == LLAMA_TOKEN_NULL) { snprintf(err, err_n, "no text token to run at this stop"); return 0; }
-        if (llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt)) { snprintf(err, err_n, "this model keeps a recurrent state: it cannot take a token pass back"); return 0; }
-        llama_memory_t mem = llama_get_memory(ctx_tgt);
-        const llama_pos p0 = slot.prompt.tokens.pos_next(), min0 = llama_memory_seq_pos_min(mem, slot.id);
+        const llama_pos p0 = slot.prompt.tokens.pos_next();
+        tokdbg_state_keep(slot, p0);
         common_batch b(ctx_tgt);
         for (size_t i = 0; i < tk.size(); ++i) { b.add(tk[i], p0 + (llama_pos) i, (llama_seq_id) slot.id, logits && i + 1 == tk.size()); }
         int done = 0;
@@ -4684,13 +4700,11 @@ private:
             const int rc = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, b.get());
             llama_synchronize(ctx_tgt);
             ms[done] = (double) (ggml_time_us() - t0_us[done]) / 1e3;
-            lost = !llama_memory_seq_rm(mem, slot.id, p0, -1);
+            lost = !tokdbg_state_back(slot, p0);
             if (rc != 0) { snprintf(err, err_n, "run %d: the decode call failed (%d)", done + 1, rc); break; }
             done++;
             if (lost) { snprintf(err, err_n, "run %d: its cells did not leave the context: the prompt starts again", done); }
         }
-        const llama_pos min1 = llama_memory_seq_pos_min(mem, slot.id);
-        if (!*err && min1 > min0) { snprintf(err, err_n, "the context lost its oldest %d cells (a window layer's): those layers read a shorter window until that many tokens ran", (int) (min1 - min0)); }
         return done;
     }
 
@@ -5885,17 +5899,17 @@ private:
                             return done;
                         };
                         // POST "rewind": the prompt goes back to an earlier position and its tokens run again (other options, other call lengths: a sweep at one
-                        // position with the same context before it). The cells from there leave the KV; a context that cannot drop a tail (recurrent state)
-                        // starts again at 0. shortcut: text prompts only (a position is a token index), the request's times count every run
+                        // position with the same context before it). The cells from there leave the KV; a recurrent state and a window's cells come back as
+                        // they were at an earlier stop, a position without a stop starts again at 0. shortcut: text prompts only (a position is a token index), the request's times count every run
+                        bool llama_tokdbg_stops_fork(int64_t pos);
+                        if (llama_tokdbg_stops_fork((int64_t) slot.prompt.tokens.pos_next())) { tokdbg_state_keep(slot, slot.prompt.tokens.pos_next()); }
                         for (int64_t rw; (rw = llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), (int64_t) slot.task->n_tokens() - slot.prompt.n_tokens(), tokenpass, &ud)) >= 0; ) {
-                            if (rw == 0 || !llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot.id, (llama_pos) rw, -1)) {
+                            if (rw == 0 || !tokdbg_state_back(slot, (llama_pos) rw)) {
                                 llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot.id, -1, -1);
                                 rw = 0;
                             }
                             slot.prompt.tokens.keep_first((size_t) rw);
-                            const llama_pos have = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id);
-                            SLT_WRN(slot, "TOKDBG rewind: the prompt runs again from position %lld%s\n", (long long) rw,
-                                    rw > 0 && n_swa > 0 && have > std::max<llama_pos>(0, (llama_pos) rw - n_swa) ? ": a window layer's cache has dropped cells before it, those layers read a shorter window (--swa-full keeps them)" : "");
+                            SLT_WRN(slot, "TOKDBG rewind: the prompt runs again from position %lld\n", (long long) rw);
                         }
                         const int64_t dbg_cap = llama_tokdbg_cap_fork((int64_t) slot.prompt.tokens.pos_next());
                         if (dbg_cap > 0) { batch_cap = std::min<size_t>(batch_cap, batch.size() + (size_t) dbg_cap); }

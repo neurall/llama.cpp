@@ -1,3 +1,4 @@
+#include "llama-liveopt-fork.h"
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #if defined(__linux__)
 #include <malloc.h>
@@ -1671,7 +1672,7 @@ static int g_cs_n_built = 0;         // the chunk count the last graph was built
 static std::atomic<bool> g_cs_measure{false};   // a start-up measure-only reserve builds the stream into the blocks (llama_moe_cache_measure_stream_fork)
 static std::atomic<bool> g_cs_pick_held{false};   // the chunk count is picked for the call in flight (the server's plan, or the call's first decision): kept until the call ends
 static int cs_forced() {   // --moe cs-chunks=N: every call; 0: picked per call (cs_pick)
-    static const int n = [] { const char * e = moe_opt("cs-chunks"); return e ? std::max(1, std::min(64, atoi(e))) : 0; }();
+    const int n = llama_live_opt([]() -> int { const char * e = moe_opt("cs-chunks"); return e ? std::max(1, std::min(64, atoi(e))) : 0; });
     return n;
 }
 static double cs_share(const moe_cache * mc) { return g_split_enabled && mc->n_links > 1 ? 1.0 / (double) mc->n_links : 1.0; }   // of a layer's experts on one card (an expert split)
@@ -1689,7 +1690,7 @@ static int cs_chunks() {
 }
 static int64_t cs_unit(int64_t E) { return (E + cs_chunks() - 1) / cs_chunks(); }   // the experts one ring entry of a layer of E experts holds
 static bool cs_release_on() {   // --moe cs-release=0: an entry's blocks are freed at the card's next entry, as before (cs_release)
-    static const bool v = [] { const char * e = moe_opt("cs-release"); return !e || atoi(e) != 0; }();
+    const bool v = llama_live_opt([]() -> bool { const char * e = moe_opt("cs-release"); return !e || atoi(e) != 0; });
     return v;
 }
 // The chunk counts a stream call may run with (cs_pick), rising. cs_ring_floor: where a card's ring reserve starts for a layer in N chunks, which is the most the lend and
@@ -1947,7 +1948,7 @@ double score(const layer_state & ls, int32_t id, uint64_t gmax) {
         case policy::window: return ls.win_count[id];
         case policy::lru:    return (double) ls.expert_last[id];
         case policy::crf: {
-            static const double hot = [] { const char * w = moe_opt("crf-hot"); return w ? atof(w) : 0.0; }();   // --moe crf-hot=K: plus K x the lifetime share (the ini's counts and this run's)
+            const double hot = llama_live_opt([]() -> double { const char * w = moe_opt("crf-hot"); return w ? atof(w) : 0.0; });   // --moe crf-hot=K: plus K x the lifetime share (the ini's counts and this run's)
             const uint32_t age = ls.tok - ls.crf_t[id];
             return (double) (1u << std::min(7, (int) std::floor(std::log2(std::max(1.0f, ls.crf[id] * std::exp2(-(float) age / 128.0f)))))) / (double) (age + 1) +
                    hot * ((double) ls.glob_count[id] / (double) gmax);
@@ -2495,7 +2496,7 @@ static void uniq_host_obs(int il, const ggml_tensor * ids, const ggml_tensor * o
     }
     const int64_t n_ids = ids->ne[0], n_tok = ids->ne[1];
     auto & tr = u.htrace[il];
-    static const bool rounds = [] { const char * v = moe_opt("uniqrounds"); return v && atoi(v) != 0; }();   // --moe uniqrounds=1: a mark in front of each decode call's rows
+    const bool rounds = llama_live_opt([]() -> bool { const char * v = moe_opt("uniqrounds"); return v && atoi(v) != 0; });   // --moe uniqrounds=1: a mark in front of each decode call's rows
     if (rounds && !prefill && u.trace > 0 && tr.size() < (size_t) u.trace * 16) { tr.push_back(-2); tr.insert(tr.end(), 15, -1); }
     for (int64_t t = 0; t < n_tok; ++t) {
         const bool keep = !prefill && u.trace > 0 && tr.size() < (size_t) u.trace * 16;
@@ -2760,7 +2761,7 @@ void llama_moe_observe_step() {
     if (!g_heat_live.load(std::memory_order_relaxed)) {
         return;
     }
-    static const int64_t cap = [] { const char * v = moe_opt("observe-steps"); return v ? (int64_t) atoll(v) : (int64_t) 512; }();
+    const int64_t cap = llama_live_opt([]() -> int64_t { const char * v = moe_opt("observe-steps"); return v ? (int64_t) atoll(v) : (int64_t) 512; });
     std::lock_guard<std::mutex> lk(g_heat.mtx);
     if (cap <= 0 || ++g_heat.steps < cap) {
         return;
@@ -2903,7 +2904,7 @@ inline double victim_score(const moe_cache * mc, const layer_state & lo, int32_t
 // unused blocks, then the layers just finished, most recent first, then the layers furthest ahead. A smaller pass: the coldest by hotness among those, wherever it lies (equal: the
 // later layer). The next two layers give blocks last in both: they are needed soonest.
 inline double prompt_victim_rank(const moe_cache * mc, const layer_state & lo, size_t o, size_t jli, int32_t x, bool all) {
-    static const bool on = [] { const char * e = moe_opt("prompt-victim"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("prompt-victim"); return e && atoi(e) != 0; });
     return poolx_victim_rank(on, all, o, jli, mc->layers.size(), victim_score(mc, lo, x, on));
 }
 
@@ -3253,7 +3254,7 @@ void pv2_put(moe_cache * mc, pv2_heap & h, size_t li, int32_t e, size_t s, int64
     const bool ok = pv2_add(h, s, { pv2_id(mc, li, e), ls.v2n, heat, pin });
     GGML_ASSERT(ok && "pool-v2: a placement over bytes the heap does not have free");
     {   // dev (2026-11-22, heap corruption on Qwen3.8 IQ4_XS): the ledger saw uploads into lent bytes; name who placed one there (--moe verify>0)
-        static const bool chk = [] { const char * x = moe_opt("verify"); return x && atoi(x) > 0; }();
+        const bool chk = llama_live_opt([]() -> bool { const char * x = moe_opt("verify"); return x && atoi(x) > 0; });
         static int said = 0;
         if (chk && said < 16) {
             for (const auto & r : mc->v2.held) {
@@ -3500,7 +3501,7 @@ static bool pv2_sync(moe_cache * mc, bool locked, size_t * n_ev = nullptr, bool 
     for (const auto & r : u) { pv2_give_range(mc, x, r.first); x = std::max(x, r.second); }
     pv2_give_range(mc, x, v.main.hi);
     v.held = u;
-    static const bool v2chk = [] { const char * e = moe_opt("verify"); return e && atoi(e) > 0; }();
+    const bool v2chk = llama_live_opt([]() -> bool { const char * e = moe_opt("verify"); return e && atoi(e) > 0; });
     if (v2chk) {   // dev (GLM 3.5 heap NaN 2026-11-22): no cached expert may lie in a held stretch; name the ones that do and what the heap knows of them
         static int said = 0;
         for (size_t li = 0; li < mc->layers.size() && said < 16; ++li) {
@@ -3859,14 +3860,14 @@ int parse_layer_from_name(const char * name) {
 // thread into those bytes inside that window is a race. The file is flushed every --moe ledger-flush-ms (default 2000) and at exit, so a hang or a kill
 // keeps all but the last seconds.
 static bool led_on() {
-    static const bool on = [] { const char * e = moe_opt("ledger"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("ledger"); return e && atoi(e) != 0; });
     return on;
 }
 // --moe race-stress=N (debug): every upload worker sleeps a random 0..N ms before each copy and again after it, before the job is reported done. Timing
 // windows that are rare at normal speed (an upload still running when a lend or a zone change takes its block, a report arriving after a graph started) stay
 // open long enough to be hit, so a race shows in every run instead of one in a hundred. Off (0) by default.
 static void race_stress_sleep() {
-    static const int max_ms = [] { const char * e = moe_opt("race-stress"); return e ? std::max(0, atoi(e)) : 0; }();
+    const int max_ms = llama_live_opt([]() -> int { const char * e = moe_opt("race-stress"); return e ? std::max(0, atoi(e)) : 0; });
     if (max_ms <= 0) { return; }
     static thread_local uint64_t x = 0x9E3779B97F4A7C15ull ^ (uint64_t) (uintptr_t) &x;
     x ^= x << 13; x ^= x >> 7; x ^= x << 17;   // xorshift: no shared generator between the workers
@@ -3899,7 +3900,7 @@ static void led_kind(const char * kind, const char *& rw, const char *& st) {
     rw = "?"; st = "once";
 }
 static int64_t led_flush_us() {
-    static const int64_t v = [] { const char * e = moe_opt("ledger-flush-ms"); return (int64_t) (e ? std::max(1, atoi(e)) : 2000) * 1000; }();
+    const int64_t v = llama_live_opt([]() -> int64_t { const char * e = moe_opt("ledger-flush-ms"); return (int64_t) (e ? std::max(1, atoi(e)) : 2000) * 1000; });
     return v;
 }
 static void led_line(const char * card, const char * kind, size_t lo, size_t hi, const std::string & who) {
@@ -4061,7 +4062,7 @@ extern "C" void ggml_backend_fork_set_pool_access(void (*fn)(const struct ggml_t
 GGML_FORK_API void ggml_backend_vram_guard_fork(int mode);                          // ggml-backend.cpp: device buffers outside the block pool, named or aborted
 GGML_FORK_API void ggml_backend_vram_guard_stats_fork(uint64_t * n, uint64_t * bytes);
 static int guard_level() {
-    static const int v = [] { const char * e = moe_opt("guard"); return e ? std::max(0, atoi(e)) : 0; }();
+    const int v = llama_live_opt([]() -> int { const char * e = moe_opt("guard"); return e ? std::max(0, atoi(e)) : 0; });
     return v;
 }
 static std::atomic<int64_t> g_guard_n{0}, g_guard_bad{0};
@@ -4147,7 +4148,7 @@ static void pool_guard_access(const ggml_tensor * t, const void * ptr, size_t le
 // allocation and on every resize with NaN words, and a few words of it carry the name of the filling code, so a read of bytes nobody wrote fails at once (the NaN check names
 // the tensor) and the writers named inside it say where the bytes came from. Only the reads by design stay finite: the pad window, the weight read-past guards, the zero blocks.
 static bool poison_on() {
-    static const bool on = [] { const char * e = moe_opt("poison"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("poison"); return e && atoi(e) != 0; });
     return on;
 }
 // poison=3: NaN words with the writer's name in a few of them. Pool word w (byte offset / 4) is 0xFFFFFFFF, except w % 22 == 20 and 21: the four letters of the filling code
@@ -4158,7 +4159,7 @@ static bool poison_ids() { return poison_on(); }
 // poison=4: the same fill, but the two marked words hold the 8-byte return address of the code that called pool_fill (the call site itself, no table to keep in step). The ledger's
 // "fill" line logs that address next to pool_fill's own, so the library's load address cancels: call site = &pool_fill + (ra - anchor), resolved with nm / addr2line.
 static bool poison_addr() {
-    static const bool on = [] { const char * e = moe_opt("poison"); return e && atoi(e) >= 4; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("poison"); return e && atoi(e) >= 4; });
     return on;
 }
 static const char * poison_tag(uint8_t v) {   // v: the fill ids (see the dump header)
@@ -4252,7 +4253,7 @@ static void pool_door_access(const ggml_tensor * t, const void * ptr, size_t len
 // uid, so the same addresses) gives one split-replay line. So `fork/pool_ledger.py LEDGER --addr CARD:MIB` answers who last wrote and who read a byte. Debug only: 5-10
 // thousand lines per new graph. The kernels' own reads of the expert blocks go by the tables: mix-read lines.
 static int led_level() {
-    static const int v = [] { const char * e = moe_opt("ledger"); return e ? atoi(e) : 0; }();
+    const int v = llama_live_opt([]() -> int { const char * e = moe_opt("ledger"); return e ? atoi(e) : 0; });
     return v;
 }
 static void led_split_cb(ggml_backend_t be, struct ggml_cgraph * g, int split_id, int n_splits, uint64_t uid) {
@@ -4787,7 +4788,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
     if (prefill) { mc->boot_done = true; }   // a big prompt batch fills the cache by adoption: the strict entry of the boot is for a cold cache only
     mc->last_tokens  = n_tokens;
     if (get_policy() == policy::rel && op && op->src[GGML_FORK_MMID_SRC_PROBS] && op->src[GGML_FORK_MMID_SRC_PROBS]->type == GGML_TYPE_F32 && op->src[GGML_FORK_MMID_SRC_PROBS]->data && op->src[GGML_FORK_MMID_SRC_PROBS]->ne[0] == (int64_t) ls->relevance.size()) {
-        static const float d = [] { const char * v = moe_opt("rel-decay"); return v ? (float) atof(v) : 0.5f; }();   // 0.5: halve the old relevance, add the current one
+        const float d = llama_live_opt([]() -> float { const char * v = moe_opt("rel-decay"); return v ? (float) atof(v) : 0.5f; });   // 0.5: halve the old relevance, add the current one
         const ggml_tensor * pr = op->src[GGML_FORK_MMID_SRC_PROBS];
         for (int64_t t = 0; t < std::min<int64_t>(n_tokens, pr->ne[1]); ++t) {
             const float * p = (const float *) ((const char *) pr->data + t*pr->nb[1]);
@@ -4795,10 +4796,10 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
         }
         mc->pr[0]++;   // observed layer-steps with router probabilities
     }
-    static const bool count_prompt = [] { const char * v = moe_opt("count-prompt"); return !v || atoi(v) != 0; }();   // --moe count-prompt=0: prompt batches warm the window but not the lifetime counts
+    const bool count_prompt = llama_live_opt([]() -> bool { const char * v = moe_opt("count-prompt"); return !v || atoi(v) != 0; });   // --moe count-prompt=0: prompt batches warm the window but not the lifetime counts
     // a round with drafts counts once for admission (llama_round_uses_fork); --moe admit-round=0: every row. A prompt pass and slots side by side without a draft: every row.
     // shortcut: slots side by side with a draft count once together, per slot when -np > 1 with a draft matters
-    static const bool admit_round = [] { const char * v = moe_opt("admit-round"); return !v || atoi(v) != 0; }();
+    const bool admit_round = llama_live_opt([]() -> bool { const char * v = moe_opt("admit-round"); return !v || atoi(v) != 0; });
     const bool once = admit_round && !prefill && n_tokens > 1 && [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }();
     ls->rounds.round++;
     for (int64_t t = 0; t < n_tokens; ++t) {
@@ -4869,7 +4870,7 @@ void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct 
                     if (g_rp.first_cpu < 0 || row < g_rp.first_cpu) { g_rp.first_cpu = row; g_rp.first_cpu_layer = il; }
                 }
                 {   // --moe jit-all: every expert a decode token computes on the CPU breaks the deterministic replay: say which and why (first 40)
-                    static const bool ja = [] { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; }();
+                    const bool ja = llama_live_opt([]() -> bool { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; });
                     static int n_said = 0;
                     if (ja && !prefill && n_tokens <= 4 && n_said < 40) {
                         n_said++;
@@ -5799,8 +5800,8 @@ void pred_loop(moe_cache * mc) {
             // only for what its own layer still lacks (user 2026-11-10: read layer after layer, nonstop). No uploads: their bytes would have to be in RAM first.
             // One ordered list for decode and prompt passes (llama-moe-fetchlist-fork.h): per layer ahead its picks, then its oversampled, most tokens first.
             // shortcut: a prompt pass on a model that fits in RAM only scores its list (no predicted upload yet), upgrade with the VRAM stage of the list.
-            static const int32_t pp_over = [] { const char * e = moe_opt("pp-over"); return e ? std::max(0, atoi(e)) : 0; }();   // --moe pp-over=M: M oversampled per token and layer
-            static const int32_t dec_over = [] { const char * e = moe_opt("pred-over"); return e ? std::max(0, atoi(e)) : 0; }();   // --moe pred-over=M: the same for decode
+            const int32_t pp_over = llama_live_opt([]() -> int32_t { const char * e = moe_opt("pp-over"); return e ? std::max(0, atoi(e)) : 0; });   // --moe pp-over=M: M oversampled per token and layer
+            const int32_t dec_over = llama_live_opt([]() -> int32_t { const char * e = moe_opt("pred-over"); return e ? std::max(0, atoi(e)) : 0; });   // --moe pred-over=M: the same for decode
             const int64_t n_use = std::min<int64_t>(r.n_blk, (int64_t) mc->layers.size() - 1 - (int64_t) r.li);
             const auto list = moe_fetch_list(r.x.data(), r.n_tok, r.n_blk, n_use, ne, &mc->pred_b[r.li + 1], r.pp ? r.n_used : mc->pred_m, r.pp ? pp_over : dec_over,
                     [&](int32_t d, int32_t e) { return !r.pp && mc->layers[r.li + 1 + d].expert_slot[e] >= 0; }, SIZE_MAX);
@@ -6362,7 +6363,7 @@ static bool res_table_full(const llama_moe_cache_layer_fork & pub) {
     return true;
 }
 static bool res_query(const llama_moe_cache_layer_fork * pub) {
-    static const bool on = [] { const char * e = moe_opt("res-skip"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("res-skip"); return !e || atoi(e) != 0; });
     if (!on || !pub || !pub->host_table || !pub->dev_table || pub->jit_n > 0 || pub->n_slots <= 0) { return false; }
     std::lock_guard<std::mutex> lk(g_res_mtx);
     const bool full = res_table_full(*pub);
@@ -6437,7 +6438,7 @@ static void mapsync_card_wrote(const llama_moe_cache_layer_fork * pub, int32_t i
 }
 static bool mapsync_flush(std::vector<llama_moe_cache_layer_fork *> & d) {
     std::lock_guard<std::mutex> ms_lk(g_ms_mu);
-    static const bool on = [] { const char * x = moe_opt("map-ring"); return !x || atoi(x) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * x = moe_opt("map-ring"); return !x || atoi(x) != 0; });
     moe_cache * mc = g_cache;
     if (!on || !mc || !mc->v2.on || d.empty() || mc->v2.ap_idx >= mc->alias.size()) { return false; }
     struct ms_state {
@@ -6776,7 +6777,7 @@ static const void * moe_read_fn(const ggml_tensor * weight, size_t off, size_t n
 }
 static std::atomic<int64_t> g_cov_n{0}, g_cov_bad{0};
 static void copyout_verify_fork(const ggml_tensor * src, int32_t e, const char * ram, size_t n) {
-    static const bool on = [] { const char * v = moe_opt("verify"); return v && atoi(v) >= 4; }();
+    const bool on = llama_live_opt([]() -> bool { const char * v = moe_opt("verify"); return v && atoi(v) >= 4; });
     if (!on || !g_cache || !src || e < 0) { return; }
     thread_local std::vector<uint8_t> buf;
     buf.resize(n + 3*direct_align());
@@ -7064,7 +7065,7 @@ static bool moe_src_cb(const ggml_tensor * weight, int32_t expert, ggml_backend_
 // default on (with the block pool); --moe alias=0 keeps the scheduler's own compute buffers
 static std::atomic<bool> g_alias_dropped { false };   // the pool could not lend even the smallest worst-case graph: the scheduler keeps its own buffers
 static bool alias_on() {
-    static const bool on = [] { const char * e = moe_opt("alias"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("alias"); return !e || atoi(e) != 0; });
     return on && !g_alias_dropped.load(std::memory_order_relaxed);
 }
 
@@ -7279,7 +7280,7 @@ llama_moe_alias_fit_fork llama_moe_cache_alias_fit_fork(ggml_backend_sched_t sch
             // Seed the pass planner (pp_plan) from this worst-case reserve: it needs the slot size and the graph bytes per token of the card, and used to learn
             // them only when a prompt graph first asked for lent blocks. The first prompt of every start was therefore planned by the old equal-passes rule, and
             // a benchmark (or a user) who looks at the first request saw that plan. --moe pp-seed=0 switches the seeding off.
-            static const bool seed = [] { const char * e = moe_opt("pp-seed"); return !e || atoi(e) != 0; }();
+            const bool seed = llama_live_opt([]() -> bool { const char * e = moe_opt("pp-seed"); return !e || atoi(e) != 0; });
             if (seed && n_tokens >= 64) {
                 if (ap.slot_b == 0 && slot_b > 0) { ap.slot_b = slot_b; }
                 if (ap.graph_tok == 0 && peak > 0) {
@@ -7458,7 +7459,7 @@ static void alias_cost_log(const char * why) {
             (long long) g_ac.where_calls.load(), (long long) g_ac.where_range.load(), (long long) g_ac.where_found.load(), (long long) g_ac.where_inflight.load(), (long long) g_ac.where_wrongdev.load());
 }
 static void keep_hot_move(moe_cache * mc, ggml_backend_sched_t sched, moe_cache::alias_pool & ap, const moe_cache::alias_pool::seg & sg, int32_t from, int32_t to) {
-    static const bool on = [] { const char * e = moe_opt("keep-hot"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("keep-hot"); return !e || atoi(e) != 0; });
     if (!on || to <= from) {
         return;
     }
@@ -7548,7 +7549,7 @@ static std::atomic<bool> g_kv_pool_expected { true };
 void llama_moe_cache_kv_pool_expected_fork(bool on) {
     g_kv_pool_expected = on;
     // --moe fattn-kernel=vec|tile|mma: the kernel of decode-sized attention nodes, where it can run them (fork/docs/fork-knobs.md); values of BEST_FATTN_KERNEL_*
-    static const int k = [] { const char * e = moe_opt("fattn-kernel"); return !e ? 0 : !strcmp(e, "vec") ? 100 : !strcmp(e, "tile") ? 200 : !strcmp(e, "mma") ? 400 : 0; }();
+    const int k = llama_live_opt([]() -> int { const char * e = moe_opt("fattn-kernel"); return !e ? 0 : !strcmp(e, "vec") ? 100 : !strcmp(e, "tile") ? 200 : !strcmp(e, "mma") ? 400 : 0; });
     if (k) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_force_fork")) { fn(k); } }
     if (const char * e = moe_opt("fattn-kq-i8"); e && atoi(e) != 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_kq_i8_fork")) { fn(1); } }   // Q·K on int8 tensor cores (q8_0 / q4_0 K; 0: f16 tiles)
     if (const char * e = moe_opt("fattn-kq-i4"); e && atoi(e) != 0) { if (auto fn = (void (*)(int)) cuda_obs_proc("ggml_backend_fork_fattn_kq_i4_fork")) { fn(1); } }   // Q·K on s4 tensor cores (q4_0 / tbq3_0 K; takes precedence over fattn-kq-i8 for them)
@@ -8959,7 +8960,7 @@ bool llama_moe_cache_kv_retype_fork(ggml_backend_sched_t sched, int32_t tier, ch
         for (size_t i = 0; i < nr; ++i) {
             auto & r = ap.kvt[i]; const auto & q = cp.nk[i];
             if (r.retype && (r.tk != q.tk || r.tv != q.tv || r.out != q.out_next)) {
-                static const bool cpu_attn = [] { const char * e = moe_opt("kv-ram-attn"); return e && strcmp(e, "cpu") == 0; }();
+                const bool cpu_attn = llama_live_opt([]() -> bool { const char * e = moe_opt("kv-ram-attn"); return e && strcmp(e, "cpu") == 0; });
                 // host layers: gpu (default) keeps the views in the pool's buffer, so their attention stays on the card and reads host memory over PCIe; cpu gives
                 // them the host buffer, and the scheduler runs their attention on the CPU (RAM speed, the link stays free for expert uploads)
                 r.retype(q.tk, q.tv, &q.out_next, &q.host, cpu_attn && ap.hbuf ? ap.hbuf : ap.buf);
@@ -9228,7 +9229,7 @@ bool llama_moe_cache_kv_ram_fork(ggml_backend_sched_t sched, size_t n_cells, cha
             if (ap.hbuf) {   // regrow: every host layer array moves to the new buffer with its cells, and its tensors point there
                 ggml_backend_sched_synchronize(sched);
                 uint8_t * ob = (uint8_t *) ggml_backend_buffer_get_base(ap.hbuf), * nbase = (uint8_t *) ggml_backend_buffer_get_base(nb);
-                static const bool cpu_attn = [] { const char * e = moe_opt("kv-ram-attn"); return e && strcmp(e, "cpu") == 0; }();
+                const bool cpu_attn = llama_live_opt([]() -> bool { const char * e = moe_opt("kv-ram-attn"); return e && strcmp(e, "cpu") == 0; });
                 for (auto & r : ap.kvt) {
                     bool any = false;
                     for (auto & h : r.host) {
@@ -9830,8 +9831,8 @@ void llama_moe_cache_alias_refused_fork(uint32_t n_tokens) {
 
 // ---- CUDA's room at the tail of the pool (llama-poolalloc-fork.h poolx_room_*) ----------------------------------------------------------------
 static bool room_capable(ggml_backend_buffer_type_t buft, size_t free_b) {   // the card's pool can hand CUDA its room (VMM, one buffer, --moe room on)
-    static const bool on = [] { const char * e = moe_opt("room"); return !e || atoi(e) != 0; }();
-    static const bool all = [] { const char * e = moe_opt("alias-all"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("room"); return !e || atoi(e) != 0; });
+    const bool all = llama_live_opt([]() -> bool { const char * e = moe_opt("alias-all"); return !e || atoi(e) != 0; });
     if (!on || !all || !alias_on() || buft == nullptr || free_b > ggml_backend_buft_get_max_size(buft)) { return false; }
     typedef ggml_backend_buffer_t (*room_buf_t)(ggml_backend_buffer_type_t, size_t, size_t *, size_t *, size_t *);
     auto rb = (room_buf_t) llama_fork_proc_dev(ggml_backend_buft_get_device(buft), "ggml_backend_fork_room_buffer_fork");
@@ -10018,7 +10019,7 @@ static void room_shrink(moe_cache * mc, moe_cache::alias_pool & ap) {
 static void room_area_shrink(moe_cache * mc, moe_cache::alias_pool & ap, size_t held, size_t grow) {
     // off by default, --moe room-shrink=1 runs it: every prompt pass after the shrink ran its MoE x3 (qni4 12k on two cards 2026-12-15: 2689 -> 1714 i/s; the
     // shrink fired after request 2 without the preheat, before request 1 with it), cause not known yet
-    static const bool on = [] { const char * v = moe_opt("room-shrink"); return v && atoi(v) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * v = moe_opt("room-shrink"); return v && atoi(v) != 0; });
     if (!on || mc->v2.on || ap.room_step == 0 || ap.room_max == 0 || ap.vol_lo != ap.room_base) { return; }   // once: the probe's area only
     const size_t area = ap.tail_real - ap.vol_lo, want = room_area_after_preheat(held, grow, area, ap.room_step);
     const size_t lo = want >= area ? ap.vol_lo : ap.room_base + (ap.tail_real - want - ap.room_base) / ap.room_step * ap.room_step;   // the area's own block grid
@@ -10059,7 +10060,7 @@ bool llama_moe_preheat_quiet_get_fork() { return g_preheat_quiet.load(std::memor
 // Off by default: on qni4 12k (two cards) every build that ran the preheat lost 37-50% of the prompt (MoE time per card 950 -> 3250 ms, uploads 3.55 ->
 // 4.39 MiB a token at 4.1 against 5.3 GB/s, the same misses), with or without its routing counted; --moe preheat=1 runs it until the cause is known
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap) {
-    static const bool on = [] { const char * v = moe_opt("preheat"); return v && atoi(v) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * v = moe_opt("preheat"); return v && atoi(v) != 0; });
     if (!on || !g_cache || g_cache->v2.on || std::none_of(g_cache->alias.begin(), g_cache->alias.end(), [](const moe_cache::alias_pool & ap) { return ap.room_max > 0; })) {
         return 0;
     }
@@ -10687,7 +10688,7 @@ static size_t pv2_fill_free(moe_cache * mc, bool wait, bool ini_only) {
     // a size no free window holds stays refused for the rest of the call (placements only shrink the gaps): 20k missing experts each scanning every gap
     // held the cache lock 430 ms after a 15.5k prompt, in front of its first token (Qwen3.8 one card)
     std::set<std::pair<size_t, size_t>> refused;
-    static const bool ff = [] { const char * x = moe_opt("pv2-fill-ff"); return !x || atoi(x) != 0; }();   // --moe pv2-fill-ff=0: nearest-target picks as before
+    const bool ff = llama_live_opt([]() -> bool { const char * x = moe_opt("pv2-fill-ff"); return !x || atoi(x) != 0; });   // --moe pv2-fill-ff=0: nearest-target picks as before
     if (ff) {
         const auto cand = pv2_missing(mc, ini_only);
         std::vector<std::pair<size_t, size_t>> gl(v.main.gaps.begin(), v.main.gaps.end());
@@ -10730,13 +10731,13 @@ static size_t pv2_fill_free(moe_cache * mc, bool wait, bool ini_only) {
 // every expert of that layer stays (pinned() honours hold) and the decode-start refill brings the missing ones first; a prompt graph lets them go again.
 // --moe mtp-hold=0: the A/B arm (cached as any layer)
 static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
-    static const bool on = [] { const char * e = moe_opt("mtp-hold"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("mtp-hold"); return !e || atoi(e) != 0; });
     if (!on || mc->nextn_il0 == INT32_MAX) { return; }
     bool draft = false;
     for (const auto & ap : mc->alias) { draft = draft || ap.draft_c > 0; }
     static int said = 0;
     // --moe draft-card=1 (off by default: it never ran the layer on the card in a measured cell, see below)
-    static const bool fill = [] { const char * e = moe_opt("draft-card"); return e && atoi(e) != 0; }();
+    const bool fill = llama_live_opt([]() -> bool { const char * e = moe_opt("draft-card"); return e && atoi(e) != 0; });
     for (size_t li = 0; li < mc->layers.size(); ++li) {
         layer_state & ls = mc->layers[li];
         if (ls.pub.il < mc->nextn_il0) { continue; }
@@ -10796,7 +10797,7 @@ static void mtp_hold(moe_cache * mc, bool decode_graph) {   // cache lock held
 
 static size_t reheat_free_blocks(moe_cache * mc, bool wait, bool ini_only = false) {
     optime_t _ot(OP_REHEAT);   // ini_only: by the lifetime counts alone (the state ini's hot map and this run's use), no recent window
-    static const bool on = [] { const char * e = moe_opt("reheat"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("reheat"); return !e || atoi(e) != 0; });
     if (!on) {
         return 0;
     }
@@ -11620,12 +11621,12 @@ static double rp_dec_score(const void * key, int64_t e, void * ud) {
     // decode on W10 (Qwen3.8 14k + 1k, dr7_w10 rows 40558-40562: 4.41-4.71 o/s against 5.71-5.72 with swap, token-major 5.46-6.76)
     // default since 2026-12-04 dec: with the blocking refill pass decode waits once for these reads at the drive's rate (W10 Qwen3.8 14k + 1k, lmdiag_w10: dec 7.09/8.10
     // o/s, swap 6.42/6.06, token-major 7.61/8.01; swap kept the prompt's experts, decode's first 300-500 tokens ran at 3.4-5 o/s); --moe rp-rehot=swap: the old order
-    static const bool swap = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; }();
+    const bool swap = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "swap") == 0; });
     if (swap) { return -xscore(mc, ls, (int32_t) e); }
     // --moe rp-rehot=mix (A/B, user's overlap hot set): the decode count's share of the layer's largest plus this request's prompt use's share of its largest
     // (topic_cnt): an expert both use ranks first, a prompt-only one beside a decode-only one of the same share. W10 Qwen3.8 14k + 1k: the answer rewrites the
     // prompt's code in bursts (tokens 200-500, 19 GiB from the SSD a 100 tokens) after dec swapped about 5.5k of the prompt's experts out
-    static const bool mix = [] { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "mix") == 0; }();
+    const bool mix = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-rehot"); return v && strcmp(v, "mix") == 0; });
     const uint64_t b = dec_rank(mc, ls, (int32_t) e);
     if (mix) {
         uint64_t dmax = 1;
@@ -11637,7 +11638,7 @@ static double rp_dec_score(const void * key, int64_t e, void * ud) {
     return b > 0 ? -(double) b : 0.0;
 }
 static size_t lm_drop_cold(moe_cache * mc) {
-    static const bool on = [] { const char * e = moe_opt("lm-refill"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("lm-refill"); return !e || atoi(e) != 0; });
     if (!on) { return 0; }
     size_t n = 0;
     std::vector<double> sc;
@@ -12795,7 +12796,7 @@ void llama_moe_prompt_tail_fork(int32_t n) { g_tail_next.store(n, std::memory_or
 // --moe tail-refill=1: after the call before a checkpoint's tail, the lend comes back down to the decode graph's size and the freed blocks are refilled now,
 // not after the tail (MiMo 3k: the 4-token tail missed 614 experts with 30% of the blocks still lent, 242 ms of a 4.8 s prompt)
 static bool tail_refill_now(moe_cache * mc) {   // cache lock held
-    static const bool on = [] { const char * e = moe_opt("tail-refill"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("tail-refill"); return e && atoi(e) != 0; });
     const bool tail = g_tail_next.exchange(0, std::memory_order_relaxed) > 0;
     if (!on || !tail) { return false; }
     for (auto & ap : mc->alias) { ap.want_b = std::min(ap.want_b, ap.dec_need); }
@@ -13080,7 +13081,7 @@ void llama_moe_cache_topic_begin_fork(const llama_model & model, const int32_t *
     if (!first && g_topic.on == 1 && g_topic.mode == topic_t::TREE && g_topic.act_wait) { g_topic_tree.pp_n += n; }   // a prompt call (tree_prompt_end: ms per token)
     // --moe req-reset=1: a new request says what the last one's window was worth: nothing when the topic changed. Replay of mixed topics at a 10% cache: the first 8 tokens of a
     // request hit 12% with the old window, 43% with it emptied, the whole answer gains 1 to 2 points. ClassLRU's classes drop by two for the same reason; an expert's age stays.
-    static const bool req_reset = [] { const char * e = moe_opt("req-reset"); return e && atoi(e) != 0; }();
+    const bool req_reset = llama_live_opt([]() -> bool { const char * e = moe_opt("req-reset"); return e && atoi(e) != 0; });
     if (first && req_reset && mc != nullptr) {
         std::lock_guard<llama_checked_mutex> lock(mc->mtx);
         for (auto & ls : mc->layers) {
@@ -13971,7 +13972,7 @@ void llama_moe_cache_vram_watch_fork(bool prompt) {
     std::vector<int64_t> ran;   // the passes of this call whose class was not seen yet (room_lend)
     ran.swap(g_room_ran);
     // recorded graphs and the room, --moe graph-room=0: off. What the call that ended now did on each card with a room (the backend counts since the start)
-    static const bool graphs_on = [] { const char * v = moe_opt("graph-room"); return !v || atoi(v) != 0; }();
+    const bool graphs_on = llama_live_opt([]() -> bool { const char * v = moe_opt("graph-room"); return !v || atoi(v) != 0; });
     bool graphs_ask = false;   // refused recordings ask for room: this call looks at the room, whatever its number
     if (g_cache && graphs_on) {
         for (auto & ap : g_cache->alias) {
@@ -14319,7 +14320,7 @@ static const void * cpool_ws_hook(const ggml_tensor * t, int op) {
     }
     g_ws_cur.push_back(t);
     if (g_wsr_thr.empty()) { for (int i = 0; i < 2; ++i) { g_wsr_thr.emplace_back(wsr_reader); g_wsr_thr.back().detach(); } }
-    static const size_t ahead_max = [] { const char * v = moe_opt("ws-ahead-mb"); return (size_t) (v ? atoll(v) : 1024) << 20; }();   // --moe ws-ahead-mb=N
+    const size_t ahead_max = llama_live_opt([]() -> size_t { const char * v = moe_opt("ws-ahead-mb"); return (size_t) (v ? atoll(v) : 1024) << 20; });   // --moe ws-ahead-mb=N
     wsr_queue(t);
     if (const auto p = g_ws_pos.find(t); p != g_ws_pos.end()) {
         for (size_t k = 1; k < g_ws_order.size() && g_wsr_ahead < ahead_max; ++k) { wsr_queue(g_ws_order[(p->second + k) % g_ws_order.size()]); }   // past the end: the next graph's first
@@ -14574,7 +14575,7 @@ static bool lm_later_layer(int il) { const int hi = g_lm_hi.load(std::memory_ord
 static std::atomic<int64_t> g_lm_ahead_cut{0};   // read-aheads the RAM pool cut short (out of blocks: a deeper --moe lm-read cannot help then), never reset
 int64_t llama_moe_cache_lm_ahead_cut_fork() { return g_lm_ahead_cut.load(); }
 static void lm_read_ahead(int il_lo) {
-    static const int depth = [] { const char * e = moe_opt("lm-read"); return e ? std::max(0, atoi(e)) : 2; }();
+    const int depth = llama_live_opt([]() -> int { const char * e = moe_opt("lm-read"); return e ? std::max(0, atoi(e)) : 2; });
     moe_cache * mc = g_cache;
     if (depth == 0 || mc == nullptr || !mc->rp_on || il_lo < 0) { return; }
     std::vector<int32_t> ids;
@@ -14657,7 +14658,7 @@ size_t llama_moe_cache_rp_give_fork(size_t bytes, ggml_backend_sched_t sched) {
     // (W10 Inkling 12k, rel_q4zm_w10: an 849 MiB buffer beside 304 MiB free cut 4736 -> 1696 tokens, 2 -> 4 passes, prompt 510 -> 340 i/s), a loan costs the
     // lent bytes' reads from the drive. It was off because the loan stayed into decode (W10 Inkling 11-29: decode 25.6 -> 12.9 o/s); decode's first call now
     // releases the buffer and takes the loan back (llama_moe_cache_rp_repay_fork)
-    static const bool on = [] { const char * e = moe_opt("rp-give"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("rp-give"); return !e || atoi(e) != 0; });
     if (!on || bytes == 0 || mc == nullptr || !mc->rp_on || !mc->rp_evict) { return 0; }
     // the resize between requests grows the pool on its own thread, the loan back included ("the next pass gives it again"), and a give refused while it ran:
     // W10 Qwen3.8 14k request 2, a 0.27 GiB grow pinning for 1.21 s, the pass found 0 MiB, was cut from 3776 to 32 tokens and ran 20 minutes (12.9 i/s against
@@ -15859,7 +15860,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         // The predictor keeps the block pool (task #281): its lists only start SSD reads into the RAM pool (pred_loop), so it needs no per-layer stream slots (K3 decode
         // 2026-11-14: 0.41 of 0.56 s a token waits for SSD reads that start only after each layer's router). --moe pred-pool=0: the old per-layer layout with stream
         // slots for predicted uploads (no pool, so no compute alias: ggml's own compute buffers, user 2026-11-14 "disable any non pool allocs")
-        static const bool pred_pool = [] { const char * e = moe_opt("pred-pool"); return !e || atoi(e) != 0; }();
+        const bool pred_pool = llama_live_opt([]() -> bool { const char * e = moe_opt("pred-pool"); return !e || atoi(e) != 0; });
         const bool pool_on = [] { const char * e = moe_opt("pool"); return !e || atoi(e) != 0; }() && (predict <= 0 || pred_pool);   // the predictor's stream slots are per layer
         // --moe pool-v2=1 (fork/docs/pool-v2.md, stage 1: unit views over today's classes): one card (another card's shadows, the expert split and layer swaps
         // keep block views), a backend whose expert kernels read unit views (it answers the hook; Vulkan sizes its expert loop by ne[2] and chunks views by it)
@@ -16181,7 +16182,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     left       -= (size_t) top * pl.cls[back].B;
                     // --moe lm-hold-class=1 (layer-major, default off until decode is A/B'd): the ring's class keeps a whole layer in front of the tail area
                     // (poolx_hold_class), so the FFN half can hold its layer (llama_moe_cache_lm_hold_room_fork); Kimi K3.1 on PC1, CUDA1: 721 of 896
-                    static const bool hold_class = [] { const char * e = moe_opt("lm-hold-class"); return e && atoi(e) != 0; }();
+                    const bool hold_class = llama_live_opt([]() -> bool { const char * e = moe_opt("lm-hold-class"); return e && atoi(e) != 0; });
                     bool held = false;
                     if (hold_class && pp_no_staging() && order.size() > 1) {
                         std::vector<size_t> cb(pl.cls.size()), cl(pl.cls.size());
@@ -16212,7 +16213,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 // 2 cards at 8 GiB: two one-layer classes of 99 blocks against 512 experts, prompt 307 t/s on the CPU's misses against 643 staged, 2026-11-11)
                 // (not implied by --moe staging=0 any more, 2026-11-12: the stream runs without staging into the cache's blocks, and the floor left the graph 1363 MiB of
                 // lend where the staged layout lends 3356: passes of 1216 tokens instead of 5056, Qwen3.8 12k prompt 158 t/s against 867 staged)
-                static const bool pool_floor = [] { const char * e = moe_opt("pool-floor"); return e && atoi(e) != 0; }();
+                const bool pool_floor = llama_live_opt([]() -> bool { const char * e = moe_opt("pool-floor"); return e && atoi(e) != 0; });
                 if (pool_floor && !order.empty()) {
                     const size_t  big = pp_no_staging() ? order.back() : order[0];   // the class with the most layers (the order above)
                     const int32_t big_E = (int32_t) layer_t0(*ll[pl.cls[big].members[0]])->ne[2];
@@ -16486,7 +16487,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 size_t v2_block = 0;
                 if (mc->v2.on) {
                     // --moe pv2-block=D: the block is the least-padding expert size / D (D = 1: an expert size; 2: half of one, experts span more blocks)
-                    static const int one_block = [] { const char * x = moe_opt("pv2-block"); return x ? std::max(0, atoi(x)) : 0; }();
+                    const int one_block = llama_live_opt([]() -> int { const char * x = moe_opt("pv2-block"); return x ? std::max(0, atoi(x)) : 0; });
                     if (one_block > 0) {
                         size_t L = 1;
                         std::vector<size_t> ns;
@@ -16568,7 +16569,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     ap.pcls = (int32_t) (pool0 + order[0]);
                     ap.B    = pl.cls[order[0]].B;
                     ap.n    = nblk[order[0]];
-                    static const bool alias_all = [] { const char * e = moe_opt("alias-all"); return !e || atoi(e) != 0; }();
+                    const bool alias_all = llama_live_opt([]() -> bool { const char * e = moe_opt("alias-all"); return !e || atoi(e) != 0; });
                     for (size_t c : order) {
                         moe_cache::alias_pool::seg sg;
                         sg.pcls = (int32_t) (pool0 + c);
@@ -16712,7 +16713,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         // below it can be smaller (a 39 MiB reserve against 250 MiB OLMoE layers aborted the second prompt's stream: main full of hotter experts)
                         // one layer by default, as the classes' ring (cs_ring_floor: one entry of the largest class; the next layer's uploads take cache blocks).
                         // --moe pv2-land-layers=2: the layer computing and the next one copying ahead (before 2026-11-22; user: a layer's worth not yet used is waste)
-                        static const int land_n = [] { const char * x = moe_opt("pv2-land-layers"); return x ? std::max(1, atoi(x)) : 1; }();
+                        const int land_n = llama_live_opt([]() -> int { const char * x = moe_opt("pv2-land-layers"); return x ? std::max(1, atoi(x)) : 1; });
                         size_t lay = 0;
                         size_t big = 0;   // the largest expert: the landing area holds at least one
                         for (const auto & l : mc->layers) { if (l.v2u) { lay = std::max(lay, (size_t) land_n * l.at.size() * l.v2p); big = std::max(big, l.v2p); } }
@@ -16726,7 +16727,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         // matmul reads all its experts in one launch, so the layer must be resident whole; a size only one layer has (Qwen3.8 IQ3_S layer 12) then
                         // finds room only over other sizes (1.5 s of planning a 15.5k prompt, 2013 i/s, 74.6 o/s). The landing area stays until the matmul runs in
                         // expert ranges (pv2_expert_ranges) and the ring can be range-sized.
-                        static const bool land = [] { const char * x = moe_opt("pv2-land"); return x && atoi(x) != 0; }();   // user 2026-11-22: no landing area (--moe pv2-land=1: the 32 MiB one)
+                        const bool land = llama_live_opt([]() -> bool { const char * x = moe_opt("pv2-land"); return x && atoi(x) != 0; });   // user 2026-11-22: no landing area (--moe pv2-land=1: the 32 MiB one)
                         v.M = land ? (v.H > lay ? v.H - lay : 0) : v.H;   // not held below floor_end: the main heap above it is never lent, only the 32 MiB stay the landing area
                         v.ap_idx = mc->alias.size();
                         v.main = pv2_make(0, ap.tail_real);
@@ -17230,7 +17231,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                 led_upload(mc, "up-start", j.layer_idx, j.expert, j.slot, j.bg);
                 const bool busy_start = mc->cpu_busy;
                 const int64_t gw_start = mc->gate_wait_us; int n_rp = 0, n_pin = 0;   // dev: refill line
-                static const bool refill_gated = [] { const char * v = moe_opt("refill-gate"); return v && atoi(v) != 0; }();
+                const bool refill_gated = llama_live_opt([]() -> bool { const char * v = moe_opt("refill-gate"); return v && atoi(v) != 0; });
                 const int  gate       = upload_gate_for((int) knobs().gate, j.refill || j.boot, refill_gated);
                 ggml_tensor * dsts[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.c, ls.pub.c + llama_moe_cache_layer_fork::MAX_SL, dsts);
                 const ggml_tensor * srcs[llama_moe_cache_layer_fork::MAX_SL]; std::copy(ls.pub.src, ls.pub.src + llama_moe_cache_layer_fork::MAX_SL, srcs);
@@ -17766,7 +17767,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         if (!mc->pool.empty()) {
             // user 2026-11-14: no VRAM outside the block pool. From here every device buffer is named (--moe vram-guard=1, the default) or aborts (=2), so each
             // one is found and moved into the pool (lent blocks)
-            static const int vg = [] { const char * e = moe_opt("vram-guard"); return e ? atoi(e) : 1; }();
+            const int vg = llama_live_opt([]() -> int { const char * e = moe_opt("vram-guard"); return e ? atoi(e) : 1; });
             ggml_backend_vram_guard_fork(vg);
         }
         if (door_on() || guard_level() > 0 || led_on()) {   // the door holds ggml's host-side writes behind the copy-outs; the guard checks them, the ledger logs them (ggml-w lines)
@@ -17843,7 +17844,7 @@ static pp_touch_obs g_touch;                     // the share of a layer's exper
 static std::mutex   g_touch_mu;
 void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml_tensor * ids) {
     moe_cache * mc = g_cache;
-    static const bool jit_all_mode = [] { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; }();   // --moe jit-all: every batch the cache serves as decode, for deterministic replay
+    const bool jit_all_mode = llama_live_opt([]() -> bool { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; });   // --moe jit-all: every batch the cache serves as decode, for deterministic replay
     // Upload or CPU, per layer and per call, from measured costs (user 2026-10-31: no fixed rule): an upload costs bytes / link rate whatever the expert's token
     // count, the CPU costs bytes / CPU rate for every token routed to the expert, so a prompt call (many tokens per expert) uploads nearly everything and a decode
     // step (one token) keeps the CPU where it is faster. In a prompt call the block for an upload is a free one or one of a layer that already ran (its chain is
@@ -17979,7 +17980,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     sp.cpu_eq.resize(m); sp.up_us.resize(m);
     for (int i = 0; i < m; ++i) { sp.cpu_eq[i] = cpu_eq(miss[i]); sp.up_us[i] = S / (mapped(miss[i]) ? rdm : rlb); }
     sp.rc = rc; sp.rcc = rcc; sp.bias = bias;
-    static const bool decode_up = [] { const char * v = moe_opt("decode-up"); return v && atoi(v) > 0; }();
+    const bool decode_up = llama_live_opt([]() -> bool { const char * v = moe_opt("decode-up"); return v && atoi(v) > 0; });
     sp.decode = !prompt && !decode_up;
     std::vector<double> cpu_tail, up_head;
     moe_miss_tails_fork(sp, cpu_tail, up_head);
@@ -17988,11 +17989,11 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
     int kb = best(bias);
     // --moe jit-all=1 (user 2026-10-29: "no point until you achieve fully deterministic moe replay"): every miss of this token goes to the GPU, none to
     // the CPU: the CPU's float results differ from the GPU's, and greedy runs of one prompt diverged after a median 5 tokens when the CPU computed some
-    static const bool jit_all = [] { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; }();
+    const bool jit_all = llama_live_opt([]() -> bool { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; });
     if (jit_all || rc <= 0.0) { kb = m; }
     // --moe jit-cpu=1 (user 2026-11-15: "what about cpu only misses then"): the other end of jit-all, every miss the CPU can read from RAM on the CPU, to measure the
     // planner's split against both ends; an expert only the SSD has still goes up (cpu_eq: no expert is computed from page faults), it sorts first
-    static const bool jit_cpu = [] { const char * v = moe_opt("jit-cpu"); return v && atoi(v) > 0; }();
+    const bool jit_cpu = llama_live_opt([]() -> bool { const char * v = moe_opt("jit-cpu"); return v && atoi(v) > 0; });
     if (jit_cpu && !jit_all && rc > 0.0) { kb = 0; while (kb < m && cpu_eq(miss[kb]) >= 1e300) { ++kb; } }
     if (!prompt && !jit_all && !jit_cpu && rc > 0.0) {   // the A/B's other value would split this layer differently: the comparison is not void
         const double bo = g_split_other.load(std::memory_order_relaxed);
@@ -18157,7 +18158,7 @@ void llama_moe_cache_jit_fork(const llama_moe_cache_layer_fork * pub, const ggml
 // the GPU alone: one matmul per expert tensor over the whole pass (the same kernels as the prompt path), and every expert the pass misses is uploaded here, right behind the
 // router, before that matmul. The CPU computes nothing, no admit test, no pay-back test: a hit costs nothing, a miss costs its upload once.
 static bool pp_chain_on() {
-    static const bool on = [] { const char * e = moe_opt("pp-chain"); return !e || atoi(e) != 0; }();   // --moe pp-chain=0: prompt passes on the decode chain, as before
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("pp-chain"); return !e || atoi(e) != 0; });   // --moe pp-chain=0: prompt passes on the decode chain, as before
     return on;
 }
 static bool pp_chain_allowed() {
@@ -18371,7 +18372,7 @@ ggml_backend_dev_t llama_moe_cache_cs_mix_dev_fork(const llama_moe_cache_layer_f
 // The card for layer pub, nullptr when the layer already lives there (or home, or not a stream layer).
 // --moe moe-split=home (or layers): every stream call layer parallel; moe-split=expert: never; unset: the planner picks per call (PP_LP, estimate_layerparallel_time)
 static int moe_split_mode() {
-    static const int v = [] { const char * e = moe_opt("moe-split"); return !e ? -1 : strcmp(e, "home") == 0 || strcmp(e, "layers") == 0 ? 1 : 0; }();
+    const int v = llama_live_opt([]() -> int { const char * e = moe_opt("moe-split"); return !e ? -1 : strcmp(e, "home") == 0 || strcmp(e, "layers") == 0 ? 1 : 0; });
     return v;
 }
 int llama_moe_cache_split_mode_fork() { return moe_split_mode(); }
@@ -18432,7 +18433,7 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
     // and the decode chain computes them on the host: those read the layer's blocks at every run (llama-moe-loop-fork.h)
     bool run_shadow = false;
     if (mc && il != pub->il) {
-        static const bool loop_plain = [] { const char * e = moe_opt("loop-plain"); return e && atoi(e) != 0; }();
+        const bool loop_plain = llama_live_opt([]() -> bool { const char * e = moe_opt("loop-plain"); return e && atoi(e) != 0; });
         const bool prompt = g_prompt_call.load(std::memory_order_relaxed);
         const bool stream = (g_pp_cstream_call.load(std::memory_order_relaxed) && prompt) || g_cs_measure.load(std::memory_order_relaxed);
         const llama_loop_path_fork path = llama_moe_loop_path_of_fork(true, prompt, stream, loop_plain, mc->v2.on);
@@ -18488,7 +18489,7 @@ int llama_moe_cache_pp_chain_fork(const llama_moe_cache_layer_fork * pub, int64_
             continue;
         }
         // --moe pp-off=F: F of the pairs stay off the card, so the pass needs at most (1 - F) of the experts' blocks (the least used ones are what stays off)
-        static const double off_f = [] { const char * e = moe_opt("pp-off"); return e ? atof(e) : 0.0; }();
+        const double off_f = llama_live_opt([]() -> double { const char * e = moe_opt("pp-off"); return e ? atof(e) : 0.0; });
         const int64_t want = (int64_t) std::ceil((1.0 - off_f) * (double) std::min<int64_t>((int64_t) l.expert_slot.size(), n_tokens * n_used));
         const int64_t own = pp_blocks(mc, l), grid = own < want ? chain_grid_blocks(mc, l, want - own) : 0;   // staging=0: the cold tails of other classes too
         if (grid > 0 && own + grid >= want) {
@@ -18671,7 +18672,7 @@ static void cls_claim(moe_cache * mc, int32_t pc, int32_t b) {   // cache lock h
 // (pp_blocks), and a lend or the KV zone over one unmaps it first (poolx_lend, poolx_zone_take: before, a lend took a kept shadow's block and left its
 // table pointing into the graph's bytes, NaN on K3.1 32k lm + expert split, k31ds4 2026-12-06)
 static bool cs_shadow_kept(const moe_cache * mc, size_t k) {
-    static const bool keep_on = [] { const char * e = moe_opt("lm-split-keep"); return !e || atoi(e) != 0; }();   // --moe lm-split-keep=0: drop as before (NaN hunt, k31ds4 K3.1 9k/32k)
+    const bool keep_on = llama_live_opt([]() -> bool { const char * e = moe_opt("lm-split-keep"); return !e || atoi(e) != 0; });   // --moe lm-split-keep=0: drop as before (NaN hunt, k31ds4 K3.1 9k/32k)
     const int lo = g_lm_lo.load(std::memory_order_relaxed), hi = g_lm_hi.load(std::memory_order_relaxed);
     return keep_on && g_lm_split_hold.load(std::memory_order_relaxed) && cs_share(mc) < 1.0 && lo >= 0 && hi > lo && k < mc->shadows.size() &&
            mc->shadows[k].pub.il >= lo && mc->shadows[k].pub.il < hi;
@@ -18766,7 +18767,7 @@ static std::string cs_why(moe_cache * mc, size_t p) {
 // those into blocks; at T's own split (cs_layer) the experts its real ids use that no block holds yet are uploaded before its kernels (the late fix). m = 0: the stream.
 static double cs_k_call() {   // this call's multiplier: the planner's (ggml_backend_pred_set_fork), or --moe pp-k=M
     // shortcut: pp-k=auto (every rank, the time left decides on the staged ring) has no time cap on the ring yet: x2, upgrade with a cap from the layer's measured time
-    static const double forced = [] { const char * e = moe_opt("pp-k"); return e ? (strcmp(e, "auto") == 0 ? 2.0 : std::max(0.0, atof(e))) : -1.0; }();
+    const double forced = llama_live_opt([]() -> double { const char * e = moe_opt("pp-k"); return e ? (strcmp(e, "auto") == 0 ? 2.0 : std::max(0.0, atof(e))) : -1.0; });
     return forced >= 0.0 ? forced : ggml_backend_pred_get_fork();
 }
 bool llama_moe_cache_cs_pred_fork() {   // llama-graph.cpp: the graph of this call carries the rankings
@@ -19134,7 +19135,7 @@ static int64_t pm_apply_ops(moe_cache * mc, const std::vector<pm_mv> & list, cha
 // the table); ids keeps those with no such place, they leave as before. Cache lock held; the KV's writes into the stretch come after the moves ran.
 static void pm_relocate(moe_cache * mc, size_t a, size_t b, std::vector<int32_t> & ids) {
     auto & v = mc->v2;
-    static const bool on = [] { const char * x = moe_opt("kv-move"); const char * g = moe_opt("gpu-alloc"); return (!x || atoi(x) != 0) && (!g || atoi(g) != 0); }();
+    const bool on = llama_live_opt([]() -> bool { const char * x = moe_opt("kv-move"); const char * g = moe_opt("gpu-alloc"); return (!x || atoi(x) != 0) && (!g || atoi(g) != 0); });
     if (!on || ids.empty() || v.H != v.M || !pm_setup(mc)) { return; }
     auto busy = [&](int32_t id) {
         const layer_state & lq = mc->layers[(size_t) (id / v.E)]; const int32_t x = id % v.E;
@@ -19228,8 +19229,8 @@ static void pm_place_batch(moe_cache * mc, size_t li, const std::vector<int32_t>
     const pm_batch bt = pm_sync(mc, m, busy_layer);
     lap(t_send);
     const uint32_t k = (uint32_t) std::min<size_t>(want.size(), g_pm.max_rq);
-    static const bool tier_guard = [] { const char * x = moe_opt("tier-guard"); return x && atoi(x) != 0; }();   // A/B: newcomers below the decode tier take windows, not its same-size experts
-    static const bool xsize_pop = [] { const char * x = moe_opt("xsize-pop"); return x && atoi(x) != 0; }();   // A/B: a colder expert of a larger size before a decode-set one of the newcomer's size
+    const bool tier_guard = llama_live_opt([]() -> bool { const char * x = moe_opt("tier-guard"); return x && atoi(x) != 0; });   // A/B: newcomers below the decode tier take windows, not its same-size experts
+    const bool xsize_pop = llama_live_opt([]() -> bool { const char * x = moe_opt("xsize-pop"); return x && atoi(x) != 0; });   // A/B: a colder expert of a larger size before a decode-set one of the newcomer's size
     pm_result * const rs = g_pm.rs, * const rs_dev = g_pm.rs_dev;
     for (uint32_t j = 0; j < k; ++j) {
         g_pm.rq[j] = { ls.v2n, ls.v2u, heat_of(want[j]), pv2_id(mc, li, want[j]), (keep_dec ? 7 : 3) | (tier_guard && v.tiered ? 16 : 0) | (xsize_pop && v.tiered ? 32 : 0) };   // bit 2: below the decode tier, take none of it   // pinned, movers to free bytes only (a kernel may still read a colder one)
@@ -19305,7 +19306,7 @@ static void pm_place_batch(moe_cache * mc, size_t li, const std::vector<int32_t>
         LLAMA_LOG_WARN("pool-v2: gpu-alloc card time by path: popped %lld (%.1f us each), scan+in place %lld (%.1f), free bytes/moves %lld (%.1f), refused %lld (%.1f), free-bytes fit %lld (%.1f), larger size %lld (%.1f); victims: %lld of the decode set (%lld taken by a newcomer outside it), %lld others; those by victim layer: outside the pass %lld, before this entry %lld, this entry or later %lld; by path 1-4, 6: %lld %lld %lld %lld %lld\n",
             (long long) p_n[1], p_ns[1] / 1e3 / std::max<int64_t>(1, p_n[1]), (long long) p_n[2], p_ns[2] / 1e3 / std::max<int64_t>(1, p_n[2]),
             (long long) p_n[3], p_ns[3] / 1e3 / std::max<int64_t>(1, p_n[3]), (long long) p_n[4], p_ns[4] / 1e3 / std::max<int64_t>(1, p_n[4]), (long long) p_n[0], p_ns[0] / 1e3 / std::max<int64_t>(1, p_n[0]), (long long) p_n[6], p_ns[6] / 1e3 / std::max<int64_t>(1, p_n[6]), (long long) n_vd, (long long) n_vdc, (long long) n_vo, (long long) n_vq[0], (long long) n_vq[1], (long long) n_vq[2], (long long) n_vp[1], (long long) n_vp[2], (long long) n_vp[3], (long long) n_vp[4], (long long) n_vp[6]); }
-    static const bool check = [] { const char * x = moe_opt("map-check"); return x && atoi(x) != 0; }();
+    const bool check = llama_live_opt([]() -> bool { const char * x = moe_opt("map-check"); return x && atoi(x) != 0; });
     if (check) {
         uint32_t c2 = 0;
         g_pm.io(g_pm.be, g_pm.cnt_dev, &c2, sizeof(c2), 0);
@@ -19393,7 +19394,7 @@ static bool cs_plan_v2(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_
     int n_fail_run = 0;
     std::set<std::pair<int, size_t>> rebuilt;   // no landing area: the cold orders rebuilt in this call (per tier and size), the every-size order per tier
     bool rebuilt_all[2] = { false, false }, win_failed[2] = { false, false };
-    static const bool gpu_alloc = [] { const char * x = moe_opt("gpu-alloc"); return !x || atoi(x) != 0; }();   // user 2026-11-22: the card places and moves, default on
+    const bool gpu_alloc = llama_live_opt([]() -> bool { const char * x = moe_opt("gpu-alloc"); return !x || atoi(x) != 0; });   // user 2026-11-22: the card places and moves, default on
     std::vector<int32_t> want_all;   // gpu-alloc: every expert of the entry (want keeps those left to the host's picks)
     if (gpu_alloc && v.H == v.M && pm_setup(mc)) {
         want_all = want;
@@ -19401,7 +19402,7 @@ static bool cs_plan_v2(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_
         auto hx_of = [&](int32_t e) { return v.tiered ? v.hv[(size_t) pv2_id(mc, li, e)] : pv2_heat(mc, ls, e, false, lsum); };
         std::vector<int32_t> left, left2;
         // --moe keep-dec=1 (user 2026-11-22, A/B): an entry planned ahead takes no decode-set expert for one outside it; refused, it waits for its turn
-        static const bool keep_dec = [] { const char * x = moe_opt("keep-dec"); return x && atoi(x) != 0; }();
+        const bool keep_dec = llama_live_opt([]() -> bool { const char * x = moe_opt("keep-dec"); return x && atoi(x) != 0; });
         pm_place_batch(mc, li, want, placed, left, done, wait_at, n_ev, p, false, hx_of, keep_dec && cheap && v.tiered);
         if (keep_dec && cheap && v.tiered && !left.empty()) { for (int32_t x : placed) { pv2_out(mc, ls, x); } return false; }
         if (!left.empty() && !cheap) { pm_place_batch(mc, li, left, placed, left2, done, wait_at, n_ev, p, true, hx_of); left.swap(left2); }
@@ -19414,13 +19415,13 @@ static bool cs_plan_v2(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_
         // victims come from the residents no layer of the pass still needs, below)
         // --moe pv2-main-fails=N (default 32, 0: never): after N main-heap picks in a row found nothing, the rest of this call skips the search (a full-stream
         // layer: 84% of its picks fail, 27 us each walking small gaps and residents; Qwen3.8 15.5k: 501 ms of a 6.7 s prompt)
-        static const int main_fails = [] { const char * x = moe_opt("pv2-main-fails"); return x ? atoi(x) : 32; }();
+        const int main_fails = llama_live_opt([]() -> int { const char * x = moe_opt("pv2-main-fails"); return x ? atoi(x) : 32; });
         pv2_pick pk;
         if (main_fails <= 0 || n_fail_run < main_fails) {
             optime_t _om(OP_PLAN_MAIN);
             // user 2026-11-22: no heat placement (the heap was sorted only for the KV's growth; now its edge neighbour moves over the coldest): a free gap,
             // else one coldest resident below. --moe pv2-heatplace=1: the heat-target window as before
-            static const bool heatplace = [] { const char * x = moe_opt("pv2-heatplace"); return x && atoi(x) != 0; }();
+            const bool heatplace = llama_live_opt([]() -> bool { const char * x = moe_opt("pv2-heatplace"); return x && atoi(x) != 0; });
             if (heatplace) { pk = pv2_pick_main(mc, li, e, cheap && v.H == v.M ? std::numeric_limits<int64_t>::min() : hx, v.reach, ls.v2n + ls.v2u <= max_gap ? SIZE_MAX : v.reach); }
             else if (ls.v2n + ls.v2u <= max_gap) { pk.s = pv2_free_at(v.main.gaps, ls.v2n, ls.v2u); }
             n_fail_run = pk.s == PV2_NONE ? n_fail_run + 1 : 0;
@@ -19479,7 +19480,7 @@ static bool cs_plan_v2(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_
                     pq.clear();
                     pk = t == 0 ? pv2_coldest(v.main, ci->second.first, ci->second.second, ls.v2n, ls.v2u, ok_done, &pq) : pv2_coldest(v.main, ci->second.first, ci->second.second, ls.v2n, ls.v2u, ok_any, &pq);
                 }
-                static const bool win = [] { const char * x = moe_opt("pv2-win"); return !x || atoi(x) != 0; }();   // last resort only: same size first (user 2026-11-22: other sizes leave gaps); with the 32 MiB landing area a size almost no layer has (Qwen3.8 IQ3_S layer 17: 3 residents, all pinned, 15 GB of other sizes takeable) finds room nowhere else and the pass aborted. --moe pv2-win=0: off
+                const bool win = llama_live_opt([]() -> bool { const char * x = moe_opt("pv2-win"); return !x || atoi(x) != 0; });   // last resort only: same size first (user 2026-11-22: other sizes leave gaps); with the 32 MiB landing area a size almost no layer has (Qwen3.8 IQ3_S layer 17: 3 residents, all pinned, 15 GB of other sizes takeable) finds room nowhere else and the pass aborted. --moe pv2-win=0: off
                 if (pk.s == PV2_NONE && win && !win_failed[t]) {   // --moe pv2-win=1: a window over residents of other sizes, anchored at the coldest
                     auto & ca = cold_all[t];
                     if (!rebuilt_all[t]) { ca = { pv2_cold_order(v.main), 0 }; rebuilt_all[t] = true; }   // once a call: windows see this call's placements
@@ -19806,7 +19807,7 @@ static bool cs_plan(moe_cache * mc, size_t p, std::vector<cs_cp> & out, size_t &
 // not start whole is asked again at the next copy. Readers take every demand first. No cache lock: a stale slot only asks one read too many or too few.
 // --moe cs-read=0: off (each layer's reads start at its copy, as before)
 static void cs_read_ahead(moe_cache * mc, int link, size_t from) {
-    static const bool on = [] { const char * v = moe_opt("cs-read"); return !v || atoi(v) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * v = moe_opt("cs-read"); return !v || atoi(v) != 0; });
     if (!on || g_cs_k_pass > 0.0) { return; }   // the k arm: its lists come with the rankings, its copies' own reads take them
     size_t & q = mc->cs_rd[link];
     std::vector<int32_t> ids;
@@ -20022,7 +20023,7 @@ static void cs_copy(moe_cache * mc, size_t li, const std::vector<cs_cp> & cps_pl
         for (const auto & a : cps) { need.push_back(a.e); }
         const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(srcs, srcs + llama_moe_cache_layer_fork::MAX_SL, keys);
         mc->cs_read[link] = true;
-        static const bool cs_ram = [] { const char * v = moe_opt("cs-ram"); return v && atoi(v) != 0; }();   // --moe cs-ram=1: a declined miss still takes a RAM block (before 2026-12-22)
+        const bool cs_ram = llama_live_opt([]() -> bool { const char * v = moe_opt("cs-ram"); return v && atoi(v) != 0; });   // --moe cs-ram=1: a declined miss still takes a RAM block (before 2026-12-22)
         (cs_ram ? ggml_rampool_need_fork : ggml_rampool_need_up_fork)(keys, rp_n_keys(keys), need.data(), (int) need.size());
         mc->cs_read[link] = false;
         mc->cs_rel[link].push_back({ li, { keys[0], keys[1], keys[2], keys[3] }, std::move(need) });   // its blocks go back once its uploads landed (cs_release_pool)
@@ -20225,14 +20226,14 @@ static bool                    g_cs_busy[MAX_LINKS];
 static size_t                  g_cs_issued[MAX_LINKS];
 static std::condition_variable_any g_cs_icv;   // waits on the upload queue's lock (a checked mutex: _any)
 static bool cs_async(const moe_cache * mc) {
-    static const bool on = [] { const char * v = moe_opt("cs-worker"); return !v || atoi(v) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * v = moe_opt("cs-worker"); return !v || atoi(v) != 0; });
     return on && g_cs_k_pass <= 0.0 && !mc->workers.empty();
 }
 static bool cs_worker_has(int link) { return link >= 0 && link < MAX_LINKS && !g_cs_q[link].empty(); }   // wmtx held
 // the ready events of the jobs a link's worker queued and that may not have landed yet, oldest first (only that worker touches its link's; cs_drain empties them)
 static std::deque<ggml_backend_event_t> g_cs_fly[MAX_LINKS];
 static size_t cs_depth() {   // --moe cs-depth=N: jobs a ring stream holds queued (0: no bound, as before)
-    static const size_t d = [] { const char * v = moe_opt("cs-depth"); return v ? (size_t) atoi(v) : (size_t) 2; }();
+    const size_t d = llama_live_opt([]() -> size_t { const char * v = moe_opt("cs-depth"); return v ? (size_t) atoi(v) : (size_t) 2; });
     return d;
 }
 static void cs_worker_run(moe_cache * mc, int link, std::unique_lock<llama_checked_mutex> & lk) {   // wmtx held on entry and on return
@@ -20493,7 +20494,7 @@ static void cs_ahead(moe_cache * mc, int k, size_t must, std::vector<cs_job> & j
                 if (mc->v2.on && (must == SIZE_MAX || nx > must)) {
                     // pool-v2 (user 2026-11-22: "pin just those needed in the executed or soon executed range, don't pin n layers ahead"): the heap plans the entry
                     // about to run and N more (--moe pv2-ahead=N, default 1; 0: as far as the heap allows); the rest stay unpinned, the past layers' takeable
-                    static const int n_ahead = [] { const char * x = moe_opt("pv2-ahead"); return x ? atoi(x) : 1; }();
+                    const int n_ahead = llama_live_opt([]() -> int { const char * x = moe_opt("pv2-ahead"); return x ? atoi(x) : 1; });
                     if (n_ahead > 0) {
                         int ahead = 0;
                         for (size_t q = mc->cs_hooked[c]; q < nx; ++q) { ahead += csl(mc, mc->cs_order[q]).link == c; }
@@ -20609,7 +20610,7 @@ static void cs_layer(moe_cache * mc, ggml_backend_t cbe, int il, int shadow) {
         // sub-chunks: 162 hooks a layer, each planning over the class's blocks); the first hook plans the entry's whole range, the later ones only wait for
         // it. The pass is this layer alone, so no other entry takes its blocks before the pass ends
         int llama_lm_phase_fork();
-        static const bool plan_once = [] { const char * e = moe_opt("lm-plan-once"); return !e || atoi(e) != 0; }();
+        const bool plan_once = llama_live_opt([]() -> bool { const char * e = moe_opt("lm-plan-once"); return !e || atoi(e) != 0; });
         const bool lm_ffn = plan_once && llama_lm_phase_fork() == 2;
         if (lm_ffn && mc->cs_planned.size() <= p) { mc->cs_planned.resize(p + 1, 0); }
         if (lm_ffn && mc->cs_planned[p] == mc->cs_pass + 1) {
@@ -20761,7 +20762,7 @@ void llama_moe_cache_pp_freeze_fork() {
 // block is named with its layer, expert and bytes, and goes into the ledger: `pool_ledger.py LEDGER --addr CARD:MIB` then says who wrote it. Clean means the experts are right and the
 // fault is in the kernels or their inputs. Nothing is stopped, the run goes on.
 void llama_moe_cache_verify_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
-    static const int mode = [] { const char * e = moe_opt("verify"); return e ? atoi(e) : 0; }();
+    const int mode = llama_live_opt([]() -> int { const char * e = moe_opt("verify"); return e ? atoi(e) : 0; });
     moe_cache * mc = g_cache;
     if (mode <= 0 || !mc) { return; }
     if (mode < 3 && !(mode >= 2 && n_tokens >= 64) && !g_pp_mix_built && !g_pp_built) { return; }
@@ -20975,7 +20976,7 @@ static std::atomic<int64_t> g_ppoff_pairs{0}, g_ppoff_dev{0}, g_ppoff_all{0};   
 // shortcut: a pass touching fewer than 7/8 of a layer's experts is not streamed ahead (its picks are known only after the router: the predictor's picks would do).
 static int pp_ahead_depth() {
     // off unless asked (2026-11-11, pp_ring: +2-4% prompt at 12 GiB, +21% at 8 GiB, but decode after it -26% at 8 GiB and one hung prompt call in pr-d3)
-    static const int v = [] { const char * e = moe_opt("pp-ahead"); return e ? std::max(0, atoi(e)) : 0; }();
+    const int v = llama_live_opt([]() -> int { const char * e = moe_opt("pp-ahead"); return e ? std::max(0, atoi(e)) : 0; });
     return v;
 }
 
@@ -21000,7 +21001,7 @@ static void pp_ahead_consume(moe_cache * mc, layer_state & ls) {
 // lists made for it (pp_pred_log: what a depth covers decides the oversampling and the depth).
 bool llama_moe_cache_pp_pred_want_fork(int64_t n_tokens) {
     moe_cache * mc = g_cache;
-    static const bool on = [] { const char * e = moe_opt("pp-pred"); return !e || atoi(e) != 0; }();   // --moe pp-pred=0: no list (the A/B's other arm)
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("pp-pred"); return !e || atoi(e) != 0; });   // --moe pp-pred=0: no list (the A/B's other arm)
     if (!mc || !on || mc->pred_m <= 0 || mc->layers.empty()) { return false; }
     const auto & p0 = mc->layers[0].pub;
     if (p0.n_sl == 0) { return false; }
@@ -21140,8 +21141,8 @@ void llama_moe_cache_pp_upload_fork(const llama_moe_cache_layer_fork * pub, cons
         }
         // --moe pp-off=F[,pp-off-dev=R]: the misses with the fewest tokens (the most upload per token of work), up to F of the pass's expert-token pairs, stay on the
         // host; of those the R most used (by pairs) run on the miss device (up_m), the rest on the CPU. The graph built the decode chain's shape for this (mc_ppk).
-        static const double off_f = [] { const char * e = moe_opt("pp-off"); return e ? atof(e) : 0.0; }();
-        static const double off_r = [] { const char * e = moe_opt("pp-off-dev"); return e ? atof(e) : 0.5; }();
+        const double off_f = llama_live_opt([]() -> double { const char * e = moe_opt("pp-off"); return e ? atof(e) : 0.0; });
+        const double off_r = llama_live_opt([]() -> double { const char * e = moe_opt("pp-off-dev"); return e ? atof(e) : 0.5; });
         if (off_f > 0.0) {
             ls.pub.miss_on_dev.assign(used.size(), 0);
             std::sort(miss.begin(), miss.end(), [&](int32_t a, int32_t b) { return cnt[a] < cnt[b]; });
@@ -22600,10 +22601,10 @@ void llama_moe_cache_step_fork() {
         if (wait_publish) {
             // wait for the cache swaps only; a stream copy still running lands later and is published at a split
             // --moe jit-all: the background refills too (one still in flight during a token is computed by the CPU: no deterministic replay)
-            static const bool jit_all_wait = [] { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; }();
-            mc->dcv.wait(wlk, [mc]() {
+            const bool jit_all_wait = llama_live_opt([]() -> bool { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; });
+            mc->dcv.wait(wlk, [mc, jit_all_wait]() {
                 return (jit_all_wait ? mc->in_flight == 0 : mc->in_flight == mc->in_flight_stream) &&
-                    std::none_of(mc->todo.begin(), mc->todo.end(), [](const upload_job & j) { return !j.stream && (!j.bg || jit_all_wait); });
+                    std::none_of(mc->todo.begin(), mc->todo.end(), [&](const upload_job & j) { return !j.stream && (!j.bg || jit_all_wait); });
             });
             std::sort(mc->done.begin(), mc->done.end(), [](const upload_job & a, const upload_job & b) {
                 return a.layer_idx != b.layer_idx ? a.layer_idx < b.layer_idx : a.slot < b.slot;
@@ -22714,7 +22715,7 @@ void llama_moe_cache_step_fork() {
         budget_total = std::max(0, budget_total);
         // --moe jit-all=1: no background swaps; every expert a token needs is uploaded just in time and computed by the GPU (an expert whose
         // swap is still in flight during the token would be computed by the CPU, whose floats differ: no deterministic replay)
-        static const bool jit_all_step = [] { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; }();
+        const bool jit_all_step = llama_live_opt([]() -> bool { const char * v = moe_opt("jit-all"); return v && atoi(v) > 0; });
         if (jit_all_step) { budget_total = 0; }
         mc->last_budget = budget_total;
     }
@@ -23005,7 +23006,7 @@ void llama_moe_cache_step_fork() {
     // hot maps per topic: the first decode step after a prompt drops the cached experts neither the topic's map nor the request used; the refill below
     // fills their blocks too
     if (mc->rp_on) {
-        static const bool dec_ahead = [] { const char * v = moe_opt("rp-dec-ahead"); if (!v || atoi(v) != 0) { return true; } ggml_rampool_dec_ahead_set_fork(false); return false; }();
+        const bool dec_ahead = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-dec-ahead"); if (!v || atoi(v) != 0) { return true; } ggml_rampool_dec_ahead_set_fork(false); return false; });
         GGML_UNUSED(dec_ahead);
         ggml_rampool_phase_fork(decode_graph);
     }   // the pool's reads ahead are capped during decode only
@@ -23026,12 +23027,12 @@ void llama_moe_cache_step_fork() {
     // the cards on the prompt-fed score, W10 Qwen3.8 rel_lm9/10 run 2: 4.75 / 5.77 o/s against 7.61 / 8.10 with the explicit rp-rehot=dec)
     // --moe card-rank=x (A/B): the cards' refill after a layer-major call ranks by the cache's score as token-major's does (W10 Qwen3.8 14k + 1k: token-major's first 200
     // decode tokens uploaded 2.27 + 1.46 GB to the card, layer-major's with the decode counts 6.88 + 4.93 GB, 4.95 / 6.47 against 6.07 / 7.52 o/s)
-    static const bool rank_swap = [] { const char * v = moe_opt("rp-rehot"), * c = moe_opt("card-rank"); return (v && strcmp(v, "swap") == 0) || (c && strcmp(c, "x") == 0); }();
+    const bool rank_swap = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-rehot"), * c = moe_opt("card-rank"); return (v && strcmp(v, "swap") == 0) || (c && strcmp(c, "x") == 0); });
     t_dec_rank = lm_end && dec_refill_on() && !rank_swap;
     // --moe dec-start=dec|mix (A/B, 2026-12-07): every prompt's end, not only a layer-major call's, drops the cached experts outside their layer's top by
     // the decode-start rank and refills by it. The default (x) keeps the cache's score, which the prompt feeds: W10 Qwen4 14k + 1k (kv_zone_flip_w10) started
     // decode at card hit 79% / 38 o/s for 100 tokens (6.1 GB uploaded) and reached 92% / 52 o/s only after 300 tokens
-    static const int dec_start = [] { const char * v = moe_opt("dec-start"); return !v ? 0 : strcmp(v, "dec") == 0 ? 1 : strcmp(v, "mix") == 0 ? 2 : strcmp(v, "head") == 0 ? 3 : 0; }();
+    const int dec_start = llama_live_opt([]() -> int { const char * v = moe_opt("dec-start"); return !v ? 0 : strcmp(v, "dec") == 0 ? 1 : strcmp(v, "mix") == 0 ? 2 : strcmp(v, "head") == 0 ? 3 : 0; });
     static bool pp_ran = false;   // a prompt graph ran since the last decode step
     const bool pp_end = decode_graph && pp_ran && !g_rp.active;
     pp_ran = decode_graph ? false : true;
@@ -23090,7 +23091,7 @@ void llama_moe_cache_step_fork() {
                     sw, (unsigned long long) q, (ggml_time_us() - t0) / 1e3);
             // the refill pass (--moe dec-refill-wait=0: off): decode waits once for the re-hot reads at the drive's full rate (no decode cap), instead of
             // its tokens reading beside them for the first hundreds of steps (W10 Qwen3.8 14k: 3-6k reads trickled, decode 4.9-6.3 o/s against 7.1 token-major)
-            static const bool rf_wait = [] { const char * v = moe_opt("dec-refill-wait"); return !v || atoi(v) != 0; }();
+            const bool rf_wait = llama_live_opt([]() -> bool { const char * v = moe_opt("dec-refill-wait"); return !v || atoi(v) != 0; });
             if (rf_wait && q > 0) {
                 struct ggml_rampool_stats a; ggml_rampool_stats_fork(&a, false);
                 const int64_t t1 = ggml_time_us();
@@ -23178,7 +23179,7 @@ void llama_moe_cache_step_fork() {
                 if (pv2_dist_due(mc->n_steps, mc->v2.heat_step)) { pv2_refresh(mc, false, false); mc->v2.heat_step = mc->n_steps; if (st_on) { st_v2ref += ggml_time_us() - tv0; } }   // the targets and every resident's heat: the first step and every 64 (a per-step pass over every resident cost decode time)
                 const int64_t hx = pv2_heat(mc, ls, id, false, 0.0);
                 optime_t _os(OP_SWAP);
-                static const bool heatplace = [] { const char * x = moe_opt("pv2-heatplace"); return x && atoi(x) != 0; }();   // as the stream: free gap, else the coldest (fallback below)
+                const bool heatplace = llama_live_opt([]() -> bool { const char * x = moe_opt("pv2-heatplace"); return x && atoi(x) != 0; });   // as the stream: free gap, else the coldest (fallback below)
                 pv2_pick pk;
                 if (heatplace) { pk = pv2_pick_main(mc, li, id, std::llround(1e6 * (xscore(mc, ls, id) - pay_back(link_margin[ls.link]))), mc->v2.reach, ls.v2n + ls.v2u <= mc->v2.max_gap ? SIZE_MAX : 2 * mc->v2.reach); }
                 else if (ls.v2n + ls.v2u <= mc->v2.max_gap) { pk.s = pv2_free_at(mc->v2.main.gaps, ls.v2n, ls.v2u); }
@@ -23200,7 +23201,7 @@ void llama_moe_cache_step_fork() {
                         optime_t _oc(OP_SWAP_COLD);
                         struct st_c_end { bool on; int64_t t0; int64_t & sum; ~st_c_end() { if (on) { sum += ggml_time_us() - t0; } } } st_ce { st_on, st_on ? ggml_time_us() : 0, st_v2cold };
                         cold.clear(); cur.clear(); cold_step = mc->n_steps;
-                        static const bool land_too = [] { const char * x = moe_opt("pv2-swap-land"); return x && atoi(x) != 0; }();   // --moe pv2-swap-land=1: landing residents too (GLM 3.5 +1.5%, Qwen3.8 IQ3_S -1%: first request hit 90.2-90.7 vs 92.1-93.0%; off until the cause is known)
+                        const bool land_too = llama_live_opt([]() -> bool { const char * x = moe_opt("pv2-swap-land"); return x && atoi(x) != 0; });   // --moe pv2-swap-land=1: landing residents too (GLM 3.5 +1.5%, Qwen3.8 IQ3_S -1%: first request hit 90.2-90.7 vs 92.1-93.0%; off until the cause is known)
                         for (int hk = 0; hk < (land_too ? 2 : 1); ++hk) {
                             for (const auto & [x, r] : (hk ? mc->v2.land : mc->v2.main).res) {
                                 if (r.id < 0 || r.pin) { continue; }
@@ -23265,7 +23266,7 @@ void llama_moe_cache_step_fork() {
             // victim: a free block if any, else the lowest-scored cached expert (block pool: of ANY layer of the class, so the blocks go to the
             // layers whose experts score highest; without the pool: of this layer)
             double best;
-            static const bool own_layer = [] { const char * e = moe_opt("own-layer"); return e && atoi(e) != 0; }();   // --moe own-layer=1: a layer evicts only its own experts between tokens too
+            const bool own_layer = llama_live_opt([]() -> bool { const char * e = moe_opt("own-layer"); return e && atoi(e) != 0; });   // --moe own-layer=1: a layer evicts only its own experts between tokens too
             const auto rank = [&](layer_state & lo, size_t o, int32_t e) { return (own_layer && o != li) || pinned(mc, lo, e) ? -1.0 : xscore(mc, lo, e); };
             // the class's weakest cached expert, scanned once a step (not once a layer: 48 scans of every block were 0.4 ms of a 15 ms token, 2026-11-19).
             // Within the step the weakest score only rises (blocks taken here leave the scan), so a candidate below it breaks here exactly where the
@@ -23331,7 +23332,7 @@ void llama_moe_cache_step_fork() {
                 // the victim's copy card -> RAM goes with the upload job (swap_out_victim on the worker, as the MTP hold and the decode-start fill do), not on
                 // this thread between tokens: W10 Qwen4 14k, LLAMA_STEP_TIME: 265-590 us an eviction here, 7.7 a step = 2.0 ms of a 19 ms token.
                 // --moe step-evict-defer=0: the copy here as before
-                static const bool defer_ev = [] { const char * x = moe_opt("step-evict-defer"); return !x || atoi(x) != 0; }();
+                const bool defer_ev = llama_live_opt([]() -> bool { const char * x = moe_opt("step-evict-defer"); return !x || atoi(x) != 0; });
                 t_swap_defer = defer_ev; t_swap_victim = -1;
                 evict_slot(mc, lo, slot);
                 t_swap_defer = false;
@@ -23556,11 +23557,11 @@ bool llama_moe_cache_get_info_fork(struct llama_tuning_info * info) {
 // The graph node budget is sized for the cap, so the computed value may move between 8 and the cap without a rebuild.
 static std::atomic<int64_t> g_mb_probe { -1 };     // >= 0 while the start-up probe forces the cache path for up to this many tokens
 static bool mb_is_auto() {
-    static const bool a = [] { const char * e = moe_opt("max-batch"); return !e || strcmp(e, "auto") == 0; }();
+    const bool a = llama_live_opt([]() -> bool { const char * e = moe_opt("max-batch"); return !e || strcmp(e, "auto") == 0; });
     return a;
 }
 static int64_t mb_fixed() {
-    static const int64_t v = [] { const char * e = moe_opt("max-batch"); return (e && strcmp(e, "auto") != 0) ? (int64_t) atoi(e) : (int64_t) -1; }();
+    const int64_t v = llama_live_opt([]() -> int64_t { const char * e = moe_opt("max-batch"); return (e && strcmp(e, "auto") != 0) ? (int64_t) atoi(e) : (int64_t) -1; });
     return v;
 }
 
@@ -23715,7 +23716,7 @@ static void pv2_switch(moe_cache * mc) {
 // the stream no longer uses: the switch to decode is left the last layers' residue only (Qwen3.8 IQ3_S one card 15.5k: 6.1 GB refilled at the switch, the
 // first 128 decode tokens +300 ms). --moe early-refill=0: off
 static void pv2_early_refill(moe_cache * mc, int k) {   // cache lock held, scheduler thread
-    static const bool on = [] { const char * x = moe_opt("early-refill"); return !x || atoi(x) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * x = moe_opt("early-refill"); return !x || atoi(x) != 0; });
     auto & v = mc->v2;
     { static int said = 0; if (k >= 0 && k < MAX_LINKS && mc->cs_done[k] + 2 >= mc->cs_order.size() && said++ < 6) {   // dev: why it ran or not
         LLAMA_LOG_WARN("moe-cache: pool-v2: early refill check: on %d v2 %d H==M %d last pass %d k pass %.2f next %zu done %zu of %zu\n", on, v.on, v.H == v.M,
@@ -23728,7 +23729,7 @@ static void pv2_early_refill(moe_cache * mc, int k) {   // cache lock held, sche
     // budget: computed layers' prompt-only bytes beyond what the entries still to plan will take (their stream evicts the coldest unpinned residents, these first)
     // --moe early-refill-ahead=W (A/B): only the next W entries of this card count (the stream holds a window of a layer or two; the later layers' experts it
     // streams again anyway, so their places may hold computed layers' decode experts meanwhile). 0: every entry still to plan
-    static const size_t ahead = [] { const char * x = moe_opt("early-refill-ahead"); return x ? (size_t) std::max(0, atoi(x)) : (size_t) 0; }();
+    const size_t ahead = llama_live_opt([]() -> size_t { const char * x = moe_opt("early-refill-ahead"); return x ? (size_t) std::max(0, atoi(x)) : (size_t) 0; });
     // per expert size: a size whose layers are all still ahead (Qwen3.8's last layer, 2.54 MiB) finds no window over the other sizes once their slack is taken
     size_t need = 0, have = 0;
     std::map<size_t, size_t> need_c, have_c, seen_c;
@@ -23807,7 +23808,7 @@ extern "C" { GGML_API void ggml_backend_sched_card_stats_all(bool on); }
 void llama_moe_cache_prompt_call_fork(bool on) {
     if (on) { g_optime_call_t0 = ggml_time_us(); }
     {   // --moe pp-parts-all=1: card stamps on every pass of a prompt call, for the estimate replay (ggml_backend_sched_card_stats_all; the planner lists only)
-        static const bool all = [] { const char * e = moe_opt("pp-parts-all"); return e && atoi(e) != 0; }();
+        const bool all = llama_live_opt([]() -> bool { const char * e = moe_opt("pp-parts-all"); return e && atoi(e) != 0; });
         if (all) { ggml_backend_sched_card_stats_all(on); }
     }
     if (!on && g_cache) { cs_end(g_cache); }
@@ -23825,7 +23826,7 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     }
     if (!on && g_cache && g_optime_call_t0) { optime_report("prompt call", ggml_time_us() - g_optime_call_t0); g_optime_call_t0 = 0; g_optime_dec_t0 = ggml_time_us(); }
     if (!on && g_cache && g_cs_pick_held.exchange(false)) { cs_rest_set(g_cache); }   // the ring back to its smallest: the KV and the decode graphs get the pool
-    static const bool refill_end = [] { const char * e = moe_opt("refill-end"); return !e || atoi(e) != 0; }();   // --moe refill-end=0: off (the step's refill only)
+    const bool refill_end = llama_live_opt([]() -> bool { const char * e = moe_opt("refill-end"); return !e || atoi(e) != 0; });   // --moe refill-end=0: off (the step's refill only)
     if (!on && refill_end && g_cache && g_prompt_call.load(std::memory_order_relaxed)) {
         // a prompt call ended: its free blocks are refilled now, whatever freed them. The step's refill ran only when blocks lent to a graph came back
         // (alias_release); MiMo V2.6 12k gives its blocks back through the classes' homes (cls_home) and the ring, so decode started with 1742 of 4748
@@ -23836,9 +23837,9 @@ void llama_moe_cache_prompt_call_fork(bool on) {
     if (!on) { g_pp_cstream_call = false; }
     if (!on && g_prompt_call.load(std::memory_order_relaxed) && g_cache && g_cache->rp_on) { rp_dec_mark(); }   // a prompt call ended: the decode part of the request starts
     {   // --moe rp-ahead-res=0 (A/B): decode's reads ahead take free and probation blocks only, never an admitted resident's (a prompt keeps the old rule)
-        static const bool nores = [] { const char * v = moe_opt("rp-ahead-res"); return v && atoi(v) == 0; }();
+        const bool nores = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-ahead-res"); return v && atoi(v) == 0; });
         if (nores) { ggml_rampool_ahead_nores_fork(!on); }
-        static const bool qcap = [] { const char * v = moe_opt("rp-ahead-q"); const bool q = v && atoi(v) == 1; if (q) { ggml_rampool_ahead_qcap_fork(true); } return q; }();
+        const bool qcap = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-ahead-q"); const bool q = v && atoi(v) == 1; if (q) { ggml_rampool_ahead_qcap_fork(true); } return q; });
         (void) qcap;   // the pool applies it in decode only
     }
     // a prompt call starts: the RAM pool leaves the decode phase now, not at this call's first step's end (a layer-major call is ONE step: the whole walk ran
@@ -24661,7 +24662,7 @@ static bool cs_pick(moe_cache * mc, uint32_t n, size_t cells_end, uint32_t ub) {
     double miss[NC];
     (void) ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait);   // the estimates alone
     const ppx_costs costs = { extra, up_us, c_us, CS_ENTRY_COST * c_us, wait };
-    static const bool carry = [] { const char * e = moe_opt("untried-miss"); return !e || atoi(e) != 0; }();   // --moe untried-miss=0: an untried pass count keeps its bare estimate, as before
+    const bool carry = llama_live_opt([]() -> bool { const char * e = moe_opt("untried-miss"); return !e || atoi(e) != 0; });   // --moe untried-miss=0: an untried pass count keeps its bare estimate, as before
     { std::lock_guard<llama_checked_mutex> lk(g_pp_mu); ppx_run_miss(g_cs_runs, n, cap, cs_pick_cand, us, NC, miss, c_us > 0.0 ? &costs : nullptr, carry); }
     const int b = ppx_pick_chunks(n, cap, extra, NC, up_us, c_us, CS_ENTRY_COST * c_us, us, est ? cap_err : nullptr, wait, miss);
     if (b < 0 || !cs_apply(mc, cs_pick_cand[b])) {   // the ring stays at rest (the most chunks): said, with each candidate's cap and every card's floor inputs (no silent floor)
@@ -24718,7 +24719,7 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
     if (!any) { return 0; }
     // an expert split (--moe prefill-split): each card holds its share of the layer as one entry (the layer in n_links entries, a card's half is one entry
     // as it is, llama-graph.cpp), so the ring keeps a card's share, not the whole layer (K3.1: 5.9 GB a layer did not fit a card's 4.7 GB, half of it does)
-    static const int hold_opt = [] { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; }();   // --moe lm-split-hold=0: one entry a layer even under a split (NaN hunt)
+    const int hold_opt = llama_live_opt([]() -> int { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; });   // --moe lm-split-hold=0: one entry a layer even under a split (NaN hunt)
     const int n_hold = hold_opt != 0 && cs_share(mc) < 1.0 ? std::max(1, mc->n_links) : 1;
     std::vector<poolx_bounds> bt;
     bool ok = pool_map_ring(mc, n_hold, bt);
@@ -24726,7 +24727,7 @@ uint32_t llama_moe_cache_lm_one_entry_fork(uint32_t n, uint32_t ub, size_t cells
     // under the hold's own floors (still in force here, as cs_cap saw them and as the slot will see them once cs_apply sets them): judged at the floors of
     // before the hold, the 7008-token chunk passed and the slot refused it 7 ms later at the hold's floor of 7160 MiB (rel_ergo_t9, row 43371)
     const auto clamp_fit = [&](const char * at) {
-        static const bool off = [] { const char * e = moe_opt("lm-clamp"); return e && atoi(e) == 0; }();   // --moe lm-clamp=0: the chunk as cs_cap gave it (bug-log 29 repro)
+        const bool off = llama_live_opt([]() -> bool { const char * e = moe_opt("lm-clamp"); return e && atoi(e) == 0; });   // --moe lm-clamp=0: the chunk as cs_cap gave it (bug-log 29 repro)
         if (off) { return; }
         if (c >= 64) {   // the chunk passes the KV slot's own fit (kvt_pass_cells) at the call's end, on every card (bug-log 29)
             const uint32_t c0 = c;
@@ -24778,7 +24779,7 @@ extern "C" void ggml_rampool_map_fork(uint64_t * kept, uint64_t * prob);   // gg
 // fork (layer-major FFN half, lm_ffn_super): the entries the stream cuts a layer into in this call; 1: the layer is one entry, or held whole on the floor
 // for every super-chunk (--moe lm-hold=1), so no entry of it takes another's blocks
 int llama_moe_cache_lm_entries_fork() {
-    static const bool hold = [] { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; }();
+    const bool hold = llama_live_opt([]() -> bool { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; });
     return g_cache == nullptr || hold ? 1 : cs_chunks();
 }
 uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double bytes_tok, double fixed) {
@@ -24790,7 +24791,7 @@ uint32_t llama_moe_cache_lm_super_fork(uint32_t n, uint32_t cells_end, double by
     // --moe lm-hold=0: the call's ring (the layer is uploaded again for each super-chunk, from RAM): an 8 GB card cannot hold a layer beside a 13.8k KV and the FFN
     // half (W10 4060: "layer 2 finds too few blocks ... 687 blocks: 0 free, 58 lent, 454 wait for kernels"); what counts there is that the SSD reads it once
     // default off (2026-12-03): held, PC1 (sim-vram 8192) aborted at a 15543-token call ("finds too few blocks ... 0 free, 92 lent") and W10 cannot hold a layer
-    static const bool hold = [] { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; }();
+    const bool hold = llama_live_opt([]() -> bool { const char * e = moe_opt("lm-hold"); return e && atoi(e) != 0; });
     int N = hold ? cs_forced() : g_cs_n.load();
     if (hold && N <= 0) { for (int c : cs_cand) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; break; } } }
     if (hold && N <= 0) { for (int c : cs_cand_wide) { size_t fe = 0; bool ok = true; for (const auto & a : mc->alias) { ok = ok && (a.rcls.empty() || cs_ring_floor(a, c, fe)); } if (ok) { N = c; break; } } }
@@ -24945,7 +24946,7 @@ bool llama_moe_cache_lm_in_fork(uint32_t n, uint32_t cells_end, uint32_t ub, uin
     ggml_rampool_map_fork(&kept, &prob);
     in.hold_b = (double) (st.bytes > st.used ? st.bytes - st.used : 0) + (double) prob;
     // an expert split: each card holds its share of a layer as one entry (llama_moe_cache_lm_one_entry_fork), so the plan is priced at that share
-    static const int hold_opt = [] { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; }();
+    const int hold_opt = llama_live_opt([]() -> int { const char * e = moe_opt("lm-split-hold"); return e ? atoi(e) : 1; });
     if (hold_opt != 0 && cs_share(mc) < 1.0 && mc->n_links > 1) {
         in = lm_in_split(in, mc->n_links);
         static int n_said = 0;
@@ -24963,7 +24964,7 @@ bool llama_moe_cache_split_auto_fork(const lm_in & in, int64_t n_tokens) {
     moe_cache * mc = g_cache;
     // off by default (2026-12-07, mtp_fold_rc3 K3.1 2-card 9k planner cell rows 43188/43189): the split turned on mid-call, then the reserve failed
     // ("graph needs 5792.7 MiB, the external CUDA1 buffer holds 5596.7 MiB"), run 1 was killed by the RAM guard, run 2 answered 3 tokens. --moe split-auto=1: on
-    static const bool on = [] { const char * e = moe_opt("split-auto"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("split-auto"); return e && atoi(e) != 0; });
     if (!on || !mc || mc->n_links < 2 || g_split_enabled || moe_opt("prefill-split")) { return false; }
     const uint32_t cells = (uint32_t) n_tokens;
     const bool need = lm_split_needed(in, mc->n_links);
@@ -25007,7 +25008,7 @@ static struct { std::vector<int> toks; std::vector<double> us; int cards = 0; ui
 void llama_moe_cache_pass_pipe_fork(const std::vector<int> & toks, const std::vector<double> & us, int cards, uint32_t step) { g_pass_pipe = { toks, us, cards, step }; }
 uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes) {
     if (passes) { passes->clear(); }
-    static const bool on = [] { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; });
     moe_cache * mc = g_cache;
     std::vector<ppx_att_kind> att = g_pass_att;   // --moe att-curves=1: each kind by its measured curve (pass length x cells), read at each call; 0: its straight line
     if (const char * e = llama_moe_get_opt("att-curves"); !e || atoi(e) == 0) { for (auto & k : att) { k.np = 0; } }
@@ -25017,7 +25018,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
             for (const auto & k : att) { u += p * (ppx_att_us(k, p, ppx_att_rows(k, p, end)) - ppx_att_us(k, p, ppx_att_rows(k, p, p))); }
             return u;
         };
-        static const bool by_pos = [] { const char * e = moe_opt("pipe-lengths"); return e && atoi(e) != 0; }();   // 1: a length for every pass; one length a call until a trace shows where a pass's time goes
+        const bool by_pos = llama_live_opt([]() -> bool { const char * e = moe_opt("pipe-lengths"); return e && atoi(e) != 0; });   // 1: a length for every pass; one length a call until a trace shows where a pass's time goes
         if (const std::vector<uint32_t> v = by_pos ? llama_pipe_lengths(n, g_pass_pipe.cards, g_pass_pipe.toks, g_pass_pipe.us, fit, g_pass_pipe.step, cells0, KVZ_LEAST_PASS, more) : std::vector<uint32_t>(); !v.empty()) {
             if (say && n >= 1024) {
                 std::string l;
@@ -25043,7 +25044,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     // yet: the upload is at most this, the pick at most a few passes too few). Experts the drive must read again each pass, no link: the fewest passes, as before.
     // DeepSeek V4 Flash, 35853 tokens, two RTX 3090: a window layer reads its pass's own tokens, 3 passes 357-402 prompt t/s, 5 passes 478-488, 9 passes 505-572
     // (2026-12-25). --moe expert-pass-pick=0: the fewest passes that fit for expert models
-    static const bool ex_on = [] { const char * e = moe_opt("expert-pass-pick"); return !e || atoi(e) != 0; }();
+    const bool ex_on = llama_live_opt([]() -> bool { const char * e = moe_opt("expert-pass-pick"); return !e || atoi(e) != 0; });
     double ex_b = 0.0;
     if (!mc->dense_pool) {
         if (!ex_on || mc->alias.empty() || mc->n_links <= 0 || !mc->link_dev[0]) { return 0; }
@@ -25062,7 +25063,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     }
     // the shared pass planner (llama-passbalance-fork.h): each pass at its own position, cut over the cards or on one, experts beside the compute; its lengths may
     // differ along the prompt. --moe pass-planner=0: one length a call, uploads added to the attention, as before
-    static const bool shared = [] { const char * e = moe_opt("pass-planner"); return !e || atoi(e) != 0; }();
+    const bool shared = llama_live_opt([]() -> bool { const char * e = moe_opt("pass-planner"); return !e || atoi(e) != 0; });
     bool llama_dsplit_pass_cost_fork(double c0, uint32_t p, const ppx_att_kind * att, int n_att, double & us, std::vector<double> & s);   // llama-dsplit-fork.cpp (no header edit)
     double probe_us = 0.0; std::vector<double> probe_s;
     const bool priced = shared && gbs > 0.0 && llama_dsplit_pass_cost_fork((double) cells0, std::min(n, fit), att.data(), (int) att.size(), probe_us, probe_s);
@@ -25119,7 +25120,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
 }
 uint32_t llama_pass_step_fork();   // llama-context.cpp (no header edit)
 int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
-    static const bool on = [] { const char * e = moe_opt("request-pass"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("request-pass"); return !e || atoi(e) != 0; });
     moe_cache * mc = g_cache;
     if (!on || !mc || mc->alias.empty() || n <= 0 || ub <= 0 || cells_end <= 0) { return 0; }
     // the chunks of the request's stream passes, once per request: a later call of it (fewer tokens left, the same end) and the cut's second question keep the pick
@@ -25143,7 +25144,7 @@ int32_t llama_moe_request_pass_fork(int32_t n, int32_t cells_end, int32_t ub) {
 }
 
 static uint32_t pp_plan(moe_cache * mc, uint32_t n, uint32_t ub_max, uint32_t ub_old) {
-    static const bool on = [] { const char * e = moe_opt("pass-plan"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("pass-plan"); return !e || atoi(e) != 0; });
     const moe_cache::alias_pool * ap = nullptr;
     if (!mc->alias.empty() && mc->link_dev[0]) {
         for (const auto & a : mc->alias) { if (a.dev == mc->link_dev[0]) { ap = &a; } }
@@ -25258,7 +25259,7 @@ static std::vector<upload_job> preheat_swap(moe_cache * mc, const std::vector<ui
     std::vector<upload_job> jobs;
     // After a prompt only the blocks the prompt borrowed and gave back (empty) are refilled (reheat_free_blocks); a cached expert is never evicted for the
     // prompt's own, which are mostly not the answer's. --moe pswap=1 brings the swap back.
-    static const bool swap_on = [] { const char * e = moe_opt("pswap"); return e && atoi(e) != 0; }();
+    const bool swap_on = llama_live_opt([]() -> bool { const char * e = moe_opt("pswap"); return e && atoi(e) != 0; });
     if (!swap_on || !tail || mc->starved.load()) { return jobs; }
     for (size_t pc = 0; pc < mc->pool.size(); ++pc) {
         struct cand { double sc; size_t li; int32_t e; int32_t b; };
@@ -25278,7 +25279,7 @@ static std::vector<upload_job> preheat_swap(moe_cache * mc, const std::vector<ui
         }
         const size_t budget = std::max<size_t>(1, (size_t) mc->pool[pc].n_active() / 20);
         const size_t n = std::min({ hot.size(), cold.size(), budget });
-        static const bool own_layer_pp = [] { const char * e = moe_opt("own-layer"); return e && atoi(e) != 0; }();
+        const bool own_layer_pp = llama_live_opt([]() -> bool { const char * e = moe_opt("own-layer"); return e && atoi(e) != 0; });
         if (n == 0 || own_layer_pp) { continue; }   // (this pass moves blocks between layers)
         std::partial_sort(hot.begin(), hot.begin() + (ptrdiff_t) n, hot.end(), [](const cand & a, const cand & b) { return a.sc > b.sc; });
         std::partial_sort(cold.begin(), cold.begin() + (ptrdiff_t) n, cold.end(), [](const cand & a, const cand & b) { return a.sc < b.sc; });
@@ -25894,7 +25895,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         drop_us = pp_dropped_upload_us(qb.data(), qr.data(), qb.size());
     }
     // --moe chain-price=0 (A/B of planner_chainprice3): no price for the dropped uploads, and no prompt chain while uploads are queued (the rule before 2026-12-15)
-    static const bool chain_price = [] { const char * e = moe_opt("chain-price"); return !e || atoi(e) != 0; }();
+    const bool chain_price = llama_live_opt([]() -> bool { const char * e = moe_opt("chain-price"); return !e || atoi(e) != 0; });
     if (!chain_price) { drop_us = 0.0; }
     // --moe pp-path=stream|mix|chain (test rows): every prompt call takes this path, whatever was measured. The planner picks by time, so a path may run once in a long request or
     // never: the prompt mix's first try came on the last call of the second request, and a bug on it looked like a bug of the second request (2026-11-02). fork/runs/paths.csv forces each one.
@@ -26073,7 +26074,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     }
     std::vector<std::vector<int32_t>> all_sl;   // the slot tables for the no-fetch override (read without mc->mtx: ints, a stale view only keeps the pick)
     for (const auto & l : mc->layers) { all_sl.push_back(l.expert_slot); }
-    static const bool nofetch_opt = [] { const char * e = moe_opt("pp-nofetch"); return !e || atoi(e) != 0; }();   // --moe pp-nofetch=0: no no-fetch override
+    const bool nofetch_opt = llama_live_opt([]() -> bool { const char * e = moe_opt("pp-nofetch"); return !e || atoi(e) != 0; });   // --moe pp-nofetch=0: no no-fetch override
     const bool all_res = moe_all_resident_fork(all_sl);
     {   // the decision itself is pure (pp_decide, llama-estimate-fork.h): tests/test-pp-decide-fork.cpp runs the same function on synthetic machines
         pp_decide_in di;
@@ -26083,7 +26084,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
             di.kn[p] = rls_known(g_pp_rls[p], g_pp_pmu[p], g_pp_var[p]); di.runs[p] = g_pp_rls[p].n; di.tc[p] = g_pp_tc[p];
         }
         di.R = (double) ++g_pp_size_seen[(uint32_t) n];
-        static const bool pp_switch_r1 = [] { const char * e = moe_opt("pp-switch"); return !e || atoi(e) != 0; }();
+        const bool pp_switch_r1 = llama_live_opt([]() -> bool { const char * e = moe_opt("pp-switch"); return !e || atoi(e) != 0; });
         // the switch below decides only on a measured input (pp_switch_pick); a call it leaves alone falls under R1 as before it existed
         di.sw_in = g_pp_c_us > 0.0 || g_pp_c_chain > 0.0 || pm.wait_us > 0.0;   // compute timed by a pass (the stream's, or the chain's bound), a router wait timed
         di.sw_decides = pp_switch_r1 && (di.sw_in || pp_took_us(PP_CHAIN, n) > 0.0 || pp_took_us(PP_RING, n) > 0.0);
@@ -26138,7 +26139,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
         g_pp_trial = pk.trial;
         pick_why   = pk.why;
         // --moe pp-touch=S (default 0.8, 0 off): the call size where the measured share of a layer's experts reaches S decides stream or chain (pp_touch_pick)
-        static const double touch_share = [] { const char * v = moe_opt("pp-touch"); return v ? atof(v) : 0.8; }();
+        const double touch_share = llama_live_opt([]() -> double { const char * v = moe_opt("pp-touch"); return v ? atof(v) : 0.8; });
         if (touch_share > 0.0 && pk.drawn < 0) {
             double n_at = 0.0;
             { std::lock_guard<std::mutex> tl(g_touch_mu); n_at = pp_touch_call_end(g_touch, touch_share); }   // the last call's layers counted: its share against the trigger
@@ -26335,7 +26336,7 @@ double llama_moe_cache_pp_best_one_us_fork(int64_t n_tokens) {
 // A decode token's time feeds the CPU/GPU split's A/B (llama_context::thread_tune_feed, once the thread count is settled; the RAM pool's demand waits taken out, as there).
 // dt_us < 0: the samples are void (the thread search starts again), the search restarts after it.
 void llama_moe_cache_split_feed_fork(int64_t dt_us) {
-    static const bool on = [] { const char * v = moe_opt("split-ab"); return !v || atoi(v) > 0; }();   // --moe split-ab=0: the multiplier stays 1 (the arm without it)
+    const bool on = llama_live_opt([]() -> bool { const char * v = moe_opt("split-ab"); return !v || atoi(v) > 0; });   // --moe split-ab=0: the multiplier stays 1 (the arm without it)
     if (!g_cache || !on || g_cache->layers.empty()) { return; }   // a model without experts splits no miss (user 2026-12-23): the test only cost its answer time
     static ab_tune ab;
     if (dt_us < 0) {
@@ -26410,7 +26411,7 @@ uint32_t llama_moe_cache_prefill_ubatch_fork(uint32_t n, uint32_t ub_max) {
         for (auto & ap : g_cache->alias) { for (auto & sg : ap.segs) { sg.hwm = 0; } }   // the lend's reach is this request's (the micro-batch is fixed per request): placement follows it
         if (changed) { flush_tables(); }   // between requests nothing runs: the tables reach the GPU, no scheduler sync needed
     }
-    static const bool on = [] { const char * e = moe_opt("prefill-equal"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("prefill-equal"); return !e || atoi(e) != 0; });
     const uint32_t mb = (uint32_t) std::max<int64_t>(1, llama_moe_cache_max_batch_fork());
     if (on && g_cache && n > mb && ub_max > mb) {
         // the pass planner (above); its fallback is the rule below
@@ -26981,7 +26982,7 @@ static uint64_t g_bell_n_graphs = 0, g_bell_n_layers = 0, g_bell_n_wait = 0, g_b
 static bool     g_bell_on = false;   // the scheduler has the callback
 
 static bool bell_opt() {
-    static const bool on = [] { const char * e = moe_opt("bell"); return !e || atoi(e) != 0; }();   // on unless --moe bell=0 (2026-11-19)
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("bell"); return !e || atoi(e) != 0; });   // on unless --moe bell=0 (2026-11-19)
     return on;
 }
 
@@ -27414,7 +27415,7 @@ static bool bell_pool_check(bell_chain & c) {
         return true;
     }
     if (!glu) {   // --moe bell-situ=0: Kimi's SITU keeps the CPU graph, as before 2026-11-20
-        static const bool situ_ok = [] { const char * e = moe_opt("bell-situ"); return !e || atoi(e) != 0; }();
+        const bool situ_ok = llama_live_opt([]() -> bool { const char * e = moe_opt("bell-situ"); return !e || atoi(e) != 0; });
         ggml_tensor * gate = nullptr, * up = nullptr, * down = nullptr;
         for (int i = 0; i < n_mm; ++i) { if (mm[i]->src[1] && mm[i]->src[1]->op == GGML_OP_MUL) { down = mm[i]; } }
         if (!situ_ok || n_mm != 3 || !down || !bell_situ_match(down->src[1], c, gate, up, un)) { return false; }
@@ -27432,7 +27433,7 @@ static bool bell_pool_check(bell_chain & c) {
     }
     if (n_other != 0) { return false; }
     // --moe bell-clamp=0: a clamped SwiGLU keeps the CPU graph, as before 2026-11-20 (GLM 5.3 Flash and DeepSeek 4.1 ran every missed expert there)
-    static const bool clamp_ok = [] { const char * e = moe_opt("bell-clamp"); return !e || atoi(e) != 0; }();
+    const bool clamp_ok = llama_live_opt([]() -> bool { const char * e = moe_opt("bell-clamp"); return !e || atoi(e) != 0; });
     const ggml_glu_op gop = glu ? ggml_get_glu_op(glu) : GGML_GLU_OP_COUNT;
     if (n_mm != 3 || !glu || (gop != GGML_GLU_OP_SWIGLU && !(clamp_ok && gop == GGML_GLU_OP_SWIGLU_CLAMP)) || glu->op_params[1] != 0 || glu->src[1] == nullptr) { return false; }
     c.limit = 0.0f;
@@ -28239,7 +28240,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     // its own vectors (bell_pool_expert), so the pointers outlive the threads. --moe bell-par=0: one after another, as before.
     // In groups of at most 256 MiB of such copies, each group computed before the next is read: all of a layer's misses at once took 1.2 GiB of heap on a
     // 51-token prompt (74 misses of 17 MB) and threw bad_alloc on W10's commit (r1z_w10 tetrisc, r1x_w10's tail call)
-    static const int par = [] { const char * e = moe_opt("bell-par"); return e ? atoi(e) : 16; }();
+    const int par = llama_live_opt([]() -> int { const char * e = moe_opt("bell-par"); return e ? atoi(e) : 16; });
     std::vector<int> todo;
     for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { todo.push_back(i); } }
     const size_t per = (size_t) c.up->src[0]->nb[2] + c.gate->src[0]->nb[2] + c.down->src[0]->nb[2] + 3 * ((size_t) 1 << 16);
@@ -28356,7 +28357,7 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
 // The host then computes only a layer's heavy misses and the card rarely waits for it.
 static uint64_t g_bell_n_skip = 0;
 static int bell_tail_skip(ggml_bell * b, int32_t * miss) {
-    static const int R = [] { const char * e = moe_opt("tail-skip"); const int r = e ? atoi(e) : 0; return r > 0 ? r : 0; }();
+    const int R = llama_live_opt([]() -> int { const char * e = moe_opt("tail-skip"); const int r = e ? atoi(e) : 0; return r > 0 ? r : 0; });
     if (R <= 0) { return 0; }
     const size_t row = sizeof(float) * (size_t) b->n_embd;
     int k = 0;
@@ -28370,7 +28371,7 @@ static int bell_tail_skip(ggml_bell * b, int32_t * miss) {
 // --moe bell-cmp=N (dev, slow): a layer's first N pooled tokens run the CPU graph too, and the largest difference of the pool's rows from the graph's is
 // logged once per layer. The pool takes a chain by its shape (bell_pool_check); this shows on real weights that it computes what the graph computes
 static void bell_pool_cmp(bell_chain & c, bell_layer & bl, const int32_t * miss) {
-    static const int n_cmp = [] { const char * e = moe_opt("bell-cmp"); return e ? atoi(e) : 0; }();
+    const int n_cmp = llama_live_opt([]() -> int { const char * e = moe_opt("bell-cmp"); return e ? atoi(e) : 0; });
     if (n_cmp <= 0 || bl.cmp_n >= n_cmp) { return; }
     if (ggml_backend_graph_compute(c.cpu, c.g) != GGML_STATUS_SUCCESS) { GGML_ABORT("moe-cache: bell: the host chain failed"); }
     const int64_t ne = c.b->n_embd;
@@ -28452,7 +28453,7 @@ static int bell_wait_polling(const ggml_bell * b, uint32_t seen, int64_t timeout
 static bool bell_serve(bell_chain & c) {
     // a decode layer's host work: the card waits for it every layer of every token. A slow OS call in here is counted, and ends the process with
     // --moe hot-strict=1 (llama-hotpath-fork.h)
-    static const bool hot_strict = [] { const char * e = moe_opt("hot-strict"); const bool s = e && atoi(e) != 0; g_hot_strict_fork.store(s); return s; }();
+    const bool hot_strict = llama_live_opt([]() -> bool { const char * e = moe_opt("hot-strict"); const bool s = e && atoi(e) != 0; g_hot_strict_fork.store(s); return s; });
     GGML_UNUSED(hot_strict);
     const hot_scope hot;
     bell_layer & bl = g_bell_layers[c.pub];
@@ -28674,7 +28675,7 @@ void * llama_moe_cache_bell_fork(const llama_moe_cache_layer_fork * pub, int64_t
 
 // the prediction bell of layer next (its router on the layer before's input): memory mapped for next's card, k picks, no input
 void * llama_moe_cache_bell_pred_fork(const llama_moe_cache_layer_fork * next, int64_t k) {
-    static const int mode = [] { const char * e = moe_opt("bell-pred"); return e ? atoi(e) : 1; }();
+    const int mode = llama_live_opt([]() -> int { const char * e = moe_opt("bell-pred"); return e ? atoi(e) : 1; });
     if (mode <= 0 || (mode == 1 && !g_rp_partial) || !bell_opt() || !next || !next->dev_table || !next->dev_table->buffer || k > GGML_BELL_MAX_USED) { return nullptr; }
     bell_pred & p = g_bell_preds[next];
     if (p.tried) { return p.mem; }
@@ -28769,7 +28770,7 @@ static void bell_free_all() {
 // at (the epochs llama_moe_cache_graph_reusable_fork compares). Swapped in and out with the graph; a state never swapped in is empty (a new graph is built).
 // --moe tgt-park=0 / LLAMA_TGT_PARK=0: off (one graph, built again at every change of call size).
 bool llama_moe_cache_tgt_park_fork() {
-    static const bool on = [] { const char * e = getenv("LLAMA_TGT_PARK"); const char * m = moe_opt("tgt-park"); return !(e && atoi(e) == 0) && !(m && atoi(m) == 0); }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = getenv("LLAMA_TGT_PARK"); const char * m = moe_opt("tgt-park"); return !(e && atoi(e) == 0) && !(m && atoi(m) == 0); });
     return on;
 }
 struct tgt_graph_state {

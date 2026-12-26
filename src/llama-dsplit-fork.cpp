@@ -15,6 +15,7 @@
 //
 // Memory: the copies come out of the expert cache pool of the receiving card (the pool is sized from the memory that is free after the model is loaded).
 
+#include "llama-liveopt-fork.h"
 #include <deque>
 #include "llama-dsplit-fork.h"
 #include "llama-kvpad-fork.h"   // llama_kv_block_size_fork
@@ -854,8 +855,8 @@ static std::string rls_key(const char * what) {
 // warm passes mixed) made k x2 / k x4 the picks, 30% slower than the stream measured here (bug-log, test-bugreplay-fork). --moe planner-state=1 reads and
 // writes the state file as before (to replay an old run only).
 static bool dsplit_state_on() {
-    static const bool verify = [] { const char * e = llama_moe_get_opt("verify"); return e && atoi(e) != 0; }();
-    static const bool on = [] { const char * e = llama_moe_get_opt("planner-state"); return e && atoi(e) != 0; }();
+    const bool verify = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("verify"); return e && atoi(e) != 0; });
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("planner-state"); return e && atoi(e) != 0; });
     return on && !verify && !g_calib_section.empty() && !g_hw_key.empty() && llama_moe_get_opt("build-id");   // no build id (a tool without common's setup): session only
 }
 // ---- dense-split factors learned from every request (user 2026-10-25: "any request measures and stores ... per GPU per token times"; "decide dense on or off
@@ -1396,7 +1397,7 @@ struct dsplit_att_fit { double a = 0.0, b = 0.0, g = 0.0; bool ok = false; };
 // --moe att-shapes=0: one probed layer (the first full-attention one) stands for every attention layer, in both attention probes and every sum over them, as
 // until 2026-12-24. Default: one probe per distinct shape.
 static bool dsplit_att_per_shape() {
-    static const bool on = [] { const char * e = llama_moe_get_opt("att-shapes"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("att-shapes"); return !e || atoi(e) != 0; });
     return on;
 }
 // One fit per distinct attention shape (att_shapes) and each layer's shape: a layer is priced from its own shape's fit. Gemma 4 31B's 50 window layers have
@@ -1416,19 +1417,19 @@ static constexpr int64_t ATT_T = 512;
 static std::atomic<int64_t> g_att_block { 0 };
 // queries per block of a sliding-window layer (0: no blocks, the attention was not measured). --moe swa-block=N: N queries, 0 off
 int64_t llama_dsplit_att_block_fork() {
-    static const int64_t fix = [] { const char * e = llama_moe_get_opt("swa-block"); return e ? (int64_t) atoll(e) : (int64_t) -1; }();
+    const int64_t fix = llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("swa-block"); return e ? (int64_t) atoll(e) : (int64_t) -1; });
     return fix >= 0 ? fix : g_att_block.load(std::memory_order_relaxed);
 }
 // --moe window-blocks=0: the window layers of DeepSeek V4's graph (ERNIE 5.5 too) attend over their whole pass, as until 2026-12-25; the graph and the pass planner ask here
 bool llama_window_blocks_fork() {
-    static const bool on = [] { const char * e = llama_moe_get_opt("window-blocks"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("window-blocks"); return !e || atoi(e) != 0; });
     return on;
 }
 // --moe attn-ranges=0: in a dense split pass of DeepSeek V4's graph (ERNIE 5.5 too) a layer's attention with its matrices runs whole on the card that holds the
 // layer's KV, as until 2026-12-25: the other card waited there, half of every pass (ERNIE 5.5, 11.5k tokens: 9.1 and 7.8 s of 18.5 s). On: every card attends for
 // its own tokens
 bool llama_attn_ranges_fork() {
-    static const bool on = [] { const char * e = llama_moe_get_opt("attn-ranges"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("attn-ranges"); return !e || atoi(e) != 0; });
     return on;
 }
 static bool g_mm_done = false;
@@ -1495,9 +1496,9 @@ static void sparse_gate_pick(const char * source) {
 }
 
 int32_t llama_dsplit_sparse_min_fork() {
-    static const bool on = [] { const char * e = llama_moe_get_opt("sparse-gate"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("sparse-gate"); return !e || atoi(e) != 0; });
     // --moe sparse-min=N: the gather from N cells, whatever the load-time bench measured (dev: the gather on real selections)
-    static const int32_t forced = [] { const char * e = llama_moe_get_opt("sparse-min"); return e ? atoi(e) : 0; }();
+    const int32_t forced = llama_live_opt([]() -> int32_t { const char * e = llama_moe_get_opt("sparse-min"); return e ? atoi(e) : 0; });
     if (forced > 0) { return forced; }
     if (!on) { return 0; }
     if (g_sparse_lists_fn.load() != nullptr) {   // the lists the passes since the last pick counted (read when a graph is built: the previous pass ran)
@@ -1523,7 +1524,7 @@ int32_t llama_dsplit_sparse_min_fork() {
 // n_kv + 1 = the masked pass; --moe sparse-min=N, sparse-gate=0 and --moe sparse-visible=0 (the gate's one length, priced at every cell) keep their rule
 int32_t llama_dsplit_sparse_min_pass_fork(int64_t n_kv, int64_t n_q) {
     const int32_t g = llama_dsplit_sparse_min_fork();
-    static const bool on = [] { const char * e = llama_moe_get_opt("sparse-visible"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("sparse-visible"); return !e || atoi(e) != 0; });
     static const bool forced = llama_moe_get_opt("sparse-min") != nullptr;
     if (!on || forced || g <= 0 || n_kv <= 0) { return g; }
     std::lock_guard<std::mutex> lk(g_sparse_mu);
@@ -1761,7 +1762,7 @@ static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_de
 struct dsplit_att_cell { std::vector<double> us; std::vector<int> of; };
 static std::map<ggml_backend_dev_t, dsplit_att_cell> g_att_cell;   // under g_plan_mu
 static void dsplit_att_cell_bench(const llama_model & model, ggml_backend_dev_t d, ggml_backend_t be, const std::vector<int> & at, const std::vector<int> & of) {
-    static const bool on = [] { const char * e = llama_moe_get_opt("pad-cell-any"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("pad-cell-any"); return !e || atoi(e) != 0; });
     if (!on) { return; }
     const auto & hp = model.hparams;
     const int64_t C[2] = { 2048, 8192 };
@@ -2030,7 +2031,7 @@ int llama_dsplit_att_skip_fork(const llama_model & model, int il) {
 // compare) takes the latency probe's mean slope over its 2k to 32k cells. ERNIE 5.5 had no cost at all: the planner took the fewest passes, one of 12560 tokens at
 // 254-267 prompt t/s against 394 in two. < 0: not measured. --moe pass-att-lat=0: no cost without curves, as before
 double llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8) {
-    static const bool lat = [] { const char * e = llama_moe_get_opt("pass-att-lat"); return !e || atoi(e) != 0; }();
+    const bool lat = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("pass-att-lat"); return !e || atoi(e) != 0; });
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
     std::vector<ggml_backend_dev_t> at = { model.dev_layer(il) };
     at.insert(at.end(), g_cards.rbegin(), g_cards.rend());
@@ -2090,7 +2091,7 @@ bool llama_dsplit_att_curve_fork(const llama_model & model, int il, bool q8, ppx
 // two cards. The factor 2.2 on the copy is measured: Qwen3.6 on x16 + x4 crossed near 40k cells (-3% at 32k, +12-16% at 65k) where bytes / link rate alone say 18k: the copies go
 // through host memory and each is a split. Prompts cross there, decode (one token, each copy a sync) only about twice as far: 1.5 x the crossing, about 60k there.
 size_t llama_dsplit_attn_split_cells_fork(const llama_model & model) {
-    static const size_t by_hand = [] { const char * e = llama_moe_get_opt("attn-split-cells"); return e ? (size_t) atoll(e) : (size_t) 0; }();
+    const size_t by_hand = llama_live_opt([]() -> size_t { const char * e = llama_moe_get_opt("attn-split-cells"); return e ? (size_t) atoll(e) : (size_t) 0; });
     if (by_hand > 0) { return by_hand; }
     static size_t cached = 0;
     if (cached > 0) { return cached; }
@@ -2314,7 +2315,7 @@ double llama_dsplit_compute_calc_us_fork(ggml_backend_dev_t d) {
 }
 
 llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int64_t n_tokens) {
-    static const bool plan_on = [] { const char * e = llama_moe_get_opt("split-plan"); return !e || atoi(e) != 0; }();   // --moe split-plan=0: no model, the measured choice and the old start shares
+    const bool plan_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-plan"); return !e || atoi(e) != 0; });   // --moe split-plan=0: no model, the measured choice and the old start shares
     if (!plan_on) {
         return llama_dsplit_plan_fork();
     }
@@ -2461,7 +2462,7 @@ void llama_xo_flush_fork() {
 static std::atomic<int64_t> g_force_call{0};
 void llama_force_window_call_fork(int64_t n_tokens) { g_force_call.store(n_tokens, std::memory_order_relaxed); }
 bool llama_force_window_now_fork() {
-    static const double from = [] { const char * e = llama_moe_get_opt("force-from"); return e ? atof(e) : 0.0; }();
+    const double from = llama_live_opt([]() -> double { const char * e = llama_moe_get_opt("force-from"); return e ? atof(e) : 0.0; });
     static const double len  = [] { const char * e = llama_moe_get_opt("force-len");  return e ? atof(e) : 0.0; }();
     return force_window_in(from, len > 0.0 ? from + len : 0.0, (double) g_force_call.load(std::memory_order_relaxed));
 }
@@ -2580,13 +2581,13 @@ struct dsplit_climb {
 };
 std::map<int, dsplit_climb> g_climbs;   // under g_plan_mu: one climb per bucket (pass size and context band): the sizes alternate on a long prompt and each has its own cost per token
 static bool dsplit_climb_on() {
-    static const bool on = [] { const char * e = llama_moe_get_opt("share-climb"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("share-climb"); return !e || atoi(e) != 0; });
     return on;
 }
 // --moe share-adj=F (research, user 2026-10-25: tune the balance on Qwen3.6's many passes): the other cards' share offset fixed at F for the whole run, the climb off. Unlike
 // the climb it may be above 0 (the other cards then get more than the equal dense time), to map the pass time against the share on one cell.
 static bool dsplit_adj_forced(double & v) {
-    static const bool on = [] { return llama_moe_get_opt("share-adj") != nullptr; }();
+    const bool on = llama_live_opt([]() -> bool { return llama_moe_get_opt("share-adj") != nullptr; });
     static const double val = on ? atof(llama_moe_get_opt("share-adj")) : 0.0;
     v = val;
     return on;
@@ -2716,7 +2717,7 @@ static dsplit_xtrial g_xt;
 // force window, no trial and no reference pass; -1 (unset) leaves the trial in charge. Measures the dense split plus experts at a fixed share against
 // split-experts=0 per pass size and context, the data the switch's rule is fitted on.
 static double dsplit_xshare_fixed() {
-    static const double f = [] { const char * e = llama_moe_get_opt("split-experts-share"); return e ? std::clamp(atof(e), 0.0, 0.95) : -1.0; }();
+    const double f = llama_live_opt([]() -> double { const char * e = llama_moe_get_opt("split-experts-share"); return e ? std::clamp(atof(e), 0.0, 0.95) : -1.0; });
     return f >= 0.0 && llama_force_window_now_fork() ? f : -1.0;
 }
 dsplit_bal & dsplit_bal_get(int b, const std::vector<ggml_backend_dev_t> & dev) {
@@ -2770,7 +2771,7 @@ void dsplit_bal_costs(dsplit_bal & B) {
 // at its one-card limit (llama_context::decode), the other cards at what they finish in the expert card's time (dsplit_zw).
 // 2: equal passes of at most that size; 0: the old pass of one card's limit split by the shares (A/B only)
 int dsplit_split_pass_mode() {
-    static const int m = [] { const char * e = llama_moe_get_opt("split-pass"); return e ? atoi(e) : 0; }();   // default off (llama_context::decode)
+    const int m = llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("split-pass"); return e ? atoi(e) : 0; });   // default off (llama_context::decode)
     return m;
 }
 bool dsplit_split_pass_on() { return dsplit_split_pass_mode() != 0; }
@@ -2814,7 +2815,7 @@ static bool dsplit_zw_turns() {
     return llama_dsplit_turns_fork(moe_no_staging(), llama_dsplit_experts_mode_fork(), llama_moe_cache_split_mode_fork());
 }
 bool dsplit_zw_pieces() {   // --moe split-pieces=1: each range's experts as their own op, the expert card's own range first
-    static const bool on = [] { const char * e = llama_moe_get_opt("split-pieces"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-pieces"); return e && atoi(e) != 0; });
     return on;
 }
 // a card's probed quantised-matmul rate (llama-gpu-probe-fork.cpp; the sustained one where measured), 0: not probed
@@ -3363,7 +3364,7 @@ uint32_t llama_dsplit_max_pass_fork(const llama_model * model, uint32_t n_ubatch
     if (!e || strcmp(e, "1") != 0 || !sp || strcmp(sp, "0") == 0) { return n_ubatch; }   // the loop is off unless --moe split-pass=1 (default off since 2026-10-25)
     // Max pass by default, except for models with sliding-window layers (MiMo): their ring doubles with the pass, which costs ~1.5 GiB of expert cache per card
     // and attention over the bigger ring; 60k prompt, forced split: 16k pass 865-886 t/s vs 32k pass 684-758 (MiMo), while Qwen3.8 gained +7% from the 32k pass.
-    static const bool swa_big = [] { const char * v = llama_moe_get_opt("swa-big"); return v && atoi(v) != 0; }();   // A/B 2026-11-10 (user): the big pass on SSD-bound MiMo
+    const bool swa_big = llama_live_opt([]() -> bool { const char * v = llama_moe_get_opt("swa-big"); return v && atoi(v) != 0; });   // A/B 2026-11-10 (user): the big pass on SSD-bound MiMo
     for (uint32_t il = 0; il < model->hparams.n_layer() && !swa_big; ++il) { if (model->hparams.is_swa(il)) { return n_ubatch; } }
     std::lock_guard<std::mutex> lk(g_mu);
     const auto it = g_sets.find(model);
@@ -3449,7 +3450,7 @@ double llama_dsplit_card_f_fork(int il, int64_t n_tokens, ggml_backend_dev_t dev
             // --moe split-experts-layers=1 (2026-12-15, user: "based on layer to prevent crosscard delay"): the helpers' shares as whole layers. The MoE layers in
             // g_layer_order (those the first helper's pool holds most of first) are dealt out in runs, round(f_i x layers) to helper i in card order, the rest to the
             // expert card: every layer's experts sit on one card, no layer combines experts from two cards
-            static const bool by_layers_opt = [] { const char * e = llama_moe_get_opt("split-experts-layers"); return e && atoi(e) != 0; }();
+            const bool by_layers_opt = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-experts-layers"); return e && atoi(e) != 0; });
             const bool by_layers = by_layers_opt || g_xl_on.load();
             if (by_layers && il >= 0 && il < (int) g_layer_rank.size() && cards.size() == f.size() && !cards.empty()) {
                 const int r = g_layer_rank[il], nl = (int) g_layer_order.size();
@@ -4426,7 +4427,7 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
             // No trials by default: a pass is never run in the configuration the model expects to be slower just to find out. The planner decides; the split must be
             // predicted clearly ahead (8%) to be used, a close call stays on one card. --moe split-explore=1 brings the old trial-and-error back (the other
             // configuration once per size bucket, the slower one again every 16th pass).
-            static const bool explore = [] { const char * e = llama_moe_get_opt("split-explore"); return e && atoi(e) != 0; }();
+            const bool explore = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-explore"); return e && atoi(e) != 0; });
             if (B.n[0] > 0 && B.n[1] > 0) {
                 // the split must win by split_min_gain on the passes measured, a tie or a close call stays on one card (never on while slower); the
                 // copy fill this request still owes goes on the split's side (the per-token samples exclude it, see dsplit_update)
@@ -4575,7 +4576,7 @@ void llama_dsplit_reserve_fork(const llama_model & model) {
     // --moe split-reserve=1 (research): reserve the compute buffers for the SPLIT graph at load although the copies are not placed yet (they are placed after the
     // context exists). Both cards get compute buffers; a split pass gives each card only its range's dense part, so the graph that fits at a micro-batch may
     // be bigger than the one-card graph (GLM-5.3-Flash on 2x RTX 3090: the one-card reserve at 16384 asks 29.4 GiB of the expert card and fails, 8192 is kept).
-    static const bool early = [] { const char * e = llama_moe_get_opt("split-reserve"); return e && atoi(e) != 0; }();
+    const bool early = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-reserve"); return e && atoi(e) != 0; });
     const bool ready = it != g_sets.end() && !it->second.mirror.empty() && (dsplit_copies_ready(it->second) || early) && g_cards.size() >= 2;
     g_cur = ready && dsplit_n_gpus(model) >= 2 ? 1 : -1;
 }
@@ -4600,7 +4601,7 @@ static void dsplit_tune_load(int b) {
 }
 
 static void dsplit_drift_step(int b, dsplit_tune & T, double v, int kmax) {
-    static const bool drift_on = [] { const char * e = llama_moe_get_opt("split-drift"); return !e || atoi(e) != 0; }();   // --moe split-drift=0: settled stays settled
+    const bool drift_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-drift"); return !e || atoi(e) != 0; });   // --moe split-drift=0: settled stays settled
     if (!drift_on) { return; }
     if (!T.dr_init) { T.dr_init = true; T.dr_base_s = T.s; T.dr_base_K = T.K; T.dr_probe = false; T.dr_nb = 0; }
     if (!T.dr_probe) {   // a pass of the base setting

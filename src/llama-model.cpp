@@ -1,3 +1,4 @@
+#include "llama-liveopt-fork.h"
 #include "llama-model.h"
 #include "llama-fork.h"   // fork API
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
@@ -2654,7 +2655,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // fork: --moe mmvq-tune=1: every quantized 2D weight on a CUDA card times its one-token matvec block heights now, before any read and before the
     // expert pool (ggml-cuda mmvq.cu, ggml_cuda_mmvq_tune_fork); the bytes need not be loaded, the time is the same
     const auto mmvq_tune = [&]() {
-        static const bool on = [] { const char * e = llama_moe_get_opt("mmvq-tune"); return e && atoi(e) != 0; }();
+        const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("mmvq-tune"); return e && atoi(e) != 0; });
         auto fn = on && !ml.no_alloc ? (void (*)(const ggml_tensor *)) llama_fork_proc("ggml_backend_fork_mmvq_tune") : nullptr;
         if (!fn) { return; }
         for (const auto & [name, t] : tensors_by_name) {

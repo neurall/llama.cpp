@@ -1,3 +1,4 @@
+#include "llama-liveopt-fork.h"
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "llama-graph.h"
 #include "llama-fork.h"   // fork API
@@ -3133,7 +3134,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     const int64_t n_embd   = cur->ne[0];
     const int64_t n_tokens = cur->ne[1];
     {
-        static const bool trace_on = [] { const char * e = moe_opt("tokheat-trace"); return e && atoi(e) != 0; }();
+        const bool trace_on = llama_live_opt([]() -> bool { const char * e = moe_opt("tokheat-trace"); return e && atoi(e) != 0; });
         if (trace_on) { cb(cur, "moe_in", il); ggml_set_output(cur); }   // --moe tokheat-trace=1: the expert input stays readable (llama-context.cpp)
     }
     const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
@@ -3295,8 +3296,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         ggml_set_output(selected_experts);
         if (selected_experts->view_src) { ggml_set_output(selected_experts->view_src); }
     }
-    static const bool tokheat_on = [] { const char * e = moe_opt("tokheat"); return e && *e; }();
-    static const bool tree_on = [] { const char * e = moe_opt("dynhot"); return e && strcmp(e, "tree") == 0; }();
+    const bool tokheat_on = llama_live_opt([]() -> bool { const char * e = moe_opt("tokheat"); return e && *e; });
+    const bool tree_on = llama_live_opt([]() -> bool { const char * e = moe_opt("dynhot"); return e && strcmp(e, "tree") == 0; });
     // --moe tokheat=DIR, dynhot=tree: the picks stay readable after the graph ran (llama-context.cpp). The tree reads prompt passes only, and an output
     // node is never fused (ggml_can_fuse): flagged in a decode step it unfuses the top-k MoE routing of every layer, -6% decode t/s on Qwen3.6
     if (tokheat_on || (tree_on && n_tokens > 1)) { ggml_set_output(selected_experts); }
@@ -3384,7 +3385,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // Kimi K3's prompts take the cache path too (the stream into the blocks, the chains, the predictions). Since the stream reads layers ahead (fbfb7a7979) it beats
     // the scheduler's staged copies: K3.1 1k, 2 x 3090, 2026-11-14: 73.3 / 72.2 s against 88.7 / 82.6, and the pass graph loses the two whole expert tensors
     // the copies held on CUDA0 (6336 tokens: 6188 MiB against 7252; 3168: 3094 against 5457). --moe situ-pp=0: the staged copies, as before.
-    static const bool situ_pp = [] { const char * e = llama_moe_get_opt("situ-pp"); return !e || atoi(e) != 0; }();
+    const bool situ_pp = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("situ-pp"); return !e || atoi(e) != 0; });
     // fork: per-expert scales (NVFP4's second scale, Inkling 2) are taken: the cache's products apply them by expert id (mc_sc below), the host chain by its clamped ids
     // fork: a layer without a gate (Ergo: up, relu^2, down) takes the cache too: the cache stores slices, mc_act applies the layer's own ungated activation
     const bool mc_type_ok = gate_exps ? (type_op == LLM_FFN_SILU || (type_op == LLM_FFN_SITU && (n_tokens == 1 || situ_pp)))
@@ -3406,7 +3407,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         mcache = pp < 0 || (!moe_ranges.empty() && !no_staging) ? nullptr : mcache;
         // --moe pp-off=F: the prompt upload leaves the least-used misses (F of the pass's expert-token pairs) on the host: they run on the miss device and the CPU
         // (pp-off-dev), next to the card's chain, which then has the decode chain's shape
-        static const float pp_off = [] { const char * e = moe_opt("pp-off"); return e ? (float) atof(e) : 0.0f; }();
+        const float pp_off = llama_live_opt([]() -> float { const char * e = moe_opt("pp-off"); return e ? (float) atof(e) : 0.0f; });
         if (mc_pp && pp_off > 0.0f) { mc_pp = false; mc_ppk = true; }
     }
     // fork: a draft context's step on the MTP layer (no expert cache of its own): while the answer runs the cache holds every expert of that layer on the card
@@ -3415,7 +3416,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // needs every expert of the layer in a slot, and Qwen4's layer 40 has a class of 129 blocks for 256 experts
     bool mc_draft = false;
     {
-        static const bool draft_card = [] { const char * e = llama_moe_get_opt("draft-card"); return e && atoi(e) != 0; }();   // off by default (llama-moecache-fork.cpp mtp_hold)
+        const bool draft_card = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("draft-card"); return e && atoi(e) != 0; });   // off by default (llama-moecache-fork.cpp mtp_hold)
         bool llama_moe_cache_draft_layer_fork(const llama_moe_cache_layer_fork * pub);   // llama-moecache-fork.cpp (no header edit)
         if (draft_card && !mcache && !cparams.moe_cache && cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP && sched && n_tokens > 0 && n_tokens <= llama_moe_cache_max_batch_fork() &&
                 !gate_up_exps && up_exps && down_exps && !up_exps_b && !gate_exps_b && !down_exps_b && mc_type_ok && !weight_before_ffn && loras->empty()) {
@@ -3520,7 +3521,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // --moe bell=1 (decode): the layer meets the host through its bell, not through two host steps of the scheduler: the card looks its picks up and publishes
         // them, takes the rows of the picks it does not hold when the host has them, and its layers stay one graph (ggml-bell-fork.h). Not for the layouts with a
         // host step of their own (deferred experts, the predictor's copy, a pool on another card, the prompt paths).
-        static const int bell_defer = [] { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; }();
+        const int bell_defer = llama_live_opt([]() -> int { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; });
         // fork 2026-11-28: a call of a few tokens (an MTP verify call) rings too, once a layer with every token's picks; a 2-token call ran the scheduler's host
         // steps every layer (5.3 stream waits a token). llama_moe_cache_bell_fork says how many tokens the bell takes (nullptr: more).
         // fork 2026-11-29: a layer whose model picks the experts itself rings too (ERNIE 5.5: a top-k over the sum of two sigmoids, handed in as the selection).
@@ -3557,7 +3558,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             // LLAMA_MOE_DEFER=n (decode, not the last layer): the host misses among the n lowest-scored of the
             // n_expert_used selected experts (argsort order: best first) are computed while the next layer's attention
             // runs, and their output joins the next MoE layer's output (ktransformers' expert deferral)
-            static const int defer_n = [] { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; }();
+            const int defer_n = llama_live_opt([]() -> int { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; });
             if (defer_n > 0 && defer_n < n_expert_used && n_tokens == 1 && il < (int) n_layer - 1 && !selected_experts_in &&
                     !up_exps_b && !gate_exps_b && !down_exps_b && !gate_up_exps && !weight_before_ffn) {
                 mc_ids_all = selected_experts;
@@ -3576,7 +3577,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                             if (ith != 0) { return; }
                             const llama_moe_cache_layer_fork * mc = (const llama_moe_cache_layer_fork *) ud;
                             static const int   dn   = [] { const char * e = moe_opt("defer"); return e ? atoi(e) : 0; }();
-                            static const float mass = [] { const char * e = moe_opt("defer-mass"); return e ? (float) atof(e) : 1.0f; }();
+                            const float mass = llama_live_opt([]() -> float { const char * e = moe_opt("defer-mass"); return e ? (float) atof(e) : 1.0f; });
                             const int32_t * tbl = (const int32_t *) mc->host_table->data;
                             for (int64_t t = 0; t < a->ne[1]; ++t) {
                                 std::vector<std::pair<float, int64_t>> miss; // (weight, slot i)
@@ -3703,7 +3704,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             const ggml_backend_dev_t bdev = ggml_backend_get_device(mc_bell_b);
             // --moe bell-pred-k=N: picks read ahead per layer (0: as many as the router takes; at most 32, the bell's room). K3 2026-11-20 at 16: 85% of the
             // slices read ahead were asked for, but they covered 36% of the experts still read from the SSD (cold picks rank low in the prediction)
-            static const int pred_k = [] { const char * e = moe_opt("bell-pred-k"); return e ? atoi(e) : 0; }();
+            const int pred_k = llama_live_opt([]() -> int { const char * e = moe_opt("bell-pred-k"); return e ? atoi(e) : 0; });
             const int64_t kp = std::min<int64_t>(32, pred_k > 0 ? pred_k : n_expert_used);
             void * pb = nc && dev_of(nc->dev_table) == bdev && dev_of(nl.ffn_gate_inp) == bdev && nl.ffn_gate_inp->ne[0] == rin->ne[0] && ggml_is_contiguous(rin)
                       ? llama_moe_cache_bell_pred_fork(nc, kp) : nullptr;
@@ -3825,7 +3826,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cb(rows, "ffn_moe_bell_rows", il);
             down_g = ggml_reshape_3d(ctx0, rows, down_g->ne[0], down_g->ne[1], down_g->ne[2]);
         }
-        static const bool chain_merge = [] { const char * e = moe_opt("chain-merge"); return e && atoi(e) != 0; }();
+        const bool chain_merge = llama_live_opt([]() -> bool { const char * e = moe_opt("chain-merge"); return e && atoi(e) != 0; });
         const bool mc_late = chain_merge && n_tokens == 1 && mc_cpu_backend && !mc_pp && !mc_ppk && !mc_ids_all && !mc_miss_ids && !mc_mix_b && !mc_cstream;
         if (!mc_mix_b && !mc_cstream && !mc_late) {   // the mix queues the home card's chain behind the id mask and hidden state the other card reads (rule 2 below)
             ggml_build_forward_expand(gf, down_g);
@@ -4058,12 +4059,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 const ggml_backend_t fast_b = parts[fast].b;
                 // --moe split-order=fast issues the fastest link's chain first. With the staging slots in place the slow link has nothing left to "stream while the others
                 // work", and a chain issued first holds the others back: nsys, GLM 8k, split 0.5: the x4's chain (30 ms) ran alone, then the x16's (111 ms), per layer.
-                static const bool fast_first = [] { const char * e = llama_moe_get_opt("split-order"); return e && strcmp(e, "fast") == 0; }();
-                std::sort(parts.begin(), parts.end(), [](const split_part & x, const split_part & y) { return fast_first ? x.gbs > y.gbs : x.gbs < y.gbs; });
+                const bool fast_first = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-order"); return e && strcmp(e, "fast") == 0; });
+                std::sort(parts.begin(), parts.end(), [&](const split_part & x, const split_part & y) { return fast_first ? x.gbs > y.gbs : x.gbs < y.gbs; });
                 // --moe split-slow-share=F: the cards that are not on the fastest link hold F of the experts together (e.g. 0.25: a quarter of the experts is uploaded to and
                 // computed on the x4 card, the rest on the x16 card), split among themselves by link rate. Without it the share is alpha x the link share, which for
                 // x16 25.8 + x4 6.5 GB/s is at most 20% (alpha 1) and 10% at alpha 0.5: measured by nsys, GLM 8k, the x4 card then received 11% of the uploaded bytes.
-                static const double slow_share = [] { const char * e = llama_moe_get_opt("split-slow-share"); return e ? atof(e) : -1.0; }();
+                const double slow_share = llama_live_opt([]() -> double { const char * e = llama_moe_get_opt("split-slow-share"); return e ? atof(e) : -1.0; });
                 double slow_sum = 0.0, top = 0.0;
                 for (const auto & pt : parts) { top = std::max(top, pt.gbs); }
                 for (const auto & pt : parts) { if (pt.gbs < top) { slow_sum += pt.gbs; } }
@@ -4094,7 +4095,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                     }();
                     // --moe split-pattern-after=N: the pattern applies once the controller has read N measurements (the start shares before that). A change
                     // of shape from one graph to the next is what the controller does after its first measurement; this makes that change repeatable.
-                    static const long pattern_after = [] { const char * e = llama_moe_get_opt("split-pattern-after"); return e ? atol(e) : 0L; }();
+                    const long pattern_after = llama_live_opt([]() -> long { const char * e = llama_moe_get_opt("split-pattern-after"); return e ? atol(e) : 0L; });
                     if (!pattern.empty() && owner_i < parts.size() && g_split_ctl.n_updates >= pattern_after) {
                         n_of.assign(parts.size(), 0);
                         int64_t used = 0;
@@ -4144,7 +4145,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // matmul starts when ITS experts have arrived, while the next block uploads: the card computes in step with its transfer inside the layer, instead of
                 // waiting for the whole range (nsys, GLM 8k: the x16 card did no compute while a layer's tensor of 1.8 GB arrived, about 70 ms per tensor). The blocks of a
                 // card keep their order after the other card's blocks of the same layer; each is one more mask, one more MUL_MAT_ID per tensor and one more sum.
-                static const int chunks = [] { const char * e = llama_moe_get_opt("split-chunks"); return e ? std::max(1, atoi(e)) : 1; }();
+                const int chunks = llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("split-chunks"); return e ? std::max(1, atoi(e)) : 1; });
                 if (chunks > 1 && !mc_cstream) {   // a card's table holds one range (cstream)
                     std::vector<split_part> cut;
                     for (const auto & pt : parts) {
@@ -4161,7 +4162,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 // whose other layers are pinned. Measured on Qwen3.8-Flash-Next with the x4-linked card listed first: 17 of 48 layers switched off after the
                 // first pass, their experts all went to the x4 card, and the second perplexity chunk came out NaN (one card: 1.1086). A graph is now split
                 // in every expert layer or in none. --moe split-single=generic restores the old behaviour (to reproduce that fault).
-                static const bool single_generic = [] { const char * e = llama_moe_get_opt("split-single"); return e && strcmp(e, "generic") == 0; }();
+                const bool single_generic = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-single"); return e && strcmp(e, "generic") == 0; });
                 if (single_generic && parts.size() < 2) { parts.clear(); }
             } else {
                 parts.clear();   // one GPU: nothing to split
@@ -4507,7 +4508,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // 3520 tokens, 4 expert streams for a 13.8k prompt, where a layer-major prompt streams twice (2026-11-29). The pieces' down outputs are no larger
         // than twice the layer's output (n_expert_used / 2 pieces); each piece reads the part's blocks again (VRAM reads, no uploads). The part's blocks are
         // freed behind the last piece's matmuls (its cs_rel). Replaces --moe down-chunk=1 (the down matmul alone, a one-part layer only, 2026-11-23).
-        static const bool cs_pieces_opt = [] { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; }();
+        const bool cs_pieces_opt = llama_live_opt([]() -> bool { const char * e = moe_opt("cs-pieces"); return !e || atoi(e) != 0; });
         const bool cs_pieces = cs_pieces_opt && g_cs_pieces_rt_fork.load(std::memory_order_relaxed);   // off when the largest pass fits without them (fit_ub)
         const bool cs_prog = cs_pieces && moe_ranges.empty() && !mc_mix_b && !mix_on && parts.size() > 1 &&
                 std::all_of(parts.begin(), parts.end(), [&](const split_part & p) { return p.pc && p.b == parts[0].b; }) &&
@@ -4654,7 +4655,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // --moe down-chunk=1 (A/B): a big pass's expert chain, weighting and sum run in token chunks, each chunk's [n_embd, n_expert_used, t] down output no
         // larger than twice the layer's output and freed before the next: the pass's graph lends that much less of the expert cache (Qwen3.8 15.5k: the down
         // output, 1518 MiB, is the graph's peak)
-        static const bool down_chunk = [] { const char * e = moe_opt("down-chunk"); return e && atoi(e) != 0; }();
+        const bool down_chunk = llama_live_opt([]() -> bool { const char * e = moe_opt("down-chunk"); return e && atoi(e) != 0; });
         const int64_t n_used_c = (int64_t) hparams.n_expert_used(il);
         const int64_t n_chunk  = std::min<int64_t>((n_used_c + 1) / 2, n_tokens / 512);
         ggml_tensor * ids_c0 = mc_cpu_ids ? mc_cpu_ids : selected_experts;
@@ -5379,7 +5380,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
                                       hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
         }
         {   // fork: the attention runs beside its KV, not beside the layer's weights (attn_on_kv_card_fork). --moe attn-on-kv-card=0: the scheduler places it, as before
-            static const bool on = [] { const char * e = llama_moe_get_opt("attn-on-kv-card"); return !e || atoi(e) != 0; }();
+            const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("attn-on-kv-card"); return !e || atoi(e) != 0; });
             std::vector<ggml_tensor *> made;   // the concats a K of several caches is joined by
             ggml_backend_t kb = on ? ds_backend((ggml_backend_dev_t) attn_rows_dev_fork(k, [](ggml_tensor * t) -> void * {
                 return ggml_backend_buffer_is_host(t->buffer) ? nullptr : (void *) ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer)); }, made)) : nullptr;
@@ -5400,7 +5401,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         // prompt tiles (512 queries, each its own selection); a one-token pass keeps the backend's rule (twice its selection): its one query gathers just the
         // selection, the masked pass reads every cell. Qwen3.8 one card, 2026-11-20, gate 19995 cells: decode 80.2 t/s at 4k cells, 75.9 at 14k.
         // --moe sparse-gate-decode=1: the measured gate for one-token passes too, as before
-        static const bool gate_decode = [] { const char * e = llama_moe_get_opt("sparse-gate-decode"); return e && atoi(e) != 0; }();
+        const bool gate_decode = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("sparse-gate-decode"); return e && atoi(e) != 0; });
         if (const int32_t smin = q->ne[1] > 1 ? llama_dsplit_sparse_min_pass_fork(k->ne[1], q->ne[1]) : llama_dsplit_sparse_min_fork();
             smin > 0 && n_kv_max > 0 && (q->ne[1] > 1 || gate_decode)) { ggml_flash_attn_ext_set_sparse_min(cur, smin); }
         ggml_prec_set_acc(cur, GGML_PREC_F32);
@@ -7475,13 +7476,13 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     ds_cut.clear();
     ds_mark = nullptr;
     static const double  share0  = [] { const char * e = llama_moe_get_opt("dense-split-share"); return e ? atof(e) : -1.0; }();   // set: fixed by hand (tests)
-    static const int64_t min_tok = [] { const char * e = llama_moe_get_opt("dense-split-min");   return e ? (int64_t) atoll(e) : (int64_t) 512; }();
+    const int64_t min_tok = llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("dense-split-min");   return e ? (int64_t) atoll(e) : (int64_t) 512; });
     // --moe one-range=1 (research, off): a pass that runs on one card (the split planner or the measured choice said so) still takes the token-range path, as
     // ONE range on the card with the fastest link: every layer's dense part then runs there from that card's copies of the other cards' layers, instead of on
     // the card that owns the layer with two hand-offs per layer (nsys, Qwen3.8-Flash-Next 3k tokens on one x16: the x4's 8 layers cost about 0.27 s of a
     // 2.46 s pass). Measured (same model and prompt, four passes each): same perplexity as the plain one-card pass (1.1251 / 1.1086), but SLOWER, 1091-1146
     // prompt tokens/s against 1132-1211: the x16 card then computes the 8 layers the x4 card ran, and its pool is 635 MiB smaller by the copies.
-    static const bool one_range = [] { const char * e = llama_moe_get_opt("one-range"); return e && atoi(e) != 0; }();
+    const bool one_range = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("one-range"); return e && atoi(e) != 0; });
     const int cur = llama_dsplit_cur_fork();
     const bool single = cur == 0 && one_range && llama_dsplit_single_pays_fork(model, n_tokens);
     llama_dsplit_single_dev_fork(nullptr);   // set below when this graph is a one-range pass: it reads the copies, so it goes behind them
@@ -7770,7 +7771,7 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
     for (const auto & rr : ds_r) { rdev.push_back(rr.dev); }
     // A sliding-window layer: the range's queries attend in blocks over the cells their window reaches, as in build_attn_iswa_impl on one card. Whole, a query reads every cell from the
     // cache's first to its own: MiMo V2.6, 12450 tokens over two cards, 39 layers with a window of 128: 8.2 s a pass (2026-12-25). --moe split-window-blocks=0: whole, as before
-    static const bool win_on = [] { const char * e = llama_moe_get_opt("split-window-blocks"); return !e || atoi(e) != 0; }();
+    const bool win_on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-window-blocks"); return !e || atoi(e) != 0; });
     llama_kv_run_fork run;   // where the pass's tokens lie in the cache; h = -1: not known (a reserve)
     if (win_on && hparams.is_swa(il) && hparams.swa_type == LLAMA_SWA_TYPE_STANDARD && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[2] == 1) { run = rel_run_fork(mctx_cur, kq_mask, ubatch, cparams); }
     const int64_t b = run.h >= 0 ? llama_dsplit_att_block_fork() : 0;

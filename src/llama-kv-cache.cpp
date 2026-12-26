@@ -1,3 +1,4 @@
+#include "llama-liveopt-fork.h"
 #include "ggml-fork-api.h"   // fork: GGML_FORK_API
 #include "llama-kv-cache.h"
 #include "llama-fork.h"   // fork API
@@ -74,7 +75,7 @@ void llama_moe_cache_mask_tail_fork();     // llama-moecache-fork.cpp: masks cov
 const char * moe_opt(const char * key);     // llama-moestate-fork.cpp
 // fork: --moe ring-low=0: the ring as before (a pass's cells in order from cell 0, cells out of the window kept until they are taken again); --fork off: the stock ring
 static bool kv_ring_low_fork() {
-    static const bool on = [] { const char * e = moe_opt("ring-low"), * fo = moe_opt("fork-off"); return (!e || atoi(e) != 0) && !(fo && atoi(fo) != 0); }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("ring-low"), * fo = moe_opt("fork-off"); return (!e || atoi(e) != 0) && !(fo && atoi(fo) != 0); });
     return on;
 }
 // fork: --moe attn-split: the attention of some layer runs on several cards now (the dense split stays out, llm_graph_context::ds_plan)
@@ -100,7 +101,7 @@ static size_t tm_layout_fork(const std::vector<std::array<int64_t, 4>> & lay, gg
     }
     const size_t u = std::lcm(uk, uv);
     // the stride between two cells: an odd number of units (llama_kv_row_stride_fork; --moe kv-row-odd=0: whole units only, as before)
-    static const bool odd = [] { const char * e = moe_opt("kv-row-odd"); return !e || atoi(e) != 0; }();
+    const bool odd = llama_live_opt([]() -> bool { const char * e = moe_opt("kv-row-odd"); return !e || atoi(e) != 0; });
     return llama_kv_row_stride_fork(off, u, odd);
 }
 
@@ -356,7 +357,7 @@ llama_kv_cache::llama_kv_cache(
     std::vector<ggml_backend_dev_t> gpu_devs;
     for (const auto & d : model.devices) { if (ggml_backend_dev_is_gpu(d.dev)) { gpu_devs.push_back(d.dev); } }
     const auto parts_of = [&](uint32_t il) -> uint32_t {
-        static const bool on = [] { const char * e = llama_moe_get_opt("attn-split"); return e && atoi(e) != 0; }();
+        const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("attn-split"); return e && atoi(e) != 0; });
         if (!on || !tm_on || !tail_req || !offload || is_mla || gpu_devs.size() < 2 || hparams.indexer_head_size > 0 || hparams.indexer_top_k > 0 || hparams.is_swa(il)) { return 1; }
         if (!ggml_backend_dev_is_gpu(model.dev_layer(il))) { return 1; }
         uint32_t p = std::min<uint32_t>((uint32_t) gpu_devs.size(), hparams.n_head_kv(il));
@@ -679,7 +680,7 @@ llama_kv_cache::llama_kv_cache(
                 }
             };
             {   // --moe attn-split: the rows lie in the whole entries or in the parts; the others are out of the row (see the layers in host memory, retype). The mode is read here too
-                static const int split_mode = [] { const char * e = llama_moe_get_opt("attn-split"); return e ? atoi(e) : 0; }();
+                const int split_mode = llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("attn-split"); return e ? atoi(e) : 0; });
                 bool any_parts = false;
                 for (const int8_t k : r.kind) { any_parts = any_parts || k != 0; }
                 if (any_parts) {
@@ -771,7 +772,7 @@ llama_kv_cache::llama_kv_cache(
         // fork: rows the pool can quantize in place (qkv-ram-fallback). While they are float nothing rotates, so a request that stays in the first tier pays nothing.
         // The conversion rotates the rows it quantizes (kv_convert_run), and the graphs rotate while the type is quantized (get_k_rot, get_v_rot), so a tier keeps the
         // quality of a cache built quantized. --moe kv-tier-rot=0 leaves the rows plain.
-        static const bool tier_rot = [] { const char * e = llama_moe_get_opt("kv-tier-rot"); return !e || atoi(e) != 0; }();
+        const bool tier_rot = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("kv-tier-rot"); return !e || atoi(e) != 0; });
         // a DeepSeek 4 compressed cache (CSA, HCA) keeps its rows plain in every type: the graph rotates them after the read with the window's rotation
         // (deepseek41.cpp comp_k). A tier rotation turned them in the conversion while new rows came in plain: q8_0 -> f16 at request 2 NaN (row 43100).
         if (kvrot_tier_on(kv_tail_on, tier_rot, attn_rot_disable, idx_cache, /*readers_honor_rot =*/ !g_kv_no_tier_rot_fork)) {
@@ -2348,7 +2349,7 @@ void llama_kv_cache_set_mask_threads_fork(int n) {
 }
 
 static int kq_mask_threads() {
-    static const int fixed = [] { const char * e = llama_moe_get_opt("maskt"); return e ? std::max(1, atoi(e)) : 0; }();
+    const int fixed = llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("maskt"); return e ? std::max(1, atoi(e)) : 0; });
     return fixed > 0 ? fixed : g_kq_mask_threads.load(std::memory_order_relaxed);
 }
 
@@ -2589,7 +2590,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
 // there on: tokens x (tokens + padding) entries instead of tokens x cells, on the host and on every card with an attention layer (Qwen3.6, 3808-token pass at 137k cells: 28 MiB per
 // card instead of 995). The kernels read cells before it as visible; they find k0 as K's cells less the mask's columns. On a multiple of the attention's K stride (256).
 uint32_t llama_kv_cache::kq_mask_k0(const slot_info & sinfo, uint32_t n_kv) const {
-    static const bool on = [] { const char * e = llama_moe_get_opt("mask-tail"); return !e || atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("mask-tail"); return !e || atoi(e) != 0; });
     if (!on || !kv_tail_on || kv_rev || v_cells.size() != 1 || n_seq_max != 1 || swa_type != LLAMA_SWA_TYPE_NONE ||
             hparams.f_max_alibi_bias != 0.0f || hparams.indexer_top_k > 0 || hparams.indexer_head_size > 0 || llama_moe_cache_kv_any_host_fork() ||
             !llama_kq_mask_trim_ok_fork(hparams.n_relative_extent > 0, true /* kv-tail runs with flash attention only, so a relative bias is the indexed one */)) {

@@ -1,3 +1,4 @@
+#include "llama-liveopt-fork.h"
 #include "llama-moestate-fork.h"
 #include "llama-fork.h"   // fork API
 #include "llama-moestate-route-fork.h"
@@ -577,6 +578,7 @@ extern "C" LLAMA_API const char * llama_var_get(const char * name) {
 }
 // 1: set; 0: refused, the value is no number the variable can hold, or the name is one that is only watched. A name nothing else has is a --moe option; an option
 // with an empty value is as if nobody had set it
+std::atomic<uint32_t> g_llama_opt_changes { 0 };   // llama-liveopt-fork.h
 extern "C" LLAMA_API int llama_var_set(const char * name, const char * value) {
     if (const auto it = var_table().find(name); it != var_table().end()) { return it->second.set(value) ? 1 : 0; }
     double v;
@@ -587,6 +589,7 @@ extern "C" LLAMA_API int llama_var_set(const char * name, const char * value) {
         if (strcmp(name, "phase") == 0 || g_mod_vars.count(name)) { return 0; }
     }
     if (*value) { llama_moe_set_opt(name, value); } else { moe_unset_opt(name); }
+    g_llama_opt_changes++;
     return 1;
 }
 
@@ -716,6 +719,7 @@ void llama_planmod_step_fork(int64_t cells, int64_t tokens) {
             }
             for (const auto & kv : g_mod_now) { if (!nw.count(kv.first)) { say.push_back("PLANMOD " + kv.first + ": no value any more, the default returns" + at); } }
             g_mod_now.swap(nw);
+            if (!say.empty()) { g_llama_opt_changes++; }   // switches read once are read again
             g_mod_any.store(!g_mod_now.empty());
         }
     }
@@ -902,6 +906,12 @@ int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void 
     if (rw > pos) { LLAMA_LOG_WARN("TOKDBG no rewind: position %lld lies behind the stop at %lld\n", (long long) rw, (long long) pos); return -1; }
     g_tdb.pos = rw;
     return rw;
+}
+// whether the call at pos will wait at a stop: the server keeps the state of a model that cannot take tokens back before it does
+bool llama_tokdbg_stops_fork(int64_t pos) {
+    if (!tokdbg_on()) { return false; }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    return tdb_stops(g_tdb.at, pos);
 }
 // POST "tokenpass": {"tokens": N, "repeat": R}: while the server waits at a stop, its waiting thread runs the next N tokens through all layers R times where
 // it stands (a prompt: its next N tokens; an answer: its next token) and puts the context back after each run (user 2026-12-26: "repeat manual token run thru
@@ -1427,13 +1437,13 @@ void llama_moe_decision_fork(const char * name, const char * value, const char *
 // > 5% faster, so noise does not move it. Every 16 calls the neighbours are forgotten and tried again (the prompt mix may have changed).
 // The half (more passes) only with --moe ubadapt-more=1 (user rule 2026-10-22: no call runs more passes than fit; see the cache path below).
 uint32_t llama_moe_ubadapt_next_fork(uint32_t n_tokens, uint32_t ceil, int stages) {   // stages: the cards the micro-batch pipeline spans (1: none)
-    static const bool on = [] { const char * e = moe_opt("ubadapt"); return !e || atoi(e) != 0; }();
-    static const bool more = [] { const char * e = moe_opt("ubadapt-more"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt"); return !e || atoi(e) != 0; });
+    const bool more = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt-more"); return e && atoi(e) != 0; });
     std::lock_guard<std::mutex> lk(g_tok_mu);
     g_ub_ceil = ceil;
     if (!on || ceil <= 512 || n_tokens < 1024) { g_ub_cur = 0; return ceil; }   // a short prompt is one pass anyway; fewer than 2 passes of the start size measure nothing
     // --moe ub-climb-start=N: the climb's first pass size forced for a sweep (the default stays 2048 until the pass advisor calculates it)
-    static const uint32_t start = [] { const char * e = moe_opt("ub-climb-start"); const int v = e ? atoi(e) : 0; return v >= 512 ? (uint32_t) v : 2048u; }();
+    const uint32_t start = llama_live_opt([]() -> uint32_t { const char * e = moe_opt("ub-climb-start"); const int v = e ? atoi(e) : 0; return v >= 512 ? (uint32_t) v : 2048u; });
     if (g_ub_base == 0 || g_ub_base > ceil) { g_ub_base = std::min<uint32_t>(start, ceil); }
     if (g_ub_cur == 0 || g_ub_cur > ceil) { g_ub_cur = g_ub_base; }
     if (++g_ub_calls_since >= 16) { g_ub_calls_since = 0; const double keep = g_ub_tps.count(g_ub_base) ? g_ub_tps[g_ub_base] : 0; g_ub_tps.clear(); if (keep > 0) { g_ub_tps[g_ub_base] = keep; } }
@@ -1474,8 +1484,8 @@ static std::map<int, ubc_t> g_ubc;
 static std::string g_one_why;   // the reason of the one-pass rule; the finished call appends its speed to it
 static int g_ubc_bucket = -1; static uint32_t g_ubc_p = 0, g_ubc_size = 0;
 uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint32_t ceil) {
-    static const bool on = [] { const char * e = moe_opt("ubadapt"); return !e || atoi(e) != 0; }();
-    static const bool more = [] { const char * e = moe_opt("ubadapt-more"); return e && atoi(e) != 0; }();
+    const bool on = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt"); return !e || atoi(e) != 0; });
+    const bool more = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt-more"); return e && atoi(e) != 0; });
     std::lock_guard<std::mutex> lk(g_tok_mu);
     g_ubc_bucket = -1; g_ub_ceil = ceil;
     if (!on || planned < 512 || n_tokens < 1024) { return planned; }
@@ -1493,7 +1503,7 @@ uint32_t llama_moe_ubadapt_cache_fork(uint32_t n_tokens, uint32_t planned, uint3
     // the fewest passes the ceiling allows (user 2026-12-05: "less passes always": every pass streams the experts again). The pass planner's size model chose
     // more (Qwen4 128k: 4 passes of 11456 under a ceiling of 16384, 3 fit: DECISION pass_count WASTE); the ceiling carries the memory limits, so the pass is
     // the call split evenly into ceil(n / ceil) passes. --moe ubadapt-fewest=0: the planner's size as before
-    static const bool fewest = [] { const char * e = moe_opt("ubadapt-fewest"); return !e || atoi(e) != 0; }();
+    const bool fewest = llama_live_opt([]() -> bool { const char * e = moe_opt("ubadapt-fewest"); return !e || atoi(e) != 0; });
     if (fewest && ceil >= 512) {
         const uint32_t pmin = (n_tokens + ceil - 1) / ceil;
         const uint32_t size_min = std::min<uint32_t>(ceil, ((n_tokens + pmin - 1) / pmin + 31) / 32 * 32);
@@ -1687,7 +1697,7 @@ const char * moe_opt(const char * key) {
 // every expert layer's card chain sat in the graph unread, a 58 GiB probe for a 7-8 GiB graph, prompt passes capped at 3776 tokens). With the default here, the
 // moment of the first read cannot change the answer; an explicit --moe staging=N is in the options from the argument parse on.
 bool moe_no_staging() {
-    static const bool v = [] { const char * e = llama_moe_get_opt("staging"); return !e || atoi(e) == 0; }();
+    const bool v = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("staging"); return !e || atoi(e) == 0; });
     return v;
 }
 
