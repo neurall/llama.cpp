@@ -89,7 +89,9 @@ weights make_weights(ggml_backend_t host, bool shared_rows = false, bool quant =
         add("router" + s, N_EMBD, N_EXP);
         w.t["exp_up" + s]   = ggml_new_tensor_3d(w.ctx.get(), GGML_TYPE_F32, N_EMBD, N_FF_EXP, N_EXP);
         w.t["exp_down" + s] = ggml_new_tensor_3d(w.ctx.get(), GGML_TYPE_F32, N_FF_EXP, N_EMBD, N_EXP);
-        w.t["exp_slots" + s] = ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_I32, 1, N_EXP);
+        // in shared rows: memory that lies whole on one card and is a view, as the sparse index's keys in the pool (Qwen4 35B: asked for as its own base without end, 2026-12-26)
+        w.t["exp_slots" + s] = shared_rows ? ggml_view_2d(w.ctx.get(), ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_I32, 1, 2 * N_EXP), 1, N_EXP, sizeof(int32_t), N_EXP * sizeof(int32_t))
+                                           : ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_I32, 1, N_EXP);
         for (const char * n : { "exp_up", "exp_down", "exp_slots" }) { ggml_set_name(w.t[n + s], (n + s).c_str()); }
     }
     add("norm_f", N_EMBD, 0);
@@ -300,7 +302,7 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
             if (st.axis == GGML_BACKEND_SPLIT_AXIS_NONE && st.ne[j] == 0) { continue; }   // whole on another card: no part here
             ggml_tensor * p = ggml_msplit_part_shape(o.ctx[j].get(), kv.second, &st, o.n, j);
             if (o.gaps && kv.first[0] == 'c' && p->ne[0] > 0) { std::copy(kv.second->nb, kv.second->nb + GGML_MAX_DIMS, p->nb); }
-            if (!o.gaps && kv.second->view_src != nullptr && p->ne[0] > 0) {   // in the rows of another record: that card holds other layers
+            if (!o.gaps && is_kv(kv.first) && kv.second->view_src != nullptr && p->ne[0] > 0) {   // in the rows of another record: that card holds other layers
                 p->nb[1] = kv.second->nb[1] + 64 * (j + 1);
                 p->nb[2] = p->nb[3] = p->nb[1] * N_CELL;
             }
@@ -697,6 +699,7 @@ int main(int argc, char ** argv) {
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 0);
     // the KV in the pool
     const weights ws = make_weights(host.get(), true);
+    run_case(host.get(), cards, ws, { 2, 2 },      { 32, 32 },         { 20, 20 }, 1, -1, 0, false, false, true);
     run_case(host.get(), cards, ws, { 4 },          { 64 },             { 40 });
     run_case(host.get(), cards, ws, { 2, 2 },       { 32, 32 },         { 20, 20 });
     run_case(host.get(), cards, ws, { 3, 1 },       { 40, 24 },         { 25, 15 }, 1);

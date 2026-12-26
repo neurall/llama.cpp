@@ -985,8 +985,12 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     if (found != of.end()) {
         return found->second;
     }
-    const bool leaf      = tensor->op == GGML_OP_NONE && tensor->view_src == nullptr;
+    // The planner's memory is a leaf wherever it lies: a tensor of its own, or a layer's view of the rows the pool's layers share (it is its own base). As a view it was none, and where its card's
+    // part was "nothing, it lies whole on another card" it was asked for as its own base without end (the sparse index's keys of Qwen4 35B, 2026-12-26)
+    const ggml_tensor * base = msplit_base(m.R, tensor);
+    const bool leaf      = base == tensor || (tensor->op == GGML_OP_NONE && tensor->view_src == nullptr);
     const bool host_made = m.R.host.count(tensor) != 0;
+    if (leaf) { base = nullptr; }
     if (msplit_memory(tensor) && m.part != nullptr) {
         if (ggml_tensor * p = m.part(tensor, j, m.R.ud)) {
             of[tensor] = p;
@@ -1005,7 +1009,6 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
 
     // a view of rows that a card's layers share: the card's part has its own distance from row to row (its rows hold other layers), so the view's rows are counted in the
     // planner's tensor and laid out again in the part. Inside a row nothing moves
-    const ggml_tensor * base  = msplit_base(m.R, tensor);
     ggml_tensor *       basej = base != nullptr ? msplit_card_tensor(m, base, j) : nullptr;
     size_t              base_offs = 0;
     if (base != nullptr && ggml_nelements(basej) != 0 && std::all_of(ne, ne + GGML_MAX_DIMS, [](int64_t e) { return e != 0; })) {
@@ -1021,7 +1024,7 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     // a part may lie in rows of the whole tensor's length, the other cards' columns between its own (a KV whose halves changed place): its views keep the whole tensor's
     // strides and offsets
     bool gaps = false;
-    if (base == nullptr && tensor->view_src != nullptr && d >= 0 && d < GGML_MAX_DIMS) {
+    if (base == nullptr && !leaf && tensor->view_src != nullptr && d >= 0 && d < GGML_MAX_DIMS) {
         const ggml_tensor * src = tensor->view_src;
         const ggml_tensor * p   = msplit_card_tensor(m, src, j);
         for (int i = 0; i + 1 < GGML_MAX_DIMS; i++) {
