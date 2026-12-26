@@ -12,6 +12,7 @@ bool         llama_window_blocks_fork();             // there too: --moe window-
 bool         llama_attn_ranges_fork();               // there too: --moe attn-ranges
 std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);
 ggml_tensor * llama_kv_runs_view_fork(ggml_context * ctx, ggml_tensor * x, int dim, const llama_kv_runs_fork & c);   // llama-graph.cpp
+ggml_tensor * llama_kv_runs_copy_fork(ggml_context * ctx, ggml_tensor * x, llama_kv_runs_fork held);                  // there too
 void         llama_kv_block_note_fork(int64_t read, int64_t of);   // there too
 
 #include <algorithm>
@@ -891,10 +892,7 @@ ggml_tensor * llama_model_deepseek4::graph::build_window_attention(
         const bool here = ds_here(raw_k, aq.r);
         if (!blocks || !here) {
             held  = cells_of(0, aq.nt);
-            raw_k = llama_kv_runs_view_fork(ctx0, raw_k, 2, held);
-        }
-        if (blocks && !here && raw_k->op != GGML_OP_CONCAT && !ggml_is_quantized(raw_k->type)) {   // no plain copy of quantized rows on CUDA: its blocks copy their own
-            raw_k = ggml_cont(ctx0, raw_k);
+            raw_k = blocks ? llama_kv_runs_copy_fork(ctx0, raw_k, held) : llama_kv_runs_view_fork(ctx0, raw_k, 2, held);
         }
     }
 

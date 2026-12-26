@@ -5985,6 +5985,14 @@ ggml_tensor * llama_kv_runs_view_fork(ggml_context * ctx, ggml_tensor * x, int d
     return c.b1 > c.b0 ? ggml_concat(ctx, a, part(c.b0, c.b1), dim) : a;
 }
 
+// fork: the cells `held` of a cache's K or V for queries on another card: one copy of them there, which the blocks of queries view. Each block's own view of the cache would cross the
+// link by itself. Joined of two parts, because CUDA copies the strided rows of a quantized cache in a concat only
+ggml_tensor * llama_kv_runs_copy_fork(ggml_context * ctx, ggml_tensor * x, llama_kv_runs_fork held) {
+    const int64_t half = held.size() / 2 / llama_kv_cache::n_pad_cells * llama_kv_cache::n_pad_cells;
+    if (held.b1 <= held.b0 && half > 0) { held = { held.a0, held.a0 + half, held.a0 + half, held.a1 }; }
+    return llama_kv_runs_view_fork(ctx, x, 2, held);
+}
+
 // the iswa build_attn with the KQ mask and kv_rows given by the caller, which has to keep them in sync
 static ggml_tensor * build_attn_iswa_impl(
         const llm_graph_context & gctx,
