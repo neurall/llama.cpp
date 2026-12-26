@@ -425,6 +425,8 @@ static std::vector<double> g_pipe_us;
 static bool                g_pipe_whole = false;   // they are whole passes of the real graph (llama_pipe_probe_end_fork), not one probe layer
 static uint32_t            g_pipe_step = 128;   // fork: pass lengths are multiples of it (ppx_step_pass); a dense pipeline measures its own (llama_pipe_step); --moe pipe-step=1: any length
 uint32_t llama_pass_step_fork() { static const char * e = llama_moe_get_opt("pipe-step"); return e ? (uint32_t) std::max(1, atoi(e)) : g_pipe_step; }
+// the multiple a planned prompt pass ends on (plx_schedule): the same step. --moe pass-step=N: another one, 1 any length, as until 2026-12-26
+uint32_t llama_pass_border_step_fork() { const char * e = llama_moe_get_opt("pass-step"); return e ? (uint32_t) std::max(1, atoi(e)) : llama_pass_step_fork(); }
 static int pipe_stock_opt_fork() { const char * e = llama_moe_get_opt("pipe-stock"); return e ? (atoi(e) != 0 ? 1 : 0) : -1; }   // --moe pipe-stock: -1 unset (the rule), 0, 1
 void llama_moe_cache_vram_watch_fork(bool prompt);   // src/llama-moecache-fork.cpp: the lowest free VRAM per pool card
 void llama_moe_cache_context_live_fork(const void * ctx, const llama_model * model, bool live);   // src/llama-moecache-fork.cpp: the live contexts' models
@@ -7862,7 +7864,7 @@ static uint32_t joint_pass_next_fork(const llama_context * ctx, const llama_mode
     const ppx_cut_model m = ppx_cut_fit(st.ran, st.host_us + st.one_us);
     const auto cost = [&](uint32_t done, uint32_t p) { plx_pass x; x.us = ppx_cut_us(m, p, ppx_cut_elems(e.whole, e.win, win, (double) cparams.n_ubatch, (double) cells0 + done + p)); return x; };
     uint32_t k = (left + fit - 1) / fit;
-    if (m.ok) { const std::vector<plx_pass> v = plx_schedule(left, fit, KVZ_LEAST_PASS, 0.0, cost); if (!v.empty()) { k = (uint32_t) v.size(); } }
+    if (m.ok) { const std::vector<plx_pass> v = plx_schedule(left, fit, KVZ_LEAST_PASS, llama_pass_border_step_fork(), 0.0, cost); if (!v.empty()) { k = (uint32_t) v.size(); } }
     const uint32_t len = (left + k - 1) / k;
     double all_us = 0.0;
     for (uint32_t done = 0; m.ok && done < left; done += len) { all_us += cost(done, std::min(len, left - done)).us; }

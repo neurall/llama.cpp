@@ -19,7 +19,46 @@ static plx_pass pass_cost(const model & m, double c0, uint32_t p) {
     if (o.t_one <= o.t_split || m.rel.size() < 2) { r.us = o.t_one; r.s.assign(m.rel.size(), 0.0); r.s[0] = 1.0; } else { r.us = o.t_split; r.s = o.s; }
     return r;
 }
-static std::vector<plx_pass> plan(const model & m, uint32_t n, uint32_t fit) { return plx_schedule(n, fit, 64, 0.0, [&](uint32_t d, uint32_t p) { return pass_cost(m, d, p); }); }
+static std::vector<plx_pass> plan(const model & m, uint32_t n, uint32_t fit, uint32_t step = 1) { return plx_schedule(n, fit, 64, step, 0.0, [&](uint32_t d, uint32_t p) { return pass_cost(m, d, p); }); }
+// the search before 2026-12-26, whose borders lay anywhere: with a step of 1 today's must give the same passes
+template <class F>
+static inline std::vector<plx_pass> plx_schedule_old(uint32_t n, uint32_t fit, uint32_t least, double back_us_tok, F && cost) {
+    std::vector<plx_pass> best;
+    if (n == 0 || fit == 0) { return best; }
+    const uint32_t k0 = (n + fit - 1) / fit;
+    uint32_t m = std::max<uint32_t>(2, (48 + k0 - 1) / k0);   // steps in the longest pass: the grid's fineness, not a limit on the lengths
+    while (m > 1 && n / (k0 * m) < least) { m--; }
+    const uint32_t G = k0 * m;
+    const auto node = [&](uint32_t i) { return (uint32_t) (((uint64_t) i * n + G - 1) / G); };
+    std::vector<std::vector<plx_pass>> c(G);   // c[i][d - 1]: the pass from node i over d steps
+    for (uint32_t i = 0; i < G; ++i) {
+        for (uint32_t d = 1; d <= m && i + d <= G; ++d) {
+            const uint32_t p = node(i + d) - node(i);
+            plx_pass e = cost(node(i), p);
+            e.n = p;
+            c[i].push_back(std::move(e));
+        }
+    }
+    double best_us = -1.0;
+    for (uint32_t cap = m; cap >= 1; --cap) {   // the largest pass of the plan: back_us_tok is paid for it once
+        std::vector<double>   t(G + 1, -1.0);
+        std::vector<uint32_t> from(G + 1, 0), cnt(G + 1, 0);
+        t[0] = 0.0;
+        for (uint32_t j = 1; j <= G; ++j) {
+            for (uint32_t d = std::min(cap, j); d >= 1; --d) {   // a tie (a millionth: rounding) keeps the fewer passes
+                const double v = t[j - d] + c[j - d][d - 1].us, tie = 1e-6 * v;
+                const uint32_t k = cnt[j - d] + 1;
+                if (t[j] < 0.0 || v < t[j] - tie || (v <= t[j] + tie && k < cnt[j])) { t[j] = v; from[j] = j - d; cnt[j] = k; }
+            }
+        }
+        std::vector<plx_pass> v;
+        uint32_t top = 0;
+        for (uint32_t j = G; j > 0; j = from[j]) { v.push_back(c[from[j]][j - from[j] - 1]); top = std::max(top, v.back().n); }
+        const double us = t[G] + back_us_tok * (double) top;
+        if (best_us < 0.0 || us < best_us) { best_us = us; std::reverse(v.begin(), v.end()); best = std::move(v); }
+    }
+    return best;
+}
 static void show(const char * what, const std::vector<plx_pass> & v) {
     printf("%s: %zu passes, %.1f ms:", what, v.size(), plx_total_us(v) / 1e3);
     for (const auto & p : v) { printf(" %u", p.n); if (p.s.size() > 1) { printf("(%.2f)", p.s[1]); } }
@@ -55,5 +94,31 @@ int main() {
     const auto d = plan(dense, 12000, 12000);
     show("dense, second card 3x slower", d);
     for (const auto & p : d) { CHECK(p.s[1] > 0.15 && p.s[1] < 0.30); }
+    // the borders on multiples of 128 (the kernels' tiles), whatever the model, the prompt and the largest pass; with a step of 1 the old borders
+    int off = 0, longer = 0, sums = 0, differ = 0, few = 0, plans = 0;
+    for (const model * m : { &gate, &full, &recr, &slow_link, &dense }) {
+        for (uint32_t t : { 700u, 2406u, 11457u, 12685u, 15795u, 32768u, 60000u }) {
+            for (uint32_t f : { 512u, 2048u, 4096u, 16384u }) {
+                const auto v = plan(*m, t, f, 128), one = plan(*m, t, f, 1);
+                const auto old = plx_schedule_old(t, f, 64, 0.0, [&](uint32_t d, uint32_t p) { return pass_cost(*m, d, p); });
+                uint32_t at = 0;
+                for (size_t i = 0; i < v.size(); ++i) { at += v[i].n; off += i + 1 < v.size() && at % 128 != 0; longer += v[i].n > f; few += v[i].n == 0; }
+                sums += at != t;
+                bool same = one.size() == old.size();
+                for (size_t i = 0; same && i < one.size(); ++i) { same = one[i].n == old[i].n && one[i].us == old[i].us && one[i].s == old[i].s; }
+                differ += !same; plans++;
+            }
+        }
+    }
+    printf("a step of 128, %d plans: %d borders off the step, %d passes longer than the largest, %d empty, %d wrong sums; a step of 1: %d plans differ from the old ones\n", plans, off, longer, few, sums, differ);
+    CHECK(off == 0 && longer == 0 && few == 0 && sums == 0 && differ == 0);
+    for (uint32_t f : { 1u, 100u, 128u, 200u, 1000u, 3000u }) {   // a largest pass that is no multiple of the step, or shorter than it
+        for (uint32_t t = 1; t < 9000; t += 37) {
+            const auto v = plx_schedule(t, f, 64, 128, 0.0, [&](uint32_t, uint32_t p) { plx_pass e; e.us = 1.0 + p; return e; });
+            uint32_t at = 0;
+            for (size_t i = 0; i < v.size(); ++i) { at += v[i].n; CHECK(v[i].n > 0 && v[i].n <= f && (f < 128 || i + 1 == v.size() || at % 128 == 0)); }
+            CHECK(at == t && (t > f || v.size() == 1));
+        }
+    }
     printf("all passed\n");
 }

@@ -753,7 +753,7 @@ int main() {
             check("cut pass: passes at one position say nothing of a cell: no best reserve from them (the largest that fits stays)", f.ok && f.elem_us == 0.0 && ppx_cut_best_pass(f, ew, es) == 0);
             // within one reserve the planner's search keeps the fewest equal passes: a shorter pass only pays the fixed part again
             const auto cost = [&](uint32_t done, uint32_t p) { plx_pass e; e.us = ppx_cut_us(m, p, ppx_cut_elems(ew, es, win, 2048, (double) done + p)); return e; };
-            const std::vector<plx_pass> plan = plx_schedule(13747, 2048, 64, 0.0, cost);
+            const std::vector<plx_pass> plan = plx_schedule(13747, 2048, 64, 1, 0.0, cost);
             check("cut pass: 13747 tokens under a reserve of 2048: 7 passes, none shorter than 1900", plan.size() == 7 && plan.front().n >= 1900 && plan.back().n >= 1900);
         }
         check("KV in RAM: no cap without layers there, none with 200 GB free, 8 GB free over a 2 GB floor hold 98304 tokens of 32 KiB, never under 4096",
