@@ -923,6 +923,36 @@ int main() {
         check("dense pool, no switch given: pinned RAM short of the card weights and a tenth more: the layers stay fixed",
               !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB) && !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB / 4) && dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB * 6 / 10));
         check("dense pool: a switch the user gave is kept (stay, 0, auto, entries)", !dense_entries_auto(true, 64, 23, 5 * GiB, 200 * GiB));
+        check("moved layers off for want of RAM: says so", dense_entries_refused(false, 64, 23, 5 * GiB, 5 * GiB) != nullptr);
+        check("moved layers: nothing to say when they move, the model is whole, no layer is on the card, or the user chose",
+              !dense_entries_refused(false, 64, 23, 5 * GiB, 200 * GiB) && !dense_entries_refused(false, 64, 65, 15 * GiB, GiB) && !dense_entries_refused(false, 64, 1, 0, GiB) &&
+              !dense_entries_refused(true, 64, 23, 5 * GiB, 5 * GiB));
+        {   // a model that is whole on the card: its layers can leave only where its longest context needs their room
+            const double KiB = 1024.0;
+            const dense_kv_card gemma24 = { 4.0 * GiB, 80 * KiB, 1 * KiB }, gemma48 = { 14.0 * GiB, 40 * KiB, 1 * KiB }, glim24 = { 7.0 * GiB, 13 * KiB, 1 * KiB };
+            check("whole model, long KV: Gemma 4 31B on one 24 GB card (262144 tokens, 5.6 GiB in q4_0 for 4 free) is short", dense_kv_short({ gemma24 }, 8192, 262144));
+            check("whole model, long KV: on two such cards it is not, nor Glimmer 30B with its million tokens on one", !dense_kv_short({ gemma48, gemma48 }, 8192, 262144) && !dense_kv_short({ glim24 }, 8192, 1048576));
+            check("whole model, long KV: one short card of two is enough; nothing measured or no longer context: not short",
+                  dense_kv_short({ gemma48, gemma24 }, 8192, 262144) && !dense_kv_short({}, 8192, 262144) && !dense_kv_short({ gemma24 }, 8192, 8192));
+            check("whole model: its layers can move when the KV is short, and only then",
+                  dense_entries_auto(false, 60, -1, 18 * GiB, 200 * GiB, true) && dense_entries_auto(false, 60, 61, 18 * GiB, 200 * GiB, true) && !dense_entries_auto(false, 60, 61, 18 * GiB, 200 * GiB, false));
+            check("whole model, KV short: not with the user's own switch, nor without RAM for the weights (that is said)",
+                  !dense_entries_auto(true, 60, -1, 18 * GiB, 200 * GiB, true) && !dense_entries_auto(false, 60, -1, 18 * GiB, 18 * GiB, true) && dense_entries_refused(false, 60, -1, 18 * GiB, 18 * GiB, true));
+            check("whole model, KV short: every layer moves, the output does not", dense_movable_pattern(3, -1, true) == "^blk\\.(0|1|2)\\." && dense_movable_pattern(3, 4, true) == "^blk\\.(0|1|2)\\." &&
+                  dense_movable_pattern(3, 2, true) == "^blk\\.(2)\\.");
+        }
+        {   // the answer on every card's part of each matrix: where a start may price it, where not
+            const auto why = [](auto change) { cut_gate g; g.cards = 2; g.bytes = 16e9; g.room = 48e9; change(g); return cut_refused(g); };
+            check("matrix parts: two or three cards that hold the model are priced", !why([](cut_gate &) {}) && !why([](cut_gate & g) { g.cards = 3; }));
+            check("matrix parts: one card, or more than the cut takes, are not", why([](cut_gate & g) { g.cards = 1; }) && why([](cut_gate & g) { g.cards = 17; }));
+            check("matrix parts: a model larger than the cards is not, nor one of unknown size", why([](cut_gate & g) { g.bytes = 60e9; }) && why([](cut_gate & g) { g.bytes = 0; }));
+            check("matrix parts: switched off is off, the user's switch on wins", why([](cut_gate & g) { g.off = true; }) && !why([](cut_gate & g) { g.off = g.given = true; }));
+            check("matrix parts: not for shared-RAM GPUs, looped or folded weights, an unknown architecture, embeddings, the user's split, adapters",
+                  why([](cut_gate & g) { g.shared_gpu = true; }) && why([](cut_gate & g) { g.plain = false; }) && why([](cut_gate & g) { g.arch = false; }) &&
+                  why([](cut_gate & g) { g.embedding = true; }) && why([](cut_gate & g) { g.own_split = true; }) && why([](cut_gate & g) { g.adapters = true; }));
+            check("matrix parts: a dense model reads all its bytes a token, an expert model its used experts only (8 of 128: 3.0 of 18 GB)",
+                  cut_read_bytes(16e9, 0, 0, 0) == 16e9 && fabs(cut_read_bytes(18e9, 16e9, 8, 128) - 3e9) < 1 && cut_read_bytes(18e9, 16e9, 128, 128) == 18e9);
+        }
         {   // an expert model in the dense spill: the first layers whose dense weights fit beside the stream ring's least move (GLM 5.3 Flash on 8 GB: 20 of 45)
             check("expert model, dense spill with a held layer: the layers that fit beside the ring move", expert_entries_auto(false, 0, 20) == 20);
             check("expert model, --moe spill-hold=0: the layers that fit are on the card for good, none moves", expert_entries_auto(false, 20, 20) == 0 && expert_entries_auto(false, 0, 0) == 0);

@@ -2270,11 +2270,14 @@ bool common_autotune_on(const common_params & params) {
 // Returns 0 when the probe fails (the caller keeps the fork's old default).
 void common_fit_last_dry_run_times(double & t_model, double & t_ctx);   // common/fit.cpp: the split of the last dry run
 
+static bool g_dense_kv_short_fork = false;   // the KV of the model's longest context does not fit beside it in q4_0 (dense_kv_short)
 static uint32_t common_auto_ctx(common_params & params) {
     const double   AUTO_CTX_SHARE = 1.0;   // the cards' whole cache VRAM: the limit is the model's max or what the VRAM holds, no share (user 2026-12-04: "stop putting arbitrary random constrains"); the KV grows into it only as the context does (kv-tail)
     const uint32_t C1 = 8192, C2 = 32768;
     std::vector<int64_t> s1, s2, cache0;
+    std::vector<dense_kv_card> per;
     uint32_t trained = 0;
+    g_dense_kv_short_fork = false;
     for (int i : { 0, 1 }) {
         auto mp = common_model_params_to_llama(params);
         auto cp = common_context_params_to_llama(params);
@@ -2292,6 +2295,7 @@ static uint32_t common_auto_ctx(common_params & params) {
             for (size_t d = 0; d < devs.size() && d < dmd.size(); ++d) {   // the last entry of dmd is the host
                 const int64_t target = d < params.fit_params_target.size() ? (int64_t) params.fit_params_target[d] : 0;
                 (i == 0 ? s1 : s2).push_back((int64_t) (dmd[d].context + dmd[d].compute));
+                if (i == 0) { per.push_back({ 0.0, -(double) dmd[d].context, -(double) dmd[d].compute }); } else if (d < per.size()) { per[d].kv += (double) dmd[d].context; per[d].graph += (double) dmd[d].compute; }
                 if (i == 0) { cache0.push_back(std::max<int64_t>(0, dmd[d].free - (int64_t) (dmd[d].model + dmd[d].context + dmd[d].compute) - target)); }
             }
         } catch (const std::exception & e) {
@@ -2303,6 +2307,8 @@ static uint32_t common_auto_ctx(common_params & params) {
         LOG_WRN("%s: auto context probe gave no usable result (cards %zu/%zu, model max %u), the default context is used\n", __func__, s1.size(), s2.size(), trained);
         return 0;
     }
+    for (size_t d = 0; d < per.size(); ++d) { per[d] = { (double) cache0[d], per[d].kv / (C2 - C1), per[d].graph / (C2 - C1) }; }
+    g_dense_kv_short_fork = dense_kv_short(per, C1, trained);
     double c = (double) trained;
     for (size_t d = 0; d < s1.size(); ++d) {
         const double slope = (double) (s2[d] - s1[d]) / (double) (C2 - C1);   // bytes per cell on this card
@@ -2964,16 +2970,27 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const bool        by_pass = atoi(how.c_str()) != 0;
     llama_moe_set_opt("split-by-pass", "0");   // the context reads it: off until this start picks it
     g_halves_on_fork = false;
-    if (params.fork_off || (o && !given) || !plain || n_layer <= 0 || n_embd == 0 || params.embedding || params.split_mode != LLAMA_SPLIT_MODE_LAYER ||
-        g_gpu_used.size() < 2 || g_gpu_used.size() > GGML_BACKEND_META_MAX_DEVICES || g_gpu_shared_only || !params.lora_adapters.empty() || !params.control_vectors.empty() ||
-        std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; }) ||
-        !llama_arch_supports_sm_tensor(llama_arch_from_string(arch))) {
-        return false;
-    }
+    if (params.fork_off || n_layer <= 0 || n_embd == 0) { return false; }
     const size_t bytes = common_model_file_size(params.model.path);
     size_t room = 0;
     for (ggml_backend_dev_t d : g_gpu_used) { size_t f = 0, t = 0; ggml_backend_dev_memory(d, &f, &t); room += f; }
-    if (bytes >= room) { return false; }
+    cut_gate gate;
+    gate.off        = o != nullptr;
+    gate.given      = given;
+    gate.plain      = plain;
+    gate.embedding  = params.embedding;
+    gate.own_split  = params.split_mode != LLAMA_SPLIT_MODE_LAYER || std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });
+    gate.adapters   = !params.lora_adapters.empty() || !params.control_vectors.empty();
+    gate.arch       = llama_arch_supports_sm_tensor(llama_arch_from_string(arch));
+    gate.shared_gpu = g_gpu_shared_only;
+    gate.cards      = g_gpu_used.size();
+    gate.max_cards  = GGML_BACKEND_META_MAX_DEVICES;
+    gate.bytes      = (double) bytes;
+    gate.room       = (double) room;
+    if (const char * no = cut_refused(gate)) {
+        decide_fork("dense_halves", "off", std::string(no) + ": whole layers per card");
+        return false;
+    }
     const size_t N = g_gpu_used.size();
     cut_in in;
     in.n_layer = n_layer;
@@ -4310,15 +4327,23 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
     if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
     cparams.n_ubatch = n_ubatch_before_fit;
-    // no --moe dense-layers given: a model that is not whole on the cards keeps this fit, and the weights of its card layers are entries of the cache (dense_entries_auto)
+    // no --moe dense-layers given: a model that is not whole on the cards keeps this fit, and the weights of its card layers are entries of the cache (dense_entries_auto).
+    // One that is whole does so when its longest context needs the layers' room. Not beside the answer on the matrices' parts, which has the weights on the cards for good
+    const int  n_card  = dense_card_layers(g_dense_movable_fork, mparams.n_gpu_layers);
+    const bool halves  = llama_moe_get_opt("split-by-pass") && atoi(llama_moe_get_opt("split-by-pass")) != 0, kv_short = g_dense_kv_short_fork && !halves;
+    bool       whole_moves = false;
     if (g_dense_stay_fork && g_dense_movable_fork > 0) {
-        const size_t copy_b = common_model_file_size(params.model.path) / g_dense_movable_fork * (size_t) std::max(0, mparams.n_gpu_layers - 1), ram_b = common_ram_available();
-        if (dense_entries_auto(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b)) {
+        const size_t copy_b = common_model_file_size(params.model.path) / g_dense_movable_fork * (size_t) std::max(0, n_card - 1), ram_b = common_ram_available();
+        if (dense_entries_auto(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short)) {
             llama_moe_set_opt("dense-layers", "entries");
             g_dense_stay_fork = false;
-            decide_fork("dense_layers", "entries", string_format("the model is not whole on the cards (%d of %d layers and the output beside a pass of 512 tokens): the weights of its card layers "
-                        "leave for a prompt's larger pass and come back for the answer; %.1f GiB of pinned RAM for them, %.1f GiB free (--moe dense-layers=stay: fixed layers)",
-                        mparams.n_gpu_layers, g_dense_movable_fork, copy_b / 1073741824.0, ram_b / 1073741824.0).c_str());
+            whole_moves = n_card > g_dense_movable_fork;
+            decide_fork("dense_layers", "entries", string_format("%s (%d of %d layers and the output beside a pass of 512 tokens): the weights of its card layers "
+                        "leave for %s and come back for the answer; %.1f GiB of pinned RAM for them, %.1f GiB free (--moe dense-layers=stay: fixed layers)",
+                        whole_moves ? "the model is whole on the cards, the KV of its longest context does not fit beside it in q4_0" : "the model is not whole on the cards",
+                        n_card - 1, g_dense_movable_fork, whole_moves ? "a KV that needs their room" : "a prompt's larger pass", copy_b / 1073741824.0, ram_b / 1073741824.0).c_str());
+        } else if (const char * no = dense_entries_refused(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short)) {
+            LOG_WRN("%s: moved layers are OFF, long prompts run slower: %s (%.1f GiB and a tenth needed, %.1f GiB free)\n", __func__, no, copy_b / 1073741824.0, ram_b / 1073741824.0);
         }
     }
     if (dense_stay_refit(g_dense_stay_fork, g_dense_movable_fork, mparams.n_gpu_layers)) {
@@ -4342,7 +4367,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
                 "at a pass of %u tokens%s: %d on the cards\n", n_first, g_dense_movable_fork, cparams.n_ubatch, has_draft || spec_mtp ? " with the draft counted" : "", mparams.n_gpu_layers);
     }
     // layers that come and go in the pool (llama-moecache-fork.cpp, dense_layers_set): the layers the fit gave the card stay card layers, their weights are loaded to pinned RAM
-    if (const std::string pat = g_dense_stay_fork ? std::string() : dense_movable_pattern(g_dense_movable_fork, mparams.n_gpu_layers); !pat.empty()) {
+    if (const std::string pat = g_dense_stay_fork ? std::string() : dense_movable_pattern(g_dense_movable_fork, mparams.n_gpu_layers, whole_moves); !pat.empty()) {
         ggml_backend_buffer_type_t host = nullptr;
         for (size_t i = 0; i < ggml_backend_dev_count() && !host; ++i) {
             ggml_backend_dev_t d = ggml_backend_dev_get(i);
@@ -4350,7 +4375,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         }
         auto & tbo = params.tensor_buft_overrides;
         const auto end = std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; });
-        const size_t copy_b = common_model_file_size(params.model.path) / g_dense_movable_fork * (mparams.n_gpu_layers - 1), ram_b = common_ram_available();
+        const size_t copy_b = common_model_file_size(params.model.path) / g_dense_movable_fork * (n_card - 1), ram_b = common_ram_available();
         if (ram_b > 0 && ram_b < copy_b + copy_b / 10) {
             LOG_WRN("dense-pool: %.1f GiB of RAM free, the card's layers need a copy of %.1f GiB there: no layer comes and goes\n", ram_b / 1073741824.0, copy_b / 1073741824.0);
             host = nullptr;
@@ -4360,7 +4385,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
             keep = pat;
             *end = { keep.c_str(), host };
             mparams.tensor_buft_overrides = tbo.data();
-            LOG_WRN("dense-pool: the weights of the card's %d layers are loaded to pinned RAM, they come and go in the pool\n", mparams.n_gpu_layers - 1);
+            LOG_WRN("dense-pool: the weights of the card's %d layers are loaded to pinned RAM, they come and go in the pool\n", n_card - 1);
         }
     }
     g_fit_made_ts_fork = !ts_before_fit && std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });

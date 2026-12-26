@@ -44,8 +44,11 @@ static inline moe_place moe_place_pick(int n_gpu, bool shared_ram, const std::st
 // does the fit count the draft when it places the target's layers? Not for a dense model in the pool: the draft lives there and leaves for a KV that needs its room, while a layer
 // the fit puts in RAM stays there (Bonsai 27B on 8 GB: a 228 MiB draft cost 3 layers, 23 against 31 answer tokens/s without a draft)
 static inline bool fit_counts_draft(bool draft, int movable_layers) { return draft && movable_layers == 0; }
-static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers) {
-    if (n_layer <= 0 || n_gpu_layers <= 1 || n_gpu_layers > n_layer) { return ""; }
+// whole_moves: a model that is whole on the cards moves too (dense_entries_auto, kv_short): every layer
+static inline int dense_card_layers(int n_layer, int n_gpu_layers) { return n_gpu_layers < 0 || n_gpu_layers > n_layer ? n_layer + 1 : n_gpu_layers; }   // -1: the fit changed nothing, all of them and the output
+static inline std::string dense_movable_pattern(int n_layer, int n_gpu_layers, bool whole_moves = false) {
+    if (whole_moves) { n_gpu_layers = dense_card_layers(n_layer, n_gpu_layers); }
+    if (n_layer <= 0 || n_gpu_layers <= 1 || n_gpu_layers > n_layer + (whole_moves ? 1 : 0)) { return ""; }
     std::string p = "^blk\\.(";
     for (int il = n_layer + 1 - n_gpu_layers; il < n_layer; ++il) { p += (p.back() == '(' ? "" : "|") + std::to_string(il); }
     return p + ")\\.";
@@ -67,8 +70,18 @@ static inline uint32_t dense_stay_ubatch(uint32_t pool_ubatch, bool prefer_in, b
 // against 1106 and 8.5 with fixed layers. A model that is whole on the cards stays as it is: nothing would move (42.2 o/s both ways) and its pool does not take the whole
 // card. Off the card a weight waits in pinned RAM: without room for the card layers' weights there (copy_b and a tenth more) the layers stay fixed. ram_b 0: not known,
 // taken as enough. A fit that leaves the card only the output (n_gpu_layers 1) or nothing has no weight to move
-static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b) {
-    return !opt_given && n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
+// kv_short: the model is whole on the cards, but the KV of its longest context does not fit beside it in q4_0 (dense_kv_short): its layers must be able to leave before the KV
+// goes to RAM (user 2026-12-26). They stay on the card until a request asks for that
+static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b, bool kv_short = false) {
+    const bool whole = n_layer > 0 && dense_card_layers(n_layer, n_gpu_layers) == n_layer + 1;
+    return !opt_given && (whole ? kv_short : n_gpu_layers > 1 && dense_stay_refit(true, n_layer, n_gpu_layers)) && !(ram_b > 0 && ram_b < copy_b + copy_b / 10);
+}
+// Does the KV of `trained` tokens in q4_0 (9/32 of f16's bytes) fit on no card beside what lies there? room: a card's free bytes beside the model and a context of `at` tokens,
+// kv and graph: what one token more takes there in f16 and in the graphs' buffers (common_auto_ctx)
+struct dense_kv_card { double room = 0, kv = 0, graph = 0; };
+static inline bool dense_kv_short(const std::vector<dense_kv_card> & cards, uint32_t at, uint32_t trained) {
+    for (const auto & c : cards) { if (trained > at && (double) (trained - at) * (c.kv * 9.0 / 32.0 + c.graph) > c.room) { return true; } }
+    return false;
 }
 
 // An expert model whose dense weights wait in RAM (the dense spill, moe_spill_from): the first layers whose dense weights come to the card for an answer and leave
@@ -78,6 +91,12 @@ static inline bool dense_entries_auto(bool opt_given, int n_layer, int n_gpu_lay
 // in RAM is its own host buffer, on the card or not. GLM 5.3 Flash, DeepSeek V4 Flash and ERNIE 5.5 on a simulated 8 GB card, 2026-12-25: answers 66, 135 and 28 %
 // faster with the first layers' dense weights on the card for good, prompts 30, 39 and 3 % slower: moving takes the first without the second
 static inline int expert_entries_auto(bool opt_off, int k, int k_fit) { return !opt_off && k_fit > k ? k_fit : 0; }
+// Why a dense model's layers do not move although it is not whole on the cards (dense_entries_auto refused): said as a warning, a silent stay cost Glimmer 30B on 8 GB
+// 38 % of its prompt speed (700 against 1120 i/s). nullptr: they move, or nothing is lost (whole on the cards, no layer there to move, the user's own switch)
+static inline const char * dense_entries_refused(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b, bool kv_short = false) {
+    if (!dense_entries_auto(opt_given, n_layer, n_gpu_layers, copy_b, 0, kv_short) || dense_entries_auto(opt_given, n_layer, n_gpu_layers, copy_b, ram_b, kv_short)) { return nullptr; }
+    return "too little free RAM for the card layers' weights";
+}
 
 // A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert
 // model, no expert ever asks for room. --fork off: pure stock, no pool ("keep dense pure stock if -fork off"). opt: --moe dense-pool=0|1, null = default: on,
@@ -111,6 +130,19 @@ struct halves_est { bool halve = false; int pass = 0; double layers_ms = 0, halv
 // whole on card j at toks[i], cut[i] with every matrix cut over the cards by the shares the probe ran with. Layers: as many a card as its speed asks for, as the
 // load places them (src/llama-pipe-fork.h, llama_pipe_layers), so every card takes as long for a pass. shortcut: without the limit of a card's memory
 // placed: the layers each card holds in the start that cuts them for the answer, as its dry run placed them (a card's memory may hold fewer than its speed asks for); empty: by speed
+// May a start price the answer on every card's part of each matrix at all (common_dense_halves)? nullptr: yes, the measured times decide (cut_pick). Else why the layers stay
+// whole, for the log: a way that is out must say so
+struct cut_gate { bool off = false, given = false, plain = true, embedding = false, own_split = false, adapters = false, arch = true, shared_gpu = false; size_t cards = 0, max_cards = 16; double bytes = 0, room = 0; };
+static inline const char * cut_refused(const cut_gate & g) {
+    return g.off && !g.given ? "switched off" : g.cards < 2 ? "one card" : g.cards > g.max_cards ? "more cards than the cut takes" : g.shared_gpu ? "the GPUs share the system's RAM" :
+           !g.plain ? "looped or folded weights have no parts" : !g.arch ? "no cut for this architecture" : g.embedding ? "an embedding server gives no answer" :
+           g.own_split ? "the user's own split" : g.adapters ? "an adapter holds whole matrices" : !(g.bytes > 0 && g.bytes < g.room) ? "the cards do not hold the whole model" : nullptr;
+}
+// Bytes of weights a token of the answer reads: all of a dense model, of the experts only the ones it uses. The probe layer is made of these: with the file's bytes an
+// expert model's layer looked 5 to 10 times slower than it is, and halving it a sure win
+static inline double cut_read_bytes(double bytes, double experts, uint32_t used, uint32_t count) {
+    return count > 0 && used > 0 && used < count ? bytes - experts * (1.0 - (double) used / count) : bytes;
+}
 struct cut_in { int n_layer = 0; std::vector<int> toks; std::vector<std::vector<double>> card; std::vector<double> cut, placed; };
 // move_ms >= 0: the prompt on whole layers, the answer with the layers cut that have a twin on every card (src/llama-matrix-split-fork.h: as many as the slowest card holds, times
 // the cards), the faster cards' other layers whole; move_ms: what all the matrices and the KV would take to their parts and back (cut_move_ms). < 0: both on the cut
