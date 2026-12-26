@@ -7,6 +7,8 @@
 #include "ggml-cuda/common-fastdiv.cuh"
 #include "ggml-cuda/convert.cuh"
 
+#include "ggml-cuda/common-arch.cuh"
+#include "slow-kernel-fork.h"
 #include <cstdint>
 
 constexpr int gdn_cols_per_warp = 4;
@@ -613,6 +615,15 @@ static void ggml_cuda_op_gated_delta_net_t(
             }
             ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
             return;
+        }
+    }
+
+    {   // fork
+        const int cc = ggml_cuda_info().devices[ctx.device].cc;
+        if (slow_kernel_fork(n_tokens, turing_mma_available(cc) || amd_mfma_available(cc) || amd_wmma_available(cc), false)) {
+            const std::string line = slow_kernel_line_fork(ctx.device, "gated_delta_net", std::string("token by token (") + (kda ? "a gate per channel" : "a gate per head") + ", head size " +
+                std::to_string(S_v) + ", " + std::to_string(H) + " heads, " + std::to_string(K) + " states" + (src_pend ? ", tokens replayed" : "") + ")", n_tokens);
+            if (!line.empty()) { GGML_LOG_WARN("%s", line.c_str()); }
         }
     }
 

@@ -6,6 +6,7 @@
 #include "fattn-vec-quant.cuh"
 #include "convert.cuh"
 #include "mma.cuh"
+#include "slow-kernel-fork.h"
 
 // tokens scored per block by the tile kernel
 #define LIGHTNING_INDEXER_TILE_TOKENS 8
@@ -559,6 +560,14 @@ void ggml_cuda_lightning_indexer(ggml_backend_cuda_context & ctx, ggml_tensor * 
 
     const int device = ggml_cuda_get_device();
     const int cc     = ggml_cuda_info().devices[device].cc;
+
+    {   // fork
+        const bool card = turing_mma_available(cc) || amd_mfma_available(cc) || amd_wmma_available(cc);
+        if (slow_kernel_fork(n_batch, card && n_embd == 128 && n_head % 16 == 0, k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16)) {
+            const std::string line = slow_kernel_line_fork(device, "lightning_indexer", std::string("the vector kernel, for keys in ") + ggml_type_name(k->type) + " the fast one does not take", n_batch);
+            if (!line.empty()) { GGML_LOG_WARN("%s", line.c_str()); }
+        }
+    }
 
     if (n_embd == 128 && n_head == 64) {
         if ((turing_mma_available(cc) || amd_mfma_available(cc) || amd_wmma_available(cc)) && k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
