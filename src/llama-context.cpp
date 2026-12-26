@@ -665,8 +665,9 @@ static void draft_borrow_fork(llama_model & draft, const llama_model * tgt) {
     if (!draft.output_norm) { draft.output_norm = tgt->output_norm; draft.output_norm_b = tgt->output_norm_b; }
 }
 
-// fork: --moe split-by-pass=1 (common's planner sets it): a prompt goes through whole layers, the answer runs on every matrix's parts (llama-matrix-split-fork.h)
-static bool split_by_pass_on() { static const bool on = [] { const char * e = llama_moe_get_opt("split-by-pass"); return e && atoi(e) != 0; }(); return on; }
+// fork: --moe split-by-pass=1 (common's planner sets it): a prompt goes through whole layers, the answer runs on every matrix's parts (llama-matrix-split-fork.h).
+// Read at every use: the start's dry runs make contexts before the planner has picked
+static bool split_by_pass_on() { const char * e = llama_moe_get_opt("split-by-pass"); return e && atoi(e) != 0; }
 // fork: the backend a result of the last graph is read with. A pass on the matrices' parts leaves its results in host memory (llama-matrix-split-fork.h)
 static ggml_backend_t result_backend_fork(const void * ctx, ggml_backend_sched_t sched, ggml_backend_t cpu, ggml_tensor * t) {
     return matrix_split_on_fork(ctx) ? cpu : ggml_backend_sched_get_tensor_backend(sched, t);
@@ -8423,7 +8424,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // a call that wants no output is a piece of a prompt, not of an answer: it runs where the KV lies. (The server ends a prompt with such a call and saves the KV
     // behind it: the KV went to the parts, back for the save and to the parts again, three ways for one. Gemma 4 31B, 2.4 GiB a way, 2026-12-25)
     const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch && (n_outputs_all > 0 || matrix_split_on_fork(this));
-    if (split_by_pass_on() && !on_parts) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
+    if (!on_parts && (split_by_pass_on() || matrix_split_on_fork(this))) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
     sched_reserve();
 
     if (t_compute_start_us == 0) {

@@ -4,18 +4,62 @@
 // calls, or is listed below with the reason it has none. Source lint, no GPU.
 // Second rule: a hidden buffer (add_scratch, upstream #34122) is no output and no source of a node, so the stream plan sees it only when
 // ggml_cuda_stream_unit_fork notes it (NemoChonk MTP, NaN, 2026-12-21). The one caller known there is allowed; another one turns this red.
+// Third rule: an option the start picks itself (common/common.cpp, llama_moe_set_opt) is not frozen by its first reader. The start's dry runs make contexts before the
+// pick, so a static that keeps the first read keeps the value from before it: the planner picked --moe split-by-pass and no answer ran on the parts (2026-12-26).
 // argv[1]: another ggml-cuda directory to check (the test is shown failing on the old source).
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
 #include <map>
 #include <regex>
+#include <set>
 #include <string>
 
 static std::string read_file(const std::string & path) {
     std::string src;
     if (FILE * fp = fopen(path.c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
     return src;
+}
+
+// the options common.cpp sets and a static of src/ reads once
+static int frozen_options(const std::string & root) {
+    const std::map<std::string, std::string> allow = {
+        { "staging",      "its one reader holds the default that common.cpp writes" },
+        { "rampool",      "read where a load fills its buffers: a dry run does not get there" },
+        { "dense-layers", "read by the pool, which starts at the first decode" },
+    };
+    std::set<std::string> keys;
+    const std::string start = read_file(root + "/common/common.cpp"), set = "llama_moe_set_opt(\"";
+    for (size_t at = start.find(set); at != std::string::npos; at = start.find(set, at + 1)) {
+        const size_t a = at + set.size();
+        keys.insert(start.substr(a, start.find('"', a) - a));
+    }
+    int fails = 0, files = 0;
+    for (const char * sub : { "/src/", "/src/models/" }) {
+        DIR * d = opendir((root + sub).c_str());
+        while (dirent * e = d ? readdir(d) : nullptr) {
+            const std::string name = e->d_name, s = name.find(".cpp") != std::string::npos || name.find(".h") != std::string::npos ? read_file(root + sub + name) : "";
+            files += !s.empty();
+            for (const std::string & key : keys) {
+                const std::string read = "opt(\"" + key + "\")";
+                for (size_t at = s.find(read); at != std::string::npos; at = s.find(read, at + 1)) {
+                    const size_t st = s.rfind("static ", at), eq = st == std::string::npos ? st : s.find('=', st);
+                    const size_t before = st == std::string::npos ? st : s.find_last_not_of(" \t", st - 1);
+                    if (eq == std::string::npos || eq > at || s.find_first_of(";{", st) < eq || !strchr("\n;{}", s[before])) { continue; }   // no static variable with an initializer
+                    int depth = 0;
+                    bool closed = false;   // the initializer ended before the read
+                    for (size_t i = eq; i < at && !closed; ++i) { depth += (s[i] == '{') - (s[i] == '}'); closed = depth == 0 && (s[i] == '}' || s[i] == ';'); }
+                    if (!closed && !allow.count(key)) {
+                        fprintf(stderr, "FAIL %s%s: a static keeps the first read of --moe %s, which common.cpp sets after its dry runs\n", sub, name.c_str(), key.c_str());
+                        ++fails;
+                    }
+                }
+            }
+        }
+        if (d) { closedir(d); }
+    }
+    printf("%d options picked by the start, %d source files, %d frozen reads\n", (int) keys.size(), files, fails);
+    return keys.empty() || files == 0 ? 1 : fails;
 }
 
 int main(int argc, char ** argv) {
@@ -65,5 +109,6 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "FAIL %d callers of add_scratch (1 known: ggml_cuda_convert_add_scratch): note who writes and reads a new hidden buffer in ggml_cuda_stream_unit_fork\n", hidden);
         ++fails;
     }
+    fails += frozen_options(dir + "/../../..");
     return fails == 0 && files > 0 ? 0 : 1;
 }
