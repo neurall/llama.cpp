@@ -474,9 +474,9 @@ LLAMA_VAR(g_pipe_step);
 uint32_t llama_pass_step_fork() { static const char * e = llama_moe_get_opt("pipe-step"); return e ? (uint32_t) std::max(1, atoi(e)) : g_pipe_step; }
 // the multiple a planned prompt pass ends on (plx_schedule): the same step. --moe pass-step=N: another one, 1 any length, as until 2026-12-26
 uint32_t llama_pass_border_step_fork() { const char * e = llama_moe_get_opt("pass-step"); return e ? (uint32_t) std::max(1, atoi(e)) : llama_pass_step_fork(); }
-// the step of a card's share of a pass in token ranges: 1, the exact cut (user 2026-12-26: a card not waiting counts more than the kernels' alignment; Flash-Next, 13696 tokens: 4472-4488 ms
-// exact, 4477 in steps of 128). --moe split-step=N: another one
-int64_t llama_split_step_fork() { const char * e = llama_moe_get_opt("split-step"); return e ? std::max(1, atoi(e)) : 1; }
+// the step of a card's share of a pass in token ranges: the pass length's own step. The matrix kernel's time climbs in steps of 128 tokens, so a card pays for the whole step it starts
+// (Qwen3.8 27B, 4096 tokens: 2048:2048 1409 ms, 2050:2046 1489; 13696 tokens 5177-5217 ms exact, 5141-5184 in steps; Flash-Next the same either way). --moe split-step=1: the exact cut
+int64_t llama_split_step_fork() { const char * e = llama_moe_get_opt("split-step"); return e ? std::max(1, atoi(e)) : (int64_t) llama_pass_step_fork(); }
 static int pipe_stock_opt_fork() { const char * e = llama_moe_get_opt("pipe-stock"); return e ? (atoi(e) != 0 ? 1 : 0) : -1; }   // --moe pipe-stock: -1 unset (the rule), 0, 1
 void llama_moe_cache_vram_watch_fork(bool prompt);   // src/llama-moecache-fork.cpp: the lowest free VRAM per pool card
 void llama_moe_cache_context_live_fork(const void * ctx, const llama_model * model, bool live);   // src/llama-moecache-fork.cpp: the live contexts' models
