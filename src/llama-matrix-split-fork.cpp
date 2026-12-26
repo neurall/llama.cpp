@@ -194,7 +194,8 @@ bool no_steps(const placed & p) {
 int64_t rows_in_use(const placed & p) {
     if (!p.kv) { return ggml_nrows(p.t); }
     int64_t u = 0;
-    for (const auto & cells : p.kv->cells_get_fork()) { u = std::max<int64_t>(u, cells.used_max_p1()); }
+    // asked once a tensor and by reference: a copy of the cells (cells_get_fork) takes 2 ms at a million of them, 0.2 s of every change of place (Muse Glimmer 30B, 2026-12-26)
+    for (uint32_t st = 0; st < p.kv->get_n_stream(); ++st) { u = std::max<int64_t>(u, p.kv->get_cells((llama_seq_id) st).used_max_p1()); }
     return std::min(p.t->ne[1], u);
 }
 
