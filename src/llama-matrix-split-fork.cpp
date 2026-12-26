@@ -12,6 +12,7 @@
 #include "llama-model.h"
 #include "ggml-backend.h"
 #include "ggml-backend-fork.h"
+#include "../ggml/src/ggml-bell-fork.h"           // GGML_BELL_WIDE_TOK, the longest round of a draft
 #include "../ggml/src/ggml-matrix-split-fork.h"   // a graph cut over the cards, its run and its sums: functions, no device
 
 #include <algorithm>
@@ -785,18 +786,24 @@ void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3
     state & s = *sp;
     if (!active) { s.cut.clear(); }   // what stopped the current graph from running again (a KV that moved, another sampler) holds for the others too
     if (s.shape[o] != shape) {
+        const auto drop = [&](const llm_graph_result_ptr & res) {
+            const auto old = s.run.find(res->get_gf());
+            if (old != s.run.end()) { s.cut.erase(old->first); s.need.erase(old->first); ggml_msplit_free(old->second); s.run.erase(old); }
+        };
         const auto it = std::find_if(s.others.begin(), s.others.end(), [&](const state::kept & k) { return k.o == o && k.shape == shape; });
-        llm_graph_result_ptr next = it != s.others.end() ? std::move(it->res) : std::make_unique<llm_graph_result>(cur->get_max_nodes());
-        if (it != s.others.end()) { s.others.erase(it); }
-        s.others.push_front({ o, s.shape[o], std::move(cur) });
-        cur = std::move(next);
+        llm_graph_result_ptr next;
+        if (it != s.others.end()) { next = std::move(it->res); s.others.erase(it); }
+        if (s.shape[o][0] > GGML_BELL_WIDE_TOK) {   // longer than any round of a draft: a prompt's pass, whose length does not come again. Only its memory would stay
+            drop(cur);
+        } else {
+            const uint32_t nodes = cur->get_max_nodes();
+            s.others.push_front({ o, s.shape[o], std::move(cur) });
+            if (!next) { next = std::make_unique<llm_graph_result>(nodes); }
+        }
+        if (next) { cur = std::move(next); }
         s.shape[o] = shape;
         // shortcut: 8 shapes, more than the lengths a draft's round takes; from the draft's own limit once a longer one is worth it
-        if (s.others.size() > 8) {
-            const auto old = s.run.find(s.others.back().res->get_gf());
-            if (old != s.run.end()) { s.cut.erase(old->first); s.need.erase(old->first); ggml_msplit_free(old->second); s.run.erase(old); }
-            s.others.pop_back();
-        }
+        if (s.others.size() > 8) { drop(s.others.back().res); s.others.pop_back(); }
     }
     active = s.cut.count(cur->get_gf()) ? cur.get() : nullptr;
 }

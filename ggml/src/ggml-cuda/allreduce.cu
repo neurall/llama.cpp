@@ -317,6 +317,7 @@ struct ggml_cuda_ar_pipeline {
     int      devices[GGML_CUDA_MAX_DEVICES];
     size_t   buf_bytes;    // bytes per device in host_buf[]
     size_t   copy_bytes;   // bytes per device in host_large[] / dev_tmp[]
+    size_t   copy_max;     // fork: the most they may grow to (GGML_CUDA_AR_COPY_MAX_BYTES)
     size_t   copy_threshold;
     size_t   copy_chunk_bytes;
     size_t   bf16_threshold; // tensors >= this size (bytes) are reduced via FP32->BF16 round-trip; 0 disables
@@ -435,7 +436,8 @@ ggml_cuda_ar_pipeline * ggml_cuda_ar_pipeline_init(const int * devices, size_t n
 
     auto * p = new ggml_cuda_ar_pipeline{};
     p->n_devices        = n_devices;
-    p->copy_bytes       = GGML_CUDA_AR_COPY_MAX_BYTES;
+    p->copy_bytes       = 0;
+    p->copy_max         = GGML_CUDA_AR_COPY_MAX_BYTES;
     p->copy_threshold   = ggml_cuda_ar_env_u64("GGML_CUDA_AR_COPY_THRESHOLD", GGML_CUDA_AR_COPY_THRESHOLD_DEFAULT);
     // 0 = use the per-call heuristic (default).  Non-zero env value forces a
     // fixed chunk size for diagnostics, with a floor at COPY_CHUNK_BYTES_MIN.
@@ -528,29 +530,9 @@ ggml_cuda_ar_pipeline * ggml_cuda_ar_pipeline_init(const int * devices, size_t n
         }
     }
 
-    // Copy-engine path: pinned host staging + device scratch, sized for the
-    // largest tensor we accept on this path (GGML_CUDA_AR_COPY_MAX_BYTES).
-    // dev_tmp is single-buffered; cross-AR safety is enforced by an explicit
-    // cross-stream wait in copy_impl on the prior AR's add_kernel-done event.
-    for (size_t i = 0; i < n_devices; ++i) {
-        ggml_cuda_set_device(p->devices[i]);
-        if (p->host_large[i].alloc(p->copy_bytes) != cudaSuccess) {
-            GGML_LOG_ERROR("%s: alloc for large staging failed (%zu bytes)\n",
-                           __func__, p->copy_bytes);
-            ggml_cuda_ar_pipeline_free(p);
-            return nullptr;
-        }
-        if (cudaMalloc(reinterpret_cast<void **>(&p->dev_tmp[i]), p->copy_bytes) != cudaSuccess) {
-            GGML_LOG_ERROR("%s: cudaMalloc for copy scratch failed (%zu bytes) on device %d\n",
-                           __func__, p->copy_bytes, p->devices[i]);
-            ggml_cuda_ar_pipeline_free(p);
-            return nullptr;
-        }
-    }
-
     GGML_LOG_INFO("%s: initialized AllReduce pipeline: %zu GPUs, "
-                  "%zu KB chunked kernel staging + %zu MB copy-engine staging per GPU\n",
-                  __func__, n_devices, p->buf_bytes >> 10, p->copy_bytes >> 20);
+                  "%zu KB chunked kernel staging per GPU, up to %zu MB copy-engine staging once a merge takes it\n",
+                  __func__, n_devices, p->buf_bytes >> 10, p->copy_max >> 20);
 
     return p;
 }
@@ -604,6 +586,45 @@ void ggml_cuda_ar_pipeline_free(ggml_cuda_ar_pipeline * p) {
     }
     p->arrival.free();
     delete p;
+}
+
+// fork: the copy-engine path's memory (pinned host staging and device scratch a card), as large as the largest merge that came this way, up to copy_max: a merge over
+// that goes in slices (ggml_cuda_ar_allreduce_copy_outer). Upstream takes the 32 MB of each at init. A graph cut over the cards has a pipeline of its own here, about
+// ten of them are kept, and an answer's merges never come this way: 32 MB of each card's VRAM per graph lay unused beside the pool. dev_tmp is single-buffered;
+// cross-AR safety is enforced by an explicit cross-stream wait in copy_impl on the prior AR's add_kernel-done event. False: no memory, every merge takes the chunked
+// kernel path.
+static bool ggml_cuda_ar_copy_memory(ggml_cuda_ar_pipeline * p, size_t nbytes) {
+    const size_t bytes = std::min(p->copy_max, nbytes);
+    if (p->copy_bytes >= bytes) {
+        return true;
+    }
+    for (int i = 0; i < p->n_devices && p->copy_bytes > 0; ++i) {   // a card may still read the smaller ones, its own or its peer's
+        ggml_cuda_set_device(p->devices[i]);
+        CUDA_CHECK(cudaDeviceSynchronize());
+    }
+    const auto drop = [&]() {
+        for (int i = 0; i < p->n_devices; ++i) {
+            p->host_large[i].free();
+            if (p->dev_tmp[i]) {
+                ggml_cuda_set_device(p->devices[i]);
+                CUDA_CHECK(cudaFree(p->dev_tmp[i]));
+                p->dev_tmp[i] = nullptr;
+            }
+        }
+        p->copy_bytes = 0;
+    };
+    drop();
+    for (int i = 0; i < p->n_devices; ++i) {
+        ggml_cuda_set_device(p->devices[i]);
+        if (p->host_large[i].alloc(bytes) != cudaSuccess || cudaMalloc(reinterpret_cast<void **>(&p->dev_tmp[i]), bytes) != cudaSuccess) {
+            GGML_LOG_WARN("%s: no memory for merges by copies (%zu bytes a card): they go through host memory in small pieces\n", __func__, bytes);
+            drop();
+            p->copy_threshold = 0;
+            return false;
+        }
+    }
+    p->copy_bytes = bytes;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -807,7 +828,7 @@ bool ggml_cuda_ar_allreduce(
     // larger than copy_bytes into copy_bytes-sized pieces.
     const bool use_copy_engine =
         p->copy_threshold > 0 &&
-        nbytes >= p->copy_threshold;
+        nbytes >= p->copy_threshold && ggml_cuda_ar_copy_memory(p, nbytes);
 
     // BF16 inactive-shard zeroing: when use_bf16 is on, the combined kernel
     // (chunked kernel path) and the combined add kernel (copy_engine path)

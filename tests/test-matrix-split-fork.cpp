@@ -486,6 +486,42 @@ void halves_case(size_t n, size_t most, bool late) {
 
 }   // namespace
 
+// the cards' own sum of two tensors, where their backend has one: sizes that rise (the CUDA backend's memory for them grows with the largest that came), one that falls,
+// and one above the most it takes, which goes in slices
+void sums_case(const std::vector<ggml_backend_t> & cards) {
+    const ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cards[0]));
+    const auto init = (ggml_backend_comm_init_t)             ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init");
+    const auto sum  = (ggml_backend_comm_allreduce_tensor_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_allreduce_tensor");
+    const auto done = (ggml_backend_comm_free_t)             ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_free");
+    if (!init || !sum || !done || cards.size() < 2 || ggml_backend_dev_backend_reg(ggml_backend_get_device(cards[1])) != reg) { return; }
+    ggml_backend_t two[2] = { cards[0], cards[1] };
+    void * comm = init(two, 2);
+    if (!comm) { return; }
+    for (const int64_t n : { 1000, 300000, 700000, 300000, 9000000 }) {
+        ggml_context_ptr ctx(ggml_init({ 4 * ggml_tensor_overhead(), nullptr, true }));
+        ggml_tensor * t[2];
+        ggml_backend_buffer_ptr buf[2];
+        std::vector<float> v(n);
+        for (int j = 0; j < 2; j++) {
+            t[j] = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, n);
+            t[j]->flags |= GGML_TENSOR_FLAG_COMPUTE;
+            buf[j].reset(ggml_backend_alloc_buffer(two[j], ggml_nbytes(t[j]) + 4096));
+            ggml_backend_tensor_alloc(buf[j].get(), t[j], ggml_backend_buffer_get_base(buf[j].get()));
+            for (int64_t i = 0; i < n; i++) { v[i] = j == 0 ? float(i % 1024) : float(2 * (i % 511)); }
+            ggml_backend_tensor_set(t[j], v.data(), 0, ggml_nbytes(t[j]));
+        }
+        bool ok = sum(comm, t);
+        for (int j = 0; j < 2; j++) {
+            ggml_backend_synchronize(two[j]);
+            ggml_backend_tensor_get(t[j], v.data(), 0, ggml_nbytes(t[j]));
+            for (int64_t i = 0; i < n; i++) { ok = ok && v[i] == float(i % 1024 + 2 * (i % 511)); }
+        }
+        printf("  sum of %lld values on two cards: %s\n", (long long) n, ok ? "equal" : "DIFFERENT");
+        fails += !ok;
+    }
+    done(comm);
+}
+
 // a variable of the environment, unless the caller set it
 void env_default(const char * name, const char * value) {
 #ifdef _WIN32
@@ -559,6 +595,7 @@ int main(int argc, char ** argv) {
         printf("  scratch of card %zu with a node over 4 MiB in one piece: %zu bytes, without it %zu: %s\n", c.first, scratch[c.first], c.second, ok ? "ok" : "the other pieces lack it");
         fails += !ok;
     }
+    sums_case(cards);
     printf("%s\n", fails ? "FAILED" : "all equal");
     return fails ? 1 : 0;
 }
