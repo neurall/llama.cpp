@@ -4618,6 +4618,26 @@ static void ggml_cuda_xstage_read(void * dst, const void * src_dev, size_t n, cu
     CUDA_CHECK(cudaGetLastError());
 }
 
+// a graph's input read out of host memory by the card itself, in stream order (ggml_backend_tensor_set_input_fork, ggml-backend.cpp). false: the memory is not pinned, or not mapped for this card
+static bool ggml_backend_cuda_read_host(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+#if defined(GGML_USE_MUSA)
+    GGML_UNUSED(backend); GGML_UNUSED(tensor); GGML_UNUSED(data); GGML_UNUSED(offset); GGML_UNUSED(size);
+    return false;   // no host-mapped pinned memory there (as moe-bell.cu)
+#else
+    if (!ggml_backend_is_cuda(backend) || !ggml_cuda_xstage_zc_on()) { return false; }
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    ggml_cuda_set_device(cuda_ctx->device);
+    void * at = nullptr, * end = nullptr;   // the card's addresses of both ends: one input lies in one registration
+    if (cudaHostGetDevicePointer(&at, (void *) data, 0) != cudaSuccess || cudaHostGetDevicePointer(&end, (char *) data + size - 1, 0) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    if (at == nullptr || (char *) end != (char *) at + size - 1) { return false; }
+    char * dst = (char *) tensor->data + offset;
+    ggml_cuda_link_use * lu = ggml_cuda_link_begin(cuda_ctx->stream(), cuda_ctx->device, 0, size);
+    ggml_cuda_dma(cuda_ctx->stream(), cuda_ctx->device, dst, size, tensor->name, [&] { ggml_cuda_xstage_read(dst, at, size, cuda_ctx->stream()); });
+    ggml_cuda_link_end(cuda_ctx->stream(), lu);
+    return true;
+#endif
+}
+
 static bool ggml_cuda_xstage_on() {
     static const bool on = !(getenv("GGML_CUDA_XCOPY") && strcmp(getenv("GGML_CUDA_XCOPY"), "peer") == 0);
     return on;
@@ -4996,6 +5016,8 @@ static void ggml_backend_cuda_xcopy_early(ggml_backend_t src, ggml_backend_t dst
 extern "C" {
     typedef void (*ggml_backend_stamp_fn_t)(ggml_backend_t backend, int64_t * dst);
     GGML_API void ggml_backend_sched_set_stamp_fn(ggml_backend_stamp_fn_t fn);
+    typedef bool (*ggml_backend_read_host_fn_t)(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size);
+    GGML_API void ggml_backend_sched_set_read_host_fn(ggml_backend_read_host_fn_t fn);
 }
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 static void CUDART_CB ggml_cuda_stamp_cb(void * p) {
@@ -8964,6 +8986,7 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
     ggml_backend_sched_set_xcopy_dst_ordered(ggml_backend_cuda_xcopy_dst_ordered);   // fork: see ggml_cuda_xstage_copy
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     ggml_backend_sched_set_stamp_fn(ggml_backend_cuda_stamp);                        // fork: see ggml_backend_cuda_stamp
+    ggml_backend_sched_set_read_host_fn(ggml_backend_cuda_read_host);                // fork: a graph's inputs do not wait behind the expert uploads
 #endif
 
     ggml_backend_t cuda_backend = new ggml_backend {

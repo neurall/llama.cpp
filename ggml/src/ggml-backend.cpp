@@ -1004,7 +1004,24 @@ GGML_FORK_API bool ggml_backend_buffer_same_memory_fork(ggml_backend_buffer_t a,
     return a == b || (a != NULL && b != NULL && a->context != NULL && a->context == b->context && a->buft == b->buft);
 }
 
-void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+// fork: a graph's own inputs (positions, masks, row indices, what the CPU computed), queued on the card's stream. A card has one queue for uploads, first in, first out,
+// and the cache's workers fill it with the next layers' experts: a copy of 50 KB stood behind 0.5 to 1.9 GB of them, both cards idle for 24 to 92 ms in front of every
+// sparse attention layer (GLM 5.3, 12k prompt, 2 x 3090, 2026-12-26). A backend whose cards can read host memory in a kernel registers that here (CUDA: as the copies
+// between cards); false: this memory is not mapped for the card, the copy is queued as before. --moe inputs-direct=0: always the copy.
+// Both ways go through ggml_backend_tensor_set_queued: the bytes are read when the stream gets there, and a writer of the source waits for that only if the read is in the
+// hazard map. The driver's copy takes up to 64 KB at the call and hid a missing entry; the card's own read does not (7 models, wrong logits in the build's test, 2026-12-26)
+typedef bool (*ggml_backend_read_host_fn_t)(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size);
+static ggml_backend_read_host_fn_t g_read_host_fn = NULL;
+static std::atomic<bool> g_inputs_direct{true};
+extern "C" {
+    GGML_API void ggml_backend_sched_set_read_host_fn(ggml_backend_read_host_fn_t fn);
+    GGML_API void ggml_backend_sched_inputs_direct_fork(bool on);
+    GGML_API void ggml_backend_tensor_set_input_fork(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size);
+}
+void ggml_backend_sched_set_read_host_fn(ggml_backend_read_host_fn_t fn) { g_read_host_fn = fn; }
+void ggml_backend_sched_inputs_direct_fork(bool on) { g_inputs_direct.store(on, std::memory_order_relaxed); }
+
+static void ggml_backend_tensor_set_queued(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size, bool direct) {
     GGML_EV_SCOPE(GGML_EV_COPY, "set_async", (int64_t) size);
     GGML_ASSERT(backend);
     GGML_ASSERT(tensor);
@@ -1017,8 +1034,15 @@ void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor * 
         ggml_backend_tensor_set(tensor, data, offset, size);
     } else {
         ggml_hz_op hz(backend, data, size, false);   // fork: the upload reads these host bytes when the stream gets there
+        if (direct && size > 0 && g_read_host_fn != NULL && g_inputs_direct.load(std::memory_order_relaxed) && g_read_host_fn(backend, tensor, data, offset, size)) { return; }
         backend->iface.set_tensor_async(backend, tensor, data, offset, size);
     }
+}
+void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+    ggml_backend_tensor_set_queued(backend, tensor, data, offset, size, false);
+}
+void ggml_backend_tensor_set_input_fork(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+    ggml_backend_tensor_set_queued(backend, tensor, data, offset, size, true);
 }
 
 void ggml_backend_tensor_get_async(ggml_backend_t backend, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size) {
@@ -4174,7 +4198,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
                 ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
             NVTX_PUSH("ASYNC user input %s -> %s", input->name, ggml_backend_name(split_backend));
             int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));   // the card's upload time (see ggml_sched_up_stamp)
-            ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
+            ggml_backend_tensor_set_input_fork(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
             ggml_backend_sched_up_end(split_backend, ue);
             // the host buffer is read when the copy runs, behind what the stream holds: the caller may not write it again before (bug-log 29: a layer-major chunk
             // got the next chunk's state rows, written by that chunk's set_inputs while this upload still waited behind the chunk before)
@@ -4241,7 +4265,7 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy) && !ggml_is_quantized(input_cpy->type)) {
         ggml_backend_sched_link_add(ggml_backend_get_device(split_backend), NULL, ggml_nbytes(input));   // see sched_link_bytes
         int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));
-        ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
+        ggml_backend_tensor_set_input_fork(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
         ggml_backend_sched_up_end(split_backend, ue);
         sched->h2d_pending |= 1u << split_backend_id;
         if (sched->h2d_ev[split_backend_id] == NULL) {

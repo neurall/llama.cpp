@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+extern "C" void ggml_backend_tensor_set_input_fork(ggml_backend_t backend, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size);   // ggml-backend.cpp: a graph's input, not behind the uploads
 // ggml-backend.cpp: what the scheduler does around a card's split for the expert cache. Steps: 1 the cache's tables and uploads, 2 the graph's bells go
 // to the bell thread, 4 the launch (a failed one stops the bell thread's wait), 16 every bell is served
 extern "C" enum ggml_status ggml_backend_split_steps_fork(ggml_backend_t backend, struct ggml_cgraph * graph, int steps, enum ggml_status launched);
@@ -1954,7 +1955,7 @@ enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
     for (const ggml_tensor * t : m.up) {
         const size_t nb = ggml_nbytes(t);
         for (size_t j = 0; j < m.n && nb > 0; j++) {
-            ggml_backend_tensor_set_async(m.cards[j], m.of[j].at(t), t->data, 0, nb);
+            ggml_backend_tensor_set_input_fork(m.cards[j], m.of[j].at(t), t->data, 0, nb);
         }
     }
     m.i_aux_t = 0;
