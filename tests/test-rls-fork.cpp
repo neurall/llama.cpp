@@ -237,6 +237,10 @@ int main() {
         check("INV phi: the prompt's passes taught the arm, its end's average is no sample", !rls_report_phi_off(1536.0, 9472.0 / 6.0, 4, true), 9472.0 / 6.0);
         check("INV phi: no pass taught it, the end would teach 43 tokens off its features", rls_report_phi_off(1536.0, 9472.0 / 6.0, 0, true), 9472.0 / 6.0);
         check("INV phi: passes of the planned size", !rls_report_phi_off(1536.0, 3072.0 / 2.0, 0, true), 1536.0);
+        // the end of a prompt on a dense model's pipeline (2026-12-26): 174 tokens as 128 + 46 and 152 as 128 + 24 are the plan's own passes
+        check("INV phi: 174 tokens in passes of 128, the last one shorter: as planned", !rls_report_phi_off(rls_plan_avg(128.0, 174.0), 174.0 / 2.0, 0, true) && rls_report_phi_off(128.0, 174.0 / 2.0, 0, true), rls_plan_avg(128.0, 174.0));
+        check("INV phi: 152 tokens in passes of 128: as planned", !rls_report_phi_off(rls_plan_avg(128.0, 152.0), 152.0 / 2.0, 0, true), rls_plan_avg(128.0, 152.0));
+        check("INV phi: 6912 tokens planned in passes of 3456 and run as one: still seen", rls_report_phi_off(rls_plan_avg(3456.0, 6912.0), 6912.0, 0, true), rls_plan_avg(3456.0, 6912.0));
     }
     {   // the report's plan from the passes that ran (rls_plan_ran). Qwen3.6 12k, 2026-11-26 (runs.db 36155-36158, pipe_first_wait-fpw-12k-pipe.server.log): the planner
         // planned call 1 as 1 pass of 6912, the context ran 2 of 3456 (features moved to 3456 by the repass); no pass taught the arm (learned 0), the report divided

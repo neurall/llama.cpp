@@ -419,6 +419,9 @@ static inline dsf_pick_out dsf_pick(const std::vector<dsf_arm_pass> & passes, co
 static inline bool rls_report_phi_off(double planned, double n1, int learned, bool streamed) {
     return learned == 0 && streamed && std::fabs(planned - n1) > 32.0;
 }
+// the average pass of n tokens cut into passes of `planned`: the last one takes the rest and is shorter. Qwen3.8 27B's end of 174 tokens ran as 128 + 46, 87 on average, and Gemma's
+// 152 as 128 + 24: "INV phi: prompt chain: features for 128 tokens, the pass had 87" failed good rows (2026-12-26). The check compares with this
+static inline double rls_plan_avg(double planned, double n) { return planned >= 1.0 ? n / std::max(1.0, std::ceil(n / planned)) : planned; }
 
 // The plan a prompt report reads (llama_moe_cache_prefill_report_fork, the decision line): the planner's totals (pp_add) count its own passes, but the context
 // cuts a call after the planner sized it (the KV retry at 3/4, the pass cap after a refusal, the cache tuner, the pipeline's halves). Read with the planner's
