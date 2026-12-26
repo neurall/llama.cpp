@@ -246,6 +246,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-router-fork.cpp)          # the router behind a selection the model computed itself: its layer's home card for the bell (src/llama-router-fork.h), CPU backend
     llama_build_and_test(test-moetopic-fork.cpp)
     llama_build_and_test(test-pass-fork.cpp)
+    llama_build_and_test(test-passbalance-fork.cpp)      # the shared pass planner: the lengths of a prompt's passes and their price (src/llama-passbalance-fork.h)
     llama_build_and_test(test-nextnrows-fork.cpp)
     llama_build_and_test(test-spec-cum-fork.cpp)   # the cumulative draft-length rule (common/spec-cum-fork.h), no GPU
     llama_build_and_test(test-layermajor-fork.cpp)   # the layer-major prompt plan: groups, chunks, time against the passes (src/llama-layermajor-fork.h), no GPU

@@ -885,6 +885,36 @@ static void test_run_miss() {
     }
 }
 
+// The cells a token reads in the layers that see the whole context, measured on the CUDA cards (2026-12-26) as the share of the full count (every cell up to the pass's
+// end). From 1024 queries on the kernel leaves out the masked cells of its own pass, under that it reads them all
+static void test_att_rows() {
+    printf("Testing the cells a token's attention reads:\n");
+    ppx_att_kind full = { 0.0127, 0.0, 0.0 }; full.skip = 1024.0;
+    struct row { double pass, before, lo, hi; };
+    const double tol = 0.011;   // the table has two digits, and its 0.97 behind 12288 cells stands where the rule says 0.981
+    for (const row & m : { row { 512, 0, 1.0, 1.0 }, row { 1024, 0, 0.72, 0.75 }, row { 2048, 0, 0.62, 0.63 }, row { 4096, 0, 0.56, 0.56 }, row { 8192, 0, 0.53, 0.53 },
+                           row { 512, 12288, 1.0, 1.0 }, row { 1024, 12288, 0.97, 0.97 }, row { 8192, 12288, 0.81, 0.81 } }) {
+        const double share = ppx_att_rows(full, m.pass, m.before + m.pass) / (m.before + m.pass);
+        report(fmt("%.0f queries behind %.0f cells: %.2f-%.2f of the full count", m.pass, m.before, m.lo, m.hi).c_str(), m.pass < 1024 ? share == 1.0 : share >= m.lo - tol && share <= m.hi + tol, fmt("%.3f", share));
+    }
+    {   // between the two measured ends behind 12288 cells the share falls with the pass
+        const auto at = [&](double p) { return ppx_att_rows(full, p, 12288 + p) / (12288 + p); };
+        report("behind 12288 cells: a longer pass reads a smaller share", at(1024) > at(2048) && at(2048) > at(4096) && at(4096) > at(8192));
+    }
+    ppx_att_kind win = { 0.069, 1024.0, 512.0 }, whole = { 0.1, 128.0, 1e18 }, gate = { 0.0127, 4096.0, 0.0 };
+    win.skip = whole.skip = gate.skip = 1024.0;
+    report("a window in blocks of 512 queries: no skipping in a block that short", ppx_att_rows(win, 4096, 20000) == 1024 + 512);
+    report("a window that reads its whole pass: the window and half the pass", ppx_att_rows(whole, 4096, 20000) == 128 + 2048 + 256);
+    report("past a sparse gate: the gate's cells", ppx_att_rows(gate, 4096, 20000) == 4096);
+    bool same = true;   // no skipping: the rule as it was
+    for (double until : { 0.0, 128.0, 4096.0 }) { for (double block : { 0.0, 512.0, 1e18 }) { for (double p : { 1.0, 512.0, 1024.0, 3000.0, 16384.0 }) { for (double c0 : { 0.0, 100.0, 5000.0, 50000.0 }) {
+        const ppx_att_kind k = { 0.01, until, block };
+        const double end = c0 + p, old = until > 0.0 ? std::min(end, until + std::min(p, block)) : end;
+        same = same && ppx_att_rows(k, p, end) == old;
+    } } } }
+    report("a kernel that skips nothing: every cell up to the pass's end, as before", same);
+}
+
 // The pass size of a prompt call from the equation's blocks (ppx_pass_pick): fixed part a pass, the way back a token of the largest pass, the attention kinds.
 // The numbers are PC1's (RTX 3090, 2026-12-24): Qwen3.8 27B on a simulated 8 GB card sends 8.0 GiB a pass (0.34 s), its 16 full layers read a cell in 12.7 ns a
 // token (whole calls); Gemma 4 31B has 10 full layers and 50 of a 1024-cell window that attend in blocks of 512; DeepSeek has windows of 128 only.
@@ -1135,6 +1165,7 @@ int main(int argc, char ** argv) {
     test_ssd_rate();
     test_first_wait_copies();
     test_run_miss();
+    test_att_rows();
     test_pass_pick();
     test_pass_pick_models();
     if (n_failed > 0) {

@@ -21933,6 +21933,12 @@ static void ggml_backend_vk_device_wait_fork(int idx) {
     device->device.destroyFence(fence);
 }
 
+// fork (hook ggml_backend_fork_att_skip_fork, the pass planner's price): the query tokens from which the flash attention leaves out the masked cells of its own pass
+// (use_mask_opt in ggml_vk_flash_attn: nem1 >= 32, keep the two equal; the shaders skip every block whose mask is all -inf). Read in the code, not timed
+static int ggml_backend_vk_att_skip_fork(void) {
+    return 32;
+}
+
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     if (strcmp(name, "ggml_backend_fork_device_wait_fork") == 0) {
         return (void *) ggml_backend_vk_device_wait_fork;
@@ -21945,6 +21951,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     }
     if (strcmp(name, "ggml_backend_fork_event_query_fork") == 0) {
         return (void *) ggml_backend_vk_event_query_fork;
+    }
+    if (strcmp(name, "ggml_backend_fork_att_skip_fork") == 0) {
+        return (void *) ggml_backend_vk_att_skip_fork;
     }
     UNUSED(reg);
     if (strcmp(name, "ggml_backend_fork_buft_limits_fork") == 0) {

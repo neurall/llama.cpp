@@ -25054,7 +25054,8 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     std::vector<uint32_t> plan;
     if (shared) {
         const double ram_us = ppx_upload_us((double) (ram_b - (size_t) ex_b), gbs);   // the split's price holds the experts already
-        const std::vector<plx_pass> v = plx_schedule(n, fit, KVZ_LEAST_PASS, back_us_tok, [&](uint32_t done, uint32_t t) {
+        uint32_t llama_pass_border_step_fork();   // llama-context.cpp (no header edit)
+        const std::vector<plx_pass> v = plx_schedule(n, fit, KVZ_LEAST_PASS, llama_pass_border_step_fork(), back_us_tok, [&](uint32_t done, uint32_t t) {
             plx_pass e;
             if (priced && llama_dsplit_pass_cost_fork((double) cells0 + done, t, g_pass_att.data(), (int) g_pass_att.size(), e.us, e.s)) { e.us += ram_us; return e; }
             e.us = ppx_passes_us(t, (double) cells0 + done, t, fixed_us, 0.0, g_pass_att.data(), (int) g_pass_att.size()).us;
