@@ -2951,10 +2951,18 @@ static bool common_cut_room(common_params & params, cut_room & r, uint32_t & tra
 // A model without experts and two or more cards that hold it together: every matrix cut over the cards when the request is faster that way (cut_pick). Each
 // card's part comes from its speed and its memory (dsb_matrix_shares: equal cards get equal parts, a slower or a smaller card a smaller one), the cut layer is
 // timed with those parts on these cards and their links. true: params are set for it. --moe dense-halves=0: never, 1: whenever it fits; matrix-shares=A/B/..: the
-// cards' parts as given (tests). A split mode, layer shares or an adapter given by the user keep the layers
-static bool common_dense_halves(common_params & params, const std::string & arch, int n_layer, uint32_t n_embd, bool plain, bool prefer_in, bool prefer_out) {
+// cards' parts as given (tests). A split mode, layer shares or an adapter given by the user keep the layers.
+// pool: the dense pool holds the KV and the graphs. Then only the answer's passes are cut, in the memory of the whole layers, and nothing else of the start changes: the context
+// is told (--moe split-by-pass) and the pool's placement, context and passes stay the caller's: false
+static bool common_dense_halves(common_params & params, const std::string & arch, int n_layer, uint32_t n_embd, bool plain, bool prefer_in, bool prefer_out, bool pool) {
     const char * o = llama_moe_get_opt("dense-halves");
     const bool given = o && atoi(o) != 0;
+    // The prompt on whole layers, the answer on every matrix's parts (llama-matrix-split-fork.h). --moe split-by-pass=0: prompt and answer on the parts, the way before it.
+    // shortcut: equal parts, priced as such by the probe; parts by the cards' speeds once the cut takes them. Parts given by hand take the way before it
+    const char *      bp  = llama_moe_get_opt("split-by-pass"), * forced = llama_moe_get_opt("matrix-shares");
+    const std::string how = bp ? bp : forced ? "0" : "1";
+    const bool        by_pass = atoi(how.c_str()) != 0;
+    llama_moe_set_opt("split-by-pass", "0");   // the context reads it: off until this start picks it
     g_halves_on_fork = false;
     if (params.fork_off || (o && !given) || !plain || n_layer <= 0 || n_embd == 0 || params.embedding || params.split_mode != LLAMA_SPLIT_MODE_LAYER ||
         g_gpu_used.size() < 2 || g_gpu_used.size() > GGML_BACKEND_META_MAX_DEVICES || g_gpu_shared_only || !params.lora_adapters.empty() || !params.control_vectors.empty() ||
@@ -2987,11 +2995,6 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const auto list = [](const std::vector<double> & v, const char * f) { std::string s; for (double x : v) { s += (s.empty() ? "" : "/") + string_format(f, x); } return s; };
     std::vector<double> alone(N), share, cap;
     for (size_t j = 0; j < N; ++j) { alone[j] = cut_card_us(in, j, n_p, n_g) / 1e3; }
-    const char * forced = llama_moe_get_opt("matrix-shares");
-    // The prompt on whole layers, the answer on every matrix's parts (llama-matrix-split-fork.h). --moe split-by-pass=0: prompt and answer on the parts, the way before it
-    // shortcut: equal parts, priced as such by the probe; parts by the cards' speeds once the cut takes them. Parts given by hand take the way before it
-    const char * bp = llama_moe_get_opt("split-by-pass");
-    const bool by_pass = bp ? atoi(bp) != 0 : !forced;
     if (forced) {
         double sum = 0.0;
         for (const char * q = forced; share.size() < N; ) { char * end = nullptr; const double v = strtod(q, &end); if (end == q) { break; } share.push_back(std::max(0.0, v)); sum += share.back(); q = *end == '/' || *end == ':' ? end + 1 : end; }
@@ -3045,7 +3048,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         // shortcut: a prompt over 64k tokens takes two calls, as in the pool's modes. --moe pass-planner=0: calls of one pass, as before
         if (const char * p = llama_moe_get_opt("pass-planner"); !p || atoi(p) != 0) {
             params.n_batch = std::max<uint32_t>(params.n_batch, 65536u);
-            llama_moe_set_opt("ctx-grow-batch", "1");   // the context starts small and grows before a request: a call is not held to the start context
+            if (!(by_pass && pool)) { llama_moe_set_opt("ctx-grow-batch", "1"); }   // the context starts small and grows before a request: a call is not held to the start context
         }
         if (!common_cut_room(params, rm, trained)) { return off("a dry run failed: whole layers per card; " + why); }
         uint32_t c = 0;   // the longest context the cut takes
@@ -3072,7 +3075,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
             LOG_INF("%s: cut over %zu cards: %.1f GiB cut by the parts and %.1f GiB on each card at %u tokens of context, %.1f GiB free in all: %u tokens fit (the model's maximum %u)\n",
                     __func__, devs.size(), rm.shared[0] / 1073741824.0, rm.fixed[0] / 1073741824.0, rm.ctx[0], std::accumulate(rm.room.begin(), rm.room.end(), 0.0) / 1073741824.0, c, trained);
         }
-        if (c == 0 || c < (uint32_t) std::max(0, before.n_ctx)) {
+        if (c == 0 || (c < (uint32_t) std::max(0, before.n_ctx) && !(by_pass && pool))) {   // the pool's KV takes a smaller format before a request is refused
             return off(string_format("%u tokens of context fit with the matrices cut, %d wanted: whole layers per card", c, before.n_ctx) + "; " + why);
         }
         // the KV is not in the pool here: the context starts at the expected request and a longer one makes it grow (the server's ctx_grow_for), so no card holds KV
@@ -3080,9 +3083,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         const uint32_t start = cut_start_ctx(moe_auto_est_prompt(params) + moe_auto_est_gen(params), (uint32_t) std::max(0, params.fit_params_min_ctx), c, grow);
         ctx = before.n_ctx > 0 ? (uint32_t) before.n_ctx : params.ctx_cap > 0 ? std::min(start, params.ctx_cap) : start;
         if (by_pass) {
-            // the KV goes to the parts and back once a request, the weights too unless the cards hold their parts beside them at this context
-            const bool   beside = cut_room_ctx_layers(rm, (weights + per_token * ctx) / N, trained) >= ctx;
-            const double moved  = per_token * (n_p + n_g) + (beside ? 0.0 : weights), ms = cut_move_ms(moved, N, llama_moe_link_gbs_fork(devs[0]));
+            const double moved = per_token * (n_p + n_g) + weights, ms = cut_move_ms(moved, N, llama_moe_link_gbs_fork(devs[0]));   // the KV and the weights go to the parts and back once a request
             e = cut_pick(in, n_p, n_g, ms);
             why = string_format("with the layers as placed (%s) and %.1f GiB that go to their parts and back (%.2f s for all of it) the cut takes %.2f s; ", list(in.placed, "%.1f").c_str(), moved / 1073741824.0, ms / 1e3, e.halves_ms / 1e3) + why;
             if (!e.halve && !given) { return off(why); }
@@ -3109,14 +3110,19 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         if (round == 2) { return off("the cards' parts did not settle within their memory (parts " + list(next, "%.3f") + "): whole layers per card; " + why); }
         share = next;
     }
+    if (by_pass) { llama_moe_set_opt("split-by-pass", how.c_str()); }
+    if (by_pass && pool) {
+        params = before;
+        decide_fork("dense_halves", string_format("on: %zu cards compute every token of the answer, parts %s in the memory of the whole layers; the prompt on whole layers, card after card", devs.size(),
+                list(sh, "%.3f").c_str()), why);
+        return false;
+    }
     params.n_ctx      = (int32_t) ctx;
-    // where the growth stops: the context the cards hold with these parts (the server's cap, as -ccap); a context given by hand does not grow. Whole layers per card take a longer one
-    // than their parts at the same time: from there on the answer runs on whole layers too (matrix_split_fork looks at the memory left)
+    // where the growth stops: the context the cards hold with these parts (the server's cap, as -ccap); a context given by hand does not grow. Whole layers per card take a longer one:
+    // from there on the answer runs on whole layers too
     most = std::max(ctx, by_pass ? most : cut_room_ctx_parts(rm, sh, trained));
     if (grow && before.n_ctx <= 0) { params.ctx_cap = params.ctx_cap > 0 ? std::min(params.ctx_cap, most) : most; }
     params.fit_params = false;   // nothing left to fit: the cards hold it all, each its part
-    // --moe split-by-pass=1: a prompt goes through whole layers, card after card and several passes at once, the answer runs on every matrix's parts (llama-matrix-split-fork.h)
-    if (by_pass && !bp) { llama_moe_set_opt("split-by-pass", "1"); }   // the context reads it
     g_halves_on_fork  = true;
     decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s%s, context %d%s, passes of %d", devs.size(), list(sh, "%.3f").c_str(), forced ? " (given by matrix-shares, not picked)" : by_pass ? " for the answer, the prompt on whole layers" : "", params.n_ctx,
             grow && before.n_ctx <= 0 ? string_format(" growing with the requests up to %u", params.ctx_cap).c_str() : " fixed", params.n_ubatch), why);
@@ -3167,7 +3173,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
     // --moe split-by-pass=1 with an expert model: its answers run on every matrix's parts too, the experts cut like any other matrix, when the cards hold it all.
     // shortcut: only on the switch and without the expert cache (a model that streams its experts needs the cache's run between the pieces); the planner's times pick it next
     const char * by_pass = llama_moe_get_opt("split-by-pass");
-    if (n_expert > 0 && by_pass && atoi(by_pass) != 0 && !params.fork_off && common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, false, false)) {
+    if (n_expert > 0 && by_pass && atoi(by_pass) != 0 && !params.fork_off && common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, false, false, false)) {
         if (!llama_moe_get_opt("pool-first")) { llama_moe_set_opt("pool-first", "1"); }
         return;
     }
@@ -3177,12 +3183,12 @@ static void common_moe_cache_auto_impl(common_params & params) {
         common_gpu_free(vf, vm, ng, params.devices);
         const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
         const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
+        const bool pool = dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding);
         // the joint device of -sm tensor keeps its own buffers: no pool under it (given by hand, or picked here)
-        const bool cut = params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out);
+        const bool cut = params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out, pool);
         // under matrix split the cards' pools are made before the joint device, which then takes its weights, KV, graphs and merge buffers from them (llama_pool_open_fork)
         if (cut && !params.fork_off && !llama_moe_get_opt("pool-first")) { llama_moe_set_opt("pool-first", "1"); }
-        if (cut ||
-            !dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding)) {
+        if (cut || !pool) {
             COM_DBG("%s\n", "not a MoE model, no expert cache");
             return;
         }
