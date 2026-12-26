@@ -537,7 +537,10 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
         else if (ok)         { ggml_backend_buffer_clear(ps.buf[j].get(), 0); }
     }
     llama_pool_who_fork(0, "a graph");
-    if (!ok) { ps = parts(); }
+    if (!ok) {
+        LLAMA_LOG_WARN("matrix split: %s\n", kind == 2 && ps.halves.empty() ? "no layer has a twin on every other card" : "a card did not give the memory beside the whole layers");
+        ps = parts();
+    }
     return ok;
 }
 
@@ -674,7 +677,7 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     }
     const tensor_list st = state_tensors(c.memory);
     if (lie(st) != ON_CARDS) { return refuse(s, "states of recurrent layers lie in RAM"); }
-    if (!s.land || !make_parts(s, c, ts, s.w, 2) || !make_parts(s, c, st, s.fixed, 1)) { return refuse(s, "no layer has a twin on every other card, or a card did not give the memory beside the whole layers"); }
+    if (!s.land || !make_parts(s, c, ts, s.w, 2) || !make_parts(s, c, st, s.fixed, 1)) { return refuse(s, "no parts of the weights"); }
     s.cards.assign(c.backends.begin(), c.backends.begin() + s.n);
     s.host = c.backends.back();
     s.in.clear();

@@ -209,6 +209,7 @@ static void usage(char ** argv) {
     LOG("  --rot-blocks             The same over a prompt of several query blocks\n");
     LOG("  --window-blocks          Sliding-window layers: a long pass in blocks of queries against short passes\n");
     LOG("  --token-ranges           Two GPUs: a prompt pass split by tokens over the cards against short passes\n");
+    LOG("  --matrix-parts           Two GPUs: an answer on the parts of every matrix against whole layers\n");
     LOG("  --rot-draft              The same over decode steps with rejected drafts\n");
     LOG("  -h, --help               Show this help message\n\n");
     LOG("Examples:\n");
@@ -1178,15 +1179,18 @@ static bool arch_encodes(const llm_arch arch) {
     return arch == LLM_ARCH_T5 || arch == LLM_ARCH_COHERE_ASR_V2 || arch == LLM_ARCH_DREAM || arch == LLM_ARCH_LLADA || arch == LLM_ARCH_LLADA_MOE || arch == LLM_ARCH_RND1;
 }
 
+// some (fork): logits for the second half and two of three rows before it, never the first. With every row wanted the output rows are the numbers 0 to n - 1, and rows taken
+// twice, or from the wrong place, look right: a perplexity of 18 million passed this test (2026-12-26)
 static std::vector<float> get_logits(
-        llama_model * model, llama_context * lctx, const std::vector<llama_token> & tokens, bool encode = false) {
+        llama_model * model, llama_context * lctx, const std::vector<llama_token> & tokens, bool encode = false, bool some = false) {
+    const auto wants = [&](uint32_t i) { return !some || i % 3 != 0 || i >= tokens.size() / 2; };
     const uint32_t n_vocab  = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const uint32_t n_ctx    = llama_n_ctx(lctx);
     const uint32_t n_tokens = tokens.size();
     common_batch batch(lctx);
     GGML_ASSERT(n_tokens <= n_ctx);
     for (uint32_t pos = 0; pos < n_tokens; pos++) {
-        batch.add(tokens[pos], pos, 0, true);
+        batch.add(tokens[pos], pos, 0, wants(pos));
     }
     if (encode) {
         if (llama_process(lctx, LLAMA_PROCESS_TYPE_ENCODE, batch.get())) {
@@ -1200,6 +1204,7 @@ static std::vector<float> get_logits(
     std::vector<float> ret;
     ret.reserve(n_tokens*n_vocab);
     for (uint32_t i = 0; i < n_tokens; i++) {
+        if (!wants(i)) { continue; }
         const float * logits_ith = llama_get_logits_ith(lctx, i);
         for (uint32_t j = 0; j < n_vocab; j++) {
             ret.push_back(logits_ith[j]);
@@ -2404,7 +2409,7 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
                 llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
                 if (!lctx) { made = false; break; }
                 llama_kv_block_last_fork(&read, &of);   // forget the context's reserve, whose blocks read all cells
-                l[k] = get_logits(model.get(), lctx.get(), tokens);
+                l[k] = get_logits(model.get(), lctx.get(), tokens, false, true);
                 llama_kv_block_last_fork(&read, &of);
             }
         } catch (const std::exception &) {
@@ -2485,7 +2490,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
                     if (!lctx) { made = false; break; }
                     ggml_xstage_stats_fork(xs, 1);
                     llama_kv_block_last_fork(&read, &of);
-                    l[k] = get_logits(model.get(), lctx.get(), tokens);
+                    l[k] = get_logits(model.get(), lctx.get(), tokens, false, true);
                     ggml_xstage_stats_fork(xs, 1);
                     llama_kv_block_last_fork(&read, &of);
                     n[k] = llama_ds_graphs_fork() - n0;
@@ -2508,6 +2513,80 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
     }
     llama_log_set(ud.cb, ud.ud);
     fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    return n_fail == 0 ? 0 : 1;
+}
+
+// fork: an answer on the parts of every matrix, all cards at once (--moe split-by-pass, llama-matrix-split-fork.h), against whole layers: a prompt of 40 tokens, then 24 tokens
+// one by one. Every architecture, dense and with experts. The expert cache's slot table was taken for the same on every card and led the cut into the experts' chain:
+// "ggml op not implemented: MOE_BELL" with Qwen3.6 35B and Qwen4 35B, on two cards only (2026-12-26). An architecture the split leaves whole is listed, not failed.
+// Two GPUs or it tests nothing
+bool matrix_split_on_fork(const void * key);   // llama-matrix-split-fork.cpp
+static int test_matrix_parts(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    std::vector<ggml_backend_dev_t> gpus;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU && gpus.size() < 2) { gpus.push_back(ggml_backend_dev_get(i)); }
+    }
+    if (gpus.size() < 2) {
+        fprintf(stderr, "%s: %zu GPUs, two are needed: nothing tested\n", __func__, gpus.size());
+        return 0;
+    }
+    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; };
+    user_data_t ud { nullptr, nullptr, verbosity };
+    llama_log_get(&ud.cb, &ud.ud);
+    llama_log_set([](ggml_log_level level, const char * text, void * p) {
+        user_data_t * u = (user_data_t *) p;
+        if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
+    }, &ud);
+    const uint32_t n_prompt = 40, n_answer = 24;
+    const std::vector<llama_token> tokens = get_tokens(n_prompt + n_answer, 128, seed);
+    int n_fail = 0, n_ok = 0;
+    std::string whole;
+    for (const llm_arch & arch : llama_arch_all()) {
+        if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        for (const bool moe : { false, true }) {
+            if (moe ? !moe_implemented(arch) : moe_mandatory(arch)) { continue; }
+            // named before it runs: an op a card does not have aborts
+            fprintf(stderr, "%s: %-16s %-5s ", __func__, llama_arch_name(arch), moe ? "MoE" : "dense");
+            std::vector<float> l[2];   // whole layers, the matrices' parts
+            bool made = true, parts = false;
+            try {
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe, 8);   // a layer swaps its halves with one of its kind on the other card
+                llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
+                const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+                for (int k = 0; k < 2 && made; ++k) {
+                    llama_moe_set_opt("split-by-pass", k == 0 ? "0" : "1");
+                    llama_context_params cp = llama_context_default_params();
+                    cp.n_ctx = 256; cp.n_batch = 64; cp.n_ubatch = 64; cp.n_threads = 4; cp.n_threads_batch = 4;
+                    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+                    llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                    if (!lctx) { made = false; break; }
+                    common_batch batch(lctx.get());
+                    for (uint32_t i = 0; i < n_prompt; ++i) { batch.add(tokens[i], i, 0, i + 1 == n_prompt); }
+                    for (uint32_t i = n_prompt; ; ++i) {
+                        if (llama_process(lctx.get(), LLAMA_PROCESS_TYPE_DECODE, batch.get()) != 0) { made = false; break; }
+                        const float * row = llama_get_logits_ith(lctx.get(), -1);
+                        l[k].insert(l[k].end(), row, row + n_vocab);
+                        parts = parts || (k == 1 && matrix_split_on_fork(lctx.get()));
+                        if (i == n_prompt + n_answer) { break; }
+                        batch.clear();
+                        batch.add(tokens[i], i, 0, true);
+                    }
+                }
+            } catch (const std::exception &) {
+                made = false;
+            }
+            llama_moe_set_opt("split-by-pass", "0");
+            if (!made && l[0].empty()) { fprintf(stderr, "no context on whole layers either, not tested\n"); continue; }
+            const double e = made ? nmse(l[0], l[1]) : NAN;
+            const bool ok = std::isfinite(e) && e <= 1e-4;
+            (ok ? n_ok : n_fail)++;
+            if (ok && !parts) { whole += std::string(" ") + llama_arch_name(arch) + (moe ? "(MoE)" : ""); }
+            fprintf(stderr, "nmse %.2e, %s  %s\n", e, parts ? "on the parts" : "whole layers", ok ? "ok" : made ? "FAIL" : "FAIL: a call failed");
+        }
+    }
+    llama_log_set(ud.cb, ud.ud);
+    fprintf(stderr, "%s: %d ok, %d failed; left whole:%s\n", __func__, n_ok, n_fail, whole.empty() ? " none" : whole.c_str());
     return n_fail == 0 ? 0 : 1;
 }
 
@@ -2713,6 +2792,7 @@ int main(int argc, char ** argv) {
     bool kv_shift = false;
     bool graph_size = false;
     bool window_blocks = false;   // fork: a long pass in blocks of queries vs short passes (test_window_blocks)
+    bool matrix_parts  = false;   // fork: an answer on every matrix's parts over two cards vs whole layers (test_matrix_parts)
     bool token_ranges  = false;   // fork: a pass split by tokens over two cards vs short passes (test_token_ranges)
     bool quant_k    = false;   // fork: quantized K cache vs f32 K (test_quant_k)
     quant_k_mode qk_mode = QK_PROMPT;
@@ -2799,6 +2879,8 @@ int main(int argc, char ** argv) {
             graph_size = true;
         } else if (strcmp(argv[i], "--window-blocks") == 0) {
             window_blocks = true;
+        } else if (strcmp(argv[i], "--matrix-parts") == 0) {
+            matrix_parts = true;
         } else if (strcmp(argv[i], "--token-ranges") == 0) {
             token_ranges = true;
         } else if (strcmp(argv[i], "--quant-k") == 0) {
@@ -2829,6 +2911,9 @@ int main(int argc, char ** argv) {
         }
         if (graph_size) {
             return test_graph_size(arch_filter, seed, stdev, verbosity);
+        }
+        if (matrix_parts) {
+            return test_matrix_parts(arch_filter, seed, stdev, verbosity);
         }
         if (token_ranges) {
             return test_token_ranges(arch_filter, seed, stdev, verbosity);
