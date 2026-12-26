@@ -4983,6 +4983,10 @@ private:
                 return;
             }
 
+            {   // fork: the token debugger (POST /moe/debug): an answer waits here on a breakpoint, before its next token's call is put together
+                void llama_tokdbg_stop_fork(int64_t pos);   // src/llama-moestate-fork.cpp (no header edit)
+                llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next());
+            }
             generating.push_back(&slot);
 
             if (spec) {
@@ -5785,9 +5789,12 @@ private:
                             batch_cap = std::min<size_t>(n_batch, batch.size() + (size_t) size);
                         }
                     }
-                    {   // fork: the token debugger (POST /moe/debug): the call ends on the breakpoint, so the next call starts on it and waits there. Without the cut a
-                        // prompt call of thousands of tokens would run through the breakpoint
-                        int64_t llama_tokdbg_cap_fork(int64_t pos);   // src/llama-moestate-fork.cpp (no header edit)
+                    {   // fork: the token debugger (POST /moe/debug): a prompt waits here on a breakpoint, before its next call is put together; that call then ends
+                        // on the next breakpoint (set during the wait), so the call after it starts there. Without the cut a prompt call of thousands of tokens
+                        // would run through the breakpoint
+                        void    llama_tokdbg_stop_fork(int64_t pos);   // src/llama-moestate-fork.cpp (no header edit)
+                        int64_t llama_tokdbg_cap_fork(int64_t pos);
+                        llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next());
                         const int64_t dbg_cap = llama_tokdbg_cap_fork((int64_t) slot.prompt.tokens.pos_next());
                         if (dbg_cap > 0) { batch_cap = std::min<size_t>(batch_cap, batch.size() + (size_t) dbg_cap); }
                     }

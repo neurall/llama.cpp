@@ -538,8 +538,8 @@ int llama_moe_live_json(char * buf, int cap) {
 
 // ---- token debugger ----------------------------------------------------------------------------------------------------------------------------
 // --moe token-debug=N (a test server; user 2026-12-26: "set breakpoint at token pos 10, server waits for instructions, you change params, call continue and
-// set the next breakpoint, server runs and reports"): the main context's decode call that starts at or after position N stops before anything of it is read
-// or run, and waits. GET /moe/debug shows where it stands and what the calls since the last stop took; POST /moe/debug sets options, the next breakpoint
+// set the next breakpoint, server runs and reports"): the server waits before it puts together the call that starts at or after position N.
+// GET /moe/debug shows where it stands and what the calls since the last stop took; POST /moe/debug sets options, the next breakpoint
 // and lets it go on. One load then answers many questions: change a switch at a place of the prompt or the answer, run 100 tokens, read the token time,
 // change it back. N = -1: on, no first breakpoint. The rules are in llama-tokdbg-fork.h (tests/test-tokdbg-fork.cpp).
 // While a call waits the log gets a line every 5 s: run.py takes a silent log with idle cards for a dead server (its post()).
@@ -547,6 +547,7 @@ namespace {
 struct tokdbg_t {
     std::mutex mtx; std::condition_variable cv;
     int64_t at = -1;                 // the breakpoint (-1: none)
+    int64_t at_start = -1;           // the start option's breakpoint: it becomes the breakpoint when the first request begins (llama_tokdbg_cap_fork)
     bool    paused = false;
     int64_t pos = -1;                // where the waiting call stands, else the end of the last call
     int64_t stops = 0, wait_s = 1800;   // 30 minutes without a go-on: the call goes on by itself (a harness that died must not hold the cards for ever)
@@ -562,10 +563,10 @@ bool tokdbg_on() {
     std::call_once(once, [] {
         const char * e = llama_moe_get_opt("token-debug");
         if (!e || !*e || strcmp(e, "off") == 0) { return; }
-        g_tdb.at = atoll(e);
+        g_tdb.at_start = atoll(e);
         g_tdb_on.store(true);
         LLAMA_LOG_WARN("token debugger on (--moe token-debug=%s): %s. GET /moe/debug shows the state; POST /moe/debug {\"set\":\"key=value,..\", \"break_at\":N or \"break_in\":N, \"continue\":true}\n",
-                       e, g_tdb.at >= 0 ? "the first call at or after that position waits" : "no breakpoint yet");
+                       e, g_tdb.at_start >= 0 ? "the first request's call at or after that position waits" : "no breakpoint yet");
     });
     return g_tdb_on.load(std::memory_order_relaxed);
 }
@@ -581,43 +582,51 @@ std::string tokdbg_quote(const std::string & v) {
 }
 }
 
-// the server's prompt loop: the most tokens of the call that starts at pos, so that a call starts on the breakpoint (0: no limit)
+// the server's prompt loop, after llama_tokdbg_stop_fork: the most tokens of the call that starts at pos, so that a call starts on the breakpoint (0: no limit)
 int64_t llama_tokdbg_cap_fork(int64_t pos) {
     if (!tokdbg_on()) { return 0; }
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
     return tdb_cap(g_tdb.at, pos);
 }
 
-// the entry of the main context's outermost decode call, before anything of it is read or run: it waits here on a breakpoint
-void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens) {
+// The server calls this before it puts together the call that starts at pos (a prompt's next call, an answer's next token): it waits here on a breakpoint.
+// Before the call is put together, because a prompt call is cut at the NEXT breakpoint (llama_tokdbg_cap_fork), which is set during this wait.
+// The start option's breakpoint is set with the first request: the server's warm-up calls and the start's timing passes run before the server answers any
+// request (/moe/debug gives 503 "Loading model" until then), so a call stopped among them could not be let go on.
+void llama_tokdbg_stop_fork(int64_t pos) {
     if (!tokdbg_on()) { return; }
     std::unique_lock<std::mutex> lk(g_tdb.mtx);
-    int64_t now = ggml_time_us();
-    if (tdb_stops(g_tdb.at, pos)) {
-        g_tdb.seg = tdb_figures(g_tdb.calls, now, pos);
-        g_tdb.seg_calls.swap(g_tdb.calls);
-        g_tdb.calls.clear();
-        g_tdb.seg_reads.clear();
-        for (const auto & kv : g_tdb.set) { g_tdb.seg_reads[kv.first] = tokdbg_reads(kv.first) - g_tdb.reads0[kv.first]; }
-        g_tdb.at = -1; g_tdb.paused = true; g_tdb.pos = pos; g_tdb.stops++;
-        const tdb_seg & s = g_tdb.seg;
-        LLAMA_LOG_WARN("TOKDBG stop %lld at position %lld: since the last stop positions %lld..%lld, %lld tokens in %lld calls, %.3f ms a token (median call %.3f ms; %.3f ms until the result, %.3f ms on the host)\n",
-                       (long long) g_tdb.stops, (long long) pos, (long long) s.pos0, (long long) s.pos1, (long long) s.tokens, (long long) s.calls, s.ms_tok, s.med_ms_call, s.in_ms_tok, s.host_ms_tok);
-        while (g_tdb.paused) {
-            if (g_tdb.cv.wait_for(lk, std::chrono::seconds(5), [] { return !g_tdb.paused; })) { break; }
-            const int64_t waited = (ggml_time_us() - now) / 1000000;
-            if (waited >= g_tdb.wait_s) {
-                LLAMA_LOG_WARN("TOKDBG no go-on in %lld s: the call goes on, no breakpoint is set\n", (long long) waited);
-                g_tdb.paused = false;
-                break;
-            }
-            LLAMA_LOG_WARN("TOKDBG waiting at position %lld for POST /moe/debug (%lld s)\n", (long long) pos, (long long) waited);
+    if (g_tdb.at_start >= 0) { g_tdb.at = g_tdb.at_start; g_tdb.at_start = -1; g_tdb.calls.clear(); }   // the calls before the first request are no segment
+    if (!tdb_stops(g_tdb.at, pos)) { return; }
+    const int64_t now = ggml_time_us();
+    g_tdb.seg = tdb_figures(g_tdb.calls, now, pos);
+    g_tdb.seg_calls.swap(g_tdb.calls);
+    g_tdb.calls.clear();
+    g_tdb.seg_reads.clear();
+    for (const auto & kv : g_tdb.set) { g_tdb.seg_reads[kv.first] = tokdbg_reads(kv.first) - g_tdb.reads0[kv.first]; }
+    g_tdb.at = -1; g_tdb.paused = true; g_tdb.pos = pos; g_tdb.stops++;
+    const tdb_seg & s = g_tdb.seg;
+    LLAMA_LOG_WARN("TOKDBG stop %lld at position %lld: since the last stop positions %lld..%lld, %lld tokens in %lld calls, %.3f ms a token (median call %.3f ms; %.3f ms until the result, %.3f ms on the host)\n",
+                   (long long) g_tdb.stops, (long long) pos, (long long) s.pos0, (long long) s.pos1, (long long) s.tokens, (long long) s.calls, s.ms_tok, s.med_ms_call, s.in_ms_tok, s.host_ms_tok);
+    while (g_tdb.paused) {
+        if (g_tdb.cv.wait_for(lk, std::chrono::seconds(5), [] { return !g_tdb.paused; })) { break; }
+        const int64_t waited = (ggml_time_us() - now) / 1000000;
+        if (waited >= g_tdb.wait_s) {
+            LLAMA_LOG_WARN("TOKDBG no go-on in %lld s: the call goes on, no breakpoint is set\n", (long long) waited);
+            g_tdb.paused = false;
+            break;
         }
-        for (const auto & kv : g_tdb.set) { g_tdb.reads0[kv.first] = tokdbg_reads(kv.first); }   // the new segment's reads count from here
-        now = ggml_time_us();   // the wait is no part of the next segment
+        LLAMA_LOG_WARN("TOKDBG waiting at position %lld for POST /moe/debug (%lld s)\n", (long long) pos, (long long) waited);
     }
+    for (const auto & kv : g_tdb.set) { g_tdb.reads0[kv.first] = tokdbg_reads(kv.first); }   // the new segment's reads count from here
+}
+
+// the entry of the main context's outermost decode call: its position, tokens and time, for the segment's figures (the wait before it is no part of them)
+void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens) {
+    if (!tokdbg_on()) { return; }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
     if (g_tdb.calls.size() >= (1u << 17)) { g_tdb.calls.erase(g_tdb.calls.begin(), g_tdb.calls.begin() + (1u << 16)); }   // a run without stops keeps its newest calls only
-    g_tdb.calls.push_back({ pos, n_tokens, now, 0 });
+    g_tdb.calls.push_back({ pos, n_tokens, ggml_time_us(), 0 });
     g_tdb.pos = pos + n_tokens;
 }
 

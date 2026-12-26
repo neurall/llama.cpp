@@ -7887,8 +7887,8 @@ static bool pass_bias_on(int & bias) { const char * e = llama_moe_get_opt("pass-
 static thread_local int g_tokdbg_depth = 0;   // decode calls itself for the stretches of a pass plan: the token debugger sees the outermost call only
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
-    {   // fork: the token debugger (--moe token-debug, POST /moe/debug; src/llama-moestate-fork.cpp): the main context's outermost call waits here on a breakpoint,
-        // before anything of the call is read or run, so an option changed during the wait holds for the whole call. A draft's context does not stop
+    {   // fork: the token debugger (--moe token-debug, POST /moe/debug; src/llama-moestate-fork.cpp): the main context's outermost call is noted with its position
+        // and time, for the figures of the stretch between two stops (the server waits before it puts a call together). A draft's context is not noted
         void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens);   // src/llama-moestate-fork.cpp (no header edit)
         if (g_tokdbg_depth == 0 && !(cparams.ctx_other != nullptr && !cparams.moe_cache) && !batch_inp.tokens.empty()) {
             llama_tokdbg_call_fork(memory ? (int64_t) std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1 : 0, (int32_t) batch_inp.tokens.size());
