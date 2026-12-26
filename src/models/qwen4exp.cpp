@@ -895,8 +895,9 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     bool ds_done = false;
     {
         auto * ia = inp->get_attn();
-        // the block-sparse branch below does not rotate, build_layer_attn does: a rotated KV with block-sparse layers runs on one card
-        const bool ds_rot_qsa = inp_kpool != nullptr && std::any_of(ia->self_k_rot.begin(), ia->self_k_rot.end(), [](ggml_tensor * t) { return t != nullptr; });
+        // --moe rot-ranges=0: a rotated KV (a quantized cache) with block-sparse layers runs on one card, as before the branch below rotated (2026-12-26)
+        static const bool rot_ranges = [] { const char * o = llama_moe_get_opt("rot-ranges"); return !o || atoi(o) != 0; }();
+        const bool ds_rot_qsa = !rot_ranges && inp_kpool != nullptr && std::any_of(ia->self_k_rot.begin(), ia->self_k_rot.end(), [](ggml_tensor * t) { return t != nullptr; });
         bool ds_ok = !lm_win && cparams.flash_attn && !ds_rot_qsa &&
                      std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         // the replay layout (rollback for a draft, cparams.rs_replay) runs in ranges only for a pass that commits all its tokens: one sequence, more tokens
@@ -1214,6 +1215,9 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                             ggml_tensor * qi = ggml_reshape_3d(ctx0, build_lora_mm(L[r].index_q_proj, cr[r]), idx_dim, n_idx_h, nr);
                             qi    = build_norm(qi, L[r].index_q_norm, nullptr, LLM_NORM_RMS, il);
                             iq[r] = build_rope(qi, pos_r[r], il);
+                            // a quantized cache stores its rows rotated (build_attn_qsa on one card; ds_attn_cache rotates for the other layers)
+                            if (ia->self_k_rot[il]) { q[r] = llama_mul_mat_hadamard(ctx0, q[r], ia->self_k_rot[il]); k[r] = llama_mul_mat_hadamard(ctx0, k[r], ia->self_k_rot[il]); }
+                            if (ia->self_v_rot[il]) { v[r] = llama_mul_mat_hadamard(ctx0, v[r], ia->self_v_rot[il]); }
                         }
                         ds_pin(ds_r[r].b);
                         if (packed) {
@@ -1287,6 +1291,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                             sel = ggml_add(ctx0, ggml_view_2d(ctx0, sel, n_kv, nr, sel->nb[2], 0), kq_mask2d[r]);
                             ggml_tensor * mask = ggml_reshape_4d(ctx0, sel, n_kv, nr, 1, 1);   // the selection mask carries the causal mask
                             att[r] = build_attn_mha(q[r], mctx_attn->get_k(ctx0, il), mctx_attn->get_v(ctx0, il), mask, nullptr, nullptr, nullptr, nullptr, nullptr, n_sel, kq_scale, il);
+                            if (ia->self_v_rot[il]) { att[r] = llama_mul_mat_hadamard(ctx0, att[r], ia->self_v_rot[il]); }   // its own inverse
                             ds_pin(ds_r[r].b);
                         }
                     }
