@@ -259,19 +259,21 @@ static inline std::vector<double> dsb_shares_after_pass(const std::vector<double
     return s;
 }
 // The search for the cards' ratio before the first request (user 2026-12-26: found live in a few token passes, nothing stored): each pass gives the next cut and the length doubles, until a
-// cut moves no less than the one before: from there on it is noise. The last pass's times stand
+// cut moves no less than the one before: from there on it is noise. That length runs once more and its times stand: the first run of a length builds its graph and reads a card up to 6% slower
 struct dsb_ratio_search {
     int64_t T = 0, T_max = 0;
     int     passes = 0;
     double  moved = -1.0;
+    bool    last = false;
     // the pass of T tokens ran with the shares s and asks for next. false: the search is done
     bool step(const std::vector<double> & s, const std::vector<double> & next) {
         ++passes;
+        if (last) { return false; }
         double d = 0.0;
         for (size_t i = 0; i < s.size() && i < next.size(); ++i) { d = std::max(d, std::fabs(next[i] - s[i])); }
         const bool noise = moved >= 0.0 && d >= moved;
         moved = d;
-        if (noise || T * 2 > T_max) { return false; }
+        if (noise || T * 2 > T_max) { last = true; return true; }
         T *= 2;
         return true;
     }
