@@ -1,6 +1,7 @@
 // Unit test of the RAM pool in the answer (ggml/src/ggml-rampool-fork.cpp). No GPU, no model: a file of L layers x 3 tensors x S slices and a pool of about half of them.
-// A read ahead of the next layer's predicted picks that the admission declines takes a waiting block (one that came in on probation and nobody asked again), never a
-// resident's. With the rule of 2026-12-05 (--moe rp-ahead-wait=0) it got no block: Kimi K3.1, 2026-12-26, 253336 of 297098 slices refused, their layers waited for the drive.
+// 1. A read ahead of the next layer's predicted picks that the admission declines takes a waiting block (one that came in on probation and nobody asked again), never a
+//    resident's. With the rule of 2026-12-05 (--moe rp-ahead-wait=0) it got no block: Kimi K3.1, 2026-12-26, 253336 of 297098 slices refused, their layers waited for the drive.
+// 2. A demand without the wait (ggml_rampool_need_start_fork): the elements in RAM come back at once, the others as they land, every byte right.
 #include "../ggml/src/ggml-rampool-fork.h"
 
 #include <cmath>
@@ -14,6 +15,8 @@
 #include <unistd.h>
 
 extern "C" int  ggml_rampool_ahead_fork(const void * const * keys, int nk, const int32_t * ids, int n, bool upto);   // declared where used, as in llama-moecache-fork.cpp
+extern "C" int  ggml_rampool_need_start_fork(const void * const * keys, int nk, const int32_t * ids, int n);
+extern "C" int  ggml_rampool_need_next_fork(const void * const * keys, int nk, int32_t * ids, int n);
 extern "C" void ggml_rampool_ahead_wait_fork(bool on);
 extern "C" int  ggml_rampool_state_fork(const void * key, int64_t e);
 extern "C" void ggml_rampool_phase_fork(bool decode);
@@ -64,6 +67,29 @@ static void ahead(bool rule) {
     for (int i = 0; i < 3; ++i) { ggml_rampool_graph_fork(); }
 }
 
+static void landing() {
+    const void * k[K];
+    keys_of(3, k);
+    std::vector<int32_t> ids;
+    int n_in = 0, n_out = 0;
+    for (int e = S - 1; e >= 0; --e) { const bool in = in_ram(3, e); if (in ? n_in < 3 : n_out < 5) { (in ? n_in : n_out)++; ids.push_back(e); } }
+    CHECK(n_in == 3 && n_out == 5);
+    std::vector<int32_t> was_in;
+    for (int32_t e : ids) { if (in_ram(3, e)) { was_in.push_back(e); } }
+    CHECK(ggml_rampool_need_start_fork(k, K, ids.data(), (int) ids.size()) == 5 * K);
+    std::vector<int32_t> got;
+    int rounds = 0;
+    while (!ids.empty()) {
+        const int m = ggml_rampool_need_next_fork(k, K, ids.data(), (int) ids.size());
+        CHECK(m >= 1 && m <= (int) ids.size());
+        if (rounds++ == 0) { CHECK(m >= 3); for (int32_t e : was_in) { bool f = false; for (int i = 0; i < m; ++i) { f = f || ids[i] == e; } CHECK(f); } }   // the ones in RAM do not wait
+        for (int i = 0; i < m; ++i) { CHECK(right(3, ids[i])); got.push_back(ids[i]); }
+        ids.erase(ids.begin(), ids.begin() + m);
+    }
+    CHECK(got.size() == 8);
+    printf("demand without the wait: 3 experts in RAM, 5 on the drive: %d rounds\n", rounds);
+}
+
 int main() {
     char path[4096];
     snprintf(path, sizeof path, "%s/rampool-answer-XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
@@ -80,6 +106,7 @@ int main() {
     printf("in RAM by layer: %d %d %d %d of %d\n", residents(0), residents(1), residents(2), residents(3), S);
     ahead(false);
     ahead(true);
+    landing();
     ggml_rampool_close_fork();
     close(fd); unlink(path);
     printf(g_fail ? "%d checks FAILED\n" : "all checks passed\n", g_fail);

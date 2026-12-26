@@ -1292,7 +1292,7 @@ void ggml_rampool_graph_fork(void) {
     }
 }
 
-static void rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force, bool cpu = true);
+static int rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force, bool cpu = true, bool wait = true);
 void ggml_rampool_need_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, false); }
 // The stream's misses are uploads: one the admission declines takes no RAM block (the caller reads it from the drive straight to the card). As a CPU demand it took a
 // resident's block, and a pass that uses every expert once read that resident again later (Kimi K3.1 4k edit, 2026-12-22: 130 GB read on top of the 305 it needs)
@@ -1301,13 +1301,42 @@ GGML_API void ggml_rampool_need_up_fork(const void * const * keys, int nk, const
 // the tail call's missed experts found no VRAM block, the CPU computed them, and 22 of 123 GiB of experts were out of the pool with eviction off, so
 // ggml_vec_dot_iq1_m read blk.3's down tensor through the mapping). The block comes from the sampled coldest of the class.
 void ggml_rampool_demand_fork(const void * const * keys, int nk, const int32_t * ids, int n) { rp_need(keys, nk, ids, n, true); }
-static void rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force, bool cpu) {
+// A CPU demand without the wait: the reads are queued and the caller computes the elements already in RAM meanwhile (bell_serve_landing, llama-bellfetch-fork.h). Returns the
+// slices still being read (0: everything is in, or refused: the kernel's own read as before)
+GGML_FORK_API int ggml_rampool_need_start_fork(const void * const * keys, int nk, const int32_t * ids, int n) { return rp_need(keys, nk, ids, n, false, true, false); }
+// Behind it: waits until one of these elements is no longer being read in any of its tensors; the landed ones move to the front of ids, their number returned
+GGML_FORK_API int ggml_rampool_need_next_fork(const void * const * keys, int nk, int32_t * ids, int n) {
     rp_pool * p = g_rp;
-    if (p == nullptr || n <= 0) { return; }
+    if (p == nullptr || n <= 0) { return n; }
     rp_tensor * ts[8];
     int nt = 0;
     for (int k = 0; k < nk && nt < 8; ++k) { if (rp_tensor * t = rp_find(keys[k])) { ts[nt++] = t; } }
-    if (nt == 0) { return; }
+    std::unique_lock<std::mutex> lk(p->mu);
+    const auto landed = [&]() {
+        return (int) (std::stable_partition(ids, ids + n, [&](int32_t e) {
+            for (int k = 0; k < nt; ++k) { if (e >= 0 && e < ts[k]->n && ts[k]->rec[e].state == RP_READING) { return false; } }
+            return true;
+        }) - ids);
+    };
+    int m = landed();
+    if (m > 0) { return m; }
+    const int64_t t0 = rp_now_us();
+    while (m == 0) {
+        if (g_rp_wait_hook) { lk.unlock(); g_rp_wait_hook(); lk.lock(); if ((m = landed()) > 0) { break; } }   // an element a card puts back: as in rp_need
+        p->done_cv.wait_for(lk, std::chrono::milliseconds(20));
+        m = landed();
+    }
+    const uint64_t w = (uint64_t) (rp_now_us() - t0);
+    p->st_wait_us += w; p->wait_total_us += w;
+    return m;
+}
+static int rp_need(const void * const * keys, int nk, const int32_t * ids, int n, bool force, bool cpu, bool wait) {
+    rp_pool * p = g_rp;
+    if (p == nullptr || n <= 0) { return 0; }
+    rp_tensor * ts[8];
+    int nt = 0;
+    for (int k = 0; k < nk && nt < 8; ++k) { if (rp_tensor * t = rp_find(keys[k])) { ts[nt++] = t; } }
+    if (nt == 0) { return 0; }
     const uint32_t g = p->graph.load(std::memory_order_relaxed);
     int reading = 0, started = 0, hit = 0, refused = 0, bumped = 0;
     std::unique_lock<std::mutex> lk(p->mu);
@@ -1339,7 +1368,7 @@ static void rp_need(const void * const * keys, int nk, const int32_t * ids, int 
     }
     p->st_asked += (uint64_t) n * nt; p->st_hit += (uint64_t) hit; p->st_cold += (uint64_t) started; p->st_refused += (uint64_t) refused;
     if (started + bumped > 0) { if (started + bumped > 1) { p->work_cv.notify_all(); } else { p->work_cv.notify_one(); } }
-    if (reading > 0) {
+    if (reading > 0 && wait) {
         const int64_t t0 = rp_now_us();
         int k = 0, i = 0;
         auto done = [&]() {
@@ -1360,6 +1389,7 @@ static void rp_need(const void * const * keys, int nk, const int32_t * ids, int 
         const uint64_t w = (uint64_t) (rp_now_us() - t0);
         p->st_wait_us += w; p->wait_total_us += w;
     }
+    return reading;
 }
 
 const char * ggml_rampool_get_fork(const void * key, int64_t e) {

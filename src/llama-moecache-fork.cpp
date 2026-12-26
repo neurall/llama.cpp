@@ -12845,6 +12845,7 @@ GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   
 struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0, busy_us = 0, bell_b = 0, bell_ns = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
 static std::atomic<uint64_t> g_bell_wbytes{0}, g_bell_run_ns{0};   // the bell pool's expert weight bytes read and the time its runs took (live RAM bandwidth)
 static dec_snap g_ds;
+static std::atomic<uint64_t> g_bell_ovl_layers{0}, g_bell_ovl_rounds{0}, g_bell_ovl_us{0};   // layers computed while the drive read some of their experts, their rounds, the computing before the last one landed
 static double g_ram_read_gbs = 0.0;   // the RAM read rate, measured at every start (machine benchmark, ram_read_probe_fork)
 static void dec_snap_take(moe_cache * mc, dec_snap & d) {   // the cache lock held (the step)
     d = dec_snap();
@@ -12940,6 +12941,10 @@ static void dec_stats_log(moe_cache * mc) {
     LLAMA_LOG_WARN("moe-cache: decode traffic: over %.0f tokens in %.1f s: reads ahead %llu (used %llu), SSD %.2f GiB on demand (%.2f GB/s), waited %.1f ms (%.1f ms a token), card uploads %.2f GB (%.2f GB/s) + %.2f GB by the scheduler (%.2f GB/s), CPU expert reads %.2f GB (%.2f GB/s of the RAM bus)\n",
             tok, sec, (unsigned long long) (e.ra - s.ra), (unsigned long long) (e.ru - s.ru), (e.cold_b - s.cold_b) / 1073741824.0, (e.cold_b - s.cold_b) / 1e9 / sec,
             (e.wait_us - s.wait_us) / 1e3, (e.wait_us - s.wait_us) / 1e3 / tok, (e.up_b - s.up_b) / 1e9, (e.up_b - s.up_b) / 1e9 / sec, (e.wup_b - s.wup_b) / 1e9, (e.wup_b - s.wup_b) / 1e9 / sec, (e.cpu_b - s.cpu_b) / 1e9, (e.cpu_b - s.cpu_b) / 1e9 / sec);
+    if (const uint64_t nl = g_bell_ovl_layers.exchange(0)) {   // --moe bell-overlap: the CPU's work beside the drive's reads
+        LLAMA_LOG_WARN("moe-cache: decode overlap: %.1f layers a token had experts still on the drive: their CPU work ran in %.2f rounds a layer, %.1f ms a token of it beside the reads\n",
+                (double) nl / tok, (double) g_bell_ovl_rounds.exchange(0) / (double) nl, (double) g_bell_ovl_us.exchange(0) / 1e3 / tok);
+    }
     if (e.bell_ns > s.bell_ns && e.bell_b > s.bell_b) {   // the request's live RAM bandwidth: the bell pool's expert bytes over its run time, against the start's maximum
         const double gb = (double) (e.bell_b - s.bell_b) / 1e9, bs = (double) (e.bell_ns - s.bell_ns) / 1e9;
         LLAMA_LOG_WARN("moe-cache: decode stats: RAM live: CPU experts %.1f GB/s while busy (start maximum %.1f GB/s measured, %.0f%%), busy %.1f%% of decode\n",
@@ -27037,10 +27042,14 @@ static bool bell_opt() {
     return on;
 }
 
-// the missing experts into the RAM pool before the CPU kernel reads them (as llama_moe_cache_jit_fork's need_all, for the picks the card called missing)
-static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * miss, int n_used) {
+// the missing experts into the RAM pool before the CPU kernel reads them (as llama_moe_cache_jit_fork's need_all, for the picks the card called missing).
+// wait false: the reads are started only; true returned while the drive still reads some of them (bell_pool_serve computes the others meanwhile)
+GGML_FORK_API int ggml_rampool_need_start_fork(const void * const * keys, int nk, const int32_t * ids, int n);   // ggml-rampool-fork.cpp
+GGML_FORK_API int ggml_rampool_need_next_fork(const void * const * keys, int nk, int32_t * ids, int n);
+static bool bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * miss, int n_used, bool wait) {
     moe_cache * mc = g_cache;
-    if (!mc || !mc->rp_on) { return; }
+    bool reading = false;
+    if (!mc || !mc->rp_on) { return false; }
     for (const auto & l : mc->layers) {
         if (&l.pub != pub || !l.rp_tab[0]) { continue; }
         std::vector<int32_t> need;
@@ -27049,10 +27058,12 @@ static void bell_need(const llama_moe_cache_layer_fork * pub, const int32_t * mi
         }
         if (!need.empty()) {
             const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(pub->src, pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
-            ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size());
+            if (wait) { ggml_rampool_need_fork(keys, rp_n_keys(keys), need.data(), (int) need.size()); }
+            else      { reading = ggml_rampool_need_start_fork(keys, rp_n_keys(keys), need.data(), (int) need.size()) > 0; }
         }
         break;
     }
+    return reading;
 }
 
 #include "llama-bellpool-fork.h"
@@ -28257,7 +28268,7 @@ void llama_cpu_rows_pick_now_fork(const llama_model * model, ggml_backend_t cpu,
 #include "llama-bellfetch-fork.h"
 static thread_local int64_t t_bell_fetch_us = 0;   // the misses' fetch of this thread's last bell_pool_serve call, for the bell time line
 static std::atomic<int64_t> g_bell_fetch_oom{0};   // fetch threads that ran out of heap (bell_pool_serve); the bell time line reports it
-static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
+static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n, bool reading) {   // reading: the drive still reads some of these experts (bell_need without the wait)
     bellpool * pool = bell_pool();
     if (!pool) { return false; }
     if (c.pool_ok < 0) {
@@ -28292,8 +28303,9 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
     // In groups of at most 256 MiB of such copies, each group computed before the next is read: all of a layer's misses at once took 1.2 GiB of heap on a
     // 51-token prompt (74 misses of 17 MB) and threw bad_alloc on W10's commit (r1z_w10 tetrisc, r1x_w10's tail call)
     const int par = llama_live_opt([]() -> int { const char * e = moe_opt("bell-par"); return e ? atoi(e) : 16; });
-    std::vector<int> todo;
-    for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { todo.push_back(i); } }
+    std::vector<int> all;
+    for (int i = 0; i < n_pick; ++i) { if (miss[i] >= 0) { all.push_back(i); } }
+    const auto run = [&](const std::vector<int> & todo) {   // these picks' rows: all of the layer's, or the ones whose experts are in RAM by now
     const size_t per = (size_t) c.up->src[0]->nb[2] + c.gate->src[0]->nb[2] + c.down->src[0]->nb[2] + 3 * ((size_t) 1 << 16);
     // and at most half the commit left (Windows; the sim on Linux): W10 r1zd_w10 still threw bad_alloc in three fetch threads at a decode start with 256 MiB groups
     size_t cap_b = (size_t) 256 << 20;
@@ -28400,6 +28412,14 @@ static bool bell_pool_serve(bell_chain & c, const int32_t * miss, int n) {
         }
         g0 = g1;
     } while (g0 < todo.size());
+    };
+    if (!reading) { run(all); return true; }
+    const void * keys[llama_moe_cache_layer_fork::MAX_SL]; std::copy(c.pub->src, c.pub->src + llama_moe_cache_layer_fork::MAX_SL, keys);
+    int left = 0;   // experts still read when the round began
+    g_bell_ovl_rounds.fetch_add((uint64_t) bell_serve_landing(all, miss,
+        [&](int32_t * ids, int m) { const int in = ggml_rampool_need_next_fork(keys, rp_n_keys(keys), ids, m); left = m - in; return in; },
+        [&](const std::vector<int> & now) { const int64_t t0 = ggml_time_us(); run(now); if (left > 0) { g_bell_ovl_us.fetch_add((uint64_t) (ggml_time_us() - t0), std::memory_order_relaxed); } }), std::memory_order_relaxed);
+    g_bell_ovl_layers.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
@@ -28541,9 +28561,12 @@ static bool bell_serve(bell_chain & c) {
     GGML_ASSERT(ggml_nbytes(c.x) >= sizeof(float) * (size_t) b->n_tok * (size_t) b->n_embd && "moe-cache: bell: the host chain's input is smaller than the bell's rows");
     GGML_ASSERT(ggml_nbytes(c.out) >= sizeof(float) * (size_t) b->n_embd * (size_t) n_pick && "moe-cache: bell: the host chain's output is smaller than the picks' rows");
     memcpy(c.ids_all->data, b->ids, sizeof(int32_t) * (size_t) n_pick);
+    bool reading = false;
     if (n > 0) {
         memcpy(c.x->data, ggml_bell_x(b), sizeof(float) * (size_t) b->n_tok * (size_t) b->n_embd);
-        bell_need(c.pub, miss, n_pick);   // every miss, the skipped ones too: the cache still learns what the token wanted
+        // --moe bell-overlap=0: the layer's CPU work starts when the last of its experts has come from the drive, as before
+        const bool overlap = llama_live_opt([]() -> bool { const char * e = moe_opt("bell-overlap"); return !e || atoi(e) != 0; });
+        reading = bell_need(c.pub, miss, n_pick, !overlap || c.pool_ok <= 0);   // every miss, the skipped ones too: the cache still learns what the token wanted
     }
     const int n_run = n - bell_tail_skip(b, miss);
     memcpy(c.ids->data, miss, sizeof(int32_t) * (size_t) n_pick);
@@ -28551,7 +28574,7 @@ static bool bell_serve(bell_chain & c) {
     static const bool bt_on = getenv("LLAMA_BELL_TIME") != nullptr;   // dev: where a layer's host time goes
     const int64_t bt0 = bt_on ? ggml_time_us() : 0;
     t_bell_fetch_us = 0;
-    const bool pooled = bell_pool_serve(c, miss, n_run);   // the rows straight into the bell's memory
+    const bool pooled = bell_pool_serve(c, miss, n_run, reading);   // the rows straight into the bell's memory
     if (!pooled && ggml_backend_graph_compute(c.cpu, c.g) != GGML_STATUS_SUCCESS) { GGML_ABORT("moe-cache: bell: the host chain failed"); }
     if (pooled && n_run > 0) { bell_pool_cmp(c, bl, miss); }
     const int64_t bt1 = bt_on ? ggml_time_us() : 0;
