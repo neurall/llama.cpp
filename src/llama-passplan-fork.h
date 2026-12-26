@@ -406,9 +406,15 @@ static inline double ppx_ssd_rate_gbs(double pass_bytes, double passes, double c
 // time(k passes of p tokens) = k x fixed_us + p x back_us_tok + the sum over the passes of p x (us_cell x cells read) over the attention kinds.
 //   fixed_us:    what every pass pays whatever its tokens: the weights that wait in RAM go over the link again. 0: the model is whole on the card
 //   back_us_tok: once a call, per token of its largest pass: the weights that pass's graph pushed off the card come back for the answer
-//   a kind:      the attention layers of one sort, all together. A layer that sees the whole context reads every cell up to the pass's end, the masked ones of the pass
-//                itself too: one pass of n tokens reads n x n cells, two read 0.75 of that, many small ones half. A sliding window's layer reads its window and its
-//                block of queries whatever the cells; a sparse selection reads what is there up to its gate; a recurrent layer reads none (no kind)
+//   a kind:      the attention layers of one sort, all together. A layer that sees the whole context reads every cell before the pass, and of the pass itself all cells
+//                (the masked ones too) or, from `skip` queries on, about half of them: the kernel leaves out the tiles behind each query. Measured on the CUDA cards
+//                (2026-12-26), the share of all cells up to the pass's end that is read:
+//                    queries                  512    1024       2048       4096   8192
+//                    empty context            1.00   0.72-0.75  0.62-0.63  0.56   0.53     (the rule below: 0.750, 0.625, 0.563, 0.531)
+//                    behind 12288 cells       1.00   0.97       ...        ...    0.81     (0.981, 0.813)
+//                So one long pass reads hardly more than many short ones. Until that day every pass was priced at all its cells and prompts were cut into too many
+//                passes. A sliding window's layer reads its window and its block of queries whatever the cells (only cells behind a query are left out, none
+//                before a window); a sparse selection reads what is there up to its gate; a recurrent layer reads none (no kind)
 // Fewer passes save fixed parts, smaller passes save attention: the equal passes with the least sum, none larger than what fits. A token's other compute is the same
 // for every size and left out. Whole calls measured (PC1 RTX 3090, Qwen3.8 27B, 13.7k tokens, 2026-12-24): on a simulated 8 GB card (8 GiB of weights in RAM, 0.34 s
 // a pass) passes of 512 took 20.0 s, of 2016 12.0 s, of 3520 10.9 s; whole on the card passes of 512 took 9.6 s, of 3520 9.4 s. A single pass's time inside a call
@@ -417,9 +423,12 @@ struct ppx_att_kind {
     double us_cell = 0.0;   // us a token per cell read, all layers of the kind together (the load probe's slope of this KV type x the layers); 0: off
     double until   = 0.0;   // the cells from which a token's cost stays flat: 0 never (the layers see the whole context), else the sliding window or the sparse gate
     double block   = 0.0;   // with `until`: a token also reads the queries of its block, at most this many (a window layer attends in blocks); 0: none of them
+    double skip    = 0.0;   // the queries from which the kernel leaves out the masked cells of its own pass (the backend says it: ggml_backend_fork_att_skip_fork); 0: never
 };
 static inline double ppx_att_rows(const ppx_att_kind & a, double pass, double cells_end) {
-    return a.until > 0.0 ? std::min(cells_end, a.until + std::min(pass, a.block)) : cells_end;
+    const auto own = [&](double q) { return a.skip > 0.0 && q >= a.skip ? std::min(q, 0.5 * q + 256.0) : q; };   // of its own pass (or block) a token reads the cells before it
+    const double seen = cells_end - pass + own(pass);
+    return a.until > 0.0 ? std::min(seen, a.until + own(std::min(pass, a.block))) : seen;
 }
 struct ppx_pick { uint32_t pass = 0, k = 0; double us = 0.0, fixed_us = 0.0, back_us = 0.0, att_us = 0.0; };
 // n tokens after cells0 cells in passes of `pass` tokens (the last one the rest): the equation's sum, us
