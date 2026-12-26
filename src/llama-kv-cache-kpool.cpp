@@ -532,8 +532,14 @@ ggml_tensor * llama_kv_cache_kpool_context::kpool_access::scatter_pooled(ggml_te
     return ggml_set_rows(ctx, pooled, values, idxs);
 }
 
+const char * llama_moe_get_opt(const char * key);   // llama-moecache-fork.cpp
+
 ggml_tensor * llama_kv_cache_kpool_context::kpool_access::gather_pooled(ggml_tensor * idxs) const {
-    return ggml_get_rows(ctx, pooled, idxs);
+    ggml_tensor * rows = ggml_get_rows(ctx, pooled, idxs);
+    // fork: the rows come out as f32, and the index's fast kernel takes f16: GLM 5.3's prompts in token ranges ran the vector kernel, 568 and 448 ms of a pass (2026-12-26).
+    // An f16 cache loses nothing. --moe index-keys-f16=0: as they come
+    static const bool f16 = [] { const char * e = llama_moe_get_opt("index-keys-f16"); return !e || atoi(e) != 0; }();
+    return f16 && pooled->type != GGML_TYPE_F32 && pooled->type != GGML_TYPE_BF16 ? ggml_cast(ctx, rows, GGML_TYPE_F16) : rows;
 }
 
 ggml_tensor * llama_kv_cache_kpool_context::kpool_access::index_pooled(ggml_tensor * q, ggml_tensor * weights, ggml_tensor * mask, ggml_tensor * idxs,
