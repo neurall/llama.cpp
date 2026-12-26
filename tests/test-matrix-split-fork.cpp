@@ -130,7 +130,17 @@ weights copy_weights(const weights & w, ggml_backend_t card) {
 }
 
 // big: the graph's first node is larger than 4 MiB, as those of a long pass
-graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = false, bool experts = false) {
+// a bell's memory, mapped for the card that runs it (as llama-moecache-fork.cpp takes it): a card refuses a bell it does not know
+void * bell_of(ggml_backend_t card, size_t size) {
+    static std::map<ggml_backend_dev_t, void *> of;
+    const ggml_backend_dev_t dev = ggml_backend_get_device(card);
+    if (void * p = of[dev]) { return p; }
+    const auto alloc = (void * (*)(ggml_backend_dev_t, size_t)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_bell_alloc");
+    return of[dev] = alloc ? alloc(dev, size) : calloc(1, size);
+}
+
+// bell_card: the card that has the experts of the odd layer
+graph make_graph(const weights & w, ggml_backend_t bell_card, int n_out = -1, int n_deep = 0, bool big = false, bool experts = false) {
     graph g;
     ggml_init_params ip = { (512 + n_deep) * ggml_tensor_overhead() + ggml_graph_overhead_custom(2048 + n_deep, false), nullptr, true };
     g.ctx.reset(ggml_init(ip));
@@ -191,8 +201,8 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = f
             if (l % 2 == 0) {
                 slots = ggml_get_rows(c, W("exp_slots" + s), flat);
             } else {   // as an answer of the expert cache reads them (Qwen3.6 35B aborted at this op, 2026-12-26)
-                static std::vector<char> bell(ggml_bell_size_t(N_EXP_USED, N_EMBD, N_TOK));
-                slots = ggml_moe_bell(c, flat, W("exp_slots" + s), xn, ggml_bell_init_t(bell.data(), N_EXP_USED, N_EMBD, N_TOK));
+                void * bell = bell_of(bell_card, ggml_bell_size_t(N_EXP_USED, N_EMBD, N_TOK));
+                slots = ggml_moe_bell(c, flat, W("exp_slots" + s), xn, ggml_bell_init_t(bell, N_EXP_USED, N_EMBD, N_TOK));
                 slots->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] = 1;
             }
             slots = ggml_reshape_2d(c, slots, N_EXP_USED, N_TOK);
@@ -361,7 +371,7 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     make_parts(o, w, cards);
 
     const weights w0 = copy_weights(w, cards[0]);
-    graph whole = make_graph(w0, n_out, n_deep, big, experts), cut = make_graph(w, n_out, n_deep, big, experts);
+    graph whole = make_graph(w0, cards[0], n_out, n_deep, big, experts), cut = make_graph(w, cards.back(), n_out, n_deep, big, experts);
     ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
     if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
 
