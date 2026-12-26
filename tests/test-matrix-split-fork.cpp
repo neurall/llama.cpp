@@ -8,6 +8,8 @@
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
 #include "../ggml/src/ggml-matrix-split-fork.h"
+#include "../ggml/src/ggml-bell-fork.h"
+#include "../ggml/src/ggml-op-slots-fork.h"
 #include "../src/llama-halves-fork.h"
 #include "../src/llama-passplan-fork.h"
 
@@ -183,7 +185,15 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = f
             ggml_tensor * probs = ggml_soft_max(c, ggml_mul_mat(c, W("router" + s), xn));
             ggml_tensor * picks = ggml_argsort_top_k(c, probs, N_EXP_USED);
             ggml_tensor * share = ggml_get_rows(c, ggml_reshape_3d(c, probs, 1, N_EXP, N_TOK), picks);
-            ggml_tensor * slots = ggml_get_rows(c, W("exp_slots" + s), ggml_reshape_1d(c, ggml_cont(c, picks), N_EXP_USED * N_TOK));
+            ggml_tensor * flat  = ggml_reshape_1d(c, ggml_cont(c, picks), N_EXP_USED * N_TOK);
+            ggml_tensor * slots = nullptr;
+            if (l % 2 == 0) {
+                slots = ggml_get_rows(c, W("exp_slots" + s), flat);
+            } else {   // as an answer of the expert cache reads them (Qwen3.6 35B aborted at this op, 2026-12-26)
+                static std::vector<char> bell(ggml_bell_size_t(N_EXP_USED, N_EMBD, N_TOK));
+                slots = ggml_moe_bell(c, flat, W("exp_slots" + s), xn, ggml_bell_init_t(bell.data(), N_EXP_USED, N_EMBD, N_TOK));
+                slots->op_params[GGML_FORK_SLOT_BELL_COUNT_ONLY] = 1;
+            }
             slots = ggml_reshape_2d(c, slots, N_EXP_USED, N_TOK);
             ggml_tensor * e = ggml_gelu(c, ggml_mul_mat_id(c, W("exp_up" + s), ggml_reshape_3d(c, xn, N_EMBD, 1, N_TOK), slots));
             e = ggml_mul(c, ggml_mul_mat_id(c, W("exp_down" + s), e, slots), share);

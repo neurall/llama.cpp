@@ -541,18 +541,28 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
     return ok;
 }
 
+// the card a tensor lies on that has no parts and is no view of one that has; none: s.n
+size_t lone_card(const state & s, const ggml_tensor * t) {
+    if (!t->buffer || ggml_backend_buffer_is_host(t->buffer) || s.of.count(t) || (t->view_src && s.of.count(t->view_src))) { return s.n; }
+    const ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
+    return (size_t) (std::find_if(s.cards.begin(), s.cards.end(), [&](ggml_backend_t b) { return ggml_backend_get_device(b) == dev; }) - s.cards.begin());
+}
+
 // the planner's order for a tensor a graph reads, and card j's part of it: what the cut asks (ggml-matrix-split-fork.h)
 ggml_msplit_state leaf_of(const ggml_tensor * t, void * ud) {
     const state & s = *(const state *) ud;
     const auto it = s.of.find(t);
     if (it != s.of.end()) { return it->second->st; }
     ggml_msplit_state st = { GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1 };   // a tensor in RAM: the same for every card
+    // the expert cache's own (its slots and the table that names them, no tensor of the model): whole on its card, and what is made of it stays there up to the experts' result.
+    // Taken for the same on every card, the table sent the cut into the experts' chain (Qwen3.6 35B: "ggml op not implemented: MOE_BELL", 2026-12-26)
+    if (const size_t j = lone_card(s, t); j < s.n) { st.axis = GGML_BACKEND_SPLIT_AXIS_NONE; st.ne[j] = 1; }
     return st;
 }
 ggml_tensor * part_of(const ggml_tensor * t, size_t j, void * ud) {
     const state & s = *(const state *) ud;
     const auto it = s.of.find(t);
-    return it == s.of.end() ? nullptr : it->second->part[j];
+    return it != s.of.end() ? it->second->part[j] : lone_card(s, t) == j ? const_cast<ggml_tensor *>(t) : nullptr;
 }
 
 // the parts changed: every graph is cut again, on the parts as they are now
