@@ -905,6 +905,16 @@ static void test_att_rows() {
     win.skip = whole.skip = gate.skip = 1024.0;
     report("a window in blocks of 512 queries: no skipping in a block that short", ppx_att_rows(win, 4096, 20000) == 1024 + 512);
     report("a window that reads its whole pass: the window and half the pass", ppx_att_rows(whole, 4096, 20000) == 128 + 2048 + 256);
+    {   // a kind with a measured curve: the samples themselves, a line between them, the last slope behind them; without one the straight line
+        ppx_att_kind c = { 0.01, 0.0, 0.0 };
+        report("a kind without a curve: its line", std::fabs(ppx_att_us(c, 512, 4000) - 40.0) < 1e-9);
+        c.np = 2; c.nc = 2; c.P[0] = 128; c.P[1] = 1024; c.C[0] = 2048; c.C[1] = 8192;
+        c.us[0][0] = 128 * 40.0; c.us[0][1] = 128 * 100.0; c.us[1][0] = 1024 * 10.0; c.us[1][1] = 1024 * 70.0;
+        report("a kind's curve: its samples", std::fabs(ppx_att_us(c, 128, 2048) - 40.0) < 1e-9 && std::fabs(ppx_att_us(c, 1024, 8192) - 70.0) < 1e-9);
+        report("a kind's curve: cells between two samples", std::fabs(ppx_att_us(c, 1024, 5120) - 40.0) < 1e-9);
+        report("a kind's curve: a longer pass costs a token less where it was measured so", ppx_att_us(c, 512, 4096) < ppx_att_us(c, 128, 4096) && ppx_att_us(c, 512, 4096) > ppx_att_us(c, 1024, 4096));
+        report("a kind's curve: past the last cells its slope", std::fabs(ppx_att_us(c, 1024, 14336) - 130.0) < 1e-9);
+    }
     report("past a sparse gate: the gate's cells", ppx_att_rows(gate, 4096, 20000) == 4096);
     bool same = true;   // no skipping: the rule as it was
     for (double until : { 0.0, 128.0, 4096.0 }) { for (double block : { 0.0, 512.0, 1e18 }) { for (double p : { 1.0, 512.0, 1024.0, 3000.0, 16384.0 }) { for (double c0 : { 0.0, 100.0, 5000.0, 50000.0 }) {

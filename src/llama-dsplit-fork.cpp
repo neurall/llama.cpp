@@ -1914,9 +1914,17 @@ static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_de
         const int  n_s = c <= 32768 ? 2 : 1;   // shapes timed: prompt and decode to 32k, decode beyond
         const int  s0  = 2 - n_s;
         if ((double) rec_e * 2.0 * (double) c > 1.5 * 1073741824.0) { break; }   // the f16 record above 1.5 GiB: the slope of the last points stands
-        ggml_init_params ip = { 48 * ggml_tensor_overhead() + 9 * ggml_graph_overhead(), nullptr, true };
+        ggml_init_params ip = { 96 * ggml_tensor_overhead() + 16 * ggml_graph_overhead(), nullptr, true };
         ggml_context * ctx = ggml_init(ip);
         ggml_cgraph * g[2][2] = {}, * gw[2][2] = {};
+        // the pass lengths of the kind's curve: the step of the lengths, the longest one timed, and the one between them (as many steps from the first as the last is from it)
+        static constexpr int64_t PL[3] = { 128, 768, KVX_PP_T };
+        ggml_cgraph * gp[2][2] = {};   // the first two; the third is g[ty][0]
+        ggml_tensor * qp[2] = {}, * mp[2] = {};
+        for (int i = 0; n_s == 2 && i < 2; ++i) {
+            qp[i] = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hsk, nh, PL[i]);
+            mp[i] = ggml_new_tensor_4d(ctx, GGML_TYPE_F16, c, PL[i], 1, 1);
+        }
         bool ok = true;
         ggml_tensor * q[2] = {}, * m[2] = {}, * src[2] = {}, * idx[2] = {};
         for (int s = s0; s < 2; ++s) {
@@ -1944,6 +1952,10 @@ static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_de
                 g[ty][s] = ggml_new_graph(ctx);  ggml_build_forward_expand(g[ty][s], fa);
                 gw[ty][s] = ggml_new_graph(ctx); ggml_build_forward_expand(gw[ty][s], wr);
             }
+            for (int i = 0; n_s == 2 && i < 2 && ok; ++i) {
+                gp[ty][i] = ggml_new_graph(ctx);
+                ggml_build_forward_expand(gp[ty][i], ggml_flash_attn_ext(ctx, ggml_permute(ctx, qp[i], 0, 2, 1, 3), kt, vt, mp[i], 1.0f / sqrtf((float) hsk), 0.0f, 0.0f));
+            }
         }
         ggml_backend_buffer_t buf = ok ? ggml_backend_alloc_ctx_tensors(ctx, be) : nullptr;
         if (buf) {
@@ -1964,12 +1976,15 @@ static void dsplit_att_kv_bench_shape(const llama_model & model, ggml_backend_de
             for (int ty = 0; ty < 2; ++ty) {
                 for (int s = s0; s < 2; ++s) {
                     const double w = 2.0 * med(gw[ty][s]);   // K and V
-                    (s == 0 ? pts.pp : pts.dec)[ty][pts.n] = med(g[ty][s]) + w;
+                    const double att = med(g[ty][s]);
+                    (s == 0 ? pts.pp : pts.dec)[ty][pts.n] = att + w;
+                    if (s == 0) { pts.by[ty][2][pts.n] = att; }
                     BENCH_LOG("kv-keep-experts: attention probe on %s: %s %lld cells, %lld tokens: flash attention %.0f us, K/V write %.0f us\n", ggml_backend_dev_name(d),
                               ggml_type_name(TY[ty]), (long long) c, (long long) QT[s], (s == 0 ? pts.pp : pts.dec)[ty][pts.n] - w, w);
                 }
             }
-            if (n_s == 2) { pts.n_pp = pts.n + 1; }
+            for (int ty = 0; n_s == 2 && ty < 2; ++ty) { for (int i = 0; i < 2; ++i) { pts.by[ty][i][pts.n] = med(gp[ty][i]); } }
+            if (n_s == 2) { pts.n_pp = pts.n + 1; pts.np = 3; for (int i = 0; i < 3; ++i) { pts.P[i] = (double) PL[i]; } }
             pts.C[pts.n++] = (double) c;
             ggml_backend_buffer_free(buf);
         } else if (ok) {
@@ -2037,6 +2052,37 @@ double llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8
         if (f) { return std::max(0.0, f->b + f->g * (2048.0 + 32768.0)) / (double) ATT_T; }
     }
     return -1.0;
+}
+
+// The measured curve of layer il's attention (ppx_att_kind::us: pass lengths x cells), from the same card as llama_dsplit_att_layer_us_fork. A layout without the KV probe (MLA)
+// has the 512-token fit over 2k to 32k cells only: its cells bend as measured, its pass length is not measured. false: no probe
+bool llama_dsplit_att_curve_fork(const llama_model & model, int il, bool q8, ppx_att_kind & a) {
+    std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
+    a.np = a.nc = 0;
+    std::vector<ggml_backend_dev_t> at = { model.dev_layer(il) };
+    at.insert(at.end(), g_cards.rbegin(), g_cards.rend());
+    for (const auto & e : g_att_kv) { at.push_back(e.first); }
+    for (ggml_backend_dev_t d : at) {
+        const auto e = g_att_kv.find(d);
+        if (e == g_att_kv.end()) { continue; }
+        const dsplit_att_kv & kv = e->second;
+        const int s = kv.pts.size() == 1 ? 0 : il >= 0 && (size_t) il < kv.of.size() ? kv.of[il] : -1;
+        if (s < 0 || (size_t) s >= kv.pts.size() || kv.pts[s].np < 2 || kv.pts[s].n_pp < 2) { return false; }
+        const kvx_att_pts & p = kv.pts[s];
+        a.np = p.np; a.nc = p.n_pp;
+        std::copy(p.P, p.P + 4, a.P); std::copy(p.C, p.C + 8, a.C);
+        for (int i = 0; i < p.np; ++i) { std::copy(p.by[q8 ? 1 : 0][i], p.by[q8 ? 1 : 0][i] + 8, a.us[i]); }
+        return true;
+    }
+    for (ggml_backend_dev_t d : at) {
+        const auto e = g_att_fit.find(d);
+        const dsplit_att_fit * f = e != g_att_fit.end() ? e->second.at(il) : nullptr;
+        if (!f) { continue; }
+        a.np = 1; a.nc = 3; a.P[0] = (double) ATT_T;
+        for (int j = 0; j < 3; ++j) { const double c = a.C[j] = (double) (2048 << (2 * j)); a.us[0][j] = std::max(0.0, f->a + f->b * c + f->g * c * c); }
+        return true;
+    }
+    return false;
 }
 
 // --moe attn-split=2: from how many cells a request runs the attention on several cards (--moe attn-split-cells: by hand). A layer's attention over c cells takes t(c) per token, on p cards
@@ -2328,7 +2374,7 @@ bool llama_dsplit_pass_cost_fork(double c0, uint32_t p, const ppx_att_kind * att
     dsxn_in in = g_sched_in;
     in.T = p; in.c0 = c0; in.att_tok = 0.0;
     const double end = c0 + (double) p;
-    for (int i = 0; i < n_att; ++i) { in.att_tok += att[i].us_cell * ppx_att_rows(att[i], (double) p, end); }
+    for (int i = 0; i < n_att; ++i) { in.att_tok += ppx_att_us(att[i], (double) p, ppx_att_rows(att[i], (double) p, end)); }
     for (int il = 0; il < in.L; ++il) {   // the other cards read the cells this pass sees
         const double w = g_sched_swa[il], seen0 = w > 0.0 ? std::min(g_sched_cells, w + (double) g_sched_in.T) : g_sched_cells, seen = w > 0.0 ? std::min(end, w + (double) p) : end;
         if (seen0 > 0.0) { in.kv_b[il] *= seen / seen0; }
@@ -3491,6 +3537,13 @@ static void pipe_call_say() {
             line += format(" | %s works %.0f, waits %.0f between passes (longest %.0f), %.0f before its first, %.0f after its last", ggml_backend_dev_name(a.dev[i]), b / 1e3, w / 1e3, most / 1e3,
                     a.idle[i] / 1e3, (z.t1[n - 1] - z.t1[i]) / 1e3);
         }
+        // every pass of the call, for the runs' database (run.py prompt_passes_save): cells before it, tokens, us, then each card's us at work and standing still before it
+        std::string rows;
+        for (const auto & p : g_pipe_call) {
+            rows += format(" %lld:%lld:%lld", (long long) p.cells, (long long) p.tok, (long long) p.us);
+            for (size_t i = 0; i < p.busy.size(); ++i) { rows += format(":%lld/%lld", (long long) p.busy[i], (long long) p.idle[i]); }
+        }
+        LLAMA_LOG_WARN("pass rows:%s\n", rows.c_str());
         LLAMA_LOG_WARN("pipeline passes: %lld tokens after %lld cells, %zu passes of %lld in %.0f ms, %.1f ms a pass%s\n", (long long) tok, (long long) a.cells, g_pipe_call.size(), (long long) a.tok,
                 (z.t1[n - 1] - a.t0[0]) / 1e3, steady.empty() ? 0.0 : steady[steady.size() / 2] / 1e3, line.c_str());
     }

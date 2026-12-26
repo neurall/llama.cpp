@@ -60,6 +60,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <numeric>
 #include <set>
 #include <thread>
 
@@ -88,6 +89,7 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
     g_target_type_k = type_k;
     double  llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8);   // llama-dsplit-fork.cpp (no header edit)
     int     llama_dsplit_att_skip_fork(const llama_model & model, int il);
+    bool    llama_dsplit_att_curve_fork(const llama_model & model, int il, bool q8, ppx_att_kind & a);
     int64_t llama_dsplit_att_block_fork();
     bool    llama_window_blocks_fork();
     int32_t llama_dsplit_sparse_min_fork();
@@ -112,8 +114,23 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
         a.us_cell = llama_dsplit_att_layer_us_fork(model, (int) i, type_k == GGML_TYPE_Q8_0);
         if (a.us_cell < 0.0) { k.clear(); probed = false; continue; }
         a.skip = (double) llama_dsplit_att_skip_fork(model, (int) i);
-        const auto same = std::find_if(k.begin(), k.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block && b.skip == a.skip; });
-        if (same == k.end()) { k.push_back(a); } else { same->us_cell += a.us_cell; }
+        llama_dsplit_att_curve_fork(model, (int) i, type_k == GGML_TYPE_Q8_0, a);
+        const auto same = std::find_if(k.begin(), k.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block && b.skip == a.skip && b.np == a.np && b.nc == a.nc && std::equal(a.C, a.C + 8, b.C); });
+        if (same == k.end()) { k.push_back(a); } else {
+            same->us_cell += a.us_cell;
+            for (int x = 0; x < a.np; ++x) { for (int y = 0; y < a.nc; ++y) { same->us[x][y] += a.us[x][y]; } }
+        }
+    }
+    {   // the types this model is made of, their borders and curves: once, and again when they change
+        std::string t = format("%u layers, %d recurrent", hp.n_layer(), (int) hp.n_layer() - (int) std::accumulate(kl.begin(), kl.end(), 0.0, [](double s, const ppx_att_kind & x) { return s + x.us_cell; }));
+        for (const auto & x : kl) { t += format(" | %d %s", (int) x.us_cell, x.until <= 0.0 ? "full" : format("%s, flat from %d cells", x.block > 0.0 ? "window" : "sparse", (int) x.until).c_str()); }
+        for (const auto & x : k) {
+            if (x.np <= 0) { t += " | no curve"; continue; }
+            t += " | ns a token and cell";
+            for (int i = 0; i < x.np; ++i) { for (int j = 0; j < x.nc; ++j) { t += format("%s%.0f x %.0f: %.1f", i + j ? ", " : " ", x.P[i], x.C[j], 1e3 * x.us[i][j] / x.P[i] / x.C[j]); } }
+        }
+        static std::string said;
+        if (t != said) { said = t; LLAMA_LOG_WARN("attention types: %s\n", t.c_str()); }
     }
     llama_moe_cache_pass_att_fork(k.data(), (int) k.size());
     llama_planmod_att_fork(kl.data(), (int) kl.size());

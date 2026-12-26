@@ -25009,10 +25009,12 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     if (passes) { passes->clear(); }
     static const bool on = [] { const char * e = moe_opt("pass-pick"); return !e || atoi(e) != 0; }();
     moe_cache * mc = g_cache;
+    std::vector<ppx_att_kind> att = g_pass_att;   // --moe att-curves=1: each kind by its measured curve (pass length x cells), read at each call; 0: its straight line
+    if (const char * e = llama_moe_get_opt("att-curves"); !e || atoi(e) == 0) { for (auto & k : att) { k.np = 0; } }
     if (mc && g_pass_pipe.cards > 0 && n > 32 && fit > 0) {
-        const auto more = [](double p, double end) {   // the start's passes ran on an empty context: they hold the attention over their own tokens
+        const auto more = [&](double p, double end) {   // the start's passes ran on an empty context: they hold the attention over their own tokens
             double u = 0.0;
-            for (const auto & k : g_pass_att) { u += p * k.us_cell * (ppx_att_rows(k, p, end) - ppx_att_rows(k, p, p)); }
+            for (const auto & k : att) { u += p * (ppx_att_us(k, p, ppx_att_rows(k, p, end)) - ppx_att_us(k, p, ppx_att_rows(k, p, p))); }
             return u;
         };
         static const bool by_pos = [] { const char * e = moe_opt("pipe-lengths"); return e && atoi(e) != 0; }();   // 1: a length for every pass; one length a call until a trace shows where a pass's time goes
@@ -25026,7 +25028,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
                     i = j;
                 }
                 LLAMA_LOG_WARN("DECISION pipe_lengths: tokens=%u cells=%u fit=%u passes=%zu type=%s to %s lengths: %s\n", n, cells0, fit, v.size(),
-                        ppx_phase(g_pass_att.data(), (int) g_pass_att.size(), (double) cells0 + v[0]), ppx_phase(g_pass_att.data(), (int) g_pass_att.size(), (double) cells0 + n), l.c_str());
+                        ppx_phase(att.data(), (int) att.size(), (double) cells0 + v[0]), ppx_phase(att.data(), (int) att.size(), (double) cells0 + n), l.c_str());
             }
             if (passes) { *passes = v; }
             return *std::max_element(v.begin(), v.end());
@@ -25036,7 +25038,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
             return p;
         }
     }
-    if (!on || !mc || n < 1024 || fit == 0 || g_pass_att.empty()) { return 0; }
+    if (!on || !mc || n < 1024 || fit == 0 || att.empty()) { return 0; }
     // An expert model's pool: every pass streams the experts again, so they join the fixed part, all of them (what stays on the card under the pass's graph is not known
     // yet: the upload is at most this, the pick at most a few passes too few). Experts the drive must read again each pass, no link: the fewest passes, as before.
     // DeepSeek V4 Flash, 35853 tokens, two RTX 3090: a window layer reads its pass's own tokens, 3 passes 357-402 prompt t/s, 5 passes 478-488, 9 passes 505-572
@@ -25063,7 +25065,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
     static const bool shared = [] { const char * e = moe_opt("pass-planner"); return !e || atoi(e) != 0; }();
     bool llama_dsplit_pass_cost_fork(double c0, uint32_t p, const ppx_att_kind * att, int n_att, double & us, std::vector<double> & s);   // llama-dsplit-fork.cpp (no header edit)
     double probe_us = 0.0; std::vector<double> probe_s;
-    const bool priced = shared && gbs > 0.0 && llama_dsplit_pass_cost_fork((double) cells0, std::min(n, fit), g_pass_att.data(), (int) g_pass_att.size(), probe_us, probe_s);
+    const bool priced = shared && gbs > 0.0 && llama_dsplit_pass_cost_fork((double) cells0, std::min(n, fit), att.data(), (int) att.size(), probe_us, probe_s);
     if ((ram_b == 0 && !priced) || gbs <= 0.0) { return 0; }
     const double fixed_us = ppx_upload_us((double) ram_b, gbs), back_us_tok = mc->tensors.empty() ? 0.0 : ppx_upload_us((double) tok_b, gbs);
     ppx_pick p;
@@ -25073,8 +25075,8 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
         uint32_t llama_pass_border_step_fork();   // llama-context.cpp (no header edit)
         const std::vector<plx_pass> v = plx_schedule(n, fit, KVZ_LEAST_PASS, llama_pass_border_step_fork(), back_us_tok, [&](uint32_t done, uint32_t t) {
             plx_pass e;
-            if (priced && llama_dsplit_pass_cost_fork((double) cells0 + done, t, g_pass_att.data(), (int) g_pass_att.size(), e.us, e.s)) { e.us += ram_us; return e; }
-            e.us = ppx_passes_us(t, (double) cells0 + done, t, fixed_us, 0.0, g_pass_att.data(), (int) g_pass_att.size()).us;
+            if (priced && llama_dsplit_pass_cost_fork((double) cells0 + done, t, att.data(), (int) att.size(), e.us, e.s)) { e.us += ram_us; return e; }
+            e.us = ppx_passes_us(t, (double) cells0 + done, t, fixed_us, 0.0, att.data(), (int) att.size()).us;
             return e;
         });
         std::string l;
@@ -25087,18 +25089,18 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
         }
         if (say) { LLAMA_LOG_WARN("DECISION pass_planner: tokens=%u cells=%u fit=%u passes=%zu est_ms=%.0f by=%s lengths (shares by card): %s%s\n", n, cells0, fit, v.size(),
                     plx_total_us(v) / 1e3, priced ? "cards" : "upload+attention", l.c_str(), v.size() > 16 ? " ..." : ""); }
-        p = ppx_passes_us(n, (double) cells0, plan.empty() ? n : (uint32_t) ((n + plan.size() - 1) / plan.size()), fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size());
+        p = ppx_passes_us(n, (double) cells0, plan.empty() ? n : (uint32_t) ((n + plan.size() - 1) / plan.size()), fixed_us, back_us_tok, att.data(), (int) att.size());
     } else {
-        plan = ppx_pass_plan(n, (double) cells0, fit, fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size(), KVZ_LEAST_PASS, &p);
+        plan = ppx_pass_plan(n, (double) cells0, fit, fixed_us, back_us_tok, att.data(), (int) att.size(), KVZ_LEAST_PASS, &p);
     }
     if (plan.empty()) { return 0; }
     if (passes) { *passes = plan; }
     if (say) {
         const uint32_t kf = (n + fit - 1) / fit;
-        const ppx_pick few = ppx_passes_us(n, (double) cells0, (n + kf - 1) / kf, fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size());
-        const ppx_pick p512 = ppx_passes_us(n, (double) cells0, std::min<uint32_t>(fit, 512), fixed_us, back_us_tok, g_pass_att.data(), (int) g_pass_att.size());
+        const ppx_pick few = ppx_passes_us(n, (double) cells0, (n + kf - 1) / kf, fixed_us, back_us_tok, att.data(), (int) att.size());
+        const ppx_pick p512 = ppx_passes_us(n, (double) cells0, std::min<uint32_t>(fit, 512), fixed_us, back_us_tok, att.data(), (int) att.size());
         std::string kinds;
-        for (const auto & k : g_pass_att) {
+        for (const auto & k : att) {
             const char * sep = kinds.empty() ? "" : ", ";
             kinds += k.until <= 0.0  ? tr_fmt("%s%.1f ns a cell of the whole context", sep, k.us_cell * 1e3)
                    : k.block >= 1e17 ? tr_fmt("%s%.1f ns a cell of a %.0f-cell window and the pass", sep, k.us_cell * 1e3, k.until)

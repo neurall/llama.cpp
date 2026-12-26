@@ -424,7 +424,23 @@ struct ppx_att_kind {
     double until   = 0.0;   // the cells from which a token's cost stays flat: 0 never (the layers see the whole context), else the sliding window or the sparse gate
     double block   = 0.0;   // with `until`: a token also reads the queries of its block, at most this many (a window layer attends in blocks); 0: none of them
     double skip    = 0.0;   // the queries from which the kernel leaves out the masked cells of its own pass (the backend says it: ggml_backend_fork_att_skip_fork); 0: never
+    // the kind's measured curve, all its layers together: us of a whole pass of P[i] tokens that reads C[j] cells. np 0: none, the straight line us_cell stands
+    int np = 0, nc = 0;
+    double P[4] = {}, C[8] = {}, us[4][8] = {};
 };
+// us a token of a kind when a pass of `pass` tokens reads `rows` cells: between the samples a line, past the last one its slope (--moe att-curves=1), else us_cell a cell
+static inline double ppx_att_us(const ppx_att_kind & a, double pass, double rows) {
+    if (a.np <= 0 || a.nc < 2 || !(pass > 0.0)) { return a.us_cell * rows; }
+    const auto line = [](const double * x, const double * y, int n, double at) {
+        if (n < 2) { return y[0] * at / x[0]; }
+        int k = 0;
+        while (k + 2 < n && at > x[k + 1]) { ++k; }
+        return std::max(0.0, y[k] + (at - x[k]) * (y[k + 1] - y[k]) / (x[k + 1] - x[k]));
+    };
+    double t[4];
+    for (int i = 0; i < a.np; ++i) { t[i] = line(a.C, a.us[i], a.nc, rows); }
+    return line(a.P, t, a.np, pass) / pass;
+}
 static inline double ppx_att_rows(const ppx_att_kind & a, double pass, double cells_end) {
     const auto own = [&](double q) { return a.skip > 0.0 && q >= a.skip ? std::min(q, 0.5 * q + 256.0) : q; };   // of its own pass (or block) a token reads the cells before it
     const double seen = cells_end - pass + own(pass);
@@ -455,7 +471,7 @@ static inline ppx_pick ppx_passes_us(uint32_t n, double cells0, uint32_t pass, d
     for (uint32_t left = n; left > 0; ) {
         const uint32_t p = std::min(left, pass);
         left -= p; done += (double) p; o.k++;
-        for (int i = 0; i < n_att; ++i) { o.att_us += (double) p * att[i].us_cell * ppx_att_rows(att[i], (double) p, cells0 + done); }
+        for (int i = 0; i < n_att; ++i) { o.att_us += (double) p * ppx_att_us(att[i], (double) p, ppx_att_rows(att[i], (double) p, cells0 + done)); }
     }
     o.fixed_us = fixed_us * (double) o.k;
     o.back_us  = back_us_tok * (double) o.pass;
