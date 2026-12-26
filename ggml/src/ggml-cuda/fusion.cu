@@ -2811,7 +2811,25 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
 
     if (node->op == GGML_OP_MUL) {
         ggml_cuda_moe_weighted_reduction_match match;
-        if (ggml_cuda_match_moe_weighted_reduction(cgraph, i, match)) {
+        const bool summed = ggml_cuda_match_moe_weighted_reduction(cgraph, i, match);
+        if (!summed && i + 2 < cgraph->n_nodes && node->ne[1] > 1 && node->ne[2] >= 512 && cgraph->nodes[i + 1]->op == GGML_OP_VIEW && cgraph->nodes[i + 1]->view_src == node) {
+            // the experts' weighted product of a prompt pass and no match: the slow way is four times the time, said once a card with what the matcher reads
+            static std::atomic<uint32_t> said{0};
+            if (const uint32_t bit = 1u << cuda_ctx->device; !(said.fetch_or(bit) & bit)) {
+                const auto at = [](const ggml_tensor * t) {
+                    char b[256];
+                    if (!t) { return std::string("-"); }
+                    snprintf(b, sizeof(b), "%s %s %s [%lld,%lld,%lld,%lld] nb %zu,%zu,%zu contiguous %d flags %d", t->name, ggml_op_name(t->op), ggml_type_name(t->type), (long long) t->ne[0], (long long) t->ne[1],
+                            (long long) t->ne[2], (long long) t->ne[3], t->nb[0], t->nb[1], t->nb[2], (int) ggml_is_contiguous(t), (int) t->flags);
+                    return std::string(b);
+                };
+                std::string l;
+                for (int k = i; k < std::min(cgraph->n_nodes, i + 2 * (int) node->ne[1] + 2); ++k) { l += std::string(" ") + ggml_op_name(cgraph->nodes[k]->op) + ":" + std::to_string(ggml_node_get_use_count(cgraph, k)) + "/" + std::to_string(cgraph->nodes[k]->flags); }
+                GGML_LOG_WARN("fusion: CUDA%d: the experts' weighted sum is not matched and runs op by op: product %s | src0 %s | src1 %s | nodes from it (%d of %d):%s\n",
+                        cuda_ctx->device, at(node).c_str(), at(node->src[0]).c_str(), at(node->src[1]).c_str(), i, cgraph->n_nodes, l.c_str());
+            }
+        }
+        if (summed) {
             const int output_idx = i + match.node_count - 1;
             const bool fits = ggml_cuda_check_fusion_memory_ranges(cgraph, i, match.node_count, &output_idx, 1);
             if (!fits) {   // the slow way is four times the time: said once a card
