@@ -6530,6 +6530,7 @@ static void fork_idx_check(ggml_backend_sched_t sched, ggml_cgraph * gf, const c
     int64_t n_idx = 0, n_view = 0;
     for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
         const ggml_tensor * t = ggml_graph_node(gf, i);
+        if (!(t->flags & GGML_TENSOR_FLAG_COMPUTE)) { continue; }   // a branch this graph does not run (the embeddings of a mixed batch): its inputs are never set (false alarm on every text prompt, 2026-12-26)
         if (t->view_src && t->data && t->view_src->data) {
             n_view++;
             if ((const char *) t->data != (const char *) t->view_src->data + t->view_offs) {
