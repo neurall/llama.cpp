@@ -21,10 +21,12 @@ struct ggml_cuda_fuse_why_fork {
     std::string run;
     int         run_n = 0;
 
-    static bool on() {
-        static const bool v = getenv("GGML_CUDA_FUSE_WHY") && atoi(getenv("GGML_CUDA_FUSE_WHY")) != 0;
+    static int level() {   // 2: also graphs under 64 nodes (the pieces of a pass split over the cards), the first 200 sizes
+        static const int v = getenv("GGML_CUDA_FUSE_WHY") ? atoi(getenv("GGML_CUDA_FUSE_WHY")) : 0;
         return v;
     }
+    static bool on() { return level() != 0; }
+    static size_t most() { return level() > 1 ? 200 : 24; }
     // the graph sizes already reported (a graph of the same size on a device is the same graph): collect only for a new one, the first 24, so the log
     // can stay on in every timed run (the per-node map inserts ran on every evaluation before)
     static std::mutex & said_mtx() { static std::mutex m; return m; }
@@ -38,13 +40,13 @@ struct ggml_cuda_fuse_why_fork {
     }
     // graphs under 64 nodes (the pieces of a split prompt pass, small helper graphs) are skipped: they used up the 24 before decode ran
     static bool wanted(int device, const ggml_cgraph * g) {
-        if (!on() || g->n_nodes < 64) { return false; }
+        if (!on() || (g->n_nodes < 64 && level() < 2)) { return false; }
         std::lock_guard<std::mutex> lock(said_mtx());
-        return said().size() < 24 && !said().count({ device, key(g) });
+        return said().size() < most() && !said().count({ device, key(g) });
     }
     static bool claim(int device, const ggml_cgraph * g) {
         std::lock_guard<std::mutex> lock(said_mtx());
-        return said().size() < 24 && said().insert({ device, key(g) }).second;
+        return said().size() < most() && said().insert({ device, key(g) }).second;
     }
     static std::string shape(const ggml_tensor * t) {
         char b[64];

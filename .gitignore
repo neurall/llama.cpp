@@ -152,6 +152,8 @@ a.out.*
 # AGENTS
 
 AGENTS.local.md
+/.agents/
+/.dsh/
 .pi/SYSTEM.md
 fork/runs.db
 fork/hotmaps

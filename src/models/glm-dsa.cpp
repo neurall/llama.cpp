@@ -532,20 +532,22 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
 
                 if (second) {
                     const auto * swa = loop_attn->get_swa();
+                    const auto * mla = inp_attn_dsa->mctx->get_mla();
+                    // fork: both caches hold rotated rows while their type is quantized (same type, same row width: one rotation for the joined rows)
+                    ggml_tensor * k_rot = build_attn_k_rotate(mla, &Qcur, &Kcur, visit - width);
+                    GGML_ASSERT((swa->mctx->get_k_rot()[il] != nullptr) == (k_rot != nullptr));
                     ggml_build_forward_expand(gf, Qcur);
                     ggml_build_forward_expand(gf, swa->mctx->cpy_k(ctx0, Kcur, swa->get_k_idxs(), il));
 
                     // One softmax over the indexed first pass and the second pass window.
                     // A position in both banks contributes twice with different keys and values.
-                    ggml_tensor * base = inp_attn_dsa->mctx->get_mla()->get_k(ctx0, visit - width);
+                    ggml_tensor * base = mla->get_k(ctx0, visit - width);
                     ggml_tensor * window = swa->mctx->get_k(ctx0, il);
                     ggml_tensor * k = ggml_concat(ctx0, base, window, 2);
-                    ggml_tensor * v = ggml_view_4d(ctx0, k, kv_lora_rank, k->ne[1], k->ne[2], k->ne[3],
-                            k->nb[1], k->nb[2], k->nb[3], 0);
                     ggml_tensor * mask = build_top_k_mask(inp_attn_dsa->self_attn_mask_mla.raw, top_k, il);
                     mask = ggml_concat(ctx0, mask, swa->self_attn_mask.raw, 0);
-                    cur = build_attn_mha(Qcur, k, v, mask, nullptr, nullptr, nullptr, nullptr,
-                            model.layers[il].wv_b, 0, kq_scale, il);
+                    cur = build_attn_k_out(k, Qcur, k_rot, mask, nullptr, nullptr, nullptr,
+                            model.layers[il].wv_b, kv_lora_rank, 0, kq_scale, il);
                     cur = build_lora_mm(model.layers[il].wo, cur);
                 } else {
                     cur = build_attn(inp_attn_dsa,

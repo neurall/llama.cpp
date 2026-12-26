@@ -3,6 +3,7 @@
 #include "llama.h"
 
 #include "../src/llama-batch.h"
+#include "../src/llama-ext.h"
 #include "../src/llama-arch.h"
 #include "../src/llama-hparams.h"
 #include "../src/llama-memory.h"
@@ -440,8 +441,78 @@ static void test_content_types(testing & t) {
     });
 }
 
+llama_batch_ext llama_batch_part_fork(const llama_batch_ext & b, size_t from, size_t to);   // llama-batch.cpp
+
+// fork: a call cut into passes (llama_context::decode): each part carries the embedding rows of its own tokens, also a part of a part
+static void test_parts(testing & t) {
+    llama_vocab vocab;
+    ggml_context_ptr ctx(ggml_init({ 2*ggml_tensor_overhead(), nullptr, true }));
+    auto * src = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 2, 6);
+    auto * dst = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 2, 2);
+    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_cpu_buffer_type()));
+    for (const bool in_tensor : { false, true }) {
+        t.test(in_tensor ? "rows_in_a_tensor" : "rows_in_the_batch", [&](testing & t) {
+            batch_builder bb;
+            for (int i = 0; i < 6; ++i) {
+                if (in_tensor) {
+                    const auto r = bb.row(i, 2);
+                    ggml_backend_tensor_set(src, r.data(), i*src->nb[1], src->nb[1]);
+                    t.assert_equal(i, llama_batch_ext_add_embd_tensor(&bb.b, 0, src, i, 1));
+                    const llama_pos pos = i;
+                    bb.b.set_token_pos(i, &pos);
+                } else {
+                    bb.add(i, {0}, i == 5);
+                }
+            }
+            const llama_batch_ext rest = llama_batch_part_fork(bb.b, 2, 6);
+            const llama_batch_ext part = llama_batch_part_fork(rest, 1, 3);   // tokens 3 and 4 of the batch
+            llama_batch_allocr ba(1);
+            t.assert_true(ba.init(part, vocab, false));
+            llama_ubatch ub = ba.split_simple(2);
+            t.assert_equal(2u, ub.n_tokens);
+            t.assert_equal(3, ub.pos[0]);
+            ub.set_input_embd(dst);
+            float out[4];
+            ggml_backend_tensor_get(dst, out, 0, sizeof(out));
+            const float want[] = { 300, 301, 400, 401 };
+            for (int i = 0; i < 4; ++i) { t.assert_equal(want[i], out[i]); }
+        });
+    }
+}
+
 static void test_mixed(testing & t) {
     llama_vocab vocab;
+
+    t.test("tensor_rows", [&](testing & t) {
+        batch_builder bb;
+        ggml_context_ptr ctx(ggml_init({ 2*ggml_tensor_overhead(), nullptr, true }));
+        auto * src = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 2, 64);
+        auto * dst = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 2, 4);
+        ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_cpu_buffer_type()));
+        for (int pass = 0; pass < 2; ++pass) {
+            bb.b.clear();
+            const float rows[] = { 10.0f + pass, 11, 20, 21, 30, 31, 40, 41 };
+            ggml_backend_tensor_set(src, rows, 0, sizeof(rows));
+            for (int i = 0; i < 4; ++i) {
+                t.assert_equal(i, llama_batch_ext_add_embd_tensor(&bb.b, i%2, src, i, 1));
+                const llama_pos pos = i/2;
+                bb.b.set_token_pos(i, &pos);
+            }
+            t.assert_equal(-1, llama_batch_ext_add_embd_tensor(&bb.b, 0, src, 0, 64));
+            ggml_backend_tensor_memset(src, 0, 0, sizeof(rows));
+            llama_batch_allocr ba(1);
+            t.assert_true(ba.init(bb.b, vocab, false));
+            llama_ubatch ub = ba.split_equal(4, false, 0);
+            t.assert_equal(4u, ub.n_tokens);
+            ub.set_input_embd(dst);
+            float out[8];
+            ggml_backend_tensor_get(dst, out, 0, sizeof(out));
+            const int order[] = { 0, 2, 1, 3 };
+            for (int i = 0; i < 8; ++i) {
+                t.assert_equal(rows[2*order[i/2] + i%2], out[i]);
+            }
+        }
+    });
 
     t.test("rejected_unless_allowed", [&](testing & t) {
         batch_builder bb(2, nullptr, 4, 1, /*n_vocab*/ 10);
@@ -1273,6 +1344,7 @@ int main(int argc, char ** argv) {
     t.test("init",           test_init);
     t.test("content_types",  test_content_types);
     t.test("mixed",          test_mixed);
+    t.test("parts",          test_parts);
     t.test("compat",         test_compat);
     t.test("split",          test_split);
     t.test("spans",          test_spans);

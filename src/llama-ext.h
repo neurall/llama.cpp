@@ -32,6 +32,17 @@ LLAMA_API bool llama_arch_supports_sm_tensor(llm_arch arch);
 
 LLAMA_API bool llama_arch_supports_mixed_batch(llm_arch arch);
 
+// TODO: remove this soon when mtmd moves into libllama
+// copy n_tokens rows from a contiguous F32 tensor [n_embd, n_rows], starting at offset
+// src must be ready to read and can be freed on return. Set positions separately
+// returns the first batch index, a llama_batch_ext_add() error code or -4 (allocation failed)
+LLAMA_API int32_t llama_batch_ext_add_embd_tensor(
+        llama_batch_ext * batch,
+        llama_seq_id seq_id,
+        const ggml_tensor * src,
+        int32_t offset,
+        int32_t n_tokens);
+
 // FIXME temporary function for better error messages
 LLAMA_API bool llama_arch_supports_save(llm_arch arch);
 
@@ -201,6 +212,9 @@ LLAMA_API float * llama_get_embeddings_pool_span(struct llama_context * ctx, int
 
 // max spans accepted in one ubatch: 64 when pooling, 1024 for decision heads
 LLAMA_API uint32_t llama_n_spans_max(const struct llama_context * ctx);
+
+// max number of spans pooled in one batch
+#define LLAMA_MAX_POOL_SPANS 64
 
 // entries packed after a shared prefix in one sequence, contexts without memory only
 // 0 (default) is seen by all, scope k > 0 is hidden from other scopes in full attn layers

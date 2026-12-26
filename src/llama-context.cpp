@@ -782,6 +782,7 @@ llama_context::llama_context(
     cparams.yarn_beta_fast          = params.yarn_beta_fast   >= 0.0f ? params.yarn_beta_fast   : hparams.yarn_beta_fast;
     cparams.yarn_beta_slow          = params.yarn_beta_slow   >= 0.0f ? params.yarn_beta_slow   : hparams.yarn_beta_slow;
     cparams.embeddings              = params.embeddings;
+    cparams.embeddings_input_dev    = false;
     cparams.embeddings_nextn        = false;
     cparams.embeddings_nextn_masked = false;
     cparams.offload_kqv             = params.offload_kqv;
@@ -1876,7 +1877,12 @@ bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint3
                         ggml_backend_dev_name(device_fused), ggml_backend_dev_name(device_layer));
                 continue;
             }
-            if (device_fused != device_layer) {
+            // ACCEL devices run ops of the CPU layers
+            const bool is_cpu_accel = device_fused && device_layer &&
+                ggml_backend_dev_type(device_fused) == GGML_BACKEND_DEVICE_TYPE_ACCEL &&
+                ggml_backend_dev_type(device_layer) == GGML_BACKEND_DEVICE_TYPE_CPU;
+
+            if (device_fused != device_layer && !is_cpu_accel) {
                 LLAMA_LOG_WARN("%s: layer %d is assigned to device %s but %s "
                         "is assigned to device %s (usually due to missing support)\n",
                         func, node.il,
@@ -3751,6 +3757,12 @@ void llama_context::sched_reserve() {
         moe_cache->borrow(backend, have > need + margin ? have - need - margin : 0, model.no_alloc());
     }
 
+    // fill the MoE cache after borrowing, before the first graph; no_alloc probes skip it
+    if (sched_created && !sched_child && moe_cache && memory &&
+            cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && !cparams.training && !model.no_alloc()) {
+        moe_cache->warmup();
+    }
+
     // reserve with tg (token generation) graph to get the number of splits and nodes
     if (cparams.training) {
         // no tg graph for training
@@ -5215,11 +5227,28 @@ bool llama_context::supports_embd_row() const {
         return false;
     }
 
-    // one of our backends must be able to read the buffer, e.g. not a draft on another GPU than the target output; the rows in the target's pass graphs
-    // (no buffer of their own): the target output card's buffer type
+    // fork: the rows in the target's pass graphs have no buffer of their own: the target output card's buffer type
     ggml_backend_buffer_type_t buft = src->buffer ? ggml_backend_buffer_get_type(src->buffer)
         : cparams.ctx_other->layer_inp_dev_dev ? ggml_backend_dev_buffer_type(cparams.ctx_other->layer_inp_dev_dev) : nullptr;
     if (buft == nullptr) {
+        return false;
+    }
+    for (const auto & dev : model.devices) {
+        if (ggml_backend_dev_supports_buft(dev.dev, buft)) {
+            return true;
+        }
+    }
+
+    if (backend_cpu && ggml_backend_supports_buft(backend_cpu, buft)) {
+        return true;
+    }
+
+    // backends also includes the devices added only for ctx_other, e.g. the target's GPU when the draft is on another GPU.
+    // On a simple device the rows are gathered there and only they are copied.
+    // A meta (tensor split) buffer would be copied whole before GET_ROWS, the host copies are faster then.
+    ggml_backend_dev_t src_dev = ggml_backend_buft_get_device(buft);
+    // fork: rows inside the target's pass graphs (no buffer of their own) are not gathered there: the whole tensor would cross
+    if (src->buffer == nullptr || src_dev == nullptr || ggml_backend_dev_type(src_dev) == GGML_BACKEND_DEVICE_TYPE_META) {
         return false;
     }
     for (const auto & backend : backends) {
@@ -7447,6 +7476,10 @@ g_st_m[3] = ggml_time_us();     const int64_t t_fill0 = ggml_time_us();   // for
         //const auto t_start_us = ggml_time_us();
 
         // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
+        // the previous graph may still read the device input
+        if (ubatch.has_embd() && cparams.embeddings_input_dev) {
+            ggml_backend_sched_synchronize(sched.get());
+        }
         {   // fork: the inputs go to their card as one batch (ggml-backend.cpp, ggml_backend_tensor_set_batch_begin_fork)
             struct set_batch { set_batch() { ggml_backend_tensor_set_batch_begin_fork(); } ~set_batch() { ggml_backend_tensor_set_batch_end_fork(); } } batch;
             GGML_EV_SCOPE(GGML_EV_DECODE, "set_inputs", (int64_t) ubatch.n_tokens);
@@ -7621,6 +7654,11 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
 
     // eagle3/DFlash: features as encoder input, and non-draft paths fall back to model's input dim
     const int64_t n_vocab = model.vocab.n_tokens();
+
+    if (!cparams.embeddings_input_dev && batch_inp.has_device_embd()) {
+        cparams.embeddings_input_dev = true;
+        sched_need_reserve = true;
+    }
 
     // note: during encode, we skip position continuity checks and output all tokens
     //       a decoder without memory (see decode()) outputs the marked tokens, unless it extracts embeddings
@@ -8139,6 +8177,7 @@ static uint32_t pass_len_forced() { const char * e = llama_moe_get_opt("pass-len
 
 static thread_local int g_tokdbg_depth = 0;   // decode calls itself for the stretches of a pass plan: the token debugger sees the outermost call only
 
+llama_batch_ext llama_batch_part_fork(const llama_batch_ext & b, size_t from, size_t to);   // llama-batch.cpp
 int llama_context::decode(const llama_batch_ext & batch_inp) {
     {   // fork: the token debugger (--moe token-debug, POST /moe/debug; src/llama-moestate-fork.cpp): the main context's outermost call is noted with its position
         // and time, for the figures of the stretch between two stops (the server waits before it puts a call together). A draft's context is not noted
@@ -8196,8 +8235,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             if (off == 0 && (plan.empty() || run == left)) { break; }   // one length: the call as it is
             if (off == 0 && !joint_loop) { llama_moe_cache_dense_pass_pick_fork(left, cells0, std::min(cparams.n_ubatch, llama_moe_cache_pass_fit_fork(cells0 + left, cparams.n_ubatch)), true, nullptr); }   // the whole plan in the log: only its rest was
             if (run == 0) { run = left; len = left; }
-            llama_batch_ext sub(batch_inp);
-            sub.tokens.assign(tk.begin() + off, tk.begin() + off + run);
+            llama_batch_ext sub = llama_batch_part_fork(batch_inp, off, off + run);
             g_plan_len = len;
             const int r = decode(sub);
             g_plan_len = 0;
@@ -8282,8 +8320,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 LLAMA_LOG_WARN("%s: dense split pass %d: %d tokens (pass limit %u = the expert card's card limit %u + what the others keep up with%s%s%s), %d of %d left\n",
                         __func__, ++k, cnt, W, cap_p, split_pass == 2 ? "; equal passes" : "", "",
                         cap_p < cap ? format("; the card limit %u of the context does not fit the pools now", cap).c_str() : "", R - cnt, n);
-                llama_batch_ext sub(batch_inp);
-                sub.tokens.assign(tk.begin() + off, tk.begin() + off + cnt);
+                llama_batch_ext sub = llama_batch_part_fork(batch_inp, off, off + cnt);
                 const int r = decode(sub);
                 size_t need = 0, room = 0;
                 if (r != 0 && llama_moe_cache_refusal_fork(&need, &room) && room > 0 && room < need) {
@@ -8642,6 +8679,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                 }
             }
         }
+    }
+
+    if (!cparams.embeddings_input_dev && batch_inp.has_device_embd()) {
+        cparams.embeddings_input_dev = true;
+        sched_need_reserve = true;
     }
 
     if (!balloc->init(batch_inp, vocab, output_all)) {
@@ -10103,8 +10145,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     call_abandon();
                     const uint32_t cap_prev = g_pass_cap_fork;
                     g_pass_cap_fork = u2;
-                    llama_batch_ext sub(batch_inp);
-                    sub.tokens.assign(tk.begin() + rerun_from, tk.end());
+                    llama_batch_ext sub = llama_batch_part_fork(batch_inp, rerun_from, tk.size());
                     const int r = decode(sub);
                     g_pass_cap_fork = cap_prev;
                     if (r == 0 && rerun_from > 0 && tk.back().output) {   // the output of the last pass: its index in the call, not in the sub-call

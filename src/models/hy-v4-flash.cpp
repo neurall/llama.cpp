@@ -1209,7 +1209,7 @@ llama_model_hy_v4_flash::graph::graph(const llama_model & model, const llm_graph
     // experts are shared by id range (build_moe_ffn in range mode with the ranges' router logits).
     bool ds_done = false;
     {
-        const bool ds_ok = lm_lo == 0 && lm_hi == n_layer && lm_phase == 0 && !ubatch.embd && !cparams.embeddings_nextn &&
+        const bool ds_ok = lm_lo == 0 && lm_hi == n_layer && lm_phase == 0 && !ubatch.has_embd() && !cparams.embeddings_nextn &&
                 std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (ds_ok && ds_plan(64)) {
             const size_t NR = ds_r.size();

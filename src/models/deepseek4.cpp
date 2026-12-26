@@ -1457,7 +1457,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     auto hash_sel = [&](int il, ggml_backend_dev_t dev, ggml_tensor *& exp_probs_b) -> ggml_tensor * {
         const auto & layer = model.layers[il];
         exp_probs_b = dev ? llama_dsplit_mirror_fork(model, layer.ffn_exp_probs_b, dev) : layer.ffn_exp_probs_b;
-        if (ubatch.embd != nullptr) {
+        if (ubatch.has_embd()) {
             if (layer.ffn_exp_probs_b_vl) { exp_probs_b = layer.ffn_exp_probs_b_vl; }
             return nullptr;
         }
@@ -1585,13 +1585,13 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
     // (--moe attn-ranges=0) and the other card waited for it.
     bool ds_done = false;
     {
-        bool ds_ok = !lm_win && !ubatch.embd && !cparams.embeddings_nextn &&
+        bool ds_ok = !lm_win && !ubatch.has_embd() && !cparams.embeddings_nextn &&
                      std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (!ds_ok && llama_dsplit_cur_fork() == 1) {   // planned as a split, built without ranges: say why (see ds_plan)
             static int n_log = 0;
             if (n_log++ < 4) {
                 LLAMA_LOG_WARN("dense split: the planner chose it for this pass of %lld tokens, the graph is built without ranges: %s\n", (long long) n_tokens,
-                        ubatch.embd ? "the pass carries embeddings" : cparams.embeddings_nextn ? "the next-token embeddings are read out" : "a layer's input is read out (a draft)");
+                        ubatch.has_embd() ? "the pass carries embeddings" : cparams.embeddings_nextn ? "the next-token embeddings are read out" : "a layer's input is read out (a draft)");
             }
         }
         if (ds_ok && ds_plan(64)) {
@@ -1707,7 +1707,7 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
 
         // may apply exp_probs_b_vl is input is from mtmd
         ASSERT_EMBD_OR_TOKEN(ubatch);
-        const bool is_media = ubatch.embd != nullptr;
+        const bool is_media = ubatch.has_embd();
         if (is_media) {
             if (layer.ffn_exp_probs_b_vl) {
                 exp_probs_b = layer.ffn_exp_probs_b_vl;

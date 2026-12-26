@@ -677,7 +677,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
     // leading dense FFNs. The routed experts are shared by id range (build_moe_ffn in range mode). Not when a layer's input is read out (a draft).
     bool ds_done = false;
     {
-        const bool ds_ok = !lm_win && !ubatch.embd && std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
+        const bool ds_ok = !lm_win && !ubatch.has_embd() && std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; });
         if (ds_ok && ds_plan(64)) {
             const size_t NR = ds_r.size();
             std::vector<ggml_tensor *> x(NR), ffn_inp(NR);

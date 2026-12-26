@@ -506,7 +506,7 @@ bool llm_graph_input_dsv41::can_reuse(const llm_graph_params & params) {
         res &= t->ne[0] == (int64_t) model.hparams.ple_n_heads*params.ubatch.n_tokens;
     }
     res &= !engram_lates.empty() == (!engram_ids.empty() && llama_rowread_has_fork(model.per_layer_tok_embd));
-    res &= (engram_keep != nullptr) == (!engram_ids.empty() && params.ubatch.embd != nullptr);
+    res &= (engram_keep != nullptr) == (!engram_ids.empty() && params.ubatch.has_embd());
     if (engram_keep) {
         res &= engram_keep->ne[2] == (int64_t) params.ubatch.n_tokens;
     }
@@ -1022,7 +1022,7 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
 
         // image (embedding) tokens use the vision router bias, as DeepSeek-V4
         ggml_tensor * exp_probs_b = layer.ffn_exp_probs_b;
-        if (ubatch.embd != nullptr && layer.ffn_exp_probs_b_vl) {
+        if (ubatch.has_embd() && layer.ffn_exp_probs_b_vl) {
             exp_probs_b = layer.ffn_exp_probs_b_vl;
         }
 
@@ -1060,7 +1060,7 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
         GGML_ASSERT(il < n_layer && lm_hi == il + 1 && "layer-major: the FFN half runs one layer");
         // --moe lm-split (as ernie5-5.cpp): the FFN half over the cards, a token range each with its copies of the dense weights (hc mixes, collapse and merge,
         // norm, router, shared expert); the routed experts for all tokens on the layer's home card, where the walk holds the layer
-        if (llama_lm_split_fork() && ds_plan(64) && ubatch.embd == nullptr) {
+        if (llama_lm_split_fork() && ds_plan(64) && !ubatch.has_embd()) {
             ggml_tensor * x_all = lm_rows_input_fork(*this, st_w);
             const size_t NR = ds_r.size();
             size_t home = NR - 1;
@@ -1185,7 +1185,7 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
         engram_rows.push_back(rows);
     }
     ggml_tensor * engram_keep = nullptr;
-    if (lm_eng && hparams.ple_n_heads > 0 && ubatch.token && ubatch.embd) {
+    if (lm_eng && hparams.ple_n_heads > 0 && ubatch.token && ubatch.has_embd()) {
         engram_keep = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, 1, n_tokens);
         ggml_set_input(engram_keep);
         ggml_set_name(engram_keep, "engram_keep");
@@ -1223,7 +1223,7 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
     bool ds_done = false;
     const bool lm_win = lm_lo > 0 || lm_hi < n_layer || lm_phase != 0;
     // a draft's layer-input read-outs (DSpark) are taken in the ranges too: the ranges' hc means joined on the layer's card (below)
-    if (!lm_win && !ubatch.embd && !cparams.embeddings_nextn && ds_plan(64)) {
+    if (!lm_win && !ubatch.has_embd() && !cparams.embeddings_nextn && ds_plan(64)) {
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
         std::vector<ggml_tensor *> x(NR), pre(NR, nullptr), h(NR), apre(NR), cc(NR), lg(NR), fpost(NR), fcomb(NR);

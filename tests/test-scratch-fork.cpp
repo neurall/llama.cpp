@@ -232,6 +232,26 @@ int main(int argc, char ** argv) {
                 check(asked, computed, true);
             } else { n_skipped++; }
         }
+        // the small-K kernel (upstream #35314, the stream mixing of hyper-connections) takes nothing, f16 weights included
+        for (ggml_type type : { GGML_TYPE_F16, GGML_TYPE_F32 }) {
+            for (int64_t t : cols) {
+                size_t asked = 0, computed = 0;
+                if (!run_op(be, (int) d, region, cap, [&](ggml_context * ctx, ggml_tensor **) {
+                        return ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, 3, 3), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 3, 4096*t));
+                    }, no_ids, asked, computed)) { n_skipped++; continue; }
+                snprintf(what, sizeof(what), "MUL_MAT %s 3 x 3, %lld columns (small K)", ggml_type_name(type), (long long) (4096*t));
+                check(asked, computed, true);
+            }
+        }
+        // FP8 weights: from a number of columns on the few-row kernel (activations converted), below it the vector kernel (nothing)
+        for (int64_t t = 1; t <= 25; ++t) {
+            size_t asked = 0, computed = 0;
+            if (!run_op(be, (int) d, region, cap, [&](ggml_context * ctx, ggml_tensor **) {
+                    return ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F8_E4M3, 2048, 1024), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, t));
+                }, no_ids, asked, computed)) { n_skipped++; continue; }
+            snprintf(what, sizeof(what), "MUL_MAT f8_e4m3 2048 x 1024, %lld columns", (long long) t);
+            check(asked, computed, true);
+        }
         for (ggml_type type : { GGML_TYPE_F16, GGML_TYPE_BF16 }) {
             for (int64_t t : { (int64_t) 1, (int64_t) 9, (int64_t) 64 }) {
                 size_t asked = 0, computed = 0;

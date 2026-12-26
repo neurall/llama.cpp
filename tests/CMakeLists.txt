@@ -195,10 +195,10 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-classtail-fork.cpp) # gapless classes: tail blocks given to KV, work, a neighbour class (src/llama-poolalloc-fork.h)
     llama_build_and_test(test-classpick-fork.cpp) # class set and block size picks by padding (src/llama-classpick-fork.h)
     llama_build_and_test(test-poolmap-cuda-fork.cpp)   # pool v2: the card's pool-map alloc kernel against pv2_alloc_do (skips without CUDA)
-    if (GGML_CUDA)   # the same kernel with a delay behind every barrier: a missing one fails in every run. Its source is compiled in, for this machine's card
+    if (GGML_CUDA)   # the same kernel with a delay behind every barrier: a missing one fails in every run. Its source is compiled in
         enable_language(CUDA)
         add_executable(test-poolmap-race-fork test-poolmap-race-fork.cu)
-        set_target_properties(test-poolmap-race-fork PROPERTIES CUDA_STANDARD 17 CUDA_ARCHITECTURES native)
+        set_target_properties(test-poolmap-race-fork PROPERTIES CUDA_STANDARD 17)   # architecture: the build's, else the compiler's default, which newer cards run too
         target_include_directories(test-poolmap-race-fork PRIVATE ${PROJECT_SOURCE_DIR}/src)
         add_test(NAME test-poolmap-race-fork COMMAND test-poolmap-race-fork)
         set_property(TEST test-poolmap-race-fork PROPERTY LABELS main)

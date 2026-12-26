@@ -1875,7 +1875,7 @@ static ggml_tensor * qsa_sel_from_score(llama_model_qwen4exp::graph & g, llama_m
     // flash attention requires an f16 mask
     const ggml_type type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
 
-    const bool as_rows = sel_rows != nullptr && !cparams.kv_offload_dir.empty() && cparams.flash_attn && cparams.kv_unified &&
+    const bool as_rows = sel_rows != nullptr && !cparams.kv_offload_dir.empty() && cparams.flash_attn && (cparams.kv_unified || cparams.n_seq_max == 1) &&
         ggml_backend_sched_get_n_backends(g.sched) > 1 && (int64_t) inp_kpool->n_sel*n_tokens < inp_kpool->n_kv;
 
     // keep the cells of the live picked pools and the tail, -inf elsewhere
