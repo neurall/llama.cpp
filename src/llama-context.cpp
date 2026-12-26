@@ -7807,10 +7807,13 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
 // below and returns 1, and llama_decode / llama_process run the same batch again at once (g_oom_retry): the caller never sees it. The ceiling is in
 // tokens x cells, since the pass's attention, mask and their temporaries grow with both: after a failure at T tokens and C cells a pass may have
 // T x C x s, s the share that fits (the pool's bytes and the card's free ones, ggml_cuda_oom_fit; 0.9 of it at most, 0.25 at least, 0.5 where it is not known): fewer
-// tokens at that context and more at a shorter one (a later short prompt keeps its full passes). It stays for the life of the process and is lowered again
-// at every failure; a pass that cannot shrink any more (k_pass_granule) and still does not fit is an error, not a loop.
+// tokens at that context and more at a shorter one (a later short prompt keeps its full passes). It is lowered again at every failure and holds until the next request
+// (oom_ceiling_at_request_fork); a pass that cannot shrink any more (k_pass_granule) and still does not fit is an error, not a loop.
 static std::atomic<uint64_t> g_oom_tc[2] = {};   // the ceiling, tokens x cells, 0 = none; [1]: a draft's own (its graph is another one: GLM 5.3's draft on 8 GB
                                                 // set the target's passes to 1408 tokens, 2026-12-23)
+static std::atomic<bool>     g_oom_lasts[2] = {};  // the ceiling comes from CUDA's own memory with its room at the most: it holds for later requests too
+static const bool g_oom_tc_known = llama_var_add_fork("g_oom_tc", [] { return llama_var_text((double) g_oom_tc[0].load()); },   // the token debugger lifts it after a switch that met a refusal
+        [](const std::string & s) { uint64_t v = 0; if (!llama_var_parse(s, v)) { return false; } g_oom_tc[0] = v; return true; });
 static std::atomic<int>      g_oom_retry { 0 };   // set by decode: the call was taken back, run it again
 bool llama_moe_cache_room_oom_fork(int cuda_device);   // llama-moecache-fork.cpp: CUDA's own memory ran out, its room at the pool's tail is to grow (false: at its most)
 void llama_moe_cache_room_apply_fork();                 // llama-moecache-fork.cpp: the room asked for, once no graph runs
@@ -8718,7 +8721,18 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (g_cut_call_all > 0) { g_cut_base += g_cut_call_all.load(); g_cut_call_all = 0; }   // a call starts: the one before ran whole
         g_cut_nm = 0; g_cut_tm = ggml_time_us();
     }
-    auto & oom_tc = g_oom_tc[cparams.ctx_other != nullptr && !cparams.moe_cache];
+    {   // a new request: the limits an earlier one met are gone. --moe limits-stay=1: they hold until the server ends, as before 2026-12-26
+        static std::atomic<uint32_t> seq { 0 };
+        const uint32_t now = g_req_seq_fork.load();
+        const char * e = seq.load() != now ? llama_moe_get_opt("limits-stay") : nullptr;
+        if (seq.exchange(now) != now && !(e && atoi(e) != 0)) {
+            void llama_moe_cache_refusals_forget_fork();   // llama-moecache-fork.cpp (no header edit)
+            for (int i = 0; i < 2; ++i) { g_oom_tc[i] = oom_ceiling_at_request_fork(g_oom_tc[i].load(), g_oom_lasts[i].load()); }
+            llama_moe_cache_refusals_forget_fork();
+        }
+    }
+    const bool own_graph = cparams.ctx_other != nullptr && !cparams.moe_cache;
+    auto & oom_tc = g_oom_tc[own_graph];
     if (const uint64_t tc = oom_tc.load(); tc > 0 && memory && n_tokens_all > 1) {   // after a CUDA out-of-memory (g_oom_tc): at most tc / cells tokens a pass
         llama_pos last = -1;
         for (const auto & x : batch_inp.tokens) { for (const auto & q : x.pos) { last = std::max(last, (llama_pos) q); } }
@@ -9915,6 +9929,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     const double share = oom_fit > 0.0 ? std::min(0.9, std::max(0.25, oom_fit * 0.9)) : 0.5;
                     const uint64_t tc = (uint64_t) ((double) ubatch.n_tokens * (double) std::max<llama_pos>(cells, 1) * share), prev = oom_tc.load();
                     oom_tc = prev ? std::min(prev, tc) : tc;
+                    if (shrink) { g_oom_lasts[own_graph] = true; }
                 }
                 g_oom_retry = 1;
                 // the failed call is no measurement: the split factors and the balance would time the failure and the retry as one pass, the pass planner

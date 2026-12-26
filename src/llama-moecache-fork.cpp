@@ -26357,6 +26357,10 @@ void llama_moe_cache_split_feed_fork(int64_t dt_us) {
     g_split_other.store(ab.other(), std::memory_order_relaxed);
 }
 
+void llama_moe_cache_refusals_forget_fork() {   // a new request: every prompt path may try its largest pass again (oom_ceiling_at_request_fork)
+    std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
+    for (uint64_t & t : g_pp_tc) { t = 0; }
+}
 uint32_t llama_moe_cache_pp_refused_fork(uint32_t n_tokens, uint64_t cells, double share, uint32_t smaller, uint64_t * tc_all) {
     const int p = g_pp_path_call.load(std::memory_order_relaxed);
     // the dense split's refusals stay with the caller's ceiling: the split planner reads it (shortcut: the split has no ceiling of its own yet, add one when a split refusal shows)

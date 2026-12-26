@@ -67,6 +67,8 @@ int main() {
     CHECK(oom_pass_cap_fork(tc, 2048, 32, 2048) == 2048);                               // the old count: the same pass again
     CHECK(oom_pass_cap_fork(tc, oom_pass_cells_fork(0, 2048, 3181), 32, 2048) == 1504);
     CHECK(oom_pass_cap_fork(100, 3182, 32, 2048) == 32);                                // never below the smallest pass
+    CHECK(oom_ceiling_at_request_fork(tc, false) == 0);                                 // a new request starts without the limit an earlier one met
+    CHECK(oom_ceiling_at_request_fork(tc, true) == tc);                                 // CUDA's own memory with its room at the most: it holds
     if (g_fail) { fprintf(stderr, "test-oomretry-fork: %d failed\n", g_fail); return 1; }
     printf("test-oomretry-fork: ok\n");
     return 0;

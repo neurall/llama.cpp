@@ -24,6 +24,10 @@ static inline bool oom_take_back_fork(bool inst, bool own, bool room, bool shrin
 // takes only the prompt's last rows holds fewer cells than that. GLM 5.3's draft on 8 GB, 2048 rows up to position 3181: the ceiling 4798687 allowed 2343 tokens at the
 // 2048 cells it held, the same pass ran out of memory nine times (2026-12-23). cells_held: before the call; granule: the smallest pass
 static inline uint64_t oom_pass_cells_fork(uint64_t cells_held, uint64_t n_tokens, int64_t last_pos) { return std::max(cells_held + n_tokens, (uint64_t) (std::max<int64_t>(last_pos, -1) + 1)); }
+// The ceiling a new request starts with. A refusal tells what did not fit in the pool as it stood then: between requests its tenants change, and after a failed allocation the VRAM kept
+// outside the pool grows by it. Kept until the server ended, one refused graph left every later prompt in passes of 32 tokens (Qwen4 35B, 4096 tokens in 2070 ms against 600, 2026-12-26).
+// lasts: CUDA's own memory ran out with its room at the most it can have, which no later request changes
+static inline uint64_t oom_ceiling_at_request_fork(uint64_t tc, bool lasts) { return lasts ? tc : 0; }
 static inline uint32_t oom_pass_cap_fork(uint64_t tc, uint64_t cells, uint32_t granule, uint32_t lim) {
     return (uint32_t) std::min<uint64_t>(lim, std::max<uint64_t>(granule, tc / std::max<uint64_t>(1, cells) / granule * granule));
 }
