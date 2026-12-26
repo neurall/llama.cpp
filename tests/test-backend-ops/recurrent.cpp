@@ -648,6 +648,14 @@ void add_eval_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32,  4, 128, 257, 1, 1, false, true));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32,  4, 128,  65, 1, 1, false, true, true));
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32,  4, 128, 257, 1, 1, true,  true, true, true));
+    // fork: the chunked KDA kernel: whole and half heads, repeated keys, a tail, hard and mild gates, BF16, replay before it
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 64, 128,  257, 1, 1, false, true));
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 64, 128,  513, 2, 1, false, true, false, false, false, false, -0.05f));
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128, 2048, 1, 3, false, true, false, false, false, false, -0.05f));
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128,  300, 1, 1, false, true, false, false, false, false, -5.0f));
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128,  300, 1, 1, false, true, false, false, false, false, -200.0f));
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 64, 128,  300, 1, 1, false, true, false, false, false, false, -0.05f, GGML_TYPE_BF16));
+    test_cases.emplace_back(new test_gated_delta_net_replay(64, 128, 257, 1, 1, true, 4, false));
 
     // MMA-eligible GDN shapes: whole heads, value slices, tails, and the HIP prefill threshold.
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 128,   65, 1, 1));
@@ -722,6 +730,7 @@ void add_perf_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_ssm_scan(GGML_TYPE_F32, 128, 64, 64, 8,   1, 1));
 
     // GATED_DELTA_NET: realistic model configurations
+    test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 64, 128, 4096, 1, 1, false, true, false, false, false, false, -0.05f));   // fork: GLM 5.3's KDA layers, a prompt pass
     // TG: n_seq_tokens=1 (autoregressive)
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 32, 128, 1, 1));   // Qwen3.5-like: 32 heads, d=128
     test_cases.emplace_back(new test_gated_delta_net(GGML_TYPE_F32, 16, 64,  1, 1));   // smaller model

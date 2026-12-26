@@ -7,6 +7,7 @@
 #include "mma.cuh"
 
 #include <climits>
+#include <cstdlib>
 #include <mutex>
 
 namespace ggml_cuda_gated_delta_net_mma {
@@ -436,8 +437,237 @@ static bool init(int device) {
     return available[device];
 }
 
+// fork: the chunked kernel for one gate a channel (KDA: GLM 5.3, Kimi, Ling), 16 tokens a chunk. With L_t the running sum of the log gates of the chunk (a vector over the D key channels):
+//   S_t     = exp(L_t) o S_0 + sum_{j<=t} (exp(L_t - L_j) o k_j) d_j'            S_0 the state at the chunk's start, d_t = beta_t (v_t - S_{t-1}' (exp(g_t) o k_t))
+//   A[t][j] = beta_t sum_i k_j exp(L_t - L_j) k_t  (j < t),   P[t][j] = sum_i k_j exp(L_t - L_j) q_t  (j <= t),   d = (I + A)^-1 beta (v - (exp(L) o k) S_0)
+// The decay sits inside the sums over the channels, so A and P are no products of the packed q and k: every thread owns one channel, carries k_j forward with the gates (never a division by a
+// decay, which would overflow) and the lanes halve the 32 sums of a j among themselves.
+template <int V> struct alignas(128) shared_kda {
+    static constexpr int C = 16;
+    matrix<C, D> q, k;   // decayed from the chunk's start; k then holds the keys decayed to the chunk's end
+    matrix<C, C> p, inverse;
+
+    union {
+        matrix<C, V> delta;
+        float        partial[4][C][32];   // per warp of 32 channels and j: A[0..15][j], P[0..15][j]
+    } u;
+
+    union {
+        matrix<D, V> state;
+        matrix<C, V> solved;
+    } scratch;
+
+    float lower[C * C], decay[D], beta[C];
+};
+
+template <typename T, int V>
+static __global__ __launch_bounds__(256, 1) void gdn_kda(ggml_cuda_gdn_mma_args<T> a) {
+#if defined(AMPERE_MMA_AVAILABLE) && !defined(GGML_USE_HIP)
+    constexpr int C = 16, N = 8, warps = 8;
+    static_assert(D == 128 && D % V == 0 && V % N == 0, "invalid KDA tile");
+    extern __shared__ __align__(128) unsigned char bytes[];
+    auto & s = *reinterpret_cast<shared_kda<V> *>(bytes);
+    const int lane = threadIdx.x, warp = threadIdx.y, tid = warp * 32 + lane;
+    const int ch = (warp & 3) * 32 + lane, half = warp >> 2;   // the thread's key channel; the warps 0-3 and 4-7 hold the same channels and take half the chunk's tokens j each
+    const int v0  = (blockIdx.x % (D / V)) * V;
+    const int h   = (blockIdx.x / (D / V)) % a.H;
+    const int seq = blockIdx.x / ((D / V) * a.H);
+    const int64_t soff = ((int64_t) seq * a.H + h) * D * D;
+    const int64_t qoff = (seq / a.rq3) * a.sq3 + (h % a.H_k) * a.sq1 + ch;
+    const int64_t voff = seq * a.sv3 + h * a.sv1 + v0;
+    const int64_t goff = seq * a.sb3 + h * a.sb1;
+    float * out = a.dst + ((int64_t) seq * a.n_tokens * a.H + h) * D + v0;
+
+    constexpr int PER_WARP = (D / 16) * (V / N) / warps;
+    acc state[PER_WARP];
+#pragma unroll
+    for (int j = 0; j < PER_WARP; ++j) {
+        const int ti = warp + j * warps, r = (ti / (V / N)) * 16, c = (ti % (V / N)) * N;
+#pragma unroll
+        for (int i = 0; i < acc::ne; ++i) {
+            state[j].x[i] = a.state[soff + (v0 + c + acc::get_j(i)) * D + r + acc::get_i(i)];
+        }
+    }
+
+    for (int64_t t0 = 0; t0 < a.n_tokens; t0 += C) {
+        const int valid = min((int64_t) C, a.n_tokens - t0);
+        float k[C], q[C], e[C];
+        float sum = 0.0f;
+        // a token past the end: no key, no query, a gate of 1
+#pragma unroll
+        for (int t = 0; t < C; ++t) {
+            k[t] = q[t] = 0.0f;
+            float g = 0.0f;
+            if (t < valid) {
+                k[t] = ggml_cuda_cast<float>(a.k[qoff + (t0 + t) * a.sq2]);
+                q[t] = ggml_cuda_cast<float>(a.q[qoff + (t0 + t) * a.sq2]) * a.scale;
+                g    = a.g[(goff + (t0 + t) * a.sb2) * D + ch];
+            }
+            sum += g;
+            e[t] = expf(g);
+            const float d = expf(sum);
+            if (half == 0) {
+                s.q.store(t, ch, q[t] * d);
+            } else {
+                s.k.store(t, ch, k[t] * d);
+            }
+        }
+        if (half == 0) {
+            s.decay[ch] = expf(sum);
+        }
+        if (warp == 0 && lane < C) {
+            s.beta[lane] = lane < valid ? a.beta[goff + (t0 + lane) * a.sb2] : 0.0f;
+        }
+#pragma unroll
+        for (int j = 0; j < PER_WARP; ++j) {
+            const int ti = warp + j * warps;
+            store(s.scratch.state, state[j], (ti / (V / N)) * 16, (ti % (V / N)) * N);
+        }
+        // the channel's part of A and P
+#pragma unroll
+        for (int jj = 0; jj < C / 2; ++jj) {
+            const int j = half * (C / 2) + jj;
+            float x[32];
+            float w = 0.0f;
+#pragma unroll
+            for (int t = 0; t < C; ++t) {
+                w        = t == j ? k[t] : w * e[t];   // 0 before j
+                x[t]     = t == j ? 0.0f : w * k[t];
+                x[C + t] = w * q[t];
+            }
+            // every step the lanes swap halves: lane l ends with the warp's sum of x[l]
+#pragma unroll
+            for (int n = 16; n > 0; n /= 2) {
+                const bool up = lane & n;
+#pragma unroll
+                for (int i = 0; i < n; ++i) {
+                    const float keep = up ? x[i + n] : x[i], give = up ? x[i] : x[i + n];
+                    x[i] = keep + __shfl_xor_sync(0xFFFFFFFFu, give, n);
+                }
+            }
+            s.u.partial[warp & 3][j][lane] = x[0];
+        }
+        // the keys decayed to the chunk's end, for the state
+        {
+            float w = 1.0f;
+#pragma unroll
+            for (int t = C - 1; t >= 0; --t) {
+                k[t] *= w;
+                w    *= e[t];
+            }
+        }
+        __syncthreads();
+        for (int i = tid; i < C * 32; i += 256) {
+            const int   j = i / 32, t = (i % 32) % C;
+            const float x = s.u.partial[0][j][i % 32] + s.u.partial[1][j][i % 32] + s.u.partial[2][j][i % 32] + s.u.partial[3][j][i % 32];
+            if (i % 32 >= C) {
+                s.p.store(t, j, x);
+            } else {
+                s.lower[t * C + j] = x * s.beta[t];
+            }
+        }
+        __syncthreads();
+        // inverse = (I + A)^-1 by forward substitution
+        for (int row = warp; row < C; row += warps) {
+            float x = lane == row ? 1.0f : (lane < row ? -s.lower[row * C + lane] : 0.0f);
+            for (int pivot = row - 1; pivot > 0; --pivot) {
+                const float xp = __shfl_sync(0xFFFFFFFFu, x, pivot);
+                if (lane < pivot) {
+                    x -= xp * s.lower[pivot * C + lane];
+                }
+            }
+            if (lane < C) {
+                s.inverse.store(row, lane, x);
+            }
+        }
+        // delta = beta (v - K S_0), base output = Q S_0
+        acc base[(V / N + warps - 1) / warps];
+        for (int ti = warp; ti < V / N; ti += warps) {
+            acc qs;
+            acc ks;
+            product<D, false, true>(qs, s.q, s.scratch.state, 0, ti * N);
+            product<D, false, true>(ks, s.k, s.scratch.state, 0, ti * N);
+#pragma unroll
+            for (int i = 0; i < acc::ne; ++i) {
+                const int   t  = acc::get_i(i), v = ti * N + acc::get_j(i);
+                const float vv = t < valid ? ggml_cuda_cast<float>(a.v[voff + (t0 + t) * a.sv2 + v]) : 0.0f;
+                s.u.delta.store(t, v, s.beta[t] * (vv - ks.x[i]));
+                base[ti / warps].x[i] = qs.x[i];
+            }
+        }
+        __syncthreads();
+        // solved = inverse * delta
+        for (int ti = warp; ti < V / N; ti += warps) {
+            acc x;
+            product<C, false, true>(x, s.inverse, s.u.delta, 0, ti * N);
+            store(s.scratch.solved, x, 0, ti * N);
+        }
+#pragma unroll
+        for (int t = 0; t < C; ++t) {
+            if (t / (C / 2) == half) {
+                s.k.store(t, ch, k[t]);
+            }
+        }
+        __syncthreads();
+        // out = base output + P * solved
+        for (int ti = warp; ti < V / N; ti += warps) {
+            acc x;
+            product<C, false, true>(x, s.p, s.scratch.solved, 0, ti * N);
+#pragma unroll
+            for (int i = 0; i < acc::ne; ++i) {
+                const int t = acc::get_i(i);
+                if (t < valid) {
+                    out[(t0 + t) * a.H * D + ti * N + acc::get_j(i)] = base[ti / warps].x[i] + x.x[i];
+                }
+            }
+        }
+        // S = decay o S + (decayed keys)' * solved
+#pragma unroll
+        for (int j = 0; j < PER_WARP; ++j) {
+            const int ti = warp + j * warps, r = (ti / (V / N)) * 16, c = (ti % (V / N)) * N;
+#pragma unroll
+            for (int i = 0; i < acc::ne; ++i) {
+                state[j].x[i] *= s.decay[r + acc::get_i(i)];
+            }
+            product<C, true, true>(state[j], s.k, s.scratch.solved, r, c);
+        }
+        __syncthreads();
+    }
+#pragma unroll
+    for (int j = 0; j < PER_WARP; ++j) {
+        const int ti = warp + j * warps, r = (ti / (V / N)) * 16, c = (ti % (V / N)) * N;
+#pragma unroll
+        for (int i = 0; i < acc::ne; ++i) {
+            a.state_out[soff + (v0 + c + acc::get_j(i)) * D + r + acc::get_i(i)] = state[j].x[i];
+        }
+    }
+#else
+    GGML_UNUSED_VARS(a);
+    NO_DEVICE_CODE;
+#endif // defined(AMPERE_MMA_AVAILABLE) && !defined(GGML_USE_HIP)
+}
+
+template <typename T, int V>
+static bool init_kda(int device) {
+    static std::once_flag once[GGML_CUDA_MAX_DEVICES];
+    static bool           available[GGML_CUDA_MAX_DEVICES] = {};
+    std::call_once(once[device], [device] {
+        ggml_cuda_set_device(device);
+        if (sizeof(shared_kda<V>) > ggml_cuda_info().devices[device].smpbo) {
+            return;
+        }
+        available[device] = cudaFuncSetAttribute((const void *) gdn_kda<T, V>, cudaFuncAttributeMaxDynamicSharedMemorySize, sizeof(shared_kda<V>)) == cudaSuccess;
+        if (!available[device]) {
+            (void) cudaGetLastError();
+        }
+    });
+    return available[device];
+}
+
 enum class gdn_path {
     ar,
+    kda_half_head,
+    kda_whole_head,
     slice32_one_block,
     slice32_two_blocks,
     slice64,
@@ -447,6 +677,21 @@ enum class gdn_path {
 template <typename T>
 static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> & a) {
     GGML_ASSERT(device >= 0 && device < GGML_CUDA_MAX_DEVICES);
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+    if (a.kda) {   // fork: one gate a channel. GGML_CUDA_GDN_KDA=0: token by token, as before
+        static const bool on = !getenv("GGML_CUDA_GDN_KDA") || atoi(getenv("GGML_CUDA_GDN_KDA")) != 0;
+        const auto & info = ggml_cuda_info().devices[device];
+        if (!on || !a.eligible || a.n_tokens < 64 || a.n_tokens > INT64_MAX - 32 || a.H_k <= 0 || a.rq3 <= 0 || a.n_seqs <= 0 || a.n_seqs > INT_MAX / (a.H * 2) || !ampere_mma_available(info.cc)) {
+            return gdn_path::ar;
+        }
+        if (a.H * a.n_seqs * 2 <= info.nsm) {   // whole heads would leave half the card idle
+            return init_kda<T, 64>(device) ? gdn_path::kda_half_head : gdn_path::ar;
+        }
+        return init_kda<T, 128>(device) ? gdn_path::kda_whole_head : gdn_path::ar;
+    }
+#else
+    if (a.kda) { return gdn_path::ar; }
+#endif
     if (!a.eligible || a.H_k != 16 || (a.H != 16 && a.H != 32 && a.H != 48 && a.H != 64) || a.n_tokens < 64 ||
         a.n_tokens > INT64_MAX - 32 || a.rq3 <= 0 || a.n_seqs <= 0 || a.n_seqs > INT_MAX / (a.H * 4)) {
         return gdn_path::ar;
@@ -514,7 +759,11 @@ bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args<T> & a, c
     const int warp_size = ggml_cuda_info().devices[device].warp_size;
     gdn_single<T, 16, 64><<<a.H * a.n_seqs * 2, dim3(warp_size, 256 / warp_size), sizeof(shared<16, 64>), stream>>>(a);
 #else
-    if (path == gdn_path::slice32_two_blocks) {
+    if (path == gdn_path::kda_half_head) {
+        gdn_kda<T, 64><<<a.H * a.n_seqs * 2, dim3(32, 8), sizeof(shared_kda<64>), stream>>>(a);
+    } else if (path == gdn_path::kda_whole_head) {
+        gdn_kda<T, 128><<<a.H * a.n_seqs, dim3(32, 8), sizeof(shared_kda<128>), stream>>>(a);
+    } else if (path == gdn_path::slice32_two_blocks) {
         gdn_single<T, 16, 32, 2><<<a.H * a.n_seqs * 4, dim3(32, 8), sizeof(shared<16, 32>), stream>>>(a);
     } else if (path == gdn_path::slice32_one_block) {
         gdn_single<T, 16, 32, 1><<<a.H * a.n_seqs * 4, dim3(32, 8), sizeof(shared<16, 32>), stream>>>(a);

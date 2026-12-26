@@ -426,7 +426,9 @@ static ggml_cuda_gdn_mma_args<T> ggml_cuda_gdn_mma_args_from_tensor(const ggml_t
         (int64_t) (beta->nb[2] / sizeof(float)),
         (int64_t) (beta->nb[3] / sizeof(float)),
         1.0f / sqrtf((float) S_v),
-        g->ne[0] == 1 && ggml_get_op_params_i32(dst, 0) < v->ne[2] && S_v == 128 && q->ne[0] == 128,
+        S_v == 128 && q->ne[0] == 128 &&
+            (g->ne[0] == 1 ? ggml_get_op_params_i32(dst, 0) < v->ne[2] : g->ne[0] == S_v && ggml_get_op_params_i32(dst, 0) <= 1),
+        g->ne[0] != 1,
     };
 }
 
@@ -596,7 +598,7 @@ static void ggml_cuda_op_gated_delta_net_t(
             return;
         }
     } else if (!rep.keep && rep.st[0] == nullptr) {
-        // the chunked kernels (not KDA) do not replay: replay the pending tokens into the state output, then
+        // the chunked kernels do not replay: replay the pending tokens into the state output, then
         // run the new tokens from there in place (each thread reads and writes the same state elements)
         ggml_cuda_gdn_mma_args<T> args = ggml_cuda_gdn_mma_args_from_tensor<T>(dst);
         args.state     = state_d;
@@ -604,7 +606,11 @@ static void ggml_cuda_op_gated_delta_net_t(
         if (ggml_cuda_gdn_mma_supported(ctx.device, args)) {
             gdn_replay_args rep_only = rep;
             rep_only.keep = true;
-            GDN_LAUNCH_N(false, false, true, 0, rep_only);
+            if (kda) {
+                GDN_LAUNCH_N(true, false, true, 0, rep_only);
+            } else {
+                GDN_LAUNCH_N(false, false, true, 0, rep_only);
+            }
             ggml_cuda_gdn_mma_launch(ctx.device, args, stream);
             return;
         }
