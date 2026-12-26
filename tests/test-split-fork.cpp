@@ -672,45 +672,33 @@ static void test_may_take_call() {
 }
 
 // The first shares are calculated, no factor in front of them: a fixed 0.75 held Qwen3.8 27B at 57:43 in every pass (2026-12-26).
-// the preheat's search on cards whose pass takes: each card its tokens at its own time, then what the slower order makes the other one wait for (lag: us card 1 waits whatever the cut)
+// the preheat's search: 1% noise on each card's time and a part of it that no tokens change; ends within five passes, request 1 on average within that noise of the best cut
 static void test_ratio_search() {
     std::mt19937 rng(7);
+    std::uniform_real_distribution<double> noise(0.99, 1.01);
     bool ok = true;
+    double loss = 0.0;
     for (int it = 0; it < 300; ++it) {
-        const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, late = it % 3 ? 0.0 : (double) (rng() % 60);   // late: us a token card 1's rows come later than its time says
+        const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, a0 = rng() % 50000, a1 = rng() % 50000;
         dsb_ratio_search q;
-        q.T = 1024; q.T_max = 16384; q.s = { 0.5, 0.5 };
-        int runs = 0;
-        double v_first = 0.0, v_last = 0.0;
+        q.T = 1024; q.T_max = 16384;
+        std::vector<double> s = { 0.5, 0.5 };
         for (bool more = true; more; ) {
-            if (++runs >= 60) { ok = false; break; }
-            const auto n = dsb_counts_step(q.T, q.s, 1, 1, 128);
-            const double t0 = n[0] * c0, t1 = n[1] * (c1 + late), v = std::max(t0, t1) / (double) q.T;
-            if (runs == 2) { v_first = v; }
-            const auto next = dsb_shares_by_waits(n, { c0, c1 }, { std::max(0.0, t1 - t0), std::max(0.0, t0 - t1) });
-            ok &= (std::fabs(next[0] + next[1] - 1.0) < 1e-9);
-            const int64_t T = q.T;
-            more = q.step(v, next, [&](const std::vector<double> & a, const std::vector<double> & b) { return dsb_counts_step(T, a, 1, 1, 128) == dsb_counts_step(T, b, 1, 1, 128); });
+            const auto n = dsb_counts(q.T, s, 1, 1);
+            const auto next = dsb_shares_after_pass({ (a0 / (double) n[0] + c0) * noise(rng), (a1 / (double) n[1] + c1) * noise(rng) }, {});
+            more = q.step({ (double) n[0] / (double) q.T, (double) n[1] / (double) q.T }, next);
+            s = next;
         }
-        const auto n = dsb_counts_step(q.T, q.best, 1, 1, 128);
-        v_last = std::max(n[0] * c0, n[1] * (c1 + late)) / (double) q.T;
-        const double ideal = 1.0 / (1.0 / c0 + 1.0 / (c1 + late));
-        ok &= (v_last <= v_first + 1e-9);                                       // never worse than the start
-        ok &= (v_last <= ideal + 2.0 * 128.0 * std::max(c0, c1 + late) / (double) q.T);   // two steps of the cut from equal finish at most
+        const auto   t = [&](double n0) { return std::max(a0 + c0 * n0, a1 + c1 * (13696.0 - n0)); };   // request 1's pass
+        const double n0 = (a1 + c1 * 13696.0 - a0) / (c0 + c1);
+        ok &= q.passes <= 5;
+        loss += t(13696.0 * s[0]) / t(n0) - 1.0;
     }
-    // equal cards: the even cut stands after two lengths, each run twice
-    dsb_ratio_search q;
-    q.T = 1024; q.T_max = 16384; q.s = { 0.5, 0.5 };
-    int runs = 0;
-    for (bool more = true; more; ++runs) { more = q.step(300.0, { 0.5, 0.5 }, [](const std::vector<double> & a, const std::vector<double> & b) { return a == b; }); }
-    ok &= (runs == 4 && q.best == std::vector<double>({ 0.5, 0.5 }));
-    // a cut that does not pay is given back (a wait no cut removes)
-    q = {};
-    q.T = 1024; q.T_max = 1024; q.s = { 0.5, 0.5 };
-    const auto ne = [](const std::vector<double> & a, const std::vector<double> & b) { return a == b; };
-    ok &= (q.step(400.0, { 0.4, 0.6 }, ne) && q.step(300.0, { 0.4, 0.6 }, ne) && !q.step(310.0, { 0.3, 0.7 }, ne));
-    ok &= (q.best == std::vector<double>({ 0.5, 0.5 }));
-    report("the ratio search ends at equal finish times", ok);
+    ok &= loss / 300.0 <= 0.01;
+    dsb_ratio_search q;   // a cut that stands: two passes
+    q.T = 1024; q.T_max = 16384;
+    ok &= q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && !q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.passes == 2;
+    report("the ratio search ends near equal finish in a few passes", ok);
 }
 // the passes after the first request follow the cards' speeds and stay near equal finish, whatever share a pass had (2026-12-26: 64 of 13696 tokens)
 static void test_shares_after_pass() {
@@ -725,14 +713,14 @@ static void test_shares_after_pass() {
         std::vector<int64_t> k = { 64 + (int64_t) (rng() % 13000), 0 };   // any cut before
         k[1] = T - k[0];
         for (int pass = 0; pass < 6; ++pass) {
-            const auto s = dsb_shares_after_pass({}, { a0 / (double) k[0] + c0 * drift, a1 / (double) k[1] + c1 }, {});
+            const auto s = dsb_shares_after_pass({ a0 / (double) k[0] + c0 * drift, a1 / (double) k[1] + c1 }, {});
             ok &= s.size() == 2;
             if (s.size() != 2) { break; }
             k = dsb_counts_step(T, s, 1, 1, 128);
         }
         ok &= worst(k[0]) <= best * 1.02 && k[0] + k[1] == T;
     }
-    ok &= dsb_shares_after_pass({}, { 0.0, 5.0 }, {}).empty();   // no time: no answer, the shares before stand
+    ok &= dsb_shares_after_pass({ 0.0, 5.0 }, {}).empty();   // no time: no answer, the shares before stand
     report("the shares after a pass do not run away from a small cut", ok);
     std::string src;
     {

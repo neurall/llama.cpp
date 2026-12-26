@@ -243,56 +243,36 @@ static inline std::vector<int64_t> dsb_counts_step(int64_t T, const std::vector<
     return n;
 }
 
-// The next cut from what each card waited for the others in the measured pass: tokens move from the cards that waited less to those that waited more until the waits are equal, calculated
-// from each card's own time a token. n: tokens, c: us a token, w: us waited for other cards. Returns shares (sum 1); a card without tokens or time stays out
-static inline std::vector<double> dsb_shares_by_waits(const std::vector<int64_t> & n, const std::vector<double> & c, const std::vector<double> & w) {
-    double a = 0.0, b = 0.0, sum = 0.0;
-    const auto in = [&](size_t i) { return n[i] > 0 && c[i] > 0.0; };
-    for (size_t i = 0; i < n.size(); ++i) { if (in(i)) { a += w[i] / c[i]; b += 1.0 / c[i]; } }
-    std::vector<double> s(n.size(), 0.0);
-    for (size_t i = 0; i < n.size(); ++i) {
-        s[i] = in(i) ? std::max(0.0, (double) n[i] + (w[i] - a / b) / c[i]) : 0.0;
-        sum += s[i];
-    }
-    for (double & v : s) { v = sum > 0.0 ? v / sum : 0.0; }
-    return s;
-}
-// The shares of the pass after a measured one: s_i is proportional to r_i / (card i's us a token + its hand-offs), r the ratio found before the first request (empty: 1 each). Each card's time
-// a token keeps the part of the pass its tokens do not change: with it the shares end where the cards' times keep the ratio found, one to three passes from any cut. Taken out (two lengths
-// measured), they ended elsewhere in 4 of 10 cases with 2% noise (simulated, 2026-12-26). Empty: a card has no time
-static inline std::vector<double> dsb_shares_after_pass(const std::vector<double> & r, const std::vector<double> & c, const std::vector<double> & hop) {
+// The shares of the pass after a measured one, for equal own time on every card: s_i is proportional to 1 / (card i's us a token + its hand-offs). The whole step at once, calculated from the
+// measured times: a prompt has two or three passes, no room for small steps. Not from the waits: on an expert model they hold the other card's experts too, and tokens moved after them made
+// Flash-Next's pass slower (4472 ms at equal time, 4568 at equal waits, 2026-12-26). Empty: a card has no time
+static inline std::vector<double> dsb_shares_after_pass(const std::vector<double> & c, const std::vector<double> & hop) {
     std::vector<double> s(c.size(), 0.0);
     double sum = 0.0;
     for (size_t i = 0; i < c.size(); ++i) {
         if (!(c[i] > 0.0)) { return {}; }
-        s[i] = (r.size() == c.size() ? r[i] : 1.0) / (c[i] + (i < hop.size() ? hop[i] : 0.0));
+        s[i] = 1.0 / (c[i] + (i < hop.size() ? hop[i] : 0.0));
         sum += s[i];
     }
     if (!(sum > 0.0)) { return {}; }
     for (double & v : s) { v /= sum; }
     return s;
 }
-// The search for the cards' ratio before the first request (user 2026-12-26: found live in a few token passes, nothing stored). A pass length runs twice, the first run builds its graph
-// and pins its memory; then the cut follows the waits while each new cut is faster than the best one, and the length doubles until a doubled length keeps the cut: the ratio no longer
-// depends on it. Every stop is a comparison of measured passes
+// The search for the cards' ratio before the first request (user 2026-12-26: found live in a few token passes, nothing stored): each pass gives the next cut and the length doubles, until a
+// cut moves no less than the one before: from there on it is noise. The last pass's times stand
 struct dsb_ratio_search {
     int64_t T = 0, T_max = 0;
-    bool    fresh = true, moved = false;   // fresh: this length's first run is next; moved: a cut was given up or taken at this length
-    int     lengths = 0, passes = 0;
-    std::vector<double> s, best;           // the shares of the pass that runs next, the fastest pass's
-    double  v_best = 0.0;
-    // the pass of T tokens with the shares s took v us a token; next: what its waits ask for; same(a, b): do both give the same cut of T tokens. false: the search is done, best holds
-    template <typename F> bool step(double v, const std::vector<double> & next, F && same) {
+    int     passes = 0;
+    double  moved = -1.0;
+    // the pass of T tokens ran with the shares s and asks for next. false: the search is done
+    bool step(const std::vector<double> & s, const std::vector<double> & next) {
         ++passes;
-        if (fresh) { fresh = false; return true; }
-        if (v_best <= 0.0 || v < v_best) {
-            v_best = v; best = s;
-            if (!same(next, s)) { s = next; moved = true; return true; }
-        }
-        s = best;
-        const bool settled = lengths > 0 && !moved;
-        if (settled || T * 2 > T_max) { return false; }
-        ++lengths; T *= 2; fresh = true; moved = false; v_best = 0.0;
+        double d = 0.0;
+        for (size_t i = 0; i < s.size() && i < next.size(); ++i) { d = std::max(d, std::fabs(next[i] - s[i])); }
+        const bool noise = moved >= 0.0 && d >= moved;
+        moved = d;
+        if (noise || T * 2 > T_max) { return false; }
+        T *= 2;
         return true;
     }
 };
