@@ -12,6 +12,11 @@
 
 int main() {
     if (getenv("CUDA_SCALE_LAUNCH_QUEUES")) { printf("launch queue: CUDA_SCALE_LAUNCH_QUEUES is set by hand, not checked\n"); return 0; }
+#if defined(_WIN32)
+    _putenv_s("GGML_CUDA_DISABLE_GRAPHS", "1");
+#else
+    setenv("GGML_CUDA_DISABLE_GRAPHS", "1", 1);   // a captured graph is one launch: here every kernel is launched
+#endif
     ggml_backend_load_all();
     int bad = 0, seen = 0;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
@@ -19,14 +24,13 @@ int main() {
         if (strncmp(ggml_backend_dev_name(dev), "CUDA", 4) != 0) { continue; }
         ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
         if (!be) { printf("FAIL  %s: no backend\n", ggml_backend_dev_name(dev)); ++bad; continue; }
-        const int n_big = 12, n_small = 2000, n = 4096;
+        const int n_big = 200, n_small = 2000;
         ggml_init_params ip = { ggml_tensor_overhead() * (n_big + n_small + 8) + ggml_graph_overhead_custom(n_big + n_small + 8, false), nullptr, true };
         ggml_context * ctx = ggml_init(ip);
-        ggml_tensor * a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n), * x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 16);
+        ggml_tensor * a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 64 << 20), * x = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 16);
         ggml_cgraph * g = ggml_new_graph_custom(ctx, n_big + n_small + 8, false);
-        for (int k = 0; k < n_big; ++k) { ggml_build_forward_expand(g, ggml_mul_mat(ctx, a, a)); }
-        for (int k = 0; k < n_small; ++k) { x = ggml_scale(ctx, x, 1.001f); }
-        ggml_build_forward_expand(g, x);
+        for (int k = 0; k < n_big; ++k) { ggml_build_forward_expand(g, ggml_scale_inplace(ctx, a, 1.001f)); }
+        for (int k = 0; k < n_small; ++k) { ggml_build_forward_expand(g, ggml_scale_inplace(ctx, x, 1.001f)); }
         ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_dev_buffer_type(dev));
         if (!buf) { printf("      %s: no room for the test, not checked\n", ggml_backend_dev_name(dev)); ggml_free(ctx); ggml_backend_free(be); continue; }
         ggml_backend_buffer_clear(buf, 0);
