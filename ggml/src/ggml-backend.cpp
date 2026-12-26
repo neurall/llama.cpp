@@ -4963,7 +4963,62 @@ static bool ggml_sched_split_writes_state_fork(const struct ggml_cgraph * g) {
     return false;
 }
 
+// Test aid (test-llama-archs --token-ranges): what a card computes for another card and then keeps back behind its own attention. A piece of work (a split) is launched
+// whole and its small results are handed over when it has ended, so the other card's attention starts when this one's is over: GLM 5.3, 12k prompt, 372 instead of 262 ms
+// a sparse attention layer (2026-12-26); Qwen3.8 Flash-Next had the same (2026-10-24). A graph builder issues the other cards' ranges first (llama_dsplit_attn_order_fork).
+// Counted where the other card has all it needs from this one and an attention still runs before it gets it, and where it has not waited for a later result of this one already
+static struct { std::atomic<bool> on{false}; int n = 0; std::string names; int64_t att[GGML_SCHED_MAX_BACKENDS] = {}; int64_t q = 0; } g_late;
+GGML_FORK_API void ggml_backend_sched_late_note_fork(bool on);
+GGML_FORK_API int  ggml_backend_sched_late_fork(const char ** names, int64_t out[3]);   // since switched on: results kept back; out: the attentions on the first two backends, the most queries of one
+void ggml_backend_sched_late_note_fork(bool on) {
+    g_late.n = 0; g_late.names.clear(); g_late.q = 0; std::fill(std::begin(g_late.att), std::end(g_late.att), 0);
+    g_late.on.store(on);
+}
+int ggml_backend_sched_late_fork(const char ** names, int64_t out[3]) {
+    *names = g_late.names.c_str(); out[0] = g_late.att[0]; out[1] = g_late.att[1]; out[2] = g_late.q;
+    return g_late.n;
+}
+static void ggml_backend_sched_late_note(ggml_backend_sched_t sched) {
+    // the queries of an attention, 0: something else (a softmax without a mask pools or gates)
+    const auto queries = [](const struct ggml_tensor * t) -> int64_t {
+        return t->op == GGML_OP_FLASH_ATTN_EXT ? t->src[0]->ne[1] : t->op == GGML_OP_LIGHTNING_INDEXER ? t->src[0]->ne[2] : t->op == GGML_OP_SOFT_MAX && t->src[1] != NULL ? t->ne[1] : 0;
+    };
+    const auto gpu = [&](int b) { return ggml_backend_dev_type(ggml_backend_get_device(sched->backends[b])) == GGML_BACKEND_DEVICE_TYPE_GPU; };
+    std::unordered_map<const struct ggml_tensor *, std::pair<int, int>> at;   // a result, or the memory a node writes into: the piece of work and its place there
+    std::pair<int, int> had[GGML_SCHED_MAX_BACKENDS];   // the last piece of another card's work each card has waited for
+    std::fill(std::begin(had), std::end(had), std::pair<int, int>(-1, -1));
+    for (int s = 0; s < sched->n_splits; ++s) {
+        const struct ggml_backend_sched_split & sp = sched->splits[s];
+        std::pair<int, int> last = { -1, -1 };   // what this piece needs last from another card
+        const struct ggml_tensor * what = NULL;
+        for (int j = 0; j < sp.n_inputs && gpu(sp.backend_id); ++j) {
+            auto it = at.find(sp.inputs[j]);
+            if (it == at.end() && sp.inputs[j]->view_src) { it = at.find(sp.inputs[j]->view_src); }
+            if (it == at.end() || it->second < last) { continue; }
+            const int b = sched->splits[it->second.first].backend_id;
+            if (b != sp.backend_id && gpu(b)) { last = it->second; what = sp.inputs[j]; }
+        }
+        if (last.first <= had[sp.backend_id].first) { what = NULL; } else { had[sp.backend_id] = last; }   // that piece of work has ended for this card
+        for (int i = last.second + 1; what != NULL && i < sched->splits[last.first].graph.n_nodes; ++i) {
+            const struct ggml_tensor * t = sched->splits[last.first].graph.nodes[i];
+            if (queries(t) == 0) { continue; }
+            if (g_late.n++ < 4) { g_late.names += std::string(g_late.names.empty() ? "" : ", ") + what->name + " behind " + t->name; }
+            break;
+        }
+        for (int i = 0; i < sp.graph.n_nodes; ++i) {
+            const struct ggml_tensor * t = sp.graph.nodes[i];
+            if (ggml_is_view_op(t->op) || t->op == GGML_OP_NONE) { continue; }
+            at[t] = { s, i };
+            if (t->view_src) { at[t->view_src] = { s, i }; }
+            const int64_t q = queries(t);
+            g_late.att[sp.backend_id] += q > 0;
+            g_late.q = std::max(g_late.q, q);
+        }
+    }
+}
+
 static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
+    if (g_late.on.load(std::memory_order_relaxed)) { ggml_backend_sched_late_note(sched); }
     GGML_ASSERT(sched);
     ggml_backend_nvtx_init();
     g_sched_gpu_ran_fork = 0;

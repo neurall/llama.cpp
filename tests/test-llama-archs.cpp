@@ -2438,10 +2438,13 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
 // q8_0 cache are rotated, and a rotation belongs on the card of its range: DeepSeek V4 Flash's ran on the other card (2026-12-26: right numbers, three times the
 // time), so what crosses between the cards is counted too: q8_0 rows are half as large, so no more than with f16 may cross. Two GPUs or it tests nothing
 int64_t  llama_ds_graphs_fork();              // llama-graph.cpp
+GGML_FORK_API void ggml_backend_sched_late_note_fork(bool on);                        // ggml-backend.cpp: results a card keeps back behind its own attention
+GGML_FORK_API int  ggml_backend_sched_late_fork(const char ** names, int64_t out[3]);
 GGML_FORK_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: [3] = bytes copied from card to card
 double   llama_moe_link_gbs_fork(ggml_backend_dev_t d);   // llama-moecache-fork.cpp: measured once per process, no split without it
 uint32_t llm_arch_caps_fork(llm_arch arch);   // llama-arch.cpp
 static int test_token_ranges(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    std::string one_card;   // models with layers whose attention takes all tokens of the pass on one card
     std::vector<ggml_backend_dev_t> gpus;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU && gpus.size() < 2) { gpus.push_back(ggml_backend_dev_get(i)); }
@@ -2476,6 +2479,9 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             int64_t n[2] = { 0, 0 };   // graphs in ranges
             uint64_t xs[6] = {};
             int64_t read = 0, of = 0;  // the cells the last block of a split pass read (0 of 0: no blocks)
+            int late = 0;   // results a card kept back behind its own attention: the other card waited for all of it
+            int64_t att[3] = { 0, 0, 0 };   // the attentions of each card, the most queries of one: a whole pass = the other card stands still meanwhile
+            std::string late_of;
             bool made = true;
             try {
                 gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
@@ -2490,7 +2496,10 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
                     if (!lctx) { made = false; break; }
                     ggml_xstage_stats_fork(xs, 1);
                     llama_kv_block_last_fork(&read, &of);
+                    ggml_backend_sched_late_note_fork(k == 1);
                     l[k] = get_logits(model.get(), lctx.get(), tokens, false, true);
+                    if (k == 1) { const char * nm = ""; late = ggml_backend_sched_late_fork(&nm, att); late_of = nm; }
+                    ggml_backend_sched_late_note_fork(false);
                     ggml_xstage_stats_fork(xs, 1);
                     llama_kv_block_last_fork(&read, &of);
                     n[k] = llama_ds_graphs_fork() - n0;
@@ -2504,15 +2513,17 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             const bool none = arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_GEMMA4;
             // their window layers attend in blocks in a split pass too (MiMo V2.6's read every cell before a query there, 2026-12-25)
             const bool win = arch == LLM_ARCH_MIMO2 || arch == LLM_ARCH_MUSE_GLIMMER || arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_ERNIE5_5;
-            const bool ok = std::isfinite(e) && e <= (type == GGML_TYPE_F16 ? 1e-5 : 1e-4) && n[0] == 0 && (none || n[1] > 0) && (!win || (of > 0 && read < of)) &&
+            const bool ok = std::isfinite(e) && e <= (type == GGML_TYPE_F16 ? 1e-5 : 1e-4) && n[0] == 0 && (none || n[1] > 0) && (!win || (of > 0 && read < of)) && late == 0 &&
                 cross <= cross_f16 + 0.25;   // the rotations' constants, 64 KiB each
             (ok ? n_ok : n_fail)++;
-            fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, %lld graphs in ranges against %lld, %.1f MiB between the cards, the last block reads %lld of %lld cells  %s\n", __func__,
-                    llama_arch_name(arch), ggml_type_name(type), e, (long long) n[1], (long long) n[0], cross, (long long) read, (long long) of, ok ? "ok" : made ? "FAIL" : "FAIL: no context");
+            if (n[1] > 0 && att[2] >= n_long / 2 && type == GGML_TYPE_F16) { one_card += std::string(one_card.empty() ? "" : " ") + llama_arch_name(arch); }
+            if (late > 0) { fprintf(stderr, "%s: %s: %d results wait behind the own attention of the card that made them: %s\n", __func__, llama_arch_name(arch), late, late_of.c_str()); }
+            fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, %lld graphs in ranges against %lld, %.1f MiB between the cards, the last block reads %lld of %lld cells, attention %lld + %lld of up to %lld tokens  %s\n", __func__,
+                    llama_arch_name(arch), ggml_type_name(type), e, (long long) n[1], (long long) n[0], cross, (long long) read, (long long) of, (long long) att[0], (long long) att[1], (long long) att[2], ok ? "ok" : made ? "FAIL" : "FAIL: no context");
         }
     }
     llama_log_set(ud.cb, ud.ud);
-    fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    fprintf(stderr, "%s: %d ok, %d failed; a layer's attention whole on one card, the other waits: %s\n", __func__, n_ok, n_fail, one_card.empty() ? "none" : one_card.c_str());
     return n_fail == 0 ? 0 : 1;
 }
 

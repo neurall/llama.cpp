@@ -16,6 +16,7 @@ int  llama_lm_phase_fork();                                    // fork: which ha
 // fork (llama-graph.cpp), declared here so that no shared header changes: the index in ds_r of the expert card's range (where it sits in token order
 // is ds_plan's choice: the first)
 size_t llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);
 
 
 // GLM5-Next (GLM-5.3-Flash): hybrid KDA (linear) + nope MLA with a k-pool DSA indexer,
@@ -1134,7 +1135,9 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
                 }
                 // 3. per range on its card: selection mask and attention over the cache
                 const int64_t n_top_pool = std::min<int64_t>(n_pool, hparams.indexer_top_k / kpool);
-                for (size_t r = 0; r < NR; ++r) {
+                std::vector<ggml_backend_dev_t> rdev;
+                for (const auto & d : R) { rdev.push_back(d.dev); }
+                for (size_t r : llama_dsplit_attn_order_fork(rdev, mctx_mla->get_k(ctx0, il))) {   // the range on the cache's own card last (see there): in token order the other card got the pools behind that card's own attention
                     const int64_t nr = R[r].t1 - R[r].t0;
                     const llama_layer & Lr = L[r];
                     skip();
