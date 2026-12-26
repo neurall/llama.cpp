@@ -934,6 +934,20 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     size_t  nb[GGML_MAX_DIMS];
     msplit_shape(tensor, st, m.n, j, ne, nb);
 
+    // a part may lie in rows of the whole tensor's length, the other cards' columns between its own (a KV whose halves changed place): its views keep the whole tensor's
+    // strides and offsets
+    bool gaps = false;
+    if (tensor->view_src != nullptr && d >= 0 && d < GGML_MAX_DIMS) {
+        const ggml_tensor * src = tensor->view_src;
+        const ggml_tensor * p   = msplit_card_tensor(m, src, j);
+        for (int i = 0; i + 1 < GGML_MAX_DIMS; i++) {
+            gaps = gaps || (p->ne[i] != src->ne[i] && p->nb[i + 1] == src->nb[i + 1]);
+        }
+        if (gaps) {
+            std::copy(tensor->nb, tensor->nb + GGML_MAX_DIMS, nb);
+        }
+    }
+
     ggml_tensor * t = ggml_new_tensor(m.tctx[j].get(), tensor->type, GGML_MAX_DIMS, ne);
     for (int i = 0; i < GGML_MAX_DIMS; i++) {
         t->nb[i] = nb[i];
@@ -963,7 +977,7 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     if (tensor->view_src != nullptr) {
         t->view_src  = msplit_card_tensor(m, tensor->view_src, j);
         t->view_offs = tensor->view_offs;
-        if (t->view_offs > 0 && d >= 0 && d < GGML_MAX_DIMS) {
+        if (t->view_offs > 0 && d >= 0 && d < GGML_MAX_DIMS && !gaps) {
             GGML_ASSERT(tensor->ne[d] != 0);
             const int d_src = msplit_state_of(m.R, tensor->view_src, /*assume_sync =*/ true).axis;
             GGML_ASSERT(d_src >= 0 && d_src < GGML_MAX_DIMS);

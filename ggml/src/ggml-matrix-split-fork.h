@@ -23,7 +23,8 @@ typedef struct ggml_backend_meta_split_state ggml_msplit_state;   // the axis a 
 
 // the planner's order for a weight or a KV tensor. Axis UNKNOWN: not cut, the same on every card
 typedef ggml_msplit_state (*ggml_msplit_leaf_t)(const struct ggml_tensor * t, void * ud);
-// card j's part of such a tensor, its values in place. Null: none was made; the tensor is then sent from the host at every run (its buffer must be a host's)
+// card j's part of such a tensor, its values in place. A part cut on axis 0 may have the whole tensor's nb[1] and up: its rows then lie as far apart as the whole ones.
+// Null: none was made; the tensor is then sent from the host at every run (its buffer must be a host's)
 typedef struct ggml_tensor * (*ggml_msplit_part_t)(const struct ggml_tensor * t, size_t card, void * ud);
 
 struct ggml_msplit;

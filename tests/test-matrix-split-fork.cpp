@@ -8,6 +8,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
 #include "../ggml/src/ggml-matrix-split-fork.h"
+#include "../src/llama-halves-fork.h"
 
 #include <cmath>
 #include <cstdio>
@@ -23,6 +24,7 @@ namespace {
 // 20 tokens: up to 16 the CUDA backend multiplies F32 weights whose width is a multiple of 32 on tensor cores in TF32 (10 bits of mantissa), and which
 // kernel a matrix gets follows its shape, so the whole graph and its parts would not share their arithmetic (measured: 3.6e-03 apart, 1e-06 with 20)
 const int N_EMBD = 32, N_HEAD = 4, D_HEAD = 64, N_FF = 64, N_VOCAB = 40, N_TOK = 20, N_LAYER = 2;
+const int N_CELL = 48, CELL_0 = 7;   // the KV of the layers with the fused attention, and the cell the pass's first token is written to
 
 struct weights {
     ggml_context_ptr        ctx;
@@ -38,6 +40,7 @@ struct graph {
     ggml_tensor *    logits = nullptr;
     ggml_tensor *    best   = nullptr;    // a sampler's steps behind the logits: they read whole rows of a result cut by vocabulary (aborted: Qwen3.8 27B, 2026-12-25)
     ggml_tensor *    out_ids = nullptr;   // the rows of the hidden state the logits are wanted of; none: of all
+    ggml_tensor *    cells = nullptr;     // the cells of the KV the tokens are written to
 };
 
 weights make_weights(ggml_backend_t host) {
@@ -60,6 +63,11 @@ weights make_weights(ggml_backend_t host) {
         add("norm2" + s, N_EMBD, 0);
         add("up" + s, N_EMBD, N_FF);
         add("down" + s, N_FF, N_EMBD);
+        for (const char * k : { "ck", "cv" }) {
+            if (l % 2 == 0) { continue; }
+            w.t[k + s] = ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_F16, N_HEAD * D_HEAD, N_CELL);
+            ggml_set_name(w.t[k + s], (k + s).c_str());
+        }
     }
     add("norm_f", N_EMBD, 0);
     add("out", N_EMBD, N_VOCAB);
@@ -67,6 +75,7 @@ weights make_weights(ggml_backend_t host) {
     std::mt19937 rng(7);
     std::uniform_real_distribution<float> d(-0.5f, 0.5f);
     for (auto & kv : w.t) {
+        if (kv.second->type != GGML_TYPE_F32) { memset(kv.second->data, 0, ggml_nbytes(kv.second)); continue; }   // a KV
         float * f = (float *) kv.second->data;
         const bool norm = kv.first.compare(0, 4, "norm") == 0;
         for (int64_t i = 0; i < ggml_nelements(kv.second); i++) { f[i] = norm ? 1.0f + 0.2f * d(rng) : d(rng); }
@@ -97,6 +106,15 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0) {
     g.tokens = ggml_new_tensor_1d(c, GGML_TYPE_I32, N_TOK);
     ggml_set_name(g.tokens, "tokens");
     ggml_set_input(g.tokens);
+    g.cells = ggml_new_tensor_1d(c, GGML_TYPE_I32, N_TOK);
+    ggml_set_name(g.cells, "cells");
+    ggml_set_input(g.cells);
+    g.gf = ggml_new_graph_custom(c, 2048 + n_deep, false);
+    // the pass's rows written into a KV tensor, then the cells of the pass read back out of it, as a model's graph does: heads in dimension 1, cells in 2
+    const auto through_kv = [&](ggml_tensor * cache, ggml_tensor * cur) {
+        ggml_build_forward_expand(g.gf, ggml_set_rows(c, cache, ggml_reshape_2d(c, cur, D_HEAD * N_HEAD, N_TOK), g.cells));
+        return ggml_view_3d(c, cache, D_HEAD, N_HEAD, N_TOK, ggml_row_size(cache->type, D_HEAD), cache->nb[1], CELL_0 * cache->nb[1]);
+    };
     ggml_tensor * x = ggml_scale(c, ggml_get_rows(c, W("emb"), g.tokens), 2.0f);
     for (int l = 0; l < N_LAYER; l++) {
         const std::string s = "." + std::to_string(l);
@@ -104,12 +122,13 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0) {
         ggml_tensor * q = ggml_reshape_3d(c, ggml_mul_mat(c, W("wq" + s), xn), D_HEAD, N_HEAD, N_TOK);
         ggml_tensor * k = ggml_reshape_3d(c, ggml_mul_mat(c, W("wk" + s), xn), D_HEAD, N_HEAD, N_TOK);
         ggml_tensor * v = ggml_reshape_3d(c, ggml_mul_mat(c, W("wv" + s), xn), D_HEAD, N_HEAD, N_TOK);
+        if (l % 2 == 1) { k = through_kv(W("ck" + s), k); v = through_kv(W("cv" + s), v); }
         q = ggml_permute(c, q, 0, 2, 1, 3);
         k = ggml_permute(c, k, 0, 2, 1, 3);
         v = ggml_permute(c, v, 0, 2, 1, 3);
         ggml_tensor * o;
         if (l % 2 == 1) {   // the fused attention, as the models run it
-            o = ggml_flash_attn_ext(c, ggml_cont(c, q), ggml_cast(c, k, GGML_TYPE_F16), ggml_cast(c, v, GGML_TYPE_F16), nullptr, 1.0f / std::sqrt((float) D_HEAD), 0.0f, 0.0f);
+            o = ggml_flash_attn_ext(c, ggml_cont(c, q), k, v, nullptr, 1.0f / std::sqrt((float) D_HEAD), 0.0f, 0.0f);
             o = ggml_reshape_2d(c, o, D_HEAD * N_HEAD, N_TOK);
         } else {
             ggml_tensor * kq = ggml_soft_max(c, ggml_scale(c, ggml_mul_mat(c, k, q), 1.0f / std::sqrt((float) D_HEAD)));
@@ -139,7 +158,6 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0) {
     g.logits = ggml_mul_mat(c, W("out"), rows);
     ggml_set_name(g.logits, "logits");
     ggml_set_output(g.logits);
-    g.gf = ggml_new_graph_custom(c, 2048 + n_deep, false);
     ggml_build_forward_expand(g.gf, g.logits);
     if (n_out != 0) {
         g.best = ggml_argmax(c, ggml_scale(c, ggml_view_2d(c, g.logits, g.logits->ne[0], 1, g.logits->nb[1], 0), 0.5f));
@@ -155,6 +173,7 @@ struct order {
     size_t n = 0;
     std::vector<int> head, ff, vocab;
     int lone = -1;   // a layer whose heads all lie on the last card (matrix split keeps the attention of a layer whole whose KV a draft reads)
+    bool gaps = false;   // the KV's parts lie in rows as long as the whole KV's (src/llama-halves-fork.h)
     std::vector<ggml_context_ptr>        ctx;
     std::vector<ggml_backend_buffer_ptr> buf;
     std::map<std::pair<const ggml_tensor *, size_t>, ggml_tensor *> part;
@@ -167,7 +186,7 @@ ggml_msplit_state state_of(const order & o, const ggml_tensor * t) {
     const std::vector<int> * share = nullptr;
     int unit = 1;
     if (is("wq.") || is("wk.") || is("wv.")) { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.head; unit = D_HEAD; }
-    else if (is("wo."))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_0; share = &o.head; unit = D_HEAD; }
+    else if (is("wo.") || is("ck.") || is("cv.")) { st.axis = GGML_BACKEND_SPLIT_AXIS_0; share = &o.head; unit = D_HEAD; }
     else if (is("up."))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.ff; }
     else if (is("down."))                    { st.axis = GGML_BACKEND_SPLIT_AXIS_0; share = &o.ff; }
     else if (is("out"))                      { st.axis = GGML_BACKEND_SPLIT_AXIS_1; share = &o.vocab; }
@@ -195,7 +214,9 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
         for (const auto & kv : w.t) {
             const ggml_msplit_state st = state_of(o, kv.second);
             if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { continue; }
-            o.part[{ kv.second, j }] = ggml_msplit_part_shape(o.ctx[j].get(), kv.second, &st, o.n, j);
+            ggml_tensor * p = ggml_msplit_part_shape(o.ctx[j].get(), kv.second, &st, o.n, j);
+            if (o.gaps && kv.first[0] == 'c' && p->ne[0] > 0) { std::copy(kv.second->nb, kv.second->nb + GGML_MAX_DIMS, p->nb); }
+            o.part[{ kv.second, j }] = p;
         }
         o.buf[j].reset(ggml_backend_alloc_ctx_tensors(o.ctx[j].get(), cards[j]));
     }
@@ -208,7 +229,7 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
         for (size_t j = 0; j < o.n; j++) {
             ggml_tensor * p = o.part.at({ t, j });
             const int64_t cnt = st.ne[j];
-            part.resize(ggml_nbytes(p));
+            part.assign(ggml_nbytes(p), 0);
             if (cnt > 0 && st.axis == GGML_BACKEND_SPLIT_AXIS_1) {
                 memcpy(part.data(), (const char *) t->data + at * t->nb[1], (size_t) cnt * t->nb[1]);
             } else if (cnt > 0) {
@@ -237,10 +258,10 @@ void check(const char * what, const std::vector<float> & want, const ggml_tensor
 }
 
 void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
-              const std::vector<int> & vocab, int n_out = -1, int lone = -1, int n_deep = 0) {
+              const std::vector<int> & vocab, int n_out = -1, int lone = -1, int n_deep = 0, bool gaps = false) {
     if (head.size() > all_cards.size()) { return; }   // more cards than were given
     order o;
-    o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab; o.lone = lone;
+    o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab; o.lone = lone; o.gaps = gaps;
     std::vector<ggml_backend_t> cards(all_cards.begin(), all_cards.begin() + o.n);
     std::string of = std::to_string(o.n) + " cards, heads";
     for (int h : head) { of += " " + std::to_string(h); }
@@ -249,6 +270,7 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     if (n_out >= 0) { of += ", logits of " + std::to_string(n_out) + " rows"; }
     if (n_deep > 0) { of += ", " + std::to_string(n_deep) + " more nodes"; }
     if (lone >= 0) { of += ", the heads of layer " + std::to_string(lone) + " on the last card"; }
+    if (gaps) { of += ", the KV's parts in rows of the whole KV's length"; }
     make_parts(o, w, cards);
 
     const weights w0 = copy_weights(w, cards[0]);
@@ -267,6 +289,9 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         for (int i = 0; i < N_TOK; i++) { tok[i] = (7 * i + 3 + 11 * pass) % N_VOCAB; }
         ggml_backend_tensor_set(whole.tokens, tok.data(), 0, ggml_nbytes(whole.tokens));
         ggml_backend_tensor_set(cut.tokens,   tok.data(), 0, ggml_nbytes(cut.tokens));
+        for (int i = 0; i < N_TOK; i++) { tok[i] = CELL_0 + i; }
+        ggml_backend_tensor_set(whole.cells, tok.data(), 0, ggml_nbytes(whole.cells));
+        ggml_backend_tensor_set(cut.cells,   tok.data(), 0, ggml_nbytes(cut.cells));
         if (n_out > 0) {   // the last rows
             std::vector<int32_t> ids(n_out);
             for (int i = 0; i < n_out; i++) { ids[i] = N_TOK - n_out + i; }
@@ -288,6 +313,71 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         }
     }
     ggml_msplit_free(m);
+    if (!gaps) { run_case(host, all_cards, w, head, ff, vocab, n_out, lone, n_deep, true); }
+}
+
+// The model's side of the change of mode (src/llama-halves-fork.h): tensors whole on their cards, then in parts in the same memory, then whole again. Cards are byte arrays here. late: a
+// step's writes land after the reads of the step behind it, as they may on a card
+void halves_case(size_t n, size_t most, bool late) {
+    std::mt19937 rng(7);
+    std::vector<halves_group> gs;
+    std::vector<std::vector<uint8_t>> mem;   // the tensors
+    std::vector<size_t> home;                // and the card of each
+    const auto add = [&](size_t rows, size_t row_b, bool columns, bool gaps, size_t use) {
+        halves_group g;
+        g.rows = rows; g.row_b = row_b; g.columns = columns; g.gaps = gaps; g.use = use;
+        for (size_t j = 0; j < n; ++j) {
+            g.t.push_back((int) mem.size()); home.push_back(j); mem.emplace_back(rows * row_b);
+            for (uint8_t & b : mem.back()) { b = (uint8_t) rng(); }
+        }
+        gs.push_back(g);
+    };
+    add(12 * n, 40, false, false, 0); add(7, 24 * n, true, false, 0); add(3 * n, 200, false, false, 0); add(9, 24 * n, true, false, 0); add(9, 24 * n, true, false, 0);
+    add(50, 16 * n, true, true, 33);  add(50, 8 * n, true, true, 0);
+    halves_sort(gs);
+    const std::vector<std::vector<uint8_t>> whole = mem;
+    std::vector<std::vector<uint8_t>> spare(n, std::vector<uint8_t>(halves_spare(gs)));
+    bool ok = halves_spare(gs) == 9 * 24 * n;
+    const auto at = [&](size_t card, int area) -> std::vector<uint8_t> & { ok = ok && (area == HALVES_SPARE || home[area] == card); return area == HALVES_SPARE ? spare[card] : mem[area]; };
+    using landed = std::vector<std::vector<uint8_t>>;
+    const auto go = [&](bool to_parts) {
+        const auto steps = halves_steps(gs, most, to_parts);
+        const auto write = [&](const std::vector<halves_copy> & s, const landed & l) {
+            for (size_t i = 0; i < s.size(); ++i) { for (size_t r = 0; r < s[i].n; ++r) { memcpy(&at(s[i].to, s[i].to_area).at(s[i].to_at + r * s[i].to_row), &l[i][r * s[i].width], s[i].width); } }
+        };
+        landed before;
+        for (size_t i = 0; i < steps.size(); ++i) {
+            if (!late && i > 0) { write(steps[i - 1], before); }
+            landed now;
+            size_t b = 0;
+            for (const halves_copy & c : steps[i]) {
+                now.emplace_back(c.n * c.width);
+                for (size_t r = 0; r < c.n; ++r) { memcpy(&now.back()[r * c.width], &at(c.from, c.from_area).at(c.from_at + r * c.from_row), c.width); }
+                b += c.n * c.width;
+            }
+            ok = ok && b <= std::max({ most, 24 * n * n, (size_t) 400 });   // or a row of every tensor in the step
+            if (late && i > 0) { write(steps[i - 1], before); }
+            before = std::move(now);
+        }
+        if (!steps.empty()) { write(steps.back(), before); }
+    };
+    go(true);
+    for (size_t g = 0; g < gs.size(); ++g) {
+        const halves_group & G = gs[g];
+        for (size_t j = 0; j < n; ++j) {
+            for (size_t k = 0; k < n; ++k) {
+                const halves_place p = halves_part(gs, g, j, k);
+                const size_t rows = G.columns ? (G.gaps ? G.use : G.rows) : G.rows / n, w = G.columns ? G.row_b / n : G.row_b, first = G.columns ? j * w : j * rows * w;
+                for (size_t r = 0; r < rows; ++r) { ok = ok && memcmp(&at(j, p.area).at(p.at + r * p.row_b), &whole[G.t[k]].at(first + r * G.row_b), w) == 0; }
+            }
+        }
+    }
+    printf("%s   halves in the memory of the whole tensors, %zu cards, %zu bytes a step%s: every part in its place\n", ok ? "ok  " : "FAIL", n, most, late ? ", late writes" : "");
+    fails += !ok;
+    go(false);
+    ok = mem == whole;
+    printf("%s   ... and whole again\n", ok ? "ok  " : "FAIL");
+    fails += !ok;
 }
 
 }   // namespace
@@ -302,6 +392,7 @@ void env_default(const char * name, const char * value) {
 }
 
 int main(int argc, char ** argv) {
+    for (size_t n : { 2, 3, 4 }) { for (size_t most : { 100, 5000 }) { for (bool late : { false, true }) { halves_case(n, most, late); } } }
     // the comparison is of the cut, not of a card's number formats: NVIDIA's library multiplies F32 in TF32 where a shape suits it, and the CUDA backend's
     // sum of two cards sends F32 as BF16. Both off, the parts equal the whole graph to 1e-06 on two RTX 3090 (with them 1.5e-02)
     env_default("NVIDIA_TF32_OVERRIDE", "0");
