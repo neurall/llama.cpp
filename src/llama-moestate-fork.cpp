@@ -556,6 +556,8 @@ struct tokdbg_t {
     std::vector<tdb_call> seg_calls;
     std::map<std::string, std::string> set;               // the options set through the debugger, with their values
     std::map<std::string, uint64_t> reads0, seg_reads;    // their read counts when the running segment started; their reads in the closed segment
+    std::map<std::string, uint64_t> all0, seg_live;       // every option's read count at that time; the options the closed segment read at all, with the count:
+                                                          // those can be switched while the server runs, the others are read once at start
 };
 tokdbg_t g_tdb;
 bool tokdbg_on() {
@@ -569,6 +571,10 @@ bool tokdbg_on() {
                        e, g_tdb.at_start >= 0 ? "the first request's call at or after that position waits" : "no breakpoint yet");
     });
     return g_tdb_on.load(std::memory_order_relaxed);
+}
+std::map<std::string, uint64_t> tokdbg_all_reads() {
+    std::lock_guard<std::mutex> lk(g_opt_mtx);
+    return g_opt_reads;
 }
 uint64_t tokdbg_reads(const std::string & key) {
     std::lock_guard<std::mutex> lk(g_opt_mtx);
@@ -596,7 +602,7 @@ int64_t llama_tokdbg_cap_fork(int64_t pos) {
 void llama_tokdbg_stop_fork(int64_t pos) {
     if (!tokdbg_on()) { return; }
     std::unique_lock<std::mutex> lk(g_tdb.mtx);
-    if (g_tdb.at_start >= 0) { g_tdb.at = g_tdb.at_start; g_tdb.at_start = -1; g_tdb.calls.clear(); }   // the calls before the first request are no segment
+    if (g_tdb.at_start >= 0) { g_tdb.at = g_tdb.at_start; g_tdb.at_start = -1; g_tdb.calls.clear(); g_tdb.all0 = tokdbg_all_reads(); }   // the calls before the first request are no segment
     if (!tdb_stops(g_tdb.at, pos)) { return; }
     const int64_t now = ggml_time_us();
     g_tdb.seg = tdb_figures(g_tdb.calls, now, pos);
@@ -604,6 +610,11 @@ void llama_tokdbg_stop_fork(int64_t pos) {
     g_tdb.calls.clear();
     g_tdb.seg_reads.clear();
     for (const auto & kv : g_tdb.set) { g_tdb.seg_reads[kv.first] = tokdbg_reads(kv.first) - g_tdb.reads0[kv.first]; }
+    g_tdb.seg_live.clear();
+    for (const auto & kv : tokdbg_all_reads()) {
+        const auto it = g_tdb.all0.find(kv.first);
+        if (const uint64_t d = kv.second - (it == g_tdb.all0.end() ? 0 : it->second)) { g_tdb.seg_live[kv.first] = d; }
+    }
     g_tdb.at = -1; g_tdb.paused = true; g_tdb.pos = pos; g_tdb.stops++;
     const tdb_seg & s = g_tdb.seg;
     LLAMA_LOG_WARN("TOKDBG stop %lld at position %lld: since the last stop positions %lld..%lld, %lld tokens in %lld calls, %.3f ms a token (median call %.3f ms; %.3f ms until the result, %.3f ms on the host)\n",
@@ -619,6 +630,7 @@ void llama_tokdbg_stop_fork(int64_t pos) {
         LLAMA_LOG_WARN("TOKDBG waiting at position %lld for POST /moe/debug (%lld s)\n", (long long) pos, (long long) waited);
     }
     for (const auto & kv : g_tdb.set) { g_tdb.reads0[kv.first] = tokdbg_reads(kv.first); }   // the new segment's reads count from here
+    g_tdb.all0 = tokdbg_all_reads();
 }
 
 // the entry of the main context's outermost decode call: its position, tokens and time, for the segment's figures (the wait before it is no part of them)
@@ -696,6 +708,9 @@ char * llama_tokdbg_state_fork(int n_calls) {
         o << "},\"reads\":{";
         first = true;
         for (const auto & kv : g_tdb.seg_reads) { o << (first ? "" : ",") << tokdbg_quote(kv.first) << ":" << kv.second; first = false; }
+        o << "},\"live\":{";
+        first = true;
+        for (const auto & kv : g_tdb.seg_live) { o << (first ? "" : ",") << tokdbg_quote(kv.first) << ":" << kv.second; first = false; }
         o << "}}";
     }
     return strdup(o.str().c_str());
