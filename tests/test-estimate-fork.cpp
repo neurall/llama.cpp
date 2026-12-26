@@ -842,6 +842,20 @@ int main() {
                 const std::vector<double> u = { 1220.0, 1345.0, 1360.0, 1490.0, 1489.0, 1759.0 };
                 const uint32_t step = llama_pipe_step(t, u), p = llama_pipe_best_pass(15795, 2, toks, us, 4096, step);
                 check("pipeline pass: the lengths go in steps of the matmul's tiles, 128 tokens here", step == 128 && p % 128 == 0 && p > 900 && p < 1500);
+                {   // Qwen3.8 27B on two 3090: the matrices timed at every 128 tokens (us a token), whole passes at three lengths: 640 and 896 must cost more than the line says
+                    std::vector<int> x = { 128, 512, 1280 }, mt; std::vector<double> y = { 128 * 340.0, 512 * 305.0, 1280 * 291.0 }, mu;
+                    const double a_tok[] = { 0.470, 0.456, 0.4481, 0.4365, 0.4478, 0.4247, 0.4380, 0.4304, 0.4320, 0.4234 };
+                    for (int j = 0; j < 10; ++j) { mt.push_back(128 * (j + 1)); mu.push_back(128 * (j + 1) * a_tok[j] * 500.0); }
+                    llama_pipe_curve_by_matrices(x, y, mt, mu);
+                    const auto tok = [&](int n) { for (size_t j = 0; j < x.size(); ++j) { if (x[j] == n) { return y[j] / n; } } return 0.0; };
+                    check("pipeline curve: every timed length is on it, the measured passes stay", x.size() == 10 && std::is_sorted(x.begin(), x.end()) && tok(512) == 305.0 && tok(1280) == 291.0 && tok(128) == 340.0);
+                    check("pipeline curve: a length whose tiles do not fill the card costs more than both its neighbours", tok(640) > tok(512) && tok(640) > tok(768) && tok(896) > tok(768) && tok(896) > tok(1024));
+                    const uint32_t p = llama_pipe_best_pass(12000, 2, x, y, 1280, 128);
+                    check("pipeline curve: the pick is no such length", p != 640 && p != 896 && p != 1152 && p > 0);
+                    std::vector<int> x1 = { 256, 512 }; std::vector<double> y1 = { 10.0, 20.0 };
+                    llama_pipe_curve_by_matrices(x1, y1, {}, {});
+                    check("pipeline curve: nothing timed, nothing changed", x1.size() == 2 && y1[1] == 20.0);
+                }
                 check("pipeline pass: no step where every length costs the same a token; a short prompt is one pass", llama_pipe_step(t, { 512.0, 528.0, 544.0, 576.0, 640.0, 768.0 }) == 1 && llama_pipe_best_pass(100, 2, toks, us, 4096, 128) <= 100);
             }
             {   // Gemma 4 31B, 2026-12-25: two measured lengths with the same cost a token drew a line with no fixed cost down to 128 tokens; with 128 measured (dearer a token) it is not picked

@@ -86,6 +86,31 @@ static inline uint32_t llama_pipe_step(const std::vector<int> & toks, const std:
     for (size_t i = 1; i < toks.size() && i < us.size(); ++i) { if (us[i] / toks[i] <= us[0] / toks[0]) { return i == 1 ? 1 : (uint32_t) (toks[i] - toks[0]); } }
     return 1;
 }
+struct llama_mat_shape_fork { int type; int64_t cols, rows; int count; };   // count products of a matrix of this shape in one pass (llama_gpu_matrices_us_fork)
+// The curve at every length the model's own matrices were timed at: the measured whole passes give the line, the matrices give what a length costs beside its line. The kernel cuts
+// a product into tiles of 128 rows x 128 tokens; where the tiles do not fill the card's units evenly it splits them, 7 to 10 % slower a token (3090, 82 units: a matrix of 5120
+// rows is 40 tiles a column, so 640, 896 and 1152 tokens lose and 512, 768, 1024, 1280 do not; Qwen3.8 27B, 2026-12-26). It depends on the matrices' heights, their types
+// and the card, so it is measured, not a fixed step. toks, us: the measured passes, unchanged in the result; mm_toks, mm_us: the matrices' time in one pass, the same unit
+static inline void llama_pipe_curve_by_matrices(std::vector<int> & toks, std::vector<double> & us, const std::vector<int> & mm_toks, const std::vector<double> & mm_us) {
+    if (toks.size() < 2 || us.size() != toks.size() || mm_toks.size() < 2 || mm_us.size() != mm_toks.size()) { return; }
+    const auto line = [](const std::vector<int> & x, const std::vector<double> & y, double p) {
+        size_t i = 1;
+        while (i + 1 < x.size() && p > x[i]) { ++i; }
+        return y[i - 1] + (y[i] - y[i - 1]) * (p - x[i - 1]) / (x[i] - x[i - 1]);
+    };
+    std::vector<double> at;   // the matrices at the measured passes' lengths
+    for (const int t : toks) { at.push_back(line(mm_toks, mm_us, t)); }
+    std::vector<int> x; std::vector<double> y;
+    size_t k = 0;
+    for (size_t i = 0; i < mm_toks.size(); ++i) {
+        while (k < toks.size() && toks[k] <= mm_toks[i]) { x.push_back(toks[k]); y.push_back(us[k]); ++k; }
+        if (!x.empty() && x.back() == mm_toks[i]) { continue; }
+        x.push_back(mm_toks[i]);
+        y.push_back(std::max(1.0, line(toks, us, mm_toks[i]) + mm_us[i] - line(toks, at, mm_toks[i])));
+    }
+    for (; k < toks.size(); ++k) { x.push_back(toks[k]); y.push_back(us[k]); }
+    toks = x; us = y;
+}
 // The pass of a pipelined call of n tokens (it was 512 for every model and length): k equal passes over `cards` cards take k + cards - 1 times one card's pass, so small passes pay a
 // pass's fixed part more often and large ones leave the cards waiting longer at the start and the end. us: one layer's time on the slowest card at toks tokens (the start's
 // probe, llama_gpu_layer_curve_fork), a line between two lengths; every card holds the same share of the layers, so the layer count drops out. fit: the largest pass there is

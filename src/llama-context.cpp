@@ -429,6 +429,9 @@ static std::vector<ggml_backend_dev_t> layer_cards_fork(const llama_model & mode
 }
 static std::vector<int>    g_pipe_toks;   // fork: us of one layer of the dense model at these pass lengths on its slowest card (llama_pipe_best_pass)
 static std::vector<double> g_pipe_us;
+static void pipe_matrices_measure_fork(const llama_model & model, uint32_t n_ubatch);
+static std::vector<int>    g_mats_toks;   // fork: the model's own matrices in one card's pass at every multiple of 128 tokens, on the card where they take longest
+static std::vector<double> g_mats_us;     // (llama_pipe_curve_by_matrices); empty: not measured. --moe pipe-matrices=0: off, the curve is the line between the measured passes
 static bool                g_pipe_whole = false;   // they are whole passes of the real graph (llama_pipe_probe_end_fork), not one probe layer
 static uint32_t            g_pipe_step = 128;   // fork: pass lengths are multiples of it (ppx_step_pass); a dense pipeline measures its own (llama_pipe_step); --moe pipe-step=1: any length
 uint32_t llama_pass_step_fork() { static const char * e = llama_moe_get_opt("pipe-step"); return e ? (uint32_t) std::max(1, atoi(e)) : g_pipe_step; }
@@ -1330,6 +1333,7 @@ llama_context::llama_context(
                 const char * e_step = llama_moe_get_opt("pipe-step");
                 if (e_step) { g_pipe_step = (uint32_t) std::max(1, atoi(e_step)); }
                 else if (main_type != by_type.end()) { g_pipe_step = llama_gpu_layer_step_fork(layer_cards_fork(model), main_type->first, model.hparams.n_embd, (double) all / std::max(1, (int) model.hparams.n_layer_all)); }
+                pipe_matrices_measure_fork(model, cparams.n_ubatch);
             }
         }
         cparams.pipeline_parallel = pipeline_parallel;
@@ -5914,6 +5918,39 @@ static bool pipe_plan_set(const llama_model & model, const llama_cparams & cp) {
     llama_moe_cache_pass_pipe_fork(g_pipe_toks, g_pipe_us, on ? (int) layer_cards_fork(model).size() : 0, llama_pass_step_fork());
     return on;
 }
+static void pipe_matrices_measure_fork(const llama_model & model, uint32_t n_ubatch) {
+    bool llama_gpu_matrices_us_fork(ggml_backend_dev_t dev, const llama_mat_shape_fork * m, int n_mat, const std::vector<int> & toks, std::vector<double> & us);   // llama-gpu-probe-fork.cpp
+    const char * e = llama_moe_get_opt("pipe-matrices");
+    if ((e && atoi(e) == 0) || !g_mats_us.empty()) { return; }   // once a process, as the other probes
+    const int64_t t0 = ggml_time_us();
+    std::vector<int> toks;
+    for (uint32_t t = 128; t <= n_ubatch; t += 128) { toks.push_back((int) t); }
+    if (toks.size() < 2) { return; }
+    std::vector<double> most;
+    for (ggml_backend_dev_t dev : layer_cards_fork(model)) {
+        std::vector<llama_mat_shape_fork> m;
+        double all = 0.0;
+        for (const auto & [name, t] : model.tensors_by_name) {
+            if (name.compare(0, 4, "blk.") != 0 || !ggml_is_quantized(t->type) || t->ne[1] < 2 || t->ne[2] > 1) { continue; }
+            const int il = atoi(name.c_str() + 4);
+            if (il >= (int) model.hparams.n_layer_all || model.dev_layer(il) != dev) { continue; }
+            all += (double) ggml_nbytes(t);
+            const auto it = std::find_if(m.begin(), m.end(), [&](const llama_mat_shape_fork & x) { return x.type == (int) t->type && x.cols == t->ne[0] && x.rows == t->ne[1]; });
+            if (it != m.end()) { it->count++; } else { m.push_back({ (int) t->type, t->ne[0], t->ne[1], 1 }); }
+        }
+        // shapes that hold under a fiftieth of the bytes change no pick: not timed
+        m.erase(std::remove_if(m.begin(), m.end(), [&](const llama_mat_shape_fork & x) { return x.count * (double) ggml_row_size((ggml_type) x.type, x.cols) * x.rows < 0.02 * all; }), m.end());
+        std::vector<double> us;
+        if (m.empty() || !llama_gpu_matrices_us_fork(dev, m.data(), (int) m.size(), toks, us)) { return; }
+        if (most.empty() || us[0] > most[0]) { most = us; }
+    }
+    if (most.size() < 2) { return; }
+    toks.resize(most.size());
+    g_mats_toks = toks; g_mats_us = most;
+    std::string s;
+    for (size_t i = 0; i < toks.size(); ++i) { s += format("%s%d: %.1f", i ? ", " : "", toks[i], most[i] / toks[i]); }
+    LLAMA_LOG_WARN("%s: the model's own matrices timed in %.0f ms, us a token of one card's pass at each length: %s\n", __func__, (ggml_time_us() - t0) / 1e3, s.c_str());
+}
 LLAMA_API int llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap) {
     const auto & cp = ctx->get_cparams();
     const char * e = llama_moe_get_opt("pipe-measure");
@@ -5932,7 +5969,11 @@ LLAMA_API void llama_pipe_probe_end_fork(const int * lens, const double * us, in
     for (int i = 1; i < n; ++i) { if (!(us[i] > us[i - 1])) { return; } }
     g_pipe_toks.assign(lens, lens + n);
     g_pipe_us.assign(us, us + n);
+    llama_pipe_curve_by_matrices(g_pipe_toks, g_pipe_us, g_mats_toks, g_mats_us);
     g_pipe_whole = true;
+    std::string s;
+    for (size_t i = 0; i < g_pipe_toks.size(); ++i) { s += format("%s%d: %.1f", i ? ", " : "", g_pipe_toks[i], g_pipe_us[i] / g_pipe_toks[i]); }
+    LLAMA_LOG_WARN("%s: one card's pass, us a token at each length: %s\n", __func__, s.c_str());
 }
 // the last call of a prompt on a dense model's pipeline (llama_pipe_last_call); 0: this context has none, the caller's own plan stays
 LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t n, uint32_t end) {
