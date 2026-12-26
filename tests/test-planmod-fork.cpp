@@ -1,7 +1,7 @@
 // fork: the attention type of a position (ppx_phase, src/llama-passplan-fork.h), by which the planner module decides, and the module interface's lookups
 // (src/llama-planmod-fork.h). No GPU, no model.
-#include "llama-passplan-fork.h"
-#include "llama-planmod-fork.h"
+#include "../src/llama-passplan-fork.h"
+#include "../src/llama-planmod-fork.h"
 
 #include <cstdio>
 #include <cstring>
