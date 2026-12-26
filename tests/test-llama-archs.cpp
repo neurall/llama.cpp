@@ -2470,6 +2470,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             std::vector<float> l[2];   // passes of 48 tokens, two split passes
             int64_t n[2] = { 0, 0 };   // graphs in ranges
             uint64_t xs[6] = {};
+            int64_t read = 0, of = 0;  // the cells the last block of a split pass read (0 of 0: no blocks)
             bool made = true;
             try {
                 gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
@@ -2483,8 +2484,10 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
                     llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
                     if (!lctx) { made = false; break; }
                     ggml_xstage_stats_fork(xs, 1);
+                    llama_kv_block_last_fork(&read, &of);
                     l[k] = get_logits(model.get(), lctx.get(), tokens);
                     ggml_xstage_stats_fork(xs, 1);
+                    llama_kv_block_last_fork(&read, &of);
                     n[k] = llama_ds_graphs_fork() - n0;
                 }
             } catch (const std::exception &) {
@@ -2494,10 +2497,13 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
             if (type == GGML_TYPE_F16) { cross_f16 = cross; }
             // these two test models have a part the ranges do not support (a classifier head, per-layer embeddings): their passes stay whole
             const bool none = arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_GEMMA4;
-            const bool ok = std::isfinite(e) && e <= (type == GGML_TYPE_F16 ? 1e-5 : 1e-4) && n[0] == 0 && (none || n[1] > 0) && cross <= cross_f16 + 0.25;   // the rotations' constants, 64 KiB each
+            // their window layers attend in blocks in a split pass too (MiMo V2.6's read every cell before a query there, 2026-12-25)
+            const bool win = arch == LLM_ARCH_MIMO2 || arch == LLM_ARCH_MUSE_GLIMMER || arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_ERNIE5_5;
+            const bool ok = std::isfinite(e) && e <= (type == GGML_TYPE_F16 ? 1e-5 : 1e-4) && n[0] == 0 && (none || n[1] > 0) && (!win || (of > 0 && read < of)) &&
+                cross <= cross_f16 + 0.25;   // the rotations' constants, 64 KiB each
             (ok ? n_ok : n_fail)++;
-            fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, %lld graphs in ranges against %lld, %.1f MiB between the cards  %s\n", __func__, llama_arch_name(arch), ggml_type_name(type), e,
-                    (long long) n[1], (long long) n[0], cross, ok ? "ok" : made ? "FAIL" : "FAIL: no context");
+            fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, %lld graphs in ranges against %lld, %.1f MiB between the cards, the last block reads %lld of %lld cells  %s\n", __func__,
+                    llama_arch_name(arch), ggml_type_name(type), e, (long long) n[1], (long long) n[0], cross, (long long) read, (long long) of, ok ? "ok" : made ? "FAIL" : "FAIL: no context");
         }
     }
     llama_log_set(ud.cb, ud.ud);

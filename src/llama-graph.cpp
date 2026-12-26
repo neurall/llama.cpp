@@ -5993,6 +5993,22 @@ ggml_tensor * llama_kv_runs_copy_fork(ggml_context * ctx, ggml_tensor * x, llama
     return llama_kv_runs_view_fork(ctx, x, 2, held);
 }
 
+// the outputs of the blocks of queries joined pairwise: a chain of concats copied the growing output once per block (a 12000-token pass in 94 blocks of 128:
+// 47 x the output per layer; pairwise: 7 x)
+static ggml_tensor * join_blocks(ggml_context * ctx, std::vector<ggml_tensor *> outs) {
+    while (outs.size() > 1) {
+        std::vector<ggml_tensor *> next;
+        for (size_t i = 0; i + 1 < outs.size(); i += 2) {
+            next.push_back(ggml_concat(ctx, outs[i], outs[i + 1], 1));
+        }
+        if (outs.size() % 2) {
+            next.push_back(outs.back());
+        }
+        outs.swap(next);
+    }
+    return outs[0];
+}
+
 // the iswa build_attn with the KQ mask and kv_rows given by the caller, which has to keep them in sync
 static ggml_tensor * build_attn_iswa_impl(
         const llm_graph_context & gctx,
@@ -6158,19 +6174,7 @@ static ggml_tensor * build_attn_iswa_impl(
                 ggml_tensor * o_b = gctx.build_attn_mha(q_b, k_b, v_b, m_b, kv_rows, bias_b, idxs_b, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
                 outs.push_back(o_b);
             }
-            // the blocks' outputs joined pairwise: a chain of concats copied the growing output once per block (a 12000-token pass in 94 blocks of 128:
-            // 47 x the output per layer; pairwise: 7 x)
-            while (outs.size() > 1) {
-                std::vector<ggml_tensor *> next;
-                for (size_t i = 0; i + 1 < outs.size(); i += 2) {
-                    next.push_back(ggml_concat(ctx0, outs[i], outs[i + 1], 1));
-                }
-                if (outs.size() % 2) {
-                    next.push_back(outs.back());
-                }
-                outs.swap(next);
-            }
-            cur = outs[0];
+            cur = join_blocks(ctx0, outs);
         } else {
             cur = gctx.build_attn_mha(q, k, v, kq_mask, kv_rows, bias, bias_idxs, sinks, v_mla, 0, kq_scale, il, mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
         }
@@ -7729,6 +7733,7 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_kv(llm_graph_input_attn_kv
 std::vector<ggml_tensor *> llm_graph_context::ds_attn_kv(llm_graph_input_attn_kv_iswa * inp, const std::vector<ggml_tensor *> & q, const std::vector<ggml_tensor *> & k,
                                                           const std::vector<ggml_tensor *> & v, const std::vector<ggml_tensor *> & sinks, float kq_scale, int il) const {
     const bool swa = hparams.is_swa(il);
+    inp->blk_used_swa = inp->blk_used_swa || (swa && inp->blk_run_swa.h >= 0);   // its blocks cut the K / V for these cells (ds_attn_cache)
     return ds_attn_cache(swa ? inp->mctx->get_swa() : inp->mctx->get_base(), swa ? inp->get_k_idxs_swa() : inp->get_k_idxs(),
                          swa ? inp->get_v_idxs_swa() : inp->get_v_idxs(), swa ? inp->self_attn_mask_swa.raw : inp->self_attn_mask.raw, q, k, v, sinks,
                          (swa ? inp->self_k_rot_swa : inp->self_k_rot)[il], (swa ? inp->self_v_rot_swa : inp->self_v_rot)[il], kq_scale, il);
@@ -7763,15 +7768,49 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
     std::vector<ggml_tensor *> out(ds_r.size());
     std::vector<ggml_backend_dev_t> rdev;
     for (const auto & rr : ds_r) { rdev.push_back(rr.dev); }
+    // A sliding-window layer: the range's queries attend in blocks over the cells their window reaches, as in build_attn_iswa_impl on one card. Whole, a query reads every cell from the
+    // cache's first to its own: MiMo V2.6, 12450 tokens over two cards, 39 layers with a window of 128: 8.2 s a pass (2026-12-25). --moe split-window-blocks=0: whole, as before
+    static const bool win_on = [] { const char * e = llama_moe_get_opt("split-window-blocks"); return !e || atoi(e) != 0; }();
+    llama_kv_run_fork run;   // where the pass's tokens lie in the cache; h = -1: not known (a reserve)
+    if (win_on && hparams.is_swa(il) && hparams.swa_type == LLAMA_SWA_TYPE_STANDARD && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[2] == 1) { run = rel_run_fork(mctx_cur, kq_mask, ubatch, cparams); }
+    const int64_t b = run.h >= 0 ? llama_dsplit_att_block_fork() : 0;
+    const ggml_tensor * kmem = mctx_cur->get_k(ctx0, il);
+    kmem = kmem->view_src ? kmem->view_src : kmem;
+    const ggml_backend_dev_t kdev = kmem->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(kmem->buffer)) : nullptr;
     for (size_t r : llama_dsplit_attn_order_fork(rdev, mctx_cur->get_k(ctx0, il))) {   // the range on the cache's own card last (see there)
         const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
         ds_skip();
         ggml_tensor * kc = mctx_cur->get_k(ctx0, il);
         ggml_tensor * vc = mctx_cur->get_v(ctx0, il);
-        (void) nr;
-        ggml_tensor * m  = ds_rows(kq_mask, r);   // its rows of the mask, cut once for all layers
-        out[r] = build_attn_mha(q_r[r], kc, vc, m, nullptr, nullptr, nullptr, sinks.empty() ? nullptr : sinks[r], nullptr, 0, kq_scale, il,
-                                mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
+        const auto attend = [&](ggml_tensor * q_b, ggml_tensor * k_b, ggml_tensor * v_b, ggml_tensor * m_b) {
+            return build_attn_mha(q_b, k_b, v_b, m_b, nullptr, nullptr, nullptr, sinks.empty() ? nullptr : sinks[r], nullptr, 0, kq_scale, il,
+                                  mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
+        };
+        if (b > 0 && vc->nb[1] <= vc->nb[2]) {   // a range shorter than a block too: it copies and reads the cells of its window only
+            const auto cells_of = [&](int64_t t0, int64_t nt) { return llama_kv_block_runs_fork(run, ds_r[r].t0 + t0, nt, kq_mask->ne[0], hparams.n_swa, llama_kv_cache::n_pad_cells); };
+            llama_kv_runs_fork held = { 0, kc->ne[2], 0, 0 };   // beside the cache the blocks view it
+            if (rdev[r] != kdev) {
+                held = cells_of(0, nr);
+                kc   = llama_kv_runs_copy_fork(ctx0, kc, held);
+                vc   = llama_kv_runs_copy_fork(ctx0, vc, held);
+            }
+            std::vector<ggml_tensor *> outs;
+            for (int64_t t0 = 0; t0 < nr; t0 += b) {
+                const int64_t nt = std::min(b, nr - t0);
+                const llama_kv_runs_fork c = cells_of(t0, nt), at = llama_kv_runs_in_fork(held, c);
+                ggml_tensor *& m = ds_cut[{ kq_mask, ds_r.size()*(1 + t0/b) + r }];   // the block's rows and cells of the mask, cut once for all layers (behind the ranges' rows, ds_rows)
+                if (!m) {
+                    m = llama_kv_runs_view_fork(ctx0, ggml_view_2d(ctx0, kq_mask, kq_mask->ne[0], nt, kq_mask->nb[1], (ds_r[r].t0 + t0)*kq_mask->nb[1]), 0, c);
+                    if (m->op != GGML_OP_CONCAT) { m = ggml_cont(ctx0, m); }   // the op takes a contiguous mask
+                }
+                ggml_tensor * q_b = ggml_view_3d(ctx0, q_r[r], q_r[r]->ne[0], q_r[r]->ne[1], nt, q_r[r]->nb[1], q_r[r]->nb[2], t0*q_r[r]->nb[2]);
+                outs.push_back(attend(q_b, llama_kv_runs_view_fork(ctx0, kc, 2, at), llama_kv_runs_view_fork(ctx0, vc, 2, at), m));
+                if (ds_r[r].t0 + t0 + nt == n_tokens) { llama_kv_block_note_fork(c.size(), kq_mask->ne[0]); }
+            }
+            out[r] = join_blocks(ctx0, outs);
+        } else {
+            out[r] = attend(q_r[r], kc, vc, ds_rows(kq_mask, r));   // its rows of the mask, cut once for all layers
+        }
         if (v_rot) { out[r] = llama_mul_mat_hadamard(ctx0, out[r], v_rot); }
         ds_pin(ds_r[r].b);
     }
