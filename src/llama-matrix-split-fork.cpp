@@ -23,7 +23,6 @@
 #include <string_view>
 
 void llama_pool_who_fork(int kind, const char * who);   // llama-moecache-fork.cpp: what the next allocation is for (1 a KV, 2 weights, 0 a graph)
-size_t llama_moe_cache_nodes_scratch_fork(ggml_backend_dev_t dev, const ggml_tensor * const * nodes, int n);   // the same file: the most scratch one of these nodes takes
 
 namespace {
 
@@ -818,10 +817,7 @@ bool matrix_split_cut_fork(const void * key, ggml_cgraph * gf, const std::vector
     std::vector<lend_cut> & need = s.need[gf];
     need.clear();
     for (size_t j = 0; j < s.n && !pool.empty(); ++j) {
-        int n = 0;
-        ggml_tensor * const * nodes = ggml_msplit_nodes(m, j, &n);
-        const ggml_backend_dev_t dev = ggml_backend_get_device(s.cards[j]);
-        need.push_back({ dev, ggml_msplit_peak(m, j), llama_moe_cache_nodes_scratch_fork(dev, nodes, n) });
+        need.push_back({ ggml_backend_get_device(s.cards[j]), ggml_msplit_peak(m, j), ggml_msplit_scratch(m, j) });
     }
     s.cut.insert(gf);
     s.n_cut++; s.cut_us += ggml_time_us() - t0;

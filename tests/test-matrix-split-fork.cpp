@@ -32,6 +32,8 @@ struct weights {
     std::map<std::string, ggml_tensor *> t;
 };
 
+bool is_kv(const std::string & name) { return name[0] == 'c'; }
+
 struct graph {
     ggml_context_ptr ctx;
     ggml_cgraph *    gf     = nullptr;
@@ -43,13 +45,15 @@ struct graph {
     ggml_tensor *    cells = nullptr;     // the cells of the KV the tokens are written to
 };
 
-// shared_rows: the KV as it lies in the pool: one record of rows, a row holds a cell of every layer of the card, and a layer's K and V are views of it
-weights make_weights(ggml_backend_t host, bool shared_rows = false) {
+// shared_rows: the KV as it lies in the pool: one record of rows, a row holds a cell of every layer of the card, and a layer's K and V are views of it.
+// quant: the matrices cut by rows in q8_0, whose products take scratch memory on a card
+weights make_weights(ggml_backend_t host, bool shared_rows = false, bool quant = false) {
     weights w;
     ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
     w.ctx.reset(ggml_init(ip));
     const auto add = [&](const std::string & name, int64_t n0, int64_t n1) {
-        ggml_tensor * t = n1 > 0 ? ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_F32, n0, n1) : ggml_new_tensor_1d(w.ctx.get(), GGML_TYPE_F32, n0);
+        const bool by_rows = name[0] == 'u' || (name[0] == 'w' && name[1] != 'o');
+        ggml_tensor * t = n1 > 0 ? ggml_new_tensor_2d(w.ctx.get(), quant && by_rows ? GGML_TYPE_Q8_0 : GGML_TYPE_F32, n0, n1) : ggml_new_tensor_1d(w.ctx.get(), GGML_TYPE_F32, n0);
         ggml_set_name(t, name.c_str());
         w.t[name] = t;
     };
@@ -83,10 +87,11 @@ weights make_weights(ggml_backend_t host, bool shared_rows = false) {
     std::mt19937 rng(7);
     std::uniform_real_distribution<float> d(-0.5f, 0.5f);
     for (auto & kv : w.t) {
-        if (kv.second->type != GGML_TYPE_F32) { memset(kv.second->data, 0, ggml_nbytes(kv.second)); continue; }   // a KV
-        float * f = (float *) kv.second->data;
+        if (is_kv(kv.first)) { memset(kv.second->data, 0, ggml_nbytes(kv.second)); continue; }
+        std::vector<float> f(ggml_nelements(kv.second));
         const bool norm = kv.first.compare(0, 4, "norm") == 0;
-        for (int64_t i = 0; i < ggml_nelements(kv.second); i++) { f[i] = norm ? 1.0f + 0.2f * d(rng) : d(rng); }
+        for (float & v : f) { v = norm ? 1.0f + 0.2f * d(rng) : d(rng); }
+        ggml_quantize_chunk(kv.second->type, f.data(), kv.second->data, 0, ggml_nrows(kv.second), kv.second->ne[0], nullptr);
     }
     return w;
 }
@@ -104,12 +109,13 @@ weights copy_weights(const weights & w, ggml_backend_t card) {
     for (const auto & kv : w.t) {
         ggml_tensor * t = c.t[kv.first];
         const std::vector<char> empty(ggml_nbytes(t));   // a KV
-        ggml_backend_tensor_set(t, t->type == GGML_TYPE_F32 ? kv.second->data : empty.data(), 0, ggml_nbytes(t));
+        ggml_backend_tensor_set(t, is_kv(kv.first) ? empty.data() : kv.second->data, 0, ggml_nbytes(t));
     }
     return c;
 }
 
-graph make_graph(const weights & w, int n_out = -1, int n_deep = 0) {
+// big: the graph's first node is larger than 4 MiB, as those of a long pass
+graph make_graph(const weights & w, int n_out = -1, int n_deep = 0, bool big = false) {
     graph g;
     ggml_init_params ip = { (512 + n_deep) * ggml_tensor_overhead() + ggml_graph_overhead_custom(2048 + n_deep, false), nullptr, true };
     g.ctx.reset(ggml_init(ip));
@@ -131,6 +137,10 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0) {
         return ggml_view_3d(c, cache, D_HEAD, N_HEAD, N_TOK, ggml_row_size(cache->type, D_HEAD), cache->nb[1], CELL_0 * cache->nb[1]);
     };
     ggml_tensor * x = ggml_scale(c, ggml_get_rows(c, W("emb"), g.tokens), 2.0f);
+    if (big) {
+        x = ggml_repeat_4d(c, x, N_EMBD, N_TOK, 2048, 1);
+        x = ggml_scale(c, ggml_view_2d(c, x, N_EMBD, N_TOK, x->nb[1], 0), 1.0f);
+    }
     for (int l = 0; l < N_LAYER; l++) {
         const std::string s = "." + std::to_string(l);
         ggml_tensor * xn = ggml_mul(c, ggml_rms_norm(c, x, 1e-6f), W("norm1" + s));
@@ -263,6 +273,7 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
 }
 
 int fails = 0;
+std::map<size_t, size_t> scratch;   // what the cut graph of the last case takes beside its nodes, by card
 // how far a value of the cut graph may lie from the whole graph's. The CPU reads GELU from a table of f16 values: an input that falls beside a table step on
 // one side gives the next entry, half an f16 step (2^-11) away; a card computes GELU, so there only the order of the sums differs
 double tolerance = std::ldexp(1.0, -10);   // one step of an f16 value: the fused attention reads keys and values as f16, and a sum of parts may round to the next one
@@ -277,7 +288,7 @@ void check(const char * what, const std::vector<float> & want, const ggml_tensor
 }
 
 void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards, const weights & w, const std::vector<int> & head, const std::vector<int> & ff,
-              const std::vector<int> & vocab, int n_out = -1, int lone = -1, int n_deep = 0, bool gaps = false) {
+              const std::vector<int> & vocab, int n_out = -1, int lone = -1, int n_deep = 0, bool big = false, bool gaps = false) {
     if (head.size() > all_cards.size()) { return; }   // more cards than were given
     order o;
     o.n = head.size(); o.head = head; o.ff = ff; o.vocab = vocab; o.lone = lone; o.gaps = gaps;
@@ -288,25 +299,43 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     for (int r : ff) { of += " " + std::to_string(r); }
     if (n_out >= 0) { of += ", logits of " + std::to_string(n_out) + " rows"; }
     if (n_deep > 0) { of += ", " + std::to_string(n_deep) + " more nodes"; }
+    if (ggml_is_quantized(w.t.at("wq.0")->type)) { of += ", q8_0 matrices"; }
+    if (big) { of += ", a node over 4 MiB"; }
     if (lone >= 0) { of += ", the heads of layer " + std::to_string(lone) + " on the last card"; }
     if (w.t.at("ck.1")->view_src != nullptr) { of += ", the KV in rows it shares with other layers"; }
     if (gaps) { of += ", the KV's parts in rows of the whole KV's length"; }
     make_parts(o, w, cards);
 
     const weights w0 = copy_weights(w, cards[0]);
-    graph whole = make_graph(w0, n_out, n_deep), cut = make_graph(w, n_out, n_deep);
+    graph whole = make_graph(w0, n_out, n_deep, big), cut = make_graph(w, n_out, n_deep, big);
     ggml_gallocr_ptr ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
     if (!ggml_gallocr_alloc_graph(ga.get(), whole.gf)) { printf("  no memory for the whole graph\n"); fails++; return; }
 
     ggml_msplit * m = ggml_msplit_new(cards.data(), cards.size(), host, leaf_cb, part_cb, &o);
     if (!ggml_msplit_cut(m, cut.gf)) { printf("  %s: the cut failed\n", of.c_str()); fails++; ggml_msplit_free(m); return; }
-    // the cards' nodes in a part of the caller's buffer (the pool): exactly the bytes the graph says it takes, one less is refused
+    // the cards' nodes in a part of the caller's buffer (the pool): exactly the bytes the graph says it takes, one less is refused. Behind them what the card's kernels
+    // say they take beside the nodes, as the pool lends it (llama_moe_cache_alias_cut_fork)
+    typedef size_t (*scratch_t)(int, ggml_backend_buffer_t, size_t, size_t, ggml_backend_t);
     std::vector<ggml_backend_buffer_ptr> pool;
-    std::vector<size_t> need;
+    std::vector<size_t> need, scr(o.n), used(o.n);
+    std::vector<scratch_t> scr_fn(o.n);
+    std::vector<int> index(o.n);
     const size_t off = 8192, behind = 4096;
+    const auto lend = [&](bool on) {
+        for (size_t j = 0; j < o.n; j++) {
+            if (!scr_fn[j]) { continue; }
+            const size_t took = scr_fn[j](index[j], on ? pool[j].get() : nullptr, on ? off + GGML_PAD(need[j], 256) : 0, on ? scr[j] : 0, on ? cards[j] : nullptr);
+            if (!on) { used[j] = std::max(used[j], took); }
+        }
+    };
     for (size_t j = 0; gaps && j < o.n; j++) {
         need.push_back(ggml_msplit_peak(m, j));
-        pool.emplace_back(ggml_backend_alloc_buffer(cards[j], off + need[j] + behind));
+        const ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cards[j]));
+        while (ggml_backend_reg_dev_get(reg, index[j]) != ggml_backend_get_device(cards[j])) { index[j]++; }
+        scr[j] = ggml_msplit_scratch(m, j);
+        scratch[j] = scr[j];
+        if (scr[j] > 0) { scr_fn[j] = (scratch_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_scratch_fork"); }
+        pool.emplace_back(ggml_backend_alloc_buffer(cards[j], off + GGML_PAD(need[j], 256) + scr[j] + behind));
         ggml_backend_buffer_clear(pool[j].get(), 0x5a);
         ggml_msplit_place(m, j, pool[j].get(), off, need[j]);
     }
@@ -338,7 +367,10 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         std::vector<float> hid(ggml_nelements(whole.hidden)), log(ggml_nelements(whole.logits));
         ggml_backend_tensor_get(whole.hidden, hid.data(), 0, ggml_nbytes(whole.hidden));
         ggml_backend_tensor_get(whole.logits, log.data(), 0, ggml_nbytes(whole.logits));
-        if (ggml_msplit_run(m) != GGML_STATUS_SUCCESS) { printf("  %s: the cut graph did not run\n", of.c_str()); fails++; break; }
+        lend(true);
+        const ggml_status ran = ggml_msplit_run(m);
+        lend(false);
+        if (ran != GGML_STATUS_SUCCESS) { printf("  %s: the cut graph did not run\n", of.c_str()); fails++; break; }
         check("hidden", hid, cut.hidden, of + nth);
         if (!log.empty()) { check("logits", log, cut.logits, of + nth); }
         if (cut.best != nullptr) {
@@ -355,8 +387,11 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         t.type = GGML_TYPE_I8; t.buffer = pool[j].get(); t.data = ggml_backend_buffer_get_base(t.buffer);
         t.ne[0] = (int64_t) b.size(); t.ne[1] = t.ne[2] = t.ne[3] = 1; t.nb[0] = 1; t.nb[1] = t.nb[2] = t.nb[3] = b.size();
         ggml_backend_tensor_get(&t, b.data(), 0, b.size());
-        const bool ok = std::all_of(b.begin(), b.begin() + off, [](uint8_t v) { return v == 0x5a; }) && std::all_of(b.begin() + off + need[j], b.end(), [](uint8_t v) { return v == 0x5a; });
+        const auto end = b.begin() + off + (scr[j] > 0 ? GGML_PAD(need[j], 256) + scr[j] : need[j]);
+        const bool ok = std::all_of(b.begin(), b.begin() + off, [](uint8_t v) { return v == 0x5a; }) && std::all_of(end, b.end(), [](uint8_t v) { return v == 0x5a; });
         if (!ok) { printf("  %s: card %zu wrote outside the place of its nodes\n", of.c_str(), j); fails++; }
+        if (scr[j] > 0) { printf("  scratch %s: card %zu took %zu of %zu bytes\n", of.c_str(), j, used[j], scr[j]); }
+        if (used[j] > scr[j]) { printf("  %s: card %zu's kernels took more scratch than they said (%zu, not %zu)\n", of.c_str(), j, used[j], scr[j]); fails++; }
     }
     // the KV's rows lie where the parts say, and nothing was written between them (other layers' cells in the pool)
     bool kv_ok = true;
@@ -380,7 +415,7 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     }
     printf("  KV     %s: %s\n", of.c_str(), kv_ok ? "equal (every row in its place, nothing between them)" : "DIFFERENT");
     fails += !kv_ok;
-    if (!gaps) { run_case(host, all_cards, w, head, ff, vocab, n_out, lone, n_deep, true); }
+    if (!gaps) { run_case(host, all_cards, w, head, ff, vocab, n_out, lone, n_deep, big, true); }
 }
 
 // The model's side of the change of mode (src/llama-halves-fork.h): tensors whole on their cards, then in parts in the same memory, then whole again. Cards are byte arrays here. late: a
@@ -511,6 +546,19 @@ int main(int argc, char ** argv) {
     run_case(host.get(), cards, ws, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 1);
     // a deep graph (the cut ran out of stack: Qwen3.8 27B, 64 layers, 2026-12-25)
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, -1, 8000);
+    // the scratch of a cut graph was planned for all of a card's nodes together. One over 4 MiB among them says no side streams, but the pieces without it ran some and took more than was
+    // lent (Gemma 4 31B, 128 tokens: 18298880 bytes, 12095488 planned; 2026-12-26). A card rounds these matrices' input to 8 bits: where the order of a sum moves a value
+    // over the edge of a step, the product moves by a step (2^-7 of the largest value) times a weight (at most a half)
+    tolerance = std::ldexp(1.0, -8);
+    const weights wq = make_weights(host.get(), true, true);
+    run_case(host.get(), cards, wq, { 2, 2 },      { 32, 32 },         { 20, 20 }, 1);
+    const std::map<size_t, size_t> without = scratch;
+    run_case(host.get(), cards, wq, { 2, 2 },      { 32, 32 },         { 20, 20 }, 1, -1, 0, true);
+    for (const auto & c : without) {
+        const bool ok = scratch[c.first] >= c.second;
+        printf("  scratch of card %zu with a node over 4 MiB in one piece: %zu bytes, without it %zu: %s\n", c.first, scratch[c.first], c.second, ok ? "ok" : "the other pieces lack it");
+        fails += !ok;
+    }
     printf("%s\n", fails ? "FAILED" : "all equal");
     return fails ? 1 : 0;
 }

@@ -38,9 +38,9 @@ GGML_API void                 ggml_msplit_free(struct ggml_msplit * m);
 GGML_API bool             ggml_msplit_cut(struct ggml_msplit * m, struct ggml_cgraph * gf);
 // where a card's nodes lie from the next cut on: in buf from off, at most cap bytes (the planner's pool). Null: memory of this object again
 GGML_API void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backend_buffer_t buf, size_t off, size_t cap);
-// of the graph cut last: the bytes a card's nodes and the sums take, from the place's start, and the nodes (what the card's kernels need beside them follows from those)
-GGML_API size_t                      ggml_msplit_peak (const struct ggml_msplit * m, size_t card);
-GGML_API struct ggml_tensor * const * ggml_msplit_nodes(const struct ggml_msplit * m, size_t card, int * n);
+// of the graph cut last: the bytes a card's nodes and the sums take, from the place's start, and the bytes the card's kernels take beside them
+GGML_API size_t ggml_msplit_peak   (const struct ggml_msplit * m, size_t card);
+GGML_API size_t ggml_msplit_scratch(const struct ggml_msplit * m, size_t card);
 // runs the graph cut last. It returns when every card has ended and the results (the nodes with the output flag) lie in host memory
 GGML_API enum ggml_status ggml_msplit_run(struct ggml_msplit * m);
 

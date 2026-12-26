@@ -7168,13 +7168,6 @@ static size_t alias_scratch(const moe_cache::alias_pool & ap, ggml_backend_sched
     return need;
 }
 
-// the same for a list of nodes on one card: a graph the matrix split cut keeps the value with its cut (src/llama-matrix-split-fork.cpp)
-size_t llama_moe_cache_nodes_scratch_fork(ggml_backend_dev_t dev, const ggml_tensor * const * nodes, int n) {
-    const auto fn = (size_t (*)(int, const ggml_tensor * const *, int)) llama_fork_proc_dev(dev, "ggml_backend_fork_nodes_scratch_fork");
-    const int  i  = fn ? cuda_dev_index(dev) : -1;
-    return i < 0 || n == 0 ? 0 : fn(i, nodes, n);
-}
-
 // A draft's graph (MTP head, DSpark, DFlash: no pool of its own) borrows the card's scratch region for its call, behind its graph's tensors in its area
 // [f, f + area) of the pool. The region is one a card and the target sets it to its own backend before each of its graphs (llama_moe_cache_alias_fork,
 // above); the draft runs while the target waits. Before: the draft took its scratch from CUDA's room beside the pool, and the Qwen4 own-head MTP

@@ -1156,9 +1156,17 @@ size_t ggml_msplit_peak(const struct ggml_msplit * m, size_t card) {
     return msplit_tmp_at(*m, card, m->comm_ctx != nullptr || m->last.empty() ? 0 : m->n_steps);
 }
 
-struct ggml_tensor * const * ggml_msplit_nodes(const struct ggml_msplit * m, size_t card, int * n) {
-    *n = m->full[card] != nullptr ? m->full[card]->n_nodes : 0;
-    return *n > 0 ? m->full[card]->nodes : nullptr;
+size_t ggml_msplit_scratch(const struct ggml_msplit * m, size_t card) {
+    const ggml_backend_dev_t dev = ggml_backend_get_device(m->cards[card]);
+    const ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    const auto fn = (size_t (*)(int, const ggml_tensor * const *, int)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_nodes_scratch_fork");
+    int index = 0;
+    while (fn && ggml_backend_reg_dev_get(reg, index) != dev) { index++; }
+    size_t most = 0;   // of the pieces, each for itself: a kernel's side streams are planned for the graph that runs. All nodes of the card together gave too little (2026-12-26)
+    for (const ggml_cgraph * g : m->piece[card]) {
+        if (fn && g->n_nodes > 0) { most = std::max(most, fn(index, g->nodes, g->n_nodes)); }
+    }
+    return most;
 }
 
 int ggml_msplit_n_pieces(const struct ggml_msplit * m) { return m->gf ? (int) m->last.size() + 1 : 0; }
@@ -1660,7 +1668,7 @@ static enum ggml_status msplit_sum(ggml_msplit & m, const std::vector<ggml_tenso
         return ret;
     };
     const auto set_tmp_data = [&](ggml_tensor * tensor, const size_t j, const size_t i_buf) {
-        if (m.place[j].buf != nullptr) {
+        if (m.place[j].buf != nullptr && m.comm_ctx == nullptr) {   // with a merge of the cards' own (comm_sum) that refused a sum, the place has no room for it
             tensor->buffer = m.place[j].buf;
             tensor->data   = (char *) ggml_backend_buffer_get_base(m.place[j].buf) + m.place[j].off + msplit_tmp_at(m, j, i_buf);
             return;
