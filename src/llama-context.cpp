@@ -2974,7 +2974,7 @@ void llama_context::sched_reserve() {
     if (!sched_need_reserve) {
         return;
     }
-    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: a reserve is for the whole layers, whoever asks (a new sampler between two answer tokens too)
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, false); }   // fork: a reserve is for the whole layers, whoever asks (a new sampler between two answer tokens too)
 
     sched_need_reserve = false;
     sr.dirty    = false;
@@ -4000,7 +4000,7 @@ bool llama_context::memory_update(bool optimize) {
                 }
         }
 
-        if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: a shift of the KV and the reserve after it run on the whole layers
+        if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, false); }   // fork: a shift of the KV and the reserve after it run on the whole layers
 
         // reset the previous graph results to make sure that they won't be reused
         // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
@@ -7367,6 +7367,8 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         return -1;
     }
 
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }   // fork: an encoder's pass runs on the whole layers
+
     // TODO: this clear of the buffer can easily be forgotten - need something better
     // sync first so any in-flight async copies into embd_seq complete before it is freed
     if (!embd_seq.empty() || !embd_span.empty()) {
@@ -8421,7 +8423,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // a call that wants no output is a piece of a prompt, not of an answer: it runs where the KV lies. (The server ends a prompt with such a call and saves the KV
     // behind it: the KV went to the parts, back for the save and to the parts again, three ways for one. Gemma 4 31B, 2.4 GiB a way, 2026-12-25)
     const bool on_parts = by_pass && n_tokens_all <= cparams.n_ubatch && (n_outputs_all > 0 || matrix_split_on_fork(this));
-    if (by_pass && !on_parts) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }
+    if (split_by_pass_on() && !on_parts) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
     sched_reserve();
 
     if (t_compute_start_us == 0) {
@@ -8451,7 +8453,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (on_parts) {
         MATRIX_SPLIT_CTX(ms);
         bool fresh = false;
-        (void) matrix_split_fork(ms, fresh);   // each card's memory for a graph's parts is taken when the graph is cut
+        // each card's memory for a graph's parts is taken when the graph is cut. Refused: this call runs on whole layers, the weights with it
+        if (!matrix_split_fork(ms, fresh)) { matrix_merge_fork(ms, true); }
     }
 
     llama_memory_context_ptr mctx;
@@ -12194,7 +12197,7 @@ size_t llama_context::state_seq_save_file(llama_seq_id seq_id, const char * file
 }
 
 size_t llama_context::state_write_data(llama_io_write_i & io) {
-    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, false); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     LLAMA_LOG_DEBUG("%s: writing state\n", __func__);
 
     // write model info
@@ -12215,7 +12218,7 @@ size_t llama_context::state_write_data(llama_io_write_i & io) {
 }
 
 size_t llama_context::state_read_data(llama_io_read_i & io) {
-    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, false); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     LLAMA_LOG_DEBUG("%s: reading state\n", __func__);
 
     // read model info
@@ -12242,7 +12245,7 @@ size_t llama_context::state_read_data(llama_io_read_i & io) {
 }
 
 size_t llama_context::state_seq_write_data(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
-    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, false); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     if (memory) {
         memory->state_write(io, seq_id, flags);
     }
@@ -12251,7 +12254,7 @@ size_t llama_context::state_seq_write_data(llama_io_write_i & io, llama_seq_id s
 }
 
 size_t llama_context::state_seq_read_data(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
-    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
+    if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, false); }   // fork: the KV is read and written on its whole place; the parts hold it while they run
     if (memory) {
         memory->state_read(io, seq_id, flags);
     }

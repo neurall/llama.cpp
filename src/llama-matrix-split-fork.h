@@ -4,8 +4,9 @@
 // A model whose layers lie whole on their cards sends a prompt through them card after card, several passes at once. One token of an answer then keeps one card
 // at work and the others waiting. Here every matrix also lies in parts on all cards: a call of the answer runs on the parts, all cards work on the same token.
 // The planner picks per call and uses two functions: matrix_split_fork (from the next pass on every matrix, and the KV, in parts) and matrix_merge_fork (whole layers
-// again). A change of mode moves the KV rows in use between their two places; the weights stay in both. What a card holds twice: nothing it can read in place
-// (the rows of a whole matrix are the part), so about half the weights come on top.
+// again). A change of mode moves the KV rows in use between their two places. The weights stay in both where the cards have the room: what a card holds twice is
+// what it cannot read in place (the rows of a whole matrix are the part), about half the weights. Without that room the cards exchange the parts of twin layers, so
+// every part lies in the memory of a whole matrix and nothing is held twice (llama-halves-fork.h); a change of mode then moves the weights too.
 //
 // The parts lie in plain buffers of each card, taken from its pool. A pass on the parts is not placed and run by the scheduler: its graph is cut over the cards
 // (matrix_split_cut_fork) and run there with the sums between the cards (matrix_split_run_fork), by the functions of ggml/src/ggml-matrix-split-fork.h. No device
@@ -41,7 +42,8 @@ struct matrix_split_ctx {
 // true: the calls from here on run on the parts. fresh: the KV's parts are new. false: whole layers stay (no room, a memory or a card that cannot: said once
 // in the log)
 bool matrix_split_fork(matrix_split_ctx & c, bool & fresh);
-void matrix_merge_fork(matrix_split_ctx & c);
+// weights: for a pass on whole layers. false: only the KV comes back, for who reads it outside a graph
+void matrix_merge_fork(matrix_split_ctx & c, bool weights);
 bool matrix_split_on_fork(const void * key);        // is the context on the parts now
 // The graph of the coming pass, by its shape (rows, and what else its graph was built for): a draft's rounds change their rows all the time, and every cut is kept
 // for the next round of its shape. cur is the context's current graph of this kind (o), active the one that may run again
