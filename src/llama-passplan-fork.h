@@ -430,6 +430,21 @@ static inline double ppx_att_rows(const ppx_att_kind & a, double pass, double ce
     const double seen = cells_end - pass + own(pass);
     return a.until > 0.0 ? std::min(seen, a.until + own(std::min(pass, a.block))) : seen;
 }
+// The attention type that sets what a token costs at `cells` cells of context. The planner's rules file is keyed by it (llama-rules-fork.h): a rule belongs to
+// a type, not to a model, so a model nobody has seen takes the rules of its types. "full": most of the cost still grows with the context (layers that see all of
+// it, and a window or a sparse selection that is not full yet); "window", "sparse": most of it is flat (the larger of the two); "recurrent": no layer attends.
+// us_cell is a kind's weight here: its layers (the count is the same on every machine, a probe's time is not)
+static inline const char * ppx_phase(const ppx_att_kind * a, int n, double cells) {
+    const double c = std::max(cells, 1.0);
+    double grow = 0.0, win = 0.0, spr = 0.0;
+    for (int i = 0; i < n; ++i) {
+        if (a[i].until <= 0.0 || c < a[i].until) { grow += a[i].us_cell * c; }
+        else if (a[i].block > 0.0)               { win  += a[i].us_cell * a[i].until; }
+        else                                     { spr  += a[i].us_cell * a[i].until; }
+    }
+    if (grow + win + spr <= 0.0) { return "recurrent"; }
+    return grow >= std::max(win, spr) ? "full" : win >= spr ? "window" : "sparse";
+}
 struct ppx_pick { uint32_t pass = 0, k = 0; double us = 0.0, fixed_us = 0.0, back_us = 0.0, att_us = 0.0; };
 // n tokens after cells0 cells in passes of `pass` tokens (the last one the rest): the equation's sum, us
 static inline ppx_pick ppx_passes_us(uint32_t n, double cells0, uint32_t pass, double fixed_us, double back_us_tok, const ppx_att_kind * att, int n_att) {

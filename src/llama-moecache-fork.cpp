@@ -26612,6 +26612,45 @@ bool llama_moe_cache_staging_counts_fork(int64_t * asked, int64_t * found, int64
     return true;
 }
 
+// What the planner module watches from the cache (src/llama-moestate-fork.cpp llama_planmod_step_fork, at the start of a decode call): rates over the time
+// since the last look, at least 0.25 s apart (a look sooner leaves the values as they are). Nothing asked in that time: a hit rate stays what it was.
+void llama_planmod_var_fork(const char * name, double v);   // src/llama-moestate-fork.cpp
+void llama_moe_cache_planmod_vars_fork() {
+    moe_cache * mc = g_cache;
+    if (!mc) { return; }
+    static std::mutex mu;
+    static int64_t t0 = 0, cpu0 = 0, up0 = 0, pfb0 = 0, lk0[MAX_LINKS] = {};
+    static uint64_t h0 = 0, m0 = 0, rh0 = 0, rc0 = 0;
+    static unsigned long long rb0 = 0;
+    std::lock_guard<std::mutex> g(mu);
+    const int64_t now = ggml_time_us();
+    if (t0 != 0 && now - t0 < 250000) { return; }
+    uint64_t hh = 0, mm = 0;
+    for (const auto & l : mc->layers) { hh += l.n_hit; mm += l.n_miss; }
+    struct ggml_rampool_stats st;
+    ggml_rampool_stats_fork(&st, false);
+    const unsigned long long rb = pp_self_read_bytes();
+    if (t0 != 0) {
+        const double dt = (now - t0) / 1e6;
+        double sum = 0.0, util = 0.0;
+        for (int k = 0; k < mc->n_links; ++k) {
+            const double gbs = (link_total(mc, k) - lk0[k]) / dt / 1e9, most = link_max_gbs(mc, k);
+            sum += gbs;
+            if (most > 0.0) { util = std::max(util, gbs / most); }
+        }
+        const double cpu = (mc->cpu_bytes - cpu0) / dt / 1e9;
+        llama_planmod_var_fork("link_gbs", sum);
+        llama_planmod_var_fork("link_util", util);
+        llama_planmod_var_fork("ram_gbs", cpu + std::max((mc->up_bytes - up0 + mc->pf_bytes - pfb0) / dt / 1e9, sum));
+        llama_planmod_var_fork("ssd_gbs", (double) (rb - rb0) / dt / 1e9);
+        if (hh + mm > h0 + m0) { llama_planmod_var_fork("vram_hit", (double) (hh - h0) / (double) ((hh - h0) + (mm - m0))); }
+        if (st.hit + st.cold > rh0 + rc0) { llama_planmod_var_fork("ram_hit", (double) (st.hit - rh0) / (double) ((st.hit - rh0) + (st.cold - rc0))); }
+    }
+    t0 = now; h0 = hh; m0 = mm; rh0 = st.hit; rc0 = st.cold; rb0 = rb;
+    cpu0 = mc->cpu_bytes; up0 = mc->up_bytes; pfb0 = mc->pf_bytes;
+    for (int k = 0; k < mc->n_links; ++k) { lk0[k] = link_total(mc, k); }
+}
+
 // GET /moe/stats, bandwidth part: RAM and each PCIe link in use (rate since the previous call, at least 0.5 s apart) against the probed maximum, bytes uploaded per link
 std::string llama_moe_bw_json_fork() {
     moe_cache * mc = g_cache;

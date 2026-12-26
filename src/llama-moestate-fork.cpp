@@ -3,6 +3,8 @@
 #include "llama-moestate-route-fork.h"
 #include "llama-estimate-fork.h"
 #include "llama-tokdbg-fork.h"   // the token debugger's rules (pure)
+#include "llama-passplan-fork.h" // ppx_phase: the attention type of a position
+#include "llama-planmod-fork.h"  // the planner module's interface
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -41,6 +43,7 @@
 #include <fstream>
 #include <sstream>
 #include <map>
+#include <set>
 #include <mutex>
 #include <condition_variable>
 #include <iomanip>
@@ -486,11 +489,29 @@ void llama_moe_set_opt(const char * key, const char * value) {
     if (value && strcmp(key, "pass-trace-ops") == 0)   { setenv("GGML_SCHED_PASS_TRACE_OPS", value, 1); }   // with pass-trace: every split's ops under its line
 }
 
+// the planner module (llama-planmod-fork.h; the code is further down, llama_planmod_step_fork): the option values it set in its last step. Under g_opt_mtx
+static std::map<std::string, double> g_mod_vars;         // what the engine watches (llama_planmod_var_fork)
+static std::string g_mod_phase = "unknown";              // the attention type at the last call's position
+static std::map<std::string, const char *> g_mod_now;    // option -> the module's value
+static std::set<std::string> g_mod_strs;                 // every value the module ever gave, never freed: a reader may keep the pointer
+static std::atomic<bool> g_mod_any{false};
+static std::atomic<int64_t> g_mod_look_us{0};            // when the module's file was last looked at (0: look now)
+
 const char * llama_moe_get_opt(const char * key) {
     std::lock_guard<std::mutex> lk(g_opt_mtx);
     if (g_tdb_on.load(std::memory_order_relaxed)) { g_opt_reads[key]++; }
     const auto it = g_moe_opts.find(key);
-    return it == g_moe_opts.end() ? nullptr : it->second.c_str();
+    if (it != g_moe_opts.end()) { return it->second.c_str(); }
+    if (g_mod_any.load(std::memory_order_relaxed)) {   // nobody set it: the planner module's value, if it gave one in its last step
+        const auto r = g_mod_now.find(key);
+        if (r != g_mod_now.end()) { return r->second; }
+    }
+    return nullptr;
+}
+// the option as if nobody had set it: the planner module's value or the code's default returns (the token debugger's "key=" with no value)
+static void moe_unset_opt(const char * key) {
+    std::lock_guard<std::mutex> lk(g_opt_mtx);
+    g_moe_opts.erase(key);
 }
 
 // ---- live parameters ---------------------------------------------------------------------------------------------------------------------------
@@ -537,6 +558,138 @@ int llama_moe_live_json(char * buf, int cap) {
 }
 
 // ---- token debugger ----------------------------------------------------------------------------------------------------------------------------
+// ---- the planner module (llama-planmod-fork.h) -------------------------------------------------------------------------------------------------------
+// --moe planner-module=FILE (0: none; the token debugger may set it while the server runs). llama_planmod_step_fork runs at the start of every outermost decode
+// call of the main context: it loads the file again when it changed (it looks 4 times a second at most, and at once when the token debugger goes on), hands the
+// module what the engine watches and takes the option values it sets. llama_moe_get_opt then gives such a value for an option nobody set on the command line or
+// through the debugger. A change of an option's value is one log line, so a run's log says what the module decided from which position on.
+// What the engine watches (GET /moe/debug shows the values under "vars"):
+//   phase      full | window | sparse | recurrent: the attention type at this position (ppx_phase over the model's layer kinds)
+//   cells      the cells in the context before the call         tokens     the tokens of the call (1: an answer's token)
+//   vram_hit   0..1, the experts found on the cards lately       ram_hit    0..1, the RAM pool's share of found elements lately
+//   link_util  0..1, the busiest link against its measured rate  link_gbs   GB/s over all links
+//   ssd_gbs    GB/s the process read from its drives             ram_gbs    GB/s the RAM gave (uploads and CPU experts)
+// (the last six: llama_moe_cache_planmod_vars_fork, src/llama-moecache-fork.cpp; a model without a cache has none of them)
+// shortcut: Linux only. A fresh copy of the file is loaded each time and the old code stays mapped (dlclose does not unload a C++ object with unique
+// symbols, the same path would give the old code again): some hundred KB a swap, a debugging session's worth. Windows: add LoadLibrary when a session there needs it.
+static std::vector<ppx_att_kind> g_mod_att;   // the model's attention kinds, us_cell = their layers (llama_planmod_att_fork); under g_opt_mtx
+static bool g_mod_att_known = false;
+void llama_moe_cache_planmod_vars_fork();     // src/llama-moecache-fork.cpp
+static std::mutex g_mod_mtx;                  // the module's load and call: a second context must not swap it under the first
+static std::string g_mod_path;                // under g_mod_mtx, like the three below
+static int64_t g_mod_mtime = -1;
+static int g_mod_loads = 0;
+static void (*g_mod_step)(const planner_io *) = nullptr;
+
+void llama_planmod_att_fork(const ppx_att_kind * a, int n) {
+    std::lock_guard<std::mutex> lk(g_opt_mtx);
+    g_mod_att.assign(a, a + std::max(0, n));
+    g_mod_att_known = true;
+}
+void llama_planmod_var_fork(const char * name, double v) {
+    std::lock_guard<std::mutex> lk(g_opt_mtx);
+    g_mod_vars[name] = v;
+}
+struct planmod_out { std::map<std::string, std::string> set; std::vector<std::string> * say; };
+static void planmod_set(void * ud, const char * option, const char * value) { if (option && *option && value) { ((planmod_out *) ud)->set[option] = value; } }
+static void planmod_log(void * ud, const char * text) { if (text) { ((planmod_out *) ud)->say->push_back(std::string("PLANMOD says: ") + text); } }
+void llama_planmod_step_fork(int64_t cells, int64_t tokens) {
+    std::string path, phase;
+    std::vector<std::string> names;
+    std::vector<double> values;
+    {
+        std::lock_guard<std::mutex> lk(g_opt_mtx);
+        const auto o = g_moe_opts.find("planner-module");
+        path = o == g_moe_opts.end() || o->second == "0" ? "" : o->second;
+        if (path.empty() && g_mod_now.empty() && !g_tdb_on.load(std::memory_order_relaxed)) { return; }   // no module, no debugger to show the values to
+    }
+    llama_moe_cache_planmod_vars_fork();   // the cache's own values (it calls llama_planmod_var_fork)
+    {
+        std::lock_guard<std::mutex> lk(g_opt_mtx);
+        g_mod_phase = g_mod_att_known ? ppx_phase(g_mod_att.data(), (int) g_mod_att.size(), (double) cells) : "unknown";   // unknown: nobody named the model's layers (a context without the cache)
+        g_mod_vars["cells"]  = (double) cells;
+        g_mod_vars["tokens"] = (double) tokens;
+        phase = g_mod_phase;
+        for (const auto & kv : g_mod_vars) { names.push_back(kv.first); values.push_back(kv.second); }
+    }
+    std::vector<std::string> say;   // logged after the locks: the log's own code reads options
+    planmod_out out;
+    out.say = &say;
+    {
+        std::lock_guard<std::mutex> ml(g_mod_mtx);
+        const int64_t now = ggml_time_us(), looked = g_mod_look_us.load();
+        if (path != g_mod_path || looked == 0 || now - looked >= 250000) {
+            g_mod_look_us.store(now);
+            std::error_code ec;
+            const auto t = path.empty() ? std::filesystem::file_time_type() : std::filesystem::last_write_time(path, ec);
+            const int64_t mt = path.empty() || ec ? 0 : (int64_t) t.time_since_epoch().count();   // 0: no file
+            if (path != g_mod_path || mt != g_mod_mtime) {
+                const bool had = g_mod_step != nullptr;
+                g_mod_path = path; g_mod_mtime = mt; g_mod_step = nullptr;
+                if (mt == 0) {
+                    if (!path.empty()) { say.push_back("PLANMOD no file " + path + ": the engine's own planner runs"); } else if (had) { say.push_back("PLANMOD off: the engine's own planner runs"); }
+                } else {
+#ifdef __linux__
+                    const std::string copy = path + ".loaded." + std::to_string(++g_mod_loads);
+                    std::filesystem::copy_file(path, copy, std::filesystem::copy_options::overwrite_existing, ec);
+                    void * h = ec ? nullptr : dlopen(copy.c_str(), RTLD_NOW | RTLD_LOCAL);
+                    const std::string err = ec ? ec.message() : h ? "" : dlerror();
+                    std::error_code ec2;
+                    std::filesystem::remove(copy, ec2);
+                    if (h) { g_mod_step = (void (*)(const planner_io *)) dlsym(h, "planner_step"); }
+                    say.push_back(g_mod_step ? "PLANMOD loaded " + path + " (load " + std::to_string(g_mod_loads) + ")"
+                                             : "PLANMOD cannot use " + path + ": " + (h ? "it has no planner_step" : err) + ": the engine's own planner runs");
+#else
+                    say.push_back("PLANMOD " + path + ": no module loader on this system yet: the engine's own planner runs");
+#endif
+                }
+            }
+        }
+        if (g_mod_step) {
+            std::vector<const char *> np;
+            for (const auto & n : names) { np.push_back(n.c_str()); }
+            planner_io io = {};
+            io.version = 1; io.phase = phase.c_str(); io.n_vars = (int) np.size(); io.names = np.data(); io.values = values.data();
+            io.ud = &out; io.set = planmod_set; io.log = planmod_log;
+            g_mod_step(&io);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_opt_mtx);
+        if (!out.set.empty() || !g_mod_now.empty()) {
+            std::map<std::string, const char *> nw;
+            for (const auto & kv : out.set) { nw[kv.first] = g_mod_strs.insert(kv.second).first->c_str(); }
+            const std::string at = " (" + phase + " attention, " + std::to_string(cells) + " cells, a call of " + std::to_string(tokens) + " tokens)";
+            for (const auto & kv : nw) {
+                const auto it = g_mod_now.find(kv.first);
+                if (it == g_mod_now.end() || it->second != kv.second) {   // equal texts are one pointer (g_mod_strs)
+                    say.push_back("PLANMOD " + kv.first + "=" + kv.second + at + (g_moe_opts.count(kv.first) ? ": set by hand, the module's value waits" : ""));
+                }
+            }
+            for (const auto & kv : g_mod_now) { if (!nw.count(kv.first)) { say.push_back("PLANMOD " + kv.first + ": no value any more, the default returns" + at); } }
+            g_mod_now.swap(nw);
+            g_mod_any.store(!g_mod_now.empty());
+        }
+    }
+    for (const auto & l : say) { LLAMA_LOG_WARN("%s\n", l.c_str()); }
+}
+// the watched values and the module's option values as JSON members (GET /moe/debug)
+static std::string planmod_state_json() {
+    std::string path;
+    { std::lock_guard<std::mutex> ml(g_mod_mtx); path = g_mod_path; }
+    std::lock_guard<std::mutex> lk(g_opt_mtx);
+    std::ostringstream o;
+    o << "\"module\":\"";
+    for (char c : path) { if (c == '"' || c == '\\') { o << '\\'; } o << c; }
+    o << "\",\"vars\":{\"phase\":\"" << g_mod_phase << "\"";
+    for (const auto & kv : g_mod_vars) { o << ",\"" << kv.first << "\":" << kv.second; }
+    o << "},\"module_sets\":{";
+    bool first = true;
+    for (const auto & kv : g_mod_now) { o << (first ? "" : ",") << "\"" << kv.first << "\":\"" << kv.second << "\""; first = false; }
+    o << "}";
+    return o.str();
+}
+
 // --moe token-debug=N (a test server; user 2026-12-26: "set breakpoint at token pos 10, server waits for instructions, you change params, call continue and
 // set the next breakpoint, server runs and reports"): the server waits before it puts together the call that starts at or after position N.
 // GET /moe/debug shows where it stands and what the calls since the last stop took; POST /moe/debug sets options, the next breakpoint
@@ -547,9 +700,22 @@ namespace {
 struct tokdbg_t {
     std::mutex mtx; std::condition_variable cv;
     int64_t at = -1;                 // the breakpoint (-1: none)
-    int64_t at_start = -1;           // the start option's breakpoint: it becomes the breakpoint when the first request begins (llama_tokdbg_cap_fork)
+    int64_t at_request = -1;         // the breakpoint the next request starts with (the start option, POST "break_request"), -1: none. Set when the server begins
+                                     // a request's prompt, not before: the calls until then (the warm-up, the request before it) run on
+    bool    seen_request = false;
+    int64_t rewind = -1;             // POST "rewind": the position the prompt goes back to when the waiting call goes on (the server takes the cells from there
+                                     // out of the KV and fills its calls again from it), -1: none. The same tokens run again, with other options: a sweep at one position
     bool    paused = false;
     int64_t pos = -1;                // where the waiting call stands, else the end of the last call
+    // POST "tokenpass" (llama_tokdbg_tokenpass_fork): the tokens and runs asked for (0: none), then what the waiting thread measured
+    int32_t tp_tokens = 0, tp_repeat = 0;
+    bool    tp_running = false;      // its decode calls are no part of a segment
+    int64_t tp_seq = 0, tp_pos = -1; // finished token passes (the POST waits for its own); where the last one ran
+    int32_t tp_n = 0;
+    std::vector<int64_t> tp_t0;      // each run's start (ggml_time_us: the event log's clock) and time
+    std::vector<double>  tp_ms;
+    std::string tp_err;
+    std::map<std::string, uint64_t> tp_reads;   // how often each option set through the debugger was read during it
     int64_t stops = 0, wait_s = 1800;   // 30 minutes without a go-on: the call goes on by itself (a harness that died must not hold the cards for ever)
     std::vector<tdb_call> calls;     // since the last stop
     tdb_seg seg;                     // what the last stop closed
@@ -565,10 +731,10 @@ bool tokdbg_on() {
     std::call_once(once, [] {
         const char * e = llama_moe_get_opt("token-debug");
         if (!e || !*e || strcmp(e, "off") == 0) { return; }
-        g_tdb.at_start = atoll(e);
+        g_tdb.at_request = atoll(e);
         g_tdb_on.store(true);
         LLAMA_LOG_WARN("token debugger on (--moe token-debug=%s): %s. GET /moe/debug shows the state; POST /moe/debug {\"set\":\"key=value,..\", \"break_at\":N or \"break_in\":N, \"continue\":true}\n",
-                       e, g_tdb.at_start >= 0 ? "the first request's call at or after that position waits" : "no breakpoint yet");
+                       e, g_tdb.at_request >= 0 ? "the first request's call at or after that position waits" : "no breakpoint yet");
     });
     return g_tdb_on.load(std::memory_order_relaxed);
 }
@@ -591,19 +757,40 @@ std::string tokdbg_quote(const std::string & v) {
 // the server's prompt loop, after llama_tokdbg_stop_fork: the most tokens of the call that starts at pos, so that a call starts on the breakpoint (0: no limit)
 int64_t llama_tokdbg_cap_fork(int64_t pos) {
     if (!tokdbg_on()) { return 0; }
+    const char *  c    = llama_moe_get_opt("token-debug-call");   // every prompt call at most this many tokens (set through the debugger: a sweep of call lengths)
+    const int64_t call = c ? std::max<int64_t>(0, atoll(c)) : 0;
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
-    return tdb_cap(g_tdb.at, pos);
+    const int64_t cap = tdb_cap(g_tdb.at, pos);
+    return call > 0 && (cap == 0 || call < cap) ? call : cap;
+}
+
+// The server begins a request's prompt: the breakpoint asked for the next request is set now (the start option's, POST "break_request"). Not before: the server's
+// warm-up calls and the start's timing passes run before the server answers any request (/moe/debug gives 503 "Loading model" until then), so a call stopped among
+// them could not be let go on; and a breakpoint for the second request must not stop the first one's answer.
+void llama_tokdbg_request_fork(void) {
+    if (!tokdbg_on()) { return; }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    if (!g_tdb.seen_request) { g_tdb.seen_request = true; g_tdb.calls.clear(); g_tdb.all0 = tokdbg_all_reads(); }   // the calls before the first request are no segment
+    if (g_tdb.at_request >= 0) { g_tdb.at = g_tdb.at_request; g_tdb.at_request = -1; }
+}
+// POST "break_request": N: the next request stops at its first call at or after position N (0: before its prompt); below 0: none
+void llama_tokdbg_break_request_fork(int64_t at) {
+    if (!tokdbg_on()) { return; }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    g_tdb.at_request = at < 0 ? -1 : at;
 }
 
 // The server calls this before it puts together the call that starts at pos (a prompt's next call, an answer's next token): it waits here on a breakpoint.
 // Before the call is put together, because a prompt call is cut at the NEXT breakpoint (llama_tokdbg_cap_fork), which is set during this wait.
-// The start option's breakpoint is set with the first request: the server's warm-up calls and the start's timing passes run before the server answers any
-// request (/moe/debug gives 503 "Loading model" until then), so a call stopped among them could not be let go on.
-void llama_tokdbg_stop_fork(int64_t pos) {
-    if (!tokdbg_on()) { return; }
+// Returns -1, or the position the server must take the prompt back to before it goes on (POST "rewind"; only a prompt can go back: the caller of an answer's
+// stop ignores it).
+// tokenpass: the server's function that runs the next `tokens` tokens through all layers `repeat` times at the place the slot stands and takes them out of the
+// context after each run (the same input for every run: only the options changed between two token passes differ). It fills each run's start and time and
+// returns the runs done; err: why it ran fewer, or what the context lost. The waiting thread calls it itself: it owns the context.
+int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void * ud, int32_t tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n), void * ud) {
+    if (!tokdbg_on()) { return -1; }
     std::unique_lock<std::mutex> lk(g_tdb.mtx);
-    if (g_tdb.at_start >= 0) { g_tdb.at = g_tdb.at_start; g_tdb.at_start = -1; g_tdb.calls.clear(); g_tdb.all0 = tokdbg_all_reads(); }   // the calls before the first request are no segment
-    if (!tdb_stops(g_tdb.at, pos)) { return; }
+    if (!tdb_stops(g_tdb.at, pos)) { return -1; }
     const int64_t now = ggml_time_us();
     g_tdb.seg = tdb_figures(g_tdb.calls, now, pos);
     g_tdb.seg_calls.swap(g_tdb.calls);
@@ -620,7 +807,31 @@ void llama_tokdbg_stop_fork(int64_t pos) {
     LLAMA_LOG_WARN("TOKDBG stop %lld at position %lld: since the last stop positions %lld..%lld, %lld tokens in %lld calls, %.3f ms a token (median call %.3f ms; %.3f ms until the result, %.3f ms on the host)\n",
                    (long long) g_tdb.stops, (long long) pos, (long long) s.pos0, (long long) s.pos1, (long long) s.tokens, (long long) s.calls, s.ms_tok, s.med_ms_call, s.in_ms_tok, s.host_ms_tok);
     while (g_tdb.paused) {
-        if (g_tdb.cv.wait_for(lk, std::chrono::seconds(5), [] { return !g_tdb.paused; })) { break; }
+        if (g_tdb.tp_tokens > 0) {
+            const int32_t n = g_tdb.tp_tokens, r = std::min<int32_t>(std::max<int32_t>(1, g_tdb.tp_repeat), 1024);
+            g_tdb.tp_tokens = 0;
+            g_tdb.tp_running = true;
+            std::map<std::string, uint64_t> r0;
+            for (const auto & kv : g_tdb.set) { r0[kv.first] = tokdbg_reads(kv.first); }
+            std::vector<int64_t> t0((size_t) r, 0);
+            std::vector<double>  ms((size_t) r, 0.0);
+            char err[256] = "";
+            lk.unlock();
+            int done = 0;
+            if (tokenpass) { done = tokenpass(ud, n, r, t0.data(), ms.data(), err, sizeof(err)); } else { snprintf(err, sizeof(err), "no token pass at this stop"); }
+            lk.lock();
+            done = std::max(0, std::min(done, r));
+            t0.resize((size_t) done); ms.resize((size_t) done);
+            g_tdb.tp_reads.clear();
+            for (const auto & kv : g_tdb.set) { g_tdb.tp_reads[kv.first] = tokdbg_reads(kv.first) - r0[kv.first]; }
+            g_tdb.tp_running = false; g_tdb.tp_pos = pos; g_tdb.tp_n = n; g_tdb.tp_t0 = t0; g_tdb.tp_ms = ms; g_tdb.tp_err = err; g_tdb.tp_seq++;
+            std::string l;
+            for (double v : ms) { char b[32]; snprintf(b, sizeof(b), " %.2f", v); l += b; }
+            LLAMA_LOG_WARN("TOKDBG tokenpass %lld at position %lld: %d tokens, %d runs, ms:%s%s%s\n", (long long) g_tdb.tp_seq, (long long) pos, n, done, l.c_str(), *err ? "; " : "", err);
+            g_tdb.cv.notify_all();
+            continue;
+        }
+        if (g_tdb.cv.wait_for(lk, std::chrono::seconds(5), [] { return !g_tdb.paused || g_tdb.tp_tokens > 0; })) { continue; }
         const int64_t waited = (ggml_time_us() - now) / 1000000;
         if (waited >= g_tdb.wait_s) {
             LLAMA_LOG_WARN("TOKDBG no go-on in %lld s: the call goes on, no breakpoint is set\n", (long long) waited);
@@ -631,12 +842,38 @@ void llama_tokdbg_stop_fork(int64_t pos) {
     }
     for (const auto & kv : g_tdb.set) { g_tdb.reads0[kv.first] = tokdbg_reads(kv.first); }   // the new segment's reads count from here
     g_tdb.all0 = tokdbg_all_reads();
+    const int64_t rw = g_tdb.rewind;
+    g_tdb.rewind = -1;
+    if (rw < 0) { return -1; }
+    if (rw > pos) { LLAMA_LOG_WARN("TOKDBG no rewind: position %lld lies behind the stop at %lld\n", (long long) rw, (long long) pos); return -1; }
+    g_tdb.pos = rw;
+    return rw;
+}
+// POST "tokenpass": {"tokens": N, "repeat": R}: while the server waits at a stop, its waiting thread runs the next N tokens through all layers R times where
+// it stands (a prompt: its next N tokens; an answer: its next token) and puts the context back after each run (user 2026-12-26: "repeat manual token run thru
+// all layers ... changing params and measure"; the name says token pass, not a prompt pass of the planner). Waits until it ran, at most wait_s seconds.
+// False: the server does not wait at a stop, or it did not finish in that time. GET /moe/debug has the runs' times under "tokenpass".
+bool llama_tokdbg_tokenpass_fork(int32_t tokens, int32_t repeat, int64_t wait_s) {
+    if (!tokdbg_on()) { return false; }
+    std::unique_lock<std::mutex> lk(g_tdb.mtx);
+    if (!g_tdb.paused || tokens <= 0 || g_tdb.tp_tokens > 0 || g_tdb.tp_running) { return false; }
+    const int64_t seq = g_tdb.tp_seq;
+    g_tdb.tp_tokens = tokens; g_tdb.tp_repeat = repeat;
+    g_tdb.cv.notify_all();
+    return g_tdb.cv.wait_for(lk, std::chrono::seconds(wait_s > 0 ? wait_s : 600), [&] { return g_tdb.tp_seq != seq; });
+}
+// POST "rewind": N (with "continue": true): the waiting prompt goes back to position N and runs from there again
+void llama_tokdbg_rewind_fork(int64_t pos) {
+    if (!tokdbg_on()) { return; }
+    std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    g_tdb.rewind = pos < 0 ? -1 : pos;
 }
 
 // the entry of the main context's outermost decode call: its position, tokens and time, for the segment's figures (the wait before it is no part of them)
 void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens) {
     if (!tokdbg_on()) { return; }
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
+    if (g_tdb.tp_running) { return; }   // a token pass's calls are no part of a segment
     if (g_tdb.calls.size() >= (1u << 17)) { g_tdb.calls.erase(g_tdb.calls.begin(), g_tdb.calls.begin() + (1u << 16)); }   // a run without stops keeps its newest calls only
     g_tdb.calls.push_back({ pos, n_tokens, ggml_time_us(), 0 });
     g_tdb.pos = pos + n_tokens;
@@ -646,7 +883,7 @@ void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens) {
 void llama_tokdbg_done_fork(void) {
     if (!g_tdb_on.load(std::memory_order_relaxed)) { return; }
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
-    if (!g_tdb.calls.empty() && g_tdb.calls.back().in_us == 0) { g_tdb.calls.back().in_us = std::max<int64_t>(1, ggml_time_us() - g_tdb.calls.back().t0_us); }
+    if (!g_tdb.tp_running && !g_tdb.calls.empty() && g_tdb.calls.back().in_us == 0) { g_tdb.calls.back().in_us = std::max<int64_t>(1, ggml_time_us() - g_tdb.calls.back().t0_us); }
 }
 
 // POST /moe/debug. In this order: the options ("key=value,key=value"; a name in capitals, digits and underscores is an environment variable, the rule
@@ -665,9 +902,15 @@ bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, in
     }
     for (const auto & kv : kvs) {
         const bool env = std::all_of(kv.first.begin(), kv.first.end(), [](unsigned char c) { return c == '_' || isdigit(c) || isupper(c); });
+        if (!env && kv.second.empty()) {   // "key=": as if nobody had set it
+            moe_unset_opt(kv.first.c_str());
+            LLAMA_LOG_WARN("TOKDBG unset %s: the planner module's value or the code's default returns\n", kv.first.c_str());
+            continue;
+        }
         if (env) { setenv(kv.first.c_str(), kv.second.c_str(), 1); } else { llama_moe_set_opt(kv.first.c_str(), kv.second.c_str()); }
         LLAMA_LOG_WARN("TOKDBG set %s=%s%s\n", kv.first.c_str(), kv.second.c_str(), env ? " (environment: its reads are not counted)" : "");
     }
+    if (go) { g_mod_look_us.store(0); }   // a planner module built during the stop is loaded before the next call
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
     for (const auto & kv : kvs) {
         g_tdb.set[kv.first] = kv.second;
@@ -693,7 +936,7 @@ char * llama_tokdbg_state_fork(int n_calls) {
     {
         std::lock_guard<std::mutex> lk(g_tdb.mtx);
         const tdb_seg & s = g_tdb.seg;
-        o << "{\"on\":true,\"paused\":" << (g_tdb.paused ? "true" : "false") << ",\"pos\":" << g_tdb.pos << ",\"break_at\":" << g_tdb.at << ",\"stops\":" << g_tdb.stops
+        o << "{\"on\":true,\"paused\":" << (g_tdb.paused ? "true" : "false") << ",\"pos\":" << g_tdb.pos << ",\"break_at\":" << g_tdb.at << ",\"break_request\":" << g_tdb.at_request << ",\"stops\":" << g_tdb.stops
           << ",\"calls_running\":" << g_tdb.calls.size() << ",\"now_us\":" << ggml_time_us()
           << ",\"seg\":{\"pos0\":" << s.pos0 << ",\"pos1\":" << s.pos1 << ",\"tokens\":" << s.tokens << ",\"calls\":" << s.calls << ",\"t0_us\":" << s.t0_us << ",\"t1_us\":" << s.t1_us
           << ",\"ms\":" << s.ms << ",\"ms_tok\":" << s.ms_tok << ",\"med_ms_call\":" << s.med_ms_call << ",\"in_ms_tok\":" << s.in_ms_tok << ",\"host_ms_tok\":" << s.host_ms_tok << "},\"calls\":[";
@@ -711,7 +954,14 @@ char * llama_tokdbg_state_fork(int n_calls) {
         o << "},\"live\":{";
         first = true;
         for (const auto & kv : g_tdb.seg_live) { o << (first ? "" : ",") << tokdbg_quote(kv.first) << ":" << kv.second; first = false; }
-        o << "}}";
+        o << "},\"tokenpass\":{\"seq\":" << g_tdb.tp_seq << ",\"pos\":" << g_tdb.tp_pos << ",\"tokens\":" << g_tdb.tp_n << ",\"ms\":[";
+        for (size_t i = 0; i < g_tdb.tp_ms.size(); ++i) { o << (i ? "," : "") << g_tdb.tp_ms[i]; }
+        o << "],\"t0_us\":[";
+        for (size_t i = 0; i < g_tdb.tp_t0.size(); ++i) { o << (i ? "," : "") << g_tdb.tp_t0[i]; }
+        o << "],\"error\":" << tokdbg_quote(g_tdb.tp_err) << ",\"reads\":{";
+        first = true;
+        for (const auto & kv : g_tdb.tp_reads) { o << (first ? "" : ",") << tokdbg_quote(kv.first) << ":" << kv.second; first = false; }
+        o << "}}," << planmod_state_json() << "}";
     }
     return strdup(o.str().c_str());
 }

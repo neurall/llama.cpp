@@ -4638,6 +4638,35 @@ private:
         L.phase = s->state == SLOT_STATE_GENERATING ? server_live_status::GEN : server_live_status::PREFILL;
     }
 
+    // fork: the token debugger's token pass (POST /moe/debug "tokenpass"; src/llama-moestate-fork.cpp): the given tokens run through all layers at the place the
+    // slot stands, `repeat` times, and leave the context again after each run: every run has the same input, so only the options changed between two token passes
+    // differ. Returns the runs done; lost: the cells of a run stayed in the context (the caller must start the prompt again). Not for a model with a recurrent
+    // state: it cannot take a token back. A window layer's cache drops its oldest cells as the context grows and does not get them back: said in err, with how
+    // many (--swa-full keeps them)
+    int tokdbg_tokenpass(server_slot & slot, const std::vector<llama_token> & tk, bool logits, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n, bool & lost) {
+        lost = false;
+        if (tk.empty() || tk[0] == LLAMA_TOKEN_NULL) { snprintf(err, err_n, "no text token to run at this stop"); return 0; }
+        if (llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt)) { snprintf(err, err_n, "this model keeps a recurrent state: it cannot take a token pass back"); return 0; }
+        llama_memory_t mem = llama_get_memory(ctx_tgt);
+        const llama_pos p0 = slot.prompt.tokens.pos_next(), min0 = llama_memory_seq_pos_min(mem, slot.id);
+        common_batch b(ctx_tgt);
+        for (size_t i = 0; i < tk.size(); ++i) { b.add(tk[i], p0 + (llama_pos) i, (llama_seq_id) slot.id, logits && i + 1 == tk.size()); }
+        int done = 0;
+        while (done < repeat && !lost) {
+            t0_us[done] = ggml_time_us();
+            const int rc = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, b.get());
+            llama_synchronize(ctx_tgt);
+            ms[done] = (double) (ggml_time_us() - t0_us[done]) / 1e3;
+            lost = !llama_memory_seq_rm(mem, slot.id, p0, -1);
+            if (rc != 0) { snprintf(err, err_n, "run %d: the decode call failed (%d)", done + 1, rc); break; }
+            done++;
+            if (lost) { snprintf(err, err_n, "run %d: its cells did not leave the context: the prompt starts again", done); }
+        }
+        const llama_pos min1 = llama_memory_seq_pos_min(mem, slot.id);
+        if (!*err && min1 > min0) { snprintf(err, err_n, "the context lost its oldest %d cells (a window layer's): those layers read a shorter window until that many tokens ran", (int) (min1 - min0)); }
+        return done;
+    }
+
     void update_slots() {
         GGML_EV_SCOPE(GGML_EV_SERVER, "update_slots");   // dev
 #ifdef DEBUG_TIMINGS
@@ -4984,8 +5013,14 @@ private:
             }
 
             {   // fork: the token debugger (POST /moe/debug): an answer waits here on a breakpoint, before its next token's call is put together
-                void llama_tokdbg_stop_fork(int64_t pos);   // src/llama-moestate-fork.cpp (no header edit)
-                llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next());
+                int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void *, int32_t, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
+                // an answer cannot go back (its sampler has moved on): a rewind is not taken here. A token pass runs the answer's next token (POST "tokenpass")
+                struct tp_ud { server_context_impl * self; server_slot * slot; } ud = { this, &slot };
+                llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), [](void * u, int32_t, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
+                    const tp_ud & d = *(const tp_ud *) u;
+                    bool lost = false;
+                    return d.self->tokdbg_tokenpass(*d.slot, { d.slot->sampled }, true, repeat, t0_us, ms, err, err_n, lost);
+                }, &ud);
             }
             generating.push_back(&slot);
 
@@ -5212,6 +5247,7 @@ private:
                     if (slot.state == SLOT_STATE_STARTED) {
                         if (slots.size() > 1 && !draft_drain) { spec_unload_fork(); }   // under load the slots are never all idle
                         if (draft_drain) { return; }
+                        { void llama_tokdbg_request_fork(void); llama_tokdbg_request_fork(); }   // fork: the token debugger: a breakpoint asked for the next request is set now (src/llama-moestate-fork.cpp, no header edit)
                         slot.stats.update_prompt_start();
                         { llama_tuning_info ti; llama_get_tuning_info(ctx_tgt, &ti); slot.stats.tuning_begin(ti); }
 
@@ -5792,9 +5828,40 @@ private:
                     {   // fork: the token debugger (POST /moe/debug): a prompt waits here on a breakpoint, before its next call is put together; that call then ends
                         // on the next breakpoint (set during the wait), so the call after it starts there. Without the cut a prompt call of thousands of tokens
                         // would run through the breakpoint
-                        void    llama_tokdbg_stop_fork(int64_t pos);   // src/llama-moestate-fork.cpp (no header edit)
+                        int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void *, int32_t, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
                         int64_t llama_tokdbg_cap_fork(int64_t pos);
-                        llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next());
+                        // POST "tokenpass": the prompt's next tokens run through all layers and leave the context again (text tokens only, at most one batch)
+                        struct tp_ud { server_context_impl * self; server_slot * slot; } ud = { this, &slot };
+                        const auto tokenpass = [](void * u, int32_t tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
+                            const tp_ud & d = *(const tp_ud *) u;
+                            server_slot & sl = *d.slot;
+                            std::vector<llama_token> tk;
+                            for (int i = sl.prompt.n_tokens(); i < sl.task->n_tokens() && (int32_t) tk.size() < std::min<int32_t>(tokens, llama_n_batch(d.self->ctx_tgt)); ++i) {
+                                const llama_token t = sl.task->tokens[i];
+                                if (t == LLAMA_TOKEN_NULL) { break; }
+                                tk.push_back(t);
+                            }
+                            bool lost = false;
+                            const int done = d.self->tokdbg_tokenpass(sl, tk, false, repeat, t0_us, ms, err, err_n, lost);
+                            if (lost) {   // its cells did not leave: the prompt starts again, as after a rewind to 0
+                                llama_memory_seq_rm(llama_get_memory(d.self->ctx_tgt), sl.id, -1, -1);
+                                sl.prompt.tokens.keep_first(0);
+                            }
+                            return done;
+                        };
+                        // POST "rewind": the prompt goes back to an earlier position and its tokens run again (other options, other call lengths: a sweep at one
+                        // position with the same context before it). The cells from there leave the KV; a context that cannot drop a tail (recurrent state)
+                        // starts again at 0. shortcut: text prompts only (a position is a token index), the request's times count every run
+                        for (int64_t rw; (rw = llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), tokenpass, &ud)) >= 0; ) {
+                            if (rw == 0 || !llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot.id, (llama_pos) rw, -1)) {
+                                llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot.id, -1, -1);
+                                rw = 0;
+                            }
+                            slot.prompt.tokens.keep_first((size_t) rw);
+                            const llama_pos have = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id);
+                            SLT_WRN(slot, "TOKDBG rewind: the prompt runs again from position %lld%s\n", (long long) rw,
+                                    rw > 0 && n_swa > 0 && have > std::max<llama_pos>(0, (llama_pos) rw - n_swa) ? ": a window layer's cache has dropped cells before it, those layers read a shorter window (--swa-full keeps them)" : "");
+                        }
                         const int64_t dbg_cap = llama_tokdbg_cap_fork((int64_t) slot.prompt.tokens.pos_next());
                         if (dbg_cap > 0) { batch_cap = std::min<size_t>(batch_cap, batch.size() + (size_t) dbg_cap); }
                     }
@@ -7339,7 +7406,8 @@ void server_routes::init_routes() {
     };
     // fork: the token debugger (--moe token-debug=N; src/llama-moestate-fork.cpp). A decode call of the main context waits at a breakpoint (a token position)
     // while this thread answers: GET shows where it stands and what the calls since the last stop took (?calls=N: the last N calls of that segment, each
-    // with its times); POST sets options ("set"), the next breakpoint ("break_at": a position, below 0 none; or "break_in": positions from where it stands),
+    // with its times); POST sets options ("set"), the next breakpoint ("break_at": a position, below 0 none; or "break_in": positions from where it stands; "break_request": N:
+    // the next request stops at its first call at or after position N; "rewind": N: the waiting prompt goes back to position N and runs from there again),
     // lets the waiting call go on ("continue": true) and sets how long a call waits at most ("wait_s"). Both answer the state. /moe/stats and /evlog answer
     // while a call waits, so a client reads the cards' waits, the hit rates and the drive's rate of the segment there.
     this->get_moe_debug = [](const server_http_req & req) {
@@ -7358,6 +7426,15 @@ void server_routes::init_routes() {
         auto res = std::make_unique<server_http_res>();
         const json body = json::parse(req.body);
         const std::string set = json_value(body, "set", std::string());
+        if (body.contains("break_request")) { void llama_tokdbg_break_request_fork(int64_t at); llama_tokdbg_break_request_fork(body.at("break_request").get<int64_t>()); }
+        if (body.contains("rewind")) { void llama_tokdbg_rewind_fork(int64_t pos); llama_tokdbg_rewind_fork(body.at("rewind").get<int64_t>()); }
+        if (body.contains("tokenpass")) {   // {"tokens": N, "repeat": R}: answers when the waiting thread has run it
+            bool llama_tokdbg_tokenpass_fork(int32_t tokens, int32_t repeat, int64_t wait_s);
+            const json & tp = body.at("tokenpass");
+            if (!llama_tokdbg_tokenpass_fork(json_value(tp, "tokens", 1), json_value(tp, "repeat", 1), json_value(body, "wait_s", (int64_t) 0))) {
+                res->status = 409; res->content_type = "text/plain"; res->data = "no token pass: the server does not wait at a stop, or the token pass did not end in time\n"; return res;
+            }
+        }
         if (!llama_tokdbg_ctl_fork(set.c_str(), body.contains("break_at") ? body.at("break_at").get<int64_t>() : INT64_MIN, json_value(body, "break_in", (int64_t) 0),
                                    json_value(body, "continue", false), json_value(body, "wait_s", (int64_t) 0))) {
             res->status = 404; res->content_type = "text/plain"; res->data = "the token debugger is off (start the server with --moe token-debug=N)\n"; return res;

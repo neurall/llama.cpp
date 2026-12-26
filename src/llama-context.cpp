@@ -94,22 +94,28 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
     const auto & hp = model.hparams;
     const bool   rows = model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_ERNIE5_5, sparse = hp.indexer_top_k > 0;
     const double gate = sparse ? (double) llama_dsplit_sparse_min_fork() : 0.0, blk = (double) llama_dsplit_att_block_fork();
-    std::vector<ppx_att_kind> k;
+    void    llama_planmod_att_fork(const ppx_att_kind * a, int n);   // llama-moestate-fork.cpp
+    std::vector<ppx_att_kind> k, kl;   // kl: the same kinds weighed by their layers, for the planner module's attention type (a probe's times differ by machine, the layers do not)
+    bool probed = true;
     for (uint32_t i = 0; i < hp.n_layer(); ++i) {
         if (hp.is_recr(i)) { continue; }
         ppx_att_kind a;
-        a.us_cell = llama_dsplit_att_layer_us_fork(model, (int) i, type_k == GGML_TYPE_Q8_0);
-        if (a.us_cell < 0.0) { k.clear(); break; }
         a.until = gate;
         if (hp.is_swa(i) && !(rows && hp.dsv4_compress_ratios[i] == 4)) {
             a.until = (double) hp.n_swa;
             a.block = blk > 0.0 && (rows ? llama_window_blocks_fork() : !sparse) ? blk : 1e18;
         }
+        const auto same_l = std::find_if(kl.begin(), kl.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block; });
+        if (same_l == kl.end()) { kl.push_back(a); kl.back().us_cell = 1.0; } else { same_l->us_cell += 1.0; }
+        if (!probed) { continue; }
+        a.us_cell = llama_dsplit_att_layer_us_fork(model, (int) i, type_k == GGML_TYPE_Q8_0);
+        if (a.us_cell < 0.0) { k.clear(); probed = false; continue; }
         a.skip = (double) llama_dsplit_att_skip_fork(model, (int) i);
         const auto same = std::find_if(k.begin(), k.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block && b.skip == a.skip; });
         if (same == k.end()) { k.push_back(a); } else { same->us_cell += a.us_cell; }
     }
     llama_moe_cache_pass_att_fork(k.data(), (int) k.size());
+    llama_planmod_att_fork(kl.data(), (int) kl.size());
 }
 extern "C" {   // the joint device (ggml-backend-meta.cpp, no header edit)
     bool           ggml_backend_is_meta(ggml_backend_t backend);
@@ -7889,15 +7895,22 @@ static uint32_t joint_pass_next_fork(const llama_context * ctx, const llama_mode
 // --moe pass-bias=N on a test server (run.py run -plannerbias): every prompt call runs the planner's pass N tokens longer or shorter (ppx_bias_pass), so one loaded model shows
 // whether the pick was the best. Read at each call: /moe-opts changes it between requests
 static bool pass_bias_on(int & bias) { const char * e = llama_moe_get_opt("pass-bias"); bias = e ? atoi(e) : 0; return e != nullptr; }
+// --moe pass-len=N (the token debugger, the planner module): every pass of a prompt call has N tokens over all cards, as given (on no step), at most what
+// fits. 0 or no value: the planner's own length. Read at each call, so a stretch of the prompt can run again with another length
+static uint32_t pass_len_forced() { const char * e = llama_moe_get_opt("pass-len"); return e ? (uint32_t) std::max(0, atoi(e)) : 0u; }
 
 static thread_local int g_tokdbg_depth = 0;   // decode calls itself for the stretches of a pass plan: the token debugger sees the outermost call only
 
 int llama_context::decode(const llama_batch_ext & batch_inp) {
     {   // fork: the token debugger (--moe token-debug, POST /moe/debug; src/llama-moestate-fork.cpp): the main context's outermost call is noted with its position
         // and time, for the figures of the stretch between two stops (the server waits before it puts a call together). A draft's context is not noted
+        // The planner module (--moe planner-module, src/llama-planmod-fork.h) gets what the engine watches before this call reads its options
         void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens);   // src/llama-moestate-fork.cpp (no header edit)
+        void llama_planmod_step_fork(int64_t cells, int64_t tokens);
         if (g_tokdbg_depth == 0 && !(cparams.ctx_other != nullptr && !cparams.moe_cache) && !batch_inp.tokens.empty()) {
-            llama_tokdbg_call_fork(memory ? (int64_t) std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1 : 0, (int32_t) batch_inp.tokens.size());
+            const int64_t pos = memory ? (int64_t) std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1 : 0;
+            llama_planmod_step_fork(pos, (int64_t) batch_inp.tokens.size());
+            llama_tokdbg_call_fork(pos, (int32_t) batch_inp.tokens.size());
         }
     }
     struct tokdbg_depth_t { tokdbg_depth_t() { g_tokdbg_depth++; } ~tokdbg_depth_t() { g_tokdbg_depth--; } } tokdbg_depth;
@@ -7917,7 +7930,8 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     const bool joint_loop = joint_plan_on_fork(model, cparams);   // the joint device: one pass a sub-call, the planner asked before each (joint_pass_next_fork)
     int bias = 0;
     const bool bias_on = pass_bias_on(bias);   // a biased call runs one length: no stretches of the plan
-    if (bias == 0 && !g_split_sub && g_plan_len == 0 && (cparams.moe_cache || joint_loop) && memory && !cparams.ctx_other && !cparams.embeddings && batch_inp.tokens.size() >= 1024 && !pipe_plan_set(model, cparams)) {   // the pipeline: one call, its passes overlap
+    const uint32_t pass_len = pass_len_forced();   // so does a call with a forced length
+    if (bias == 0 && pass_len == 0 && !g_split_sub && g_plan_len == 0 && (cparams.moe_cache || joint_loop) && memory && !cparams.ctx_other && !cparams.embeddings && batch_inp.tokens.size() >= 1024 && !pipe_plan_set(model, cparams)) {   // the pipeline: one call, its passes overlap
         const auto & tk = batch_inp.tokens;
         const uint32_t n = (uint32_t) tk.size();
         bool ok = tk[0].seq_ids.size() == 1;
@@ -8812,6 +8826,14 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_ubatch_call = ppx_step_pass((uint32_t) n_tokens_all, ppx_bias_pass((uint32_t) n_tokens_all, pick, bias, most, step), most, step);
         LLAMA_LOG_WARN("DECISION pass_bias: tokens=%u planner=%u bias=%+d pass=%u passes=%u fit=%u\n", (uint32_t) n_tokens_all, pick, bias, n_ubatch_call,
                        ((uint32_t) n_tokens_all + n_ubatch_call - 1) / n_ubatch_call, most);
+    }
+    if (pass_len > 0 && !g_pipe_probe && n_ubatch_split == 0 && cparams.ctx_other == nullptr && n_tokens_all > 1) {
+        const uint32_t pick = n_ubatch_call, most = std::min(n_ubatch_lim, pool_ceil);
+        n_ubatch_call = std::max<uint32_t>(1, std::min(pass_len, most));
+        if (n_tokens_all >= 64) {
+            LLAMA_LOG_WARN("DECISION pass_len: tokens=%u planner=%u forced=%u pass=%u passes=%u fit=%u\n", (uint32_t) n_tokens_all, pick, pass_len, n_ubatch_call,
+                           ((uint32_t) n_tokens_all + n_ubatch_call - 1) / n_ubatch_call, most);
+        }
     }
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
     // --moe lm-chunk=N (an experiment's knob beside a fixed --moe layer-major=N): the call's chunks at most N tokens, equal; the ubatch sweep of a layer-major row
