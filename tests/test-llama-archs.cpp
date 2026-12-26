@@ -2539,7 +2539,7 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
     }, &ud);
     const uint32_t n_prompt = 40, n_answer = 24;
     const std::vector<llama_token> tokens = get_tokens(n_prompt + n_answer, 128, seed);
-    int n_fail = 0, n_ok = 0;
+    int n_fail = 0, n_ok = 0, n_case = 0;
     std::string whole;
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
@@ -2550,6 +2550,7 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
             fprintf(stderr, "%s: %-16s %-5s ", __func__, llama_arch_name(arch), moe ? "MoE" : "dense");
             std::vector<float> l[2];   // whole layers, the matrices' parts
             bool made = true, parts = false;
+            llama_moe_set_opt("offload-dev", ggml_backend_dev_name(gpus[n_case++ % 2]));   // the context has this card first: either may have the faster link
             try {
                 // a layer swaps its halves with one of its kind on the other card: eight layers, or what the model's own lists are made for
                 gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe, 8);

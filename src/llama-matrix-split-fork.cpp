@@ -661,7 +661,13 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     s.n = c.model.devices.size();
     if (s.n < 2 || c.backends.size() < s.n + 1) { return refuse(s, "one card"); }
     if (!llm_arch_supports_sm_tensor(c.model.arch)) { return refuse(s, "no rules how this model's matrices are cut"); }   // MiniMax-01: a rule for heads its layers do not have, divide by zero
-    for (size_t j = 0; j < s.n; ++j) { if (ggml_backend_get_device(c.backends[j]) != c.model.devices[j].dev) { return refuse(s, "the context's cards are not the model's"); } }
+    // the model's cards in the model's order: the context has the card with the fastest link first (a PC whose first card sits in the slow slot kept whole layers, 2026-12-26)
+    std::vector<ggml_backend_t> cards;
+    for (const auto & d : c.model.devices) {
+        const auto it = std::find_if(c.backends.begin(), c.backends.end(), [&](ggml_backend_t b) { return ggml_backend_get_device(b) == d.dev; });
+        if (it == c.backends.end()) { return refuse(s, "a card of the model is not in the context"); }
+        cards.push_back(*it);
+    }
     if (caches_of(c.memory).empty()) { return refuse(s, "a memory without a KV cache"); }
     s.ud.n_devices = s.n; s.ud.model = &c.model;
     if (!s.land) {
@@ -679,7 +685,7 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     const tensor_list st = state_tensors(c.memory);
     if (lie(st) != ON_CARDS) { return refuse(s, "states of recurrent layers lie in RAM"); }
     if (!s.land || !make_parts(s, c, ts, s.w, 2) || !make_parts(s, c, st, s.fixed, 1)) { return refuse(s, "no parts of the weights"); }
-    s.cards.assign(c.backends.begin(), c.backends.begin() + s.n);
+    s.cards = cards;
     s.host = c.backends.back();
     s.in.clear();
     if (const char * q = llama_moe_get_opt("split-queues"); !q || atoi(q) != 1) {   // 22 GB/s of the 23 two cards on one PCIe root give, 17 with one queue (two RTX 3090, 2026-12-26)
