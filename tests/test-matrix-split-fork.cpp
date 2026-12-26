@@ -43,7 +43,8 @@ struct graph {
     ggml_tensor *    cells = nullptr;     // the cells of the KV the tokens are written to
 };
 
-weights make_weights(ggml_backend_t host) {
+// shared_rows: the KV as it lies in the pool: one record of rows, a row holds a cell of every layer of the card, and a layer's K and V are views of it
+weights make_weights(ggml_backend_t host, bool shared_rows = false) {
     weights w;
     ggml_init_params ip = { 64 * ggml_tensor_overhead(), nullptr, true };
     w.ctx.reset(ggml_init(ip));
@@ -65,7 +66,14 @@ weights make_weights(ggml_backend_t host) {
         add("down" + s, N_FF, N_EMBD);
         for (const char * k : { "ck", "cv" }) {
             if (l % 2 == 0) { continue; }
-            w.t[k + s] = ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_F16, N_HEAD * D_HEAD, N_CELL);
+            if (shared_rows) {
+                const size_t own = N_HEAD * D_HEAD * sizeof(ggml_fp16_t), before = 96, row = before + 2 * own + 160;
+                static ggml_tensor * record = nullptr;
+                if (k[1] == 'k') { record = ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_F16, row / sizeof(ggml_fp16_t), N_CELL); ggml_set_name(record, "record"); }
+                w.t[k + s] = ggml_view_2d(w.ctx.get(), record, N_HEAD * D_HEAD, N_CELL, row, before + (k[1] == 'k' ? 0 : own));
+            } else {
+                w.t[k + s] = ggml_new_tensor_2d(w.ctx.get(), GGML_TYPE_F16, N_HEAD * D_HEAD, N_CELL);
+            }
             ggml_set_name(w.t[k + s], (k + s).c_str());
         }
     }
@@ -93,7 +101,11 @@ weights copy_weights(const weights & w, ggml_backend_t card) {
         ggml_set_name(c.t[kv.first], kv.first.c_str());
     }
     c.buf.reset(ggml_backend_alloc_ctx_tensors(c.ctx.get(), card));
-    for (const auto & kv : w.t) { ggml_backend_tensor_set(c.t[kv.first], kv.second->data, 0, ggml_nbytes(kv.second)); }
+    for (const auto & kv : w.t) {
+        ggml_tensor * t = c.t[kv.first];
+        const std::vector<char> empty(ggml_nbytes(t));   // a KV
+        ggml_backend_tensor_set(t, t->type == GGML_TYPE_F32 ? kv.second->data : empty.data(), 0, ggml_nbytes(t));
+    }
     return c;
 }
 
@@ -110,9 +122,12 @@ graph make_graph(const weights & w, int n_out = -1, int n_deep = 0) {
     ggml_set_name(g.cells, "cells");
     ggml_set_input(g.cells);
     g.gf = ggml_new_graph_custom(c, 2048 + n_deep, false);
-    // the pass's rows written into a KV tensor, then the cells of the pass read back out of it, as a model's graph does: heads in dimension 1, cells in 2
+    // the pass's rows written into a KV tensor, then the cells of the pass read back out of it, as a model's graph does: heads in dimension 1, cells in 2. K by the numbers of its cells,
+    // V in one block, both are ways a model writes
     const auto through_kv = [&](ggml_tensor * cache, ggml_tensor * cur) {
-        ggml_build_forward_expand(g.gf, ggml_set_rows(c, cache, ggml_reshape_2d(c, cur, D_HEAD * N_HEAD, N_TOK), g.cells));
+        cur = ggml_reshape_2d(c, cur, D_HEAD * N_HEAD, N_TOK);
+        ggml_build_forward_expand(g.gf, cache->name[1] == 'k' ? ggml_set_rows(c, cache, cur, g.cells) :
+            ggml_cpy(c, cur, ggml_view_2d(c, cache, D_HEAD * N_HEAD, N_TOK, cache->nb[1], CELL_0 * cache->nb[1])));
         return ggml_view_3d(c, cache, D_HEAD, N_HEAD, N_TOK, ggml_row_size(cache->type, D_HEAD), cache->nb[1], CELL_0 * cache->nb[1]);
     };
     ggml_tensor * x = ggml_scale(c, ggml_get_rows(c, W("emb"), g.tokens), 2.0f);
@@ -216,6 +231,10 @@ void make_parts(order & o, const weights & w, const std::vector<ggml_backend_t> 
             if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { continue; }
             ggml_tensor * p = ggml_msplit_part_shape(o.ctx[j].get(), kv.second, &st, o.n, j);
             if (o.gaps && kv.first[0] == 'c' && p->ne[0] > 0) { std::copy(kv.second->nb, kv.second->nb + GGML_MAX_DIMS, p->nb); }
+            if (!o.gaps && kv.second->view_src != nullptr && p->ne[0] > 0) {   // in the rows of another record: that card holds other layers
+                p->nb[1] = kv.second->nb[1] + 64 * (j + 1);
+                p->nb[2] = p->nb[3] = p->nb[1] * N_CELL;
+            }
             o.part[{ kv.second, j }] = p;
         }
         o.buf[j].reset(ggml_backend_alloc_ctx_tensors(o.ctx[j].get(), cards[j]));
@@ -270,6 +289,7 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     if (n_out >= 0) { of += ", logits of " + std::to_string(n_out) + " rows"; }
     if (n_deep > 0) { of += ", " + std::to_string(n_deep) + " more nodes"; }
     if (lone >= 0) { of += ", the heads of layer " + std::to_string(lone) + " on the last card"; }
+    if (w.t.at("ck.1")->view_src != nullptr) { of += ", the KV in rows it shares with other layers"; }
     if (gaps) { of += ", the KV's parts in rows of the whole KV's length"; }
     make_parts(o, w, cards);
 
@@ -313,6 +333,28 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         }
     }
     ggml_msplit_free(m);
+    // the KV's rows lie where the parts say, and nothing was written between them (other layers' cells in the pool)
+    bool kv_ok = true;
+    for (const char * k : { "ck.1", "cv.1" }) {
+        const ggml_tensor * all = w0.t.at(k);
+        std::vector<ggml_fp16_t> want(ggml_nelements(all));
+        ggml_backend_tensor_get(all, want.data(), 0, ggml_nbytes(all));
+        int64_t first = 0;   // the card's first column
+        for (size_t j = 0; j < o.n; j++) {
+            const ggml_tensor * p = o.part.at({ w.t.at(k), j });
+            if (ggml_nelements(p) == 0) { continue; }
+            std::vector<ggml_fp16_t> got(ggml_nbytes(p) / sizeof(ggml_fp16_t));
+            ggml_backend_tensor_get(p, got.data(), 0, ggml_nbytes(p));
+            const int64_t row = p->nb[1] / sizeof(ggml_fp16_t);
+            for (int64_t i = 0; i < (int64_t) got.size(); i++) {
+                const float f = i % row < p->ne[0] ? ggml_fp16_to_fp32(want[i / row * all->ne[0] + first + i % row]) : 0.0f;
+                kv_ok = kv_ok && std::fabs(ggml_fp16_to_fp32(got[i]) - f) < tolerance * (1.0 + std::fabs(f));
+            }
+            first += p->ne[0];
+        }
+    }
+    printf("  KV     %s: %s\n", of.c_str(), kv_ok ? "equal (every row in its place, nothing between them)" : "DIFFERENT");
+    fails += !kv_ok;
     if (!gaps) { run_case(host, all_cards, w, head, ff, vocab, n_out, lone, n_deep, true); }
 }
 
@@ -323,17 +365,19 @@ void halves_case(size_t n, size_t most, bool late) {
     std::vector<halves_group> gs;
     std::vector<std::vector<uint8_t>> mem;   // the tensors
     std::vector<size_t> home;                // and the card of each
-    const auto add = [&](size_t rows, size_t row_b, bool columns, bool gaps, size_t use) {
+    const auto add = [&](size_t rows, size_t row_b, bool columns, bool gaps, size_t use, size_t apart = 0) {   // apart: card j's rows lie row_b + (j + 1) * apart bytes apart
         halves_group g;
         g.rows = rows; g.row_b = row_b; g.columns = columns; g.gaps = gaps; g.use = use;
         for (size_t j = 0; j < n; ++j) {
-            g.t.push_back((int) mem.size()); home.push_back(j); mem.emplace_back(rows * row_b);
+            if (apart) { g.stride.push_back(row_b + (j + 1) * apart); }
+            g.t.push_back((int) mem.size()); home.push_back(j); mem.emplace_back(rows * halves_stride(g, j));
             for (uint8_t & b : mem.back()) { b = (uint8_t) rng(); }
         }
         gs.push_back(g);
     };
     add(12 * n, 40, false, false, 0); add(7, 24 * n, true, false, 0); add(3 * n, 200, false, false, 0); add(9, 24 * n, true, false, 0); add(9, 24 * n, true, false, 0);
     add(50, 16 * n, true, true, 33);  add(50, 8 * n, true, true, 0);
+    add(50, 16 * n, true, true, 41, 12);   // a KV in a pool: a card's rows hold the cells of all its layers, so the next row of one layer is farther on the card with more of them
     halves_sort(gs);
     const std::vector<std::vector<uint8_t>> whole = mem;
     std::vector<std::vector<uint8_t>> spare(n, std::vector<uint8_t>(halves_spare(gs)));
@@ -368,7 +412,7 @@ void halves_case(size_t n, size_t most, bool late) {
             for (size_t k = 0; k < n; ++k) {
                 const halves_place p = halves_part(gs, g, j, k);
                 const size_t rows = G.columns ? (G.gaps ? G.use : G.rows) : G.rows / n, w = G.columns ? G.row_b / n : G.row_b, first = G.columns ? j * w : j * rows * w;
-                for (size_t r = 0; r < rows; ++r) { ok = ok && memcmp(&at(j, p.area).at(p.at + r * p.row_b), &whole[G.t[k]].at(first + r * G.row_b), w) == 0; }
+                for (size_t r = 0; r < rows; ++r) { ok = ok && memcmp(&at(j, p.area).at(p.at + r * p.row_b), &whole[G.t[k]].at(first + r * halves_stride(G, k)), w) == 0; }
             }
         }
     }
@@ -432,6 +476,14 @@ int main(int argc, char ** argv) {
     // a layer whose attention is not cut, between cut ones
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 1);
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 0);
+    // the KV in the pool
+    const weights ws = make_weights(host.get(), true);
+    run_case(host.get(), cards, ws, { 4 },          { 64 },             { 40 });
+    run_case(host.get(), cards, ws, { 2, 2 },       { 32, 32 },         { 20, 20 });
+    run_case(host.get(), cards, ws, { 3, 1 },       { 40, 24 },         { 25, 15 }, 1);
+    run_case(host.get(), cards, ws, { 2, 1, 1 },    { 24, 24, 16 },     { 10, 20, 10 });
+    run_case(host.get(), cards, ws, { 2, 2, 0 },    { 32, 32, 0 },      { 20, 20, 0 });
+    run_case(host.get(), cards, ws, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, 1);
     // a deep graph (the cut ran out of stack: Qwen3.8 27B, 64 layers, 2026-12-25)
     run_case(host.get(), cards, w, { 2, 2 },       { 32, 32 },         { 20, 20 }, 1, -1, 8000);
     printf("%s\n", fails ? "FAILED" : "all equal");

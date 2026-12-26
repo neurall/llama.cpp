@@ -59,6 +59,27 @@ static int msplit_view_slab_dim(const struct ggml_tensor * view, const struct gg
     return -1;
 }
 
+// memory the planner may know: a tensor of its own, or a view made straight on one (a layer's K or V in the rows that all layers of a card share: one row holds a cell of every layer)
+static bool msplit_memory(const struct ggml_tensor * t) {
+    return t->buffer != nullptr && (t->flags & GGML_TENSOR_FLAG_INPUT) == 0 &&
+           (t->op == GGML_OP_NONE || (t->op == GGML_OP_VIEW && t->src[0] == t->view_src && t->view_src->op == GGML_OP_NONE));
+}
+
+// the planner's view that a view of the graph begins with. Such a view names the shared rows as its view_src, the layer only as a source. Null: no view of the planner's is in between
+static const struct ggml_tensor * msplit_base(const msplit_rules & R, const struct ggml_tensor * t) {
+    while (t->view_src != nullptr) {
+        if (msplit_memory(t) && R.leaf(t, R.ud).axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {
+            return t;
+        }
+        const struct ggml_tensor * of = t->src[t->op == GGML_OP_CPY ? 1 : t->op == GGML_OP_SET_ROWS ? 2 : 0];   // where the operation writes, or what it looks at
+        if (of == nullptr || of == t || (of != t->view_src && of->view_src != t->view_src)) {
+            break;
+        }
+        t = of;
+    }
+    return nullptr;
+}
+
 // How a tensor of a graph is cut over the cards: a weight or a KV tensor as the planner ordered, anything else by the rule of its operation and the cuts
 // of what it is made of. assume_sync: a sum of the cards' parts counts as made (the same on every card), else as still in parts on each card.
 static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor * tensor, bool assume_sync) {
@@ -464,11 +485,14 @@ static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor *
         if (R.host.count(tensor) != 0) {   // made on the host and sent to every card
             return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
         }
-        if (tensor->op == GGML_OP_NONE && tensor->view_src == nullptr && tensor->buffer != nullptr && (tensor->flags & GGML_TENSOR_FLAG_INPUT) == 0) {
-            msplit_state ret = R.leaf(tensor, R.ud);
-            if (ret.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {   // the planner does not cut it
+        msplit_state ret = {GGML_BACKEND_SPLIT_AXIS_UNKNOWN, {0}, {1}, 1};
+        if (msplit_memory(tensor)) {
+            ret = R.leaf(tensor, R.ud);
+            if (ret.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN && tensor->view_src == nullptr) {   // the planner does not cut it
                 return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
             }
+        }
+        if (ret.axis != GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {
             if (ret.axis >= 0 && ret.axis < GGML_MAX_DIMS) {
                 const int64_t granularity = ret.axis == GGML_BACKEND_SPLIT_AXIS_0 ? ggml_blck_size(tensor->type) : 1;
                 int64_t ne_sum = 0;
@@ -918,7 +942,7 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     }
     const bool leaf      = tensor->op == GGML_OP_NONE && tensor->view_src == nullptr;
     const bool host_made = m.R.host.count(tensor) != 0;
-    if (leaf && tensor->buffer != nullptr && (tensor->flags & GGML_TENSOR_FLAG_INPUT) == 0 && m.part != nullptr) {
+    if (msplit_memory(tensor) && m.part != nullptr) {
         if (ggml_tensor * p = m.part(tensor, j, m.R.ud)) {
             of[tensor] = p;
             m.leafs[j].push_back(p);
@@ -934,10 +958,25 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     size_t  nb[GGML_MAX_DIMS];
     msplit_shape(tensor, st, m.n, j, ne, nb);
 
+    // a view of rows that a card's layers share: the card's part has its own distance from row to row (its rows hold other layers), so the view's rows are counted in the
+    // planner's tensor and laid out again in the part. Inside a row nothing moves
+    const ggml_tensor * base  = msplit_base(m.R, tensor);
+    ggml_tensor *       basej = base != nullptr ? msplit_card_tensor(m, base, j) : nullptr;
+    size_t              base_offs = 0;
+    if (base != nullptr && ggml_nelements(basej) != 0 && std::all_of(ne, ne + GGML_MAX_DIMS, [](int64_t e) { return e != 0; })) {
+        const size_t row = base->nb[1], row_j = basej->nb[1], from = tensor->view_offs - base->view_offs;
+        GGML_ASSERT(from % row == 0 || d == GGML_BACKEND_SPLIT_AXIS_NONE);   // a view that begins inside a cut row: no card's columns are known to begin there
+        for (int i = 0; i < GGML_MAX_DIMS; i++) {
+            GGML_ASSERT(tensor->nb[i] < row || tensor->nb[i] % row == 0);
+            nb[i] = tensor->nb[i] < row ? tensor->nb[i] : tensor->nb[i] / row * row_j;
+        }
+        base_offs = from / row * row_j + from % row;
+    }
+
     // a part may lie in rows of the whole tensor's length, the other cards' columns between its own (a KV whose halves changed place): its views keep the whole tensor's
     // strides and offsets
     bool gaps = false;
-    if (tensor->view_src != nullptr && d >= 0 && d < GGML_MAX_DIMS) {
+    if (base == nullptr && tensor->view_src != nullptr && d >= 0 && d < GGML_MAX_DIMS) {
         const ggml_tensor * src = tensor->view_src;
         const ggml_tensor * p   = msplit_card_tensor(m, src, j);
         for (int i = 0; i + 1 < GGML_MAX_DIMS; i++) {
@@ -974,7 +1013,10 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     }
 
     t->op = tensor->op;
-    if (tensor->view_src != nullptr) {
+    if (base != nullptr) {
+        t->view_src  = basej;
+        t->view_offs = base_offs;
+    } else if (tensor->view_src != nullptr) {
         t->view_src  = msplit_card_tensor(m, tensor->view_src, j);
         t->view_offs = tensor->view_offs;
         if (t->view_offs > 0 && d >= 0 && d < GGML_MAX_DIMS && !gaps) {
@@ -1136,7 +1178,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             if (node->view_src != nullptr) {
                 see(node->view_src);
             }
-            if (any && all) {
+            if (any && all && msplit_base(m.R, node) != node) {   // a layer's K or V is memory, not a result, wherever its rows lie
                 m.R.host.insert(node);
                 host_nodes.push_back(node);
                 on_host[i] = 1;
