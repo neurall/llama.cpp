@@ -54,6 +54,7 @@ struct state {
     size_t                               n = 0;          // cards
     std::vector<ggml_backend_t>          cards;          // the context's own backend of each card
     ggml_backend_t                       host = nullptr; // and the CPU's
+    std::vector<ggml_backend_ptr>        in;             // a second queue of each card: what comes in runs beside what goes out (empty: one queue for both)
     ggml_backend_buffer_ptr              land;           // pinned host memory between two places
     parts                                w, fixed, kv;   // the weights, the states of recurrent layers, the KV
     parts                                rot;            // the rotation of a quantized KV: every card has its own already
@@ -87,6 +88,7 @@ int attn_layer(const ggml_tensor * t, const llama_model & model) {
     return l == std::string::npos || l + 2 >= name.size() || !isdigit((unsigned char) name[l + 2]) ? -1 : std::stoi(name.substr(l + 2));
 }
 
+bool one_axis(const ggml_msplit_state & st) { return st.axis >= 0 && st.axis < GGML_MAX_DIMS; }
 // all of a cut tensor lies on its home card h, and its part there is the tensor itself: nothing to move
 bool stays(const placed & p, size_t h) {
     return p.st.axis >= 0 && p.st.axis < GGML_MAX_DIMS && p.st.ne[h] == p.t->ne[p.st.axis] && p.part[h]->buffer == p.t->buffer;
@@ -274,19 +276,9 @@ void follow(parts & ps) {
     }
 }
 
-// the tensors whose parts lie in each other's memory (parts::halves), from whole to parts or back
-size_t swap_halves(state & s, parts & ps, bool to_parts) {
-    for (halves_group & g : ps.halves) {   // of a KV the cells in use; with several streams all of it
-        g.use = 0;
-        g.stride.clear();
-        for (const int i : g.t) {
-            g.use = std::max(g.use, (size_t) (ps.t[i].t->ne[2] * ps.t[i].t->ne[3] == 1 ? rows_in_use(ps.t[i]) : ggml_nrows(ps.t[i].t)));
-            if (g.gaps) { g.stride.push_back(ps.t[i].t->nb[1]); }
-        }
-    }
-    const auto steps = halves_steps(ps.halves, LAND / 2, to_parts);
-    const auto area  = [&](size_t card, int a) { return a == HALVES_SPARE ? ps.spare[card] : ps.t[a].t; };
-    const auto wait  = [&] { for (ggml_backend_t b : s.cards) { ggml_backend_synchronize(b); } };
+// Copies between the cards, step by step through the landing memory: while a step comes in to its cards, the next one goes out of them. area(card, number): the tensor a copy names
+template <typename F> size_t cross(state & s, const std::vector<std::vector<halves_copy>> & steps, F area) {
+    const auto wait = [&] { for (ggml_backend_t b : s.cards) { ggml_backend_synchronize(b); } for (auto & b : s.in) { ggml_backend_synchronize(b.get()); } };
     size_t bytes = 0;
     for (size_t i = 0; i < steps.size(); ++i) {
         char * const land = (char *) ggml_backend_buffer_get_base(s.land.get()) + (i % 2) * (LAND / 2);
@@ -298,13 +290,39 @@ size_t swap_halves(state & s, parts & ps, bool to_parts) {
         wait();   // this step has landed, the one before has left: its half is free for the next
         at = land;
         for (const halves_copy & k : steps[i]) {
-            ggml_backend_tensor_set_2d_async(s.cards[k.to], area(k.to, k.to_area), at, k.to_at, k.width, k.n, k.to_row, k.width);
+            ggml_backend_tensor_set_2d_async(s.in.empty() ? s.cards[k.to] : s.in[k.to].get(), area(k.to, k.to_area), at, k.to_at, k.width, k.n, k.to_row, k.width);
             at += k.n * k.width;
         }
         bytes += at - land;
     }
     wait();
     return bytes;
+}
+
+// the tensors whose parts lie in each other's memory (parts::halves), from whole to parts or back
+size_t swap_halves(state & s, parts & ps, bool to_parts) {
+    for (halves_group & g : ps.halves) {   // of a KV the cells in use; with several streams all of it
+        g.use = 0;
+        g.stride.clear();
+        for (const int i : g.t) {
+            g.use = std::max(g.use, (size_t) (ps.t[i].t->ne[2] * ps.t[i].t->ne[3] == 1 ? rows_in_use(ps.t[i]) : ggml_nrows(ps.t[i].t)));
+            if (g.gaps) { g.stride.push_back(ps.t[i].t->nb[1]); }
+        }
+    }
+    return cross(s, halves_steps(ps.halves, LAND / 2, to_parts), [&](size_t card, int a) { return a == HALVES_SPARE ? ps.spare[card] : ps.t[a].t; });
+}
+
+// The copies of a tensor cut inside blocks (the states of recurrent layers); the tensors they name are added to ts. false: a part whose rows have gaps
+bool block_copies(const state & s, const placed & p, bool to_parts, std::vector<ggml_tensor *> & ts, std::vector<halves_copy> & out) {
+    if (p.home >= s.n || !one_axis(p.st) || std::any_of(p.part.begin(), p.part.end(), [](const ggml_tensor * q) { return !ggml_is_contiguous(q); })) { return false; }
+    const int whole = (int) ts.size();
+    ts.push_back(p.t);
+    for (size_t j = 0; j < s.n; ++j) {
+        if (p.part[j]->buffer == p.t->buffer) { continue; }   // the part is the whole tensor's own memory
+        halves_blocks(part_cut(p.t, p.st, s.n, j), p.home, j, whole, (int) ts.size(), to_parts, out);
+        ts.push_back(p.part[j]);
+    }
+    return true;
 }
 
 // the tensors of ps from their whole places to their parts or back: of a KV the rows in use
@@ -314,10 +332,13 @@ size_t move(state & s, parts & ps, bool to_parts, int which = BESIDE | SWAPPED) 
     std::vector<std::vector<chunk>> jobs(s.n);
     size_t bytes = 0;
     std::vector<uint8_t> all;
+    std::vector<ggml_tensor *> ts;
+    std::vector<halves_copy>   blocks;
     for (const placed & p : ps.t) {
         if (p.swapped || !(which & BESIDE)) { continue; }
         if (no_steps(p)) {
-            // shortcut: such a tensor goes whole through ordinary RAM; its own steps once a model of this mode has large ones
+            if (block_copies(s, p, to_parts, ts, blocks)) { continue; }
+            // shortcut: a tensor with gaps between its part's rows goes whole through ordinary RAM; its own steps once a model of this mode has large ones
             const size_t nb = ggml_nbytes(p.t);
             all.resize(nb);
             if (to_parts) { ggml_backend_tensor_get(p.t, all.data(), 0, nb); }
@@ -336,12 +357,12 @@ size_t move(state & s, parts & ps, bool to_parts, int which = BESIDE | SWAPPED) 
         }
     }
     copy_rows(s, jobs, to_parts);
+    bytes += cross(s, halves_pack(blocks, LAND / 2), [&](size_t, int a) { return ts[a]; });
     if (which & SWAPPED) { bytes += swap_halves(s, ps, to_parts); }
     check.done();
     return bytes;
 }
 
-bool one_axis(const ggml_msplit_state & st) { return st.axis >= 0 && st.axis < GGML_MAX_DIMS; }
 void all_on(placed & p, size_t n, size_t h) {
     for (size_t j = 0; j < n; ++j) { p.st.ne[j] = j == h ? p.t->ne[p.st.axis] : 0; }
     p.st.n_segments = 1; p.st.nr[0] = 1;
@@ -614,6 +635,7 @@ void drop_weights(matrix_split_ctx & c, state & s) {
     s.w = parts();
     s.fixed = parts();
     s.cards.clear();
+    s.in.clear();
     parts_changed(s);
 }
 
@@ -642,6 +664,11 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     if (!s.land || !make_parts(s, c, ts, s.w, 2) || !make_parts(s, c, st, s.fixed, 1)) { return refuse(s, "no layer has a twin on every other card, or a card did not give the memory beside the whole layers"); }
     s.cards.assign(c.backends.begin(), c.backends.begin() + s.n);
     s.host = c.backends.back();
+    s.in.clear();
+    if (const char * q = llama_moe_get_opt("split-queues"); !q || atoi(q) != 1) {   // 22 GB/s of the 23 two cards on one PCIe root give, 17 with one queue (two RTX 3090, 2026-12-26)
+        for (ggml_backend_t b : s.cards) { s.in.emplace_back(ggml_backend_dev_init(ggml_backend_get_device(b), nullptr)); }
+        if (std::any_of(s.in.begin(), s.in.end(), [](const ggml_backend_ptr & b) { return !b; })) { s.in.clear(); }
+    }
     parts_changed(s);
     const size_t b = move(s, s.w, true, BESIDE);   // once, now; the others change places with every change of mode
     std::string own, kept;

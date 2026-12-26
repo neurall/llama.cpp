@@ -9,6 +9,7 @@
 #include "ggml-cpp.h"
 #include "../ggml/src/ggml-matrix-split-fork.h"
 #include "../src/llama-halves-fork.h"
+#include "../src/llama-passplan-fork.h"
 
 #include <cmath>
 #include <cstdio>
@@ -522,6 +523,53 @@ void halves_case(size_t n, size_t most, bool late) {
     fails += !ok;
 }
 
+// A tensor cut inside its blocks (the states of recurrent layers), whole on card `home`: to its parts beside it and back, in steps of at most `most` bytes. It went whole through ordinary RAM
+// with a wait at every copy: 150 MiB in 110 ms (Qwen3.8 27B, 2026-12-26)
+void blocks_case(size_t n, size_t home, size_t most) {
+    const size_t unit = 4, count = 5;
+    std::vector<int64_t>  ne;   // two kinds of blocks: 3 of 6 units a card (the first card one more), 2 of 1 unit a card
+    const uint32_t nr[2] = { 3, 2 };
+    size_t run = 0;
+    for (int g = 0; g < 2; ++g) { for (size_t j = 0; j < n; ++j) { ne.push_back(g == 0 ? 6 + (j == 0) : 1); run += nr[g] * ne.back() * unit; } }
+    std::mt19937 rng(11);
+    std::vector<uint8_t> whole(count * run);
+    for (uint8_t & b : whole) { b = (uint8_t) rng(); }
+    std::vector<std::vector<uint8_t>> part, mem;   // a part as it has to be, byte by byte; and the memory the steps work on: the whole tensor, then the parts
+    std::vector<msplit_cut> cut;
+    for (size_t j = 0; j < n; ++j) {
+        cut.push_back(msplit_part_cut(whole.size(), run, unit, 1, ne.data(), nr, 2, n, j));
+        part.emplace_back();
+        size_t o = 0;
+        for (size_t c = 0; c < count; ++c) {
+            for (int g = 0; g < 2; ++g) { for (uint32_t i = 0; i < nr[g]; ++i) { for (size_t k = 0; k < n; ++k) { for (size_t b = 0; b < ne[g * n + k] * unit; ++b, ++o) { if (k == j) { part[j].push_back(whole[o]); } } } } }
+        }
+    }
+    bool ok = true;
+    const auto go = [&](bool to_parts) {
+        std::vector<halves_copy> copies;
+        for (size_t j = 0; j < n; ++j) { halves_blocks(cut[j], home, j, 0, (int) j + 1, to_parts, copies); }
+        for (const auto & s : halves_pack(copies, most)) {
+            size_t b = 0;
+            for (const halves_copy & c : s) {
+                const size_t j = (size_t) std::max(c.from_area, c.to_area) - 1;
+                ok = ok && c.from == (to_parts ? home : j) && c.to == (to_parts ? j : home);
+                for (size_t r = 0; r < c.n; ++r) { for (size_t i = 0; i < c.width; ++i) { mem[c.to_area].at(c.to_at + r * c.to_row + i) = mem[c.from_area].at(c.from_at + r * c.from_row + i); } }
+                b += c.n * c.width;
+            }
+            ok = ok && b > 0 && b <= most;
+        }
+    };
+    mem.push_back(whole);
+    for (size_t j = 0; j < n; ++j) { mem.emplace_back(part[j].size()); }
+    go(true);
+    for (size_t j = 0; j < n; ++j) { ok = ok && mem[j + 1] == part[j]; }
+    std::fill(mem[0].begin(), mem[0].end(), 0);
+    go(false);
+    ok = ok && mem[0] == whole;
+    printf("%s   a tensor cut inside blocks, whole on card %zu of %zu, %zu bytes a step: to its parts and back\n", ok ? "ok  " : "FAIL", home, n, most);
+    fails += !ok;
+}
+
 }   // namespace
 
 // the cards' own sum of two tensors, where their backend has one: sizes that rise (the CUDA backend's memory for them grows with the largest that came), one that falls,
@@ -571,6 +619,7 @@ void env_default(const char * name, const char * value) {
 
 int main(int argc, char ** argv) {
     for (size_t n : { 2, 3, 4 }) { for (size_t most : { 100, 5000 }) { for (bool late : { false, true }) { halves_case(n, most, late); } } }
+    for (size_t n : { 2, 3 }) { for (size_t most : { 10, 100, 5000 }) { blocks_case(n, n - 1, most); } }
     // the comparison is of the cut, not of a card's number formats: NVIDIA's library multiplies F32 in TF32 where a shape suits it, and the CUDA backend's
     // sum of two cards sends F32 as BF16. Both off, the parts equal the whole graph to 1e-06 on two RTX 3090 (with them 1.5e-02)
     env_default("NVIDIA_TF32_OVERRIDE", "0");

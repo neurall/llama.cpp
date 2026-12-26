@@ -22,6 +22,35 @@ struct halves_copy { size_t from, to; int from_area, to_area; size_t from_at, to
 static inline bool halves_chained(const halves_group & g) { return g.columns && !g.gaps; }
 static inline size_t halves_stride(const halves_group & g, size_t j) { return g.stride.empty() ? g.row_b : g.stride[j]; }
 
+// The copies of card j's part of a tensor that is cut inside blocks and lies whole on card `home`: a piece of every block (cut: msplit_part_cut, llama-passplan-fork.h) is one, its rows
+// the blocks
+template <typename cut_t>
+static inline void halves_blocks(const cut_t & cut, size_t home, size_t j, int whole, int part, bool to_parts, std::vector<halves_copy> & out) {
+    for (const auto & b : cut.piece) {
+        if (to_parts) { out.push_back({ home, j, whole, part, b.off, b.at, b.bytes, cut.count, cut.run, cut.part_run }); }
+        else          { out.push_back({ j, home, part, whole, b.at, b.off, b.bytes, cut.count, cut.part_run, cut.run }); }
+    }
+}
+
+// Any copies, in their order, as steps of at most `most` bytes each: a large one goes in pieces, by rows, and a row longer than a step in pieces of its width.
+static inline std::vector<std::vector<halves_copy>> halves_pack(const std::vector<halves_copy> & copies, size_t most) {
+    std::vector<std::vector<halves_copy>> out;
+    size_t left = 0;   // of the last step
+    for (const halves_copy & c : copies) {
+        for (size_t x = 0; x < c.width; x += std::min(most, c.width - x)) {
+            const size_t w = std::min(most, c.width - x);
+            for (size_t r = 0; r < c.n; ) {
+                if (left < w) { out.emplace_back(); left = most; }
+                const size_t m = std::min(c.n - r, left / w);
+                out.back().push_back({ c.from, c.to, c.from_area, c.to_area, c.from_at + x + r * c.from_row, c.to_at + x + r * c.to_row, w, m, c.from_row, c.to_row });
+                left -= m * w;
+                r += m;
+            }
+        }
+    }
+    return out;
+}
+
 // the order the functions below take the groups in: the chained ones last, the largest first, so each fits the memory of the one before it
 static inline void halves_sort(std::vector<halves_group> & gs) {
     std::stable_sort(gs.begin(), gs.end(), [](const halves_group & a, const halves_group & b) {
