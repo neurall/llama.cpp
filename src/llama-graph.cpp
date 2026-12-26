@@ -3054,6 +3054,9 @@ static thread_local ggml_tensor * g_moe_side_fork = nullptr;
 void llama_moe_side_set_fork(ggml_tensor * t) { g_moe_side_fork = t; }
 ggml_tensor * llama_moe_side_take_fork() { ggml_tensor * t = g_moe_side_fork; g_moe_side_fork = nullptr; return t; }
 
+// --moe split-order=0: a pass in token ranges orders its layers as until 2026-12-26 (casts behind the receive, a card's projections behind the other's K / V rows);
+// 2: also ds_attn_cache's in_turn, for measuring only
+static int split_order_fork() { return llama_live_opt([]() -> int { const char * e = llama_moe_get_opt("split-order"); return e ? atoi(e) : 1; }); }
 ggml_tensor * llm_graph_context::build_moe_ffn(
          ggml_tensor * cur,
          ggml_tensor * gate_inp,
@@ -4457,6 +4460,15 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             // Built next to its chain, the copy of the x4 card's range for the x16's chain was queued on the x4's stream behind the x4's whole chain (the read
             // half of a copy runs on the source card's stream, in order): the two chains ran one after the other (nsys, GLM-5.3-Flash 5.5k, dense split: the x16
             // waited 36 ms, then the x4 49 ms, per layer).
+            // What each card sends is cast before any card receives (with the scheduler's early send): cast behind the receive, the two directions crossed in turn, 8.6 ms of a
+            // 107 ms layer on MiMo V2.6, 12032 tokens (2026-12-26). --moe split-order=0: as before
+            for (size_t r = 0; r < moe_ranges.size() && hop_f16 && split_order_fork() != 0; ++r) {
+                const bool sent = std::any_of(parts.begin(), parts.end(), [&](const split_part & p) { return p.b != moe_ranges[r].b; });
+                if (!sent || r16[r] || moe_ranges[r].cur->type != GGML_TYPE_F32) { continue; }
+                r16[r] = ggml_cast(ctx0, moe_ranges[r].cur, GGML_TYPE_F16);
+                ggml_backend_sched_set_tensor_backend(sched, r16[r], moe_ranges[r].b);
+                ggml_build_forward_expand(gf, r16[r]);
+            }
             for (size_t i = 0; i < parts.size(); ++i) { ggml_build_forward_expand(gf, range_in(parts[i].b)); }
         }
         // cstream part: the card's chain over its blocks. Its table holds only its range (-1 elsewhere: those rows are zeroed and skipped), so it reads every token's ids;
@@ -7758,13 +7770,13 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
     }
     // 1. every range's K/V into the cache (these writes run where the cache is, behind the range's projections)
     ds_skip();
-    for (size_t r = 0; r < ds_r.size(); ++r) {
-        const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
-        (void) nr;
+    const int order = split_order_fork();
+    // each card's own projections first: built behind the other range's writes, a card stood still until those rows had crossed (8.8 ms of a 107 ms layer, MiMo V2.6, 2026-12-26)
+    for (size_t r = 0; r < ds_r.size() && order != 0; ++r) { for (ggml_tensor * t : { q_r[r], k_r[r], v_r[r] }) { ggml_build_forward_expand(gf, t); } }
+    const auto store = [&](size_t r) {
         ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_r[r], ds_rows(k_idxs, r), il));
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_r[r], ds_rows(v_idxs, r), il));
-    }
-    ds_skip();
+    };
     // 2. every range's queries over the whole cache, with its rows of the mask (the cache view is read after both writes: they were issued first)
     std::vector<ggml_tensor *> out(ds_r.size());
     std::vector<ggml_backend_dev_t> rdev;
@@ -7778,8 +7790,17 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
     const ggml_tensor * kmem = mctx_cur->get_k(ctx0, il);
     kmem = kmem->view_src ? kmem->view_src : kmem;
     const ggml_backend_dev_t kdev = kmem->buffer ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(kmem->buffer)) : nullptr;
-    for (size_t r : llama_dsplit_attn_order_fork(rdev, mctx_cur->get_k(ctx0, il))) {   // the range on the cache's own card last (see there)
+    // split-order=2: a cache on another card than the first range's: that range attends as soon as its own rows lie there, before the later ranges' rows (its mask hides them). It waits for
+    // the other card's projections there, 8.3 ms of a 107 ms layer. Not the default: in the first pass on a new KV zone the later rows still hold the bytes of evicted experts
+    // (kv_tail_pad_zero clears only the rows past the pass), and a masked NaN stays NaN: they must be zeroed first
+    const bool in_turn = order == 2 && kdev != nullptr && rdev[0] != kdev;
+    for (size_t r = 0; r < ds_r.size() && !in_turn; ++r) { store(r); }
+    ds_skip();
+    std::vector<size_t> turns = llama_dsplit_attn_order_fork(rdev, mctx_cur->get_k(ctx0, il));   // the range on the cache's own card last (see there)
+    if (in_turn) { std::iota(turns.begin(), turns.end(), (size_t) 0); }
+    for (size_t r : turns) {
         const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
+        if (in_turn) { ds_skip(); store(r); }
         ds_skip();
         ggml_tensor * kc = mctx_cur->get_k(ctx0, il);
         ggml_tensor * vc = mctx_cur->get_v(ctx0, il);
@@ -7814,6 +7835,7 @@ std::vector<ggml_tensor *> llm_graph_context::ds_attn_cache(const llama_kv_cache
         }
         if (v_rot) { out[r] = llama_mul_mat_hadamard(ctx0, out[r], v_rot); }
         ds_pin(ds_r[r].b);
+        if (in_turn) { ggml_build_forward_expand(gf, out[r]); }   // in the graph before the next range's rows
     }
     return out;
 }
