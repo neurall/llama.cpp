@@ -7013,7 +7013,9 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     bool batched = false;
     for (int i = 0; i < cgraph->n_nodes && hoist && !batched; ++i) {
         const ggml_tensor * t = cgraph->nodes[i];
-        batched = t->src[1] && ((t->op == GGML_OP_MUL_MAT && t->src[1]->ne[1] >= 128) ||
+        // the experts' weighted sum of a pass is a split of its own, with no matmul: over two cards it also holds a view of the other card's sum, and that view moved in behind the MUL
+        // parted it from its own views, so the first card never fused the sum (Flash-Next, 13696 tokens: 420 ms against 88, 2026-12-26)
+        batched = t->src[1] && ((t->op == GGML_OP_MUL_MAT && t->src[1]->ne[1] >= 128) || (t->op == GGML_OP_MUL && t->ne[2] >= 128) ||
                                 (t->op == GGML_OP_MUL_MAT_ID && t->src[1]->ne[2] >= 128));
     }
     if (hoist && !batched) {

@@ -2812,7 +2812,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
     if (node->op == GGML_OP_MUL) {
         ggml_cuda_moe_weighted_reduction_match match;
         const bool summed = ggml_cuda_match_moe_weighted_reduction(cgraph, i, match);
-        if (!summed && i + 2 < cgraph->n_nodes && node->ne[1] > 1 && node->ne[2] >= 512 && cgraph->nodes[i + 1]->op == GGML_OP_VIEW && cgraph->nodes[i + 1]->view_src == node) {
+        if (!summed && i + 2 < cgraph->n_nodes && node->ne[1] > 1 && node->ne[1] <= MOE_WEIGHTED_REDUCTION_MAX_EXPERTS && node->ne[2] >= 512 && ggml_node_get_use_count(cgraph, i) == node->ne[1]) {
             // the experts' weighted product of a prompt pass and no match: the slow way is four times the time, said once a card with what the matcher reads
             static std::atomic<uint32_t> said{0};
             if (const uint32_t bit = 1u << cuda_ctx->device; !(said.fetch_or(bit) & bit)) {
