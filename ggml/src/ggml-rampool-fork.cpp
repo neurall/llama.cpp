@@ -380,6 +380,16 @@ static int32_t rp_walk_pick(rp_pool * p, rp_class & c, const rp_tensor & nt) {
         if (in) { busy.push_back(x); }   // else it left since (a lend, a card's take)
     }
     for (const auto & x : busy) { c.walk.push_back(x); std::push_heap(c.walk.begin(), c.walk.end()); }
+    // no finished layer has a block (the walk's first layers): the farthest next use goes, a resident of the last layer still to come. One read later, one read saved for
+    // every remaining chunk. Without it each chunk read these layers again, their own residents went to the layers behind them, and with every prompt one more layer at
+    // the front was empty (test-rampool-walk-fork, 2026-12-26: 1.2 layers over the need in walk 1, 10.9 in walk 6; with it 0.6 in all six)
+    if (s >= 0) { return s; }
+    int32_t il = -1;
+    for (const auto & tp : p->tensors) {
+        if (s >= 0 && tp->il <= il) { continue; }
+        if (&p->cls[tp->cls] != &c || rp_walk_victim(p->walk_lo, p->walk_hi, p->walk_last, nt.il, t_take_ahead, tp->il, false) != -1) { continue; }
+        for (const auto & r : tp->rec) { if (r.slot >= 0 && rp_evictable(p, r)) { s = r.slot; il = tp->il; break; } }
+    }
     return s;
 }
 int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_tensor & nt, int64_t ne, bool & prob) {

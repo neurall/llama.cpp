@@ -164,8 +164,8 @@ static void test_rule() {
         { false, 10, false,  9, false, 1, "a finished layer's resident" },
         { false, 10, false, 10, true,  0, "the running layer's own slice: the next chunk uploads it again" },
         { false, 10, false, 10, false, 0, "the running layer's resident" },
-        { false, 10, false, 11, false, 0, "a resident of a layer to come" },
-        { false, 10, false, 11, true,  0, "a slice read ahead for a layer to come" },
+        { false, 10, false, 11, false, -1, "a resident of a layer to come: only without a finished layer" },
+        { false, 10, false, 11, true,  -1, "a slice read ahead for a layer to come: the same" },
         { false, 10, false, -1, false, 0, "a tensor of no layer" },
         { true,  10, false,  9, true,  0, "first uploaded in the last chunk: straight to the card" },
         { true,  10, true,   9, true,  2, "read ahead in the last chunk (or the only one)" },
@@ -177,17 +177,15 @@ static void test_rule() {
         printf("rule: %-90s %d\n", t.what, got);
         CHECK(got == t.want);
     }
-    CHECK(rp_walk_victim(0, 1, false, 0, false, 0, false) == 0 && rp_walk_victim(0, 1, false, 0, false, 1, false) == 0);   // the first layer: no layer is finished
+    CHECK(rp_walk_victim(0, 1, false, 0, false, 0, false) == 0 && rp_walk_victim(0, 1, false, 0, false, 1, false) == -1);   // the first layer: no layer is finished
 }
 
 int main() {
     test_rule();
     const std::vector<double> off = run(WALKS, false), on = run(WALKS, true);
     for (double o : off) { CHECK(o > 20.0); }   // the old numbers: most of the model read again
-    // not one layer over the need: the first layers find no finished layer, so each of their chunks reads what is missing, and with no answer between the walks one more
-    // layer at the front is empty every time (+1.2 layers in walk 1, +10.9 in walk 6; the old rule +38)
-    for (int i = 0; i < WALKS; ++i) { CHECK(on[i] < off[i] / 3); }
-    CHECK(on[0] <= 2.0);
+    // one layer over the need at most. Walk 6 is 2 of a layer's 64 experts (0.031 layers) over walk 1, as measured; it settles at 4 experts from walk 13 on (40 walks run)
+    for (double o : on) { CHECK(o <= 1.0); CHECK(o <= on[0] + 2.0 / S + 1e-6); }
     printf(g_fail ? "%d checks FAILED\n" : "all checks passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

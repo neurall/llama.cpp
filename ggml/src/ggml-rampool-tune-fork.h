@@ -141,14 +141,16 @@ static inline double rp_ahead_budget(double total_gbs, double dem_gbs, double re
     return free_gbs > 0 ? free_gbs * 1e9 * win_s : 0.0;
 }
 
-// A layer-by-layer prompt (the walk) reads every slice from the drive at most once: which blocks a missing slice may take (ggml_rampool_walk_fork). The walk is at the
+// A layer-by-layer prompt (the walk) reads every slice from the drive once, as far as the pool can: which blocks a missing slice may take (ggml_rampool_walk_fork). The walk is at the
 // layers [lo, hi), every layer below lo is finished; last: the last chunk of tokens runs, no later chunk asks the layer's slices again. need: the missing slice's layer,
 // ahead: it is read ahead of its upload; vic: the layer of the slice whose block it would take, fresh: that slice came in during this walk. Layers are -1 when unknown.
-// 0: no. 1: yes, a resident from before the walk. 2: yes and first: its next use is the next walk's, and it never earned its block in the answers.
-// A slice first uploaded in the last chunk takes no block (it goes straight to the card); a slice of a layer the walk has not finished never leaves: it is read again
-// in the same walk (Kimi K3.1 2026-12-26: 422-817 GiB read a prompt, 280 needed).
+// 0: no. 1: yes, a resident from before the walk. 2: yes and first: its next use is the next walk's, and it never earned its block in the answers. -1: only when no
+// finished layer has a block, the layer with the farthest next use first (the last one still to come): one read later, one read saved for every remaining chunk.
+// A slice first uploaded in the last chunk takes no block (it goes straight to the card); else a slice of a layer the walk has not finished stays: it would be read
+// again in the same walk (Kimi K3.1 2026-12-26: 422-817 GiB read a prompt, 280 needed).
 static inline int rp_walk_victim(int lo, int hi, bool last, int need, bool ahead, int vic, bool fresh) {
     if (last && !ahead && need >= lo && need < hi) { return 0; }
+    if (vic >= hi && need >= lo && need < hi && !last) { return -1; }
     if (vic < 0 || vic >= lo) { return 0; }
     return fresh ? 2 : 1;
 }
