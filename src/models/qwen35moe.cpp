@@ -3,7 +3,7 @@
 #include "../llama-dsplit-fork.h"
 #include "llama-memory-recurrent.h"
 #include "lm-half-fork.h"   // fork: layer-major FFN half
-const char * llama_moe_get_opt(const char * key);   // llama-moestate-fork.cpp
+#include "llama-fork.h"   // llama_moe_get_opt
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
