@@ -1153,7 +1153,7 @@ static size_t msplit_tmp_at(const ggml_msplit & m, size_t j, size_t i_step) {
 }
 
 size_t ggml_msplit_peak(const struct ggml_msplit * m, size_t card) {
-    return m->comm_ctx != nullptr || m->last.empty() ? ggml_gallocr_get_graph_peak(m->ga[card].get(), 0) : msplit_tmp_at(*m, card, m->n_steps);
+    return msplit_tmp_at(*m, card, m->comm_ctx != nullptr || m->last.empty() ? 0 : m->n_steps);
 }
 
 struct ggml_tensor * const * ggml_msplit_nodes(const struct ggml_msplit * m, size_t card, int * n) {
