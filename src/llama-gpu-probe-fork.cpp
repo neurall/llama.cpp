@@ -368,43 +368,33 @@ bool llama_gpu_layer_curve_fork(const std::vector<ggml_backend_dev_t> & devs, gg
     return true;
 }
 
-// us of n_mat products on dev at each pass length (llama_pipe_curve_by_matrices): every shape timed alone, times how often a pass runs it. us ends early where four lengths
-// in a row cost the same a token within 1 %, less than the repeats differ: longer ones fill the card alike. false: a product could not run
+// us of n_mat products on dev at each pass length (llama_pipe_curve_by_matrices): every shape timed alone, times how often a pass runs it. 6.3 s of the start for the 32 lengths
+// of Qwen3.8 27B on two cards (user 2026-12-26: a few seconds of a load are nothing where they are useful). false: a product could not run
 bool llama_gpu_matrices_us_fork(ggml_backend_dev_t dev, const llama_mat_shape_fork * m, int n_mat, const std::vector<int> & toks, std::vector<double> & us) {
-    us.clear();
-    dev_ctx w(ggml_tensor_overhead() * n_mat);
-    std::vector<ggml_tensor *> a;
-    for (int j = 0; j < n_mat; ++j) { a.push_back(ggml_new_tensor_2d(w.ctx, (ggml_type) m[j].type, m[j].cols, m[j].rows)); }
-    if (!w.alloc(dev)) { return false; }
-    ggml_backend_buffer_clear(w.buf, 0);
     ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
     if (!be) { return false; }
+    us.assign(toks.size(), 0.0);
     bool ok = true;
-    for (size_t i = 0; ok && i < toks.size(); ++i) {
-        double sum = 0.0;
-        for (int j = 0; ok && j < n_mat; ++j) {
-            const int each = 2;   // products a graph
-            dev_ctx c(ggml_tensor_overhead() * 8);
+    for (int j = 0; ok && j < n_mat; ++j) {
+        dev_ctx w(0);
+        ggml_tensor * a = ggml_new_tensor_2d(w.ctx, (ggml_type) m[j].type, m[j].cols, m[j].rows);
+        if (!w.alloc(dev)) { ok = false; break; }
+        ggml_backend_buffer_clear(w.buf, 0);
+        for (size_t i = 0; ok && i < toks.size(); ++i) {
+            dev_ctx c(0);
             ggml_tensor * x = ggml_new_tensor_2d(c.ctx, GGML_TYPE_F32, m[j].cols, toks[i]);
             ggml_cgraph * g = ggml_new_graph(c.ctx);
-            for (int r = 0; r < each; ++r) { ggml_build_forward_expand(g, ggml_mul_mat(c.ctx, a[j], x)); }
+            ggml_build_forward_expand(g, ggml_mul_mat(c.ctx, a, x));
             if (!c.alloc(dev)) { ok = false; break; }
             ggml_backend_buffer_clear(c.buf, 0);
-            std::vector<double> v;
-            const int skip = i == 0 ? 40 : 1;   // the card's clocks come up during the first ones
-            for (int r = 0; r < skip + 3; ++r) {
+            const auto run = [&]() -> double {
                 const int64_t t0 = ggml_time_us();
-                if (ggml_backend_graph_compute(be, g) != GGML_STATUS_SUCCESS) { ok = false; break; }
-                if (r >= skip) { v.push_back((double) (ggml_time_us() - t0) / each); }
-            }
-            sum += m[j].count * median(v);
-        }
-        if (!ok) { break; }
-        us.push_back(sum);
-        if (i >= 3) {
-            double lo = us[i] / toks[i], hi = lo;
-            for (size_t k = i - 3; k < i; ++k) { lo = std::min(lo, us[k] / toks[k]); hi = std::max(hi, us[k] / toks[k]); }
-            if (hi <= 1.01 * lo) { break; }
+                ok = ok && ggml_backend_graph_compute(be, g) == GGML_STATUS_SUCCESS;
+                return (double) (ggml_time_us() - t0);
+            };
+            double before = run();
+            for (double now = run(); ok && now < before; now = run()) { before = now; }   // the clocks come up: until a run is no faster than the one before it
+            us[i] += m[j].count * median({ run(), run(), run() });
         }
     }
     ggml_backend_free(be);

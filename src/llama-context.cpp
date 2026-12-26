@@ -5936,17 +5936,13 @@ static void pipe_matrices_measure_fork(const llama_model & model, uint32_t n_uba
     std::vector<double> most;
     for (ggml_backend_dev_t dev : layer_cards_fork(model)) {
         std::vector<llama_mat_shape_fork> m;
-        double all = 0.0;
         for (const auto & [name, t] : model.tensors_by_name) {
             if (name.compare(0, 4, "blk.") != 0 || !ggml_is_quantized(t->type) || t->ne[1] < 2 || t->ne[2] > 1) { continue; }
             const int il = atoi(name.c_str() + 4);
             if (il >= (int) model.hparams.n_layer_all || model.dev_layer(il) != dev) { continue; }
-            all += (double) ggml_nbytes(t);
             const auto it = std::find_if(m.begin(), m.end(), [&](const llama_mat_shape_fork & x) { return x.type == (int) t->type && x.cols == t->ne[0] && x.rows == t->ne[1]; });
             if (it != m.end()) { it->count++; } else { m.push_back({ (int) t->type, t->ne[0], t->ne[1], 1 }); }
         }
-        // shapes that hold under a fiftieth of the bytes change no pick: not timed
-        m.erase(std::remove_if(m.begin(), m.end(), [&](const llama_mat_shape_fork & x) { return x.count * (double) ggml_row_size((ggml_type) x.type, x.cols) * x.rows < 0.02 * all; }), m.end());
         std::vector<double> us;
         if (m.empty() || !llama_gpu_matrices_us_fork(dev, m.data(), (int) m.size(), toks, us)) { return; }
         if (most.empty() || us[0] > most[0]) { most = us; }
@@ -8862,16 +8858,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t pick = g_plan_len > 0 ? std::min(fit, g_plan_len) : llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), fit, true, nullptr);
         if (pick > 0) { n_ubatch_call = pipe_cache ? std::min(n_ubatch_call, pick) : pick; }   // under the pipeline its own rule's size is the most
     }
+    std::vector<uint32_t> pipe_lens;   // fork: this call's pass lengths, first to last (llama_batch_pass_lens_fork)
     if (g_pipe_probe) { n_ubatch_call = std::min(n_ubatch_lim, (uint32_t) n_tokens_all); }
     else if (pipe_plan && n_tokens_all > 32) {   // a dense model's pipeline: this call's own pass, the end of a prompt after a checkpoint too (one pass there overlapped nothing)
         uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
         const uint32_t cells0 = (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), fit = std::min(pool_ceil, pipe_cap > 0 ? std::min(n_ubatch_lim, pipe_cap) : n_ubatch_lim);
         pass_att_set(model, kv_type_k);
-        if (const uint32_t p = llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, cells0, fit, true, nullptr)) {
+        if (const uint32_t p = llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, cells0, fit, true, &pipe_lens)) {
             n_ubatch_call = p;
             if (n_tokens_all >= 1024) {
-                llama_moe_decision_fork("pass_planner", std::to_string(p).c_str(), format("%d tokens after %u cells in %d passes over %d cards that overlap them, the least calculated time (measured: %.1f ms at %d "
-                                        "tokens, %.1f at %d; %u tokens fit)", (int) n_tokens_all, cells0, (int) ((n_tokens_all + p - 1) / p), pipe_stages, g_pipe_us[0] / 1e3, g_pipe_toks[0], g_pipe_us.back() / 1e3, g_pipe_toks.back(), fit).c_str());
+                llama_moe_decision_fork("pass_planner", std::to_string(p).c_str(), format("%d tokens after %u cells in %d passes over %d cards that overlap them, the longest given, the least calculated time (measured: %.1f ms at %d "
+                                        "tokens, %.1f at %d; %u tokens fit)", (int) n_tokens_all, cells0, (int) pipe_lens.size(), pipe_stages, g_pipe_us[0] / 1e3, g_pipe_toks[0], g_pipe_us.back() / 1e3, g_pipe_toks.back(), fit).c_str());
             }
         }
     }
@@ -8888,6 +8885,17 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         if (n_tokens_all >= 64) {
             LLAMA_LOG_WARN("DECISION pass_len: tokens=%u planner=%u forced=%u pass=%u passes=%u fit=%u\n", (uint32_t) n_tokens_all, pick, pass_len, n_ubatch_call,
                            ((uint32_t) n_tokens_all + n_ubatch_call - 1) / n_ubatch_call, most);
+        }
+    }
+    if (const char * e = llama_moe_get_opt("pass-lens"); e && *e && pipe_plan && !g_pipe_probe && n_tokens_all > 1) {   // 256;512;768: these lengths, the last one until the end (the token
+        const uint32_t most = std::min(n_ubatch_lim, pool_ceil);                                                       // debugger, the planner module); read at each call
+        std::vector<uint32_t> want;
+        for (const char * p = e; *p; ) { char * q = nullptr; const long v = strtol(p, &q, 10); if (q == p) { break; } want.push_back((uint32_t) std::max(1l, std::min<long>(v, most))); p = *q == ';' ? q + 1 : q; }
+        if (!want.empty()) {
+            pipe_lens.clear();
+            for (uint32_t left = (uint32_t) n_tokens_all; left > 0; left -= pipe_lens.back()) { pipe_lens.push_back(std::min(left, want[std::min(pipe_lens.size(), want.size() - 1)])); }
+            n_ubatch_call = *std::max_element(pipe_lens.begin(), pipe_lens.end());
+            LLAMA_LOG_WARN("DECISION pass_lens: tokens=%u asked=%s passes=%zu fit=%u\n", (uint32_t) n_tokens_all, e, pipe_lens.size(), most);
         }
     }
     if (g_pass_cap_fork > 0) { n_ubatch_call = std::min(n_ubatch_call, g_pass_cap_fork); }   // the rest of a call after the pool refused one of its passes (below)
@@ -9172,7 +9180,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
 
     while (true) {
-        mctx = memory->init_batch(*balloc, n_ubatch_call, embd_all);
+        {
+            void llama_batch_pass_lens_fork(const std::vector<uint32_t> * lens);   // llama-batch.cpp (no header edit)
+            const bool as_planned = !pipe_lens.empty() && n_ubatch_call == *std::max_element(pipe_lens.begin(), pipe_lens.end());   // a cap, a bias or a forced length came after the plan: one length
+            llama_batch_pass_lens_fork(as_planned ? &pipe_lens : nullptr);
+            mctx = memory->init_batch(*balloc, n_ubatch_call, embd_all);
+            llama_batch_pass_lens_fork(nullptr);
+        }
         if (!mctx) {
             return -2;
         }

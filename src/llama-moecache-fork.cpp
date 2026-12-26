@@ -25015,6 +25015,22 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
             for (const auto & k : g_pass_att) { u += p * k.us_cell * (ppx_att_rows(k, p, end) - ppx_att_rows(k, p, p)); }
             return u;
         };
+        static const bool by_pos = [] { const char * e = moe_opt("pipe-lengths"); return !e || atoi(e) != 0; }();   // 0: one length a call
+        if (const std::vector<uint32_t> v = by_pos ? llama_pipe_lengths(n, g_pass_pipe.cards, g_pass_pipe.toks, g_pass_pipe.us, fit, g_pass_pipe.step, cells0, KVZ_LEAST_PASS, more) : std::vector<uint32_t>(); !v.empty()) {
+            if (say && n >= 1024) {
+                std::string l;
+                for (size_t i = 0; i < v.size(); ) {   // runs of one length: 12 x 768
+                    size_t j = i;
+                    while (j < v.size() && v[j] == v[i]) { ++j; }
+                    l += tr_fmt("%s%zu x %u", i ? ", " : "", j - i, v[i]);
+                    i = j;
+                }
+                LLAMA_LOG_WARN("DECISION pipe_lengths: tokens=%u cells=%u fit=%u passes=%zu type=%s to %s lengths: %s\n", n, cells0, fit, v.size(),
+                        ppx_phase(g_pass_att.data(), (int) g_pass_att.size(), (double) cells0 + v[0]), ppx_phase(g_pass_att.data(), (int) g_pass_att.size(), (double) cells0 + n), l.c_str());
+            }
+            if (passes) { *passes = v; }
+            return *std::max_element(v.begin(), v.end());
+        }
         if (const uint32_t p = llama_pipe_best_pass(n, g_pass_pipe.cards, g_pass_pipe.toks, g_pass_pipe.us, fit, g_pass_pipe.step, cells0, more)) {
             if (passes) { for (uint32_t left = n; left > 0; left -= passes->back()) { passes->push_back(std::min(left, p)); } }
             return p;

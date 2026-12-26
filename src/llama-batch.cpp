@@ -681,6 +681,19 @@ llama_pos llama_batch_allocr::seq_pos_max(llama_seq_id seq_id) const {
     return seq_pos[seq_id].empty() ? -1 : *seq_pos[seq_id].rbegin();
 }
 
+// fork: the pass lengths of the prompt call in hand (llama_context::decode sets them around memory->init_batch), first to last. A pipelined call is cut once, so lengths that
+// change along the prompt are read here. NULL: every pass takes n_ubatch. A pass that ended early (a kept tail) is followed by the rest up to the planned border
+static thread_local const std::vector<uint32_t> * g_pass_lens = nullptr;
+void llama_batch_pass_lens_fork(const std::vector<uint32_t> * lens) { g_pass_lens = lens; }
+uint32_t llama_batch_pass_len_fork(const std::vector<uint32_t> * lens, uint32_t n_used, uint32_t n_ubatch) {
+    uint64_t end = 0;
+    for (size_t i = 0; lens && i < lens->size(); ++i) {
+        end += (*lens)[i];
+        if (n_used < end) { return (uint32_t) std::min<uint64_t>(n_ubatch, end - n_used); }
+    }
+    return n_ubatch;
+}
+
 void llama_batch_allocr::split_reset() {
     out_ids.clear();
 
@@ -691,6 +704,7 @@ void llama_batch_allocr::split_reset() {
 }
 
 llama_ubatch llama_batch_allocr::split_simple(uint32_t n_ubatch) {
+    n_ubatch = llama_batch_pass_len_fork(g_pass_lens, n_used, n_ubatch);
     // find the first unused token
     uint32_t cur_idx = 0;
     while (cur_idx < used.size() && used[cur_idx]) {
@@ -725,6 +739,7 @@ llama_ubatch llama_batch_allocr::split_simple(uint32_t n_ubatch) {
 }
 
 llama_ubatch llama_batch_allocr::split_equal(uint32_t n_ubatch, bool sequential, uint32_t n_keep_tail) {
+    n_ubatch = llama_batch_pass_len_fork(g_pass_lens, n_used, n_ubatch);
     if (sequential && has_cpl) {
         LLAMA_LOG_ERROR("%s: sequential split is not supported when there are coupled sequences in the input batch (you may need to use the -kvu flag)\n", __func__);
 

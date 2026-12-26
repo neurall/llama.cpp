@@ -5,6 +5,7 @@
 // nothing may move under a pass in flight: it runs while the cache holds every expert of its cached layers on the layer's own card (no stream into the blocks,
 // no copy to another card) and each card's pool holds, beside those experts, the KV of the whole context and the lend of a full pass at the context's end
 // (no eviction later). --moe pipe-stock: unset = this rule, 0 = off, 1 = on whatever the cache holds (research).
+#include "llama-passbalance-fork.h"   // plx_schedule
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -143,6 +144,26 @@ static inline uint32_t llama_pipe_best_pass(uint32_t n, int cards, const std::ve
         if (best == 0 || t < least) { best = p; least = t; }
     }
     return best;
+}
+// A length for every pass of a pipelined call, first to last, by the shared search (plx_schedule): each pass is priced where it stands (`more`: the attention kinds' cost over the
+// cells before it), so a prompt whose attention changes its type along the way gets other lengths there. Passes that follow each other over `cards` cards take the sum of one
+// card's times plus (cards - 1) times the longest pass (two or more equal stages): the search's price per token of the largest pass. Empty: nothing measured
+static inline std::vector<uint32_t> llama_pipe_lengths(uint32_t n, int cards, const std::vector<int> & toks, const std::vector<double> & us, uint32_t fit, uint32_t step, uint32_t cells0,
+                                                       uint32_t least, const std::function<double(double p, double end)> & more) {
+    std::vector<uint32_t> r;
+    if (n == 0 || fit == 0 || cards < 1 || toks.size() < 2 || us.size() != toks.size()) { return r; }
+    const auto stage = [&](double p) {
+        size_t i = 1;
+        while (i + 1 < toks.size() && p > toks[i]) { ++i; }
+        return us[i - 1] + (us[i] - us[i - 1]) * (p - toks[i - 1]) / (toks[i] - toks[i - 1]);
+    };
+    const double longest = (double) std::min(n, fit);
+    for (const plx_pass & e : plx_schedule(n, fit, least, step, (cards - 1) * stage(longest) / longest, [&](uint32_t done, uint32_t p) {
+        plx_pass e;
+        e.us = stage(p) + (more ? more((double) p, (double) cells0 + done + p) : 0.0);
+        return e;
+    })) { r.push_back(e.n); }
+    return r;
 }
 // The end of a prompt that is cut off as its own call, so that the server can save a checkpoint before it: one pass of the prompt's own calculated size, the cut on a multiple of
 // `align` cells (the KV's pads). The pipeline runs empty at the cut, so the tokens behind it pay the cards' waiting a second time: the end was the largest pass that fits

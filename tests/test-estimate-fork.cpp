@@ -855,6 +855,22 @@ int main() {
                     std::vector<int> x1 = { 256, 512 }; std::vector<double> y1 = { 10.0, 20.0 };
                     llama_pipe_curve_by_matrices(x1, y1, {}, {});
                     check("pipeline curve: nothing timed, nothing changed", x1.size() == 2 && y1[1] == 20.0);
+                    // a length for every pass: the sum is the call, borders on the step, and never slower than the best single length by the same price
+                    const auto price = [&](const std::vector<uint32_t> & v, const std::function<double(double, double)> & more) {
+                        double sum = 0.0, top = 0.0; uint32_t done = 0;
+                        for (const uint32_t p : v) { const double u = tok(p) > 0.0 ? tok(p) * p : 1e18; done += p; sum += u + more(p, done); top = std::max(top, u); }
+                        return sum + top;
+                    };
+                    // a window that fills: before 6400 cells a token reads what is there, a long pass its own tokens too; behind it the price is flat
+                    const auto win = [](double q, double end) { return q * 0.02 * std::min(end, 6400.0 + q); };
+                    const std::vector<uint32_t> v = llama_pipe_lengths(12800, 2, x, y, 1280, 128, 0, 64, win);
+                    uint32_t sum = 0; bool on = true;
+                    for (const uint32_t q : v) { sum += q; on = on && (q % 128 == 0 || sum == 12800); }
+                    check("pipeline lengths: they add up to the call, every border on the step", sum == 12800 && on);
+                    bool least = true;
+                    for (uint32_t one = 128; one <= 1280; one += 128) { if (12800 % one == 0) { least = least && price(v, win) <= 1.02 * price(std::vector<uint32_t>(12800 / one, one), win); } }
+                    check("pipeline lengths: no single length is quicker by more than the price's line for the longest pass", least);
+                    check("pipeline lengths: nothing measured, no plan", llama_pipe_lengths(12800, 2, {}, {}, 1280, 128, 0, 64, win).empty());
                 }
                 check("pipeline pass: no step where every length costs the same a token; a short prompt is one pass", llama_pipe_step(t, { 512.0, 528.0, 544.0, 576.0, 640.0, 768.0 }) == 1 && llama_pipe_best_pass(100, 2, toks, us, 4096, 128) <= 100);
             }
