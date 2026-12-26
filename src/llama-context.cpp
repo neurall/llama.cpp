@@ -78,6 +78,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-kvpad-fork.h"      // the pad of a decode pass from what a rebuild costs
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
 #include "llama-passbalance-fork.h"   // plx_schedule: the shared pass planner
+#include "llama-io-queued-fork.h"   // a state copied in the cards' queues, between two passes of a prompt
 #include "../ggml/src/ggml-jointtimes-fork.h"   // joint_alone_us: the parts' feedback
 // fork: the attention kinds of the pass pick (ppx_pass_pick, llama_moe_cache_dense_pass_pick_fork), filled for this model: each layer at the load probe's cost of one
 // cell (llama_dsplit_att_layer_us_fork), the layers that read the same cells together. A layer that sees the whole context reads all cells, with a sparse selection the
@@ -6052,33 +6053,6 @@ LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t
 // 13746-token prompt's 6.0 s; Qwen3.8 27B, 2026-12-26). Nothing on the parts: nothing to do. --moe split-home=0: the next prompt moves them, as before
 static constexpr uint32_t io_magic = 0xaf143cd8;
 
-// fork: a sequence's state taken between two passes of a running prompt call (llama_state_mark_fork). The host's part (which cells hold what) is written at once; the tensors' copies
-// go into each card's queue behind the pass before and in front of the pass after, so nobody waits. The place is pinned RAM: into other RAM the copy would wait for the card
-class llama_io_write_queued : public llama_io_write_i {
-public:
-    llama_io_write_queued(uint8_t * p, size_t len, const std::vector<ggml_backend_t> & be) : ptr(p), left(len), backends(be) {}
-    void write(const void * src, size_t size) override { memcpy(take(size), src, size); }
-    void write_tensor(ggml_tensor * t, size_t offset, size_t size) override {
-        const ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
-        const ggml_backend_dev_t dev = buf ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf)) : nullptr;
-        for (ggml_backend_t be : backends) {
-            if (dev && ggml_backend_get_device(be) == dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) { ggml_backend_tensor_get_async(be, t, take(size), offset, size); return; }
-        }
-        throw std::runtime_error(format("'%s' lies on no card", t->name));
-    }
-    size_t n_bytes() override { return done; }
-private:
-    uint8_t * take(size_t size) {
-        if (size > left) { throw std::runtime_error("the state grew past its place"); }
-        uint8_t * p = ptr;
-        ptr += size; left -= size; done += size;
-        return p;
-    }
-    uint8_t * ptr;
-    size_t left, done = 0;
-    const std::vector<ggml_backend_t> & backends;
-};
-
 // ---- A prompt's state saved inside its call --------------------------------------------------------------------------------------------------------
 // The server keeps a state from before a prompt's end, for a next request whose text differs there (a recurrent state or a window's cells cannot go back). It cut the prompt for it: a
 // call of its own, both cards run empty before it and after it. Here the call saves on its way (llama_io_write_queued), the server takes the bytes when the request has ended
@@ -6120,19 +6094,29 @@ void llama_context::state_mark_save_fork(int64_t left) {
         if (!m.buf) { LLAMA_LOG_WARN("%s: no pinned RAM of %.1f MiB: no state from inside this prompt\n", __func__, need / 1048576.0); return; }
     }
     const int64_t t1 = ggml_time_us();
+    size_t n_copies = 0, n_pieces = 0;
     try {
-        llama_io_write_queued io((uint8_t *) ggml_backend_buffer_get_base(m.buf.get()), need, backend_ptrs);
+        llama_io_write_queued io((uint8_t *) ggml_backend_buffer_get_base(m.buf.get()), need);
         io.write(&io_magic, sizeof(io_magic));
         io.write(&m.seq, sizeof(m.seq));
         m.size = state_seq_write_data(io, m.seq, m.flags);
+        n_copies = io.queue([&](const ggml_tensor * t, uint8_t * dst, size_t offset, size_t size, size_t n, size_t from, size_t to) {
+            const ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
+            const ggml_backend_dev_t dev = buf ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf)) : nullptr;
+            for (ggml_backend_t be : backend_ptrs) {
+                if (dev && ggml_backend_get_device(be) == dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) { ggml_backend_tensor_get_2d_async(be, t, dst, offset, size, n, from, to); return; }
+            }
+            throw std::runtime_error(format("'%s' lies on no card", t->name));
+        });
+        n_pieces = io.n_pieces();
     } catch (const std::exception & err) {
         LLAMA_LOG_WARN("%s: %s: no state from inside this prompt\n", __func__, err.what());
         m.size = 0;
         return;
     }
     m.pos_min = memory->seq_pos_min(m.seq); m.pos_max = memory->seq_pos_max(m.seq);
-    LLAMA_LOG_WARN("state saved inside the prompt: %.1f MiB up to position %d, %lld tokens before the call's end: %.1f ms of the host (%.1f for its place), the cards copy behind their pass\n",
-                   m.size / 1048576.0, m.pos_max, (long long) left, (ggml_time_us() - t0) / 1e3, (t1 - t0) / 1e3);
+    LLAMA_LOG_WARN("state saved inside the prompt: %.1f MiB up to position %d, %lld tokens before the call's end: %.1f ms of the host (%.1f for its place), the cards copy behind their pass: %zu pieces in %zu copies\n",
+                   m.size / 1048576.0, m.pos_max, (long long) left, (ggml_time_us() - t0) / 1e3, (t1 - t0) / 1e3, n_pieces, n_copies);
 }
 void llama_context::split_home_fork() { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
 LLAMA_API void llama_split_home_fork(llama_context * ctx) {
