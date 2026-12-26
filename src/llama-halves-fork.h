@@ -10,8 +10,9 @@
 #include <cstddef>
 #include <vector>
 
-// t[j]: the caller's number of the tensor on card j; rows of row_b bytes; use: the rows in use (a KV), the others are not moved
-struct halves_group { std::vector<int> t; size_t rows = 0, row_b = 0, use = 0; bool columns = false, gaps = false; };
+// t[j]: the caller's number of the tensor on card j; rows of row_b bytes; use: the rows in use (a KV), the others are not moved; stride[j]: from one row of card j's tensor to the next
+// (a KV in the pool: a card's row holds the cells of all its layers), none: row_b
+struct halves_group { std::vector<int> t; size_t rows = 0, row_b = 0, use = 0; bool columns = false, gaps = false; std::vector<size_t> stride; };
 constexpr int HALVES_SPARE = -1;
 // where a part lies: in the memory of tensor `area` (HALVES_SPARE: the card's spare), from byte `at`, its rows row_b bytes apart
 struct halves_place { int area; size_t at, row_b; };
@@ -19,6 +20,7 @@ struct halves_place { int area; size_t at, row_b; };
 struct halves_copy { size_t from, to; int from_area, to_area; size_t from_at, to_at, width, n, from_row, to_row; };
 
 static inline bool halves_chained(const halves_group & g) { return g.columns && !g.gaps; }
+static inline size_t halves_stride(const halves_group & g, size_t j) { return g.stride.empty() ? g.row_b : g.stride[j]; }
 
 // the order the functions below take the groups in: the chained ones last, the largest first, so each fits the memory of the one before it
 static inline void halves_sort(std::vector<halves_group> & gs) {
@@ -40,7 +42,7 @@ static inline halves_place halves_part(const std::vector<halves_group> & gs, siz
     const halves_group & G = gs[g];
     const size_t n = G.t.size();
     if (!G.columns) { return { G.t[j], k * (G.rows / n) * G.row_b, G.row_b }; }
-    if (G.gaps)     { return { G.t[j], k * (G.row_b / n), G.row_b }; }
+    if (G.gaps)     { return { G.t[j], k * (G.row_b / n), halves_stride(G, j) }; }
     return { g > 0 && halves_chained(gs[g - 1]) ? gs[g - 1].t[j] : HALVES_SPARE, k * G.rows * (G.row_b / n), G.row_b / n };
 }
 
@@ -73,9 +75,10 @@ static inline std::vector<std::vector<halves_copy>> halves_steps(const std::vect
         for (size_t a = 0; a < n; ++a) {
             for (size_t b = a + 1; b < n; ++b) {
                 const size_t in_a = halves_part(gs, g, a, b).at, in_b = halves_part(gs, g, b, a).at;   // card a's part of b's tensor, card b's of a's
+                const size_t sa = halves_stride(G, a), sb = halves_stride(G, b);
                 for (size_t r = 0; r < rows; r += step) {
-                    const size_t m = std::min(step, rows - r), o = r * G.row_b;
-                    out.push_back({ { a, b, G.t[a], G.t[b], in_a + o, in_b + o, w, m, G.row_b, G.row_b }, { b, a, G.t[b], G.t[a], in_b + o, in_a + o, w, m, G.row_b, G.row_b } });
+                    const size_t m = std::min(step, rows - r);
+                    out.push_back({ { a, b, G.t[a], G.t[b], in_a + r * sa, in_b + r * sb, w, m, sa, sb }, { b, a, G.t[b], G.t[a], in_b + r * sb, in_a + r * sa, w, m, sb, sa } });
                 }
             }
         }
