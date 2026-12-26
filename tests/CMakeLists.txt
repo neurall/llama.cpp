@@ -200,6 +200,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-hist-fork.cpp)      # three last-10 histories + admission, thrash sim (ggml/src/ggml-hist-fork.h), no GPU
     llama_build_and_test(test-rampool-fork.cpp)   # the RAM pool's resize between requests (ggml/src/ggml-rampool-fork.cpp), no GPU
     llama_build_and_test(test-tokdbg-fork.cpp)    # the token debugger: where a call stops, the server call's cut, a segment's figures (src/llama-tokdbg-fork.h), no GPU
+    llama_build_and_test(test-rampool-walk-fork.cpp)   # the RAM pool under a layer-by-layer prompt: bytes read a walk (ggml_rampool_walk_fork), no GPU
     llama_build_and_test(test-densecache-fork.cpp)   # the dense cache writer (src/llama-densecache-fork.h): converted tensors kept as a side GGUF
     llama_build_and_test(test-fit-retry-fork.cpp)   # fit's retry of a draft's memory measure against a dry target (common/fit-retry-fork.h), no GPU
     llama_build_and_test(test-draft-ubatch-fork.cpp)   # the draft context's ubatch, shared by the runtime and fit (common/draft-ubatch-fork.h), no GPU

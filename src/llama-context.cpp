@@ -45,6 +45,7 @@ static bool lm_in_dense(const llama_model & model, uint32_t n, uint32_t cells_en
     return true;
 }
 void llama_moe_cache_lm_group_fork(int il_lo, int il_hi);  // fork: layer-major (llama-moecache-fork.cpp)
+void llama_moe_cache_lm_chunk_fork(bool last);             // fork: layer-major: a chunk of the call's tokens starts, last: none after it uploads the layer's experts again
 #include "llama-oomretry-fork.h"
 #include "llama-nextnrows-fork.h"
 #include "llama-fork-hooks.h"   // fork: llama_set_embeddings_nextn_tail_fork (C linkage, exported)
@@ -9540,6 +9541,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             ub.pos = b_pos.data(); ub.n_seq_id = b_nsid.data(); ub.seq_id = b_sid.data(); ub.seq_id_unq = b_unq; ub.seq_idx = b_idx.data(); ub.output = b_out.data();
             n_outputs = 0;
             ggml_status st_b = GGML_STATUS_SUCCESS;
+            llama_moe_cache_lm_chunk_fork(s0 + ns >= n_all);
             const auto * rb = process_ubatch(ub, ctx_type_to_graph_type(cparams.ctx_type), nullptr, st_b);
             if (!rb && st_b != GGML_STATUS_SUCCESS && st_b != GGML_STATUS_ABORTED && S > 256) {   // the pool refused it (its lend, or the KV zone behind it)
                 S = std::max<uint32_t>(256, S / 2);
@@ -9627,6 +9629,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             thrb.last_tokens = ubatch.n_tokens > 1 ? ubatch.n_tokens : 0;
         }
 
+        if (lm_on) { llama_moe_cache_lm_chunk_fork(lm_ph != 1 && (int64_t) n_tokens_prev + (int64_t) ubatch.n_tokens >= (int64_t) n_tokens_all); }   // an attention half: its layer's experts come after it
         if (lm_on) { g_lm_carry.t0 = (int64_t) n_tokens_prev; }   // the pass's rows of the carried tensors (lm-half-fork.h)
         // fork: the joint device's cards are timed in this pass (stamps in stream order, read at the pass's end)
         // shortcut: every stamped pass is synchronized at its end; today a call is one pass (synchronized anyway). With several passes a call: a sample of them
