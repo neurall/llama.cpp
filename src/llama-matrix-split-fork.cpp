@@ -57,6 +57,7 @@ struct state {
     std::vector<ggml_backend_ptr>        in;             // a second queue of each card: what comes in runs beside what goes out (empty: one queue for both)
     ggml_backend_buffer_ptr              land;           // pinned host memory between two places
     parts                                w, fixed, kv;   // the weights, the states of recurrent layers, the KV
+    std::vector<ggml_backend_buffer_type_t> bufts;       // each card's memory, in the order of `cards`: the model's, not the context's
     parts                                rot;            // the rotation of a quantized KV: every card has its own already
     std::map<const ggml_tensor *, const placed *> of;    // a tensor a graph reads: its placement
     std::map<const ggml_cgraph *, ggml_msplit *>  run;   // a graph: its cut over the cards
@@ -338,7 +339,7 @@ size_t move(state & s, parts & ps, bool to_parts, int which = BESIDE | SWAPPED) 
     std::vector<ggml_tensor *> ts;
     std::vector<halves_copy>   blocks;
     for (const placed & p : ps.t) {
-        if (p.swapped || !(which & BESIDE)) { continue; }
+        if (p.swapped || !(which & BESIDE) || ggml_nelements(p.t) == 0) { continue; }   // no elements: the KV of a layer without attention (LFM2)
         if (no_steps(p)) {
             if (block_copies(s, p, to_parts, ts, blocks)) { continue; }
             // shortcut: a tensor with gaps between its part's rows goes whole through ordinary RAM; its own steps once a model of this mode has large ones
@@ -454,7 +455,7 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
     if (kind == 2) { s.alone.clear(); }
     ps.t.reserve(ts.size());
     for (const auto & [t, kv] : ts) {   // how each is cut
-        const size_t home = std::find(c.bufts.begin(), c.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - c.bufts.begin();
+        const size_t home = std::find(s.bufts.begin(), s.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - s.bufts.begin();
         placed p = { t, llama_meta_device_get_split_state(t, &s.ud), std::vector<ggml_tensor *>(s.n, nullptr), kv, home };
         if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { p.st.axis = GGML_BACKEND_SPLIT_AXIS_MIRRORED; }   // no rule: a copy on every card
         if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || (kv && (p.st.axis != GGML_BACKEND_SPLIT_AXIS_0 || home >= s.n))) {
@@ -490,11 +491,11 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
             if (!halves_chained(g)) { continue; }
             const ggml_context_ptr one = card_ctx(1);
             const ggml_tensor * q = ggml_msplit_part_shape(one.get(), ps.t[g.t[0]].t, &ps.t[g.t[0]].st, s.n, j);
-            behind = std::max(behind, ggml_backend_buft_get_alloc_size(c.bufts[j], q) - ggml_nbytes(q));
+            behind = std::max(behind, ggml_backend_buft_get_alloc_size(s.bufts[j], q) - ggml_nbytes(q));
         }
         ps.spare_ctx.push_back(card_ctx(1));
         ps.spare.push_back(ggml_new_tensor_1d(ps.spare_ctx.back().get(), GGML_TYPE_I8, (int64_t) (halves_spare(ps.halves) + behind)));
-        ps.spare_buf.emplace_back(ggml_backend_alloc_ctx_tensors_from_buft(ps.spare_ctx.back().get(), c.bufts[j]));
+        ps.spare_buf.emplace_back(ggml_backend_alloc_ctx_tensors_from_buft(ps.spare_ctx.back().get(), s.bufts[j]));
         ok = ps.spare_buf.back() != nullptr;
     }
     for (size_t j = 0; j < s.n; ++j) { ps.ctx.push_back(card_ctx(ts.size() + 1)); }
@@ -523,7 +524,7 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
         for (const int i : g.t) {
             for (size_t j = 0; j < s.n && ok; ++j) {
                 const ggml_tensor * q = ps.t[i].part[j];
-                ok = (char *) q->data + ggml_backend_buft_get_alloc_size(c.bufts[j], q) <= (char *) ggml_backend_buffer_get_base(q->buffer) + ggml_backend_buffer_get_size(q->buffer);
+                ok = (char *) q->data + ggml_backend_buft_get_alloc_size(s.bufts[j], q) <= (char *) ggml_backend_buffer_get_base(q->buffer) + ggml_backend_buffer_get_size(q->buffer);
             }
         }
     }
@@ -531,7 +532,7 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
         bool any = false;   // a card whose parts all lie in whole matrices, or are empty, needs no memory
         for (ggml_tensor * q = ggml_get_first_tensor(ps.ctx[j].get()); q; q = ggml_get_next_tensor(ps.ctx[j].get(), q)) { any = any || (q->data == nullptr && ggml_nbytes(q) > 0); }
         if (!any) { continue; }
-        ps.buf[j].reset(ggml_backend_alloc_ctx_tensors_from_buft(ps.ctx[j].get(), c.bufts[j]));
+        ps.buf[j].reset(ggml_backend_alloc_ctx_tensors_from_buft(ps.ctx[j].get(), s.bufts[j]));
         ok = ps.buf[j] != nullptr;
         if (ok && kind == 2) { ggml_backend_buffer_set_usage(ps.buf[j].get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS); }
         else if (ok)         { ggml_backend_buffer_clear(ps.buf[j].get(), 0); }
@@ -633,7 +634,7 @@ void find_rotations(state & s, const matrix_split_ctx & c) {
     for (const llama_kv_cache * k : caches_of(c.memory)) {
         std::map<int64_t, std::map<size_t, ggml_tensor *>> by_size;   // and card
         for (const auto & list : { k->get_k_rot(), k->get_v_rot() }) {
-            for (ggml_tensor * t : list) { if (t) { by_size[t->ne[0]][std::find(c.bufts.begin(), c.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - c.bufts.begin()] = t; } }
+            for (ggml_tensor * t : list) { if (t) { by_size[t->ne[0]][std::find(s.bufts.begin(), s.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - s.bufts.begin()] = t; } }
         }
         for (const auto & [size, on] : by_size) {
             for (const auto & [h, t] : on) {
@@ -663,10 +664,12 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     if (!llm_arch_supports_sm_tensor(c.model.arch)) { return refuse(s, "no rules how this model's matrices are cut"); }   // MiniMax-01: a rule for heads its layers do not have, divide by zero
     // the model's cards in the model's order: the context has the card with the fastest link first (a PC whose first card sits in the slow slot kept whole layers, 2026-12-26)
     std::vector<ggml_backend_t> cards;
+    s.bufts.clear();
     for (const auto & d : c.model.devices) {
         const auto it = std::find_if(c.backends.begin(), c.backends.end(), [&](ggml_backend_t b) { return ggml_backend_get_device(b) == d.dev; });
         if (it == c.backends.end()) { return refuse(s, "a card of the model is not in the context"); }
         cards.push_back(*it);
+        s.bufts.push_back(c.bufts[it - c.backends.begin()]);
     }
     if (caches_of(c.memory).empty()) { return refuse(s, "a memory without a KV cache"); }
     s.ud.n_devices = s.n; s.ud.model = &c.model;
