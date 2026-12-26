@@ -1,7 +1,9 @@
+#include "../llama-liveopt-fork.h"
 #include "models.h"
 #include "../llama-dsplit-fork.h"
 #include "llama-memory-recurrent.h"
 #include "lm-half-fork.h"   // fork: layer-major FFN half
+const char * llama_moe_get_opt(const char * key);   // llama-moestate-fork.cpp
 bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 
 void llama_lm_window_fork(int n_layer, int & lo, int & hi);   // fork: layer-major window (llama-graph.cpp)
@@ -398,7 +400,9 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                                                     ggml_row_size(conv->type, 2 * head_k_dim * num_k_heads));
                     qc = build_gdn_l2_norm(ctx0, qc, hparams.f_norm_rms_eps);
                     kc = build_gdn_l2_norm(ctx0, kc, hparams.f_norm_rms_eps);
-                    if (num_k_heads != num_v_heads && !ds_rep) {   // the replay op reads the kept keys by key head, as the one-card path does
+                    // the op reads the keys by key head, as on the one-card path: repeated, its slow kernel ran (83 ms more a pass of 4096 tokens, Qwen3.8 27B, 2026-12-26).
+                    // --moe split-key-repeat=1: repeated, as before
+                    if (num_k_heads != num_v_heads && !ds_rep && llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-key-repeat"); return e && atoi(e) != 0; })) {
                         qc = ggml_repeat_4d(ctx0, qc, head_k_dim, num_v_heads, nr, 1);
                         kc = ggml_repeat_4d(ctx0, kc, head_k_dim, num_v_heads, nr, 1);
                     }
