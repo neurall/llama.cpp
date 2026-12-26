@@ -499,10 +499,11 @@ static void ggml_cuda_mul_mat_vec_q_impl(
 
     int64_t nrows_launch = ne01;
     if (multi) {   // fork: matrix 0 is src0/dst itself
-        GGML_ASSERT(!fusion && !ids && ne1 == 1 && ne2 == 1 && ne3 == 1 && multi->vx[0] == src0->data && multi->dst[0] == dst_d);
+        GGML_ASSERT(!fusion && !ids && ne1 <= MMVQ_MAX_GROUP_BATCH_SIZE && ne2 == 1 && ne3 == 1 && multi->vx[0] == src0->data && multi->dst[0] == dst_d);
         fusion_local.multi = *multi;
+        // the launch asks this count only whether it is a whole number of blocks (powers of two rows): or'ed, it is one when every matrix's count is. The launch counts the grid itself
         nrows_launch = 0;
-        for (int m = 0; m < multi->n; ++m) { nrows_launch += multi->nrows[m]; }
+        for (int m = 0; m < multi->n; ++m) { nrows_launch |= multi->nrows[m]; }
     }
 
     // If src0 is a temporary compute buffer, clear any potential padding.
@@ -634,20 +635,42 @@ void ggml_cuda_mul_mat_vec_q(
     ggml_cuda_mul_mat_vec_q_impl(ctx, src0, src1, ids, dst, fusion, nullptr);
 }
 
-// fork: n matvecs of the same input src1 in one launch (ggml-cuda.cu checks them: same type, columns and row stride, one column each)
-void ggml_cuda_mul_mat_vec_q_multi_fork(ggml_backend_cuda_context & ctx, const ggml_tensor * src1, int n, ggml_tensor * const * dst) {
-    GGML_ASSERT(n >= 1 && n <= ggml_cuda_mm_multi_fork::MAX);
-    ggml_cuda_mm_multi_fork multi{};
-    multi.n = n;
-    for (int m = 0; m < n; ++m) {
-        const ggml_tensor * w = dst[m]->src[0];
-        GGML_ASSERT(dst[m]->src[1] == src1 && w->type == dst[0]->src[0]->type && w->ne[0] == dst[0]->src[0]->ne[0] && w->nb[1] == dst[0]->src[0]->nb[1]);
-        GGML_ASSERT(ggml_nrows(w) == w->ne[1] && ggml_is_contiguous(dst[m]) && dst[m]->ne[1] == 1);
-        multi.vx[m] = w->data;
-        multi.dst[m] = (float *) dst[m]->data;
-        multi.nrows[m] = (uint32_t) w->ne[1];
+bool ggml_cuda_mul_mat_vec_q_group_supports_type(const ggml_type type) {
+    return mmvq_multi_type_fork(type);
+}
+
+// upstream #34307 on the fork's kernel: one launch per weight type, in the order of first appearance. The first launch makes the q8_1 rows of src1 or finds them, the others find them
+// (ggml_cuda_convert_lookup, ggml_cuda_q8_reuse_fork)
+void ggml_cuda_mul_mat_vec_q_group(ggml_backend_cuda_context & ctx, ggml_tensor * const * dsts, const int n) {
+    GGML_ASSERT(n >= 1 && n <= MMVQ_MAX_GROUP_SIZE);
+    const ggml_tensor * src1 = dsts[0]->src[1];
+    GGML_ASSERT(src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && src1->ne[1] <= MMVQ_MAX_GROUP_BATCH_SIZE && src1->ne[2] == 1 && src1->ne[3] == 1);
+
+    bool done[MMVQ_MAX_GROUP_SIZE] = {};
+    for (int i = 0; i < n; ++i) {
+        if (done[i]) {
+            continue;
+        }
+        const ggml_type type = dsts[i]->src[0]->type;
+        ggml_cuda_mm_multi_fork multi{};
+        for (int j = i; j < n; ++j) {
+            const ggml_tensor * src0 = dsts[j]->src[0];
+            if (done[j] || src0->type != type) {
+                continue;
+            }
+            GGML_ASSERT(dsts[j]->src[1] == src1 && ggml_is_matrix(src0) && src0->nb[0] == ggml_type_size(type) && src0->ne[0] == src1->ne[0]);
+            GGML_ASSERT(dsts[j]->type == GGML_TYPE_F32 && ggml_is_contiguous(dsts[j]) && dsts[j]->ne[0] == src0->ne[1]);
+            // the weight padding is not cleared for the later ones, see ggml_cuda_mul_mat_vec_q_impl
+            GGML_ASSERT(ggml_backend_buffer_get_usage(src0->buffer) != GGML_BACKEND_BUFFER_USAGE_COMPUTE);
+            multi.vx[multi.n]           = src0->data;
+            multi.dst[multi.n]          = (float *) dsts[j]->data;
+            multi.nrows[multi.n]        = (uint32_t) src0->ne[1];
+            multi.stride_row_x[multi.n] = (uint32_t) (src0->nb[1] / ggml_type_size(type));
+            multi.n++;
+            done[j] = true;
+        }
+        ggml_cuda_mul_mat_vec_q_impl(ctx, dsts[i]->src[0], src1, nullptr, dsts[i], nullptr, multi.n > 1 ? &multi : nullptr);
     }
-    ggml_cuda_mul_mat_vec_q_impl(ctx, dst[0]->src[0], src1, nullptr, dst[0], nullptr, &multi);
 }
 
 void ggml_cuda_op_mul_mat_vec_q(

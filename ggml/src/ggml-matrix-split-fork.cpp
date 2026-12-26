@@ -1247,6 +1247,13 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     m.out.clear();
     m.last.clear();
 
+    // The scheduler's graph_optimize never sees these graphs: the matvecs of one input side by side, so that a card runs them in one launch. Before any index below is taken
+    if (ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(m.cards[0]))) {
+        if (const auto group = (void (*)(ggml_backend_t, ggml_cgraph *)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_group_matvecs_fork")) {
+            group(m.cards[0], gf);
+        }
+    }
+
     // 1. What the host makes: a node that reads a weight lying in RAM (a token table), and beside it nothing but inputs and other such nodes. Its result
     //    goes to every card. A node that only reads what the host made runs on the cards.
     std::vector<char>          on_host(gf->n_nodes, 0);

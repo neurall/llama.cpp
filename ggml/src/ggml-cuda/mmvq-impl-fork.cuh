@@ -601,16 +601,28 @@ static constexpr __host__ __device__ int calc_rows_per_block(ggml_type type, int
     return 1;
 }
 
-// fork: several matvecs of one input in one launch (ggml_cuda_mul_mat_vec_q_multi_fork): block ranges pick the matrix, each block rebases vx, dst and
-// its first row. Same type, columns and row stride for all; one column, no ids. Its own instantiation (has_multi), as has_epi
+// fork: several matvecs of one input in one launch (ggml_cuda_mul_mat_vec_q_group, upstream #34307; its mmvq_group_args): block ranges pick the matrix, each block
+// rebases vx, dst, the row stride and its first row. One weight type, up to MMVQ_MAX_GROUP_BATCH_SIZE columns, no ids. Its own instantiation (has_multi), as has_epi
 struct ggml_cuda_mm_multi_fork {
-    static constexpr int MAX = 6;
+    static constexpr int MAX = MMVQ_MAX_GROUP_SIZE;
     int n = 0;
     const void * vx[MAX];
     float * dst[MAX];
-    uint32_t nrows[MAX];
+    uint32_t nrows[MAX];          // also the column stride: dst is contiguous
+    uint32_t stride_row_x[MAX];
     uint32_t blk0[MAX];   // first block of each matrix (filled at launch, from the rows per block)
 };
+// the weight types with a group kernel, upstream's list: a subset to limit the compile time, the others run each matvec alone. Not on HIP and MUSA, as upstream
+constexpr bool mmvq_multi_type_fork(ggml_type type) {
+#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+    (void) type;
+    return false;
+#else
+    return type == GGML_TYPE_Q4_0    || type == GGML_TYPE_Q8_0   || type == GGML_TYPE_MXFP4   || type == GGML_TYPE_Q2_K    || type == GGML_TYPE_Q3_K ||
+           type == GGML_TYPE_Q4_K    || type == GGML_TYPE_Q5_K   || type == GGML_TYPE_Q6_K    || type == GGML_TYPE_IQ2_XXS || type == GGML_TYPE_IQ2_XS ||
+           type == GGML_TYPE_IQ3_XXS || type == GGML_TYPE_IQ4_NL || type == GGML_TYPE_IQ4_XS  || type == GGML_TYPE_IQ3_S;
+#endif
+}
 struct ggml_cuda_mm_fusion_args_multi : ggml_cuda_mm_fusion_args_device {
     ggml_cuda_mm_multi_fork m;
 };
@@ -618,15 +630,16 @@ struct ggml_cuda_mm_fusion_args_ext : ggml_cuda_mm_fusion_args_epi {   // what t
     ggml_cuda_mm_multi_fork multi;
 };
 
-// the block's matrix: rebases vx, dst and the row bound, returns its first block
+// the block's matrix: rebases vx, dst, the row bound and the row stride, returns its first block
 template <bool has_multi, typename F>
-static __device__ __forceinline__ uint32_t mmvq_multi_pick(const F & fusion, const void * & vx, float * & dst, uint32_t & nrows) {
+static __device__ __forceinline__ uint32_t mmvq_multi_pick(const F & fusion, const void * & vx, float * & dst, uint32_t & nrows, uint32_t & stride_row_x) {
     if constexpr (has_multi) {
         int m = 0;
         while (m + 1 < fusion.m.n && blockIdx.x >= fusion.m.blk0[m + 1]) { ++m; }
         vx = fusion.m.vx[m];
         dst = fusion.m.dst[m];
         nrows = fusion.m.nrows[m];
+        stride_row_x = fusion.m.stride_row_x[m];
         return fusion.m.blk0[m];
     } else {
         return 0;
@@ -641,12 +654,12 @@ template <ggml_type type, int ncols_dst, bool has_fusion, bool small_k = false, 
 __launch_bounds__((c_nwarps ? c_nwarps : calc_nwarps(type, ncols_dst, get_device_table_id(), small_k, halve_iters))*ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mul_mat_vec_q(
         const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const std::conditional_t<has_multi, ggml_cuda_mm_fusion_args_multi, std::conditional_t<has_epi, ggml_cuda_mm_fusion_args_epi, ggml_cuda_mm_fusion_args_device>> fusion, float * dst_ptr,
-        const uint32_t ncols_x, const uint3 nchannels_y, const uint32_t stride_row_x, const uint32_t stride_col_y,
+        const uint32_t ncols_x, const uint3 nchannels_y, uint32_t stride_row_x, const uint32_t stride_col_y,
         uint32_t stride_col_dst, const uint3 channel_ratio, const uint32_t stride_channel_x,
         const uint32_t stride_channel_y, const uint32_t stride_channel_dst, const uint3 sample_ratio,
         const uint32_t stride_sample_x, const uint32_t stride_sample_y, const uint32_t stride_sample_dst,
         const uint32_t ids_stride) {
-    const uint32_t multi_blk0 = mmvq_multi_pick<has_multi>(fusion, vx_ptr, dst_ptr, stride_col_dst);
+    const uint32_t multi_blk0 = mmvq_multi_pick<has_multi>(fusion, vx_ptr, dst_ptr, stride_col_dst, stride_row_x);
     // the rows of dst this kernel may store (upstream #32159): with ids the expert slots are channels of stride_channel_dst rows each,
     // and stride_col_dst spans all slots, so the last small-K block of a slot wrote into the next one
     const uint32_t nrows_dst = ids_ptr ? min(stride_col_dst, stride_channel_dst) : stride_col_dst;
@@ -800,6 +813,14 @@ static __global__ void mul_mat_vec_q(
 
     const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
     const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row0*stride_row_x;
+    // fork: a group's rows past the end of their matrix read its last row (they are not written)
+    [[maybe_unused]] int multi_row_x[rows_per_cuda_block];
+    if constexpr (has_multi) {
+#pragma unroll
+        for (int i = 0; i < rows_per_cuda_block; ++i) {
+            multi_row_x[i] = min(row0 + i, int(stride_col_dst) - 1) * int(stride_row_x);
+        }
+    }
 
     for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
         const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
@@ -833,7 +854,7 @@ static __global__ void mul_mat_vec_q(
 #pragma unroll
             for (int i = 0; i < rows_per_cuda_block; ++i) {
                 tmp[j][i] += vec_dot_q_cuda(
-                    vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                    vx, &y[j*stride_col_y + kby], (has_multi ? multi_row_x[i] : kbx_offset + i*stride_row_x) + kbx, kqs);
                 if constexpr (has_fusion && !small_k) {
                     if (use_gate) {
                         tmp_gate[j][i] += vec_dot_q_cuda(
@@ -1289,7 +1310,7 @@ static std::pair<dim3, dim3> calc_launch_params(
 }
 
 // fork: the gate, GLU and bias fusion and the elementwise epilogue run per column in the kernel; compiled up to this many columns of a MUL_MAT (a
-// draft's verify call), the rest of the fusions (grouped matrices, shared expert) stay at one column. fusion.cu asks through the function (no header edit)
+// draft's verify call), as are the grouped matrices; the shared expert stays at one column. fusion.cu asks through the function (no header edit)
 static constexpr int MMVQ_GATE_MAX_COLS = 4;
 
 template<ggml_type type, int c_ncols_dst, bool small_k = false, bool halve_iters = false, int c_nwarps = 0>
@@ -1305,7 +1326,8 @@ static void mul_mat_vec_q_switch_fusion(
     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
                             fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.epi.n_st != 0 ||
                             fusion.q8_out != nullptr;   // fork: a q8_1 copy needs the fused kernel
-    if constexpr (c_ncols_dst == 1) {
+    static_assert(MMVQ_MAX_GROUP_BATCH_SIZE == MMVQ_GATE_MAX_COLS, "a group and the other fusions take the same columns");
+    if constexpr (c_ncols_dst <= MMVQ_MAX_GROUP_BATCH_SIZE && mmvq_multi_type_fork(type)) {
         if (fusion.multi.n) {   // fork: the grid holds every matrix's blocks, at the rows per block of the kernel that runs
             GGML_ASSERT(!has_fusion && !ids && fusion.multi.n <= ggml_cuda_mm_multi_fork::MAX);
             const mmvq_parameter_table_id table_id = get_device_table_id(ggml_cuda_info().devices[ggml_cuda_get_device()].cc);
@@ -1323,6 +1345,9 @@ static void mul_mat_vec_q_switch_fusion(
                  sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride);
             return;
         }
+    }
+    GGML_ASSERT(!fusion.multi.n && "no group kernel for this type or number of columns");
+    if constexpr (c_ncols_dst == 1) {
         if (has_fusion) {
             const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
             if (fusion.epi.n_st) {
@@ -1347,7 +1372,7 @@ static void mul_mat_vec_q_switch_fusion(
 
     if constexpr (c_ncols_dst > 1 && c_ncols_dst <= MMVQ_GATE_MAX_COLS) {   // fork: gate, GLU and bias at a few columns
         if (has_fusion) {
-            GGML_ASSERT(!fusion.shared_up && !fusion.multi.n && "a few columns fuse gate, GLU, bias and the epilogue only");
+            GGML_ASSERT(!fusion.shared_up && "a few columns fuse gate, GLU, bias and the epilogue only");
             const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, nbytes_shared, stream);
             if (fusion.epi.n_st) {
                 ggml_cuda_kernel_launch(mul_mat_vec_q<type, c_ncols_dst, true, small_k, halve_iters, false, c_nwarps, true>, launch_params,

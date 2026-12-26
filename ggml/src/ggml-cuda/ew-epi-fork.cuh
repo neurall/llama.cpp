@@ -164,5 +164,5 @@ static __device__ __forceinline__ void ewc_run_at(const ewc_prog & P, int64_t e,
 
 // host (ew-chain-fork.cu): the elementwise run that starts at the first non-view node after node i_from and reads the value of node i_src (directly
 // or through views) only as operands, element for element (its last node walks src's elements in order). Its src operands get p == nullptr. end: the
-// run's last node index. Nothing else reads src or its views.
-bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, ewc_prog & P, int & end);
+// run's last node index. Nothing else reads src or its views. planned: asked before the graph has memory; P holds no addresses then
+bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, ewc_prog & P, int & end, bool planned = false);

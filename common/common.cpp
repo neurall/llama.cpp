@@ -2479,9 +2479,9 @@ void common_cards_check(double p_ms, int n_p, double g_ms, int n_g) {
         g_cards_one ? "one card" : "the layer split", p_ms, n_p, g_ms, n_g, e.one == g_cards_one ? "holds" : "now picks the other placement", e.why.c_str());
 }
 
-// the decode fusions for the placement taken: off unless GGML_CUDA_EW_CHAIN / MM_MULTI / NORM_Q8 is set
+// the decode fusions for the placement taken: off unless GGML_CUDA_EW_CHAIN / NORM_Q8 is set
 static void place_fusions_pick() {
-    const char * fv[3] = { "GGML_CUDA_EW_CHAIN", "GGML_CUDA_MM_MULTI", "GGML_CUDA_NORM_Q8" };
+    const char * fv[2] = { "GGML_CUDA_EW_CHAIN", "GGML_CUDA_NORM_Q8" };
     bool user = false;
     for (const char * v : fv) { user = user || getenv(v) != nullptr; }
     if (!user) {   // off, no trial arm: fusions lost every measured on/off pair (Qwen3.6 split 1483 vs 1602 i/s, Qwen3.8 cache 15.3 vs 15.8 o/s, 2026-11-25); GGML_CUDA_*=1 turns one on

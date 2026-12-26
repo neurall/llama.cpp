@@ -20,7 +20,6 @@ static inline const std::vector<fb_feature> & fb_rows() {
         { "F6",  "attn-split",                 FB_BIDS,     FB_AT_START, 1, 0, nullptr, nullptr, "prompt +2.1% median, one cell 0.14x: bound by the link between the cards" },
         { "F7",  "sparse-gate-decode",         FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "decode -2.2% over 3 cells on an older build" },
         { "F8",  "GGML_CUDA_EW_CHAIN",         FB_ALGO_OFF, FB_AT_START, 1, 0, nullptr, nullptr, "lost every measured on/off pair (2026-11-25)" },
-        { "F9",  "GGML_CUDA_MM_MULTI",         FB_ALGO_OFF, FB_AT_START, 1, 0, nullptr, nullptr, "lost every measured on/off pair (2026-11-25)" },
         { "F10", "LLAMA_SPEC_CUM",             FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "lost on Qwen3.8 MTP (12k prompt 59-62 against 67-70 o/s, 2026-12-20), cause not known" },
         { "F11", "state-late",                 FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "prompt -2.7%, decode +2.2% over 3 cells on an older build" },
         { "F12", "split-pieces",               FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "prompt -7.7% over 7 cells on an older build" },

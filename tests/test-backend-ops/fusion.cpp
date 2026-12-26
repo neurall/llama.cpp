@@ -2930,6 +2930,74 @@ struct test_moe_glu_down : public test_case {
     void initialize_tensors(ggml_context * ctx) override { init_mul_mat_id_tensors(ctx, 8, skip); }
 };
 
+// MUL_MATs on one src1 as consecutive nodes, which a backend can run as one grouped mat-vec
+struct test_mul_mat_group : public test_case {
+    // weight rows of each MUL_MAT: the odd ones end in a partial block where a block has more than one row
+    static constexpr int64_t rows[] = { 96, 33, 64, 64, 160, 7, 256, 65, 96, 33 };
+
+    const std::vector<ggml_type> types; // weight type of each MUL_MAT
+    const int64_t     k;
+    const int64_t     n;
+    const bool        other_src1; // the last MUL_MAT reads another src1
+    const bool        view_mid;   // the middle MUL_MAT reads a view of a wider weight, so its row stride differs from the others
+    const std::string tail;       // "swiglu": the last two feed a SWIGLU (gate/up fusion), "bias": the last one feeds a bias ADD (bias fusion)
+    std::vector<ggml_tensor *> outs;
+
+    test_mul_mat_group(std::vector<ggml_type> types, int64_t k, int64_t n, bool other_src1 = false, bool view_mid = false, std::string tail = "none")
+        : types(std::move(types)), k(k), n(n), other_src1(other_src1), view_mid(view_mid), tail(std::move(tail)) {
+        GGML_ASSERT(this->types.size() >= 2 && this->types.size() <= std::size(rows));
+        GGML_ASSERT(!view_mid || (this->types.size() >= 3 && !other_src1));
+    }
+
+    std::string vars() override {
+        std::string ts;
+        for (size_t i = 0; i < types.size(); ++i) {
+            ts += (i > 0 ? "," : "") + std::string(ggml_type_name(types[i]));
+        }
+        return "types=[" + ts + "]," + VARS_TO_STR5(k, n, other_src1, view_mid, tail);
+    }
+
+    std::string op_desc(ggml_tensor *) override { return "MUL_MAT_GROUP"; }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+    std::vector<ggml_tensor *> fusion_test_nodes() override { return outs; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n);
+        ggml_set_name(x, "x");
+
+        const size_t nm = types.size();
+        ggml_tensor * w_view = nullptr;
+        if (view_mid) {
+            ggml_tensor * wide = ggml_new_tensor_2d(ctx, types[nm/2], k + ggml_blck_size(types[nm/2]), rows[nm/2]);
+            w_view = ggml_view_2d(ctx, wide, k, rows[nm/2], wide->nb[1], 0);
+            // the VIEW node goes first so that the MUL_MATs stay consecutive nodes
+            if (mode == MODE_TEST) {
+                ggml_build_forward_expand(gf, w_view);
+            }
+        }
+        outs.clear();
+        for (size_t i = 0; i < nm; ++i) {
+            ggml_tensor * src1 = other_src1 && i == nm - 1 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, n) : x;
+            ggml_tensor * w    = w_view && i == nm/2 ? w_view : ggml_new_tensor_2d(ctx, types[i], k, rows[i]);
+            outs.push_back(ggml_mul_mat(ctx, w, src1));
+            // expanded one at a time so that the MUL_MATs are consecutive nodes
+            if (mode == MODE_TEST) {
+                ggml_build_forward_expand(gf, outs.back());
+            }
+        }
+
+        if (tail == "swiglu") {
+            ggml_tensor * out = ggml_swiglu_split(ctx, outs[nm - 2], outs[nm - 1]);
+            outs.resize(nm - 2);
+            outs.push_back(out);
+        } else if (tail == "bias") {
+            outs.back() = ggml_add(ctx, outs.back(), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, rows[nm - 1], n));
+        }
+        return outs.back();
+    }
+};
+
 // top_k over rows like log-probabilities: distinct negative values, fewer
 // than k +inf (none for k = 1, so the expected indices are unique) and many
 // -inf (masked tokens)
@@ -4846,32 +4914,6 @@ struct test_norm_q8 : public test_case {
     }
 };
 
-// fork: several matvecs of one input with other nodes between them (CUDA runs them in one launch, GGML_CUDA_MM_MULTI)
-struct test_mm_multi : public test_case {
-    const ggml_type type;
-    const int64_t K;
-    const std::array<int64_t, 3> R;
-
-    std::string op_desc(ggml_tensor * t) override { GGML_UNUSED(t); return "MM_MULTI"; }
-    bool run_whole_graph() override { return true; }
-    std::string vars() override { return VARS_TO_STR3(type, K, R); }
-    double max_nmse_err() override { return 5e-4; }
-
-    test_mm_multi(ggml_type type = GGML_TYPE_Q8_0, int64_t K = 256, std::array<int64_t, 3> R = {64, 32, 48}) : type(type), K(K), R(R) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * x  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, K, 1);
-        ggml_tensor * m0 = ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, K, R[0]), x);
-        ggml_tensor * a0 = ggml_scale(ctx, ggml_add(ctx, m0, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, R[0], 1)), 0.5f);
-        ggml_tensor * m1 = ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, K, R[1]), x);
-        ggml_tensor * a1 = ggml_sqr(ctx, m1);
-        ggml_tensor * m2 = ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, K, R[2]), x);
-        ggml_tensor * out = ggml_concat(ctx, ggml_concat(ctx, a0, a1, 0), m2, 0);
-        ggml_set_name(out, "out");
-        return out;
-    }
-};
-
 // fork: runs of elementwise ops the CUDA chain fuser (ew-chain-fork.cu) runs as one kernel: Inkling 2's clip (a reduction between two runs,
 // a broadcast row factor growing to the full shape, a node read twice) and its loop control gate (the chain value as second operand, tanh, sub)
 struct test_ew_chain : public test_case {
@@ -5673,6 +5715,46 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
             }
         }
     }
+
+    // MUL_MATs on one src1: all types that groups take, one and two columns
+    for (ggml_type type : { GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, GGML_TYPE_MXFP4, GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K,
+                            GGML_TYPE_Q6_K, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL,
+                            GGML_TYPE_IQ4_XS }) {
+        for (int64_t n : { 1, 2 }) {
+            test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, type), 1024, n));
+        }
+    }
+    // 2, 6 and 10 MUL_MATs (10 is more than one group takes), 3 to 8 columns (over 4 run alone)
+    for (ggml_type type : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_K }) {
+        for (int nm : { 2, 6, 10 }) {
+            test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(nm, type), 1024, 1));
+        }
+    }
+    for (int64_t n = 3; n <= 8; ++n) {
+        test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q8_0), 1024, n));
+    }
+    test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q4_K), 1024, 4));
+    // larger k, kernels depend on the GPU: e.g. a K loop of several iterations, one row per block for Q4_K, two rows per block for Q2_K, a few-row quantized mat-mul instead of the mat-vec at n > 1
+    test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q8_0), 4096, 1));
+    test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q4_K), 4096, 1));
+    test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q2_K), 8192, 1));
+    test_cases.emplace_back(new test_mul_mat_group({ GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0 }, 2048, 4));
+    // mixed types share the quantized src1, one launch per type; a weight that is a view has a different row stride
+    for (int64_t n : { 1, 2 }) {
+        test_cases.emplace_back(new test_mul_mat_group({ GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0 }, 1024, n));
+        test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q8_0), 1024, n, false, true));
+        test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q4_K), 1024, n, false, true));
+    }
+    // no graph_optimize here: an F16 weight in between leaves no group, a last MUL_MAT on another src1 stays out, n > 8 leaves the mat-vec path
+    test_cases.emplace_back(new test_mul_mat_group({ GGML_TYPE_Q8_0, GGML_TYPE_F16, GGML_TYPE_Q8_0 }, 1024, 1));
+    test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(2, GGML_TYPE_Q8_0), 1024, 1, true));
+    test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q8_0), 1024, 1, true));
+    test_cases.emplace_back(new test_mul_mat_group({ GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q8_0 }, 1024, 9));
+    // a gate/up pair (64 rows each) in front of a SWIGLU and a MUL_MAT in front of its bias ADD stay out of the group, only the values are checked
+    test_cases.emplace_back(new test_mul_mat_group({ GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q4_K }, 1024, 1,
+        false, false, "swiglu"));
+    test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(3, GGML_TYPE_Q8_0), 1024, 1, false, false, "bias"));
+
     test_cases.emplace_back(new test_mul_mat_id_fusion(GGML_TYPE_F16, GGML_TYPE_F32, 16, 16, false, 32, 32, 32, 3, false, true));
 
     for (int bs : {1, 4, 512}) {
@@ -6161,11 +6243,12 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     }
     test_cases.emplace_back(new test_mm_epi(GGML_TYPE_Q8_0, 2304, 1000, 1, 0));   // rows not a multiple of the rows a block writes
     test_cases.emplace_back(new test_mm_epi(GGML_TYPE_Q8_0, 2304, 1024, 2, 0));   // two columns: no epilogue
-    for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q6_K }) {
-        test_cases.emplace_back(new test_mm_multi(t, 2304, {3072, 1024, 1000}));
-        test_cases.emplace_back(new test_mm_multi(t, 256, {64, 33, 48}));
+    // fork: the small-K layouts of a group (rows = warps a block) at one to four columns, matrices whose rows end in a part of a block among them
+    for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_IQ4_XS, GGML_TYPE_Q6_K, GGML_TYPE_Q3_K }) {
+        for (int64_t n : { 1, 2, 3, 4 }) {
+            test_cases.emplace_back(new test_mul_mat_group(std::vector<ggml_type>(4, t), 256, n));
+        }
     }
-    test_cases.emplace_back(new test_mm_multi(GGML_TYPE_Q8_0, 2048, {8192, 512, 512}));   // Qwen4 attention q, k, v of one input
     for (int64_t T : {1, 8}) {
         test_cases.emplace_back(new test_norm_q8(GGML_TYPE_Q4_K, 2304, 512, T, true));
     }

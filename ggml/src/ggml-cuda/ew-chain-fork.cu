@@ -85,7 +85,8 @@ static bool ewc_overlap(const ggml_tensor * a, const ggml_tensor * b) {
 }  // namespace
 
 // the program of the longest fusable run from node i: P, the run's node indices ix[0..m), its last node index end (false: none of 2+ nodes)
-static bool ewc_build(const ggml_cgraph * cgraph, int i, ewc_prog & P, int * ix, int & m, int & end, int min_m = 2) {
+// planned: the graph has no memory yet (graph_optimize): a tensor stands for its address and nothing is known to overlap
+static bool ewc_build(const ggml_cgraph * cgraph, int i, ewc_prog & P, int * ix, int & m, int & end, int min_m = 2, bool planned = false) {
     if (!ewc_node_ok(cgraph->nodes[i])) {
         return false;
     }
@@ -138,13 +139,14 @@ static bool ewc_build(const ggml_cgraph * cgraph, int i, ewc_prog & P, int * ix,
                 for (int jj = 0; jj < kk; ++jj) { if (cgraph->nodes[ix[jj]] == src) { ref = jj; inside = true; break; } }
                 if (!inside) {
                     if (!ewc_divides(src, t)) { ok = false; break; }
+                    const char * at = planned ? (const char *) src : (const char *) src->data;
                     int o = 0;
-                    for (; o < n_opd; ++o) { if (P.opd[o].p == src->data && !memcmp(P.opd[o].nb, src->nb, sizeof(P.opd[o].nb)) && P.opd[o].ne[0] == src->ne[0] && P.opd[o].ne[1] == src->ne[1] && P.opd[o].ne[2] == src->ne[2] && P.opd[o].ne[3] == src->ne[3]) { break; } }
+                    for (; o < n_opd; ++o) { if (P.opd[o].p == at && !memcmp(P.opd[o].nb, src->nb, sizeof(P.opd[o].nb)) && P.opd[o].ne[0] == src->ne[0] && P.opd[o].ne[1] == src->ne[1] && P.opd[o].ne[2] == src->ne[2] && P.opd[o].ne[3] == src->ne[3]) { break; } }
                     if (o == n_opd) {
                         if (n_opd == EWC_MAX_OPD) { ok = false; break; }
                         // an operand overlapping the output: only when laid out exactly like it (each thread reads its element, then writes it)
-                        if (ewc_overlap(src, last) && (src->data != last->data || memcmp(src->ne, last->ne, sizeof(src->ne)) || memcmp(src->nb, last->nb, sizeof(src->nb)))) { ok = false; break; }
-                        P.opd[o].p = (const char *) src->data;
+                        if (!planned && ewc_overlap(src, last) && (src->data != last->data || memcmp(src->ne, last->ne, sizeof(src->ne)) || memcmp(src->nb, last->nb, sizeof(src->nb)))) { ok = false; break; }
+                        P.opd[o].p = at;
                         for (int d = 0; d < 4; ++d) { P.opd[o].ne[d] = (int) src->ne[d]; P.opd[o].nb[d] = (int64_t) src->nb[d]; }
                         ++n_opd;
                     }
@@ -204,7 +206,7 @@ int ggml_cuda_try_fuse_ew_chain_fork(ggml_backend_cuda_context & ctx, const ggml
     return 0;
 }
 
-bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, ewc_prog & P, int & end) {
+bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, ewc_prog & P, int & end, bool planned) {
     static const bool log = getenv("GGML_CUDA_EW_CHAIN_LOG") && atoi(getenv("GGML_CUDA_EW_CHAIN_LOG")) != 0;
     const ggml_tensor * src = cgraph->nodes[i_src];
     if (src->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) || (src->flags & GGML_TENSOR_FLAG_OUTPUT) || ggml_nelements(src) > INT32_MAX) {
@@ -214,7 +216,7 @@ bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, 
     while (j < cgraph->n_nodes && ewc_is_view(cgraph->nodes[j])) { ++j; }
     int ix[EWC_MAX_STEP];
     int m = 0;
-    if (j >= cgraph->n_nodes || !ewc_build(cgraph, j, P, ix, m, end, 1)) {
+    if (j >= cgraph->n_nodes || !ewc_build(cgraph, j, P, ix, m, end, 1, planned)) {
         return false;
     }
     const ggml_tensor * last = cgraph->nodes[end];
@@ -257,18 +259,27 @@ bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, 
     for (int s = 0; s < GGML_MAX_SRC; ++s) {
         if (src->src[s]) { i_dep = std::max(i_dep, index_of(base_of(src->src[s]), i_src - 1)); }
     }
+    bool reads_src = false;
     for (int k = 0; k < m; ++k) {
         for (int s = 0; s < GGML_MAX_SRC; ++s) {
             const ggml_tensor * o = cgraph->nodes[ix[k]]->src[s];
             if (!o) { continue; }
             bool inside = false;
             for (int r = 0; r < m && !inside; ++r) { inside = o == cgraph->nodes[ix[r]]; }
+            if (inside) { continue; }
             for (int q = 0; q < n_v && !inside; ++q) { inside = o == cgraph->nodes[vs[q]]; }
-            if (inside || base_of(o) == src) { continue; }
+            if (inside || base_of(o) == src) {
+                if (planned && !(ggml_are_same_shape(o, last) && ggml_is_contiguous(o))) { return false; }   // what the memory check below asks of an operand in src's memory
+                reads_src = true;
+                continue;
+            }
             if (index_of(base_of(o), end) > i_dep) {
                 return false;
             }
         }
+    }
+    if (planned) {
+        return reads_src;
     }
     // operands over src's memory: only src's elements in the last node's own order (contiguous, same shape as the last node)
     const char * s0 = (const char *) src->data, * s1 = s0 + ggml_nbytes(src);
@@ -304,14 +315,14 @@ bool ggml_cuda_ew_after_fork(const ggml_cgraph * cgraph, int i_src, int i_from, 
 // fork: the chain after matvec node i as its epilogue (ggml_cuda_ew_epi, run by mmvq as it writes each row): ggml_cuda_ew_after_fork's run whose last
 // node is the matvec's [rows, columns] and fits the epilogue's step and operand counts. A run of one node counts here (the launch is the kernel saved).
 // Columns: one, or the few of a draft's verify call (the caller's limit); an operand holds one column for all or one per matvec column.
-bool ggml_cuda_ew_epi_build_fork(const ggml_cgraph * cgraph, int i, ggml_cuda_ew_epi & E, int & end) {
+bool ggml_cuda_ew_epi_build_fork(const ggml_cgraph * cgraph, int i, ggml_cuda_ew_epi & E, int & end, bool planned) {
     const ggml_tensor * mm = cgraph->nodes[i];
     const int64_t R = mm->ne[0], C = mm->ne[1];
     if (ggml_nelements(mm) != R * C) {
         return false;
     }
     ewc_prog P;
-    if (!ggml_cuda_ew_after_fork(cgraph, i, i, P, end) || P.n_st > ggml_cuda_ew_epi::MAX_ST || P.ne[0] != R || P.ne[1] != C || P.nb[1] > INT32_MAX) {
+    if (!ggml_cuda_ew_after_fork(cgraph, i, i, P, end, planned) || P.n_st > ggml_cuda_ew_epi::MAX_ST || P.ne[0] != R || P.ne[1] != C || P.nb[1] > INT32_MAX) {
         return false;
     }
     E = ggml_cuda_ew_epi{};

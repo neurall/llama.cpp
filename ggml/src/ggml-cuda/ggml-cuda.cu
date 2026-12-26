@@ -7026,28 +7026,14 @@ static void ggml_cuda_hoist_leaf_views_fork(ggml_cgraph * cgraph) {
     for (ggml_tensor * t : rest)  { cgraph->nodes[k++] = t; }
 }
 
+// GGML_CUDA_GRAPH_OPT=1 turns on the concurrent stream interleave of graph_optimize
+static bool ggml_cuda_graph_opt_enabled() {
+    static const bool enabled = ggml_cuda_env_int("GGML_CUDA_GRAPH_OPT", 0) == 1;
+    return enabled;
+}
+
 static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
-
-    static const bool hoist = !getenv("GGML_CUDA_HOIST_VIEWS") || atoi(getenv("GGML_CUDA_HOIST_VIEWS")) != 0;
-    // a batched pass (a matmul over 128 or more tokens) is not reordered: the hoist cost Ling32 9% prompt speed on a 9216-token pass (bisect 2026-12-13), and the
-    // fusers it unblocks are decode patterns
-    bool batched = false;
-    for (int i = 0; i < cgraph->n_nodes && hoist && !batched; ++i) {
-        const ggml_tensor * t = cgraph->nodes[i];
-        // the experts' weighted sum of a pass is a split of its own, with no matmul: over two cards it also holds a view of the other card's sum, and that view moved in behind the MUL
-        // parted it from its own views, so the first card never fused the sum (Flash-Next, 13696 tokens: 420 ms against 88, 2026-12-26)
-        batched = t->src[1] && ((t->op == GGML_OP_MUL_MAT && t->src[1]->ne[1] >= 128) || (t->op == GGML_OP_MUL && t->ne[2] >= 128) ||
-                                (t->op == GGML_OP_MUL_MAT_ID && t->src[1]->ne[2] >= 128));
-    }
-    if (hoist && !batched) {
-        ggml_cuda_hoist_leaf_views_fork(cgraph);
-    }
-
-    static bool enable_graph_optimization = [] {
-        const char * env     = getenv("GGML_CUDA_GRAPH_OPT");
-        return env != nullptr && atoi(env) == 1;
-    }();
 
     if (!ggml_cuda_fusion_disabled()) {
         // add alloc deps for performance positive fusions. This may increase the overall compute buffer size.
@@ -7055,7 +7041,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         ggml_cuda_fusion_add_alloc_deps(cuda_ctx, cgraph, params);
 
         // the concurrent-stream reordering can move the matmuls past the end of the scratch lifetime
-        if (!enable_graph_optimization) {
+        if (!ggml_cuda_graph_opt_enabled()) {
             ggml_cuda_convert_add_scratch(cgraph, params);
         }
     }
@@ -7069,7 +7055,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     GGML_UNUSED(cgraph);
 #endif
 
-    if (!enable_graph_optimization) {
+    if (!ggml_cuda_graph_opt_enabled()) {
         return;
     }
 
@@ -7298,6 +7284,48 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     }
 }
 
+// fork: a batched pass (a matmul over 128 or more tokens) is not reordered: the hoist cost Ling32 9% prompt speed on a 9216-token pass (bisect 2026-12-13), and the fusers it unblocks
+// are decode patterns; grouped matvecs (below) are of at most four tokens, and moved together their outputs would stay allocated longer
+static bool ggml_cuda_batched_fork(const ggml_cgraph * cgraph) {
+    bool batched = false;
+    for (int i = 0; i < cgraph->n_nodes && !batched; ++i) {
+        const ggml_tensor * t = cgraph->nodes[i];
+        // the experts' weighted sum of a pass is a split of its own, with no matmul: over two cards it also holds a view of the other card's sum, and that view moved in behind the MUL
+        // parted it from its own views, so the first card never fused the sum (Flash-Next, 13696 tokens: 420 ms against 88, 2026-12-26)
+        batched = t->src[1] && ((t->op == GGML_OP_MUL_MAT && t->src[1]->ne[1] >= 128) || (t->op == GGML_OP_MUL && t->ne[2] >= 128) ||
+                                (t->op == GGML_OP_MUL_MAT_ID && t->src[1]->ne[2] >= 128));
+    }
+    return batched;
+}
+
+// graph_optimize with the MMVQ group reorder, which GGML_CUDA_DISABLE_FUSION=1 turns off
+static void ggml_backend_cuda_graph_optimize_mmvq_groups(ggml_backend_t backend, ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
+    ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
+    static const bool hoist = !getenv("GGML_CUDA_HOIST_VIEWS") || atoi(getenv("GGML_CUDA_HOIST_VIEWS")) != 0;
+    const bool batched = ggml_cuda_batched_fork(cgraph);
+    if (hoist && !batched) {
+        ggml_cuda_hoist_leaf_views_fork(cgraph);
+    }
+    // without the interleave the reorder runs first, so the deps pass and the convert scratch lifetimes see the final order
+    if (!batched && !ggml_cuda_fusion_disabled() && !ggml_cuda_graph_opt_enabled()) {
+        ggml_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph);
+    }
+    ggml_backend_cuda_graph_optimize(backend, cgraph, params);
+    // with GGML_CUDA_GRAPH_OPT=1 (no convert scratch) the reorder runs after the interleave, and only if it added no concurrent events
+    if (!ggml_cuda_fusion_disabled() && ggml_cuda_graph_opt_enabled() && cuda_ctx->stream_context().concurrent_events.empty() &&
+            ggml_cuda_fusion_reorder_mul_mat_vec_q(cuda_ctx, cgraph)) {
+        // the reorder can make other fusions adjacent, add their alloc deps for the new order (deps may repeat a tensor)
+        ggml_cuda_fusion_add_alloc_deps(cuda_ctx, cgraph, params);
+    }
+}
+
+// fork: the same reorder for a graph no scheduler gives to graph_optimize: the matrix split cuts it into the cards' graphs itself (ggml-matrix-split-fork.cpp)
+static void ggml_backend_cuda_group_matvecs_fork(ggml_backend_t backend, ggml_cgraph * cgraph) {
+    if (!ggml_cuda_fusion_disabled() && !ggml_cuda_batched_fork(cgraph)) {
+        ggml_cuda_fusion_reorder_mul_mat_vec_q((ggml_backend_cuda_context *) backend->context, cgraph);
+    }
+}
+
 static const ggml_backend_i ggml_backend_cuda_interface = {
     /* .get_name                = */ ggml_backend_cuda_get_name,
     /* .free                    = */ ggml_backend_cuda_free,
@@ -7314,7 +7342,7 @@ static const ggml_backend_i ggml_backend_cuda_interface = {
     /* .graph_compute           = */ ggml_backend_cuda_graph_compute,
     /* .event_record            = */ ggml_backend_cuda_event_record,
     /* .event_wait              = */ ggml_backend_cuda_event_wait,
-    /* .graph_optimize          = */ ggml_backend_cuda_graph_optimize,
+    /* .graph_optimize          = */ ggml_backend_cuda_graph_optimize_mmvq_groups,
 };
 
 static ggml_guid_t ggml_backend_cuda_guid() {
@@ -8684,6 +8712,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_mmvq_tune") == 0) {   // fork: (const ggml_tensor *) the one-token matvec block height for this weight, timed (mmvq.cu)
         return (void *) ggml_backend_cuda_mmvq_tune_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_group_matvecs_fork") == 0) {   // fork: void (ggml_backend_t, ggml_cgraph *) matvecs of one input side by side, for one launch (fusion.cu)
+        return (void *) ggml_backend_cuda_group_matvecs_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_fa_lists_fork") == 0) {   // fork: void (unsigned long long [2]) the cells and count of the 8-query sparse lists (fattn.cu)
         return (void *) ggml_backend_cuda_fa_lists_fork;

@@ -40,3 +40,6 @@ const void * ggml_cuda_convert_lookup(const ggml_backend_cuda_context & ctx, con
 
 // fork: the converted copy this matmul may read in place of its src1, or nullptr: it is no src of the node, the stream plan has to be told
 const ggml_tensor * ggml_cuda_convert_read_fork(const ggml_tensor * node);
+
+// move MUL_MATs on one src1 together for MMVQ groups, return whether groups exist (called from graph_optimize)
+bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph);
