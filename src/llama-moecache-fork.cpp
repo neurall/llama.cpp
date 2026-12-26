@@ -23,6 +23,7 @@
 bool llama_loader_noaccess_fork(const void * p);   // llama-model-loader.cpp
 void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-loader.cpp
 #include "llama-moecache-fork.h"
+#include "llama-matrix-split-fork.h"   // lend_cut
 #include "llama-nextlayer-pred-fork.h"   // pred_requant
 #include "llama-kvrot-fork.h"   // fork: the KV rotation rules (kv_cv_rot)
 #include "llama-cacheskip-fork.h"
@@ -7167,6 +7168,13 @@ static size_t alias_scratch(const moe_cache::alias_pool & ap, ggml_backend_sched
     return need;
 }
 
+// the same for a list of nodes on one card: a graph the matrix split cut keeps the value with its cut (src/llama-matrix-split-fork.cpp)
+size_t llama_moe_cache_nodes_scratch_fork(ggml_backend_dev_t dev, const ggml_tensor * const * nodes, int n) {
+    const auto fn = (size_t (*)(int, const ggml_tensor * const *, int)) llama_fork_proc_dev(dev, "ggml_backend_fork_nodes_scratch_fork");
+    const int  i  = fn ? cuda_dev_index(dev) : -1;
+    return i < 0 || n == 0 ? 0 : fn(i, nodes, n);
+}
+
 // A draft's graph (MTP head, DSpark, DFlash: no pool of its own) borrows the card's scratch region for its call, behind its graph's tensors in its area
 // [f, f + area) of the pool. The region is one a card and the target sets it to its own backend before each of its graphs (llama_moe_cache_alias_fork,
 // above); the draft runs while the target waits. Before: the draft took its scratch from CUDA's room beside the pool, and the Qwen4 own-head MTP
@@ -10110,7 +10118,12 @@ static ggml_backend_t sched_be_of(ggml_backend_sched_t sched, ggml_backend_dev_t
     }
     return nullptr;
 }
-bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
+static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::vector<lend_cut> * cut);
+bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) { return alias_lend(sched, n_tokens, nullptr); }
+// the same lend for a graph the scheduler does not run: the matrix split cut it over the cards itself (llama-matrix-split-fork.h). sched: the context's, whose backends are the
+// cards the graph runs on. It stages no experts
+bool llama_moe_cache_alias_cut_fork(ggml_backend_sched_t sched, int32_t n_tokens, const std::vector<lend_cut> & cut) { return alias_lend(sched, n_tokens, &cut); }
+static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::vector<lend_cut> * cut) {
     g_alias_err.clear();
     moe_cache * mc = g_cache;
     const uint64_t tensor_moves0 = g_tensor_moves.load();
@@ -10150,9 +10163,11 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
     for (auto & ap : mc->alias) {
         size_t peak = 0;
         ggml_backend_t ap_be = nullptr;   // this context's backend on the card: the only one the scratch region below serves
+        const auto part = cut ? std::find_if(cut->begin(), cut->end(), [&](const lend_cut & c) { return c.dev == ap.dev; }) : std::vector<lend_cut>::const_iterator();
+        const bool has  = cut && part != cut->end();
         for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
             ggml_backend_t be = ggml_backend_sched_get_backend(sched, i);
-            if (ggml_backend_get_device(be) == ap.dev) { peak = ggml_backend_sched_graph_peak(sched, be); ap_be = be; }
+            if (ggml_backend_get_device(be) == ap.dev) { peak = !cut ? ggml_backend_sched_graph_peak(sched, be) : has ? part->peak : 0; ap_be = be; }
         }
         // the backend's scratch goes into the lent blocks right after the graph's tensors. Its size is computed per card from the graph's own nodes
         // (alias_scratch); every graph then reports what it really asked for (fitting or not), and one that asked for more than it was lent is logged as an
@@ -10182,7 +10197,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             const bool say_plan = cls_new && ap.room_max > 0 && said_plan++ < 24;   // what the plan's kernel loads took of CUDA's room
             size_t f0 = 0, f1 = 0, tb = 0;
             if (say_plan) { ggml_backend_dev_memory(ap.dev, &f0, &tb); }
-            scratch = alias_scratch(ap, sched);   // computed per card from its own nodes, exactly (no slack on top)
+            scratch = !cut ? alias_scratch(ap, sched) : has ? part->scratch : 0;   // computed per card from its own nodes, exactly (no slack on top)
             ap.last_n   = n_tokens;
             ap.last_scr = scratch;
             if (say_plan) {
@@ -10193,9 +10208,9 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
         }
         // target park: every decode size gets the same scratch region (behind the largest decode graph, as large as the largest scratch). A CUDA graph captured with
         // another region is captured again (ggml_cuda_graph_check_scratch), so with a region per size every change of verify size cost a capture (~4.7 ms) and a
-        // node-by-node run (~7.5 ms) on W10, as a rebuilt graph does
+        // node-by-node run (~7.5 ms) on W10, as a rebuilt graph does. The matrix split keeps its cut graphs, and their recordings, the same way
         const char * bt = llama_moe_get_opt("bell-tok");
-        if (n_tokens <= std::max(GGML_BELL_MAX_TOK, bt ? std::min(atoi(bt), GGML_BELL_WIDE_TOK) : 0) && llama_moe_cache_tgt_park_fork()) {
+        if (n_tokens <= std::max(GGML_BELL_MAX_TOK, bt ? std::min(atoi(bt), GGML_BELL_WIDE_TOK) : 0) && (cut || llama_moe_cache_tgt_park_fork())) {
             ap.dec_peak_hold = std::max(ap.dec_peak_hold, peak);
             ap.dec_scr_hold  = std::max(ap.dec_scr_hold, scratch);
             peak    = ap.dec_peak_hold;
@@ -10216,7 +10231,7 @@ bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) {
             const int    n_cfg  = std::max(0, ggml_backend_sched_get_prefetch_experts_slots(sched));
             // no slots for a graph that stages nothing (--moe staging=0, or a call that streams into the cache's blocks): they were lent all the same, evicted cached
             // experts and counted in the pass's measured need, so the KV fit refused a 5056-token pass at 13720 cells (Qwen3.8 12k, 2026-11-12)
-            const bool   no_stg = pp_no_staging() || (n_tokens >= 64 && g_pp_cstream_call.load(std::memory_order_relaxed));
+            const bool   no_stg = cut || pp_no_staging() || (n_tokens >= 64 && g_pp_cstream_call.load(std::memory_order_relaxed));
             const int    fit    = no_stg ? 0 : ppx_stage_slots(slot_b, cap_b, stage_off, n_cfg, n_tokens >= 64 ? g_pp_k.load() : -1);   // the pass planner's choice: more slots evict more cached experts
             stage = slot_b * (size_t) fit;
             ap.slot_b  = slot_b;

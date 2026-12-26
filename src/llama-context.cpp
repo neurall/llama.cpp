@@ -2706,8 +2706,11 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
             n_tokens, cp.f16, cp.k8v8, cp.k8v4, cp.k8tq, cp.k4v4, cp.tq, cp.ram, list.c_str());
         return -1;
     }
+    // fork: the KV's halves come home before its rows change their format or their place, and the call that is running goes on with whole layers
+    const auto kv_home = [&] { if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); matrix_split_drop_kv_fork(ms, false); } };
     if (tier == KVX_RAM) {   // q4_0 in the pool first (if the list has it and the cache is above q4_0's bytes), then whole layers to host memory until the request fits
         synchronize();
+        kv_home();
         char why[384] = { 0 };
         if (kvx_ram_needs_q4(allowed, kv_tier)) {
             if (!llama_moe_cache_kv_retype_fork(sched.get(), KVX_K4V4, why, sizeof(why))) { say("%s", why); return -1; }
@@ -2722,6 +2725,7 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     if (tier == kv_tier) { return tier; }
     if (kv_tier == KVX_RAM) { return kv_tier; }   // layers in host memory stay there for now (moving them back: not written yet)
     synchronize();
+    kv_home();
     char why[256] = { 0 };
     if (!llama_moe_cache_kv_retype_fork(sched.get(), tier, why, sizeof(why))) {
         if (kvx_rank(tier) < kvx_rank(kv_tier)) {   // back down (a shorter request) while the cache still holds more than the lower tier fits: stay, nothing is lost
@@ -6773,7 +6777,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     const bool spec_on = [] { const char * o = llama_moe_get_opt("spec-on"); return o && atoi(o) > 0; }() &&
                          [] { const char * o = llama_moe_get_opt("draft-req"); return !o || atoi(o) > 0; }();
     const bool park_run = tgt_park_runs(park_started, spec_on, (int32_t) ubatch.n_tokens, (int32_t) n_outputs, llama_bell_run_tok_fork(this));
-    if (cparams.moe_cache && !cparams.ctx_other && cparams.moe_cache_started && !moe_alias_bufs.empty() && llama_moe_cache_tgt_park_fork() && park_run) {
+    if (cparams.moe_cache && !cparams.ctx_other && cparams.moe_cache_started && !moe_alias_bufs.empty() && llama_moe_cache_tgt_park_fork() && park_run && !matrix_split_on_fork(this)) {   // the parts keep their graphs by themselves
         static bool said = false;
         if (!park_started && !said) { said = true; LLAMA_LOG_WARN("%s: target park starts: a verify call of %d tokens (%d output rows); calls before it ran on the context's own scheduler\n", __func__, (int) ubatch.n_tokens, (int) n_outputs); }
         const int o   = n_outputs > 0;
@@ -6892,35 +6896,63 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const bool joint = joint_rule && (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR ||
                                       (cparams.ctx_other && cparams.ctx_other->get_model().split_mode() == LLAMA_SPLIT_MODE_TENSOR));
     // fork: a pass on the matrices' parts (llama-matrix-split-fork.h). The scheduler neither places nor runs it: the graph is cut over the cards, each card runs
-    // its part and the cards sum what they add up to; inputs and results lie in host memory. A graph of the same shape runs again without a new cut
+    // its part and the cards sum what they add up to; inputs and results lie in host memory. A graph of the same shape runs again without a new cut.
+    // With a pool its nodes lie where the pool lends to every graph, and the pool is asked before every pass, as for a graph of the scheduler
     if (matrix_split_on_fork(this)) {
-        const auto fold = fold_req_built.find(this);
+        bool llama_moe_cache_alias_cut_fork(ggml_backend_sched_t sched, int32_t n_tokens, const std::vector<lend_cut> & cut);   // llama-moecache-fork.cpp (no header edit)
+        const auto fold   = fold_req_built.find(this);
+        const bool pooled = cparams.moe_cache_started;   // where it lends no graph (--moe alias=0) it zeroes the KV rows behind the cells in use all the same
+        const auto lend   = [&] { return pooled && llama_moe_cache_alias_cut_fork(sched.get(), (int32_t) ubatch.n_tokens, matrix_split_need_fork(this, gf)); };   // true: the KV moved behind this graph
+        if (pooled) { uint32_t no = 0; for (uint32_t i = 0; i < ubatch.n_tokens; ++i) { no += ubatch.output[i] != 0; } llama_moe_cache_pass_outputs_fork(no); }
         if (!graph_reuse_disable && !ds_changed && !ctl_changed && lm_key == lm_key_built && fold != fold_req_built.end() && fold->second == fold_req &&
-                gf_res_prev_active == res && res->can_reuse(gparams) && matrix_split_cut_has_fork(this, gf)) {
+                gf_res_prev_active == res && res->can_reuse(gparams) && matrix_split_cut_has_fork(this, gf) && (!pooled || llama_moe_cache_graph_reusable_fork(gf, true)) && !lend()) {
             n_reused++;
         } else {
             gf_res_prev_active = nullptr;
-            res->reset();
-            ggml_backend_sched_reset(sched.get());   // building a graph may name a tensor's backend to the scheduler: it forgets the graph before
-            try {
-                gf = model.build_graph(gparams);
-            } catch (const std::exception & err) {
-                LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
-                gf = nullptr;
-            }
-            if (!gf) {
-                ret = GGML_STATUS_FAILED;
-                return nullptr;
-            }
-            if (!matrix_split_cut_fork(this, gf)) {
-                LLAMA_LOG_ERROR("%s: matrix split: the graph of %u tokens was not cut over the cards\n", __func__, ubatch.n_tokens);
-                ret = GGML_STATUS_ALLOC_FAILED;
-                return nullptr;
+            for (int attempt = 0; ; ++attempt) {
+                res->reset();
+                ggml_backend_sched_reset(sched.get());   // building a graph may name a tensor's backend to the scheduler: it forgets the graph before
+                try {
+                    gf = model.build_graph(gparams);
+                } catch (const std::exception & err) {
+                    LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
+                    gf = nullptr;
+                }
+                if (!gf) {
+                    ret = GGML_STATUS_FAILED;
+                    return nullptr;
+                }
+                std::vector<matrix_split_place> pool;
+                if (pooled) {
+                    moe_mirror_offsets();   // first: a graph's start that changes makes every record before it stale
+                    llama_moe_cache_graph_built_fork(gf, true);
+                    for (size_t i = 0; i < moe_alias_bufs.size(); ++i) {
+                        const auto & ab = moe_alias_bufs[i];
+                        pool.push_back({ ab.dev, ab.buf, moe_alias_off[i], ab.capacity - moe_alias_off[i] });
+                    }
+                }
+                if (!matrix_split_cut_fork(this, gf, pool)) {
+                    if (pooled && ubatch.n_tokens > 64) { llama_moe_cache_alias_refused_fork(ubatch.n_tokens); }   // decode runs the rest of the call in smaller passes
+                    LLAMA_LOG_ERROR("%s: matrix split: the graph of %u tokens was not cut over the cards\n", __func__, ubatch.n_tokens);
+                    ret = GGML_STATUS_ALLOC_FAILED;
+                    return nullptr;
+                }
+                if (!lend()) { break; }
+                if (attempt == 4) {
+                    LLAMA_LOG_ERROR("%s: matrix split: the KV moved behind each of %d graphs of %u tokens\n", __func__, attempt + 1, ubatch.n_tokens);
+                    ret = GGML_STATUS_FAILED;
+                    return nullptr;
+                }
             }
             gf_res_prev_active = res;
             lm_key_built = lm_key;
             fold_req_built[this] = fold_req;
             if (this == g_layer_inp_pass_fork.ctx) { lip_target_gen++; }   // a draft graph that holds this graph's tensors is built again
+        }
+        if (const char * why = pooled ? llama_moe_cache_alias_err_fork() : nullptr) {   // the graph and the KV do not fit the pool: this pass is refused
+            LLAMA_LOG_ERROR("%s: %s\n", __func__, why);
+            ret = GGML_STATUS_FAILED;
+            return nullptr;
         }
         res->set_inputs(&ubatch);   // after the cut: the inputs' host memory is the cut's
         const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
@@ -8126,6 +8158,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             f_rows_in = f_rows_move && h_nextn_front_fork();
         };
         g_moe_pool_ready_fork = place_draft;
+        if (split_by_pass_on() && !cparams.ctx_other) { MATRIX_SPLIT_CTX(ms); matrix_split_prepare_fork(ms); }   // fork: its memory beside the whole layers, before the pool takes what the cards have left
         llama_moe_cache_init_fork(model, cparams.moe_cache_slots, cparams.moe_cache_inserts, cparams.prefetch_experts_slots < 0 ? 3 : cparams.prefetch_experts_slots, cparams.moe_cache_window,
                 cparams.moe_predict, cparams.moe_predict_train);
         g_moe_pool_ready_fork = nullptr;
@@ -8457,6 +8490,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // each card's memory for a graph's parts is taken when the graph is cut. Refused: this call runs on whole layers, the weights with it
         if (!matrix_split_fork(ms, fresh)) { matrix_merge_fork(ms, true); }
     }
+    const bool parts = matrix_split_on_fork(this);   // nothing overlaps there: the call is one pass, or as few as the pool holds, and no plan of the pipeline cuts it
 
     llama_memory_context_ptr mctx;
 
@@ -8692,7 +8726,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // (Qwen3.6 12k: calls of 6912 tokens, one pass each, 2026-11-26). Under the pipeline every expert stays in its block (llama-pipe-fork.h), so a pass more uploads
     // nothing: the passes are the stock path's, its hill climb from 2048 in equal passes, never above the planner's pass (static Qwen3.6 12k: 4 x 1728 a call,
     // the pipeline fills (P + n - 1) / (n P) of the cards: 0.625 against 0.75 for the 2 halves the cache path ran).
-    const bool pipe_cache = cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024;
+    const bool pipe_cache = cparams.pipeline_parallel && cparams.moe_cache && n_tokens_all >= 1024 && !parts;
     const int pipe_stages = cparams.pipeline_parallel ? std::max(1, (int) layer_cards_fork(model).size()) : 1;   // fork: the cards the pipeline runs a call's passes over (ub_climb_step's estimate)
     const uint32_t pipe_cap = ctx_rec_get_fork(g_pipe_pass_cap, this, 0);
     if (cparams.pipeline_parallel && memory && n_tokens_all > 1) {   // a call past the cells the pipeline has room for: its passes run one after the other (g_pipe_cells)
@@ -8704,7 +8738,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     }
     if (cparams.ctx_other == nullptr) {
         llama_pipe_passes_look_fork(true);
-        g_pipe_mark = cparams.pipeline_parallel && !g_pipe_sync_call && !g_pipe_probe && n_tokens_all > 1 ? 1 : -1;
+        g_pipe_mark = cparams.pipeline_parallel && !g_pipe_sync_call && !g_pipe_probe && n_tokens_all > 1 && !parts ? 1 : -1;
     }
     // fork: the fewest-passes ceiling is what every card's pool can lend the last pass of the call (it ends at the most cells), the dense split's copies
     // included (pp_cap_to_pool counts mirror_b), not the pinned-mask budget alone: Qwen4 128k 12-05, ceiling 16384 gave 3 passes of 15296, the kv-tail refused
@@ -8731,8 +8765,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         n_ubatch_call = std::min<uint32_t>(n_ubatch_lim, KVZ_LEAST_PASS);
         LLAMA_LOG_WARN("%s: the pool caps fit no pass for %lld tokens; trying the least pass of %u tokens\n", __func__, (long long) n_tokens_all, n_ubatch_call);
     }
-    const bool pipe_plan = !g_pipe_probe && memory && cparams.ctx_other == nullptr && pipe_plan_set(model, cparams);
-    if (!pipe_plan && cparams.moe_cache && memory && cparams.ctx_other == nullptr && n_tokens_all >= 1024 && n_ubatch_split == 0) {   // fork: a dense pool's passes by time (ppx_pass_pick); 0: no pick, the size above stays
+    if (parts && pool_ceil > 0) { n_ubatch_call = std::min(pool_ceil, (uint32_t) n_tokens_all); }
+    const bool pipe_plan = !g_pipe_probe && memory && cparams.ctx_other == nullptr && !parts && pipe_plan_set(model, cparams);
+    if (!pipe_plan && !parts && cparams.moe_cache && memory && cparams.ctx_other == nullptr && n_tokens_all >= 1024 && n_ubatch_split == 0) {   // fork: a dense pool's passes by time (ppx_pass_pick); 0: no pick, the size above stays
         uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
         pass_att_set(model, kv_type_k);   // again: the KV may have changed its type in place since
         uint32_t fit = std::min(n_ubatch_lim, pool_ceil);
