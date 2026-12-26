@@ -12839,6 +12839,7 @@ void llama_moe_cache_ssd_log_fork(const char * when) { ssd_layer_log(when); }
 // decode stats (user 2026-12-03: the cache size and hit rates at decode start, per request into runs.db, run.py DECISION_COLS dec_*): a snapshot at the first decode
 // step after a prompt, the line at the request's end. The shares are of all expert asks of the decode steps: on the card, else in the RAM pool, else from the SSD
 GGML_FORK_API void ggml_rampool_ahead_nores_fork(bool on);
+GGML_FORK_API void ggml_rampool_ahead_wait_fork(bool on);   // --moe rp-ahead-wait=0
 GGML_FORK_API void ggml_rampool_ahead_qcap_fork(bool on);   // ggml-rampool-fork.cpp: --moe rp-ahead-q=1
 GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset);   // ggml-rampool-fork.cpp: where decode's pool blocks came from
 struct dec_snap { bool on = false; uint64_t blocks = 0, total = 0, h = 0, m = 0, steps = 0, rp_asked = 0, rp_hit = 0, rp_ssd = 0, ra = 0, ru = 0, cold_b = 0, wait_us = 0; int64_t up_b = 0, cpu_b = 0, t_us = 0, busy_us = 0, bell_b = 0, bell_ns = 0; uint64_t wup_b = 0; double gib = 0, rp_gib = 0; };
@@ -23008,6 +23009,8 @@ void llama_moe_cache_step_fork() {
     if (mc->rp_on) {
         const bool dec_ahead = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-dec-ahead"); if (!v || atoi(v) != 0) { return true; } ggml_rampool_dec_ahead_set_fork(false); return false; });
         GGML_UNUSED(dec_ahead);
+        const bool waits = llama_live_opt([]() -> bool { const char * v = moe_opt("rp-ahead-wait"); const bool w = !v || atoi(v) != 0; ggml_rampool_ahead_wait_fork(w); return w; });   // 0: a declined read ahead gets no block
+        GGML_UNUSED(waits);
         ggml_rampool_phase_fork(decode_graph);
     }   // the pool's reads ahead are capped during decode only
     g_dec_phase.store(decode_graph, std::memory_order_relaxed);   // and the links' background uploads (bg_link_ok)

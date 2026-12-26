@@ -204,6 +204,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-planmod-fork.cpp)   # the planner module: the attention type of a position (ppx_phase), the interface's lookups (src/llama-planmod-fork.h), no GPU
     llama_build_and_test(test-var-fork.cpp)       # every variable by its name: the text of numbers and lists, what a variable refuses (src/llama-var-fork.h), no GPU
     llama_build_and_test(test-rampool-walk-fork.cpp)   # the RAM pool under a layer-by-layer prompt: bytes read a walk (ggml_rampool_walk_fork), no GPU
+    llama_build_and_test(test-rampool-answer-fork.cpp) # the RAM pool in the answer: reads ahead take waiting blocks, a demand without the wait, no GPU
     llama_build_and_test(test-densecache-fork.cpp)   # the dense cache writer (src/llama-densecache-fork.h): converted tensors kept as a side GGUF
     llama_build_and_test(test-fit-retry-fork.cpp)   # fit's retry of a draft's memory measure against a dry target (common/fit-retry-fork.h), no GPU
     llama_build_and_test(test-draft-ubatch-fork.cpp)   # the draft context's ubatch, shared by the runtime and fit (common/draft-ubatch-fork.h), no GPU

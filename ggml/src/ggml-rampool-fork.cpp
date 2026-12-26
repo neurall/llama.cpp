@@ -364,6 +364,10 @@ void rp_take_stats(uint64_t * out8, bool reset) {
 static thread_local bool t_take_ahead = false;
 static std::atomic<bool> g_ahead_nores{false};   // set by the engine: decode only (ggml_rampool_ahead_nores_fork), a prompt's reads ahead keep the old rule
 static bool rp_ahead_nores() { return g_ahead_nores.load(std::memory_order_relaxed); }
+// --moe rp-ahead-wait=0 (A/B, decode only): a read ahead the admission declines gets no block, as an upload on probation. That rule (2026-12-05) was made for the uploads and took
+// the reads ahead of the next layer's predicted picks with it: the CPU reads those from the pool, so without a block nothing was read. Kimi K3.1 12k, 2026-12-26: 253336 of 297098
+// slices asked ahead were refused, 217 of a token's 401 ms waited for the drive. Now such a read takes the oldest probation block, never a resident's
+static std::atomic<bool> g_ahead_wait{true};
 static std::atomic<bool> g_ahead_qcap{false};   // --moe rp-ahead-q=1 (ggml_rampool_ahead_qcap_fork): decode's reads-ahead queue capped at 2 ledger windows
 // the block a missing slice of tensor nt takes during a walk (rp_walk_victim), -1: none. The slice stays the owner: the caller drops it. The lock is held.
 static int32_t rp_walk_pick(rp_pool * p, rp_class & c, const rp_tensor & nt) {
@@ -454,7 +458,8 @@ int32_t rp_take_block(rp_pool * p, rp_class & c, bool force, bool cpu, const rp_
             // moes in probation that didnt earn their ram hot place", "implement that way so ram is not churned"): its uses still count, the next admission check
             // can let it in. A CPU demand still takes a probation block (its kernel reads the pool). GGML_RAMPOOL_PROB_RAM=1: the old way, probation in RAM
             static const bool prob_ram = [] { const char * e = getenv("GGML_RAMPOOL_PROB_RAM"); return e && atoi(e) != 0; }();
-            if (!cpu && !force && !prob_ram) { return -1; }   // force: a VRAM victim swapping down (put_begin) or a CPU demand keeps its block (one tier, never dropped)
+            const bool ahead_wait = t_take_ahead && p->decode.load(std::memory_order_relaxed) && g_ahead_wait.load(std::memory_order_relaxed);
+            if (!cpu && !force && !prob_ram && !ahead_wait) { return -1; }   // force: a VRAM victim swapping down (put_begin) or a CPU demand keeps its block (one tier, never dropped)
             while (!c.prob.empty()) {
                 const uint32_t s = c.prob.front();
                 if (s >= c.owner.size() || c.owner[s].t < 0) { c.prob.pop_front(); continue; }   // gone since: a shrink, the sampled rule, a failed read
@@ -2396,6 +2401,7 @@ void ggml_read_shape_set_fork(size_t blk, size_t gap, int qd, size_t hole) { g_s
 void ggml_rampool_drive_gbs_fork(double gbs) { g_rp_drive_gbs.store(gbs, std::memory_order_relaxed); }
 
 GGML_FORK_API void ggml_rampool_take_stats_fork(uint64_t * out8, bool reset) { rp_take_stats(out8, reset); }   // declared where it is used, no header edit (outside the anonymous namespace: dllexport)
+GGML_FORK_API void ggml_rampool_ahead_wait_fork(bool on) { g_ahead_wait.store(on, std::memory_order_relaxed); }   // --moe rp-ahead-wait=0
 GGML_FORK_API void ggml_rampool_ahead_nores_fork(bool on) { g_ahead_nores.store(on, std::memory_order_relaxed); }
 // expert e of the tensor `key` is in RAM now (the overlap hot set's decode-start line, llama-moecache-fork.cpp)
 GGML_FORK_API bool ggml_rampool_has_fork(const void * key, int64_t e) {
