@@ -8,7 +8,7 @@
 // Nothing here calls that file: no device, backend, buffer type or table of it is used.
 #include "ggml-matrix-split-fork.h"
 
-#include "ggml-alloc.h"
+#include "ggml-alloc-fork.h"
 #include "ggml-cpp.h"
 #include "ggml-impl.h"
 
@@ -881,6 +881,9 @@ struct ggml_msplit {
     std::vector<std::map<const ggml_tensor *, ggml_tensor *>> of;         // per card: a tensor of gf, its tensor on the card
     std::vector<std::vector<ggml_tensor *>>                   leafs;      // per card: its tensors that no node of its graph makes
     std::vector<ggml_gallocr_ptr>                             ga;         // per card: the memory of its nodes
+    std::vector<ggml_cgraph *>                                full;       // per card: all its nodes
+    struct place_t { ggml_backend_buffer_t buf = nullptr; size_t off = 0, cap = 0; };
+    std::vector<place_t>                                      place;      // per card: where the caller wants them (no buffer: ga takes memory of its own)
     std::vector<std::vector<ggml_cgraph *>>                   piece;      // per card, per piece
     std::vector<int>                                          last;       // per sum: the node of gf whose parts are summed; a piece ends there
     std::vector<const ggml_tensor *>                          up;         // sent from the host to every card at each run
@@ -1096,6 +1099,8 @@ struct ggml_msplit * ggml_msplit_new(ggml_backend_t * cards, size_t n_cards, ggm
     m->leafs.resize(n_cards);
     m->piece.resize(n_cards);
     m->tmp.resize(n_cards);
+    m->full.resize(n_cards);
+    m->place.resize(n_cards);
     for (size_t j = 0; j < n_cards; j++) {
         m->ga.emplace_back(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[j])));
         m->tmp[j].resize(m->n_steps);
@@ -1131,6 +1136,29 @@ void ggml_msplit_free(struct ggml_msplit * m) {
         m->comm_free(m->comm_ctx);
     }
     delete m;
+}
+
+void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backend_buffer_t buf, size_t off, size_t cap) {
+    ggml_msplit::place_t & p = m->place[card];
+    if (p.buf != buf || p.off != off || p.cap != cap) {
+        p = {buf, off, cap};
+        ggml_gallocr_set_external_buffer(m->ga[card].get(), 0, buf, off, cap);
+    }
+}
+
+// the places msplit_sum copies the other cards' parts to, behind a card's nodes where the caller placed those
+static size_t msplit_tmp_at(const ggml_msplit & m, size_t j, size_t i_step) {
+    const size_t align = ggml_backend_get_alignment(m.cards[j]);
+    return GGML_PAD(ggml_gallocr_get_graph_peak(m.ga[j].get(), 0), align) + i_step * GGML_PAD(m.tmp_size, align);
+}
+
+size_t ggml_msplit_peak(const struct ggml_msplit * m, size_t card) {
+    return m->comm_ctx != nullptr || m->last.empty() ? ggml_gallocr_get_graph_peak(m->ga[card].get(), 0) : msplit_tmp_at(*m, card, m->n_steps);
+}
+
+struct ggml_tensor * const * ggml_msplit_nodes(const struct ggml_msplit * m, size_t card, int * n) {
+    *n = m->full[card] != nullptr ? m->full[card]->n_nodes : 0;
+    return *n > 0 ? m->full[card]->nodes : nullptr;
 }
 
 int ggml_msplit_n_pieces(const struct ggml_msplit * m) { return m->gf ? (int) m->last.size() + 1 : 0; }
@@ -1538,7 +1566,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         m.gctx.reset(ggml_init(ip));
     }
     for (size_t j = 0; j < m.n; j++) {
-        ggml_cgraph * full = ggml_new_graph_custom(m.gctx.get(), full_cap, false);
+        ggml_cgraph * full = m.full[j] = ggml_new_graph_custom(m.gctx.get(), full_cap, false);
         for (int i = 0; i < gf->n_nodes; i++) {
             if (nodes[j][i] != nullptr) {
                 full->nodes[full->n_nodes++] = nodes[j][i];
@@ -1547,7 +1575,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         for (ggml_tensor * t : m.leafs[j]) {
             full->leafs[full->n_leafs++] = t;
         }
-        if (!ggml_gallocr_alloc_graph(m.ga[j].get(), full)) {
+        if (!ggml_gallocr_alloc_graph(m.ga[j].get(), full) || (m.place[j].buf != nullptr && ggml_msplit_peak(&m, j) > m.place[j].cap)) {
             GGML_LOG_ERROR("%s: card %zu (%s) has no memory for its part of the graph\n", __func__, j, ggml_backend_name(m.cards[j]));
             return false;
         }
@@ -1632,6 +1660,11 @@ static enum ggml_status msplit_sum(ggml_msplit & m, const std::vector<ggml_tenso
         return ret;
     };
     const auto set_tmp_data = [&](ggml_tensor * tensor, const size_t j, const size_t i_buf) {
+        if (m.place[j].buf != nullptr) {
+            tensor->buffer = m.place[j].buf;
+            tensor->data   = (char *) ggml_backend_buffer_get_base(m.place[j].buf) + m.place[j].off + msplit_tmp_at(m, j, i_buf);
+            return;
+        }
         ggml_backend_buffer_ptr & buf_ptr = m.tmp[j][i_buf];
         if (!buf_ptr || ggml_backend_buffer_get_size(buf_ptr.get()) < m.tmp_size) {
             buf_ptr.reset(ggml_backend_alloc_buffer(m.cards[j], m.tmp_size));

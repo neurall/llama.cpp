@@ -7,7 +7,7 @@
 //
 // Where a tensor's values lie:
 //   weights, KV   in parts the caller made (`part`): the planner's rows of each card
-//   graph nodes   in each card's memory of this object, sized for the card's own rows
+//   graph nodes   in each card's memory of this object, sized for the card's own rows, or where the caller places them (ggml_msplit_place)
 //   inputs        in host memory of this object (the caller writes them there as it does for any graph), sent to every card at each run
 //   results       gathered into host memory of this object at the end of a run: read them like any host tensor
 #pragma once
@@ -36,6 +36,11 @@ GGML_API void                 ggml_msplit_free(struct ggml_msplit * m);
 // cuts gf for the cards and takes the memory. After it the graph's inputs can be written and ggml_msplit_run can be called, any number of times.
 // False: the cards did not give the memory; nothing of gf is changed that a run of it elsewhere would see
 GGML_API bool             ggml_msplit_cut(struct ggml_msplit * m, struct ggml_cgraph * gf);
+// where a card's nodes lie from the next cut on: in buf from off, at most cap bytes (the planner's pool). Null: memory of this object again
+GGML_API void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backend_buffer_t buf, size_t off, size_t cap);
+// of the graph cut last: the bytes a card's nodes and the sums take, from the place's start, and the nodes (what the card's kernels need beside them follows from those)
+GGML_API size_t                      ggml_msplit_peak (const struct ggml_msplit * m, size_t card);
+GGML_API struct ggml_tensor * const * ggml_msplit_nodes(const struct ggml_msplit * m, size_t card, int * n);
 // runs the graph cut last. It returns when every card has ended and the results (the nodes with the output flag) lie in host memory
 GGML_API enum ggml_status ggml_msplit_run(struct ggml_msplit * m);
 

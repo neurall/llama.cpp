@@ -300,6 +300,22 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
 
     ggml_msplit * m = ggml_msplit_new(cards.data(), cards.size(), host, leaf_cb, part_cb, &o);
     if (!ggml_msplit_cut(m, cut.gf)) { printf("  %s: the cut failed\n", of.c_str()); fails++; ggml_msplit_free(m); return; }
+    // the cards' nodes in a part of the caller's buffer (the pool): exactly the bytes the graph says it takes, one less is refused
+    std::vector<ggml_backend_buffer_ptr> pool;
+    std::vector<size_t> need;
+    const size_t off = 8192, behind = 4096;
+    for (size_t j = 0; gaps && j < o.n; j++) {
+        need.push_back(ggml_msplit_peak(m, j));
+        pool.emplace_back(ggml_backend_alloc_buffer(cards[j], off + need[j] + behind));
+        ggml_backend_buffer_clear(pool[j].get(), 0x5a);
+        ggml_msplit_place(m, j, pool[j].get(), off, need[j]);
+    }
+    if (gaps) {
+        ggml_msplit_place(m, 0, pool[0].get(), off, need[0] - 1);
+        if (ggml_msplit_cut(m, cut.gf)) { printf("  %s: a graph larger than its place was not refused\n", of.c_str()); fails++; }
+        ggml_msplit_place(m, 0, pool[0].get(), off, need[0]);
+        if (!ggml_msplit_cut(m, cut.gf)) { printf("  %s: the cut failed in a place of the size it asked for\n", of.c_str()); fails++; ggml_msplit_free(m); return; }
+    }
     const int n_sums = ggml_msplit_n_sums(m), want_sums = 2 * N_LAYER;
     if (n_sums != want_sums) { printf("  %s: %d sums, %d expected (one behind each attention and each feed-forward)\n", of.c_str(), n_sums, want_sums); fails++; }
 
@@ -333,6 +349,15 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
         }
     }
     ggml_msplit_free(m);
+    for (size_t j = 0; j < pool.size(); j++) {
+        std::vector<uint8_t> b(ggml_backend_buffer_get_size(pool[j].get()));
+        ggml_tensor t = {};
+        t.type = GGML_TYPE_I8; t.buffer = pool[j].get(); t.data = ggml_backend_buffer_get_base(t.buffer);
+        t.ne[0] = (int64_t) b.size(); t.ne[1] = t.ne[2] = t.ne[3] = 1; t.nb[0] = 1; t.nb[1] = t.nb[2] = t.nb[3] = b.size();
+        ggml_backend_tensor_get(&t, b.data(), 0, b.size());
+        const bool ok = std::all_of(b.begin(), b.begin() + off, [](uint8_t v) { return v == 0x5a; }) && std::all_of(b.begin() + off + need[j], b.end(), [](uint8_t v) { return v == 0x5a; });
+        if (!ok) { printf("  %s: card %zu wrote outside the place of its nodes\n", of.c_str(), j); fails++; }
+    }
     // the KV's rows lie where the parts say, and nothing was written between them (other layers' cells in the pool)
     bool kv_ok = true;
     for (const char * k : { "ck.1", "cv.1" }) {
