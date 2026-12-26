@@ -672,12 +672,13 @@ static void test_may_take_call() {
 }
 
 // The first shares are calculated, no factor in front of them: a fixed 0.75 held Qwen3.8 27B at 57:43 in every pass (2026-12-26).
-// the preheat's search: 1% noise on each card's time and a part of it that no tokens change; ends within five passes, request 1 on average within that noise of the best cut
+// the preheat's search: 1% noise on each card's time and a part of it that no tokens change; ends within five passes; request 1 loses less than a tenth of what the even
+// cut loses, and the pass after it, cut from request 1's own times, is within the two cards' noise of the best
 static void test_ratio_search() {
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> noise(0.99, 1.01);
     bool ok = true;
-    double loss = 0.0;
+    double loss = 0.0, even = 0.0;
     for (int it = 0; it < 300; ++it) {
         const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, a0 = rng() % 50000, a1 = rng() % 50000;
         dsb_ratio_search q;
@@ -693,8 +694,12 @@ static void test_ratio_search() {
         const double n0 = (a1 + c1 * 13696.0 - a0) / (c0 + c1);
         ok &= q.passes <= 5;
         loss += t(13696.0 * s[0]) / t(n0) - 1.0;
+        even += t(13696.0 * 0.5) / t(n0) - 1.0;
+        const double k = 13696.0 * s[0];
+        const auto   y = dsb_shares_after_pass({ (a0 / k + c0) * noise(rng), (a1 / (13696.0 - k) + c1) * noise(rng) }, {});
+        ok &= t(13696.0 * y[0]) <= t(n0) * 1.02;
     }
-    ok &= loss / 300.0 <= 0.01;
+    ok &= loss < 0.1 * even;
     dsb_ratio_search q;   // a cut that stands: two passes
     q.T = 1024; q.T_max = 16384;
     ok &= q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && !q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.passes == 2;
