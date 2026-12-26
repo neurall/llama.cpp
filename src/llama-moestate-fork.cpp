@@ -711,7 +711,8 @@ struct tokdbg_t {
     int32_t tp_tokens = 0, tp_repeat = 0;
     bool    tp_running = false;      // its decode calls are no part of a segment
     int64_t tp_seq = 0, tp_pos = -1; // finished token passes (the POST waits for its own); where the last one ran
-    int32_t tp_n = 0;
+    int32_t tp_n = 0, tp_asked = 0;  // the tokens a run had (a prompt may have fewer left, an answer has one), the tokens asked for
+    int64_t left = 0;                // the waiting call's prompt tokens still to run, 0: it is an answer's token
     std::vector<int64_t> tp_t0;      // each run's start (ggml_time_us: the event log's clock) and time
     std::vector<double>  tp_ms;
     std::string tp_err;
@@ -785,9 +786,10 @@ void llama_tokdbg_break_request_fork(int64_t at) {
 // Returns -1, or the position the server must take the prompt back to before it goes on (POST "rewind"; only a prompt can go back: the caller of an answer's
 // stop ignores it).
 // tokenpass: the server's function that runs the next `tokens` tokens through all layers `repeat` times at the place the slot stands and takes them out of the
-// context after each run (the same input for every run: only the options changed between two token passes differ). It fills each run's start and time and
-// returns the runs done; err: why it ran fewer, or what the context lost. The waiting thread calls it itself: it owns the context.
-int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void * ud, int32_t tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n), void * ud) {
+// context after each run (the same input for every run: only the options changed between two token passes differ). It fills each run's start and time, sets
+// `tokens` to what a run had and returns the runs done; err: why it ran fewer, or what the context lost. The waiting thread calls it itself: it owns the context.
+// left: the prompt tokens still to run from pos, 0 for an answer's token (GET /moe/debug "left": a client walks a prompt to its end with it).
+int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void * ud, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n), void * ud) {
     if (!tokdbg_on()) { return -1; }
     std::unique_lock<std::mutex> lk(g_tdb.mtx);
     if (!tdb_stops(g_tdb.at, pos)) { return -1; }
@@ -802,13 +804,14 @@ int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void * ud, int32_t 
         const auto it = g_tdb.all0.find(kv.first);
         if (const uint64_t d = kv.second - (it == g_tdb.all0.end() ? 0 : it->second)) { g_tdb.seg_live[kv.first] = d; }
     }
-    g_tdb.at = -1; g_tdb.paused = true; g_tdb.pos = pos; g_tdb.stops++;
+    g_tdb.at = -1; g_tdb.paused = true; g_tdb.pos = pos; g_tdb.left = left; g_tdb.stops++;
     const tdb_seg & s = g_tdb.seg;
     LLAMA_LOG_WARN("TOKDBG stop %lld at position %lld: since the last stop positions %lld..%lld, %lld tokens in %lld calls, %.3f ms a token (median call %.3f ms; %.3f ms until the result, %.3f ms on the host)\n",
                    (long long) g_tdb.stops, (long long) pos, (long long) s.pos0, (long long) s.pos1, (long long) s.tokens, (long long) s.calls, s.ms_tok, s.med_ms_call, s.in_ms_tok, s.host_ms_tok);
     while (g_tdb.paused) {
         if (g_tdb.tp_tokens > 0) {
-            const int32_t n = g_tdb.tp_tokens, r = std::min<int32_t>(std::max<int32_t>(1, g_tdb.tp_repeat), 1024);
+            const int32_t asked = g_tdb.tp_tokens, r = std::min<int32_t>(std::max<int32_t>(1, g_tdb.tp_repeat), 1024);
+            int32_t n = asked;
             g_tdb.tp_tokens = 0;
             g_tdb.tp_running = true;
             std::map<std::string, uint64_t> r0;
@@ -818,13 +821,13 @@ int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void * ud, int32_t 
             char err[256] = "";
             lk.unlock();
             int done = 0;
-            if (tokenpass) { done = tokenpass(ud, n, r, t0.data(), ms.data(), err, sizeof(err)); } else { snprintf(err, sizeof(err), "no token pass at this stop"); }
+            if (tokenpass) { done = tokenpass(ud, &n, r, t0.data(), ms.data(), err, sizeof(err)); } else { snprintf(err, sizeof(err), "no token pass at this stop"); }
             lk.lock();
             done = std::max(0, std::min(done, r));
             t0.resize((size_t) done); ms.resize((size_t) done);
             g_tdb.tp_reads.clear();
             for (const auto & kv : g_tdb.set) { g_tdb.tp_reads[kv.first] = tokdbg_reads(kv.first) - r0[kv.first]; }
-            g_tdb.tp_running = false; g_tdb.tp_pos = pos; g_tdb.tp_n = n; g_tdb.tp_t0 = t0; g_tdb.tp_ms = ms; g_tdb.tp_err = err; g_tdb.tp_seq++;
+            g_tdb.tp_running = false; g_tdb.tp_pos = pos; g_tdb.tp_n = n; g_tdb.tp_asked = asked; g_tdb.tp_t0 = t0; g_tdb.tp_ms = ms; g_tdb.tp_err = err; g_tdb.tp_seq++;
             std::string l;
             for (double v : ms) { char b[32]; snprintf(b, sizeof(b), " %.2f", v); l += b; }
             LLAMA_LOG_WARN("TOKDBG tokenpass %lld at position %lld: %d tokens, %d runs, ms:%s%s%s\n", (long long) g_tdb.tp_seq, (long long) pos, n, done, l.c_str(), *err ? "; " : "", err);
@@ -936,7 +939,7 @@ char * llama_tokdbg_state_fork(int n_calls) {
     {
         std::lock_guard<std::mutex> lk(g_tdb.mtx);
         const tdb_seg & s = g_tdb.seg;
-        o << "{\"on\":true,\"paused\":" << (g_tdb.paused ? "true" : "false") << ",\"pos\":" << g_tdb.pos << ",\"break_at\":" << g_tdb.at << ",\"break_request\":" << g_tdb.at_request << ",\"stops\":" << g_tdb.stops
+        o << "{\"on\":true,\"paused\":" << (g_tdb.paused ? "true" : "false") << ",\"pos\":" << g_tdb.pos << ",\"left\":" << (g_tdb.paused ? g_tdb.left : 0) << ",\"break_at\":" << g_tdb.at << ",\"break_request\":" << g_tdb.at_request << ",\"stops\":" << g_tdb.stops
           << ",\"calls_running\":" << g_tdb.calls.size() << ",\"now_us\":" << ggml_time_us()
           << ",\"seg\":{\"pos0\":" << s.pos0 << ",\"pos1\":" << s.pos1 << ",\"tokens\":" << s.tokens << ",\"calls\":" << s.calls << ",\"t0_us\":" << s.t0_us << ",\"t1_us\":" << s.t1_us
           << ",\"ms\":" << s.ms << ",\"ms_tok\":" << s.ms_tok << ",\"med_ms_call\":" << s.med_ms_call << ",\"in_ms_tok\":" << s.in_ms_tok << ",\"host_ms_tok\":" << s.host_ms_tok << "},\"calls\":[";
@@ -954,7 +957,7 @@ char * llama_tokdbg_state_fork(int n_calls) {
         o << "},\"live\":{";
         first = true;
         for (const auto & kv : g_tdb.seg_live) { o << (first ? "" : ",") << tokdbg_quote(kv.first) << ":" << kv.second; first = false; }
-        o << "},\"tokenpass\":{\"seq\":" << g_tdb.tp_seq << ",\"pos\":" << g_tdb.tp_pos << ",\"tokens\":" << g_tdb.tp_n << ",\"ms\":[";
+        o << "},\"tokenpass\":{\"seq\":" << g_tdb.tp_seq << ",\"pos\":" << g_tdb.tp_pos << ",\"tokens\":" << g_tdb.tp_n << ",\"asked\":" << g_tdb.tp_asked << ",\"ms\":[";
         for (size_t i = 0; i < g_tdb.tp_ms.size(); ++i) { o << (i ? "," : "") << g_tdb.tp_ms[i]; }
         o << "],\"t0_us\":[";
         for (size_t i = 0; i < g_tdb.tp_t0.size(); ++i) { o << (i ? "," : "") << g_tdb.tp_t0[i]; }

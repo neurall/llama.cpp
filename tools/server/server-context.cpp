@@ -5013,12 +5013,13 @@ private:
             }
 
             {   // fork: the token debugger (POST /moe/debug): an answer waits here on a breakpoint, before its next token's call is put together
-                int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void *, int32_t, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
+                int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void *, int32_t *, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
                 // an answer cannot go back (its sampler has moved on): a rewind is not taken here. A token pass runs the answer's next token (POST "tokenpass")
                 struct tp_ud { server_context_impl * self; server_slot * slot; } ud = { this, &slot };
-                llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), [](void * u, int32_t, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
+                llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), 0, [](void * u, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
                     const tp_ud & d = *(const tp_ud *) u;
                     bool lost = false;
+                    *tokens = 1;
                     return d.self->tokdbg_tokenpass(*d.slot, { d.slot->sampled }, true, repeat, t0_us, ms, err, err_n, lost);
                 }, &ud);
             }
@@ -5828,20 +5829,21 @@ private:
                     {   // fork: the token debugger (POST /moe/debug): a prompt waits here on a breakpoint, before its next call is put together; that call then ends
                         // on the next breakpoint (set during the wait), so the call after it starts there. Without the cut a prompt call of thousands of tokens
                         // would run through the breakpoint
-                        int64_t llama_tokdbg_stop_fork(int64_t pos, int (*tokenpass)(void *, int32_t, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
+                        int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void *, int32_t *, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
                         int64_t llama_tokdbg_cap_fork(int64_t pos);
                         // POST "tokenpass": the prompt's next tokens run through all layers and leave the context again (text tokens only, at most one batch)
                         struct tp_ud { server_context_impl * self; server_slot * slot; } ud = { this, &slot };
-                        const auto tokenpass = [](void * u, int32_t tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
+                        const auto tokenpass = [](void * u, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
                             const tp_ud & d = *(const tp_ud *) u;
                             server_slot & sl = *d.slot;
                             std::vector<llama_token> tk;
-                            for (int i = sl.prompt.n_tokens(); i < sl.task->n_tokens() && (int32_t) tk.size() < std::min<int32_t>(tokens, llama_n_batch(d.self->ctx_tgt)); ++i) {
+                            for (int i = sl.prompt.n_tokens(); i < sl.task->n_tokens() && (int32_t) tk.size() < std::min<int32_t>(*tokens, llama_n_batch(d.self->ctx_tgt)); ++i) {
                                 const llama_token t = sl.task->tokens[i];
                                 if (t == LLAMA_TOKEN_NULL) { break; }
                                 tk.push_back(t);
                             }
                             bool lost = false;
+                            *tokens = (int32_t) tk.size();
                             const int done = d.self->tokdbg_tokenpass(sl, tk, false, repeat, t0_us, ms, err, err_n, lost);
                             if (lost) {   // its cells did not leave: the prompt starts again, as after a rewind to 0
                                 llama_memory_seq_rm(llama_get_memory(d.self->ctx_tgt), sl.id, -1, -1);
@@ -5852,7 +5854,7 @@ private:
                         // POST "rewind": the prompt goes back to an earlier position and its tokens run again (other options, other call lengths: a sweep at one
                         // position with the same context before it). The cells from there leave the KV; a context that cannot drop a tail (recurrent state)
                         // starts again at 0. shortcut: text prompts only (a position is a token index), the request's times count every run
-                        for (int64_t rw; (rw = llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), tokenpass, &ud)) >= 0; ) {
+                        for (int64_t rw; (rw = llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), (int64_t) slot.task->n_tokens() - slot.prompt.n_tokens(), tokenpass, &ud)) >= 0; ) {
                             if (rw == 0 || !llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot.id, (llama_pos) rw, -1)) {
                                 llama_memory_seq_rm(llama_get_memory(ctx_tgt), slot.id, -1, -1);
                                 rw = 0;
