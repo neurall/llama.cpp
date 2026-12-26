@@ -309,15 +309,18 @@ static inline std::vector<double> dsb_expert_target(const std::vector<double> & 
     return out;
 }
 
-// The experts' shares of the pass after a measured one: f the shares it ran with, m and up each card's ms on its experts and waiting for their uploads. Empty: a card without experts or time
+// The experts' shares of the pass after a measured one: f the shares it ran with, m and up each card's ms on its experts and waiting for their uploads. From the cards' own compute alone: a
+// wait for uploads is no cost an expert, it falls whole on the card with the larger share, and a rule that counted it threw the share from card to card (GLM 5.3, 1024 tokens: 59, 22, 76%).
+// Empty, the plan's shares stay (they hold the links' speeds): the uploads cost more than the compute, or a card without experts or time
 static inline std::vector<double> dsb_expert_shares_after_pass(const std::vector<double> & f, const std::vector<double> & m, const std::vector<double> & up) {
     if (f.empty() || m.size() != f.size() || up.size() != f.size()) { return {}; }
-    std::vector<double> t(m);
+    double waits = 0.0, work = 0.0;
     for (size_t i = 0; i < f.size(); ++i) {
         if (!(f[i] > 0.0) || !(m[i] > 0.0)) { return {}; }
-        t[i] += up[i];
+        waits += up[i]; work += m[i];
     }
-    return dsb_expert_target(f, t);
+    if (waits > work) { return {}; }
+    return dsb_expert_target(f, m);
 }
 
 // The planner's model of a split pass over N cards (the dense split alone: x computes the experts of every layer for all tokens). Per layer, the cards'

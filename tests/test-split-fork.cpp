@@ -710,8 +710,9 @@ static void test_expert_shares_after_pass() {
     const std::vector<double> f = { 0.48, 0.52 }, m = { 1245.0, 1567.0 };
     const auto t = dsb_expert_shares_after_pass(f, m, { 0.0, 0.0 });
     bool ok = t.size() == 2 && std::fabs(t[0] + t[1] - 1.0) < 1e-9 && std::fabs(t[0] * m[0] / f[0] - t[1] * m[1] / f[1]) < 1e-6 && t[0] > f[0];
-    const auto u = dsb_expert_shares_after_pass(f, m, { 322.0, 0.0 });   // a card that waits for its uploads as long keeps its share
-    ok &= u.size() == 2 && u[0] < t[0] && std::fabs(u[0] - f[0]) < 0.001;
+    ok &= dsb_expert_shares_after_pass(f, m, { 322.0, 0.0 }) == t;   // a wait for uploads does not move them
+    // GLM 5.3, 1024 tokens a pass (2026-12-26): the uploads cost more than the compute, the plan's shares stay
+    ok &= dsb_expert_shares_after_pass({ 0.59, 0.41 }, { 353.0, 232.0 }, { 794.0, 1.0 }).empty() && dsb_expert_shares_after_pass({ 0.22, 0.78 }, { 148.0, 387.0 }, { 52.0, 1834.0 }).empty();
     ok &= dsb_expert_shares_after_pass({ 0.0, 1.0 }, m, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, { 0.0, 5.0 }, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, m, {}).empty();
     report("the experts' shares after a pass end them together", ok);
 }
