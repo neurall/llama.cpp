@@ -4702,6 +4702,12 @@ private:
                 SRV_TRC("%s", "all slots are idle\n");
 
                 spec_unload_fork();
+                // a model that saves its state before a prompt's end runs that prompt on whole layers, always: they go back now, not inside the next prompt's time.
+                // shortcut: a model without such saves may answer a short next turn where the parts lie, so its weights stay; price it once the planner knows the turn
+                if (ctx_tgt && params_base.n_ctx_checkpoints > 0 && (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL || ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS || n_swa > 0)) {
+                    LLAMA_API void llama_split_home_fork(llama_context * ctx);   // src/llama-context.cpp (no header edit)
+                    llama_split_home_fork(ctx_tgt);
+                }
                 if (ctx_dft) {
                     void llama_draft_idle_fork(llama_context * tgt);   // src/llama-context.cpp
                     llama_draft_idle_fork(ctx_tgt);

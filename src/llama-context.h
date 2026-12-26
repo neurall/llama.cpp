@@ -99,6 +99,7 @@ struct llama_context {
     bool fork_resident         = false;
 
     void synchronize();
+    void split_home_fork();   // fork: the KV and the weights back on whole layers (matrix split)
 
     const llama_model   & get_model()   const;
     const llama_cparams & get_cparams() const;

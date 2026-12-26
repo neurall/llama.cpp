@@ -5993,6 +5993,13 @@ LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t
     const uint32_t cap = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0);
     return llama_pipe_last_call(n, end, 256, llama_moe_cache_dense_pass_pick_fork(n, end > n ? end - n : 0, cap > 0 ? std::min(llama_n_ubatch(ctx), cap) : llama_n_ubatch(ctx), false, nullptr));
 }
+// between two requests: the KV and the weights go back to whole layers, where the next prompt runs, so that prompt does not wait for them (6.7 GiB of weights, 0.43 s of a
+// 13746-token prompt's 6.0 s; Qwen3.8 27B, 2026-12-26). Nothing on the parts: nothing to do. --moe split-home=0: the next prompt moves them, as before
+void llama_context::split_home_fork() { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
+LLAMA_API void llama_split_home_fork(llama_context * ctx) {
+    const char * e = llama_moe_get_opt("split-home");
+    if (ctx && !(e && atoi(e) == 0)) { ctx->split_home_fork(); }
+}
 LLAMA_API void llama_draft_lend_fork(llama_context * tgt, int32_t n_left, int32_t n_total, int32_t n_ubatch) {
     if (!tgt || g_pool_front_owner != tgt || n_left <= 1) { return; }
     if (!g_draft_lend_ok) {   // this draft runs during the prompt: the copies made at the start serve nothing
