@@ -311,6 +311,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-hooks-fork.cpp)   # every scheduler hook call behind its NULL test (bug-log 52: mode=stock null call), source lint, no GPU
     llama_build_and_test(test-scratch-lint-fork.cpp)   # every CUDA source taking pool memory has a scratch mirror the lend calls (bug-log 53), source lint, no GPU
     llama_build_and_test(test-cuda-device-fork.cpp)   # every CUDA backend entry point makes its card current before its stream (bug-log 54), source lint, no GPU
+    llama_build_and_test(test-launch-queue-fork.cpp)  # the driver holds the launches of a long graph: the launching thread never waits for the card (CUDA cards only)
     llama_build_and_test(test-backend-dry-fork.cpp)   # the preheat's dry switch: a CPU backend computes nothing while it is on
     # a fused gate/up/GLU MMQ gives gate and up no memory of their own (views of the GLU, ggml-cuda/fusion.cu); needs a CUDA card, skipped without one
     llama_build_and_test(test-fuse-alias-cuda-fork.cpp)
