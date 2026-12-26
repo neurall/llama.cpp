@@ -131,26 +131,35 @@ static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t a
 }
 
 // How many of a dense model's layers each card of the pipeline holds, in the cards' order: a prompt's passes follow each other at the pace of the slowest card, so the layers go
-// where the largest (layers / rate) is least. The split by free memory counts the output matrix as a layer; a prompt computes it for one token (Gemma 4 31B, two equal cards: 31
-// and 29 layers, 345 and 314 ms a pass, 11 % of the second card's time waiting; 2026-12-25). need: each layer's bytes with its KV at the whole context, out_b: the output's on the
-// last card. Empty: a card could not hold its part, the split by memory stays. rate: 0 or empty where nothing is measured = equal cards
+// where the largest (layers / rate) is least. The split by free memory counts the output matrix as a layer and every card as equally fast (Gemma 4 31B, two equal cards: 31 and 29
+// layers, 345 and 314 ms a pass, 11 % of the second card's time waiting, 2026-12-25; Qwen3.8 27B with the second card at 100 W: 33 and 31 layers, the first card waited 6.9 s of
+// 11.9; 47 and 18: 1787 i/s and 34.3 o/s against 1081 and 29.7, 2026-12-26). need: each layer's bytes with its KV, out_b: the output's on the last card. A card that cannot hold as
+// many takes what fits, the others the rest. Empty: the cards do not hold the model together, the split by memory stays. rate: 0 or empty where nothing is measured = equal cards
 static inline std::vector<int> llama_pipe_layers(const std::vector<double> & need, double out_b, const std::vector<double> & free_b, std::vector<double> rate) {
     const size_t n = free_b.size();
     if (n < 2 || need.size() < n) { return {}; }
     if (rate.size() != n || std::any_of(rate.begin(), rate.end(), [](double r) { return !(r > 0.0); })) { rate.assign(n, 1.0); }
-    std::vector<int> k(n, 0);
-    for (size_t l = 0; l < need.size(); ++l) {
-        size_t to = 0;
-        for (size_t i = 1; i < n; ++i) { if ((k[i] + 1) / rate[i] < (k[to] + 1) / rate[to]) { to = i; } }
-        ++k[to];
+    std::vector<int> most(n, (int) need.size());   // the most layers a card takes: lowered where its layers did not fit
+    while (true) {
+        std::vector<int> k(n, 0);
+        for (size_t l = 0; l < need.size(); ++l) {
+            size_t to = n;
+            for (size_t i = 0; i < n; ++i) { if (k[i] < most[i] && (to == n || (k[i] + 1) / rate[i] < (k[to] + 1) / rate[to])) { to = i; } }
+            if (to == n) { return {}; }
+            ++k[to];
+        }
+        bool fits = true;
+        size_t il = 0;
+        for (size_t i = 0; i < n; ++i) {
+            double b = i + 1 == n ? out_b : 0.0;
+            for (int j = 0; j < k[i]; ++j) { b += need[il++]; }
+            if (b > free_b[i]) {
+                if (k[i] == 0) { return {}; }   // not even the output alone
+                most[i] = k[i] - 1; fits = false;
+            }
+        }
+        if (fits) { return k; }
     }
-    size_t il = 0;
-    for (size_t i = 0; i < n; ++i) {
-        double b = i + 1 == n ? out_b : 0.0;
-        for (int j = 0; j < k[i]; ++j) { b += need[il++]; }
-        if (b > free_b[i]) { return {}; }
-    }
-    return k;
 }
 
 // The times of the passes of one call that overlap over the cards, from the stamps of each card's part of a pass (ggml_backend_sched_pipe_passes_fork): t0 where it starts, behind the

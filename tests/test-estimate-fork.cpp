@@ -616,8 +616,13 @@ int main() {
             cut_in three;   // three cards, the third at half the others' rate, the cut measured with its smaller part
             three.n_layer = 60; three.toks = { 1, 512 }; three.card = { { 400, 6000 }, { 400, 6000 }, { 800, 12000 } }; three.cut = { 400 * 0.4 + 60, 6000 * 0.4 + 1400 };
             const halves_est t3 = cut_pick(three, 6000, 600);
-            check("cut: three unequal cards, layers a third each: 6000 / 600 costs 20 x (11.7 passes of the slowest + the other two) and 600 x 20 x the three",
-                  fabs(t3.layers_ms - (20.0 * (6000.0 / 512 * 12000 + 12000) + 600.0 * 20 * 1600) / 1e3) < 1e-6 && t3.halve);
+            check("cut: three unequal cards, layers by their speeds (24, 24, 12): 6000 / 600 costs 11.7 + 2 passes of 144 ms and 600 tokens of 28.8 ms (20 layers each: 32 ms)",
+                  fabs(t3.layers_ms - ((6000.0 / 512 + 2) * 144.0 + 600.0 * 28.8)) < 1e-6 && t3.halve);
+            // Qwen3.8 27B with the second card at 100 W (row 56980, 2026-12-26: 47 and 18 layers, 13746 prompt tokens in 7.7 s, 34.3 o/s; 33 and 31 layers: 12.7 s, 29.7 o/s)
+            const cut_in nq = { 64, { 1, 384 }, { { 337, 4270 }, { 730, 11760 } }, { 420, 9999.0 } };
+            const halves_est ne = cut_pick(nq, 13746, 1024), nb = cut_pick(nq, 13746, 1024, 300.0);
+            check("cut: a card 2.75 times slower: whole layers by speed within 7 % of the measured 37.6 s; the answer's cut beside equal layers pays the slower prompt",
+                  fabs(ne.layers_ms / 37600 - 1) < 0.07 && nb.halves_ms > 1024 * 64 * 0.42 + 12000 && nb.halves_ms < 1024 * 64 * 0.42 + 14500);
             // the prompt on whole layers, the answer cut (Gemma 4 31B, rows 56789-56807, 2026-12-25: 30.1 s, KV moves 0.3 s): never slower than whole layers by more than the moves
             const cut_in gc = { 60, { 1, 512 }, { { 489.5, 494800 / 1000.0 * 15.0 }, { 489.5, 494800 / 1000.0 * 15.0 } }, { 1e6 / 48.8 / 60, 9999.0 } };
             const halves_est gl = cut_pick(gc, 15795, 1024, 300.0), gz = cut_pick(gc, 100000, 1, 300.0);
@@ -771,7 +776,14 @@ int main() {
                 const auto two = llama_pipe_layers(l, 1.1e9, { 23e9, 23e9 }, {}), fast = llama_pipe_layers(l, 1.1e9, { 23e9, 23e9 }, { 1.0, 2.0 }), three = llama_pipe_layers(l, 1.1e9, { 23e9, 23e9, 23e9 }, { 0.0, 1.0, 1.0 });
                 check("pipeline: two equal cards take 30 and 30 layers, the output no layer (by memory: 31 and 29)", two == std::vector<int>({ 30, 30 }));
                 check("pipeline: a card twice as fast takes twice the layers; three cards, one not measured: equal", fast == std::vector<int>({ 20, 40 }) && three == std::vector<int>({ 20, 20, 20 }));
-                check("pipeline: a card that cannot hold its layers with their KV and the output: the split by memory stays", llama_pipe_layers(l, 1.1e9, { 23e9, 8e9 }, {}).empty() && llama_pipe_layers(l, 1.1e9, { 23e9, 9.5e9 }, {}).empty());
+                check("pipeline: a card that cannot hold its layers with their KV and the output takes what fits, the other the rest", llama_pipe_layers(l, 1.1e9, { 23e9, 8.0e9 }, {}) == std::vector<int>({ 37, 23 })
+                        && llama_pipe_layers(l, 1.1e9, { 9.0e9, 23e9 }, { 3.0, 1.0 }) == std::vector<int>({ 30, 30 }));
+                check("pipeline: cards that do not hold the model together: the split by memory stays", llama_pipe_layers(l, 1.1e9, { 9e9, 9e9 }, {}).empty() && llama_pipe_layers(l, 1.1e9, { 23e9, 0.5e9, 1e9 }, {}).empty());
+                check("pipeline: a third card with room for one layer takes one", llama_pipe_layers(l, 1.1e9, { 23e9, 0.5e9, 9e9 }, {}) == std::vector<int>({ 33, 1, 26 }));
+                {   // Qwen3.8 27B, 64 layers of 0.24 GB, one card at 100 W: 2.76 times slower (2026-12-26)
+                    const std::vector<double> q(64, 0.24e9);
+                    check("pipeline: a card 2.76 times slower takes 17 of 64 layers", llama_pipe_layers(q, 0.5e9, { 23e9, 23e9 }, { 2.76, 1.0 }) == std::vector<int>({ 47, 17 }));
+                }
             }
             {   // the prompt's end behind the checkpoint's cut: Gemma 4 31B, 15791 tokens before the 4-token tail, the start's probe of row 56824; the largest pass that fits was 2675
                 const std::vector<int> t2 = { 512, 2048 };

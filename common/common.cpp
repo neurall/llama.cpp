@@ -3082,6 +3082,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     // where the growth stops: the context the cards hold with these parts (the server's cap, as -ccap); a context given by hand does not grow
     const uint32_t most = std::max(ctx, cut_room_ctx_parts(rm, sh, trained));
     if (grow && before.n_ctx <= 0) { params.ctx_cap = params.ctx_cap > 0 ? std::min(params.ctx_cap, most) : most; }
+    if (params.ctx_cap > 0) { llama_moe_set_opt("place-cells", std::to_string(params.ctx_cap).c_str()); }   // the KV the layers' placement keeps room for (llama-model.cpp)
     params.fit_params = false;   // nothing left to fit: the cards hold it all, each its part
     // --moe split-by-pass=1: a prompt goes through whole layers, card after card and several passes at once, the answer runs on every matrix's parts (llama-matrix-split-fork.h):
     // the layers lie whole on their cards and the parts beside them.
@@ -3103,6 +3104,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         return;
     }
     params.n_moe_cache_slots = 0;
+    if (params.ctx_cap > 0) { llama_moe_set_opt("place-cells", std::to_string(params.ctx_cap).c_str()); }   // -ccap: no request is longer (llama-model.cpp places the layers)
 
     const bool user_placement = params.n_gpu_layers != -1 ||
         (!params.tensor_buft_overrides.empty() && params.tensor_buft_overrides[0].pattern != nullptr);

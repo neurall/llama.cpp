@@ -108,30 +108,33 @@ static inline uint32_t dense_pool_ubatch(uint32_t n_ctx, bool prefer_in, bool pr
 struct halves_in  { int n_layer = 0; std::vector<int> toks; std::vector<double> a, b, half; };
 struct halves_est { bool halve = false; int pass = 0; double layers_ms = 0, halves_ms = 0; };   // pass: the halves' best pass length
 // The same for any number of cards and any parts (user 2026-12-25: "nowhere in design assume 2 equal 3090", "dont asume 2 gpus either"): card[j][i] us of a layer
-// whole on card j at toks[i], cut[i] with every matrix cut over the cards by the shares the probe ran with. Layers: every card holds the same count of them
-// shortcut: equal layer counts, by each card's speed and memory when a rig with unequal cards runs whole layers
+// whole on card j at toks[i], cut[i] with every matrix cut over the cards by the shares the probe ran with. Layers: as many a card as its speed asks for, as the
+// load places them (src/llama-pipe-fork.h, llama_pipe_layers), so every card takes as long for a pass. shortcut: without the limit of a card's memory
 struct cut_in { int n_layer = 0; std::vector<int> toks; std::vector<std::vector<double>> card; std::vector<double> cut; };
 // move_ms >= 0: the prompt on whole layers, only the answer on the cut, and move_ms for the KV's way to the parts and back (src/llama-matrix-split-fork.h); < 0: both on the cut
+// shortcut: beside the cut's parts the whole layers count as equal over the cards, whose memory seldom leaves the faster one more of them
 static inline halves_est cut_pick(const cut_in & in, double n_p, double n_g, double move_ms = -1.0) {
     halves_est r;
     const size_t n = in.toks.size(), N = in.card.size();
     if (n < 2 || N < 2 || in.toks[0] != 1 || in.cut.size() != n) { return r; }
-    double layers_p = 0, halves_p = 0, one_g = 0;
-    for (size_t i = 0; i < n; ++i) {
-        double top = 0, sum = 0;
-        for (const auto & c : in.card) {
-            if (c.size() != n || !(c[i] > 0)) { return halves_est(); }
-            top = std::max(top, c[i]); sum += c[i];
+    double layers_p = 0, equal_p = 0, halves_p = 0, one_g = 0;
+    for (const auto & c : in.card) { if (c.size() != n || std::any_of(c.begin(), c.end(), [](double v) { return !(v > 0); })) { return r; } }
+    if (std::any_of(in.cut.begin(), in.cut.end(), [](double v) { return !(v > 0); })) { return r; }
+    for (size_t i = 1; i < n; ++i) {
+        double top = 0, sum = 0, inv = 0;
+        for (const auto & c : in.card) { top = std::max(top, c[i]); sum += c[i]; inv += 1.0 / c[i]; }
+        const double passes = std::max(1.0, n_p / in.toks[i]), each = in.n_layer / inv;   // each: us of a pass on every card with its layers by its speed
+        const double l = each * (passes + N - 1) / 1e3, q = in.n_layer / (double) N * (passes * top + (sum - top)) / 1e3, h = in.n_layer * passes * in.cut[i] / 1e3;
+        if (i == 1 || l < layers_p) {
+            layers_p = l; one_g = 0;
+            for (const auto & c : in.card) { one_g += each / c[i] * c[0]; }   // an answer's token through every card's layers
+            if (move_ms >= 0) { r.pass = in.toks[i]; }
         }
-        if (!(in.cut[i] > 0)) { return halves_est(); }
-        if (i == 0) { one_g = sum; continue; }
-        const double passes = std::max(1.0, n_p / in.toks[i]);
-        const double l = in.n_layer / (double) N * (passes * top + (sum - top)) / 1e3, h = in.n_layer * passes * in.cut[i] / 1e3;
-        if (i == 1 || l < layers_p) { layers_p = l; if (move_ms >= 0) { r.pass = in.toks[i]; } }
+        if (i == 1 || q < equal_p) { equal_p = q; }
         if (move_ms < 0 && (i == 1 || h < halves_p)) { halves_p = h; r.pass = in.toks[i]; }
     }
-    if (move_ms >= 0) { halves_p = layers_p + move_ms; }
-    r.layers_ms = (n_p > 0 ? layers_p : 0) + n_g * in.n_layer / (double) N * one_g / 1e3;
+    if (move_ms >= 0) { halves_p = equal_p + move_ms; }
+    r.layers_ms = (n_p > 0 ? layers_p : 0) + n_g * one_g / 1e3;
     r.halves_ms = (n_p > 0 ? halves_p : 0) + n_g * in.n_layer * in.cut[0] / 1e3;
     r.halve     = r.halves_ms < 0.97 * r.layers_ms;
     return r;
