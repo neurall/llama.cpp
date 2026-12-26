@@ -68,6 +68,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-hcq8-fork.h"   // llama_dense_threads_fork: the threads of a load-time conversion
 #include "llama-draftexp-fork.h"
 #include "llama-dsplit-fork.h"
+#include "llama-var-fork.h"
 #include "llama-pipe-fork.h"
 #include "llama-touch-fork.h"
 #include "llama-estimate-fork.h"   // thread_search: the decode thread search's rule
@@ -434,6 +435,12 @@ static std::vector<int>    g_mats_toks;   // fork: the model's own matrices in o
 static std::vector<double> g_mats_us;     // (llama_pipe_curve_by_matrices); empty: not measured. --moe pipe-matrices=0: off, the curve is the line between the measured passes
 static bool                g_pipe_whole = false;   // they are whole passes of the real graph (llama_pipe_probe_end_fork), not one probe layer
 static uint32_t            g_pipe_step = 128;   // fork: pass lengths are multiples of it (ppx_step_pass); a dense pipeline measures its own (llama_pipe_step); --moe pipe-step=1: any length
+LLAMA_VAR(g_mats_toks);
+LLAMA_VAR(g_mats_us);
+LLAMA_VAR(g_pipe_toks);
+LLAMA_VAR(g_pipe_us);
+LLAMA_VAR(g_pipe_whole);
+LLAMA_VAR(g_pipe_step);
 uint32_t llama_pass_step_fork() { static const char * e = llama_moe_get_opt("pipe-step"); return e ? (uint32_t) std::max(1, atoi(e)) : g_pipe_step; }
 // the multiple a planned prompt pass ends on (plx_schedule): the same step. --moe pass-step=N: another one, 1 any length, as until 2026-12-26
 uint32_t llama_pass_border_step_fork() { const char * e = llama_moe_get_opt("pass-step"); return e ? (uint32_t) std::max(1, atoi(e)) : llama_pass_step_fork(); }

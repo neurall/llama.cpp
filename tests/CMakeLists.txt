@@ -201,6 +201,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-rampool-fork.cpp)   # the RAM pool's resize between requests (ggml/src/ggml-rampool-fork.cpp), no GPU
     llama_build_and_test(test-tokdbg-fork.cpp)    # the token debugger: where a call stops, the server call's cut, a segment's figures (src/llama-tokdbg-fork.h), no GPU
     llama_build_and_test(test-planmod-fork.cpp)   # the planner module: the attention type of a position (ppx_phase), the interface's lookups (src/llama-planmod-fork.h), no GPU
+    llama_build_and_test(test-var-fork.cpp)       # every variable by its name: the text of numbers and lists, what a variable refuses (src/llama-var-fork.h), no GPU
     llama_build_and_test(test-rampool-walk-fork.cpp)   # the RAM pool under a layer-by-layer prompt: bytes read a walk (ggml_rampool_walk_fork), no GPU
     llama_build_and_test(test-densecache-fork.cpp)   # the dense cache writer (src/llama-densecache-fork.h): converted tensors kept as a side GGUF
     llama_build_and_test(test-fit-retry-fork.cpp)   # fit's retry of a draft's memory measure against a dry target (common/fit-retry-fork.h), no GPU

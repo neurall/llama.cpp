@@ -5,6 +5,7 @@
 #include "llama-tokdbg-fork.h"   // the token debugger's rules (pure)
 #include "llama-passplan-fork.h" // ppx_phase: the attention type of a position
 #include "llama-planmod-fork.h"  // the planner module's interface
+#include "llama-var-fork.h"      // every variable by its name
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -20,6 +21,7 @@
 #include <chrono>
 #ifdef __linux__
 #include <dlfcn.h>
+#include <sys/prctl.h>
 #endif
 #ifndef _WIN32
 #include <fcntl.h>
@@ -542,6 +544,52 @@ bool llama_moe_live_set(const char * name, double value) {
     }
     return false;
 }
+// ---- every variable by its name (llama-var-fork.h) ------------------------------------------------------------------------------------------------
+namespace {
+struct var_t { std::function<std::string()> get; std::function<bool(const std::string &)> set; };
+std::map<std::string, var_t> & var_table() { static std::map<std::string, var_t> t; return t; }   // filled while the library loads, read-only after
+}
+bool llama_var_add_fork(const char * name, std::function<std::string()> get, std::function<bool(const std::string &)> set) { var_table()[name] = { get, set }; return true; }
+static bool var_is_env(const char * name) { return *name && std::all_of(name, name + strlen(name), [](unsigned char c) { return c == '_' || isdigit(c) || isupper(c); }); }
+// the value as text, NULL when nothing has that name or it is not set: an engine variable (LLAMA_VAR), a live parameter (/moe/params), a value the planner module
+// watches, a --moe option, an environment variable. The text stays valid until the calling thread's next call. "*": every name that has a value but the environment's
+extern "C" LLAMA_API const char * llama_var_get(const char * name) {
+    static thread_local std::string out;
+    if (strcmp(name, "*") == 0) {
+        out.clear();
+        for (const auto & v : var_table()) { out += v.first + "=" + v.second.get() + "\n"; }
+        for (const auto & p : g_live) { out += std::string(p.name) + "=" + llama_var_text(p.v.load()) + "\n"; }
+        std::lock_guard<std::mutex> lk(g_opt_mtx);
+        out += "phase=" + g_mod_phase + "\n";
+        for (const auto & v : g_mod_vars) { out += v.first + "=" + llama_var_text(v.second) + "\n"; }
+        for (const auto & v : g_moe_opts) { out += v.first + "=" + v.second + "\n"; }
+        return out.c_str();
+    }
+    if (const auto it = var_table().find(name); it != var_table().end()) { out = it->second.get(); return out.c_str(); }
+    if (const double v = llama_moe_live_get(name); !std::isnan(v)) { out = llama_var_text(v); return out.c_str(); }
+    if (var_is_env(name)) { return getenv(name); }
+    std::lock_guard<std::mutex> lk(g_opt_mtx);
+    if (strcmp(name, "phase") == 0) { out = g_mod_phase; return out.c_str(); }
+    if (const auto it = g_mod_vars.find(name); it != g_mod_vars.end()) { out = llama_var_text(it->second); return out.c_str(); }
+    if (const auto it = g_moe_opts.find(name); it != g_moe_opts.end()) { out = it->second; return out.c_str(); }   // not llama_moe_get_opt: this is no read by the engine
+    if (const auto it = g_mod_now.find(name); it != g_mod_now.end()) { out = it->second; return out.c_str(); }
+    return nullptr;
+}
+// 1: set; 0: refused, the value is no number the variable can hold, or the name is one that is only watched. A name nothing else has is a --moe option; an option
+// with an empty value is as if nobody had set it
+extern "C" LLAMA_API int llama_var_set(const char * name, const char * value) {
+    if (const auto it = var_table().find(name); it != var_table().end()) { return it->second.set(value) ? 1 : 0; }
+    double v;
+    if (!std::isnan(llama_moe_live_get(name))) { return llama_var_number(value, v) && llama_moe_live_set(name, v) ? 1 : 0; }
+    if (var_is_env(name)) { return setenv(name, value, 1) == 0 ? 1 : 0; }
+    {
+        std::lock_guard<std::mutex> lk(g_opt_mtx);
+        if (strcmp(name, "phase") == 0 || g_mod_vars.count(name)) { return 0; }
+    }
+    if (*value) { llama_moe_set_opt(name, value); } else { moe_unset_opt(name); }
+    return 1;
+}
+
 int llama_moe_live_json(char * buf, int cap) {
     std::string o = "{";
     for (size_t i = 0; i < sizeof(g_live) / sizeof(g_live[0]); ++i) {
@@ -734,6 +782,9 @@ bool tokdbg_on() {
         if (!e || !*e || strcmp(e, "off") == 0) { return; }
         g_tdb.at_request = atoll(e);
         g_tdb_on.store(true);
+#ifdef __linux__
+        prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY);   // gdb of the same user may attach to this process (kernel.yama.ptrace_scope=1 allows a parent only)
+#endif
         LLAMA_LOG_WARN("token debugger on (--moe token-debug=%s): %s. GET /moe/debug shows the state; POST /moe/debug {\"set\":\"key=value,..\", \"break_at\":N or \"break_in\":N, \"continue\":true}\n",
                        e, g_tdb.at_request >= 0 ? "the first request's call at or after that position waits" : "no breakpoint yet");
     });
@@ -904,14 +955,9 @@ bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, in
         i = j + 1;
     }
     for (const auto & kv : kvs) {
-        const bool env = std::all_of(kv.first.begin(), kv.first.end(), [](unsigned char c) { return c == '_' || isdigit(c) || isupper(c); });
-        if (!env && kv.second.empty()) {   // "key=": as if nobody had set it
-            moe_unset_opt(kv.first.c_str());
-            LLAMA_LOG_WARN("TOKDBG unset %s: the planner module's value or the code's default returns\n", kv.first.c_str());
-            continue;
-        }
-        if (env) { setenv(kv.first.c_str(), kv.second.c_str(), 1); } else { llama_moe_set_opt(kv.first.c_str(), kv.second.c_str()); }
-        LLAMA_LOG_WARN("TOKDBG set %s=%s%s\n", kv.first.c_str(), kv.second.c_str(), env ? " (environment: its reads are not counted)" : "");
+        const bool ok = llama_var_set(kv.first.c_str(), kv.second.c_str()) != 0;
+        const char * now = llama_var_get(kv.first.c_str());
+        LLAMA_LOG_WARN("TOKDBG set %s=%s%s, its value now: %s\n", kv.first.c_str(), kv.second.c_str(), ok ? "" : " REFUSED", now ? now : "(not set: the code's default)");
     }
     if (go) { g_mod_look_us.store(0); }   // a planner module built during the stop is loaded before the next call
     std::lock_guard<std::mutex> lk(g_tdb.mtx);

@@ -53,6 +53,8 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include <utility>
 #include <fstream>
 
+extern "C" LLAMA_API const char * llama_var_get(const char * name);   // fork: src/llama-moestate-fork.cpp (no header edit)
+
 // fix problem with std::min and std::max
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -7415,6 +7417,13 @@ void server_routes::init_routes() {
     this->get_moe_debug = [](const server_http_req & req) {
         char * llama_tokdbg_state_fork(int n_calls);   // src/llama-moestate-fork.cpp (no header edit)
         auto res = std::make_unique<server_http_res>();
+        if (const std::string name = req.get_param("get", ""); !name.empty()) {   // one variable by its name as text, "*": all (llama-var-fork.h)
+            char * off = llama_tokdbg_state_fork(0);
+            const char * v = off ? llama_var_get(name.c_str()) : nullptr;
+            free(off);
+            res->status = v ? 200 : 404; res->content_type = "text/plain"; res->data = v ? std::string(v) + "\n" : "no value: " + name + "\n";
+            return res;
+        }
         char * t = llama_tokdbg_state_fork(std::atoi(req.get_param("calls", "64").c_str()));
         if (!t) { res->status = 404; res->content_type = "text/plain"; res->data = "the token debugger is off (start the server with --moe token-debug=N)\n"; return res; }
         res->content_type = "application/json";
