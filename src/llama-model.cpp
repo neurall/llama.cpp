@@ -31,6 +31,7 @@ LLAMA_API void llama_moe_host_pending_fork(const void * base, bool pending);   /
 #include "llama-gpu-probe-fork.h"
 #include "llama-dsplit-fork.h"
 #include "llama-kvtier-fork.h"
+#include "llama-graphcheck-fork.h"
 #include "llama-pipe-fork.h"
 
 #include "llama-kv-cache.h"
@@ -3948,6 +3949,10 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
     llm->build_h_nextn_dev();
 
     llm->res->set_outputs(params);
+
+    if (const ggml_tensor * t = llama_rows_twice_fork(llm->res->get_gf())) {   // fork: any model, any way to build a pass
+        GGML_ABORT("%s: the output rows are taken twice (%s): wrong results", llm_arch_name(arch), t->name);
+    }
 
     return llm->res->get_gf();
 }

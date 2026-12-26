@@ -104,6 +104,21 @@ int main() {
         CHECK(!has(l, "galloc: UNREAD"), "a 4 MiB unread tensor reported: [%s]", l.c_str());
     }
 
+    for (int how = 0; how < 4; ++how) {   // llama_rows_twice_fork. 0: once; 1: twice in a row; 2: twice with ops between; 3: two tensors, once each
+        ggml_init_params ip = { 32 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+        ggml_context * ctx = ggml_init(ip);
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8, 16), * y = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8, 16), * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4);
+        ggml_set_name(ids, "out_ids");
+        ggml_tensor * r = ggml_get_rows(ctx, ggml_mul(ctx, x, x), ids);
+        if (how == 2) { r = ggml_reshape_2d(ctx, ggml_add(ctx, ggml_reshape_3d(ctx, r, 4, 2, 4), ggml_reshape_3d(ctx, r, 4, 2, 4)), 8, 4); }
+        if (how == 1 || how == 2) { r = ggml_get_rows(ctx, r, ids); }
+        if (how == 3) { r = ggml_add(ctx, r, ggml_get_rows(ctx, y, ids)); }
+        ggml_cgraph * gf = ggml_new_graph(ctx);
+        ggml_build_forward_expand(gf, r);
+        CHECK((llama_rows_twice_fork(gf) != nullptr) == (how == 1 || how == 2), "output rows taken twice, case %d", how);
+        ggml_free(ctx);
+    }
+
     // llama_graph_jump_fork, from the 2026-11-14 GLM two-card log: first reserve 8201 MiB (CUDA0) and 7218 MiB (CUDA1) at 16384 tokens
     const size_t MiB = (size_t) 1 << 20;
     CHECK( llama_graph_jump_fork(8201 * MiB, 16384, 58347 * MiB, 16384), "the 58 GiB probe at 16384 tokens");

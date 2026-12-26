@@ -1,8 +1,12 @@
 #pragma once
 // fork: checks on the size of a pass's graph, pure (tests/test-graphcheck-fork.cpp).
 
+#include "ggml.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <unordered_set>
 
 // A pass-size probe that asks for far more per token than the context's first reserve (the plain call's graph, which also holds the staged experts as inputs, so
 // a prompt pass's graph is no bigger) holds a tensor that lives too long: 2026-11-14, GLM two-card dense split, first reserve 8201 MiB at 16384 tokens on CUDA0,
@@ -21,4 +25,20 @@ inline bool llama_graph_jump_fork(size_t base_bytes, uint32_t base_tokens, size_
         return (double) probe_bytes > (double) base_bytes + at + 512.0 * 1048576.0;
     }
     return (double) probe_bytes > 2.0 * at + 512.0 * 1048576.0;
+}
+
+// The rows of the output tokens are taken once: what is left holds only them, and the same row numbers read past its end or the wrong rows, without an error on a card.
+// Qwen3.8 Flash-Next with its prompt split over two cards, 2026-12-26: perplexity 18 million against 1.22, while answers (one row, the last) read well.
+// The second take in the graph (a GET_ROWS by "out_ids" whose rows come from another one, through any ops between), nullptr: none
+inline const ggml_tensor * llama_rows_twice_fork(ggml_cgraph * gf) {
+    std::unordered_set<const ggml_tensor *> cut;
+    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
+        const ggml_tensor * t = ggml_graph_node(gf, i);
+        const bool takes = t->op == GGML_OP_GET_ROWS && t->src[1] && strcmp(t->src[1]->name, "out_ids") == 0;
+        if (takes && cut.count(t->src[0])) { return t; }
+        bool of = takes;
+        if (!cut.empty()) { for (int j = 0; j < GGML_MAX_SRC && !of; ++j) { of = t->src[j] && cut.count(t->src[j]); } }
+        if (of) { cut.insert(t); }
+    }
+    return nullptr;
 }
