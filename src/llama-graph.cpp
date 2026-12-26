@@ -7596,13 +7596,42 @@ void llm_graph_context::ds_skip() const {
     ds_mark = t;
 }
 
+// Whether card b can run node t of a token range. A backend refuses a node whose source lies in another card's memory, though the scheduler copies such a source
+// over. The rotation of a quantized cache was refused that way (its constants lie beside the cache) and left to the scheduler, which ran it on the cache's card:
+// the range's queries and its attention's output crossed the link there and back (DeepSeek V4 Flash with a q8_0 cache, 12335 tokens in one pass, two RTX 3090,
+// 2026-12-26: 1.2 GB a crossing, 23.9 s a pass, both cards idle two thirds of it). So a second question with that source's place left out, when the source is
+// smaller than what would cross instead: the node's other sources and what it makes. there: the bytes that lie on another card
+static bool ds_runs_on(ggml_backend_t b, const ggml_tensor * t, size_t & there) {
+    there = 0;
+    if (ggml_backend_supports_op(b, t)) { return true; }
+    ggml_tensor node = *t, src[GGML_MAX_SRC];
+    size_t cross = ggml_nbytes(t);
+    for (int i = 0; i < GGML_MAX_SRC; ++i) {
+        const ggml_tensor * s = t->src[i];
+        if (!s) { continue; }
+        if (!s->buffer || ggml_backend_supports_buft(b, ggml_backend_buffer_get_type(s->buffer))) { cross += ggml_nbytes(s); continue; }
+        src[i] = *s;
+        src[i].buffer = nullptr;
+        node.src[i] = &src[i];
+        there += ggml_nbytes(s);
+    }
+    return there > 0 && there <= cross && ggml_backend_supports_op(b, &node);
+}
 void llm_graph_context::ds_pin(ggml_backend_t b) const {
     for (ggml_tensor * t = ds_mark ? ggml_get_next_tensor(ctx0, ds_mark) : ggml_get_first_tensor(ctx0); t; t = ggml_get_next_tensor(ctx0, t)) {
         ds_mark = t;
         if (b == nullptr || t->op == GGML_OP_NONE || t->buffer != nullptr) { continue; }
         if (t->op == GGML_OP_VIEW || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE) { continue; }
         if (t->view_src != nullptr && t->view_src->buffer != nullptr) { continue; }   // writes into the memory (KV cache, recurrent state) run where it is
-        if (!ggml_backend_supports_op(b, t)) { continue; }   // no kernel on the card (NemoChonk Flash's 8 indexer heads aborted in CUDA, 2026-12-22): the scheduler places it
+        size_t there = 0;
+        if (!ds_runs_on(b, t, there)) {   // no kernel on the card (NemoChonk Flash's 8 indexer heads aborted in CUDA, 2026-12-22): the scheduler places it
+            static std::array<std::atomic<bool>, GGML_OP_COUNT> said{};
+            if (!said[t->op].exchange(true)) {
+                LLAMA_LOG_WARN("dense split: %s (%s) of a token range does not run on %s (%.1f MiB of its sources lie on another card, it makes %.1f MiB): the scheduler places it, its data may cross the link\n",
+                        ggml_op_name(t->op), t->name, ggml_backend_name(b), there / 1048576.0, ggml_nbytes(t) / 1048576.0);
+            }
+            continue;
+        }
         ggml_backend_sched_set_tensor_backend(sched, t, b);
     }
 }

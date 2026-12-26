@@ -1,6 +1,7 @@
 #include "common.h"
 #include "log.h"
 #include "ggml-backend.h"
+#include "ggml-fork-api.h"
 #include "../ggml/src/ggml-backend-impl.h"
 #include "ggml.h"
 #include "gguf.h"
@@ -2428,8 +2429,11 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
 }
 
 // fork: a prompt pass cut into token ranges, one per card (--moe dense-split, the ds_plan loops of src/models): 1100 tokens in two split passes against the same
-// tokens in passes of 48, which are not split. Every architecture whose graph has ranges (llm_arch_caps_fork). Two GPUs or it tests nothing
+// tokens in passes of 48, which are not split. Every architecture whose graph has ranges (llm_arch_caps_fork), with its cache as f16 and as q8_0. The rows of a
+// q8_0 cache are rotated, and a rotation belongs on the card of its range: DeepSeek V4 Flash's ran on the other card (2026-12-26: right numbers, three times the
+// time), so what crosses between the cards is counted too: q8_0 rows are half as large, so no more than with f16 may cross. Two GPUs or it tests nothing
 int64_t  llama_ds_graphs_fork();              // llama-graph.cpp
+GGML_FORK_API void ggml_xstage_stats_fork(uint64_t out[6], int reset);   // ggml-backend.cpp: [3] = bytes copied from card to card
 double   llama_moe_link_gbs_fork(ggml_backend_dev_t d);   // llama-moecache-fork.cpp: measured once per process, no split without it
 uint32_t llm_arch_caps_fork(llm_arch arch);   // llama-arch.cpp
 static int test_token_ranges(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
@@ -2461,31 +2465,40 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || !(llm_arch_caps_fork(arch) & 1)) { continue; }
-        std::vector<float> l[2];   // passes of 48 tokens, two split passes
-        int64_t n[2] = { 0, 0 };   // graphs in ranges
-        bool made = true;
-        try {
-            gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
-            llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
-            for (int k = 0; k < 2 && made; ++k) {
-                llama_context_params cp = llama_context_default_params();
-                cp.n_ctx = 2048; cp.n_batch = n_long; cp.n_ubatch = k == 0 ? 48 : n_long / 2; cp.n_threads = 4; cp.n_threads_batch = 4;
-                cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-                const int64_t n0 = llama_ds_graphs_fork();
-                llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
-                if (!lctx) { made = false; break; }
-                l[k] = get_logits(model.get(), lctx.get(), tokens);
-                n[k] = llama_ds_graphs_fork() - n0;
+        double cross_f16 = 0;
+        for (const ggml_type type : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
+            std::vector<float> l[2];   // passes of 48 tokens, two split passes
+            int64_t n[2] = { 0, 0 };   // graphs in ranges
+            uint64_t xs[6] = {};
+            bool made = true;
+            try {
+                gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
+                llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
+                for (int k = 0; k < 2 && made; ++k) {
+                    llama_context_params cp = llama_context_default_params();
+                    cp.n_ctx = 2048; cp.n_batch = n_long; cp.n_ubatch = k == 0 ? 48 : n_long / 2; cp.n_threads = 4; cp.n_threads_batch = 4;
+                    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+                    cp.type_k = cp.type_v = type;
+                    const int64_t n0 = llama_ds_graphs_fork();
+                    llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                    if (!lctx) { made = false; break; }
+                    ggml_xstage_stats_fork(xs, 1);
+                    l[k] = get_logits(model.get(), lctx.get(), tokens);
+                    ggml_xstage_stats_fork(xs, 1);
+                    n[k] = llama_ds_graphs_fork() - n0;
+                }
+            } catch (const std::exception &) {
+                made = false;
             }
-        } catch (const std::exception &) {
-            made = false;
+            const double e = made ? nmse(l[0], l[1]) : NAN, cross = xs[3] / 1048576.0;
+            if (type == GGML_TYPE_F16) { cross_f16 = cross; }
+            // these two test models have a part the ranges do not support (a classifier head, per-layer embeddings): their passes stay whole
+            const bool none = arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_GEMMA4;
+            const bool ok = std::isfinite(e) && e <= (type == GGML_TYPE_F16 ? 1e-5 : 1e-4) && n[0] == 0 && (none || n[1] > 0) && cross <= cross_f16 + 0.25;   // the rotations' constants, 64 KiB each
+            (ok ? n_ok : n_fail)++;
+            fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, %lld graphs in ranges against %lld, %.1f MiB between the cards  %s\n", __func__, llama_arch_name(arch), ggml_type_name(type), e,
+                    (long long) n[1], (long long) n[0], cross, ok ? "ok" : made ? "FAIL" : "FAIL: no context");
         }
-        const double e = made ? nmse(l[0], l[1]) : NAN;
-        // these two test models have a part the ranges do not support (a classifier head, per-layer embeddings): their passes stay whole
-        const bool none = arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_GEMMA4;
-        const bool ok = std::isfinite(e) && e <= 1e-5 && n[0] == 0 && (none || n[1] > 0);
-        (ok ? n_ok : n_fail)++;
-        fprintf(stderr, "%s: %-16s nmse %.2e, %lld graphs in ranges against %lld  %s\n", __func__, llama_arch_name(arch), e, (long long) n[1], (long long) n[0], ok ? "ok" : made ? "FAIL" : "FAIL: no context");
     }
     llama_log_set(ud.cb, ud.ud);
     fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
