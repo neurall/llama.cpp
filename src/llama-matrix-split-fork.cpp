@@ -24,6 +24,9 @@
 #include <string_view>
 
 void llama_pool_who_fork(int kind, const char * who);   // llama-moecache-fork.cpp: what the next allocation is for (1 a KV, 2 weights, 0 a graph)
+void * llama_moe_cache_tgt_state_new_fork();              // llama-moecache-fork.cpp: the expert cache's state of one graph (its bells' host chains) while another one's is in force
+void   llama_moe_cache_tgt_state_swap_fork(void * st);
+void   llama_moe_cache_tgt_state_free_fork(void * st);
 
 namespace {
 
@@ -72,6 +75,9 @@ struct state {
     struct kept { int o; std::array<int64_t, 3> shape; llm_graph_result_ptr res; };
     std::list<kept> others;                 // the cut graphs of other pass shapes, the last used first
     std::array<int64_t, 3> shape[2] = {};   // of the current graphs
+    // The expert cache's state of every graph (the host chains of its bells) while another graph's is in force; nullptr: the whole layers'
+    std::map<const llm_graph_result *, std::unique_ptr<void, void (*)(void *)>> chains;
+    const llm_graph_result * chained = nullptr;   // the graph whose state is in force
     int     n_cut = 0;                      // cuts since the last change of place, and their time
     int64_t cut_us = 0;
     double  token_us[2] = {};               // one token of an answer on whole layers and on the parts, 0: not timed
@@ -90,6 +96,22 @@ int attn_layer(const ggml_tensor * t, const llama_model & model) {
     if (name.compare(0, 4, "blk.") == 0 && name.find(".attn_") != std::string::npos) { return (int) model.hparams.kv_source((uint32_t) std::stoul(name.substr(4))); }
     const size_t l = name.compare(0, 6, "cache_") == 0 ? name.find("_l", 6) : std::string::npos;
     return l == std::string::npos || l + 2 >= name.size() || !isdigit((unsigned char) name[l + 2]) ? -1 : std::stoi(name.substr(l + 2));
+}
+
+// the state of `next` comes into force before its graph is built or runs, the one of the graph before goes to its place. Without this a kept graph's layers were served by the chains of
+// the graph built last (2026-12-26)
+void chains_in_force(state & s, const llm_graph_result * next) {
+    if (s.chained == next) { return; }
+    for (const llm_graph_result * r : { s.chained, next }) {
+        auto & st = s.chains.try_emplace(r, nullptr, llama_moe_cache_tgt_state_free_fork).first->second;
+        if (!st) { st.reset(llama_moe_cache_tgt_state_new_fork()); }
+        llama_moe_cache_tgt_state_swap_fork(st.get());   // first: in force -> its place, an empty one comes back; second: the next one's -> in force
+    }
+    s.chained = next;
+}
+void chains_drop(state & s, const llm_graph_result * r) {
+    if (s.chained == r) { chains_in_force(s, nullptr); }
+    s.chains.erase(r);
 }
 
 bool one_axis(const ggml_msplit_state & st) { return st.axis >= 0 && st.axis < GGML_MAX_DIMS; }
@@ -806,6 +828,7 @@ void matrix_merge_fork(matrix_split_ctx & c, bool weights) {
     const int64_t t0 = ggml_time_us();
     size_t moved = 0;
     if (s.on) {
+        chains_in_force(s, nullptr);
         moved = move(s, s.kv, false) + move(s, s.fixed, false);
         for (int o = 0; o < 2; ++o) { std::swap(c.res[o], s.res[o]); }
         std::swap(c.active, s.active);
@@ -858,6 +881,7 @@ void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3
         const auto drop = [&](const llm_graph_result_ptr & res) {
             const auto old = s.run.find(res->get_gf());
             if (old != s.run.end()) { s.cut.erase(old->first); s.need.erase(old->first); ggml_msplit_free(old->second); s.run.erase(old); }
+            chains_drop(s, res.get());
         };
         const auto it = std::find_if(s.others.begin(), s.others.end(), [&](const state::kept & k) { return k.o == o && k.shape == shape; });
         llm_graph_result_ptr next;
@@ -875,6 +899,7 @@ void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3
         if (s.others.size() > 8) { drop(s.others.back().res); s.others.pop_back(); }
     }
     active = s.cut.count(cur->get_gf()) ? cur.get() : nullptr;
+    chains_in_force(s, cur.get());
 }
 
 bool matrix_split_cut_fork(const void * key, ggml_cgraph * gf, const std::vector<matrix_split_place> & pool) {

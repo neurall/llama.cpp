@@ -7121,6 +7121,19 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     const bool joint_rule = llama_live_opt([]() -> bool { const char * o = llama_moe_get_opt("joint-reuse-rule"); return o == nullptr || atoi(o) != 0; });
     const bool joint = joint_rule && (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR ||
                                       (cparams.ctx_other && cparams.ctx_other->get_model().split_mode() == LLAMA_SPLIT_MODE_TENSOR));
+    // fork: the one door for a graph that will run: the host chains of its bells are made with it, and those of the graph before go. The parts' path built its graph without this:
+    // its layers were served by the chains of an older graph of one token, and a call of 2 tokens stopped there (Qwen3.6 35B, 2026-12-26)
+    const auto build_with_chains = [&]() -> ggml_cgraph * {
+        if (cparams.moe_cache) { llama_moe_cache_bell_begin_fork(); }
+        ggml_cgraph * g = nullptr;
+        try {
+            g = model.build_graph(gparams);
+        } catch (const std::exception & err) {
+            LLAMA_LOG_ERROR("process_ubatch: failed to build graph: %s\n", err.what());
+        }
+        if (g && cparams.moe_cache) { llama_moe_cache_bell_expand_fork(g); }   // --moe bell=1: the bells' host chains go behind everything else
+        return g;
+    };
     // fork: a pass on the matrices' parts (llama-matrix-split-fork.h). The scheduler neither places nor runs it: the graph is cut over the cards, each card runs
     // its part and the cards sum what they add up to; inputs and results lie in host memory. A graph of the same shape runs again without a new cut.
     // With a pool its nodes lie where the pool lends to every graph, and the pool is asked before every pass, as for a graph of the scheduler
@@ -7138,12 +7151,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             for (int attempt = 0; ; ++attempt) {
                 res->reset();
                 ggml_backend_sched_reset(sched.get());   // building a graph may name a tensor's backend to the scheduler: it forgets the graph before
-                try {
-                    gf = model.build_graph(gparams);
-                } catch (const std::exception & err) {
-                    LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
-                    gf = nullptr;
-                }
+                gf = build_with_chains();
                 if (!gf) {
                     ret = GGML_STATUS_FAILED;
                     return nullptr;
@@ -7263,20 +7271,13 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
 
             // fork: the bells' host chains are the expert cache context's (one per process, global). A draft's graph build cleared them; the target then reused
             // its graph and rang bells with no chain: "a bell in the graph has no host chain" (Qwen3.8 + MTP draft once its prompt catch-up ran, 2026-11-26)
-            if (cparams.moe_cache) { llama_moe_cache_bell_begin_fork(); }
             {
                 GGML_EV_SCOPE(GGML_EV_DECODE, "build_graph", (int64_t) ubatch.n_tokens);
                 const int64_t tb0 = ggml_time_us();
-                try {
-                    gf = model.build_graph(gparams);
-                } catch (const std::exception & err) {
-                    LLAMA_LOG_ERROR("%s: failed to build graph: %s\n", __func__, err.what());
-                    gf = nullptr;
-                }
+                gf = build_with_chains();
                 g_lm_bld_us[0] += ggml_time_us() - tb0;
             }
-            if (gf != nullptr) {   // fork: a build that threw leaves no graph (upstream #34635); the bells and the expert cache take only a built one
-                if (cparams.moe_cache) { llama_moe_cache_bell_expand_fork(gf); }   // --moe bell=1: the bells' host chains go behind everything else
+            if (gf != nullptr) {   // fork: a build that threw leaves no graph (upstream #34635); the expert cache takes only a built one
                 llama_moe_cache_graph_built_fork(dslot ? (const void *) dslot : tslot ? (const void *) tslot : this, cparams.ctx_other && !cparams.moe_cache);
             }
 

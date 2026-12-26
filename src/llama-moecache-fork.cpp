@@ -28587,7 +28587,10 @@ static bool bell_serve(bell_chain & c) {
     if (!bell_count_take(bl.cnt, b->seq)) { return true; }   // an earlier node of the split served the card's newest ring: the ones between had no misses
     // the picks of every token of the call (an MTP verify call rings once with all of them): the chain was built for that many tokens
     const int32_t n_pick = ggml_bell_picks(b);
-    GGML_ASSERT(b->n_tok == c.x->ne[2] && n_pick <= GGML_BELL_MAX_PICKS && "moe-cache: bell: the card rang with another token count than the host chain's");
+    if (b->n_tok != c.x->ne[2] || n_pick > GGML_BELL_MAX_PICKS || c.g == nullptr) {
+        GGML_ABORT("moe-cache: bell: layer %d rang with %d tokens and %d picks, its host chain is for %d tokens%s: not the chain of the graph that runs", c.pub->il, (int) b->n_tok, (int) n_pick,
+                   (int) c.x->ne[2], c.g ? "" : " and has no memory");
+    }
     int32_t miss[GGML_BELL_MAX_PICKS];
     const int n = ggml_bell_host_misses(b, miss);
     // the host chain's tensors hold what the bell carries (Ergo 2026-12-04: SIGSEGV in this function's memcpy, no line said which)
