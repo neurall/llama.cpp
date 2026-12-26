@@ -99,6 +99,7 @@ struct llama_context {
     bool fork_resident         = false;
 
     void synchronize();
+    void state_mark_save_fork(int64_t left);   // fork: the marked sequence's state into pinned RAM, in the cards' queues
     void split_home_fork();   // fork: the KV and the weights back on whole layers (matrix split)
 
     const llama_model   & get_model()   const;

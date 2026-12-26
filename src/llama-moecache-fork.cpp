@@ -25015,7 +25015,7 @@ uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint3
             for (const auto & k : g_pass_att) { u += p * k.us_cell * (ppx_att_rows(k, p, end) - ppx_att_rows(k, p, p)); }
             return u;
         };
-        static const bool by_pos = [] { const char * e = moe_opt("pipe-lengths"); return !e || atoi(e) != 0; }();   // 0: one length a call
+        static const bool by_pos = [] { const char * e = moe_opt("pipe-lengths"); return e && atoi(e) != 0; }();   // 1: a length for every pass; one length a call until a trace shows where a pass's time goes
         if (const std::vector<uint32_t> v = by_pos ? llama_pipe_lengths(n, g_pass_pipe.cards, g_pass_pipe.toks, g_pass_pipe.us, fit, g_pass_pipe.step, cells0, KVZ_LEAST_PASS, more) : std::vector<uint32_t>(); !v.empty()) {
             if (say && n >= 1024) {
                 std::string l;

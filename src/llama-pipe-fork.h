@@ -165,6 +165,18 @@ static inline std::vector<uint32_t> llama_pipe_lengths(uint32_t n, int cards, co
     })) { r.push_back(e.n); }
     return r;
 }
+// Where a call's state is saved inside it: the last border between two passes that leaves at least a pass of the longest length behind it (what follows a prompt's text may change by
+// more than its last tokens). The tokens before that border; 0: the call has no such border
+static inline uint32_t llama_pipe_save_at(const std::vector<uint32_t> & lens) {
+    uint64_t left = 0, top = 0;
+    for (const uint32_t p : lens) { left += p; top = std::max<uint64_t>(top, p); }
+    uint32_t at = 0, done = 0;
+    for (size_t i = 0; i + 1 < lens.size(); ++i) {
+        done += lens[i]; left -= lens[i];
+        if (left >= top) { at = done; }
+    }
+    return at;
+}
 // The end of a prompt that is cut off as its own call, so that the server can save a checkpoint before it: one pass of the prompt's own calculated size, the cut on a multiple of
 // `align` cells (the KV's pads). The pipeline runs empty at the cut, so the tokens behind it pay the cards' waiting a second time: the end was the largest pass that fits
 // (Gemma 4 31B, 15795 tokens: 2632 of them took 1.85 s of 8.97, 1420 i/s against 1880 before the cut; 2026-12-25). n tokens end at `end` cells. 0: nothing measured

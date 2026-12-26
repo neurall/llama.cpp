@@ -870,6 +870,8 @@ int main() {
                     bool least = true;
                     for (uint32_t one = 128; one <= 1280; one += 128) { if (12800 % one == 0) { least = least && price(v, win) <= 1.02 * price(std::vector<uint32_t>(12800 / one, one), win); } }
                     check("pipeline lengths: no single length is quicker by more than the price's line for the longest pass", least);
+                    check("pipeline save: the last border with a longest pass behind it", llama_pipe_save_at({ 512, 768, 768, 686 }) == 1280 && llama_pipe_save_at({ 512, 512, 512 }) == 1024);
+                    check("pipeline save: one pass, or a short one behind the only border: none", llama_pipe_save_at({ 700 }) == 0 && llama_pipe_save_at({ 512, 100 }) == 0 && llama_pipe_save_at({}) == 0);
                     check("pipeline lengths: nothing measured, no plan", llama_pipe_lengths(12800, 2, {}, {}, 1280, 128, 0, 64, win).empty());
                 }
                 check("pipeline pass: no step where every length costs the same a token; a short prompt is one pass", llama_pipe_step(t, { 512.0, 528.0, 544.0, 576.0, 640.0, 768.0 }) == 1 && llama_pipe_best_pass(100, 2, toks, us, 4096, 128) <= 100);

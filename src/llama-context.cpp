@@ -428,6 +428,16 @@ static std::vector<ggml_backend_dev_t> layer_cards_fork(const llama_model & mode
     for (int il = 0; il < (int) model.hparams.n_layer_all; ++il) { if (std::find(devs.begin(), devs.end(), model.dev_layer(il)) == devs.end()) { devs.push_back(model.dev_layer(il)); } }
     return devs;
 }
+// a prompt's state saved inside its call: llama_state_mark_fork, below
+struct state_mark_fork {
+    llama_seq_id seq = -1;
+    llama_state_seq_flags flags = 0;
+    bool armed = false;
+    size_t size = 0;                   // 0: nothing saved
+    llama_pos pos_min = -1, pos_max = -1;
+    ggml_backend_buffer_ptr buf;       // pinned RAM, kept for the next prompt
+};
+static std::map<const llama_context *, state_mark_fork> g_state_mark;   // the decode thread's
 static std::vector<int>    g_pipe_toks;   // fork: us of one layer of the dense model at these pass lengths on its slowest card (llama_pipe_best_pass)
 static std::vector<double> g_pipe_us;
 static void pipe_matrices_measure_fork(const llama_model & model, uint32_t n_ubatch);
@@ -1753,6 +1763,7 @@ llama_context::~llama_context() {
     if (moe_decoded) { moe_snap_save(moe_state_section(model)); }   // research (--moe log=s): the model's state section after the run's last write
     // wait for any pending asynchronous copies into the output buffers before they are freed
     synchronize();
+    g_state_mark.erase(this);
     draft_park_drop(this, true); tgt_park_drop(this, true);   // the schedulers parked for the draft's call shapes go before the backends
     if (split_by_pass_on()) { MATRIX_SPLIT_CTX(ms); matrix_split_free_fork(ms); }   // the model's tensors back on their whole places, the parts go
 
@@ -5991,6 +6002,90 @@ LLAMA_API uint32_t llama_pipe_last_call_fork(const llama_context * ctx, uint32_t
 }
 // between two requests: the KV and the weights go back to whole layers, where the next prompt runs, so that prompt does not wait for them (6.7 GiB of weights, 0.43 s of a
 // 13746-token prompt's 6.0 s; Qwen3.8 27B, 2026-12-26). Nothing on the parts: nothing to do. --moe split-home=0: the next prompt moves them, as before
+static constexpr uint32_t io_magic = 0xaf143cd8;
+
+// fork: a sequence's state taken between two passes of a running prompt call (llama_state_mark_fork). The host's part (which cells hold what) is written at once; the tensors' copies
+// go into each card's queue behind the pass before and in front of the pass after, so nobody waits. The place is pinned RAM: into other RAM the copy would wait for the card
+class llama_io_write_queued : public llama_io_write_i {
+public:
+    llama_io_write_queued(uint8_t * p, size_t len, const std::vector<ggml_backend_t> & be) : ptr(p), left(len), backends(be) {}
+    void write(const void * src, size_t size) override { memcpy(take(size), src, size); }
+    void write_tensor(ggml_tensor * t, size_t offset, size_t size) override {
+        const ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
+        const ggml_backend_dev_t dev = buf ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf)) : nullptr;
+        for (ggml_backend_t be : backends) {
+            if (dev && ggml_backend_get_device(be) == dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) { ggml_backend_tensor_get_async(be, t, take(size), offset, size); return; }
+        }
+        throw std::runtime_error(format("'%s' lies on no card", t->name));
+    }
+    size_t n_bytes() override { return done; }
+private:
+    uint8_t * take(size_t size) {
+        if (size > left) { throw std::runtime_error("the state grew past its place"); }
+        uint8_t * p = ptr;
+        ptr += size; left -= size; done += size;
+        return p;
+    }
+    uint8_t * ptr;
+    size_t left, done = 0;
+    const std::vector<ggml_backend_t> & backends;
+};
+
+// ---- A prompt's state saved inside its call --------------------------------------------------------------------------------------------------------
+// The server keeps a state from before a prompt's end, for a next request whose text differs there (a recurrent state or a window's cells cannot go back). It cut the prompt for it: a
+// call of its own, both cards run empty before it and after it. Here the call saves on its way (llama_io_write_queued), the server takes the bytes when the request has ended
+// the next call of n tokens shall save on its way. false: it will not (no pipeline, no fitting border): the caller cuts the prompt as before. --moe save-in-call=0: always false
+LLAMA_API bool llama_state_mark_fork(llama_context * ctx, llama_seq_id seq, uint32_t n, uint32_t end, llama_state_seq_flags flags) {
+    const char * e = llama_moe_get_opt("save-in-call");
+    const auto & cp = ctx->get_cparams();
+    if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || g_pipe_sync_call || n < 2 || !pipe_plan_set(ctx->get_model(), cp)) { return false; }
+    uint32_t llama_moe_cache_dense_pass_pick_fork(uint32_t n, uint32_t cells0, uint32_t fit, bool say, std::vector<uint32_t> * passes);   // llama-moecache-fork.cpp (no header edit)
+    const uint32_t cap = ctx_rec_get_fork(g_pipe_pass_cap, ctx, 0);
+    std::vector<uint32_t> lens;
+    llama_moe_cache_dense_pass_pick_fork(n, end > n ? end - n : 0, cap > 0 ? std::min(llama_n_ubatch(ctx), cap) : llama_n_ubatch(ctx), false, &lens);
+    if (llama_pipe_save_at(lens) == 0) { return false; }
+    state_mark_fork & m = g_state_mark[ctx];
+    m.seq = seq; m.flags = flags; m.armed = true; m.size = 0;
+    return true;
+}
+// the bytes saved by the last marked call, once: their number, 0 for none. dst NULL: only the number and the positions. Waits for the cards if they still work
+LLAMA_API size_t llama_state_mark_take_fork(llama_context * ctx, llama_seq_id seq, uint8_t * dst, llama_pos * pos_min, llama_pos * pos_max) {
+    const auto it = g_state_mark.find(ctx);
+    if (it == g_state_mark.end() || it->second.seq != seq || it->second.size == 0) { return 0; }
+    state_mark_fork & m = it->second;
+    *pos_min = m.pos_min; *pos_max = m.pos_max;
+    const size_t n = m.size;
+    if (dst) { ctx->synchronize(); memcpy(dst, ggml_backend_buffer_get_base(m.buf.get()), n); m.size = 0; }
+    return n;
+}
+void llama_context::state_mark_save_fork(int64_t left) {
+    state_mark_fork & m = g_state_mark[this];
+    m.armed = false;
+    const int64_t t0 = ggml_time_us();
+    const size_t need = state_seq_get_size(m.seq, m.flags);
+    if (need == 0) { return; }
+    if (!m.buf || ggml_backend_buffer_get_size(m.buf.get()) < need) {
+        ggml_backend_buffer_type_t host = nullptr;
+        for (ggml_backend_t be : backend_ptrs) { if (!host) { host = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(be)); } }
+        m.buf.reset();
+        m.buf.reset(host ? ggml_backend_buft_alloc_buffer(host, need) : nullptr);
+        if (!m.buf) { LLAMA_LOG_WARN("%s: no pinned RAM of %.1f MiB: no state from inside this prompt\n", __func__, need / 1048576.0); return; }
+    }
+    const int64_t t1 = ggml_time_us();
+    try {
+        llama_io_write_queued io((uint8_t *) ggml_backend_buffer_get_base(m.buf.get()), need, backend_ptrs);
+        io.write(&io_magic, sizeof(io_magic));
+        io.write(&m.seq, sizeof(m.seq));
+        m.size = state_seq_write_data(io, m.seq, m.flags);
+    } catch (const std::exception & err) {
+        LLAMA_LOG_WARN("%s: %s: no state from inside this prompt\n", __func__, err.what());
+        m.size = 0;
+        return;
+    }
+    m.pos_min = memory->seq_pos_min(m.seq); m.pos_max = memory->seq_pos_max(m.seq);
+    LLAMA_LOG_WARN("state saved inside the prompt: %.1f MiB up to position %d, %lld tokens before the call's end: %.1f ms of the host (%.1f for its place), the cards copy behind their pass\n",
+                   m.size / 1048576.0, m.pos_max, (long long) left, (ggml_time_us() - t0) / 1e3, (t1 - t0) / 1e3);
+}
 void llama_context::split_home_fork() { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
 LLAMA_API void llama_split_home_fork(llama_context * ctx) {
     const char * e = llama_moe_get_opt("split-home");
@@ -8858,6 +8953,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const uint32_t pick = g_plan_len > 0 ? std::min(fit, g_plan_len) : llama_moe_cache_dense_pass_pick_fork((uint32_t) n_tokens_all, (uint32_t) (std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1), fit, true, nullptr);
         if (pick > 0) { n_ubatch_call = pipe_cache ? std::min(n_ubatch_call, pick) : pick; }   // under the pipeline its own rule's size is the most
     }
+    bool as_planned = false;           // fork: the call was cut by pipe_lens
     std::vector<uint32_t> pipe_lens;   // fork: this call's pass lengths, first to last (llama_batch_pass_lens_fork)
     if (g_pipe_probe) { n_ubatch_call = std::min(n_ubatch_lim, (uint32_t) n_tokens_all); }
     else if (pipe_plan && n_tokens_all > 32) {   // a dense model's pipeline: this call's own pass, the end of a prompt after a checkpoint too (one pass there overlapped nothing)
@@ -9182,7 +9278,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     while (true) {
         {
             void llama_batch_pass_lens_fork(const std::vector<uint32_t> * lens);   // llama-batch.cpp (no header edit)
-            const bool as_planned = !pipe_lens.empty() && n_ubatch_call == *std::max_element(pipe_lens.begin(), pipe_lens.end());   // a cap, a bias or a forced length came after the plan: one length
+            as_planned = !pipe_lens.empty() && n_ubatch_call == *std::max_element(pipe_lens.begin(), pipe_lens.end());   // a cap, a bias or a forced length came after the plan: one length
             llama_batch_pass_lens_fork(as_planned ? &pipe_lens : nullptr);
             mctx = memory->init_batch(*balloc, n_ubatch_call, embd_all);
             llama_batch_pass_lens_fork(nullptr);
@@ -9680,6 +9776,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         }
         continue;
     }
+    int64_t save_at = 0;   // fork: the state is saved behind this many tokens of the call (llama_state_mark_fork)
+    if (const auto it = g_state_mark.find(this); it != g_state_mark.end() && it->second.armed && n_tokens_all > 1) {
+        if (as_planned && !lm_on) { save_at = llama_pipe_save_at(pipe_lens); }
+        it->second.armed = save_at > 0;
+    }
     int64_t joint_t_pass = ggml_time_us();   // fork: the pass in hand began (the planner's sample of a joint context)
     do {
         const auto & ubatch_m = mctx->get_ubatch();
@@ -10150,6 +10251,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
+        if (save_at > 0 && (int64_t) n_tokens_prev == save_at) { state_mark_save_fork((int64_t) n_tokens_all - save_at); }
         if (layer_inp_dev && ev_layer_inp_written && !lm_on && layer_inp_per_pass_on_fork(this)) {
             // the pass's features are written (in queue order): the draft takes them now; the next pass waits on the device until it has read them
             if (layer_inp_graph_rows_fork(this)) {
@@ -12135,7 +12237,6 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
     }
 }
 
-static constexpr uint32_t io_magic = 0xaf143cd8;
 
 size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_flags flags) {
     llama_io_write_dummy io(flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE);

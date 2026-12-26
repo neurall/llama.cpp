@@ -2182,6 +2182,7 @@ private:
 
             slot.callback_on_release = [this](int id_slot) {
                 n_slot_release++;
+                state_mark_collect_fork(id_slot);   // before the next task may take the slot
                 queue_tasks.pop_deferred_tasks(id_slot);
                 // fork: the next save of this slot's state lands in a buffer touched now (server-spare-fork.h)
                 const server_slot * s = get_slot_by_id(id_slot);
@@ -3534,6 +3535,30 @@ private:
         }
 
         return true;
+    }
+
+    // fork: the state a prompt call saved on its way (llama_state_mark_fork) becomes the slot's checkpoint when its request has ended: nothing of it in the request's time
+    int id_task_mark = -1;
+    void state_mark_collect_fork(int id_slot) {
+        LLAMA_API size_t llama_state_mark_take_fork(llama_context * ctx, llama_seq_id seq, uint8_t * dst, llama_pos * pos_min, llama_pos * pos_max);   // src/llama-context.cpp (no header edit)
+        server_slot * slot = get_slot_by_id(id_slot);
+        llama_pos p0 = -1, p1 = -1;
+        const size_t size = slot && ctx_tgt ? llama_state_mark_take_fork(ctx_tgt, id_slot, nullptr, &p0, &p1) : 0;
+        if (size == 0) { return; }
+        auto ckpt = std::make_shared<common_prompt_checkpoint>();
+        ckpt->id_task = id_task_mark;
+        ckpt->update_pos(p1 + 1, p0, p1);   // text prompts only: a position is a token's place
+        const bool asked = ggml_backend_host_ask_fork(size);   // as common_prompt_checkpoint::update_tgt
+        try { ckpt->data_tgt.resize(size); } catch (...) { if (asked) { ggml_pheap_lent_fork(false); } throw; }
+        if (asked) { ggml_pheap_lent_fork(false); }
+        (void) llama_state_mark_take_fork(ctx_tgt, id_slot, ckpt->data_tgt.data(), &p0, &p1);
+        auto & list = slot->prompt.checkpoints;
+        if (p1 + 1 > slot->prompt.n_tokens()) { return; }   // the slot's prompt was cleared or shortened since
+        auto at = list.begin();
+        while (at != list.end() && (*at)->n_tokens < ckpt->n_tokens) { ++at; }
+        if (at != list.end() && (*at)->n_tokens == ckpt->n_tokens) { return; }
+        list.insert(at, std::move(ckpt));
+        while (list.size() > (size_t) params_base.n_ctx_checkpoints) { list.erase(list.begin()); }
     }
 
     // n_tokens_cur: the number of tokens added to the batch for the current slot
@@ -5887,7 +5912,16 @@ private:
                         n_ubatch = llama_n_ubatch(ctx_tgt);   // more while the draft's weights are out
                     }
                     int n_pass_plan = 0;
-                    if (do_checkpoint) {
+                    // the call that reaches the prompt's end saves the state on its way: no cut one pass before the end, only the 4 tokens stay a call of their own.
+                    // shortcut: text prompts without a draft (its own state would have to be taken at the same border), one prompt a call
+                    bool save_in_call = false;
+                    if (const int n_end = slot.task->n_tokens() - 4, n_now = n_end - slot.prompt.n_tokens(); do_checkpoint && !spec && !ctx_dft && !input_tokens.has_mtmd && batch.size() == 0 &&
+                            n_now > 0 && (size_t) n_now <= batch_cap && slot.prompt.n_tokens() == slot.prompt.tokens.pos_next()) {
+                        LLAMA_API bool llama_state_mark_fork(llama_context * ctx, llama_seq_id seq, uint32_t n, uint32_t end, llama_state_seq_flags flags);   // src/llama-context.cpp (no header edit)
+                        save_in_call = llama_state_mark_fork(ctx_tgt, slot.id, (uint32_t) n_now, (uint32_t) n_end, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                        if (save_in_call) { id_task_mark = slot.task->id; }
+                    }
+                    if (do_checkpoint && !save_in_call) {
                         const int n_total = slot.task->n_tokens(), n_left = n_total - slot.prompt.n_tokens() - 4;
                         // the cut on a multiple of 256 cells (the KV and its mask are laid out in 256-cell pads, see above), the last pass never longer than the
                         // equal ones where the passes before it can take the pad (ppx_cut_last); the first call of a request picks its plan, later ones keep it
@@ -5984,7 +6018,7 @@ private:
                                 return e ? strcmp(e, "0") != 0 : lm_arch;
                             }();
                             const int pass_off = 4 + (n_pass_plan > 0 ? n_pass_plan : n_todo > 4 + n_ubatch && n_todo <= 4 + 2 * n_ubatch ? (n_todo - 4) / 2 : n_ubatch);
-                            const int checkpoint_offsets[] = {lm_on ? 4 : pass_off, 4};
+                            const int checkpoint_offsets[] = {lm_on || save_in_call ? 4 : pass_off, 4};
 
                             bool should_break = false;
                             for (int offset : checkpoint_offsets) {
