@@ -8593,6 +8593,12 @@ static bool ggml_backend_cuda_unit_views_fork(void) {
     return true;
 }
 
+// fork: the query tokens from which the flash attention leaves out the masked cells of its own pass (scan_mask in fattn-common.cu: Q->ne[1] >= 1024, keep the two
+// equal). For the pass planner's price: measured 2026-12-26 on an empty context, 1024 queries read 0.72-0.75 of the cells up to the pass's end, 8192 read 0.53, 512 all
+static int ggml_backend_cuda_att_skip_fork(void) {
+    return 1024;
+}
+
 static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     // fork: the core asks for hooks by the neutral name ggml_backend_fork_<x> (src/llama-backend-fork.h); here they are the ggml_backend_cuda_<x> functions
     if (strncmp(name, "ggml_backend_fork_", 18) == 0) {
@@ -8637,6 +8643,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_unit_views_fork") == 0) {
         return (void *)ggml_backend_cuda_unit_views_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_att_skip_fork") == 0) {
+        return (void *)ggml_backend_cuda_att_skip_fork;
     }
 #if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)   // its definition's guard: the deferred pins exist on Linux CUDA only (the caller reads none)
     if (strcmp(name, "ggml_backend_cuda_pins_pending_fork") == 0) {

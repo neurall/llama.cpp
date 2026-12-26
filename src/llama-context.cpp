@@ -79,11 +79,13 @@ void llama_moe_set_opt(const char * key, const char * value);
 // cell (llama_dsplit_att_layer_us_fork), the layers that read the same cells together. A layer that sees the whole context reads all cells, with a sparse selection the
 // cells up to its gate; a window layer its window and its block of queries; a recurrent layer none. The window layers of DeepSeek V4's graph beside compressed rows
 // attend in blocks too (ratio 128, --moe window-blocks), those with a top-k selection (ratio 4) read up to the gate, and without blocks a token reads its whole pass.
+// From how many queries on a pass reads only about half of its own cells is the backend's to say, per layer's card (llama_dsplit_att_skip_fork).
 // No probe: no kinds, no pick
 static ggml_type g_target_type_k = GGML_TYPE_F16;   // the target's KV type as pass_att_set saw it last (it runs at every change)
 static void pass_att_set(const llama_model & model, ggml_type type_k) {
     g_target_type_k = type_k;
     double  llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8);   // llama-dsplit-fork.cpp (no header edit)
+    int     llama_dsplit_att_skip_fork(const llama_model & model, int il);
     int64_t llama_dsplit_att_block_fork();
     bool    llama_window_blocks_fork();
     int32_t llama_dsplit_sparse_min_fork();
@@ -102,7 +104,8 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
             a.until = (double) hp.n_swa;
             a.block = blk > 0.0 && (rows ? llama_window_blocks_fork() : !sparse) ? blk : 1e18;
         }
-        const auto same = std::find_if(k.begin(), k.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block; });
+        a.skip = (double) llama_dsplit_att_skip_fork(model, (int) i);
+        const auto same = std::find_if(k.begin(), k.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block && b.skip == a.skip; });
         if (same == k.end()) { k.push_back(a); } else { same->us_cell += a.us_cell; }
     }
     llama_moe_cache_pass_att_fork(k.data(), (int) k.size());

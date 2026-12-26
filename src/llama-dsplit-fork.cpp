@@ -20,6 +20,7 @@
 #include "llama-kvpad-fork.h"   // llama_kv_block_size_fork
 #include "llama-fork.h"   // fork API
 #include "ggml-backend-fork.h"   // fork API
+#include "llama-backend-fork.h"   // llama_fork_proc_dev
 #include "ggml-fork.h"   // fork API
 #include "llama-splitplan-fork.h"
 #include "llama-pipe-fork.h"   // llama_pipe_pass_us
@@ -1998,6 +1999,15 @@ bool llama_dsplit_att_kv_fork(std::vector<kvx_att_pts> & pts, std::vector<int> &
     if (g_att_kv.empty()) { return false; }
     pts = g_att_kv.begin()->second.pts; of = g_att_kv.begin()->second.of;
     return true;
+}
+
+// The query tokens from which the card of layer il leaves out the masked cells of a prompt pass's own tokens (ppx_att_kind::skip), as its backend says; 0: it reads
+// them all, or its backend does not say. --moe pass-att-skip=0: 0 everywhere, every pass priced at all its cells, as until 2026-12-26
+int llama_dsplit_att_skip_fork(const llama_model & model, int il) {
+    const char * e = llama_moe_get_opt("pass-att-skip");
+    if (e && atoi(e) == 0) { return 0; }
+    const auto fn = (int (*)(void)) llama_fork_proc_dev(model.dev_layer(il), "ggml_backend_fork_att_skip_fork");
+    return fn ? fn() : 0;
 }
 
 // What the attention of layer il costs a token per cell it reads, us, on the card that holds the layer (cards differ: at 100 W one RTX 3090 took 8.6 ns where the
