@@ -806,6 +806,19 @@ int main() {
                 {   // Qwen3.8 27B, 64 layers of 0.24 GB, one card at 100 W: 2.76 times slower (2026-12-26)
                     const std::vector<double> q(64, 0.24e9);
                     check("pipeline: a card 2.76 times slower takes 17 of 64 layers", llama_pipe_layers(q, 0.5e9, { 23e9, 23e9 }, { 2.76, 1.0 }) == std::vector<int>({ 47, 17 }));
+                    // its file has a draft layer behind them, which no prompt runs: counted as work it left 33 and 31 real layers, the first card worked 12 % longer than the second
+                    std::vector<double> all(65, 0.24e9), work(65, 1.0);
+                    work[64] = 0.0;
+                    check("pipeline: a draft layer is memory, no work: 32 and 32 of the 64 layers a prompt runs", llama_pipe_layers(all, 0.5e9, { 23e9, 23e9 }, {}, work) == std::vector<int>({ 32, 33 }));
+                    check("pipeline: the first card 5 % slower: 31 and 33 of them", llama_pipe_layers(all, 0.5e9, { 23e9, 23e9 }, { 1.0, 1.05 }, work) == std::vector<int>({ 31, 34 }));
+                }
+                {   // an expert model that lies wholly on the cards: whole passes of Qwen4 35B at an empty context, two RTX 3090 (ms, 2026-12-26). The measured calls: 12288 tokens in passes of
+                    // 512 1925 ms, 1024 1580, 1536 1447, 2048 1443. The stock tuner's rule never took more than 2048, whatever the prompt
+                    const std::vector<int> t = { 128, 256, 512, 1024, 2048 };
+                    const std::vector<double> u = { 75.7e3, 105.1e3, 146.4e3, 227.4e3, 376.2e3 };
+                    const uint32_t p4k = llama_pipe_best_pass(4096, 2, t, u, 16384, 128), p12k = llama_pipe_best_pass(12288, 2, t, u, 16384, 128), p64k = llama_pipe_best_pass(65536, 2, t, u, 16384, 128);
+                    check("pipeline: an expert model's passes grow with the prompt: 1024-1536 tokens at 4k, 1536-3072 at 12k, more than 4096 at 64k",
+                          p4k >= 1024 && p4k <= 1536 && p12k >= 1536 && p12k <= 3072 && p64k > 4096 && p64k <= 8192);
                 }
             }
             {   // the prompt's end behind the checkpoint's cut: Gemma 4 31B, 15791 tokens before the 4-token tail, the start's probe of row 56824; the largest pass that fits was 2675

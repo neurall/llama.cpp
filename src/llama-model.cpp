@@ -2220,19 +2220,25 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         pimpl->dev_layer[il] = get_layer_buft_list(il);
     }
     bool even_on = false;
-    {   // fork: a dense model whose layers all lie on several cards: as many layers a card as its speed asks for, within what its memory holds (llama_pipe_layers). --moe pipe-even=0:
-        // by free memory, as stock places them
+    {   // fork: a model whose layers all lie on several cards: as many layers a card as its speed asks for, within what its memory holds (llama_pipe_layers). --moe pipe-even=0:
+        // by free memory, as stock places them. An expert model that fits the cards runs the same pipeline (Qwen4 35B by free memory: 21 and 19 of its 40 layers, 1340 and 1124 ms of
+        // work for a 13.7k prompt, the second card stood still 31 % of it, 2026-12-26); --moe pipe-even-experts=0: that one by free memory
         const auto opt_is = [](const char * key, char c) { const char * e = llama_moe_get_opt(key); return e && e[0] == c; };
         const bool cards_only = std::all_of(devices.begin(), devices.end(), [](const llama_device & d) { return ggml_backend_dev_type(d.dev) == GGML_BACKEND_DEVICE_TYPE_GPU; });
         if (all_zero && !apply_plan && !dec_on && cards_only && n_devices() > 1 && i_gpu_start == 0 && act_gpu_layers == n_layer_all + 1 && split_mode == LLAMA_SPLIT_MODE_LAYER &&
-                hparams.n_expert == 0 && !opt_is("fork-off", '1') && !opt_is("pipe-even", '0')) {
-            std::vector<double> need(n_layer_all, 0.0), free_b, rate;
+                (hparams.n_expert == 0 || (!bw_default && !opt_is("pipe-even-experts", '0'))) && !opt_is("fork-off", '1') && !opt_is("pipe-even", '0')) {
+            std::vector<double> need(n_layer_all, 0.0), work(n_layer_all, 0.0), free_b, rate;
             double out_b = 0.0, embd_b = 0.0;
             for (const auto & kv : ml.weights_map) {
                 if (!kv.second.tensor) { continue; }
                 const double b = (double) ggml_nbytes(kv.second.tensor);
                 const int il = kv.first.compare(0, 4, "blk.") == 0 ? atoi(kv.first.c_str() + 4) : -1;
-                if (il >= 0 && il < n_layer_all) { need[il] += b; }
+                if (il >= 0 && il < n_layer_all) {
+                    need[il] += b;
+                    // what a token multiplies: every weight, of the routed experts its few; nothing in a draft layer behind the model's own (a prompt does not run it)
+                    const bool routed = kv.first.find("_exps") != std::string::npos;
+                    if (il < (int) hparams.n_layer()) { work[il] += routed ? b * hparams.n_expert_used(il) / std::max(1u, hparams.n_expert) : b; }
+                }
                 else if (kv.first.compare(0, 10, "token_embd") == 0) { embd_b = b; }
                 else if (kv.first.compare(0, 9, "per_layer") != 0) { out_b += b; }   // Gemma's per-layer embeddings are read in RAM
             }
@@ -2246,14 +2252,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             const double longest = pc && atof(pc) > 0.0 ? std::min(atof(pc), (double) hparams.n_ctx_train) : (double) hparams.n_ctx_train;
             for (int il = 0; il < n_layer_all; ++il) {
                 const double cells = hparams.is_swa(il) ? std::min((double) hparams.n_swa, longest) : longest;
-                need[il] += hparams.is_recr(il) ? 0.0 : value_b * cells * (hparams.n_embd_k_gqa(il) + hparams.n_embd_v_gqa(il));
+                // an expert model's KV takes the blocks of experts when it grows that far, so it is no condition for the layers
+                need[il] += hparams.is_recr(il) || hparams.n_expert > 0 ? 0.0 : value_b * cells * (hparams.n_embd_k_gqa(il) + hparams.n_embd_v_gqa(il));
             }
-            LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev);   // llama-gpu-probe-fork.cpp
+            std::vector<double> llama_gpu_load_rates_fork(const std::vector<ggml_backend_dev_t> & devs);   // llama-gpu-probe-fork.cpp
+            std::vector<ggml_backend_dev_t> devs;
             for (const auto & d : devices) {
                 size_t f, t; ggml_backend_dev_memory(d.dev, &f, &t);
-                free_b.push_back((double) f); rate.push_back(llama_gpu_rate_fork(d.dev));   // measured once a process: a dry run and the load get the same layers
+                free_b.push_back((double) f); devs.push_back(d.dev);
             }
-            const std::vector<int> k = llama_pipe_layers(need, out_b, free_b, rate);
+            rate = llama_gpu_load_rates_fork(devs);   // measured once a process: a dry run and the load get the same layers. Empty: equal cards
+            rate.resize(devs.size(), 0.0);
+            const std::vector<int> k = llama_pipe_layers(need, out_b, free_b, rate, work);
             even_on = !k.empty();
             int il = 0;
             for (size_t i = 0; i < k.size(); ++i) { for (int j = 0; j < k[i]; ++j) { pimpl->dev_layer[il++] = { devices[i].dev, &pimpl->gpu_buft_list.at(devices[i].dev) }; } }

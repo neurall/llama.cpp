@@ -7,6 +7,7 @@
 // (no eviction later). --moe pipe-stock: unset = this rule, 0 = off, 1 = on whatever the cache holds (research).
 #include "llama-passbalance-fork.h"   // plx_schedule
 #include <algorithm>
+#include <limits>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -188,36 +189,40 @@ static inline uint32_t llama_pipe_last_call(uint32_t n, uint32_t end, uint32_t a
     return llama_pipe_last_call(n, end, align, llama_pipe_best_pass(n, cards, toks, us, fit, step));
 }
 
-// How many of a dense model's layers each card of the pipeline holds, in the cards' order: a prompt's passes follow each other at the pace of the slowest card, so the layers go
-// where the largest (layers / rate) is least. The split by free memory counts the output matrix as a layer and every card as equally fast (Gemma 4 31B, two equal cards: 31 and 29
+// How many of a model's layers each card of the pipeline holds, in the cards' order: a prompt's passes follow each other at the pace of the slowest card, so the layers go
+// where the largest (work / rate) is least. The split by free memory counts the output matrix as a layer and every card as equally fast (Gemma 4 31B, two equal cards: 31 and 29
 // layers, 345 and 314 ms a pass, 11 % of the second card's time waiting, 2026-12-25; Qwen3.8 27B with the second card at 100 W: 33 and 31 layers, the first card waited 6.9 s of
 // 11.9; 47 and 18: 1787 i/s and 34.3 o/s against 1081 and 29.7, 2026-12-26). need: each layer's bytes with its KV, out_b: the output's on the last card. A card that cannot hold as
-// many takes what fits, the others the rest. Empty: the cards do not hold the model together, the split by memory stays. rate: 0 or empty where nothing is measured = equal cards
-static inline std::vector<int> llama_pipe_layers(const std::vector<double> & need, double out_b, const std::vector<double> & free_b, std::vector<double> rate) {
-    const size_t n = free_b.size();
-    if (n < 2 || need.size() < n) { return {}; }
+// many takes what fits, the others the rest. Empty: the cards do not hold the model together, the split by memory stays. rate: 0 or empty where nothing is measured = equal cards.
+// work: what a pass costs in each layer, any unit; empty = every layer the same. A draft layer behind the model's own layers costs a prompt nothing: counted as one, Qwen3.8 27B got
+// 33 and 32 of its 65 layers, 33 and 31 of the 64 a prompt computes, and the second card stood still 17 % of the prompt (2026-12-26)
+static inline std::vector<int> llama_pipe_layers(const std::vector<double> & need, double out_b, const std::vector<double> & free_b, std::vector<double> rate, std::vector<double> work = {}) {
+    const size_t n = free_b.size(), L = need.size();
+    if (n < 2 || L < n) { return {}; }
     if (rate.size() != n || std::any_of(rate.begin(), rate.end(), [](double r) { return !(r > 0.0); })) { rate.assign(n, 1.0); }
-    std::vector<int> most(n, (int) need.size());   // the most layers a card takes: lowered where its layers did not fit
-    while (true) {
-        std::vector<int> k(n, 0);
-        for (size_t l = 0; l < need.size(); ++l) {
-            size_t to = n;
-            for (size_t i = 0; i < n; ++i) { if (k[i] < most[i] && (to == n || (k[i] + 1) / rate[i] < (k[to] + 1) / rate[to])) { to = i; } }
-            if (to == n) { return {}; }
-            ++k[to];
-        }
-        bool fits = true;
-        size_t il = 0;
-        for (size_t i = 0; i < n; ++i) {
-            double b = i + 1 == n ? out_b : 0.0;
-            for (int j = 0; j < k[i]; ++j) { b += need[il++]; }
-            if (b > free_b[i]) {
-                if (k[i] == 0) { return {}; }   // not even the output alone
-                most[i] = k[i] - 1; fits = false;
+    if (work.size() != L) { work.assign(L, 1.0); }
+    std::vector<double> nb(L + 1, 0.0), wk(L + 1, 0.0);
+    for (size_t l = 0; l < L; ++l) { nb[l + 1] = nb[l] + need[l]; wk[l + 1] = wk[l] + work[l]; }
+    // one range of the row a card: pace[l] = the least time of the slowest card with the first l layers on the cards so far, from[i][l] = where card i's range starts then
+    const double none = std::numeric_limits<double>::infinity();
+    std::vector<double> pace(L + 1, none);
+    std::vector<std::vector<size_t>> from(n, std::vector<size_t>(L + 1, 0));
+    pace[0] = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        std::vector<double> next(L + 1, none);
+        for (size_t l = 0; l <= L; ++l) {
+            for (size_t j = 0; j <= l; ++j) {
+                if (pace[j] == none || nb[l] - nb[j] + (i + 1 == n ? out_b : 0.0) > free_b[i]) { continue; }
+                const double t = std::max(pace[j], (wk[l] - wk[j]) / rate[i]);
+                if (t < next[l]) { next[l] = t; from[i][l] = j; }
             }
         }
-        if (fits) { return k; }
+        pace = next;
     }
+    if (pace[L] == none) { return {}; }
+    std::vector<int> k(n, 0);
+    for (size_t i = n, l = L; i-- > 0; l = from[i][l]) { k[i] = (int) (l - from[i][l]); }
+    return k;
 }
 
 // The times of the passes of one call that overlap over the cards, from the stamps of each card's part of a pass (ggml_backend_sched_pipe_passes_fork): t0 where it starts, behind the

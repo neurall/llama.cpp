@@ -893,3 +893,60 @@ LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev) {
     g_early_rate[dev] = e;
     return e.sust > 0.0 ? e.sust : e.compute;
 }
+
+// Every card's speed under a prompt's load (weight bytes x tokens a second), all cards at once, for the division of a model's layers over them (llama_pipe_layers). The probe above multiplies
+// constant values: they switch few bits, so the card stays at its top clock and below its power limit. Two RTX 3090 at 280 W came out equal there (1785 MHz, 219 and 213 W) while the same
+// layers of a prompt ran 4-7 % apart on them (1590 and 1638 MHz at the limit; Qwen3.8 27B, Glimmer, Gemma 4, 2026-12-26). Here: random values, and work queued ahead so the card never
+// waits for the host. The rate of the last second, when the clocks have settled; once a process, so a dry run and the load get the same layers. Empty: a card could not run it
+std::vector<double> llama_gpu_load_rates_fork(const std::vector<ggml_backend_dev_t> & devs) {
+    static std::mutex mu;
+    static std::map<ggml_backend_dev_t, double> done;
+    std::lock_guard<std::mutex> lk(mu);
+    const auto all = [&] { std::vector<double> r; for (ggml_backend_dev_t d : devs) { const auto it = done.find(d); if (it == done.end() || !(it->second > 0.0)) { return std::vector<double>(); } r.push_back(it->second); } return r; };
+    if (std::all_of(devs.begin(), devs.end(), [&](ggml_backend_dev_t d) { return done.count(d) > 0; })) { return all(); }
+    llama_moe_kernel_probe_wait_fork();
+    const int64_t t0 = ggml_time_us(), K = 4096, rows = 4096, tokens = 1024, own = 64;
+    std::vector<float> f((size_t) (K * std::max(own, tokens)));
+    uint32_t r = 2463534242u;
+    for (float & v : f) { r ^= r << 13; r ^= r >> 17; r ^= r << 5; v = (float) (int32_t) r / 2147483648.0f; }
+    const size_t row_b = ggml_row_size(GGML_TYPE_Q4_K, K);
+    std::vector<uint8_t> q(row_b * rows);
+    ggml_quantize_chunk(GGML_TYPE_Q4_K, f.data(), q.data(), 0, own, K, nullptr);
+    for (int64_t i = own; i < rows; i += own) { memcpy(q.data() + i * row_b, q.data(), own * row_b); }
+    std::vector<double> rate(devs.size(), 0.0);
+    std::vector<std::thread> th;
+    for (size_t i = 0; i < devs.size(); ++i) {
+        th.emplace_back([&, i] {
+            ggml_backend_t be = ggml_backend_dev_init(devs[i], nullptr);
+            if (!be) { return; }
+            {
+                dev_ctx c(ggml_tensor_overhead() * 16 + ggml_graph_overhead());
+                ggml_tensor * w = ggml_new_tensor_2d(c.ctx, GGML_TYPE_Q4_K, K, rows), * x = ggml_new_tensor_2d(c.ctx, GGML_TYPE_F32, K, tokens);
+                ggml_cgraph * g = ggml_new_graph(c.ctx);
+                const int n = 4;
+                for (int j = 0; j < n; ++j) { ggml_build_forward_expand(g, ggml_mul_mat(c.ctx, w, x)); }
+                if (c.alloc(devs[i])) {
+                    ggml_backend_tensor_set(w, q.data(), 0, q.size());
+                    ggml_backend_tensor_set(x, f.data(), 0, ggml_nbytes(x));
+                    bool ok = ggml_backend_graph_compute(be, g) == GGML_STATUS_SUCCESS;
+                    const int64_t from = ggml_time_us();
+                    int64_t late = 0;   // the start of the last second
+                    int runs = 0;
+                    for (int64_t now = from; ok && now - from < 2000000; now = ggml_time_us()) {
+                        if (late == 0 && now - from >= 1000000) { late = now; }
+                        for (int k = 0; k < 16; ++k) { ok = ok && ggml_backend_graph_compute_async(be, g) == GGML_STATUS_SUCCESS; }
+                        ggml_backend_synchronize(be);
+                        if (late > 0) { runs += 16; }
+                    }
+                    if (ok && runs > 0) { rate[i] = (double) runs * n * ggml_nbytes(w) * tokens / ((ggml_time_us() - late) / 1e6); }
+                }
+            }
+            ggml_backend_free(be);
+        });
+    }
+    for (auto & t : th) { t.join(); }
+    std::string s;
+    for (size_t i = 0; i < devs.size(); ++i) { done[devs[i]] = rate[i]; s += format("%s%s %.3g", i ? ", " : "", ggml_backend_dev_name(devs[i]), rate[i]); }
+    LLAMA_LOG_WARN("%s: the cards' speed under a prompt's load, weight bytes x tokens a second: %s (%.1f s)\n", __func__, s.c_str(), (ggml_time_us() - t0) / 1e6);
+    return all();
+}

@@ -5968,7 +5968,7 @@ static void pipe_matrices_measure_fork(const llama_model & model, uint32_t n_uba
         for (const auto & [name, t] : model.tensors_by_name) {
             if (name.compare(0, 4, "blk.") != 0 || !ggml_is_quantized(t->type) || t->ne[1] < 2 || t->ne[2] > 1) { continue; }
             const int il = atoi(name.c_str() + 4);
-            if (il >= (int) model.hparams.n_layer_all || model.dev_layer(il) != dev) { continue; }
+            if (il >= (int) model.hparams.n_layer() || model.dev_layer(il) != dev) { continue; }
             const auto it = std::find_if(m.begin(), m.end(), [&](const llama_mat_shape_fork & x) { return x.type == (int) t->type && x.cols == t->ne[0] && x.rows == t->ne[1]; });
             if (it != m.end()) { it->count++; } else { m.push_back({ (int) t->type, t->ne[0], t->ne[1], 1 }); }
         }
