@@ -2813,7 +2813,17 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
         ggml_cuda_moe_weighted_reduction_match match;
         if (ggml_cuda_match_moe_weighted_reduction(cgraph, i, match)) {
             const int output_idx = i + match.node_count - 1;
-            if (ggml_cuda_check_fusion_memory_ranges(cgraph, i, match.node_count, &output_idx, 1)) {
+            const bool fits = ggml_cuda_check_fusion_memory_ranges(cgraph, i, match.node_count, &output_idx, 1);
+            if (!fits) {   // the slow way is four times the time: said once a card
+                static std::atomic<uint32_t> said{0};
+                if (const uint32_t bit = 1u << cuda_ctx->device; !(said.fetch_or(bit) & bit)) {
+                    const auto at = [](const ggml_tensor * t) { return t ? (const char *) t->data : nullptr; };
+                    GGML_LOG_WARN("fusion: CUDA%d: the experts' weighted sum %s of %lld tokens runs op by op: its result (%p, %zu bytes) lies over one of its inputs (experts %s %p, weights %s %p, scale %p, product %p)\n",
+                            cuda_ctx->device, match.dst->name, (long long) match.dst->ne[1], (const void *) at(match.dst), ggml_nbytes(match.dst), match.experts->name, (const void *) at(match.experts),
+                            match.weights->name, (const void *) at(match.weights), (const void *) at(match.expert_scale), (const void *) at(match.weighted));
+                }
+            }
+            if (fits) {
                 // fork: the shared expert's gated add reading this sum a few nodes on computes it in its own kernel (gated-add-fork.cu), when nothing between
                 // writes over the experts' rows or weights and the sum has no other reader. GGML_CUDA_WR_GATED_ADD=0 turns it off
                 static const bool wr_on = !getenv("GGML_CUDA_WR_GATED_ADD") || atoi(getenv("GGML_CUDA_WR_GATED_ADD")) != 0;
