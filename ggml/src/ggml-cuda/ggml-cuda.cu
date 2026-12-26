@@ -4566,6 +4566,8 @@ struct ggml_cuda_xstage_block {
     cudaEvent_t d2h_done = nullptr;   // on the source stream, after the read into the block
     cudaEvent_t h2d_done = nullptr;   // on the destination stream, after the write from the block
     bool        used     = false;
+    const ggml_tensor * early = nullptr;   // the tensor whose read half is queued already (ggml_backend_cuda_xcopy_early), waiting for its write half
+    size_t      early_n  = 0;
 };
 static const int    GGML_CUDA_XSTAGE_N_SMALL = 16;
 static const int    GGML_CUDA_XSTAGE_N_BIG   = 4;   // large tensors crossing a pair of cards per layer and direction (hidden states, partial sums): four blocks keep the awaited write a layer old
@@ -4623,11 +4625,44 @@ static bool ggml_cuda_xstage_on() {
 
 GGML_FORK_API void ggml_backend_xstage_pin_add_fork(uint64_t us);   // ggml-backend.cpp (no header edit): pin time, read by moe_mirror_fill
 
+// the two halves of the staged copy: the read of the source card into the block, the write into the destination card
+static void ggml_cuda_xstage_send(ggml_backend_cuda_context * ctx_src, ggml_cuda_xstage_block & e, const void * src_data, size_t n) {
+    ggml_cuda_set_device(ctx_src->device);
+    if (e.used) {
+        CUDA_CHECK(cudaStreamWaitEvent(ctx_src->stream(), e.h2d_done, 0));   // the previous user of this block has written it out
+    }
+    ggml_cuda_link_use * lu = ggml_cuda_link_begin(ctx_src->stream(), ctx_src->device, 1, n);   // the two halves cross both cards' links (--moe simlink)
+    CUDA_CHECK(cudaMemcpyAsync(e.host, src_data, n, cudaMemcpyDeviceToHost, ctx_src->stream()));
+    ggml_cuda_link_end(ctx_src->stream(), lu);
+    CUDA_CHECK(cudaEventRecord(e.d2h_done, ctx_src->stream()));
+}
+static void ggml_cuda_xstage_write(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, ggml_cuda_xstage_block & e, void * dst_data, size_t n) {
+    GGML_UNUSED(ctx_src);
+    ggml_cuda_set_device(ctx_dst->device);
+    CUDA_CHECK(cudaStreamWaitEvent(ctx_dst->stream(), e.d2h_done, 0));
+    ggml_cuda_link_use * lu = ggml_cuda_link_begin(ctx_dst->stream(), ctx_dst->device, 0, n);
+    if (e.dev != nullptr) {
+        ggml_cuda_xstage_read(dst_data, e.dev, n, ctx_dst->stream());   // zero-copy: the destination card reads the block itself, the copy engine stays with the uploads
+    } else {
+        ggml_cuda_dma(ctx_dst->stream(), ctx_dst->device, dst_data, n, "xstage", [&] { CUDA_CHECK(cudaMemcpyAsync(dst_data, e.host, n, cudaMemcpyHostToDevice, ctx_dst->stream())); });
+    }
+    ggml_cuda_link_end(ctx_dst->stream(), lu);
+    CUDA_CHECK(cudaEventRecord(e.h2d_done, ctx_dst->stream()));
+    e.used = true;
+}
+
 // one piece through one ring slot; false: no pinned memory for the block
-static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
+// id: the tensor when it crosses whole (its read half may be queued already), else NULL
+static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n, const ggml_tensor * id) {
     std::lock_guard<std::mutex> lk(g_xstage_mu);
     ggml_cuda_xstage_ring & R = g_xstage[ctx_src->device][ctx_dst->device];
     const bool small = n <= GGML_CUDA_XSTAGE_SMALL;
+    if (!small) {   // sent already, right behind its producer: only the write half is left
+        for (auto & b : R.big) {
+            if (id && b.early == id && b.early_n == n) { b.early = nullptr; ggml_cuda_xstage_write(ctx_src, ctx_dst, b, dst_data, n); return true; }
+        }
+        for (int k = 0; k < GGML_CUDA_XSTAGE_N_BIG && R.big[R.cur_big % GGML_CUDA_XSTAGE_N_BIG].early; ++k) { R.cur_big++; }   // a block that holds a sent tensor is not free
+    }
     const unsigned slot = small ? R.cur_small++ % GGML_CUDA_XSTAGE_N_SMALL : R.cur_big++ % GGML_CUDA_XSTAGE_N_BIG;
     ggml_cuda_xstage_block & e = small ? R.small[slot] : R.big[slot];
     if (!small && e.cap < n) {
@@ -4638,7 +4673,7 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         ggml_cuda_set_device(ctx_dst->device);
         for (unsigned k = 1; k < GGML_CUDA_XSTAGE_N_BIG; ++k) {
             ggml_cuda_xstage_block & o = R.big[(slot + k) % GGML_CUDA_XSTAGE_N_BIG];
-            if (o.cap < n) { continue; }
+            if (o.cap < n || o.early) { continue; }
             const cudaError_t q = o.used ? cudaEventQuery(o.h2d_done) : cudaSuccess;
             if (q == cudaErrorNotReady) { (void) cudaGetLastError(); continue; }
             CUDA_CHECK(q);
@@ -4723,25 +4758,8 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
             if (cudaHostGetDevicePointer(&d, e.host, 0) == cudaSuccess) { e.dev = d; } else { (void) cudaGetLastError(); }
         }
     }
-    ggml_cuda_set_device(ctx_src->device);
-    if (e.used) {
-        CUDA_CHECK(cudaStreamWaitEvent(ctx_src->stream(), e.h2d_done, 0));   // the previous user of this block has written it out
-    }
-    ggml_cuda_link_use * lu = ggml_cuda_link_begin(ctx_src->stream(), ctx_src->device, 1, n);   // the two halves cross both cards' links (--moe simlink)
-    CUDA_CHECK(cudaMemcpyAsync(e.host, src_data, n, cudaMemcpyDeviceToHost, ctx_src->stream()));
-    ggml_cuda_link_end(ctx_src->stream(), lu);
-    CUDA_CHECK(cudaEventRecord(e.d2h_done, ctx_src->stream()));
-    ggml_cuda_set_device(ctx_dst->device);
-    CUDA_CHECK(cudaStreamWaitEvent(ctx_dst->stream(), e.d2h_done, 0));
-    lu = ggml_cuda_link_begin(ctx_dst->stream(), ctx_dst->device, 0, n);
-    if (e.dev != nullptr) {
-        ggml_cuda_xstage_read(dst_data, e.dev, n, ctx_dst->stream());   // zero-copy: the destination card reads the block itself, the copy engine stays with the uploads
-    } else {
-        ggml_cuda_dma(ctx_dst->stream(), ctx_dst->device, dst_data, n, "xstage", [&] { CUDA_CHECK(cudaMemcpyAsync(dst_data, e.host, n, cudaMemcpyHostToDevice, ctx_dst->stream())); });
-    }
-    ggml_cuda_link_end(ctx_dst->stream(), lu);
-    CUDA_CHECK(cudaEventRecord(e.h2d_done, ctx_dst->stream()));
-    e.used = true;
+    ggml_cuda_xstage_send(ctx_src, e, src_data, n);
+    ggml_cuda_xstage_write(ctx_src, ctx_dst, e, dst_data, n);
     return true;
 }
 
@@ -4752,7 +4770,7 @@ GGML_FORK_API size_t ggml_rampool_block_max_fork(void);   // ggml-rampool-fork.c
 GGML_FORK_API void ggml_xstage_count_fork(size_t bytes, size_t pieces, uint64_t issue_us, int ok);   // ggml-backend.cpp: per-request counters
 GGML_FORK_API int  ggml_xstage_trace_fork(void);                                                    // ggml-backend.cpp: -dbg trace (log letter h)
 // false: a piece found no pinned memory (the caller falls back to the peer copy of the whole tensor)
-static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n) {
+static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_backend_cuda_context * ctx_dst, const void * src_data, void * dst_data, size_t n, const ggml_tensor * id) {
     size_t piece = n;
     if (n > GGML_CUDA_XSTAGE_SMALL) {
         size_t ring_min = SIZE_MAX;   // what every slot holds: the ring turns slots and a busy block cannot be borrowed, so a piece past it may pin
@@ -4773,7 +4791,7 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
     const size_t n_pieces = (n + piece - 1) / piece;
     for (size_t off = 0; off < n; off += piece) {
         const size_t m = std::min(piece, n - off);
-        if (!ggml_cuda_xstage_copy1(ctx_src, ctx_dst, (const char *) src_data + off, (char *) dst_data + off, m)) {
+        if (!ggml_cuda_xstage_copy1(ctx_src, ctx_dst, (const char *) src_data + off, (char *) dst_data + off, m, n_pieces == 1 ? id : nullptr)) {
             ggml_xstage_count_fork(n, n_pieces, (uint64_t) (ggml_time_us() - t0), 0);
             if (ggml_xstage_trace_fork()) { GGML_LOG_WARN("xstage: %.1f MiB CUDA%d -> CUDA%d: no pinned memory for a piece, the peer copy takes it\n", n / 1048576.0, ctx_src->device, ctx_dst->device); }
             return false;   // the peer copy redoes the whole tensor: pieces already queued write the same bytes
@@ -4867,7 +4885,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
             ggml_cuda_dma(cuda_ctx_src->stream(), cuda_ctx_dst->device, dst->data, ggml_nbytes(dst), dst->name, [&] { CUDA_CHECK(cudaMemcpyAsync(dst->data, sdata, ggml_nbytes(dst), cudaMemcpyDeviceToDevice, cuda_ctx_src->stream())); });
         } else {
             // fork: two halves through pinned host memory, each on its own card's stream (see ggml_cuda_xstage_copy); the events are queued there
-            if (ggml_cuda_xstage_on() && ggml_cuda_xstage_copy(cuda_ctx_src, cuda_ctx_dst, sdata, dst->data, ggml_nbytes(dst))) {
+            if (ggml_cuda_xstage_on() && ggml_cuda_xstage_copy(cuda_ctx_src, cuda_ctx_dst, sdata, dst->data, ggml_nbytes(dst), rows_copy ? nullptr : src)) {
                 return true;
             }
 #ifdef GGML_CUDA_NO_PEER_COPY
@@ -4932,6 +4950,7 @@ static size_t ggml_backend_cuda_copy_scratch_fork(ggml_backend_t backend_src, gg
 extern "C" {
     typedef bool (*ggml_backend_xcopy_dst_ordered_t)(ggml_backend_t src, ggml_backend_t dst);
     GGML_API void ggml_backend_sched_set_xcopy_dst_ordered(ggml_backend_xcopy_dst_ordered_t fn);
+    GGML_API void ggml_backend_sched_set_xcopy_early(void (*fn)(ggml_backend_t src, ggml_backend_t dst, const struct ggml_tensor * t));
 }
 static bool ggml_backend_cuda_xcopy_dst_ordered(ggml_backend_t src, ggml_backend_t dst) {
     if (!ggml_cuda_xstage_on() || src == dst || !ggml_backend_is_cuda(src) || !ggml_backend_is_cuda(dst)) {
@@ -4940,6 +4959,35 @@ static bool ggml_backend_cuda_xcopy_dst_ordered(ggml_backend_t src, ggml_backend
     const ggml_backend_cuda_context * s = (const ggml_backend_cuda_context *) src->context;
     const ggml_backend_cuda_context * d = (const ggml_backend_cuda_context *) dst->context;
     return ggml_cuda_get_physical_device(s->device) != ggml_cuda_get_physical_device(d->device);
+}
+
+// fork: the read half of a big copy to dst, queued on the source card right behind the split that made the tensor; the copy itself finds the block and only writes. Queued when the other
+// card asks, it stood behind whatever this card had queued by then, its own receive included: two cards that exchange rows sent them in turn, one of them idle each time (MiMo V2.6, 12032
+// tokens, two RTX 3090: 8.6 and 10.5 ms of a 107 ms layer, 2026-12-26). Only into a block that is big enough already, and at least half the ring stays free for copies in order.
+// src NULL: forget what was sent and never asked for (a graph that ended early)
+static void ggml_backend_cuda_xcopy_early(ggml_backend_t src, ggml_backend_t dst, const ggml_tensor * t) {
+    if (!t) {
+        std::lock_guard<std::mutex> lk(g_xstage_mu);
+        for (auto & row : g_xstage) { for (auto & R : row) { for (auto & b : R.big) { b.early = nullptr; } } }
+        return;
+    }
+    const ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
+    const size_t n = ggml_nbytes(t);
+    if (n <= GGML_CUDA_XSTAGE_SMALL || !buf || !ggml_backend_buffer_is_cuda(buf) || !ggml_backend_cuda_xcopy_dst_ordered(src, dst)) { return; }
+    ggml_backend_cuda_context * s = (ggml_backend_cuda_context *) src->context, * d = (ggml_backend_cuda_context *) dst->context;
+    if (((ggml_backend_cuda_buffer_context *) buf->context)->device != s->device) { return; }
+    std::lock_guard<std::mutex> lk(g_xstage_mu);
+    ggml_cuda_xstage_ring & R = g_xstage[s->device][d->device];
+    int held = 0;
+    for (const auto & b : R.big) { held += b.early != nullptr; if (b.early == t) { return; } }
+    if (held >= GGML_CUDA_XSTAGE_N_BIG / 2) { return; }
+    for (int k = 0; k < GGML_CUDA_XSTAGE_N_BIG; ++k) {   // the oldest free block first
+        ggml_cuda_xstage_block & b = R.big[(R.cur_big + k) % GGML_CUDA_XSTAGE_N_BIG];
+        if (b.early || b.cap < n || !b.d2h_done) { continue; }
+        ggml_cuda_xstage_send(s, b, t->data, n);
+        b.early = t; b.early_n = n;
+        return;
+    }
 }
 
 // fork: a time stamp in stream order (see ggml_sched_chain_stat in ggml-backend.cpp): a host function queued on the card's compute stream writes the wall clock
@@ -8910,6 +8958,7 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
         ggml_gallocr_set_spread_fork(2 * ggml_cuda_graph_chunk_size(), (size_t) 4 << 20, false);
     }
 #endif
+    ggml_backend_sched_set_xcopy_early(ggml_backend_cuda_xcopy_early);
     ggml_backend_sched_set_xcopy_dst_ordered(ggml_backend_cuda_xcopy_dst_ordered);   // fork: see ggml_cuda_xstage_copy
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     ggml_backend_sched_set_stamp_fn(ggml_backend_cuda_stamp);                        // fork: see ggml_backend_cuda_stamp

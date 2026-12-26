@@ -374,6 +374,7 @@ size_t   llama_moe_cache_graph_scratch_fork(ggml_backend_sched_t sched, ggml_bac
 uint32_t llama_dsplit_pass_size_fork(uint32_t cap);   // the full pass of the split: the fastest card takes the limit
 uint32_t llama_moe_cache_pass_fit_fork(uint32_t cells, uint32_t ub);
 void     llama_dsplit_bench_fork(const llama_model & model);   // llama-dsplit-fork.cpp: matmul + attention latency per GPU, before this context takes VRAM
+extern "C" { GGML_API void ggml_backend_sched_send_early_fork(bool on); }   // ggml-backend.cpp (no header edit)
 void     llama_dsplit_note_pass_fork(int64_t pos0);   // llama-dsplit-fork.cpp (dsf): every prompt pass is timed for the split factors
 bool     llama_dsplit_pass_open_fork();
 void     llama_dsplit_pass_end_fork();
@@ -7468,6 +7469,7 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
         ggml_backend_sched_pipe_mark_fork(ubatch.n_tokens, ubatch.pos ? ubatch.pos[0] : 0, g_pipe_mark);
         g_pipe_mark = 0;
     }
+    ggml_backend_sched_send_early_fork(llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("send-early"); return !e || atoi(e) != 0; }));   // 0: a card sends when the other one asks, as before
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     if (kvb) { llama_moe_cache_kv_border_fork(sched.get(), true, ubatch.pos[0], (int32_t) ubatch.n_tokens); }
     if (cparams.ctx_other && !cparams.moe_cache && !llama_moe_cache_alias_buffers_fork().empty()) {
