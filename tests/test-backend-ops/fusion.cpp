@@ -2337,6 +2337,7 @@ struct test_ssm_conv_state : public test_case {
     const bool    keep; // replay: store the new columns behind the window, else only the last window
     const bool    store_last; // fork: the store enters the graph after the conv (qwen4exp's order: the conv write at the end of the layer)
     const bool    state_copy; // fork: the conv reads a copy of the cell, not the cell (qwen4exp reads it with GET_ROWS)
+    const bool    range;      // fork: a token range of a pass over several cards: the join is read by the conv alone, the next window comes from x
 
     static constexpr int64_t n_conv = 3;
     static constexpr int64_t n_hist = n_conv + 4;
@@ -2352,11 +2353,11 @@ struct test_ssm_conv_state : public test_case {
     std::vector<ggml_tensor *> fusion_test_nodes() override { return verify; }
 
     std::string vars() override {
-        return VARS_TO_STR7(C, Ts, S, replay, keep, store_last, state_copy);
+        return VARS_TO_STR8(C, Ts, S, replay, keep, store_last, state_copy, range);
     }
 
-    test_ssm_conv_state(int64_t C = 1024, int64_t Ts = 4, int64_t S = 1, bool replay = true, bool keep = true, bool store_last = false, bool state_copy = false)
-        : C(C), Ts(Ts), S(S), replay(replay), keep(keep), store_last(store_last), state_copy(state_copy) {}
+    test_ssm_conv_state(int64_t C = 1024, int64_t Ts = 4, int64_t S = 1, bool replay = true, bool keep = true, bool store_last = false, bool state_copy = false, bool range = false)
+        : C(C), Ts(Ts), S(S), replay(replay), keep(keep), store_last(store_last), state_copy(state_copy), range(range) {}
 
     void initialize_tensors(ggml_context * ctx) override {
         for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
@@ -2407,7 +2408,8 @@ struct test_ssm_conv_state : public test_case {
         } else {
             conv_x = ggml_concat(ctx, ggml_reshape_3d(ctx, state_copy ? ggml_cont(ctx, rows) : rows, n_conv, C, S), ggml_transpose(ctx, x), 0);
 
-            ggml_tensor * last = ggml_view_3d(ctx, conv_x, n_conv, C, S, conv_x->nb[1], conv_x->nb[2], ggml_row_size(conv_x->type, Ts));
+            ggml_tensor * last = range ? ggml_cont(ctx, ggml_transpose(ctx, ggml_view_3d(ctx, x, C, n_conv, S, x->nb[1], x->nb[2], (Ts - n_conv)*x->nb[1])))
+                                       : ggml_view_3d(ctx, conv_x, n_conv, C, S, conv_x->nb[1], conv_x->nb[2], ggml_row_size(conv_x->type, Ts));
             ggml_tensor * cell = ggml_view_2d(ctx, state, n_conv*C, S, state->nb[1], state->nb[1]);
             st = ggml_cpy(ctx, last, cell);
         }
@@ -6088,7 +6090,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         test_cases.emplace_back(new test_moe_down_sum(GGML_TYPE_Q4_0, 16, 6, 64, 512, 0, n));
     }
 
-    // conv state + store + ssm_conv + silu fusion; with 40 tokens it is not fused
+    // conv state + store + ssm_conv + silu fusion (including multi-tile prompt lengths > 64)
     for (bool keep : { true, false }) {
         test_cases.emplace_back(new test_ssm_conv_state(1024,  1, 1, true, keep));
         test_cases.emplace_back(new test_ssm_conv_state(1024,  4, 1, true, keep));
@@ -6097,7 +6099,8 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_ssm_conv_state(10240, 4, 1, true, true));
     test_cases.emplace_back(new test_ssm_conv_state(1024, 32, 2, true, false));
     test_cases.emplace_back(new test_ssm_conv_state(1024, 40, 1, true, false));
-    for (int64_t Ts : { 1, 2, 8, 32, 40 }) {
+    test_cases.emplace_back(new test_ssm_conv_state(1024, 130, 2, true, false));
+    for (int64_t Ts : { 1, 2, 8, 32, 40, 130, 512 }) {
         test_cases.emplace_back(new test_ssm_conv_state(1024, Ts, 1, false, false));
     }
     test_cases.emplace_back(new test_ssm_conv_state(10240, 1, 1, false, false));
@@ -6105,6 +6108,9 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     for (bool replay : { true, false }) {   // fork: the store after the conv (Qwen4 decode order)
         test_cases.emplace_back(new test_ssm_conv_state(8192, 2, 1, replay, false, true));
         test_cases.emplace_back(new test_ssm_conv_state(1024, 1, 1, replay, replay, true));
+        for (int64_t Ts : { 3, 32, 64, 65, 130, 512 }) {   // a token range on one of several cards, the window a view of the cell or a copy, the store behind the conv
+            test_cases.emplace_back(new test_ssm_conv_state(1024, Ts, 1, false, false, true, replay, true));
+        }
         test_cases.emplace_back(new test_ssm_conv_state(8192, 2, 1, false, false, replay, true));   // qwen4exp: state copy, store last (replay = store_last here)
     }
 

@@ -522,6 +522,7 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
                     const bool    last = r + 1 == NR;
                     const llama_layer & Lr = L[r];
                     ggml_tensor * qkv[3];
+                    ggml_tensor * conv_store[3] = { nullptr, nullptr, nullptr };
                     for (int q = 0; q < 3; ++q) {
                         ggml_tensor * W  = q == 0 ? Lr.wq : q == 1 ? Lr.wk : Lr.wv;
                         ggml_tensor * Cw = q == 0 ? Lr.ssm_q_conv : q == 1 ? Lr.ssm_k_conv : Lr.ssm_v_conv;
@@ -530,15 +531,16 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
                         ggml_tensor * x3 = ggml_reshape_3d(ctx0, ggml_mul_mat(ctx0, W, cr[r]), d_inner, n, n_seqs);
                         ggml_tensor * cx = ggml_concat(ctx0, prev, ggml_transpose(ctx0, x3), 0);
                         // the last d_conv-1 tokens: the next range's conv window, or (last range) the conv state written to the memory
-                        ggml_tensor * win = ggml_cont(ctx0, ggml_view_3d(ctx0, cx, d_conv - 1, d_inner, n_seqs, cx->nb[1], cx->nb[2], n * cx->nb[0]));
+                        ggml_tensor * win = llama_ds_conv_tail_fork(ctx0, x3, cx, d_conv - 1);
                         if (last) {
-                            ggml_build_forward_expand(gf, ggml_cpy(ctx0, win, ggml_view_3d(ctx0, conv_states_all, d_conv - 1, d_inner, n_seqs,
-                                    (d_conv - 1) * es_m, n_embd_r_total * es_m, (kv_head * n_embd_r_total + q * conv_state_size) * es_m)));
+                            conv_store[q] = ggml_cpy(ctx0, win, ggml_view_3d(ctx0, conv_states_all, d_conv - 1, d_inner, n_seqs,
+                                    (d_conv - 1) * es_m, n_embd_r_total * es_m, (kv_head * n_embd_r_total + q * conv_state_size) * es_m));
+                            if (!llama_ds_conv_apart_fork()) { ggml_build_forward_expand(gf, conv_store[q]); conv_store[q] = nullptr; }
                         } else {
                             tail[q] = win;
                         }
                         ggml_tensor * X = ggml_ssm_conv(ctx0, cx, ggml_reshape_2d(ctx0, Cw, d_conv, d_inner));
-                        X = ggml_silu(ctx0, ggml_reshape_2d(ctx0, X, d_inner, n));
+                        X = ggml_silu(ctx0, X);
                         qkv[q] = ggml_reshape_4d(ctx0, X, head_dim, n_head_kda, n, n_seqs);
                     }
                     ggml_tensor * g1 = ggml_add(ctx0, ggml_mul_mat(ctx0, Lr.ssm_f_b, ggml_mul_mat(ctx0, Lr.ssm_f_a, cr[r])), Lr.ssm_dt_b);
@@ -559,6 +561,7 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
                     if (last) {
                         ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), n_seqs,
                                 ssm_states_all->nb[1], kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
+                        for (ggml_tensor * s : conv_store) { if (s) { ggml_build_forward_expand(gf, s); } }   // behind the first range's read of the windows they overwrite
                     } else {
                         state = new_state;   // the next range continues from here
                     }

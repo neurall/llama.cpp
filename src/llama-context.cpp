@@ -1057,6 +1057,14 @@ llama_context::llama_context(
     cparams.moe_cache_size      = params.moe_cache_size;   // upstream's expert cache (inert here, the fork's own cache is --moe)
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
 
+    if (params.kv_offload_dir != nullptr && params.kv_offload_dir[0] != '\0') {
+#if !defined(__linux__) && !defined(__APPLE__)
+        throw std::runtime_error("kv_offload_dir is only supported on Linux and macOS");
+#endif
+        // the memory of the model decides which layers go to the file, see the check after create_memory
+        cparams.kv_offload_dir = params.kv_offload_dir;
+    }
+
     // resolved after flash attention, see resolve_fused_ops()
     // fork: off unless --moe kv-rows=1. kv_rows (upstream #29510) attends each sequence of a unified cache to its own cells only: it pays with several
     // sequences, the fork serves one. Its gather takes cell c as row c of one K/V tensor, which the reversed record (kv-token-major=2) and the
@@ -1268,6 +1276,12 @@ llama_context::llama_context(
         };
 
         memory.reset(model.create_memory(params_mem, cparams));
+
+        // a model whose memory keeps no layer in the file does not support it (the draft heads may have none)
+        if (!cparams.kv_offload_dir.empty() && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && params.ctx_other == nullptr &&
+                (!memory || memory->n_layers_in_file() == 0)) {
+            throw std::runtime_error(std::string("kv_offload_dir is not supported for ") + llm_arch_name(model.arch));
+        }
     }
 
     // init backends
@@ -1310,7 +1324,7 @@ llama_context::llama_context(
         // the stock conditions (the tensor overrides apart: the expert cache path has them and decides at its start, llama-pipe-fork.h)
         bool pipe_stock_ok =
             model.n_devices() > 1 && layers_on_several_cards &&
-            model.n_gpu_layers() > model.hparams.n_layer_all &&
+            model.n_gpu_layers() > llama_model_n_layer_offload(&model) &&
             model.split_mode() == LLAMA_SPLIT_MODE_LAYER &&
             cparams.offload_kqv &&
             cparams.moe_cache_size == 0 && // not supported by the upstream MoE cache
@@ -8719,6 +8733,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         const bool after = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-after-token"); return !e || atoi(e) != 0; });
         return after ? n_outputs_all == n_tokens_all && matrix_split_pays_fork(this, g_request_out_fork) : n_outputs_all > 0;
     };
+    if (by_pass) { matrix_split_call_fork(this, n_tokens_all == 1 && n_outputs_all == 1 ? (int64_t) memory->seq_pos_max(0) + 1 : -1); }   // shortcut: a server's first slot alone is timed, the others go by the start's timing
     const bool on_parts = by_pass && !g_pipe_probe && !g_split_hold && n_tokens_all <= cparams.n_ubatch && (matrix_split_on_fork(this) || answers());
     if (!on_parts && (split_by_pass_on() || matrix_split_on_fork(this))) { MATRIX_SPLIT_CTX(ms); matrix_merge_fork(ms, true); }
     sched_reserve();
@@ -11383,7 +11398,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
     // per split, #33256), and picks other experts: the whole weight is copied. Upstream dropped this guard with #33256 and the merge took the drop alone: every
     // multi-token pass of Inkling 2 Loop on host experts read experts that were never copied (perplexity nan from 64-token passes on, 2026-12-11).
     // shortcut: a full copy per looped weight, port the per-split copies of #33256 into this scheduler to copy only the picked experts.
-    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP) {
+    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP || !lctx->model.layer_reuse.empty()) {   // the second: GLM-5.4
         return false;
     }
 
@@ -11591,7 +11606,7 @@ llm_graph_cb llama_context::graph_get_cb() const {
         // - norm may be automatically assigned to the backend of the previous layer, increasing data transfer between backends
         // - force the last op of the layer on the specified backend to avoid running it on the backend of the next layer due to scheduling
         // FIXME: fix in ggml_backend_sched
-        const bool full_offload = model.n_gpu_layers() > model.hparams.n_layer_all;
+        const bool full_offload = model.n_gpu_layers() > llama_model_n_layer_offload(&model);
         if ((ubatch.n_tokens < 32 || full_offload) && !matrix_split_on_fork(this)) {   // fork: on the parts no layer has a card of its own
             if (il != -1 && (strcmp(name, "norm") == 0 || strcmp(name, "l_last") == 0)) {
                 const auto & dev_layer = model.dev_layer(il);
@@ -12955,6 +12970,7 @@ llama_context_params llama_context_default_params() {
         /*.type_v                      =*/ GGML_TYPE_F16,
         /*.moe_cache_size              =*/ 0,
         /*.moe_cache_cpu_share         =*/ 0.0f,
+        /*.kv_offload_dir              =*/ nullptr,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,
         /*.embeddings                  =*/ false,
@@ -13047,6 +13063,7 @@ llama_context * llama_init_from_model(
             model->arch == LLM_ARCH_DEEPSEEK4 ||
             model->arch == LLM_ARCH_DEEPSEEK41 ||
             model->arch == LLM_ARCH_GLM_DSA ||
+            model->arch == LLM_ARCH_GLM_LOOP ||
             model->arch == LLM_ARCH_GLM5_NEXT ||
             model->arch == LLM_ARCH_DOTS3NOTE ||
             model->arch == LLM_ARCH_MISTRAL_LARGE4 ||

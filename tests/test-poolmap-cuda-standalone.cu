@@ -2,12 +2,14 @@
 #include "../ggml/src/ggml-cuda/poolmap-fork.cu"   // nvcc -std=c++17 -O2 -arch=sm_86 -I src tests/test-poolmap-cuda-standalone.cu
 #include <random>
 #include <cstring>
+cudaError_t ggml_cuda_host_alloc_mapped_fork(void ** p, size_t bytes, size_t *) { return cudaHostAlloc(p, bytes, cudaHostAllocMapped); }   // ggml-cuda.cu has the real one
+static int g_sizes = 3;   // sizes an expert comes in; past PM_NC of them some have no list
 static int g_bad = 0;
 static void check(const char * n, bool ok) { if (!ok) { if (g_bad < 20) printf("FAIL: %s\n", n); g_bad++; } }
 static pv2_heap random_heap(std::mt19937 & rng, size_t slots) {
     pv2_heap h = pv2_make(0, slots * 10);
     for (size_t i = 0; i < slots; ) {
-        const size_t k = 1 + rng() % 3, n = std::min(k, slots - i) * 10, x = i * 10;
+        const size_t k = 1 + rng() % g_sizes, n = std::min(k, slots - i) * 10, x = i * 10;
         const int c = (int) (rng() % 100);
         pv2_res r; r.n = n; r.heat = (int64_t) (rng() % 1000); r.u = 10;
         if (c < 15) { i += k; continue; }
@@ -37,7 +39,7 @@ int main() {
         const uint64_t n = (1 + rng() % 4) * 10; const int32_t id = 1000000 + it;
         memset(res, 0, sizeof(pm_result));
         cudaEventRecord(e0);
-        ggml_cuda_poolmap_alloc_fork(0, v_dev, cnt_dev, cap, h.lo, h.hi, n, 10, id, 7, 1, res_dev, nullptr, nullptr, 1);
+        ggml_cuda_poolmap_alloc_fork(0, v_dev, cnt_dev, cap, h.lo, h.hi, n, 10, id, 7, 1, 0, res_dev, nullptr, nullptr, 1);
         cudaEventRecord(e1);
         CUDA_CHECK(cudaDeviceSynchronize());
         if (slots == 2000) { float ms; cudaEventElapsedTime(&ms, e0, e1); tsum += ms; tn++; }

@@ -81,6 +81,8 @@ struct state {
     int     n_cut = 0;                      // cuts since the last change of place, and their time
     int64_t cut_us = 0;
     double  token_us[2] = {};               // one token of an answer on whole layers and on the parts, 0: not timed
+    msplit_times ran;                       // and what the answers took since
+    struct { int64_t pos = -1, t0 = 0, t1 = 0; uint32_t n = 0; bool parts = false; } now;   // the answer that runs: its last position, the calls timed on one place, the first's and the last's start
     double  way_us[4]   = {};               // the last change of place: to the parts, the KV home, the weights home, the graphs cut in between
     uint32_t said = 0;                      // the answer length whose "no" is in the log
     std::set<int> whole;                    // the layers whose KV a draft reads in place: their attention is not cut
@@ -746,16 +748,38 @@ bool matrix_split_on_fork(const void * key) { return on_parts(key) != nullptr; }
 
 void matrix_split_time_fork(const void * key, bool parts, double us) { if (const auto it = g_state.find(key); it != g_state.end()) { it->second.token_us[parts] = us; } }
 
+void matrix_split_call_fork(const void * key, int64_t pos) {
+    const auto it = g_state.find(key);
+    if (it == g_state.end()) { return; }
+    state & s = it->second;
+    const int64_t t = ggml_time_us();
+    if (pos >= 0 && pos == s.now.pos + 1) {
+        // the time from call to call is a token of the place in force now; a change of place lies in the call before, so the count starts behind it
+        if (s.now.n == 0 || s.now.parts != s.on) { s.now.parts = s.on; s.now.n = 0; s.now.t0 = t; }
+        s.now.n++;
+        s.now.t1 = t;
+    } else {
+        // the answer before has ended. One shorter than the change of place decides nothing
+        if (s.now.n > 1 && (double) (s.now.t1 - s.now.t0) > s.way_us[0] + s.way_us[1] + s.way_us[2] + s.way_us[3]) {
+            s.ran.ran(s.now.parts, (double) s.now.pos, (double) (s.now.t1 - s.now.t0) / (s.now.n - 1));
+            s.said = 0;
+        }
+        s.now.n = 0;
+    }
+    s.now.pos = pos;
+}
+
 bool matrix_split_pays_fork(const void * key, uint32_t tokens) {
     const auto it = g_state.find(key);
     if (it == g_state.end() || it->second.w_on || it->second.off) { return true; }   // the weights lie in parts already, or never will
     state & s = it->second;
+    const double cells = (double) std::max<int64_t>(0, s.now.pos), whole = s.ran.at(false, cells, s.token_us[0]), parts = s.ran.at(true, cells, s.token_us[1]);
     // shortcut: a draft's round answers several tokens with one call, so it saves less a token than this counts; take the calls once drafts run on the parts by default
     const double both = s.way_us[0] + s.way_us[1] + s.way_us[2] + s.way_us[3];
-    const bool   r    = msplit_pays(tokens, s.token_us[0], s.token_us[1], both);
-    if (tokens > 0 && s.token_us[0] > 0.0 && s.token_us[1] > 0.0 && (r || s.said != tokens)) {
-        LLAMA_LOG_WARN("DECISION answer_split: %s: an answer of %u tokens saves %.2f s on the matrices' parts (a token %.2f ms, %.2f on whole layers), the change of place takes %.2f s both ways\n",
-                       r ? "on" : "off", tokens, tokens * (s.token_us[0] - s.token_us[1]) / 1e6, s.token_us[1] / 1e3, s.token_us[0] / 1e3, both / 1e6);
+    const bool   r    = msplit_pays(tokens, whole, parts, both);
+    if (tokens > 0 && whole > 0.0 && parts > 0.0 && (r || s.said != tokens)) {
+        LLAMA_LOG_WARN("DECISION answer_split: %s: an answer of %u tokens saves %.2f s on the matrices' parts (a token %.2f ms, %.2f on whole layers; timed at the start %.2f and %.2f), the change of place takes %.2f s both ways\n",
+                       r ? "on" : "off", tokens, tokens * (whole - parts) / 1e6, parts / 1e3, whole / 1e3, s.token_us[1] / 1e3, s.token_us[0] / 1e3, both / 1e6);
         s.said = r ? 0 : tokens;
     }
     return r;

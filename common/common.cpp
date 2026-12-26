@@ -14,6 +14,7 @@
 #include "../src/llama-sidefile-fork.h"
 #include "../src/llama-densecache-fork.h"
 #include "../src/llama-estimate-fork.h"
+#include "../src/llama-passplan-fork.h"   // settled_token_us
 #include "../src/llama-place-fork.h"
 #include "../src/llama-splitplan-fork.h"   // dsb_matrix_shares: the cards' parts of a cut matrix
 #include "../src/llama-featrows-fork.h"   // the default-off features' rows and the planner's bids on them
@@ -2459,6 +2460,14 @@ LLAMA_API double llama_moe_link_gbs_fork(ggml_backend_dev_t d);
 LLAMA_API double llama_gpu_res_us_fork(ggml_backend_dev_t d);   // src/llama-gpu-probe-fork.cpp: a card's result latency (us), 0 = not measured yet
 LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t d);     // src/llama-gpu-probe-fork.cpp: a card's compute rate (weight bytes x tokens / s), 0 = not measured yet
 static void decide_fork(const char * name, const std::string & value, const std::string & why) { llama_moe_decision_fork(name, value.c_str(), why.c_str()); }
+// the compute rate of every counted card, measured once a start (a power limit shows in it) and kept for the load's own probe
+static std::vector<double> common_card_rates_fork() {
+    std::vector<double> r;
+    std::string s;
+    for (ggml_backend_dev_t d : g_gpu_used) { r.push_back(llama_gpu_rate_fork(d)); s += string_format("%s%s %.3g", s.empty() ? "" : ", ", ggml_backend_dev_name(d), r.back()); }
+    LOG_WRN("%s: the cards' compute rates, weight bytes x tokens a second: %s\n", __func__, s.c_str());
+    return r;
+}
 
 // the cache path's one card / split estimate of this start (common_moe_cache_auto_impl), checked once against the first request that times both phases
 static moe_cards_in g_cards_in;
@@ -3320,7 +3329,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
             if (n_gpu > 1 && !in_ram && !user_ts && params.split_mode != LLAMA_SPLIT_MODE_TENSOR && params.devices.empty() && n_gpu_dev == g_gpu_used.size() && g_gpu_used.size() <= llama_max_devices()) {
                 std::vector<size_t> card_free;
                 for (ggml_backend_dev_t d : g_gpu_used) { size_t f = 0, t = 0; ggml_backend_dev_memory(d, &f, &t); card_free.push_back(f); }
-                const int pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size());
+                int pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size());
+                if (pick >= 0) { pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size(), common_card_rates_fork().data()); }
                 place_start line = { false, "", "" };
                 if (pick >= 0) {   // one card or the layer split: this start's estimate decides (place_start_pick); nothing earlier starts measured is read
                     common_params ps = params;   // the split as it would load: its micro-batch first, the fit sees it
@@ -3492,8 +3502,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
         if (g_gpu_used.size() > 1 && !g_moe_auto_user_ts && params.split_mode != LLAMA_SPLIT_MODE_TENSOR && params.devices.empty()) {
             std::vector<size_t> card_free;
             for (ggml_backend_dev_t d : g_gpu_used) { size_t fr = 0, t = 0; ggml_backend_dev_memory(d, &fr, &t); card_free.push_back(fr); }
-            const int pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size());
+            int pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size());
             if (pick >= 0) {
+                const std::vector<double> card_rate = common_card_rates_fork();
+                pick = fits_one_card_pick(model_size, (size_t) 1 << 30, card_free.data(), (int) card_free.size(), card_rate.data());
                 // shortcut: the split as two cards, the first one's share of the slots by free VRAM (the loader's rule=mem); more cards count as two, upgrade for 3+ card boxes
                 const int n_slot = n_phys + std::max(0, loop_n - 1) * std::max(0, loop_e - loop_s);
                 const double f0 = (double) card_free[0] / std::max<double>(1.0, (double) (card_free[0] + card_free[1]));
@@ -3515,8 +3527,8 @@ static void common_moe_cache_auto_impl(common_params & params) {
                 // the cards' compute rates (the GPU probe: this process's, else the card's stored probe section) and one card's prompt time from them: the weight
                 // bytes a token multiplies (the dense ones but the embedding and the output, the used share of the experts) over the fastest card's rate
                 // (Qwen3.6: 1.87 GB a token / 1.3e13 = 0.14 ms, measured 0.146 on one 3090); the layer shares as the split takes them (free VRAM)
-                double rmax = 0.0;
-                for (ggml_backend_dev_t d : g_gpu_used) { const double r = llama_gpu_rate_fork(d); in.rate.push_back(r); rmax = std::max(rmax, r); }
+                in.rate = card_rate;
+                const double rmax = *std::max_element(card_rate.begin(), card_rate.end());
                 in.share = { f0, 1.0 - f0 };
                 in.share.resize(g_gpu_used.size(), 0.0);   // shortcut: more cards count as two (the slots above), upgrade for 3+ card boxes
                 const double dense_b = (double) common_model_tensor_bytes(params.model.path, [](const char * n) {
@@ -5028,10 +5040,11 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
     llama_perf_context_reset(lctx);
     LOG_INF("%s: warmed the decode graphs of 1..%d and %d tokens (%d calls) in %.2f s before the server is ready\n", __func__, std::max(1, n_max), rounds.back(), done, (ggml_time_us() - t0) / 1e6);
     std::vector<double> us;
+    uint32_t tokens = 0;
     const auto run = [&](int n) {
         const uint32_t n_vocab = (uint32_t) std::max(1, llama_vocab_n_tokens(vocab));
         std::vector<llama_token> tmp;
-        for (int i = 0; i < n; ++i) { tmp.push_back((llama_token) ((us.size() * 2 + i + 1) * 7919u % n_vocab)); }   // tokens that differ: experts change with them as in an answer
+        for (int i = 0; i < n; ++i) { tmp.push_back((llama_token) (++tokens * 7919u % n_vocab)); }   // tokens that differ: experts change with them as in an answer
         common_batch batch = common_batch_get_one(lctx, tmp);
         std::vector<float> zeros;
         common_batch_set_zero_state(batch, model, zeros);
@@ -5040,14 +5053,27 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
         llama_synchronize(lctx);
         return ok ? (double) (ggml_time_us() - t) : -1.0;
     };
-    // what a token of an answer takes on the matrices' parts and on whole layers: with it each request calculates whether its answer pays for the change of place. The best of a few: the
-    // first builds its graph
+    // what a token of an answer takes on the matrices' parts and on whole layers: with it each request calculates whether its answer pays for the change of place. Each place runs for
+    // --moe split-time-ms, long enough for a power limit to act as it does in an answer
     const auto split_time = [&](bool parts) {
         LLAMA_API bool llama_split_time_fork(llama_context * ctx, bool parts, double us);   // llama-context.cpp (no header edit)
         if (!llama_split_time_fork(lctx, parts, 0.0)) { return; }
-        double best = 0.0;
-        for (int i = 0; i < 4; ++i) { if (const double t = run(1); t > 0.0 && (best == 0.0 || t < best)) { best = t; } }
-        llama_split_time_fork(lctx, parts, best);
+        const char * e = llama_moe_get_opt("split-time-ms");
+        const double most = (e ? atof(e) : 1000.0) * 1e3;
+        std::vector<double> v;
+        std::string seen;
+        double at = 0.0, sum = 0.0, mark = 100e3;
+        int n = 0;
+        run(1);   // builds the graph
+        for (double t; at < most && v.size() + 3 < llama_n_ctx_seq(lctx) && (t = run(1)) > 0.0; ) {
+            v.push_back(t);
+            at  += t;
+            sum += t;
+            ++n;
+            if (at >= mark) { seen += string_format(", to %.1f s %.2f", at / 1e6, sum / n / 1e3); sum = 0.0; n = 0; mark *= 2.0; }
+        }
+        COM_INF("an answer's token on %s: %.2f ms (%zu tokens; ms a token%s)\n", parts ? "the matrices' parts" : "whole layers", settled_token_us(v) / 1e3, v.size(), seen.c_str());
+        llama_split_time_fork(lctx, parts, settled_token_us(v));
         llama_memory_clear(llama_get_memory(lctx), true);
     };
     {   // the pad of the answer's reads (llama-kvpad-fork.h), decided here and kept: single tokens behind a pass of another size, so the first builds its graph again
@@ -5476,6 +5502,8 @@ struct llama_context_params common_context_params_to_llama(const common_params &
 
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+
+    cparams.kv_offload_dir = params.kv_offload_dir.empty() ? nullptr : params.kv_offload_dir.c_str();
 
     return cparams;
 }

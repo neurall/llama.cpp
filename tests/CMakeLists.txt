@@ -195,6 +195,14 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-classtail-fork.cpp) # gapless classes: tail blocks given to KV, work, a neighbour class (src/llama-poolalloc-fork.h)
     llama_build_and_test(test-classpick-fork.cpp) # class set and block size picks by padding (src/llama-classpick-fork.h)
     llama_build_and_test(test-poolmap-cuda-fork.cpp)   # pool v2: the card's pool-map alloc kernel against pv2_alloc_do (skips without CUDA)
+    if (GGML_CUDA)   # the same kernel with a delay behind every barrier: a missing one fails in every run. Its source is compiled in, for this machine's card
+        enable_language(CUDA)
+        add_executable(test-poolmap-race-fork test-poolmap-race-fork.cu)
+        set_target_properties(test-poolmap-race-fork PROPERTIES CUDA_STANDARD 17 CUDA_ARCHITECTURES native)
+        target_include_directories(test-poolmap-race-fork PRIVATE ${PROJECT_SOURCE_DIR}/src)
+        add_test(NAME test-poolmap-race-fork COMMAND test-poolmap-race-fork)
+        set_property(TEST test-poolmap-race-fork PROPERTY LABELS main)
+    endif()
     llama_build_and_test(test-rowread-fork.cpp)   # lazy row tables: a pass's rows from the read-ahead (src/llama-rowread-fork.h), no GPU
     llama_build_and_test(test-readruns-fork.cpp)   # cstream: the slices of one expert tensor that form one SSD read (src/llama-readruns-fork.h), no GPU
     llama_build_and_test(test-hist-fork.cpp)      # three last-10 histories + admission, thrash sim (ggml/src/ggml-hist-fork.h), no GPU

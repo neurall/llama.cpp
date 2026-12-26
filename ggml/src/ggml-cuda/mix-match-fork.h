@@ -3,6 +3,7 @@
 #include "ggml.h"
 #include "../ggml-impl.h"   // ggml_node_get_use_count, ggml_get_op_params_i32
 
+#include <cstdlib>
 #include <cstring>
 
 // fork: the node match of Inkling 2's depth mix (mix-fork.cu), shared by the fusion and by graph_optimize, which keeps the tensors the fused kernels
@@ -13,7 +14,11 @@
 //   out    = mul_mat(cont(transpose(states)), p)                   [E, Q, T]
 constexpr int GGML_MIX_MAX_S = 64;
 constexpr int GGML_MIX_MAX_Q = 4;
-constexpr int GGML_MIX_MAX_T = 16;   // decode and short batches; long prompt passes keep the batched matmuls
+// the tokens of a pass: up to a launch's grid limit. GGML_CUDA_MIX_PASSES=0 (--moe mix-passes=0): 16, the answer and short batches only, longer passes keep the batched matmuls
+static inline int ggml_mix_max_t_fork() {
+    static const int v = [] { const char * e = getenv("GGML_CUDA_MIX_PASSES"); return e && atoi(e) == 0 ? 16 : 65535; }();
+    return v;
+}
 
 struct ggml_mix_match_fork {
     const ggml_tensor * cat = nullptr, * R = nullptr, * cont = nullptr, * rep = nullptr, * mm1 = nullptr, * sm = nullptr, * mm2 = nullptr;
@@ -64,7 +69,7 @@ static inline bool ggml_mix_match_fork_at(const ggml_cgraph * cgraph, int i, ggm
 
     const auto f32 = [](const ggml_tensor * t) { return t->type == GGML_TYPE_F32; };
     const int64_t E = R->ne[0], S = R->ne[1], T = R->ne[2], Q = mm1->ne[1];
-    if (max_bias != 0.0f || S > GGML_MIX_MAX_S || Q > GGML_MIX_MAX_Q || T > GGML_MIX_MAX_T || R->ne[3] != 1 || qry->ne[0] != E || qry->ne[1] != Q || qry->ne[3] != 1 ||
+    if (max_bias != 0.0f || S > GGML_MIX_MAX_S || Q > GGML_MIX_MAX_Q || T > ggml_mix_max_t_fork() || R->ne[3] != 1 || qry->ne[0] != E || qry->ne[1] != Q || qry->ne[3] != 1 ||
             T % qry->ne[2] != 0 || mm2->ne[0] != E || mm2->ne[1] != Q || mm2->ne[2] != T ||
             !f32(R) || !f32(qry) || !f32(mm1) || !f32(sm) || !f32(mm2) || !f32(R->src[0]) || (cat && (!f32(cat->src[0]) || !f32(cat->src[1])))) {
         return false;

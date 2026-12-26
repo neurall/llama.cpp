@@ -491,6 +491,15 @@ void llama_moe_set_opt(const char * key, const char * value) {
     if (value && strcmp(key, "merge-graph") == 0)      { setenv("GGML_CUDA_MERGE_GRAPH", value, 1); }
     // matvec-groups=0: Q, K, V and gate of a layer run in a launch each; 1: all in one (upstream #34307); 2: Q, K, V in one, the gate in its own beside them (ggml-cuda fusion.cu)
     if (value && strcmp(key, "matvec-groups") == 0)    { setenv("GGML_CUDA_MMVQ_GROUPS", value, 1); }
+    // conv-tiles: a recurrent layer's short convolution in a prompt pass. 0: join, convolution, SiLU and state store in a launch each; 1: in one where one card runs the pass (upstream
+    // #34386); 2: also where the pass is cut over several cards, and the next card takes its window from this card's projection, not from the join (llama_ds_conv_tail_fork)
+    if (value && strcmp(key, "conv-tiles") == 0)       { setenv("GGML_CUDA_CONV_TILES", value, 1); }
+    // matvec-rows=2: one-token matrices of 4 bits and more also take four rows a block, 1: only those under 4 bits, 0: none (ggml-cuda mmvq-impl-fork.cuh)
+    if (value && strcmp(key, "matvec-rows") == 0)      { setenv("GGML_CUDA_MMVQ_AMPERE", value, 1); }
+    // glu-inplace: memory of a feed-forward block's gate, up and GLU. 0: three tensors (experts: one); 1: the GLU writes over its gate (upstream #34944); 2: one, where the fused kernel runs
+    if (value && strcmp(key, "glu-inplace") == 0)      { setenv("GGML_GLU_INPLACE", value, 1); }
+    // mix-passes=0: Inkling 2's depth mix runs in our two kernels in the answer only, a prompt pass keeps the copies and batched matmuls (ggml-cuda mix-fork.cu)
+    if (value && strcmp(key, "mix-passes") == 0)       { setenv("GGML_CUDA_MIX_PASSES", value, 1); }
     if (value && strcmp(key, "sim-moe-repeat") == 0)   { setenv("GGML_CUDA_MMID_REPEAT", value, 1); }
     if (value && strcmp(key, "sim-dense-repeat") == 0) { setenv("GGML_CUDA_DENSE_REPEAT", value, 1); }
     // pass-stats=1 (off by default; debugging and measurement runs): every split pass's time per card by cause and its link bytes, measured with extra stream

@@ -264,6 +264,7 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_ernie5_5(params);
         case LLM_ARCH_XING4_0:
             return new llama_model_xing4_0(params);
+        case LLM_ARCH_GLM_LOOP:
         case LLM_ARCH_GLM_DSA:
             return new llama_model_glm_dsa(params);
         case LLM_ARCH_MISTRAL4:
@@ -1972,7 +1973,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     const bool use_mlock      = params.load_mode == LLAMA_LOAD_MODE_MLOCK || params.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
     const auto & tensor_split = params.tensor_split;
 
-    const int n_layer_all = hparams.n_layer_all;
+    // Place each set of weights once. Extra KV slots reuse the original layer and device.
+    const int n_layer_all = llama_model_n_layer_offload(this);
     const int n_gpu_layers = this->n_gpu_layers();
 
     const bool use_mmap_buffer = true;
@@ -2216,7 +2218,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     pimpl->dev_input = { cpu_dev, &pimpl->cpu_buft_list };
 
     // assign the repeating layers to the devices according to the splits
-    pimpl->dev_layer.resize(n_layer_all);
+    pimpl->dev_layer.resize(hparams.n_layer_all);
     for (int il = 0; il < n_layer_all; ++il) {
         pimpl->dev_layer[il] = get_layer_buft_list(il);
     }
@@ -2244,6 +2246,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 else if (kv.first.compare(0, 9, "per_layer") != 0) { out_b += b; }   // Gemma's per-layer embeddings are read in RAM
             }
             if (ml.weights_map.count("output.weight") == 0) { out_b += embd_b; }   // tied: the embeddings are the output matrix
+            for (uint32_t il : layer_reuse) { work[il] *= 2.0; }   // runs twice a token (GLM-5.4)
             // the KV at the longest context this start allows (common.cpp: place-cells), else the one the model was trained on; a window layer's at its window. In the pool it
             // counts as q8_0, as the pool's own size does (dense_pool_start): it is f16 until it no longer fits beside the layers. Elsewhere it stays f16.
             // shortcut: the graphs' buffers are not counted, they shorten the longest context a little; known only from a dry run with the layers placed
@@ -2325,7 +2328,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             throw std::runtime_error("model has expert layers but no expert layers are used");
         }
 
-        layers.resize(n_layer_all);
+        layers.resize(hparams.n_layer_all);
 
         // call the per-model loading function
         load_arch_tensors(ml);
@@ -2344,6 +2347,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             }
         }
         post_arch_tensors(ml);
+        for (size_t i = 0; i < layer_reuse.size(); ++i) {
+            layers[n_layer_all + i] = layers[layer_reuse[i]];
+            pimpl->dev_layer[n_layer_all + i] = pimpl->dev_layer[layer_reuse[i]];
+        }
     }
 
     ml.done_getting_tensors();
@@ -3267,7 +3274,7 @@ const float * llama_model::tensor_split() const {
 
 uint32_t llama_model::n_gpu_layers() const {
     // note: plus 1 for the "output" layer
-    return params.n_gpu_layers >= 0 ? params.n_gpu_layers : hparams.n_layer_all + 1;
+    return params.n_gpu_layers >= 0 ? params.n_gpu_layers : llama_model_n_layer_offload(this) + 1;
 }
 
 llama_split_mode llama_model::split_mode() const {
@@ -3516,7 +3523,7 @@ void llama_model::print_info() const {
         }
 
         if (arch == LLM_ARCH_DEEPSEEK2 || arch == LLM_ARCH_DEEPSEEK2OCR ||
-                arch == LLM_ARCH_DEEPSEEK32 || arch == LLM_ARCH_GLM_DSA ||
+                arch == LLM_ARCH_DEEPSEEK32 || arch == LLM_ARCH_GLM_DSA || arch == LLM_ARCH_GLM_LOOP ||
                 arch == LLM_ARCH_DOTS3NOTE || arch == LLM_ARCH_MISTRAL4 ||
                 arch == LLM_ARCH_MISTRAL_LARGE4 || arch == LLM_ARCH_HY_V4 ||
                 arch == LLM_ARCH_HY_V4_FLASH) {
@@ -3809,6 +3816,13 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
     }
 
     if (layers.use_idx) {
+        llama_memory_i::layer_filter_cb filter_attn_mmap = nullptr;
+        if (arch == LLM_ARCH_QWEN4EXP) {
+            filter_attn_mmap = [&](int32_t il) {
+                return il >= 0 && (size_t) il < hparams.dsv4_compress_ratios.size() && hparams.dsv4_compress_ratios[il] > 0;
+            };
+        }
+
         // sparse attention over a per-token indexer cache, in its own memory type
         return new llama_memory_hybrid_idx(
             /* model             */ *this,
@@ -3829,7 +3843,9 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             /* unified           */ cparams.kv_unified,
             /* filter_attn       */ std::move(layers.attn),
             /* filter_recr       */ std::move(layers.recr),
-            /* filter_idx        */ std::move(layers.idx));
+            /* filter_idx        */ std::move(layers.idx),
+            /* attn_mmap_dir     */ cparams.kv_offload_dir.empty() ? nullptr : cparams.kv_offload_dir.c_str(),
+            /* filter_attn_mmap  */ std::move(filter_attn_mmap));
     }
 
     return new llama_memory_hybrid(
@@ -4018,6 +4034,10 @@ int32_t llama_model_n_layer(const llama_model * model) {
     return model->hparams.n_layer();
 }
 
+uint32_t llama_model_n_layer_offload(const llama_model * model) {
+    return model->hparams.n_layer_all - model->layer_reuse.size();
+}
+
 int32_t llama_model_n_layer_nextn(const llama_model * model) {
     return model->hparams.n_layer_nextn;
 }
@@ -4173,6 +4193,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_LLAMA_EMBED:
         case LLM_ARCH_MAINCODER:
         case LLM_ARCH_GLM_DSA:
+        case LLM_ARCH_GLM_LOOP:
         case LLM_ARCH_DOTS3NOTE:
         case LLM_ARCH_NANBEIGE:
         case LLM_ARCH_POCKETTTS:

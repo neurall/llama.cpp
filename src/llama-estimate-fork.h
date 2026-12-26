@@ -632,14 +632,21 @@ static inline bool tune_history_pick(const std::string & h, double & v) {
     return true;
 }
 
-// A model whose weights plus the reserve fit one card's free VRAM runs on that card: the card with the most free VRAM, or -1 (one card only, or no card
-// holds it). A layer split runs the layers one card after the other at decode, so it only adds the copies between the cards (Inkling 2 Mini, two 3090s,
+// A model whose weights plus the reserve fit one card's free VRAM runs on that card: of the cards with the room the fastest (rate: their compute rates,
+// measured at this start), and of cards within 3 % of it the one with the most free VRAM; or -1 (one card only, or no card holds it). By free VRAM alone
+// (before 2026-12-26) Qwen3.6 35B ran on a card limited to 100 W with 80 MB more free beside an unlimited one: 2958 i/s, 83 o/s against 6931 i/s, 165 o/s. A layer split runs the layers one card after the other at decode, so it only adds the copies between the cards (Inkling 2 Mini, two 3090s,
 // 12k chat 2026-11-23: 1074 i/s, 33.9 o/s split against 1372 i/s, 56.9 o/s on one card). The caller still probes the pass and the context on that card.
-static inline int fits_one_card_pick(size_t model, size_t reserve, const size_t * free, int n) {
+static inline int fits_one_card_pick(size_t model, size_t reserve, const size_t * free, int n, const double * rate = nullptr) {
     if (n < 2) { return -1; }
-    int best = 0;
-    for (int i = 1; i < n; ++i) { if (free[i] > free[best]) { best = i; } }
-    return model + reserve <= free[best] ? best : -1;
+    for (int i = 0; rate && i < n; ++i) { if (!(rate[i] > 0.0)) { rate = nullptr; } }   // a card not measured: by free VRAM
+    double top = 0.0;
+    for (int i = 0; rate && i < n; ++i) { if (model + reserve <= free[i]) { top = std::max(top, rate[i]); } }
+    int best = -1;
+    for (int i = 0; i < n; ++i) {
+        if (model + reserve > free[i] || (rate && rate[i] * 1.03 < top)) { continue; }
+        if (best < 0 || free[i] > free[best]) { best = i; }
+    }
+    return best;
 }
 
 // The expert cache holds layers with gate, up and down expert tensors (llama_moe_cache_init_fork); a model file has them where a tensor name holds

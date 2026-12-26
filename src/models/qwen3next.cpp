@@ -338,17 +338,18 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
                     ggml_tensor * gate  = ggml_reshape_4d(ctx0, ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, alpha, Lr.ssm_dt)), Lr.ssm_a), 1, num_v_heads, nr, 1);
                     // conv over [the previous k-1 inputs | this range]: the memory for the first range, the previous range's tail for the others
                     ggml_tensor * conv_in = ggml_concat(ctx0, tail ? tail : conv_mem, ggml_transpose(ctx0, qkv_mixed), 0);   // [k-1 + nr, channels, 1]
-                    ggml_tensor * win = ggml_cont(ctx0, ggml_view_3d(ctx0, conv_in, k_conv - 1, channels, 1, conv_in->nb[1], conv_in->nb[2], nr * conv_in->nb[0]));
+                    ggml_tensor * win = llama_ds_conv_tail_fork(ctx0, qkv_mixed, conv_in, k_conv - 1);
+                    ggml_tensor * conv_store = nullptr;
                     if (last && ds_rep) {   // [channels, k-1] at the row start: the window; the pending part stays (nothing kept after a long pass)
-                        ggml_tensor * w = ggml_transpose(ctx0, ggml_view_2d(ctx0, conv_in, k_conv - 1, channels, conv_in->nb[1], (size_t) nr * conv_in->nb[0]));
-                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, w, ggml_view_2d(ctx0, conv_states_all, channels, k_conv - 1, ggml_row_size(conv_states_all->type, channels),
-                                (size_t) kv_head * conv_states_all->nb[1])));
+                        conv_store = ggml_cpy(ctx0, ggml_transpose(ctx0, win), ggml_view_2d(ctx0, conv_states_all, channels, k_conv - 1, ggml_row_size(conv_states_all->type, channels),
+                                (size_t) kv_head * conv_states_all->nb[1]));
                     } else if (last) {
                         const size_t row = ggml_row_size(conv_states_all->type, (k_conv - 1) * channels);
-                        ggml_build_forward_expand(gf, ggml_cpy(ctx0, win, ggml_view_2d(ctx0, conv_states_all, (k_conv - 1) * channels, 1, conv_states_all->nb[1], kv_head * row)));
+                        conv_store = ggml_cpy(ctx0, win, ggml_view_2d(ctx0, conv_states_all, (k_conv - 1) * channels, 1, conv_states_all->nb[1], kv_head * row));
                     } else {
                         tail = win;
                     }
+                    if (conv_store && !llama_ds_conv_apart_fork()) { ggml_build_forward_expand(gf, conv_store); conv_store = nullptr; }
                     ggml_tensor * conv = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv_in, Lr.ssm_conv1d));
                     const int64_t qkv_dim = head_k_dim * num_k_heads * 2 + head_v_dim * num_v_heads;
                     const size_t  nb1     = ggml_row_size(conv->type, qkv_dim);
@@ -379,6 +380,7 @@ llama_model_qwen3next::graph::graph(const llm_graph_params & params) :
                     if (last) {
                         ggml_build_forward_expand(gf, ggml_cpy(ctx0, new_state, ggml_view_2d(ctx0, ssm_states_all, hparams.n_embd_s(), 1, ssm_states_all->nb[1],
                                 kv_head * hparams.n_embd_s() * ggml_element_size(ssm_states_all))));
+                        if (conv_store) { ggml_build_forward_expand(gf, conv_store); }   // behind the first range's read of the window it overwrites
                     } else {
                         state = new_state;   // the next range continues from here
                     }

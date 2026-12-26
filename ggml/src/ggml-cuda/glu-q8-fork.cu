@@ -6,7 +6,7 @@
 #include "fusion-fork.cuh"
 
 template <int OP>
-static __global__ void glu_q8_fork(const float * __restrict__ x, const float * __restrict__ g, float * __restrict__ dst, const int64_t k, const int64_t n,
+static __global__ void glu_q8_fork(const float * x, const float * g, float * dst, const int64_t k, const int64_t n,   // no restrict: dst can be x or g (ggml_op_can_inplace)
                                    const int64_t o0, const int64_t o1, block_q8_1 * __restrict__ q8) {
     const int64_t i = int64_t(blockDim.x)*blockIdx.x + threadIdx.x;
     if (i >= k) {   // k % 32 == 0: whole warps leave

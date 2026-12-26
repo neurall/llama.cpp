@@ -551,6 +551,29 @@ static void test_part_cut() {
         report("split: the border is where both are equal", !msplit_pays(146, 20980, 14830, 900e3) && msplit_pays(147, 20980, 14830, 900e3));
         report("split: half the way's time, half the tokens", !msplit_pays(73, 20980, 14830, 450e3) && msplit_pays(74, 20980, 14830, 450e3));
         report("split: parts no faster never pay", !msplit_pays(100000, 14000, 14830, 900e3));
+        {   // the start's tokens under a power limit that acts after 0.3 s: the settled time counts, not the fastest
+            std::vector<double> v(12, 25180.0);
+            v.insert(v.end(), 28, 27200.0);
+            report("split: the start's time is the settled one", std::fabs(settled_token_us(v) - 27200.0) < 1e-6);
+            report("split: one slow token is its own time, none is no time", settled_token_us({ 900e3 }) == 900e3 && settled_token_us({ 100.0, 900e3 }) == 900e3 && settled_token_us({}) == 0.0);
+        }
+        {   // Muse Glimmer 30B, cards at 280 and 100 W, 12.7k cells: timed at the start 25.18 ms on the parts and 26.03 on whole layers, answered in 27.2 and 26.6
+            const double w0 = 26030, p0 = 25180, way = 330e3, c = 12700;
+            const auto pick = [&](const msplit_times & m, double cells) { return msplit_pays(1024, m.at(false, cells, w0), m.at(true, cells, p0), way); };
+            msplit_times m;
+            report("split: before an answer the start's timing decides", pick(m, c));
+            m.ran(true, c, 27200);
+            report("split: the parts ran slower than whole layers were timed: whole layers next", !pick(m, c));
+            m.ran(false, c, 26600);
+            report("split: and it stays there, both measured", !pick(m, c) && !pick(m, c + 1000));
+            report("split: a longer KV is another length: the parts' longest time so far against whole layers'", m.at(true, 40000, p0) == 27200 && m.at(false, 40000, w0) == 26600);
+            report("split: a shorter one goes by the start's timing", m.at(true, 100, p0) == p0 && pick(m, 100));
+            m.ran(false, c, 21000);   // 09:01, both cards at 280 W
+            report("split: the limit is gone: the parts are tried again by the start's timing", m.at(true, c, 14830) == 14830);
+            msplit_times d;           // by day the first answer confirms the start's timing
+            d.ran(true, c, 15100);
+            report("split: the winner stays", msplit_pays(1024, d.at(false, c, 20980), d.at(true, c, 14830), way));
+        }
         report("split: an unknown length or time leaves the start's pick", msplit_pays(0, 20980, 14830, 900e3) && msplit_pays(8, 0, 14830, 900e3) && msplit_pays(8, 20980, 0, 900e3) && msplit_pays(8, 20980, 14830, 0));
     }
 }

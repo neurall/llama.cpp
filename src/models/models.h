@@ -1674,6 +1674,14 @@ struct llama_model_deepseek2ocr : public llama_model_base {
 
 struct llama_model_glm_dsa : public llama_model_base {
     llama_model_glm_dsa(const struct llama_model_params & params) : llama_model_base(params) {}
+
+    uint32_t loop_start = 0;
+    uint32_t loop_end   = 0;
+    uint32_t n_phys     = 0;
+    ggml_tensor * loop_gate[2]   = {};
+    ggml_tensor * loop_gate_b[2] = {};
+
+    llama_rope_params get_rope_params(const llama_cparams & cparams, int il) const override;
     void load_arch_hparams(llama_model_loader & ml) override;
     void load_arch_tensors(llama_model_loader & ml) override;
     bool lid_k_hdmd() const override { return true; }
@@ -1832,7 +1840,8 @@ struct llama_model_nemochonk : public llama_model_base {
         ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp, ggml_tensor * ids);
         ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
-        ggml_tensor * build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
+        // the cells picked by the indexer, nullptr while the whole cache fits in top_k
+        ggml_tensor * build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
     };
 };
@@ -3348,6 +3357,7 @@ struct llama_model_qwen4exp : public llama_model_base {
                     ggml_tensor * k_cur,
                     ggml_tensor * v_cur,
                     ggml_tensor * sel,
+                    ggml_tensor * sel_rows,
                         int64_t   n_sel,
                           float   kq_scale,
                             int   il);
@@ -3358,12 +3368,13 @@ struct llama_model_qwen4exp : public llama_model_base {
         // without memory: the ubatch holds the whole sequence, the cells are its tokens
         llm_graph_input_kpool * build_inp_kpool_no_mem();
 
-        // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
+        // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail, or the mask over each token's list of cells in *sel_rows
         ggml_tensor * build_qsa_sel(
   const llama_memory_hybrid_idx_context * mctx_hyb,
           llm_graph_input_kpool * inp_kpool,
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
+                    ggml_tensor ** sel_rows,
                             int   il);
 
         ggml_tensor * build_qsa_sel_no_mem(

@@ -2006,6 +2006,13 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
     return false;
 }
 
+// fork: GGML_CUDA_CONV_TILES (--moe conv-tiles): 0: a pass of more than 32 tokens runs the conv state's nodes one by one, as before upstream #34386; 1: upstream's rule, the form
+// a pass on one card builds; 2: also the form of a pass in token ranges on several cards (ggml_cuda_try_fuse_ssm_conv_range_fork)
+static int ggml_cuda_conv_tiles_fork() {
+    static const int v = getenv("GGML_CUDA_CONV_TILES") ? atoi(getenv("GGML_CUDA_CONV_TILES")) : 2;
+    return v;
+}
+
 // conv history of a recurrent layer (build_conv_state_replay):
 // GET_ROWS(hist, cols) -> CONCAT(win, x) -> the store (VIEW, RESHAPE, VIEW, CPY) -> TRANSPOSE -> CONT -> SSM_CONV -> SILU
 static int ggml_cuda_try_fuse_ssm_conv_hist(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
@@ -2056,14 +2063,14 @@ static int ggml_cuda_try_fuse_ssm_conv_hist(ggml_backend_cuda_context * cuda_ctx
         }
     }
     // the kernel takes d_conv 4 and one thread per channel in blocks of 128
-    if (n_conv != 3 || w->ne[0] != n_conv + 1 || w->ne[1] != C || C % 128 != 0 || n_t < 1 || n_t > 32 || cat->ne[3] != 1 ||
+    if (n_conv != 3 || w->ne[0] != n_conv + 1 || w->ne[1] != C || C % 128 != 0 || n_t < 1 || (n_t > 32 && !ggml_cuda_conv_tiles_fork()) || cat->ne[3] != 1 ||
         hist->ne[0] != C || hist->ne[2] != S || cols->ne[0] != n_conv || cols->ne[1] != S || cols->nb[0] != sizeof(int32_t) ||
         x->ne[0] != C || x->ne[2] != S || !ggml_is_contiguous(cat) || !ggml_is_contiguous(silu) ||
         silu->ne[0] != C || silu->ne[1] != n_t || silu->ne[2] != S) {
         return 0;
     }
-    // the store keeps the last n_dst columns
-    if (n_dst < 1 || n_dst > n_conv + n_t || tail->ne[0] != C || tail->ne[2] != S || tail->nb[1] != cat->nb[1] ||
+    // the store keeps the last n_dst columns; past 64 tokens tile 0 writes the store, so n_dst must not need window columns
+    if (n_dst < 1 || n_dst > n_conv + n_t || (n_t > 64 && n_dst > n_t) || tail->ne[0] != C || tail->ne[2] != S || tail->nb[1] != cat->nb[1] ||
         tail->nb[2] != cat->nb[2] || tail->view_offs != (size_t) (n_conv + n_t - n_dst)*cat->nb[1] || !ggml_are_same_shape(tail, store)) {
         return 0;
     }
@@ -2154,7 +2161,7 @@ static int ggml_cuda_try_fuse_ssm_conv_state(ggml_backend_cuda_context * cuda_ct
         }
     }
     // the kernel takes d_conv 4 and one thread per channel in blocks of 128
-    if (n_conv != 3 || w->ne[0] != n_conv + 1 || w->ne[1] != C || C % 128 != 0 || n_t < 1 || n_t > 32 || cat->ne[3] != 1 ||
+    if (n_conv != 3 || w->ne[0] != n_conv + 1 || w->ne[1] != C || C % 128 != 0 || n_t < 1 || (n_t > 32 && !ggml_cuda_conv_tiles_fork()) || cat->ne[3] != 1 ||
         state->ne[1] != C || state->ne[2] != S || x->ne[0] != C || x->ne[2] != S || !ggml_is_contiguous(cat) ||
         !ggml_is_contiguous(silu) || silu->ne[0] != C || silu->ne[1] != n_t || silu->ne[2] != S) {
         return 0;
@@ -2200,6 +2207,50 @@ static int ggml_cuda_try_fuse_ssm_conv_state(ggml_backend_cuda_context * cuda_ct
 
     ggml_cuda_op_ssm_conv_state(*cuda_ctx, args, w, silu);
     return n - 1;
+}
+
+// fork: the conv of a token range on one of several cards: CONCAT(window, x^T) -> SSM_CONV -> SILU. The next range's window and what the memory keeps are taken from x by the graph
+// (llama_ds_conv_tail_fork), so the conv alone reads the joined input and nothing is stored here
+static int ggml_cuda_try_fuse_ssm_conv_range_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    int c = i + 1;   // the kernel's weight can be a RESHAPE node in front of the conv
+    while (c < cgraph->n_nodes && ggml_op_is_empty(cgraph->nodes[c]->op)) { ++c; }
+    const int     idxs[] = { i, c, c + 1 };
+    const ggml_op ops[]  = { GGML_OP_CONCAT, GGML_OP_SSM_CONV, GGML_OP_UNARY };
+    const int     outs[] = { c + 1 };
+    if (ggml_cuda_conv_tiles_fork() != 2 || c + 2 > cgraph->n_nodes || cgraph->nodes[c]->op != GGML_OP_SSM_CONV || !ggml_can_fuse_subgraph_ext(cgraph, idxs, 3, ops, outs, 1)) {
+        return 0;
+    }
+    const ggml_tensor * cat  = cgraph->nodes[i];
+    const ggml_tensor * conv = cgraph->nodes[c];
+    ggml_tensor *       silu = cgraph->nodes[c + 1];
+    if (ggml_get_op_params_i32(cat, 0) != 0 || cat->src[1]->op != GGML_OP_TRANSPOSE || conv->src[0] != cat || silu->src[0] != conv || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU) {
+        return 0;
+    }
+    const ggml_tensor * win = cat->src[0];
+    const ggml_tensor * x   = cat->src[1]->src[0];
+    const ggml_tensor * w   = conv->src[1];
+    const int64_t C = cat->ne[1], S = cat->ne[2], n_t = x->ne[1];
+    for (const ggml_tensor * t : { win, x, cat, w, conv, (const ggml_tensor *) silu }) {
+        if (t->type != GGML_TYPE_F32 || t->nb[0] != sizeof(float)) { return 0; }
+    }
+    // the kernel takes d_conv 4 and one thread per channel in blocks of 128
+    if (win->ne[0] != 3 || win->ne[1] != C || win->ne[2] != S || win->nb[1] != 3*sizeof(float) || w->ne[0] != 4 || w->ne[1] != C || C % 128 != 0 || cat->ne[3] != 1 ||
+            x->ne[0] != C || x->ne[2] != S || !ggml_is_contiguous(silu) || silu->ne[0] != C || silu->ne[1] != n_t || silu->ne[2] != S) {
+        return 0;
+    }
+    for (const ggml_tensor * src : { win, x, w }) {
+        if (ggml_cuda_tensors_overlap(silu, src)) { return 0; }
+    }
+    ggml_cuda_ssm_conv_state args = {};   // n_dst 0: no store
+    args.state    = (const float *) win->data;
+    args.state_sc = 3;
+    args.state_sj = 1;
+    args.state_ss = win->nb[2]/sizeof(float);
+    args.x        = (const float *) x->data;
+    args.x_st     = x->nb[1]/sizeof(float);
+    args.x_ss     = x->nb[2]/sizeof(float);
+    ggml_cuda_op_ssm_conv_state(*cuda_ctx, args, w, silu);
+    return c + 1 - i;
 }
 
 static const ggml_tensor * ggml_cuda_view_root(const ggml_tensor * t) {
@@ -2302,7 +2353,7 @@ static int ggml_cuda_gather_dataflow_fork(ggml_cgraph * cgraph, const std::vecto
 // silu_idx, and keep x until the SILU
 // no batch size checks here, graph_optimize must give the same node order for every ubatch size
 static void ggml_cuda_gather_ssm_conv_state(ggml_cgraph * cgraph, int silu_idx, ggml_backend_graph_optimize_params * params) {
-    if (silu_idx < 5) {
+    if (silu_idx < 2) {
         return;
     }
     ggml_tensor *       silu = cgraph->nodes[silu_idx];
@@ -2314,7 +2365,7 @@ static void ggml_cuda_gather_ssm_conv_state(ggml_cgraph * cgraph, int silu_idx, 
     // with rollback the conv reads CONT(TRANSPOSE(cat)), without it the concat
     const ggml_tensor * cat = conv->src[0];
     int                 end = silu_idx - 1;
-    if (cat->op == GGML_OP_CONT && cat->src[0]->op == GGML_OP_TRANSPOSE && cgraph->nodes[silu_idx - 2] == cat &&
+    if (silu_idx >= 5 && cat->op == GGML_OP_CONT && cat->src[0]->op == GGML_OP_TRANSPOSE && cgraph->nodes[silu_idx - 2] == cat &&
         cgraph->nodes[silu_idx - 3] == cat->src[0]) {
         cat = cat->src[0]->src[0];
         end = silu_idx - 3;
@@ -2343,6 +2394,20 @@ static void ggml_cuda_gather_ssm_conv_state(ggml_cgraph * cgraph, int silu_idx, 
         if (t->op == GGML_OP_CPY && t->src[0]->op == GGML_OP_VIEW && t->src[0]->src[0] == cat) {
             cpy = t;
         }
+    }
+    if (cpy == nullptr && !hist && ggml_cuda_conv_tiles_fork() == 2) {   // fork: a token range's conv (ggml_cuda_try_fuse_ssm_conv_range_fork): the join right before it
+        // the window can be a view of the memory: the join must not move behind a write of it
+        bool adjacent = true;
+        for (int j = cat_idx + 1; j < end; ++j) {
+            if (ggml_op_is_empty(cgraph->nodes[j]->op)) { continue; }
+            if (ggml_cuda_view_root(cgraph->nodes[j]) == ggml_cuda_view_root(win)) { return; }
+            adjacent = false;
+        }
+        if (adjacent || ggml_cuda_gather_dataflow_fork(cgraph, { const_cast<ggml_tensor *>(cat) }, end, nullptr) >= 0) {
+            params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(x), silu);
+            params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(win), silu);
+        }
+        return;
     }
     if (cpy == nullptr || cpy->src[1]->op != GGML_OP_VIEW) {
         return;
@@ -2939,6 +3004,9 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
 
     if (node->op == GGML_OP_CONCAT) {
         if (int n = ggml_cuda_try_fuse_ssm_conv_state(cuda_ctx, cgraph, i)) {
+            return n;
+        }
+        if (int n = ggml_cuda_try_fuse_ssm_conv_range_fork(cuda_ctx, cgraph, i)) {
             return n;
         }
     }
@@ -3756,19 +3824,32 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
     }
     for (int i = 0; i < cgraph->n_nodes; ++i) {
         // Keep the inputs of the fused gate/up/GLU MMQ kernel alive until the GLU so that they cannot alias its output (under op offload the weights are buffer copies).
+        // The gate and up outputs are not kept: the fused kernel never writes them, so the GLU output may reuse them in place.
         if (i + 2 < cgraph->n_nodes && cgraph->nodes[i + 2]->op == GGML_OP_GLU) {
             ggml_tensor * glu  = cgraph->nodes[i + 2];
             ggml_tensor * gate = glu->src[0];
             ggml_tensor * up   = glu->src[1];
             const bool ok = (gate == cgraph->nodes[i] && up == cgraph->nodes[i + 1]) || (gate == cgraph->nodes[i + 1] && up == cgraph->nodes[i]);
             if (ok && ggml_cuda_mul_mat_q_fusion_matches(up, gate, glu, cuda_ctx->device)) {
-                add_alloc_deps(i, i + 2);
                 // fork: where the compute will run the fused kernel (it writes the GLU only), gate and up become views of the GLU and take no memory of their
                 // own. Same check as ggml_cuda_try_fuse_fork, so batch dependent: a ubatch that does not fuse keeps them apart (the dep node behind the GLU
-                // sets their data once the GLU has its own). MUL_MAT_ID only: no other fork fusion starts at a prompt-sized expert matmul.
+                // sets their data once the GLU has its own). GGML_GLU_INPLACE (--moe glu-inplace): 0: expert matmuls only, as before; 1: a dense GLU writes over
+                // its gate (upstream #34944); 2: also a dense gate and up take no memory
+                static const int inplace = getenv("GGML_GLU_INPLACE") ? atoi(getenv("GGML_GLU_INPLACE")) : 2;
                 const ggml_op op = gate->op;
-                const bool alias = op == GGML_OP_MUL_MAT_ID && ggml_are_same_layout(gate, glu) && ggml_are_same_layout(up, glu) &&
+                const bool alias = (op == GGML_OP_MUL_MAT_ID || inplace == 2) && ggml_are_same_layout(gate, glu) && ggml_are_same_layout(up, glu) &&
                     ggml_can_fuse_subgraph(cgraph, i, { op, op, GGML_OP_GLU }, { i + 2 }) && ggml_cuda_should_fuse_mul_mat_q(up, gate, glu);
+                if (alias || inplace == 0) {
+                    add_alloc_deps(i, i + 2);
+                } else {
+                    for (const ggml_tensor * mm : { gate, up }) {
+                        for (int j = 0; j < GGML_MAX_SRC; ++j) {
+                            if (mm->src[j]) {
+                                params->add_alloc_dep(params->user_data, mm->src[j], glu);
+                            }
+                        }
+                    }
+                }
                 for (ggml_tensor * t : { gate, up }) {
                     if (alias) {
                         t->view_src  = glu;

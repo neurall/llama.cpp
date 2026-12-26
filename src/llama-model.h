@@ -1010,6 +1010,8 @@ struct llama_model {
     std::thread load_thr;
     bool load_ok = true;
     void wait_loaded();
+    // Trailing KV slots share the weights and device of these layers.
+    std::vector<uint32_t> layer_reuse;
 
     //Dense linear projections for SentenceTransformers models like embeddinggemma
     // For Sentence Transformers models structure see

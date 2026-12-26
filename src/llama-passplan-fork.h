@@ -615,6 +615,34 @@ static inline msplit_rows msplit_rows_in(int64_t r0, int64_t r1, int64_t a, int6
 static inline bool msplit_pays(double tokens, double whole_us, double parts_us, double both_ways_us) {
     return !(tokens > 0.0 && whole_us > 0.0 && parts_us > 0.0 && both_ways_us > 0.0) || tokens * (whole_us - parts_us) > both_ways_us;
 }
+// The start's time of an answer's token, from tokens run one after the other: the mean over the last half of their time. A card at its power limit lowers its clock only some tenths of a
+// second after the load begins. The fastest of four tokens, taken before, called the parts 3 % faster and the answer ran 2 % slower on them (Muse Glimmer 30B, cards at 280 and 100 W,
+// 2026-12-26)
+static inline double settled_token_us(const std::vector<double> & us) {
+    double all = 0.0, late = 0.0;
+    int n = 0;
+    for (double t : us) { all += t; }
+    for (size_t i = us.size(); i-- > 0 && (n == 0 || late + us[i] <= all / 2.0); ++n) { late += us[i]; }
+    return n > 0 ? late / n : 0.0;
+}
+// What a token of an answer really took in this process, on whole layers (0) and on the matrices' parts (1), by the KV's length in powers of two cells. The start times both on an empty KV
+struct msplit_times {
+    double us[2][32] = {};
+    static int len(double cells) { int k = 0; for (; cells >= 2.0 && k < 31; cells /= 2.0) { ++k; } return k; }
+    void ran(bool parts, double cells, double token_us) {
+        double & mine = us[parts][len(cells)], & other = us[!parts][len(cells)];
+        // changed by more than what the pick stood on (a power limit came or went): the other place is tried again
+        if (mine > 0.0 && other > 0.0 && std::fabs(token_us - mine) > std::fabs(other - mine)) { other = 0.0; }
+        mine = token_us;
+    }
+    // not run at this length: the start's timing, or the longest at a shorter KV. Both are too good rather than too bad, so a place that may win is tried once
+    double at(bool parts, double cells, double start_us) const {
+        const int k = len(cells);
+        if (us[parts][k] > 0.0) { return us[parts][k]; }
+        for (int j = 0; j < k; ++j) { start_us = std::max(start_us, us[parts][j]); }
+        return start_us;
+    }
+};
 struct msplit_piece { size_t off, at, bytes; };   // of one pass: where it starts in the whole tensor's pass and in the part's
 struct msplit_cut   { size_t run = 0, part_run = 0, count = 0; std::vector<msplit_piece> piece; };
 static inline msplit_cut msplit_part_cut(size_t total, size_t run, size_t unit_b, size_t unit_n, const int64_t * ne, const uint32_t * nr, uint32_t n_seg, size_t n, size_t j) {

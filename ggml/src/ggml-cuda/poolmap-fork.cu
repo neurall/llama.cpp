@@ -175,17 +175,19 @@ static __device__ void pm_merge(const pm_ctx & c, pm_shared & S, int j) {
 // block-wide: e (as it is in the map) joins its class's list (pending)
 static __device__ void pm_list_add(const pm_ctx & c, pm_shared & S, const pm_entry & e) {
     const int j = pm_elig(c, e);
+    __syncthreads();   // also for an entry of no list: every thread has read it from the map before the caller's next lines change it
     if (j < 0) { return; }
-    __syncthreads();
-    if (c.L.cls[j].np == PM_PEND) { pm_merge(c, S, j); }
+    const bool full = c.L.cls[j].np == PM_PEND;
+    __syncthreads();   // read by all before thread 0 counts up
+    if (full) { pm_merge(c, S, j); }
     if (threadIdx.x == 0) { pm_cls & C = c.L.cls[j]; pm_lp(c, j)[C.np] = { e.hot, pm_lk(e) }; C.np++; }
     __syncthreads();
 }
 // block-wide: e (as it was in the map) leaves its class's list: dead in place, or out of the pending ones
 static __device__ void pm_list_del(const pm_ctx & c, pm_shared & S, const pm_entry & e) {
     const int j = pm_elig(c, e);
+    __syncthreads();   // also for an entry of no list, as in pm_list_add
     if (j < 0) { return; }
-    __syncthreads();
     if (threadIdx.x == 0) {
         pm_cls & C = c.L.cls[j]; pm_le * a = pm_lb(c, j, C.buf) + C.head;
         const uint32_t i = pm_lbound(a, C.len, e.hot, pm_lk(e));
@@ -251,7 +253,9 @@ static __device__ void pm_rebuild(const pm_ctx & c, pm_shared & S) {
             __syncthreads();
             if (i < n) { const pm_entry & e = c.v[i]; if (e.type == PM_MOE && !(e.flags & PM_PIN) && pm_cls_of(c, e.size, e.u ? e.u : 1) < 0) { atomicMin(&S.cn, (unsigned long long) i); } }
             __syncthreads();
-            if (S.cn == ~0ull || *c.L.ncls >= (uint32_t) PM_NC) { __syncthreads(); break; }
+            const bool none = S.cn == ~0ull || *c.L.ncls >= (uint32_t) PM_NC;
+            __syncthreads();   // read by all before thread 0 adds a class
+            if (none) { break; }
             if (threadIdx.x == 0) { const uint32_t m = *c.L.ncls; const pm_entry & e = c.v[S.cn]; c.L.cls[m].n = e.size; c.L.cls[m].u = e.u ? e.u : 1; *c.L.ncls = m + 1; }
             __syncthreads();
         }
@@ -494,6 +498,7 @@ static __device__ void pm_alloc_one(pm_ctx & c, pm_shared & S, uint64_t n, uint6
     __syncthreads();
     if (sh_best == ~0ull && !left && S.sh_same != ~0ull) { sh_key = S.sh_same; }   // uniform: every thread reads the same shared values
     uint64_t s = sh_best;
+    __syncthreads();   // every thread has read sh_best before step 3 lowers it: a slow one took the new value for step 1's, left step 3 and its barrier out, and the map was damaged
     if (s == ~0ull && !left) {
         // 2. the coldest takeable expert found above
         if (sh_key != ~0ull) {

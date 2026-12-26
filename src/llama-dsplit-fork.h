@@ -90,3 +90,9 @@ int  llama_dsplit_cur_fork();
 void llama_dsplit_reserve_fork(const llama_model & model);
 // wall time of the prompt tokens evaluated since the last report (llama_context::synchronize)
 void llama_dsplit_report_fork(int64_t n_tokens, int64_t us);
+
+// The last cols tokens of a range's projection x [channels, tokens, seqs], time first [cols, channels, seqs]: the next range's conv window, or what the memory keeps of the pass. Taken
+// from x, not from joined (the window in front of x): the next card does not wait for this card's join, and join, convolution and SiLU, read by nobody else, run in one launch
+// (ggml-cuda fusion.cu, ggml_cuda_try_fuse_ssm_conv_range_fork). --moe conv-tiles=0|1: from the join, as before (llama_ds_conv_apart_fork false)
+bool          llama_ds_conv_apart_fork();
+ggml_tensor * llama_ds_conv_tail_fork(ggml_context * ctx, ggml_tensor * x, ggml_tensor * joined, int64_t cols);

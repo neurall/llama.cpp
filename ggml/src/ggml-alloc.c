@@ -56,6 +56,15 @@ bool ggml_op_can_inplace(enum ggml_op op) {
         case GGML_OP_SOFT_MAX_BACK:
             return true;
 
+        case GGML_OP_GLU: {   // upstream #34944. fork: GGML_GLU_INPLACE=0 (--moe glu-inplace=0): the GLU in memory of its own, as before
+            static int on = -1;
+            if (on < 0) {
+                const char * e = getenv("GGML_GLU_INPLACE");
+                on = e == NULL || atoi(e) != 0;
+            }
+            return on != 0;
+        }
+
         default:
             return false;
     }

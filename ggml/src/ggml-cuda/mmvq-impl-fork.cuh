@@ -1482,9 +1482,9 @@ void mul_mat_vec_q_switch_ncols_dst(
     const mmvq_parameter_table_id table_id  = get_device_table_id(cc);
 
     const bool has_ids = ids != nullptr;
-    // GGML_CUDA_MMVQ_AMPERE=0: the table's layout on Ampere too (the A/B arm of the small-K rows and warps below)
-    static const bool ampere_on = !getenv("GGML_CUDA_MMVQ_AMPERE") || atoi(getenv("GGML_CUDA_MMVQ_AMPERE")) != 0;
-    const bool is_ampere = ampere_on && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE && cc < GGML_CUDA_CC_ADA_LOVELACE && table_id == MMVQ_PARAMETERS_GENERIC;
+    extern int ggml_cuda_mmvq_ampere_fork(int device);   // ggml-cuda.cu: 0 the table's layout, 1 the small-K rows below for types under 4 bits, 2 for all types
+    const int  ampere_rows = ggml_cuda_mmvq_ampere_fork(device);
+    const bool is_ampere = ampere_rows != 0 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_AMPERE && cc < GGML_CUDA_CC_ADA_LOVELACE && table_id == MMVQ_PARAMETERS_GENERIC;
 
     // How the K loop divides up at the baseline block width, both decisions below use these.
     constexpr int qk                    = ggml_cuda_type_traits<type>::qk;
@@ -1499,9 +1499,10 @@ void mul_mat_vec_q_switch_ncols_dst(
         const int  nwarps = calc_nwarps(type, c_ncols_dst, table_id);
         bool       use    = nwarps > 1 && blocks_per_row_x <= nwarps * blocks_per_iter_1warp;
         // Ampere: types under 4 bits a weight gain from the small-K rows per block at up to 4 K loop trips too, each row's sum is the same (RTX 3090 at 280 W,
-        // test-kernels-vs-stock-fork: q3_K 2 to 6 %, iq3_s, iq2_xxs, iq1_m 2 to 12 %). From 4 bits on memory is the limit and one row a block is 1 to 2.5 % faster.
+        // test-kernels-vs-stock-fork: q3_K 2 to 6 %, iq3_s, iq2_xxs, iq1_m 2 to 12 %). From 4 bits on memory is the limit and one row a block is 1 to 2.5 % faster at full clock,
+        // but it draws more power: at 100 W the small-K rows win there too (q5_K 12288x2048 133 -> 100 us, q8_0 8192x2048 108 -> 75 us).
         const bool under_4_bits = 8 * ggml_type_size(type) < 4 * (size_t) qk;
-        if (is_ampere && under_4_bits && c_ncols_dst == 1 && blocks_per_row_x <= 4 * nwarps * blocks_per_iter_1warp &&
+        if (is_ampere && (under_4_bits || ampere_rows == 2) && c_ncols_dst == 1 && blocks_per_row_x <= 4 * nwarps * blocks_per_iter_1warp &&
                 nrows_x % calc_rows_per_block(type, c_ncols_dst, table_id, true, nwarps) == 0) {
             use = true;
         }

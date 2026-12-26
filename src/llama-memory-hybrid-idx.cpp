@@ -30,14 +30,16 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
                             /* layer filters */
     const layer_filter_cb & filter_attn,
     const layer_filter_cb & filter_recr,
-    const layer_filter_cb & filter_idx) :
+    const layer_filter_cb & filter_idx,
+               const char * attn_mmap_dir,
+    const layer_filter_cb & filter_attn_mmap) :
     llama_memory_hybrid(
         model,
         no_alloc,
         type_k, type_v, v_trans, kv_size, n_swa, swa_type,
         type_r, type_s, rs_size,
         n_seq_max, n_rs_seq, rs_replay, offload, unified,
-        filter_attn, filter_recr),
+        filter_attn, filter_recr, attn_mmap_dir, filter_attn_mmap),
     mem_idx(filter_idx == nullptr ? nullptr : new llama_kv_cache_kpool(   // fork: the indexer's keys stay f16 under an f8 cache (they pick the top-k blocks; small next to the K/V)
         model, no_alloc, type_k == GGML_TYPE_F8_E4M3 ? GGML_TYPE_F16 : type_k, type_v == GGML_TYPE_F8_E4M3 ? GGML_TYPE_F16 : type_v, v_trans, offload, unified,
         kv_size, n_seq_max, n_swa, swa_type, filter_idx)) {}

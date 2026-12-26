@@ -209,6 +209,7 @@ static void usage(char ** argv) {
     LOG("  --rot-blocks             The same over a prompt of several query blocks\n");
     LOG("  --window-blocks          Sliding-window layers: a long pass in blocks of queries against short passes\n");
     LOG("  --token-ranges           Two GPUs: a prompt pass split by tokens over the cards against short passes\n");
+    LOG("  --kv-file                One GPU: K/V of the sparse attention layers in a file against K/V on the card\n");
     LOG("  --matrix-parts           Two GPUs: an answer on the parts of every matrix against whole layers\n");
     LOG("  --rot-draft              The same over decode steps with rejected drafts\n");
     LOG("  -h, --help               Show this help message\n\n");
@@ -407,6 +408,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     } else if (arch == LLM_ARCH_DEEPSEEK2
             || arch == LLM_ARCH_DEEPSEEK32
             || arch == LLM_ARCH_GLM_DSA
+            || arch == LLM_ARCH_GLM_LOOP
             || arch == LLM_ARCH_DOTS3NOTE
             || arch == LLM_ARCH_KIMI_LINEAR
             || arch == LLM_ARCH_BAILINGMOE3
@@ -421,6 +423,9 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
         n_embd = 128;
         n_head = 1;
         n_ff   = 192;
+        if (arch == LLM_ARCH_GLM_LOOP) {
+            n_layer = 5;
+        }
         if (arch == LLM_ARCH_MISTRAL_LARGE4) {
             n_layer = 4; // cover NoPE, shared indexer and KV sharing layers
         }
@@ -563,6 +568,7 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     } else if (arch == LLM_ARCH_DEEPSEEK2
             || arch == LLM_ARCH_DEEPSEEK32
             || arch == LLM_ARCH_GLM_DSA
+            || arch == LLM_ARCH_GLM_LOOP
             || arch == LLM_ARCH_DOTS3NOTE
             || arch == LLM_ARCH_KIMI_LINEAR
             || arch == LLM_ARCH_BAILINGMOE3
@@ -620,6 +626,12 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     ms.add_kv(LLM_KV_ATTENTION_Q_LORA_RANK,            (arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_DEEPSEEK41 || arch == LLM_ARCH_ERNIE5_5) ? uint32_t(64) : uint32_t(512));
     ms.add_kv(LLM_KV_ATTENTION_KV_LORA_RANK,           uint32_t(512));
     ms.add_kv(LLM_KV_ATTENTION_RELATIVE_BUCKETS_COUNT, uint32_t(8));
+    if (arch == LLM_ARCH_GLM_LOOP) {
+        ms.add_kv(LLM_KV_LOOP_START, uint32_t(2));
+        ms.add_kv(LLM_KV_LOOP_END,   uint32_t(4));
+        ms.add_kv(LLM_KV_LOOP_COUNT, uint32_t(2));
+        ms.add_kv(LLM_KV_ATTENTION_INDEXER_TYPES, std::vector<uint32_t>({1, 0, 1, 0, 0}));
+    }
     ms.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW,         n_ctx/8);
 
     if (arch == LLM_ARCH_AION) {
@@ -1403,6 +1415,7 @@ static bool moe_mandatory(const llm_arch arch) {
         case LLM_ARCH_XING4_0:
         case LLM_ARCH_GLM4_MOE:
         case LLM_ARCH_GLM_DSA:
+        case LLM_ARCH_GLM_LOOP:
         case LLM_ARCH_EXAONE_MOE:
         case LLM_ARCH_BAILINGMOE:
         case LLM_ARCH_BAILINGMOE2:
@@ -1786,6 +1799,10 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                 if (!skip) {
                     if (logits_cpu.empty()) {
                         model_and_ctx_cpu = get_model_and_ctx(gguf_ctx.get(), nullptr, seed, stdev, {}, LLAMA_SPLIT_MODE_LAYER, encode);
+                        if (arch == LLM_ARCH_GLM_LOOP) {
+                            GGML_ASSERT(llama_model_n_layer(model_and_ctx_cpu.first.get()) == 7);
+                            GGML_ASSERT(llama_model_n_layer_offload(model_and_ctx_cpu.first.get()) == 5);
+                        }
                         logits_cpu = get_logits(model_and_ctx_cpu.first.get(), model_and_ctx_cpu.second.get(), tokens, encode);
                     }
                     if (dc.split_mode != LLAMA_SPLIT_MODE_TENSOR || llama_arch_supports_sm_tensor(arch)) {
@@ -1849,7 +1866,7 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
 
                         // the k-pool layout is updated in place when drafts are rejected
                         // TODO: the meta backend aborts with n_rs_seq > 0 (view of permuted tensor not implemented)
-                        if ((arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT ||
+                        if ((arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_GLM_LOOP ||
                                  arch == LLM_ARCH_NEMOCHONK) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR) {
                             const double nmse_rollback = check_draft_rollback(model_and_ctx_dev.first.get(), tokens, logits_dev);
                             if (!(nmse_rollback <= 1e-4)) {
@@ -2433,6 +2450,70 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
     return n_fail == 0 ? 0 : 1;
 }
 
+uint64_t llama_kv_file_gathers_fork();   // llama-graph.cpp
+// fork: K/V of the sparse attention layers in a file (--kv-offload-dir) against the same K/V on the card: a prompt in one pass, which reads the whole window, then
+// single tokens, whose picked rows are gathered on the CPU. Every architecture whose memory keeps layers in the file, and each of them must have gathered. The
+// indexer picks 16 cells here (the other modes pick all of them). One GPU, Linux or macOS, or it tests nothing
+static int test_kv_file(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+    struct user_data_t { ggml_log_callback cb; void * ud; int verbosity; };
+    user_data_t ud { nullptr, nullptr, verbosity };
+    llama_log_get(&ud.cb, &ud.ud);
+    llama_log_set([](ggml_log_level level, const char * text, void * p) {
+        user_data_t * u = (user_data_t *) p;
+        if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
+    }, &ud);
+    ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+    if (!gpu) {
+        fprintf(stderr, "%s: no GPU: nothing tested\n", __func__);
+        return 0;
+    }
+    const uint32_t n_prompt = 200, n_one = 24;
+    const std::string dir = std::filesystem::temp_directory_path().string();
+    const std::vector<llama_token> tokens = get_tokens(n_prompt + n_one, 128, seed);
+    int n_fail = 0, n_ok = 0;
+    std::string none;   // the architectures that keep no layer in the file
+    for (const llm_arch & arch : llama_arch_all()) {
+        if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        std::vector<float> l[2];   // K/V in the file, on the card
+        uint64_t gathers = 0;
+        std::string error;
+        try {
+            gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
+            gguf_set_val_u32(gguf_ctx.get(), LLM_KV(arch)(LLM_KV_ATTENTION_INDEXER_TOP_K).c_str(), 16);
+            llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, { gpu });
+            for (int k = 0; k < 2; ++k) {
+                llama_context_params cp = llama_context_default_params();
+                cp.n_ctx = 512; cp.n_batch = n_prompt; cp.n_ubatch = n_prompt; cp.n_threads = 4; cp.n_threads_batch = 4;
+                cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;   // the gather is flash attention's
+                cp.kv_offload_dir  = k == 0 ? dir.c_str() : nullptr;
+                llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
+                if (!lctx) { if (k == 1) { error = "no context"; } break; }
+                const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+                gathers = k == 0 ? llama_kv_file_gathers_fork() : gathers;
+                decode_range(lctx.get(), tokens.data(), n_prompt, 0, 0, false);
+                for (uint32_t i = 0; i < n_one; ++i) {
+                    decode_range(lctx.get(), tokens.data() + n_prompt + i, 1, n_prompt + i, 0, true);
+                    const float * lo = llama_get_logits_ith(lctx.get(), -1);
+                    l[k].insert(l[k].end(), lo, lo + n_vocab);
+                }
+                gathers = k == 0 ? llama_kv_file_gathers_fork() - gathers : gathers;
+            }
+        } catch (const std::exception & e) {
+            error = e.what();
+        }
+        if (l[0].empty() && error.empty()) { none += std::string(" ") + llama_arch_name(arch); continue; }
+        const double e = l[0].size() == l[1].size() && !l[0].empty() ? nmse(l[1], l[0]) : INFINITY;
+        const bool ok = error.empty() && std::isfinite(e) && e <= 1e-6 && gathers > 0;
+        (ok ? n_ok : n_fail)++;
+        fprintf(stderr, "%s: %-16s nmse %.2e, %llu gathers built  %s%s\n", __func__, llama_arch_name(arch), e, (unsigned long long) gathers, ok ? "ok" : "FAIL ", error.c_str());
+    }
+    llama_log_set(ud.cb, ud.ud);
+    if (verbosity >= LOG_LEVEL_INFO) { fprintf(stderr, "%s: no layer in the file:%s\n", __func__, none.c_str()); }
+    fprintf(stderr, "%s: %d ok, %d failed\n", __func__, n_ok, n_fail);
+    return n_fail == 0 && (n_ok > 0 || !arch_filter.empty()) ? 0 : 1;
+}
+
 // fork: a prompt pass cut into token ranges, one per card (--moe dense-split, the ds_plan loops of src/models): 1100 tokens in two split passes against the same
 // tokens in passes of 48, which are not split. Every architecture whose graph has ranges (llm_arch_caps_fork), with its cache as f16 and as q8_0. The rows of a
 // q8_0 cache are rotated, and a rotation belongs on the card of its range: DeepSeek V4 Flash's ran on the other card (2026-12-26: right numbers, three times the
@@ -2814,6 +2895,7 @@ int main(int argc, char ** argv) {
     const char * target_backend = nullptr;
     bool kv_shift = false;
     bool graph_size = false;
+    bool kv_file = false;         // fork: K/V of the sparse layers in a file against K/V on the card (test_kv_file)
     bool window_blocks = false;   // fork: a long pass in blocks of queries vs short passes (test_window_blocks)
     bool matrix_parts  = false;   // fork: an answer on every matrix's parts over two cards vs whole layers (test_matrix_parts)
     bool token_ranges  = false;   // fork: a pass split by tokens over two cards vs short passes (test_token_ranges)
@@ -2902,6 +2984,8 @@ int main(int argc, char ** argv) {
             graph_size = true;
         } else if (strcmp(argv[i], "--window-blocks") == 0) {
             window_blocks = true;
+        } else if (strcmp(argv[i], "--kv-file") == 0) {
+            kv_file = true;
         } else if (strcmp(argv[i], "--matrix-parts") == 0) {
             matrix_parts = true;
         } else if (strcmp(argv[i], "--token-ranges") == 0) {
@@ -2943,6 +3027,9 @@ int main(int argc, char ** argv) {
         }
         if (window_blocks) {
             return test_window_blocks(arch_filter, seed, stdev, verbosity);
+        }
+        if (kv_file) {
+            return test_kv_file(arch_filter, seed, stdev, verbosity);
         }
         if (quant_k) {
             return test_quant_k(arch_filter, seed, stdev, verbosity, qk_mode);

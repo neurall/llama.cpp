@@ -56,6 +56,8 @@ bool matrix_split_on_fork(const void * key);        // is the context on the par
 // place times itself
 bool matrix_split_pays_fork(const void * key, uint32_t tokens);
 void matrix_split_time_fork(const void * key, bool parts, double us);
+// Every call of the context, before the pick: pos = the KV's length when the call is one token of an answer, else -1. What the tokens of an answer took corrects the start's timing
+void matrix_split_call_fork(const void * key, int64_t pos);
 // The graph of the coming pass, by its shape (rows, and what else its graph was built for): a draft's rounds change their rows all the time, and every cut is kept
 // for the next round of its shape. cur is the context's current graph of this kind (o), active the one that may run again
 void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3> & shape, llm_graph_result_ptr & cur, llm_graph_result *& active);

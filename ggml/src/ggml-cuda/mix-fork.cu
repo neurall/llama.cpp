@@ -123,7 +123,7 @@ size_t ggml_cuda_mix_scratch_fork(const ggml_tensor * node) {
         return 0;
     }
     const int64_t S = mm1->src[0]->ne[1], T = mm1->src[0]->ne[2];
-    return S <= GGML_MIX_MAX_S && T <= GGML_MIX_MAX_T ? (size_t) (T*S*(1 + MIX_MAX_Q)) * sizeof(float) : 0;
+    return S <= GGML_MIX_MAX_S && T <= ggml_mix_max_t_fork() ? (size_t) (T*S*(1 + MIX_MAX_Q)) * sizeof(float) : 0;
 }
 
 // returns the nodes to skip after i (0: no fusion)

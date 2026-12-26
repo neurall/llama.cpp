@@ -4891,3 +4891,15 @@ size_t llama_dsplit_mirror_offset_fork(const llama_model & model, ggml_backend_d
     auto ct = it->second.copies.find(dev);
     return ct != it->second.copies.end() && ct->second.pooled ? ct->second.bytes : 0;
 }
+
+bool llama_ds_conv_apart_fork() {
+    return llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("conv-tiles"); return e == nullptr || atoi(e) == 2; });
+}
+
+ggml_tensor * llama_ds_conv_tail_fork(ggml_context * ctx, ggml_tensor * x, ggml_tensor * joined, int64_t cols) {
+    const int64_t channels = x->ne[0], n = x->ne[1], seqs = x->ne[2];
+    if (n < cols || !llama_ds_conv_apart_fork()) {   // a range shorter than the window: its window reaches into the one before
+        return ggml_cont(ctx, ggml_view_3d(ctx, joined, cols, channels, seqs, joined->nb[1], joined->nb[2], n * joined->nb[0]));
+    }
+    return ggml_cont_3d(ctx, ggml_transpose(ctx, ggml_view_3d(ctx, x, channels, cols, seqs, x->nb[1], x->nb[2], (n - cols) * x->nb[1])), cols, channels, seqs);
+}

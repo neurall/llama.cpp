@@ -555,6 +555,16 @@ int main() {
         if (fits_one_card_pick(15 * G, G, uneven, 2) != 1) { printf("FAIL one card: 15 GiB on 10+22 should pick card 1\n"); g_fail++; }
         if (fits_one_card_pick(23 * G, G, two, 2) != -1)   { printf("FAIL one card: 23 GiB + 1 reserve on 2x23 does not fit one card\n"); g_fail++; }
         if (fits_one_card_pick(5 * G, G, two, 1) != -1)    { printf("FAIL one card: a single card needs no pick\n"); g_fail++; }
+        // of the cards with the room the fastest: the second 3090 limited to 100 W at night, with 80 MiB more free, took Qwen3.6 35B (2958 i/s, 83 o/s
+        // against 6931 i/s, 165 o/s on the first, 2026-12-26)
+        const size_t night[2] = { 23800 * (G / 1024), 23880 * (G / 1024) }, small_fast[2] = { 8 * G, 24 * G }, three[3] = { 20 * G, 21 * G, 22 * G };
+        const double limited[2] = { 1.3e13, 0.7e13 }, equal[2] = { 1.30e13, 1.27e13 }, one_unknown[2] = { 1.3e13, 0.0 }, close[3] = { 1.04e13, 1.02e13, 1.00e13 };
+        check("one card: the unlimited card, though the limited one has more free", fits_one_card_pick(12 * G, G, night, 2, limited) == 0);
+        check("one card: equal cards (within 3 %) by free VRAM", fits_one_card_pick(12 * G, G, night, 2, equal) == 1);
+        check("one card: a card not measured: by free VRAM", fits_one_card_pick(12 * G, G, night, 2, one_unknown) == 1);
+        check("one card: the fast card without the room is no choice", fits_one_card_pick(12 * G, G, small_fast, 2, limited) == 1);
+        check("one card: the fast small card holds it", fits_one_card_pick(6 * G, G, small_fast, 2, limited) == 0);
+        check("one card: 3 % from the fastest, not from card to card", fits_one_card_pick(12 * G, G, three, 3, close) == 1);
     }
     {   // --moe mode=cache only where the cache can hold a layer (Inkling 2 Mini, merged ffn_gate_up_exps, one card 2026-11-25, before the cache split it in
         // place: the forced cache left every expert in RAM with 0 cache slots, decode 31.5 o/s against 79 without it)

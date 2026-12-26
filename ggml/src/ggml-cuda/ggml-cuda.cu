@@ -1400,6 +1400,14 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
 }
 
 
+// fork: which one-token matrices take as many rows a block as it has warps on Ampere (mmvq-impl-fork.cuh): 0 none, 1 the types under 4 bits a weight, 2 all.
+// GGML_CUDA_MMVQ_AMPERE=N (--moe matvec-rows=N)
+int ggml_cuda_mmvq_ampere_fork(int device) {
+    GGML_UNUSED(device);
+    static const int v = getenv("GGML_CUDA_MMVQ_AMPERE") ? atoi(getenv("GGML_CUDA_MMVQ_AMPERE")) : 1;
+    return v;
+}
+
 // cuda buffer
 
 struct ggml_backend_cuda_buffer_context;
@@ -4267,8 +4275,6 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             ggml_cuda_op_rms_norm_back(ctx, dst);
             break;
         case GGML_OP_MUL_MAT:
-            ggml_cuda_op_mul_mat(ctx, dst);
-            break;
         case GGML_OP_MUL_MAT_ID:
             // fork: graph_optimize gave this gate/up no memory (a view of its GLU, ggml_cuda_fusion_add_alloc_deps) for a fused kernel that did not run
             GGML_ASSERT(!(dst->view_src && dst->view_src->op == GGML_OP_GLU) && "gate/up aliased to the GLU but not fused");
