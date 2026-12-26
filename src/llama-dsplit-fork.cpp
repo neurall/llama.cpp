@@ -43,6 +43,7 @@
 
 #include <chrono>
 #include <algorithm>
+#include <numeric>
 #include <climits>
 #include <fstream>
 #include <atomic>
@@ -2734,7 +2735,7 @@ dsplit_bal & dsplit_bal_get(int b, const std::vector<ggml_backend_dev_t> & dev) 
     B.s_run = B.s; B.f_run = B.f;
     B.phase = 2;   // the dense split alone: every expert on the expert card
     B.last = "nothing measured yet";
-    (void) b;      // the shares come from the zero-wait rule (dsplit_zw), the same for every pass size; B keeps the measured times of the size's last pass
+    (void) b;      // the first shares come from dsplit_zw, the same for every pass size; B keeps the measured times of the size's last pass
     return B;
 }
 // The expert shares of a pass of n_tokens, the one reader for every per-pass caller (under g_plan_mu): the bucket's own, else what a new bucket starts with
@@ -2783,37 +2784,28 @@ std::atomic<uint32_t> g_card_lim { 0 };   // the card limit of the decode call i
 std::atomic<uint32_t> g_card_max { 0 };
 std::atomic<uint32_t> g_pass_lim { 0 };   // the pass limit last sized from it, 0 = not sized
 
-// ---- zero-wait token shares (user 2026-10-24: the rule for every split pass, the first one included) ------------------------------------------------------
-// The expert card takes as many tokens as fit its card limit. Every other card takes only the tokens it can finish -- its compute, its uploads and the hand-offs
-// over its link, there and back -- in the time the expert card works without needing that card's result, so the expert card never waits. Per helper i:
-//   tokens_i = f x k_i x the expert card's tokens,   k_i = w_x / (d_i + h_i + u_i), per token:
-//     w_x  the expert card's work that does not need the other cards' results: its own dense part (its range comes first in token order, ds_plan; the one
-//          expert op of the layer then needs every range), or with --moe split-pieces=1 its own range's experts (computed before the others' ranges)
-//     d_i  card i's dense time;  h_i  its hand-offs over the slower of its and the expert card's link;  u_i  its other uploads (mask rows, KV reads)
-// Before any pass is measured, every value comes from what the server measured at start, nothing assumed: the model's compute per token on the expert card
-// (c_us, the pass planner's timed batches) split by the model's expert share of a token's weights (g_xf_avg), the cards' sustained compute ratio and link
-// rates (probe), the hand-off bytes per token (g_hop_bytes_tok). After every pass: that pass's own measured times. f is what the measurement cannot see (how
-// much of a card's chain really overlaps the expert card's work), one per card, kept as the target of that card's chain as a share of the expert card's window
-// (see dsplit_zw_step): it starts at 0.75 (a little low, then up: user) and moves on the expert card's wait above its floor. Stored per model, cards and build
-// (the next start begins where this one ended). The pass size follows from the shares: the expert card's limit / its share (llama_dsplit_pass_size_fork).
+// ---- the token shares before any pass is measured (user 2026-10-24: the rule for every split pass, the first one included) ----------------------------------
+// The cards' dense parts end together, as after every measured pass (llama_dsplit_bal_shares_fork):  tokens_i = k_i x the expert card's tokens,
+//   k_i = w_x / (d_i + h_i), per token:  w_x the expert card's dense time (with --moe split-pieces=1 its own range's experts),
+//     d_i card i's dense time;  h_i its hand-offs over the slower of its and the expert card's link
+// Every value comes from what the server measured at start, nothing assumed: the model's compute per token on the expert card (c_us, the pass planner's timed
+// batches) split by the model's expert share of a token's weights (g_xf_avg), the cards' sustained compute ratio and link rates (probe), the hand-off bytes
+// per token (g_hop_bytes_tok). Nothing is stored: coolers, clocks, power limits and cards change between starts.
+// A fixed factor of 0.75 stood in front of k until 2026-12-26 and gave the second card 41-43% of the first pass where the balance then went to 48-51% (Qwen3.8 27B, Flash-Next,
+// DeepSeek V4, NemoChonk Flash); a dense model's passes were never measured, so it kept 43% and stood still a third of every pass. k alone gives 48-50% there.
 struct dsplit_zw {
     std::vector<ggml_backend_dev_t> dev;   // card order, the expert card last
-    std::vector<double> k;                 // per card: its tokens per expert-card token from the measured times (the expert card's own: 1)
-    std::vector<double> f;                 // per card: the target of its chain as a share of the expert card's window (starts at 0.75)
-    std::vector<std::vector<std::pair<double, double>>> hist;   // on the expert card's slot: (the longest chain / window, its wait in ms) of the last passes (the floor)
+    std::vector<double> k;                 // per card: its tokens per expert-card token (the expert card's own: 1)
     bool   measured = false;
     std::string src;                       // where k came from (the log)
 };
 dsplit_zw g_zw;
-// --moe staging=0 with --moe moe-split=home and no experts shared out by the split (unset, the expert card computes every expert as staged: llama_dsplit_turns_fork):
-// the stream into the cache's blocks runs every layer's experts on its home card for every token, so the
-// cards take turns at the experts and neither is the one the pass waits for: the pass is shortest when the cards' dense chains end together (factor 1). The
-// zero-wait rule's 0.75 start and its drop at every wait of the expert card are for a card that computes every expert (GLM 3.0 12k, staging=0: the expert card
-// waited 2.1 s with the helper's chain at 61% of its window and 4.2 s at 128%, both read as caused by the tokens: the factor fell 0.75, 0.68, 0.61 and the
-// helper's tokens went 42%, 54%, then 36%; passes of 16.9 s at 42% and 16.5 s at 54%, 200 W a card).
-static bool dsplit_zw_turns() {
-    return llama_dsplit_turns_fork(moe_no_staging(), llama_dsplit_experts_mode_fork(), llama_moe_cache_split_mode_fork());
-}
+// The ratio found before the first request (llama_dsplit_ratio_next_fork): per card its share x its time a token there. A later pass's shares are r_i / that card's time a token in the pass
+// before, so they follow the cards' speeds from pass to pass and keep what the waits asked for on top of equal dense time
+struct dsplit_found { std::vector<ggml_backend_dev_t> dev; std::vector<double> r; };
+dsplit_found     g_found;            // under g_plan_mu
+dsb_ratio_search g_search;           // under g_plan_mu
+bool             g_searching = false;
 bool dsplit_zw_pieces() {   // --moe split-pieces=1: each range's experts as their own op, the expert card's own range first
     const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-pieces"); return e && atoi(e) != 0; });
     return on;
@@ -2824,7 +2816,7 @@ static double dsplit_card_rate(ggml_backend_dev_t d) {
     return p ? (p->compute_sust > 0.0 ? p->compute_sust : p->compute) : 0.0;
 }
 // k of every card from the start-of-server measurements (see above); without the compute per token (not timed yet) the hand-offs cannot be put in time and are
-// left out (k too high by their share): the 0.75 start and the first pass's wait take that back
+// left out (k too high by their share): the first measured pass takes that back
 void dsplit_zw_prior(const std::vector<ggml_backend_dev_t> & dev, std::vector<double> & k, std::string & src) {
     const size_t n = dev.size(), x = n - 1;
     k.assign(n, 0.0);
@@ -2847,121 +2839,43 @@ void dsplit_zw_prior(const std::vector<ggml_backend_dev_t> & dev, std::vector<do
                      : format("start-of-server measurements: %.0f us/token compute from the probed matmul rate, experts %.0f%% of the weights, hand-offs %.0f bytes/token",
                               sx > 0.0 && g_w_bytes_tok > 0.0 ? g_w_bytes_tok / sx * 1e6 : 0.0, 100.0 * xf, g_hop_bytes_tok);
 }
-void dsplit_zw_save() {   // "CUDA0:0.7500:0.6500,CUDA1:1.0000:1.0000" (card:factor:k)
-    if (!dsplit_state_on()) { return; }
-    std::string v;
-    for (size_t i = 0; i < g_zw.dev.size() && i < g_zw.f.size() && i < g_zw.k.size(); ++i) {
-        v += format("%s%s:%.4f:%.4f", i ? "," : "", ggml_backend_dev_name(g_zw.dev[i]), g_zw.f[i], g_zw.k[i]);
-    }
-    moe_state_set(g_calib_section, { { dsplit_state_key(rls_key("dsplit_zw5")), v } });
-}
 // the token shares of these cards for a pass (empty: the rule is off)
 std::vector<double> dsplit_zw_shares(const std::vector<ggml_backend_dev_t> & dev) {
     if (dev.size() < 2) { return {}; }
-    if (g_zw.dev != dev) {   // the first pass, or the cards changed: start from the start-of-server measurements and the stored factor
+    if (g_zw.dev != dev) {   // the first pass, or the cards changed
         g_zw = dsplit_zw();
         g_zw.dev = dev;
-        // 0.75: measured (GLM 3.0 64k, 2026-11-08): a start of 1.0 with the drop below held off (chains under 105% of the window) kept the share at 0.52 and
-        // the expert card waiting 19-26% of every pass, 628 prompt tokens/s against 748 with this start and the drop at every wait. The expert card's wait is
-        // the pass's cost, the helper's idle time is free: the factor drifts down until the wait is near its floor.
-        g_zw.f.assign(dev.size(), dsplit_zw_turns() ? 1.0 : 0.75);
-        g_zw.hist.assign(dev.size(), {});
-        std::vector<double> stored_k;   // the k an earlier run of this model on these cards measured: it replaces the start-of-server estimate
-        std::string v;
-        if (dsplit_state_on() && moe_state_get(g_calib_section, dsplit_state_key(rls_key("dsplit_zw5")), v)) {   // the stored factors, by card name
-            for (size_t p = 0; p < v.size(); ) {
-                size_t e = v.find(',', p);
-                if (e == std::string::npos) { e = v.size(); }
-                const std::string item = v.substr(p, e - p);
-                const size_t c = item.find(':'), c2 = c == std::string::npos ? c : item.find(':', c + 1);
-                for (size_t i = 0; c != std::string::npos && i < dev.size(); ++i) {
-                    if (item.compare(0, c, ggml_backend_dev_name(dev[i])) != 0) { continue; }
-                    const double f  = atof(item.c_str() + c + 1);
-                    const double kk = c2 != std::string::npos ? atof(item.c_str() + c2 + 1) : 0.0;
-                    if (f > 0.05 && f < 4.0) { g_zw.f[i] = f; }
-                    if (kk > 0.0 && kk < 10.0) { stored_k.resize(dev.size(), 0.0); stored_k[i] = kk; }
-                }
-                p = e + 1;
-            }
-        }
-        bool all_k = stored_k.size() == dev.size();
-        for (size_t i = 0; all_k && i + 1 < dev.size(); ++i) { all_k = stored_k[i] > 0.0; }
-        if (all_k) {   // every other card has a measured k (a card stored without one starts from the estimate with the rest)
-            g_zw.k = stored_k;
-            g_zw.k[dev.size() - 1] = 1.0;
-            g_zw.measured = true;
-            g_zw.src = "the measured times of an earlier run (state file)";
-        }
     }
     if (!g_zw.measured) { dsplit_zw_prior(dev, g_zw.k, g_zw.src); }   // again until a pass is measured: the compute per token may be timed by now
-    const size_t n = dev.size(), x = n - 1;
-    std::vector<double> s(n, 0.0);
-    double sum = 0.0;
-    for (size_t i = 0; i < n; ++i) { s[i] = i == x ? 1.0 : g_zw.f[i] * g_zw.k[i]; sum += s[i]; }
+    std::vector<double> s = g_zw.k;
+    const double sum = std::accumulate(s.begin(), s.end(), 0.0);
     for (double & v : s) { v /= sum; }
     return s;
 }
-// after a measured pass (B: its times per card, card order as g_zw.dev): k from the pass's own times, f from the expert card's wait for the others
+// after a measured pass (B: its times per card, card order as g_zw.dev): k from the pass's own times, for the log and /moe/stats (the next pass takes its shares from the times themselves)
 void dsplit_zw_step(const dsplit_bal & B, int64_t T) {
     const size_t n = B.dev.size();
     if (n < 2 || g_zw.dev != B.dev || T <= 0) { return; }
     const size_t x = n - 1;
-    if (B.tok.size() != n || B.tok[x] <= 0 || B.m[x] <= 0.0) { return; }
-    static const bool detail = getenv("GGML_SCHED_PASS_STATS") && atoi(getenv("GGML_SCHED_PASS_STATS")) == 1;   // the waits by cause are measured
+    if (B.tok.size() != n || B.tok[x] <= 0) { return; }
     // the expert card's window per own token: its own range's experts (pieces; it computes every token's experts, the same time per token) or its own dense part
-    const double w_x = dsplit_zw_pieces() ? B.m[x] * 1e3 / (double) T : B.d[x] * 1e3 / (double) B.tok[x];
+    const bool   pieces = dsplit_zw_pieces() && B.m[x] > 0.0;
+    const double w_x = pieces ? B.m[x] * 1e3 / (double) T : B.c[x] + B.hop[x];
     std::vector<double> k = g_zw.k;
-    std::vector<double> chain(n, 0.0);   // per card: its chain in this pass, ms (its kernels, its uploads, its hand-offs)
     std::string txt;
     for (size_t i = 0; i < x; ++i) {
-        if (B.tok[i] <= 0) { continue; }   // no range this pass: its k stays
-        const double uw   = i < B.uw.size() ? B.uw[i] : 0.0;
-        const double cost = (B.d[i] + uw) * 1e3 / (double) B.tok[i] + B.hop[i];
-        if (cost > 0.0) { k[i] = w_x / cost; }
-        chain[i] = B.d[i] + uw + B.hop[i] * (double) B.tok[i] / 1e3;
-        txt += format("%s %s k %.2f (the expert card's %s %.0f us/token / its dense %.0f + uploads %.0f + hand-offs %.0f)", txt.empty() ? "" : ",", ggml_backend_dev_name(B.dev[i]),
-                k[i], dsplit_zw_pieces() ? "experts" : "dense part", w_x, B.d[i] * 1e3 / (double) B.tok[i], uw * 1e3 / (double) B.tok[i], B.hop[i]);
-    }
-    // the expert card's wait for the others (measured by cause with --moe pass-stats; without it the gaps before its dense splits)
-    // less what the other cards spent on whole layers' experts for every token (--moe staging=0: the stream into the blocks runs a layer on its home card, and a
-    // card that holds no share of the split's experts still computes its home layers): the expert card waits that long whatever the token shares are. Counted as
-    // caused by the tokens it took 10% off the helper's factor every pass (GLM 3.0 12k: 2.1 s of a 4.1 s wait, the helper went from 49% to 33% of the tokens)
-    double w_home = 0.0;
-    for (size_t i = 0; i < x; ++i) { if (i < B.f_run.size() && B.f_run[i] <= 0.0 && i < B.m.size()) { w_home += B.m[i]; } }
-    const double w = std::max(0.0, (detail && x < B.xw.size() ? B.xw[x] : B.wd[x]) - w_home);
-    const bool turns = w_home > 0.0;   // measured: the cards took turns at whole layers' experts (dsplit_zw_turns): the chains are to end together, whatever the wait
-    const double window = w_x * (double) B.tok[x] / 1e3;   // ms of the expert card's own work the other cards' chains run beside
-    const std::vector<double> f0 = g_zw.f;
-    // f is the target of a card's chain as a share of the expert card's window (k is measured every pass, so f x k x the expert card's tokens gives that share).
-    // The expert card's wait has a floor that no share removes (Qwen3.8-Flash-Next 60k, x16 + x4, 2026-10-24: 0.40-0.47 s a pass with the x4's chain at 9-42%
-    // of the window, 0.95 s at 105%): the floor is its wait in passes where every other card's chain stayed under 60% of the window (they cannot have caused
-    // it). Above the floor by more than 3% of the pass: the cards with the longest chains drop 10%; else every card rises 5% a pass, up to its whole window.
-    double worst = 0.0;   // the longest chain against the window
-    for (size_t i = 0; i < x; ++i) { if (B.tok[i] > 0 && window > 0.0) { worst = std::max(worst, chain[i] / window); } }
-    auto & h = g_zw.hist[x];   // (the longest chain / window, the expert card's wait in ms) of the last passes
-    h.push_back({ worst, w });
-    if (h.size() > 8) { h.erase(h.begin()); }
-    double floor_ms = -1.0;
-    for (const auto & p : h) { if (p.first < 0.6) { floor_ms = floor_ms < 0.0 ? p.second : std::min(floor_ms, p.second); } }
-    const double wd = std::max(0.0, w - std::max(0.0, floor_ms));   // the part of the wait the other cards' tokens cause (all of it while no floor is known)
-    const bool waited = wd > 0.03 * B.span;
-    std::string fx;
-    for (size_t i = 0; i < x; ++i) {
-        if (B.tok[i] <= 0) { continue; }   // no range this pass: its factor stays
-        const bool late = !turns && waited && window > 0.0 && chain[i] / window >= 0.9 * worst;
-        if (turns)     { g_zw.f[i] = 1.0; }
-        else if (late) { g_zw.f[i] = std::max(0.05, g_zw.f[i] * 0.9); }
-        else           { g_zw.f[i] = std::min(1.0, g_zw.f[i] * 1.05); }
-        fx += format("%s %s %.2f -> %.2f%s", fx.empty() ? "" : ",", ggml_backend_dev_name(B.dev[i]), f0[i], g_zw.f[i],
-                turns ? " (the cards take turns at the experts: the dense chains are to end together)" : late ? " (waited for)" : "");
+        const double cost = B.c[i] + B.hop[i];
+        if (B.tok[i] <= 0 || cost <= 0.0 || w_x <= 0.0) { continue; }   // no range this pass: its k stays
+        k[i] = w_x / cost;
+        txt += format("%s %s k %.2f (the expert card's %s %.0f us/token / its dense %.0f + hand-offs %.0f)", txt.empty() ? "" : ",", ggml_backend_dev_name(B.dev[i]),
+                k[i], pieces ? "experts" : "dense part", w_x, B.c[i], B.hop[i]);
     }
     g_zw.k = k;
     g_zw.measured = true;
     g_zw.src = "the last pass's measured times";
-    LLAMA_LOG_WARN("split shares (zero wait): %s; the expert card waited %.0f ms of %.0f (%.0f%%), %.0f ms of it the floor (any tokens), %.0f ms caused by the tokens%s; "
-            "the others' chains %.0f%% of its window %.0f ms; factors%s\n", txt.c_str(), w, B.span, B.span > 0.0 ? 100.0 * w / B.span : 0.0, std::max(0.0, floor_ms), wd,
-            w_home > 0.0 ? format(" (and %.0f ms for the other cards' own layers' experts, not counted)", w_home).c_str() : "", 100.0 * worst, window, fx.c_str());
-    dsplit_zw_save();
+    static const bool detail = getenv("GGML_SCHED_PASS_STATS") && atoi(getenv("GGML_SCHED_PASS_STATS")) == 1;   // the waits by cause are measured
+    const double w = detail && x < B.xw.size() ? B.xw[x] : B.wd[x];
+    LLAMA_LOG_WARN("split shares: %s; the expert card waited %.0f ms of %.0f (%.0f%%) for the other cards\n", txt.c_str(), w, B.span, B.span > 0.0 ? 100.0 * w / B.span : 0.0);
 }
 
 // Experts on the helpers (--moe split-experts=auto, the default; user 2026-11-05: "create that auto dense + moes transition"). The dense split alone leaves the helper
@@ -3213,6 +3127,7 @@ void dsplit_bal_step(int b) {
         c_max = std::max(c_max, B.c[i]);
     }
     (void) c_max;
+    if (g_searching) { return; }   // the search before the first request takes this pass's times itself; one repeated position teaches the planner nothing about a prompt
     dsplit_climb_step(B, n, b);
     {   // this split pass's per-card factors (dsf): dense us/token at its context; hand-off; and for the experts on a card (dense + experts on cards whose links can
         // stream them, x16 / PCIe 5; user 2026-10-25): its expert compute per token of its expert share, and its measured upload rate
@@ -3240,10 +3155,10 @@ void dsplit_bal_step(int b) {
             }
         }
     }
-    // the next pass's shares: the zero-wait rule from this pass's measured times (dsplit_zw); every expert stays on the expert card (the dense split alone)
+    // k from this pass's measured times (dsplit_zw); every expert stays on the expert card (the dense split alone)
     dsplit_zw_step(B, T);
     dsplit_expert_trial(B, T);
-    const std::string msg = format("zero-wait shares (%s)", g_zw.src.c_str());
+    const std::string msg = format("shares from %s", g_zw.src.c_str());
     B.last = msg;
     std::string cards;
     for (size_t i = 0; i < n; ++i) {
@@ -3268,7 +3183,7 @@ void dsplit_pass_step_locked() {   // under g_plan_mu: the balance step of the s
 }
 }  // namespace
 
-// the token share of every card (in the order of `dev`, the cards of llama_dsplit_cards_fork) for a split pass of n_tokens: the zero-wait rule (dsplit_zw)
+// the token share of every card (in the order of `dev`, the cards of llama_dsplit_cards_fork) for a split pass of n_tokens: the balancer's one answer, for the graph and the planner
 bool llama_dsplit_in_pass_loop_fork();   // llama-context.cpp: the pass was sized for all cards by the forced pass loop
 // the feedback of the shared pass planner: each card's speed against the expert card's from its measured dense time a token (the live balance), the start's probe before
 static void dsplit_sched_rel(dsxn_in & in) {
@@ -3281,18 +3196,14 @@ static void dsplit_sched_rel(dsxn_in & in) {
 std::vector<double> llama_dsplit_bal_shares_fork(int64_t n_tokens, const std::vector<ggml_backend_dev_t> & dev) {
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
     g_bal_used = true;
+    if (g_searching && g_search.s.size() == dev.size()) { dsplit_bal_get(dsplit_bucket_of(n_tokens), dev).s = g_search.s; return g_search.s; }
     std::vector<double> s = dsplit_zw_shares(dev);
-    // A pass cut by the shares (not one the forced pass loop sized for all cards): equal DENSE time per card. Each card's tokens are proportional to 1 / (its
-    // measured dense us per token + its hand-offs per token); the experts run on the expert card after the dense ranges anyway. The zero-wait rule above
-    // starved the other cards here: it shrinks their factor while the expert card waits, but that wait (1.4-1.6 s a pass on GLM 3.0) did not come from
-    // their tokens (GLM 3.0 60k: factor 0.75 -> 0.33, cuda0x4 24% of the tokens, 2.9 s dense of a 16 s pass, idle 80%; both cards ~1.1 ms per token dense).
-    // Before every card has a measured range (the first pass), the zero-wait shares stand.
-    // In the forced pass loop too (2026-10-25): the expert card keeps its whole card limit and every other card gets the tokens it finishes in the same dense
-    // time, so the pass is limit / the expert card's share. The zero-wait shares starved the other cards there as well (Qwen3.8 60k forced loop 1330-1358
-    // prompt t/s against 1910 for the share-cut split with these shares).
+    // Equal DENSE time per card: each card's tokens are proportional to 1 / (its measured dense us per token + its hand-offs per token); the experts run after the dense ranges
+    // anyway. Before any pass is measured the calculated shares stand (dsplit_zw_shares). In the forced pass loop too (2026-10-25): the expert card keeps its whole card
+    // limit and every other card gets the tokens it finishes in the same dense time, so the pass is limit / the expert card's share.
     if (dev.size() >= 2) {
         const dsplit_bal * Bp = &dsplit_bal_get(dsplit_bucket_of(n_tokens), dev);
-        // A bucket is a pass size AND a context band (dsplit_bucket_of): the first pass in a new one has no measured costs and fell back to the zero-wait shares,
+        // A bucket is a pass size AND a context band (dsplit_bucket_of): the first pass in a new one has no measured costs and fell back to the first shares,
         // which an early wrong blame had starved (MiMo 200k, 2026-10-25: cuda0x4 got 12% and 10% of the tokens on every new bucket, 31-46% on the passes between;
         // the 46% pass ran 1758 us/token against 1966 and 2197 for its neighbours). The cards' cost ratio changes slowly with the context, so a new bucket
         // starts from the last measured one.
@@ -3309,10 +3220,11 @@ std::vector<double> llama_dsplit_bal_shares_fork(int64_t n_tokens, const std::ve
         std::vector<double> r(dev.size(), 0.0);
         double sum = 0.0;
         bool ok = B.c.size() == dev.size();
+        const bool found = g_found.dev == dev && g_found.r.size() == dev.size();
         for (size_t i = 0; ok && i < dev.size(); ++i) {
             const double per = B.c[i] + (i < B.hop.size() ? B.hop[i] : 0.0);
             ok = per > 0.0;
-            if (ok) { r[i] = 1.0 / per; sum += r[i]; }
+            if (ok) { r[i] = (found ? g_found.r[i] : 1.0) / per; sum += r[i]; }
         }
         // --moe split-pieces=1 (user 2026-10-25: "finish pieces"): the other cards' dense chains run beside the expert card's own range's experts, not beside its
         // dense part, so equal dense time is the wrong target. Each other card gets the tokens its dense + hand-offs finish in the time the expert card computes
@@ -3335,7 +3247,7 @@ std::vector<double> llama_dsplit_bal_shares_fork(int64_t n_tokens, const std::ve
             for (size_t i = 0; i < dev.size(); ++i) { s[i] = r[i] / sum; }
             // the climb's offset on the other cards' share (the expert card, last, takes the rest)
             double fv = 0.0;
-            const double h = 1.0 - s.back(), h2 = dsplit_adj_forced(fv) ? std::min(0.98, std::max(0.02, h + fv)) : dsplit_climb_on() ? std::min(h, std::max(0.02, h + g_climbs[dsplit_bucket_of(n_tokens)].adj)) : h;   // never above the equal-time share h (the forced research offset may)
+            const double h = 1.0 - s.back(), h2 = dsplit_adj_forced(fv) ? std::min(0.98, std::max(0.02, h + fv)) : dsplit_climb_on() && !found ? std::min(h, std::max(0.02, h + g_climbs[dsplit_bucket_of(n_tokens)].adj)) : h;   // never above the equal-time share h (the forced research offset may)
             for (size_t i = 0; i + 1 < dev.size(); ++i) { s[i] *= h > 0.0 ? h2 / h : 0.0; }
             s.back() = 1.0 - h2;
         }
@@ -3413,6 +3325,63 @@ bool llama_dsplit_prev_split_fork() {
 void llama_dsplit_pass_done_fork() {
     std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
     dsplit_pass_step_locked();
+}
+
+void llama_dsplit_rot_set_fork(int choice);   // below
+// The cards' ratio before the first request: called before the first pass (first) and after each one; the tokens of the pass to run next, 0: done. n_max: the longest pass
+// the context takes, min_tok: the shortest range of a card
+int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok, int64_t step, bool failed) {
+    std::vector<ggml_backend_dev_t> dev;
+    llama_dsplit_cards_fork(dev);
+    std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
+    const size_t n = dev.size();
+    const auto stop = [&]() -> int64_t { g_searching = false; llama_dsplit_rot_set_fork(-1); g_tune_changed = true; return 0; };
+    if (first) {
+        if (n < 2 || n_max < (int64_t) n * min_tok) { return 0; }
+        g_found  = {};
+        g_search = {};
+        g_search.T = (int64_t) n * min_tok; g_search.T_max = n_max;
+        g_search.s = dsplit_zw_shares(dev);
+        g_searching = true;
+        llama_dsplit_rot_set_fork(1);
+        g_tune_changed = true;
+        return g_search.T;
+    }
+    if (!g_searching) { return 0; }
+    const auto cut = [&](const std::vector<double> & s) { return dsb_counts_step(g_search.T, s, 1, (int) n - 1, step); };
+    dsplit_pass_step_locked();
+    const dsplit_bal * B = g_bal_last >= 0 ? &g_bal[g_bal_last] : nullptr;
+    int64_t T = 0;
+    if (B) { for (int64_t t : B->tok) { T += t; } }
+    if (failed || !B || B->dev != dev || T != g_search.T || B->xw.size() != n) {
+        LLAMA_LOG_WARN("DECISION card_ratio: not found before the first request: %s; the calculated shares stand until a pass is measured\n",
+                failed ? "the pass failed" : "the pass left no times for every card (it did not run in token ranges)");
+        return stop();
+    }
+    std::vector<double> w(n), next, per(n);
+    std::string txt;
+    for (size_t i = 0; i < n; ++i) {
+        w[i]   = B->xw[i] * 1e3;
+        per[i] = B->c[i] + B->hop[i];
+        txt += format("%s%s %lld tokens (%.1f%%), %.1f us a token, waited %.1f ms", i ? " | " : "", ggml_backend_dev_name(dev[i]), (long long) B->tok[i], 100.0 * B->tok[i] / (double) T, B->c[i], B->xw[i]);
+    }
+    next = dsb_shares_by_waits(B->tok, B->c, w);
+    LLAMA_LOG_WARN("card ratio: pass %d, %lld tokens%s: %.1f us a token: %s\n", g_search.passes + 1, (long long) T, g_search.fresh ? " (first of its length, not counted)" : "", B->v, txt.c_str());
+    const bool counted = !g_search.fresh;
+    const double v0 = g_search.v_best;
+    const bool more = g_search.step(B->v, next, [&](const std::vector<double> & a, const std::vector<double> & b) { return cut(a) == cut(b); });
+    if (counted && (v0 <= 0.0 || B->v < v0)) {   // the fastest pass of its length: what its shares were, beside its times
+        g_found.dev = dev;
+        g_found.r.assign(n, 0.0);
+        for (size_t i = 0; i < n; ++i) { g_found.r[i] = (double) B->tok[i] / (double) T * per[i]; }
+    }
+    if (more) { g_tune_changed = true; return g_search.T; }
+    txt.clear();
+    for (size_t i = 0; i < n; ++i) { txt += format("%s%s %.1f%%", i ? ", " : "", ggml_backend_dev_name(dev[i]), 100.0 * g_search.best[i]); }
+    g_zw.dev = dev; g_zw.k = g_search.best; g_zw.measured = true; g_zw.src = "the passes before the first request";
+    for (double & k : g_zw.k) { k /= g_search.best.back() > 0.0 ? g_search.best.back() : 1.0; }
+    LLAMA_LOG_WARN("DECISION card_ratio: %s of a prompt pass's tokens, found in %d passes of up to %lld tokens before the first request; corrected after every pass\n", txt.c_str(), g_search.passes, (long long) g_search.T);
+    return stop();
 }
 
 // a split pass with experts on the helpers did not fit (llama_context::process_ubatch): the experts go back to the expert card for passes of this size (the
@@ -3633,10 +3602,10 @@ std::string llama_dsplit_state_json_fork() {
         for (size_t i = 0; i < B.dev.size(); ++i) {
             out += format("%s{\"dev\":\"%s\",\"experts\":%s,\"tok\":%lld,\"s\":%.4f,\"s_next\":%.4f,\"f\":%.4f,\"f_next\":%.4f,\"dense_ms\":%.1f,\"dense_us_tok\":%.2f,"
                     "\"hop_us_tok\":%.2f,\"kv_ms\":%.1f,\"moe_ms\":%.1f,\"wait_dense_ms\":%.1f,\"wait_moe_ms\":%.1f,\"wait_max_ms\":%.2f,\"link_gbs\":%.2f,\"lim_pct\":%.1f,\"up_ms\":%.1f,"
-                    "\"upw_ms\":%.1f,\"xw_ms\":%.1f,\"stall_ms\":%.1f,\"link_ms\":%.1f,\"gb_up\":%.3f,\"gb_host\":%.3f,\"gb_in\":%.3f,\"gb_out\":%.3f,\"sc_compute\":%.3f,\"sc_upload\":%.3f,\"zw_k\":%.3f,\"zw_f\":%.3f}", i ? "," : "", ggml_backend_dev_name(B.dev[i]), i + 1 == B.dev.size() ? "true" : "false",
+                    "\"upw_ms\":%.1f,\"xw_ms\":%.1f,\"stall_ms\":%.1f,\"link_ms\":%.1f,\"gb_up\":%.3f,\"gb_host\":%.3f,\"gb_in\":%.3f,\"gb_out\":%.3f,\"sc_compute\":%.3f,\"sc_upload\":%.3f,\"zw_k\":%.3f}", i ? "," : "", ggml_backend_dev_name(B.dev[i]), i + 1 == B.dev.size() ? "true" : "false",
                     (long long) (i < B.tok.size() ? B.tok[i] : 0), B.s_run[i], B.s[i], B.f_run[i], B.f[i], B.d[i], B.c[i], B.hop[i], B.k[i] / 1e3, B.m[i], B.wd[i], B.wm[i], B.wx[i], dsplit_link_once(B.dev[i]),
                     g_card_max.load() > 0 && i < B.tok.size() ? 100.0 * (double) B.tok[i] / (double) g_card_max.load() : 0.0, at(B.up, i),   // lim_pct: of the context's card limit   // link_gbs: this start's probe (a swapped or upgraded card is measured again)
-                    at(B.uw, i), at(B.xw, i), at(B.st, i), at(B.ln, i), at(B.gb_up, i), at(B.gb_host, i), at(B.gb_in, i), at(B.gb_out, i), sc_c[i], sc_u[i], g_zw.dev == B.dev && i < g_zw.k.size() ? g_zw.k[i] : 0.0, g_zw.dev == B.dev && i < g_zw.f.size() ? g_zw.f[i] : 0.0);
+                    at(B.uw, i), at(B.xw, i), at(B.st, i), at(B.ln, i), at(B.gb_up, i), at(B.gb_host, i), at(B.gb_in, i), at(B.gb_out, i), sc_c[i], sc_u[i], g_zw.dev == B.dev && i < g_zw.k.size() ? g_zw.k[i] : 0.0);
         }
         out += "]}";
     }

@@ -7487,7 +7487,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
     ds_r.clear();
     ds_cut.clear();
     ds_mark = nullptr;
-    static const double  share0  = [] { const char * e = llama_moe_get_opt("dense-split-share"); return e ? atof(e) : -1.0; }();   // set: fixed by hand (tests)
+    const double  share0  = llama_live_opt([]() -> double { const char * e = llama_moe_get_opt("dense-split-share"); return e ? atof(e) : -1.0; });   // set: fixed by hand (tests)
     const int64_t min_tok = llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("dense-split-min");   return e ? (int64_t) atoll(e) : (int64_t) 512; });
     // --moe one-range=1 (research, off): a pass that runs on one card (the split planner or the measured choice said so) still takes the token-range path, as
     // ONE range on the card with the fastest link: every layer's dense part then runs there from that card's copies of the other cards' layers, instead of on
@@ -7568,7 +7568,8 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
             if (cnt[i] > 0 && cnt[i] < minr && cnt[xi] - (minr - cnt[i]) >= minr) { cnt[xi] -= minr - cnt[i]; cnt[i] = minr; }
         }
     } else {
-        cnt = dsb_counts(n_tokens, share, minr, (int) xi);
+        int64_t llama_split_step_fork();   // llama-context.cpp (no header edit)
+        cnt = dsb_counts_step(n_tokens, share, minr, (int) xi, llama_split_step_fork());
     }
     // No card's range is bigger than the one-card pass limit (what one card's buffers hold, llama_dsplit_card_lim_fork): the tokens over a card's limit go to
     // the cards under theirs, by their shares (a helper whose share of the rest is over the limit, more than two cards).

@@ -211,6 +211,76 @@ static inline std::vector<int64_t> dsb_counts(int64_t T, const std::vector<doubl
     }
     return out;
 }
+// The same counts in whole steps of the kernels' rows: a card pays more a token just above a step (Qwen3.8 27B on two RTX 3090, a pass of 4096 tokens: 638-652 us a token at 2089-2104
+// rows, 612-620 below 2048), so the exact cut read the dearer card as the slower one and swung around the even cut, 1533-1552 ms a pass against 1452 at 2048 + 2048 (2026-12-26). Each
+// card starts with the whole steps in its share; every further step, and the odd rest of T, goes to the card that would be done first with it: the slowest card is done as early
+// as whole steps allow. s: the cards' speeds (tokens a time), as above
+static inline std::vector<int64_t> dsb_counts_step(int64_t T, const std::vector<double> & s, int64_t min_tok, int x, int64_t step) {
+    const std::vector<int64_t> exact = dsb_counts(T, s, min_tok, x);
+    if (step <= 1) { return exact; }
+    std::vector<int64_t> n(exact.size(), 0);
+    int64_t left = std::max<int64_t>(0, T);
+    double sum = 0.0;
+    for (size_t i = 0; i < n.size(); ++i) { sum += exact[i] > 0 ? std::max(0.0, s[i]) : 0.0; }
+    for (size_t i = 0; i < n.size(); ++i) {   // (by the speeds of the cards that take part: the exact counts give what a left-out card had to one card)
+        const int64_t part = sum > 0.0 ? (int64_t) (std::max(0.0, s[i]) / sum * (double) T) / step * step : 0;
+        n[i] = std::max(std::min(exact[i], min_tok), std::min(exact[i], part));
+        left -= n[i];
+    }
+    while (left > 0) {
+        const int64_t d = std::min(left, step);
+        int best = x;
+        double t_best = -1.0;
+        for (size_t i = 0; i < n.size(); ++i) {
+            if (exact[i] <= 0 || !(s[i] > 0.0)) { continue; }
+            const double t = (double) (n[i] + d) / s[i];
+            if (t_best < 0.0 || t < t_best) { t_best = t; best = (int) i; }
+        }
+        if (best < 0) { return exact; }
+        n[best] += d;
+        left -= d;
+    }
+    return n;
+}
+
+// The next cut from what each card waited for the others in the measured pass: tokens move from the cards that waited less to those that waited more until the waits are equal, calculated
+// from each card's own time a token. n: tokens, c: us a token, w: us waited for other cards. Returns shares (sum 1); a card without tokens or time stays out
+static inline std::vector<double> dsb_shares_by_waits(const std::vector<int64_t> & n, const std::vector<double> & c, const std::vector<double> & w) {
+    double a = 0.0, b = 0.0, sum = 0.0;
+    const auto in = [&](size_t i) { return n[i] > 0 && c[i] > 0.0; };
+    for (size_t i = 0; i < n.size(); ++i) { if (in(i)) { a += w[i] / c[i]; b += 1.0 / c[i]; } }
+    std::vector<double> s(n.size(), 0.0);
+    for (size_t i = 0; i < n.size(); ++i) {
+        s[i] = in(i) ? std::max(0.0, (double) n[i] + (w[i] - a / b) / c[i]) : 0.0;
+        sum += s[i];
+    }
+    for (double & v : s) { v = sum > 0.0 ? v / sum : 0.0; }
+    return s;
+}
+// The search for the cards' ratio before the first request (user 2026-12-26: found live in a few token passes, nothing stored). A pass length runs twice, the first run builds its graph
+// and pins its memory; then the cut follows the waits while each new cut is faster than the best one, and the length doubles until a doubled length keeps the cut: the ratio no longer
+// depends on it. Every stop is a comparison of measured passes
+struct dsb_ratio_search {
+    int64_t T = 0, T_max = 0;
+    bool    fresh = true, moved = false;   // fresh: this length's first run is next; moved: a cut was given up or taken at this length
+    int     lengths = 0, passes = 0;
+    std::vector<double> s, best;           // the shares of the pass that runs next, the fastest pass's
+    double  v_best = 0.0;
+    // the pass of T tokens with the shares s took v us a token; next: what its waits ask for; same(a, b): do both give the same cut of T tokens. false: the search is done, best holds
+    template <typename F> bool step(double v, const std::vector<double> & next, F && same) {
+        ++passes;
+        if (fresh) { fresh = false; return true; }
+        if (v_best <= 0.0 || v < v_best) {
+            v_best = v; best = s;
+            if (!same(next, s)) { s = next; moved = true; return true; }
+        }
+        s = best;
+        const bool settled = lengths > 0 && !moved;
+        if (settled || T * 2 > T_max) { return false; }
+        ++lengths; T *= 2; fresh = true; moved = false; v_best = 0.0;
+        return true;
+    }
+};
 
 // One step of the live balance, from the shares s the measured pass ran with toward the target: the first measured pass of a size goes all the way (the cards'
 // speeds are known only now), later passes half way (one pass's times have noise). Nothing moves while the cards' times t_i (those with a share) are within
@@ -474,13 +544,6 @@ static inline const char * llama_dsplit_ctx_refusal_fork(uint32_t n_rs_seq, size
     if (n_rs_seq != 0) { return "the context keeps recurrent state per sequence"; }
     if (n_loras > 0)   { return "an adapter is loaded"; }   // it is looked up by the weight tensor: the copies on the other cards would run without it
     return nullptr;
-}
-
-// Do the cards take turns at whole layers' experts (the zero-wait shares start at factor 1, the chains end together)? Only with --moe staging=0 and every layer on
-// its home card (moe_split_mode 1: --moe moe-split=home). Unset (-1) or expert (0): the expert card computes every expert, as staged (factor 0.75). Qwen3.8 IQ4_XS
-// 12k, 2 x 3090, 2026-11-14: staging=0 alone gave the helper 49% of the tokens (staged 41%), pass 5452 ms against 4903 on the same build.
-static inline bool llama_dsplit_turns_fork(bool no_staging, int experts_mode, int moe_split_mode) {
-    return no_staging && experts_mode != 1 && moe_split_mode == 1;
 }
 
 // The helpers' expert shares a pass-size bucket starts with (n_dev cards, the expert card last): the expert trial's shares in force (trial_f, one per

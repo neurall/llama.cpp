@@ -374,7 +374,7 @@ size_t   llama_moe_cache_graph_scratch_fork(ggml_backend_sched_t sched, ggml_bac
 uint32_t llama_dsplit_pass_size_fork(uint32_t cap);   // the full pass of the split: the fastest card takes the limit
 uint32_t llama_moe_cache_pass_fit_fork(uint32_t cells, uint32_t ub);
 void     llama_dsplit_bench_fork(const llama_model & model);   // llama-dsplit-fork.cpp: matmul + attention latency per GPU, before this context takes VRAM
-extern "C" { GGML_API void ggml_backend_sched_send_early_fork(bool on); }   // ggml-backend.cpp (no header edit)
+extern "C" { GGML_API void ggml_backend_sched_card_stats_all(bool on); GGML_API void ggml_backend_sched_send_early_fork(bool on); }   // ggml-backend.cpp (no header edit)
 void     llama_dsplit_note_pass_fork(int64_t pos0);   // llama-dsplit-fork.cpp (dsf): every prompt pass is timed for the split factors
 bool     llama_dsplit_pass_open_fork();
 void     llama_dsplit_pass_end_fork();
@@ -474,6 +474,8 @@ LLAMA_VAR(g_pipe_step);
 uint32_t llama_pass_step_fork() { static const char * e = llama_moe_get_opt("pipe-step"); return e ? (uint32_t) std::max(1, atoi(e)) : g_pipe_step; }
 // the multiple a planned prompt pass ends on (plx_schedule): the same step. --moe pass-step=N: another one, 1 any length, as until 2026-12-26
 uint32_t llama_pass_border_step_fork() { const char * e = llama_moe_get_opt("pass-step"); return e ? (uint32_t) std::max(1, atoi(e)) : llama_pass_step_fork(); }
+// the step of a card's share of a pass in token ranges: the kernels' step. --moe split-step=N: another one, 1 the exact cut, as before
+int64_t llama_split_step_fork() { const char * e = llama_moe_get_opt("split-step"); return e ? std::max(1, atoi(e)) : (int64_t) llama_pass_step_fork(); }
 static int pipe_stock_opt_fork() { const char * e = llama_moe_get_opt("pipe-stock"); return e ? (atoi(e) != 0 ? 1 : 0) : -1; }   // --moe pipe-stock: -1 unset (the rule), 0, 1
 void llama_moe_cache_vram_watch_fork(bool prompt);   // src/llama-moecache-fork.cpp: the lowest free VRAM per pool card
 void llama_moe_cache_context_live_fork(const void * ctx, const llama_model * model, bool live);   // src/llama-moecache-fork.cpp: the live contexts' models
@@ -5952,6 +5954,15 @@ static bool g_pipe_probe = false;   // the call is one pass, whatever the line s
 static bool g_split_hold = false;   // the start times an answer's token on whole layers
 // The start times one token of an answer on the matrices' parts and on whole layers (common_warmup_decode_fork), for matrix_split_pays_fork. us 0: the calls from here run there.
 // false: this context has no such split
+LLAMA_API int llama_split_ratio_pass_fork(llama_context * ctx, bool first, bool failed) {
+    int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok, int64_t step, bool failed);   // llama-dsplit-fork.cpp (no header edit)
+    const char * e = llama_moe_get_opt("split-preheat"), * o = llama_moe_get_opt("dense-split"), * m = llama_moe_get_opt("dense-split-min");
+    if (first) {
+        const auto & cp = ctx->get_cparams();
+        if ((e && atoi(e) == 0) || (o && (strcmp(o, "0") == 0 || strcmp(o, "one") == 0)) || cp.pipeline_parallel || cp.ctx_other || !llama_dsplit_ready_fork(ctx->get_model())) { return 0; }
+    }
+    return (int) llama_dsplit_ratio_next_fork(first, std::min({ llama_n_ubatch(ctx), llama_n_batch(ctx), llama_n_ctx_seq(ctx) }), m ? atoll(m) : 512, llama_split_step_fork(), failed);
+}
 LLAMA_API bool llama_split_time_fork(llama_context * ctx, bool parts, double us) {
     const bool can = split_by_pass_on() && !ctx->get_cparams().ctx_other;
     g_split_hold = can && !parts && us <= 0.0;
@@ -7469,8 +7480,13 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
         ggml_backend_sched_pipe_mark_fork(ubatch.n_tokens, ubatch.pos ? ubatch.pos[0] : 0, g_pipe_mark);
         g_pipe_mark = 0;
     }
+    // every pass in token ranges is timed on each card, a dense model's too: the balancer corrects the cards' shares after it. --moe split-times=0: only passes that move experts, as before
+    const bool card_times = ubatch.n_tokens > 1 && llama_dsplit_cur_fork() == 1 && !llama_moe_get_opt("pp-parts-all") &&
+        llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-times"); return !e || atoi(e) != 0; });
+    if (card_times) { ggml_backend_sched_card_stats_all(true); }
     ggml_backend_sched_send_early_fork(llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("send-early"); return !e || atoi(e) != 0; }));   // 0: a card sends when the other one asks, as before
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+    if (card_times) { ggml_backend_sched_card_stats_all(false); }
     if (kvb) { llama_moe_cache_kv_border_fork(sched.get(), true, ubatch.pos[0], (int32_t) ubatch.n_tokens); }
     if (cparams.ctx_other && !cparams.moe_cache && !llama_moe_cache_alias_buffers_fork().empty()) {
         void llama_moe_cache_draft_scratch_done_fork(ggml_backend_dev_t);   // llama-moecache-fork.cpp (no header edit)

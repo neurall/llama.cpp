@@ -244,6 +244,51 @@ static void test_nc_counts() {
     report("counts add up to T, every range at least min_tok, the expert card one", bad == 0, first);
     const auto c = dsb_counts(10000, { 0.45, 0.55 }, 512, 1);
     report("45/55% of 10000 tokens: 4500 + 5500", c[0] == 4500 && c[1] == 5500, fmt("%lld %lld", (long long) c[0], (long long) c[1]));
+    {   // whole steps: the pass of Qwen3.8 27B on two equal cards whose exact cut swung around the even one (us a token of CUDA1 and CUDA0 as measured, 2026-12-26)
+        const double seen[3][2] = { { 617.4, 651.9 }, { 638.4, 612.2 }, { 619.5, 646.7 } };
+        bool even = true, swung = false;
+        for (const auto & m : seen) {
+            const std::vector<double> sp = { 1.0 / m[0], 1.0 / m[1] };
+            const auto q = dsb_counts_step(4096, sp, 512, 1, 128);
+            even  = even && q[0] == 2048 && q[1] == 2048;
+            swung = swung || dsb_counts(4096, sp, 512, 1)[0] != 2048;
+        }
+        report("equal cards, 4096 tokens in steps of 128: 2048 + 2048 from each of the three measured pairs", even && swung);
+        const auto odd = dsb_counts_step(3226, { 1.0, 1.0 }, 512, 1, 128);
+        report("3226 tokens: one card holds the odd rest, the cards at most a step apart", odd[0] + odd[1] == 3226 && (odd[0] % 128 == 0 || odd[1] % 128 == 0) && std::llabs(odd[0] - odd[1]) <= 128,
+               fmt("%lld %lld", (long long) odd[0], (long long) odd[1]));
+        const auto slow = dsb_counts_step(4096, { 1.0, 2.6 }, 512, 1, 128);
+        report("a card 2.6 times slower (a power limit): 1152 + 2944", slow[0] == 1152 && slow[1] == 2944, fmt("%lld %lld", (long long) slow[0], (long long) slow[1]));
+        const auto three = dsb_counts_step(4096, { 1.0, 1.0, 2.0 }, 512, 2, 128);
+        report("three cards, one twice as fast: 1024 + 1024 + 2048", three[0] == 1024 && three[1] == 1024 && three[2] == 2048);
+    }
+    long late = 0; std::string which;
+    bad = 0; first.clear();
+    for (long it = 0; it < g_iters * 10; ++it) {   // any cards, any pass: no cut in whole steps with the same cards is done earlier
+        const int n = 2 + (int) (rng() % 3), x = n - 1;
+        const int64_t step = 2 + (int64_t) (rng() % 256), T = 1 + (int64_t) (rng() % 20000), min_tok = step * (1 + (int64_t) (rng() % 4));   // the minimum in whole steps, as in use (512 of 128)
+        std::vector<double> sp(n);
+        for (auto & v : sp) { v = 0.2 + (double) (rng() % 1000) / 1000.0; }
+        const auto e = dsb_counts(T, sp, min_tok, x), q = dsb_counts_step(T, sp, min_tok, x, step);
+        int64_t sum = 0;
+        double t_q = 0.0;
+        for (int i = 0; i < n; ++i) {
+            sum += q[i];
+            t_q = std::max(t_q, (double) q[i] / sp[i]);
+            if ((e[i] == 0) != (q[i] == 0) || (i != x && q[i] > 0 && q[i] < min_tok)) { if (bad++ == 0) { first = fmt("card %d: %lld tokens, exact %lld, at least %lld", i, (long long) q[i], (long long) e[i], (long long) min_tok); } }
+        }
+        if (sum != T) { if (bad++ == 0) { first = fmt("%lld of %lld tokens", (long long) sum, (long long) T); } }
+        for (int i = 0; i < n; ++i) {   // moving one step from any card to any other must not be done earlier
+            for (int j = 0; j < n; ++j) {
+                if (i == j || q[i] < step + min_tok || q[j] == 0) { continue; }   // every card keeps its minimum, the expert card too
+                double t = 0.0;
+                for (int k = 0; k < n; ++k) { t = std::max(t, (double) (q[k] + (k == j ? step : k == i ? -step : 0)) / sp[k]); }
+                if (t < t_q * (1.0 - 1e-9)) { if (late++ == 0) { which = fmt("%d cards, %lld tokens, step %lld: %.1f, one step moved %.1f", n, (long long) T, (long long) step, t_q, t); } }
+            }
+        }
+    }
+    report("whole steps: the counts add up to T, the same cards take part, each its minimum", bad == 0, first);
+    report("whole steps: no step moved to another card ends the pass earlier", late == 0, which);
 }
 
 // The live loop against made-up cards whose true per-token costs the balance does not know: it sees each pass's times (with noise) and moves the shares.
@@ -626,16 +671,49 @@ static void test_may_take_call() {
     report("the engine's yield asks it", b != std::string::npos && src.substr(a, b - a).find("llama_dsplit_may_take_call_fork(") != std::string::npos);
 }
 
-// The zero-wait shares start at factor 1 only when the cards take turns at whole layers' experts (staging=0, every layer on its home card: --moe moe-split=home).
-// staging=0 with the expert card computing every expert (the default since the 11-13 placement fix) is the staged case: factor 0.75. Qwen3.8 IQ4_XS 12k, 2 x 3090,
-// 2026-11-14: factor 1 gave the helper 49% of the tokens (staged 41%), pass 5452 ms against 4903 on the same build.
-static void test_turns() {
-    printf("the cards take turns at the experts:\n");
-    report("staging=0, experts on the expert card (moe-split unset): no (the failure)", !llama_dsplit_turns_fork(true, 0, -1));
-    report("staging=0, moe-split=expert: no", !llama_dsplit_turns_fork(true, 0, 0));
-    report("staging=0, moe-split=home: yes", llama_dsplit_turns_fork(true, 0, 1));
-    report("staged, moe-split=home: no", !llama_dsplit_turns_fork(false, 0, 1));
-    report("experts shared out by the split: no", !llama_dsplit_turns_fork(true, 1, 1));
+// The first shares are calculated, no factor in front of them: a fixed 0.75 held Qwen3.8 27B at 57:43 in every pass (2026-12-26).
+// the preheat's search on cards whose pass takes: each card its tokens at its own time, then what the slower order makes the other one wait for (lag: us card 1 waits whatever the cut)
+static void test_ratio_search() {
+    std::mt19937 rng(7);
+    bool ok = true;
+    for (int it = 0; it < 300; ++it) {
+        const double c0 = 100.0 + rng() % 400, c1 = 100.0 + rng() % 400, late = it % 3 ? 0.0 : (double) (rng() % 60);   // late: us a token card 1's rows come later than its time says
+        dsb_ratio_search q;
+        q.T = 1024; q.T_max = 16384; q.s = { 0.5, 0.5 };
+        int runs = 0;
+        double v_first = 0.0, v_last = 0.0;
+        for (bool more = true; more; ) {
+            if (++runs >= 60) { ok = false; break; }
+            const auto n = dsb_counts_step(q.T, q.s, 1, 1, 128);
+            const double t0 = n[0] * c0, t1 = n[1] * (c1 + late), v = std::max(t0, t1) / (double) q.T;
+            if (runs == 2) { v_first = v; }
+            const auto next = dsb_shares_by_waits(n, { c0, c1 }, { std::max(0.0, t1 - t0), std::max(0.0, t0 - t1) });
+            ok &= (std::fabs(next[0] + next[1] - 1.0) < 1e-9);
+            const int64_t T = q.T;
+            more = q.step(v, next, [&](const std::vector<double> & a, const std::vector<double> & b) { return dsb_counts_step(T, a, 1, 1, 128) == dsb_counts_step(T, b, 1, 1, 128); });
+        }
+        const auto n = dsb_counts_step(q.T, q.best, 1, 1, 128);
+        v_last = std::max(n[0] * c0, n[1] * (c1 + late)) / (double) q.T;
+        const double ideal = 1.0 / (1.0 / c0 + 1.0 / (c1 + late));
+        ok &= (v_last <= v_first + 1e-9);                                       // never worse than the start
+        ok &= (v_last <= ideal + 2.0 * 128.0 * std::max(c0, c1 + late) / (double) q.T);   // two steps of the cut from equal finish at most
+    }
+    // equal cards: the even cut stands after two lengths, each run twice
+    dsb_ratio_search q;
+    q.T = 1024; q.T_max = 16384; q.s = { 0.5, 0.5 };
+    int runs = 0;
+    for (bool more = true; more; ++runs) { more = q.step(300.0, { 0.5, 0.5 }, [](const std::vector<double> & a, const std::vector<double> & b) { return a == b; }); }
+    ok &= (runs == 4 && q.best == std::vector<double>({ 0.5, 0.5 }));
+    // a cut that does not pay is given back (a wait no cut removes)
+    q = {};
+    q.T = 1024; q.T_max = 1024; q.s = { 0.5, 0.5 };
+    const auto ne = [](const std::vector<double> & a, const std::vector<double> & b) { return a == b; };
+    ok &= (q.step(400.0, { 0.4, 0.6 }, ne) && q.step(300.0, { 0.4, 0.6 }, ne) && !q.step(310.0, { 0.3, 0.7 }, ne));
+    ok &= (q.best == std::vector<double>({ 0.5, 0.5 }));
+    report("the ratio search ends at equal finish times", ok);
+}
+static void test_no_start_factor() {
+    printf("the first token shares:\n");
     std::string src;
     {
         std::string path = __FILE__;
@@ -643,9 +721,10 @@ static void test_turns() {
         FILE * fp = fopen(path.c_str(), "r");
         if (fp) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { src.append(buf, n); } fclose(fp); }
     }
-    const size_t a = src.find("\nstatic bool dsplit_zw_turns(");
+    const size_t a = src.find("\nstd::vector<double> dsplit_zw_shares(");
     const size_t b = a == std::string::npos ? a : src.find("\n}\n", a);
-    report("the split's start factor asks it", b != std::string::npos && src.substr(a, b - a).find("llama_dsplit_turns_fork(") != std::string::npos);
+    const std::string body = b == std::string::npos ? "" : src.substr(a, b - a);
+    report("they are the calculated or measured speeds over their sum", body.find("= g_zw.k;") != std::string::npos && body.find("0.75") == std::string::npos && src.find("g_zw.f") == std::string::npos);
 }
 
 // staging=0's uploads into the cache's blocks (cs_copy) count in the pass statistics like the staged uploads: Qwen3.8 IQ4_XS 12k, 2026-11-14, the split balance line
@@ -766,7 +845,8 @@ int main(int argc, char ** argv) {
     test_may_take_call();
     test_ctx_can_range();
     test_arch_caps();
-    test_turns();
+    test_ratio_search();
+    test_no_start_factor();
     test_cs_bytes_counted();
     test_xstage_no_free_in_pass();
     test_card_key_backend();
