@@ -2926,13 +2926,14 @@ static void test_small_card_never_stuck() {
                 if (real(form, in) >= n) { break; }
                 const sc_caps e = est();
                 const bool holds = n <= kvx_cap(e, form);
-                const int next = kvx_select(e, allowed, form, -1, n);
+                const int nx = holds ? kvx_next_step(form) : kvx_select(e, allowed, form, -1, n), next = nx == KVX_RAM ? -1 : nx;   // no RAM in this list
                 const kvx_step s = kvx_refused_step(holds, n_call, pass, 64, next, in > 0);
                 if (s == KVX_STEP_PASS) { pass = std::max<uint32_t>(64, pass * 3 / 4); continue; }
                 if (s == KVX_STEP_LAYER) {
                     in--; n_layer++;
                     if (!holds) { for (;;) {   // kv_fit_select: asks again until a format holds it
-                        if (kvx_keeps_format(form, -1, n, kvx_cap(est(), form))) { break; }
+                        const int low = kvx_last_in_place(allowed, form);
+                        if (kvx_keeps_format(low, -1, n, kvx_cap(est(), low))) { n_fmt += low != form; form = low; break; }
                         const int t = kvx_select(est(), allowed, form, -1, n);
                         const kvx_step q = kvx_refused_step(false, n, 0, 0, t, in > 0);
                         if (q == KVX_STEP_LAYER) { in--; n_layer++; continue; }
@@ -2948,9 +2949,9 @@ static void test_small_card_never_stuck() {
                 n_fail_ok++;
                 return false;
             }
-            if (in < in0 && kvx_rank(form) <= kvx_rank(KVX_K8V8) && real(form, in + 1) >= n) { bad = "a layer left for nothing"; }
-            if (form != fmt0 && kvx_rank(form) > kvx_rank(KVX_K8V8) && in > 0) { bad = "a KV below q8_0 while layers could still leave"; }
-            if (form != fmt0 && kvx_rank(form) > kvx_rank(KVX_K8V8) && real(KVX_K8V8, 0) >= n) { bad = "a KV below q8_0 where q8_0 holds the request"; }
+            if (in < in0 && real(form, in + 1) >= n) { bad = "a layer left for nothing"; }
+            if (in < in0 && kvx_rank(form) < kvx_rank(KVX_K4V4)) { bad = "a layer left before the KV was q4_0"; }
+            if (form != fmt0 && form == KVX_K4V4 && lie == 1.0 && real(KVX_K8V8, in0) >= n) { bad = "a KV in q4_0 where q8_0 holds the request beside the same layers"; }
             cells = n; n_served++;
             return true;
         };

@@ -74,15 +74,36 @@ template <class C> static int kvx_select(const C & cp, const std::vector<int> & 
 }
 
 // What a call does when the KV refuses it. holds: by the estimate the format in force holds the request, so the slot refused for this pass or the estimate is wrong. In order:
-// a smaller pass; q8_0; a dense model's layer to RAM; a lower format; stop. A format below q8_0 costs quality and comes after the layers (user 2026-12-23: "only after dequant
-// to q8 and no space"). A call longer than the least pass stops instead of changing the format when the estimate holds it: the server sends it again in smaller calls.
+// a smaller pass; the next lower format the list allows (q8_0, q4_0); a dense model's layer to RAM; the KV in RAM; stop (user 2026-12-26: "layer eviction after q4 downquant
+// as default now prior going to ram as last option"; from 2026-12-23 until then the layers left before q4_0: --moe kv-fallback=f16,k8v8 gives that order).
+// A call longer than the least pass stops instead of changing the format when the estimate holds it: the server sends it again in smaller calls.
 // Glimmer 30B on 8 GB (2026-12-23) stopped at a 64-token pass with 19 layers still on the card: HTTP 500
 enum kvx_step { KVX_STEP_PASS, KVX_STEP_FORMAT, KVX_STEP_LAYER, KVX_STEP_STOP };
 static inline kvx_step kvx_refused_step(bool holds, uint32_t n_call, uint32_t pass, uint32_t least, int next_tier, bool layer_left) {
     if (holds && pass > least) { return KVX_STEP_PASS; }
     const bool longer = holds && n_call > least;
-    if (next_tier >= 0 && kvx_rank(next_tier) <= kvx_rank(KVX_K8V8) && (!longer || layer_left)) { return KVX_STEP_FORMAT; }
+    if (kvx_in_place(next_tier) && (!longer || layer_left)) { return KVX_STEP_FORMAT; }
     return layer_left ? KVX_STEP_LAYER : next_tier >= 0 && !longer ? KVX_STEP_FORMAT : KVX_STEP_STOP;
+}
+// the format after the one in force when the slot refused although the estimate holds the request
+static inline int kvx_next_step(int kv_tier) { return kvx_rank(kv_tier) < kvx_rank(KVX_K8V8) ? KVX_K8V8 : kvx_rank(kv_tier) < kvx_rank(KVX_K4V4) ? KVX_K4V4 : KVX_RAM; }
+// The layers of a model without experts are entries of the pool, and the caps of the whole pool count their bytes as the KV's: f16 fitted until the last layer had left. tier:
+// the pick from those caps. kept: the tokens each format holds with every layer on the card. The lowest format from tier on that sends no layer away; none does: the last
+// format in place, and as few layers leave as that takes. RAM (tier) stays RAM: not even the last format holds the request in the whole pool
+template <class C> static int kvx_select_layers(const C & kept, const std::vector<int> & allowed, int tier, size_t n_tokens) {
+    if (!kvx_in_place(tier)) { return tier; }
+    int last = tier;
+    for (int t : allowed) {
+        if (!kvx_in_place(t) || kvx_rank(t) < kvx_rank(tier)) { continue; }
+        if (n_tokens <= kvx_cap(kept, t)) { return t; }
+        last = t;
+    }
+    return last;
+}
+// the lowest format in place the list allows, from the one in force on: what the KV has before a layer leaves for it
+static inline int kvx_last_in_place(const std::vector<int> & allowed, int tier) {
+    for (int t : allowed) { if (kvx_in_place(t) && kvx_rank(t) > kvx_rank(tier)) { tier = t; } }
+    return tier;
 }
 // a layer left: the format in force stays when it holds the request now. Without this the next lower format was asked for again: all 19 layers left and the KV went to q4_0
 static inline bool kvx_keeps_format(int kv_tier, int min_tier, size_t n_tokens, size_t cap) { return (min_tier < 0 || kvx_rank(kv_tier) >= kvx_rank(min_tier)) && n_tokens <= cap; }

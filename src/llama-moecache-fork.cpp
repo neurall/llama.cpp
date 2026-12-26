@@ -15210,7 +15210,40 @@ bool llama_moe_cache_dense_q8_pays_fork(uint32_t n_tokens) {
     return pays;
 }
 
-// The KV fits beside the layers in no tier up to q8_0 (llama_context::kv_fit_select, user 2026-12-23: "only after dequant to q8 and no space"): each card sends one layer
+// The tokens each format holds with every weight tensor of a dense model's card layers on its card (kvx_select_layers): what lies in front of the tensors' classes is the answer's
+// graph, the draft and the KV. invalid: no pool without experts, or its layers are no entries
+llama_kv_fit_caps llama_moe_cache_kv_kept_caps_fork(void);   // declared where it is called (llama-context.cpp), no header edit
+llama_kv_fit_caps llama_moe_cache_kv_kept_caps_fork(void) {
+    llama_kv_fit_caps out;
+    moe_cache * mc = g_cache;
+    if (!mc || !mc->dense_pool || mc->tensors.empty()) { return out; }
+    size_t cap[KVX_N]; for (size_t & c : cap) { c = (size_t) -1; }
+    for (const auto & ap : mc->alias) {
+        if (ap.kvt.empty() || ap.kv_row == 0) { continue; }
+        size_t lo = SIZE_MAX, cells = 0, pad = 1;   // where the tensors' classes start: every class but the pool's own is one of theirs (dense_pool_start)
+        for (const auto & sg : ap.segs) { if (sg.pcls != ap.pcls && sg.n > 0) { lo = std::min(lo, sg.base); } }
+        if (lo == SIZE_MAX) { continue; }   // no layer of this card has a block
+        for (const auto & r : ap.kvt) { if (!r.fixed) { cells = std::max(cells, r.cells_max); pad = std::max<size_t>(pad, r.pad); } }
+        out.valid = true;
+        for (int t = 0; t < KVX_N; ++t) {
+            if (!kvx_in_place(t)) { continue; }
+            const auto fits = [&](size_t n) {
+                kvt_runs v; size_t F = 0, R = 0, pc = 0, pcd = 0;
+                if (!kv_records_as(ap.kvt, t, v, F, R, n)) { return false; }
+                kv_lend_pc_of(v, pc, pcd);
+                return kv_lend_round(ap, std::max(ap.dec_need + pcd * n, ap.draft_c)) + F + n * R + kv_bmax(ap) <= lo;
+            };
+            size_t a = 0, b = cells / pad;   // whole pads, as the zone grows
+            while (a < b) { const size_t m = a + (b - a + 1) / 2; if (fits(m * pad)) { a = m; } else { b = m - 1; } }
+            cap[t] = std::min(cap[t], a * pad);
+        }
+    }
+    if (!out.valid) { return out; }
+    out.f16 = cap[KVX_F16]; out.k8v8 = cap[KVX_K8V8]; out.k4v4 = cap[KVX_K4V4]; out.k8v4 = cap[KVX_K8V4]; out.k8tq = cap[KVX_K8TQ]; out.tq = cap[KVX_TQ];
+    return out;
+}
+
+// The KV fits beside the layers in no format the list allows (llama_context::kv_fit_select, kvx_refused_step): each card sends one layer
 // more to RAM. They come back when there is room (llama_moe_cache_dense_layers_fork). False: none left to send.
 size_t llama_moe_cache_dense_layers_in_fork() { size_t n = 0; for (const auto & dc : g_dense_cards) { n += dc.in; } return n; }   // the layers that could leave
 bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // declared where it is called (llama-context.cpp), no header edit

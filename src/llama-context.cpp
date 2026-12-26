@@ -2670,6 +2670,17 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     const auto caps_at = [](size_t p) { return llama_moe_cache_kv_fit_caps_fork((int32_t) p); };
     int tier = n_pass > 64 && cw.valid ? kvx_select_pass_fewest(cw, cp, allowed, kv_tier, min_tier, n_tokens, std::min<size_t>(n_tokens, cparams.n_ubatch), caps_at)
                                              : kvx_select(cp, allowed, kv_tier, min_tier, n_tokens);
+    llama_kv_fit_caps llama_moe_cache_kv_kept_caps_fork(void);   // llama-moecache-fork.cpp (no header edit)
+    // --moe kv-keep-layers=0: a layer leaves for the KV in f16 already, as until 2026-12-26
+    const bool keep_layers = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("kv-keep-layers"); return !e || atoi(e) != 0; });
+    if (const llama_kv_fit_caps kept = keep_layers ? llama_moe_cache_kv_kept_caps_fork() : llama_kv_fit_caps(); kept.valid) {
+        const int t = kvx_select_layers(kept, allowed, tier, n_tokens);
+        if (t != tier || (kvx_in_place(t) && n_tokens > kvx_cap(kept, t))) {
+            LLAMA_LOG_WARN("%s: DECISION kv_layers: %u tokens: with every layer on the card f16 holds %zu, q8_0 %zu, q4_0 %zu tokens: %s, %s\n", __func__, n_tokens, kept.f16, kept.k8v8, kept.k4v4,
+                           KVX_NAME[t], n_tokens <= kvx_cap(kept, t) ? "no layer leaves" : "layers leave the card for the KV");
+        }
+        tier = t;
+    } else
     if (tier == 0 && std::find(allowed.begin(), allowed.end(), 1) != allowed.end()) {
         // --moe kv-keep-experts (default on, =0 off): f16 while the misses of the experts its KV takes beyond q8_0's cost less time than q8_0's slower attention
         // (llama-kvtier-fork.h, kvx_keep_by_time). W10 8 GB Inkling 12k: q8_0 28.35/28.68 o/s against f16 26.10/26.59; PC1 Qwen3.8 12k: f16 2491/2788 i/s against
@@ -2753,10 +2764,15 @@ int32_t llama_context::kv_fit_select(uint32_t n_tokens, int32_t min_tier, char *
     bool llama_moe_cache_dense_make_room_fork(ggml_backend_sched_t sched);   // llama-moecache-fork.cpp (no header edit)
     if (kvx_refused_step(false, n_tokens, 0, 0, tier, true) == KVX_STEP_LAYER && llama_moe_cache_dense_make_room_fork(sched.get())) {
         gf_res_prev_active = nullptr;   // a layer's weights moved
-        // the format in force holds the request now: no lower one, and no further layer (Glimmer 30B on 8 GB lost all 19 layers and went to q4_0 for 2 tokens, 2026-12-23)
-        if (kvx_keeps_format(kv_tier, min_tier, n_tokens, kvx_cap(llama_moe_cache_kv_fit_caps_fork(), kv_tier))) { return kv_tier | 256; }
-        const int32_t r = kv_fit_select(n_tokens, min_tier, note, note_size);
-        return r >= 0 ? r | 256 : r;   // the room changed, the tier maybe not: the caller tries its batch again
+        // the last format in place holds the request now: no further layer (Glimmer 30B on 8 GB lost all 19 layers and went to q4_0 for 2 tokens, 2026-12-23). Layers leave behind the last
+        // format, not before it (kvx_last_in_place); --moe kv-keep-layers=0: the format in force stays
+        const int low = keep_layers ? kvx_last_in_place(allowed, kv_tier) : kv_tier;
+        if (!kvx_keeps_format(low, min_tier, n_tokens, kvx_cap(llama_moe_cache_kv_fit_caps_fork(), low))) {
+            const int32_t r = kv_fit_select(n_tokens, min_tier, note, note_size);
+            return r >= 0 ? r | 256 : r;   // the room changed, the tier maybe not: the caller tries its batch again
+        }
+        if (low == kv_tier) { return kv_tier | 256; }
+        tier = low;
     }
     if (tier < 0) {
         say("kv-fit: %u tokens fit no enabled tier: f16 %zu, q8_0 %zu, k8v4 %zu, k8tq %zu, q4_0 %zu, tq %zu, RAM %zu tokens (list %s; --moe kv-fallback=f16,k8v8,k8v4,k8tq,k4v4,tq)",
@@ -9399,7 +9415,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                         const size_t hold = kvx_cap(cp, kv_tier);
                         if (cp.valid && need <= hold) {
                             size_t llama_moe_cache_dense_layers_in_fork();   // llama-moecache-fork.cpp (no header edit)
-                            const int next = did_retier ? -1 : kvx_rank(kv_tier) < kvx_rank(KVX_K8V8) ? KVX_K8V8 : KVX_RAM;   // up to q8_0, or below it: the list decides in kv_fit_select
+                            const int next = did_retier ? -1 : kvx_next_step(kv_tier);   // the list decides in kv_fit_select
                             const kvx_step step = kvx_refused_step(true, n_tokens_all, n_ubatch_call, 64, next, llama_moe_cache_dense_layers_in_fork() > 0);
                             if (step == KVX_STEP_PASS) {
                                 LLAMA_LOG_WARN("%s: the KV slot refused a pass of %u tokens: passes of %u instead%s\n", __func__, n_ubatch_call,

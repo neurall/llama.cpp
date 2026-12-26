@@ -513,8 +513,27 @@ static void test_new_tiers() {
     report("nothing in place holds 3000 beside the pass: the smallest that holds it beside the least pass (tq)", kvx_select_pass(w, c, all, KVX_F16, 0, 3000) == KVX_TQ);
 }
 
+// User 2026-12-26: f16, q8_0, q4_0, then a dense model's layers leave the card, the KV in RAM last
+static void test_layers_after_q4() {
+    const auto all = kvx_allowed(KVX_DEFAULT), q8 = kvx_allowed("f16,k8v8"), none = kvx_allowed("none");
+    const caps_t kept = { 4000, 7500, 14000, 0 }, whole = { 60000, 110000, 210000, 900000 };   // Qwen3.8 27B on a card with little room beside its layers
+    const auto pick = [&](const std::vector<int> & list, size_t n) { return kvx_select_layers(kept, list, kvx_select(whole, list, 0, 0, n), n); };
+    report("layers: f16 while it fits beside every layer", pick(all, 4000) == KVX_F16);
+    report("layers: then q8_0, then q4_0, no layer leaves", pick(all, 4001) == KVX_K8V8 && pick(all, 7501) == KVX_K4V4 && pick(all, 14000) == KVX_K4V4);
+    report("layers: past q4_0 beside every layer they leave, the KV stays q4_0 on the card", pick(all, 14001) == KVX_K4V4 && pick(all, 210000) == KVX_K4V4);
+    report("layers: the KV goes to RAM only when q4_0 in the whole pool is too small", pick(all, 210001) == KVX_RAM && pick(all, 900001) == -1);
+    report("layers: a list without q4_0 sends them away after q8_0 (the order until 2026-12-26)", pick(q8, 7501) == KVX_K8V8 && pick(q8, 110000) == KVX_K8V8);
+    report("layers: a list of f16 only sends them away for f16", pick(none, 50000) == KVX_F16);
+    report("refused: after f16 comes q8_0, after q8_0 q4_0, after q4_0 RAM", kvx_next_step(KVX_F16) == KVX_K8V8 && kvx_next_step(KVX_K8V8) == KVX_K4V4 && kvx_next_step(KVX_K4V4) == KVX_RAM);
+    const auto step = [](int next, bool layer) { return kvx_refused_step(false, 512, 64, 64, next, layer); };
+    report("refused: q8_0 and q4_0 before a layer", step(KVX_K8V8, true) == KVX_STEP_FORMAT && step(KVX_K4V4, true) == KVX_STEP_FORMAT);
+    report("refused: a layer before RAM, RAM with no layer left, then stop", step(KVX_RAM, true) == KVX_STEP_LAYER && step(KVX_RAM, false) == KVX_STEP_FORMAT && step(-1, true) == KVX_STEP_LAYER &&
+           step(-1, false) == KVX_STEP_STOP);
+}
+
 int main(int argc, char ** argv) {
     test_drop_unbuilt();
+    test_layers_after_q4();
     test_new_tiers();
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
