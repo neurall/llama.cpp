@@ -4,6 +4,7 @@
 #include "llama-impl.h"
 #include "llama-batch.h"
 #include "llama-io.h"
+#include "llama-kvpad-fork.h"   // llama_kv_window_cells_fork
 #include "llama-model.h"
 
 bool llama_kv_replay_call_fork();   // fork (llama-kv-cache.cpp): this thread's call runs layer-major, its ubatches replay
@@ -11,6 +12,7 @@ bool llama_kv_replay_call_fork();   // fork (llama-kv-cache.cpp): this thread's 
 #include <algorithm>
 #include <cassert>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -2045,6 +2047,7 @@ static llama_kv_cache::slot_info dsv4_build_full_sinfo(const llama_kv_cache * kv
 
 llama_kv_cache_dsv4_raw_context::llama_kv_cache_dsv4_raw_context(llama_kv_cache_iswa * kv) :
     kv_swa(kv->get_swa()),
+    kv_base(kv->get_base()),
     ctx_base_mem(nullptr),
     ctx_swa_mem(nullptr),
     ctx_base_reserve(std::make_unique<llama_kv_cache_context>(kv->get_base())),
@@ -2059,6 +2062,7 @@ llama_kv_cache_dsv4_raw_context::llama_kv_cache_dsv4_raw_context(
         llama_context * lctx,
         bool optimize) :
     kv_swa(kv->get_swa()),
+    kv_base(kv->get_base()),
     ctx_base_mem(kv->get_base()->init_update(lctx, optimize)),
     ctx_swa_mem(kv->get_swa()->init_update(lctx, optimize)),
     n_kv(kv_swa->get_size()),
@@ -2073,6 +2077,7 @@ llama_kv_cache_dsv4_raw_context::llama_kv_cache_dsv4_raw_context(
         std::vector<llama_ubatch> ubatches,
         std::vector<llama_ubatch> ubatches_write) :
     kv_swa(kv->get_swa()),
+    kv_base(kv->get_base()),
     sinfos_write(std::move(sinfos_swa_write)),
     sinfos_read(std::move(sinfos_swa_read)),
     ubatches(std::move(ubatches)),
@@ -2252,21 +2257,24 @@ void llama_kv_cache_dsv4_raw_context::set_input_attn_mask_full(const llm_attn_ma
 
 void llama_kv_cache_dsv4_raw_context::set_input_attn_mask_idx(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t n_window) const {
     GGML_ASSERT(dst->type == GGML_TYPE_F16);
-    GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
+    GGML_ASSERT(kv_base != nullptr);
 
-    const int64_t n_kv     = dst->ne[0];
-    const int64_t n_stream = dst->ne[3];
-    const int64_t n        = ggml_nelements(dst);
+    // fork: the causal mask by the threaded filler, then every query's window. The two F32 tables this was made from (two values a query and cell, one thread)
+    // took 1.1 s of ERNIE 5.5's 12k prompt, with both cards idle
+    llm_attn_mask causal;
+    causal.raw = dst;
+    get_base_ctx()->set_input_attn_mask(causal, ubatch, true);
 
-    std::vector<float> full(n);
-    std::vector<float> win(n);
-
-    get_base_ctx()->set_input_attn_mask_f32(full.data(), n_kv, n_stream, ubatch, 0, LLAMA_SWA_TYPE_NONE);
-    get_base_ctx()->set_input_attn_mask_f32(win.data(),  n_kv, n_stream, ubatch, n_window, LLAMA_SWA_TYPE_STANDARD);
-
-    ggml_fp16_t * data = (ggml_fp16_t *) dst->data;
-    for (int64_t i = 0; i < n; ++i) {
-        data[i] = ggml_fp32_to_fp16(win[i] == 0.0f ? INFINITY : full[i]);
+    const int64_t     n_kv = dst->ne[0];
+    const ggml_fp16_t inf  = ggml_fp32_to_fp16(INFINITY);
+    for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+        const llama_seq_id seq_id = ubatch->seq_id[i][0];
+        ggml_fp16_t * row = (ggml_fp16_t *) dst->data + i*n_kv;
+        llama_kv_window_cells_fork(kv_base->get_cells(seq_id).seq_pos_get(seq_id), ubatch->pos[i], n_window, [&](uint32_t c) {
+            if (c < n_kv) {
+                row[c] = inf;
+            }
+        });
     }
 }
 

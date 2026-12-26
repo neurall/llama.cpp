@@ -526,6 +526,28 @@ int main() {
             }
         }
     }
-    printf("ok: decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
+    // the cells of a query's window (ERNIE's index mask marks them): the walk finds what the rule of a window finds cell by cell, with holes, a ring's order
+    // of cells, two cells at one position and a query older than the newest cell
+    {
+        uint32_t rnd = 7;
+        const auto next = [&](uint32_t n) { rnd = rnd * 1664525u + 1013904223u; return (rnd >> 16) % n; };
+        for (int round = 0; round < 200; ++round) {
+            const uint32_t n_cells = 1 + next(300), n_window = 1 + next(40);
+            std::vector<int32_t> pos(n_cells);
+            std::set<std::pair<int32_t, uint32_t>> at;
+            for (uint32_t c = 0; c < n_cells; ++c) {
+                pos[c] = next(5) == 0 ? -1 : (int32_t) ((c * 7 + round) % n_cells);   // -1: an empty cell
+                if (next(20) == 0 && c > 0) { pos[c] = pos[c - 1]; }
+                if (pos[c] >= 0) { at.insert({ pos[c], c }); }
+            }
+            for (int32_t p = 0; p < (int32_t) n_cells + 3; p += 1 + (int32_t) next(4)) {
+                std::set<uint32_t> want, got;
+                for (uint32_t c = 0; c < n_cells; ++c) { if (pos[c] >= 0 && pos[c] <= p && p - pos[c] < (int32_t) n_window) { want.insert(c); } }
+                llama_kv_window_cells_fork(at, p, n_window, [&](uint32_t c) { CHECK(got.insert(c).second); });
+                CHECK(want == got);
+            }
+        }
+    }
+    printf("ok: a query's window cells, decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
     return 0;
 }

@@ -263,6 +263,7 @@ private:
     size_t i_next = 0;
 
     llama_kv_cache * kv_swa = nullptr;
+    const llama_kv_cache * kv_base = nullptr;   // fork: the cells of the full half (set_input_attn_mask_idx)
 
     slot_info_vec_t sinfos_write;
     slot_info_vec_t sinfos_read;

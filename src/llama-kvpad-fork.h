@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <vector>
 
 // The pad of a one-token pass from what a rebuild costs against a token (both measured by the context, microseconds): one rebuild per pad tokens may take half
@@ -267,6 +268,15 @@ static inline bool llama_kv_ring_place_fork(const std::vector<bool> & usable, ui
         return false;
     };
     return first_run(n_tail, 0, 0, h_tail) && first_run(n - n_tail, h_tail, h_tail + n_tail, h_body);
+}
+
+// f(cell) for each cell a query at position p sees through a window of n positions: position in (p - n, p]. at: the sequence's (position, cell) pairs in
+// order of position (llama_kv_cells::seq_pos_get). A walk over the window only, whatever the cache holds.
+template <typename Set, typename F>
+static inline void llama_kv_window_cells_fork(const Set & at, int32_t p, uint32_t n, F f) {
+    for (auto it = at.upper_bound({ p, UINT32_MAX }); it != at.begin() && (int64_t) p - std::prev(it)->first < (int64_t) n; --it) {
+        f(std::prev(it)->second);
+    }
 }
 
 // Queries per block of a sliding-window layer that attends in blocks (build_attn_iswa_impl). A block of b queries reads its window and its own b cells:
