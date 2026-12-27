@@ -10901,7 +10901,7 @@ void llama_moe_cache_refill_fork(const std::map<ggml_backend_dev_t, size_t> & fr
         n = reheat_free_blocks(mc, true);
         g_reheat_all_once = all;
     }
-    if (wait && n > 0) {
+    if (wait) {   // also for what an earlier refill queued
         std::vector<upload_job> fin;
         {
             std::unique_lock<llama_checked_mutex> wlk(mc->wmtx);
@@ -10912,7 +10912,7 @@ void llama_moe_cache_refill_fork(const std::map<ggml_backend_dev_t, size_t> & fr
         for (const auto & j : fin) { publish_job(mc, j); }
     }
     flush_tables();
-    LLAMA_LOG_WARN("moe-cache: the draft %s: %zu blocks back, %zu experts %s: %.1f ms\n", freed.empty() ? "came in" : "left", n_back, n, wait ? "loaded" : "queued", (ggml_time_us() - t0) / 1e3);
+    LLAMA_LOG_WARN("moe-cache: the draft %s: %zu blocks back, %zu experts %s: %.1f ms\n", !freed.empty() ? "left" : wait ? "is about to be timed" : "came in", n_back, n, wait ? "loaded" : "queued", (ggml_time_us() - t0) / 1e3);
 }
 
 // ---- hot maps per topic (task 158; user idea 2026-10-27; the store: llama-moetopic-fork.h) ---------------------------------------------------------

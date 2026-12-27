@@ -4599,6 +4599,10 @@ private:
             return lg ? (llama_token) (std::max_element(lg, lg + n_vocab) - lg) : LLAMA_TOKEN_NULL;
         };
         bool ok = feed(n_head, true, false);
+        // the opening pushed experts out: timed while they came back, GLM 5.3 Flash's rounds of 2 rows took 318 ms beside 101 for 3 rows, and its draft was dropped (2026-12-27)
+        void llama_experts_back_fork(llama_context * tgt);   // src/llama-context.cpp
+        llama_synchronize(ctx_dft);
+        llama_experts_back_fork(ctx_tgt);
         for (int k = 1; ok && k <= n_sizes; ++k) {
             std::vector<double> r;
             for (int i = 0; ok && i < (median(r) > 150.0 ? 3 : reps) && pos + k + 1 < (int) toks.size(); ++i) {

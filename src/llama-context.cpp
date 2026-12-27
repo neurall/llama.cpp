@@ -6265,6 +6265,13 @@ LLAMA_API bool llama_draft_out_fork(llama_context * tgt) {
     llama_moe_cache_refill_fork(back, true);
     return true;
 }
+// the experts a prompt pushed out are back on the cards when this returns: what is timed next has the links and the cache as in the middle of an answer
+LLAMA_API void llama_experts_back_fork(llama_context * tgt) {
+    size_t llama_moe_cache_lend_down_fork();   // src/llama-moecache-fork.cpp (no header edit)
+    tgt->synchronize();
+    llama_moe_cache_lend_down_fork();
+    llama_moe_cache_refill_fork({}, true);
+}
 // every slot is idle: a draft that sits out the prompts leaves now, so the next prompt starts on a full pool
 LLAMA_API void llama_draft_idle_fork(llama_context * tgt) { if (g_draft_lend_ok) { (void) llama_draft_out_fork(tgt); } }
 // the draft is about to run: its weights back to where they were. false: the pool has no room for them, the draft must not run
