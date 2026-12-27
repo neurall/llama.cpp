@@ -595,7 +595,7 @@ int main(int argc, char ** argv) {
     t.test("frame groups and positions", test_frames);
     t.test("tiles", test_tiles);
     t.test("tokens of latent cells", test_patchify);
-    t.test("tokens of latent cells", test_to_rgba);
+    t.test("pixels to bytes", test_to_rgba);
     t.test("schedules", test_schedule);
     t.test("samplers", test_sampler);
     t.test("VAE in groups of frames", test_vae_groups);
