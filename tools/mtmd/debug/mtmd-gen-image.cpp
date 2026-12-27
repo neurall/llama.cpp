@@ -258,8 +258,19 @@ int main(int argc, char ** argv) {
             return 1;
         }
         mtmd_helper_log_set(common_log_default_callback, nullptr);
+        if (o.pool.empty()) {
+            // the encoder reads one prompt: one card is enough, and the timing of both cards for its own split took 11 s of a 36 s picture (2026-12-27).
+            // The network's split finds the other card and opens its pool itself
+            for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+                if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
+                    cp.devices = { ggml_backend_dev_get(i), nullptr };
+                    break;
+                }
+            }
+        }
         llama_model_params vp = llama_model_default_params();
         vp.vocab_only = true;
+        vp.devices = cp.devices.empty() ? nullptr : cp.devices.data();
         llama_model_ptr vocab(o.pool.empty() ? llama_model_load_from_file(args[2].c_str(), vp) : nullptr);
         if (vocab && llama_model_has_encoder(vocab.get())) {
             cp.n_ctx = cp.n_batch = cp.n_ubatch = 512;
