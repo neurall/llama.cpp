@@ -8184,8 +8184,11 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         // The planner module (--moe planner-module, src/llama-planmod-fork.h) gets what the engine watches before this call reads its options
         void llama_tokdbg_call_fork(int64_t pos, int32_t n_tokens);   // src/llama-moestate-fork.cpp (no header edit)
         void llama_planmod_step_fork(int64_t cells, int64_t tokens);
-        if (g_tokdbg_depth == 0 && !(cparams.ctx_other != nullptr && !cparams.moe_cache) && !batch_inp.tokens.empty()) {
-            const int64_t pos = memory ? (int64_t) std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1 : 0;
+        void llama_decision_pos_fork(int64_t pos);   // src/llama-impl.cpp
+        const bool main_call = !(cparams.ctx_other != nullptr && !cparams.moe_cache) && !batch_inp.tokens.empty();
+        const int64_t pos = main_call && memory ? (int64_t) std::max<llama_pos>(memory->seq_pos_max(0), -1) + 1 : 0;
+        if (main_call) { llama_decision_pos_fork(pos); }   // a sub-call of a longer prompt call too: its lines carry its own position
+        if (g_tokdbg_depth == 0 && main_call) {
             llama_planmod_step_fork(pos, (int64_t) batch_inp.tokens.size());
             llama_tokdbg_call_fork(pos, (int32_t) batch_inp.tokens.size());
         }

@@ -208,6 +208,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-hist-fork.cpp)      # three last-10 histories + admission, thrash sim (ggml/src/ggml-hist-fork.h), no GPU
     llama_build_and_test(test-rampool-fork.cpp)   # the RAM pool's resize between requests (ggml/src/ggml-rampool-fork.cpp), no GPU
     llama_build_and_test(test-tokdbg-fork.cpp)    # the token debugger: where a call stops, the server call's cut, a segment's figures (src/llama-tokdbg-fork.h), no GPU
+    llama_build_and_test(test-decision-pos-fork.cpp)   # the token position on the planner's log lines (common/log.cpp)
     llama_build_and_test(test-tokdbg-tokenpass-fork.cpp)    # the token debugger: a request's options hold for its own token pass, no GPU
     llama_build_and_test(test-planmod-fork.cpp)   # the planner module: the attention type of a position (ppx_phase), the interface's lookups (src/llama-planmod-fork.h), no GPU
     llama_build_and_test(test-var-fork.cpp)       # every variable by its name: the text of numbers and lists, what a variable refuses (src/llama-var-fork.h), no GPU

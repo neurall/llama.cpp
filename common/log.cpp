@@ -158,6 +158,20 @@ struct common_log_entry {
     }
 };
 
+LLAMA_API int64_t llama_decision_pos_get_fork();   // src/llama-impl.cpp
+
+// fork: a planner line ("DECISION name: ...", engine and server alike) ends with the token position it was taken at. msg: the text up to its 0, room behind it unused
+void common_log_decision_pos(std::vector<char> & msg, int64_t pos) {
+    if (!strstr(msg.data(), "DECISION ")) { return; }
+    std::string text(msg.data());
+    const bool line = !text.empty() && text.back() == '\n';
+    if (line) { text.pop_back(); }
+    text += pos < 0 ? std::string(" [start]") : " [token " + std::to_string(pos) + "]";
+    if (line) { text += '\n'; }
+    msg.resize(std::max(msg.size(), text.size() + 1));
+    memcpy(msg.data(), text.c_str(), text.size() + 1);
+}
+
 struct common_log {
     // default capacity
     common_log(size_t capacity = 512) {
@@ -280,6 +294,7 @@ public:
             }
 #endif
             va_end(args_copy);
+            common_log_decision_pos(entry.msg, llama_decision_pos_get_fork());
         }
 
         entry.is_end    = false;

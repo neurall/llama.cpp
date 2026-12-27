@@ -6,6 +6,7 @@
 #include "llama.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <climits>
 #include <cstdarg>
@@ -18,6 +19,12 @@ struct llama_logger_state {
 };
 
 static llama_logger_state g_logger_state;
+
+// fork: the token position the planner's log lines ("DECISION name: ...") carry at their end: the cells the main context held when its running decode call started
+// (llama_context::decode sets it), -1 before the first call. common/log.cpp writes it; run.py makes its table of active features from these lines
+static std::atomic<int64_t> g_decision_pos { -1 };
+void llama_decision_pos_fork(int64_t pos) { g_decision_pos.store(pos, std::memory_order_relaxed); }
+LLAMA_API int64_t llama_decision_pos_get_fork() { return g_decision_pos.load(std::memory_order_relaxed); }
 
 void llama_prefetch_rows(const ggml_tensor * tensor, const int32_t * rows, size_t n_rows) {
     if (!tensor || !tensor->data || !tensor->buffer || !ggml_backend_buffer_is_host(tensor->buffer) || n_rows == 0) {
