@@ -127,6 +127,9 @@ struct mtmd_gen_image_history {
     std::map<std::string, ggml_tensor *> frames; // F16 [width, height, channels, 2 or 1], zero before the first group
     ggml_context * ctx = nullptr;                // set: a graph that asks for a missing entry creates it here
     bool in_ram = false;                         // the entries lie in RAM: each is read and written once per group of frames
+    int  turn   = -1;                            // 0 or 1: each entry exists twice, a group reads this one and writes the other. Cards that take turns with the frames
+                                                 // would else read an entry while another card writes it. The caller turns it after each group
+    ggml_tensor *& of(const std::string & name, bool written) { return frames[turn < 0 ? name : name + (written == (turn == 0) ? ".1" : ".0")]; }
 };
 
 // what the graphs share, the weights are looked up by name
@@ -187,7 +190,12 @@ struct mtmd_graph_wan_vae : mtmd_gen_image_graph {
     ggml_cgraph * build_decode(int width, int height, int n_frames, bool first);
 
 private:
+    // the frames of the large levels take turns on the cards: what each convolution over time got from the frames before, in half precision as in the history
+    mutable std::map<std::string, std::vector<ggml_tensor *>> recent;
+    bool by_frame = false;
+
     int n_levels(const std::string & name) const;
+    ggml_tensor * kept(const std::string & name, bool written, const ggml_tensor * like, int64_t n_past) const;
     ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
     ggml_tensor * conv_time(ggml_tensor * x, const std::string & name, bool first, int pad = 1, int stride_t = 1) const;
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
@@ -320,6 +328,9 @@ private:
     double step_on_rows(mtmd_split_cards & s);
     template <typename T> void set_lanes(T & g) const;
     bool enter_split();
+    // the decoder of a clip on all cards: they take turns with the frames of its large levels
+    bool enter_frames();
+    std::vector<double> card_seconds; // of a step of the network on each card, empty: not timed
     // a step sends less when each matrix serves all its passes, although their graph takes more room (--moe media-passes=0: never)
     bool together_sends_less();
     // seconds of one step on the first card, calculated; infinite: it has no way there

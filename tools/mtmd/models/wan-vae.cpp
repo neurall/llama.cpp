@@ -131,6 +131,15 @@ ggml_tensor * mtmd_graph_wan_vae::conv(ggml_tensor * x, const std::string & name
     return ggml_add(ctx0, ggml_scale(ctx0, x, conv_range), ggml_reshape_3d(ctx0, b, 1, 1, b->ne[0]));
 }
 
+ggml_tensor * mtmd_graph_wan_vae::kept(const std::string & name, bool written, const ggml_tensor * like, int64_t n_past) const {
+    ggml_tensor *& t = history->of(name, written);
+    if (!t) {
+        GGML_ASSERT(history->ctx);
+        t = ggml_new_tensor_4d(history->ctx, GGML_TYPE_F16, like->ne[0], like->ne[1], like->ne[2], n_past);
+    }
+    return t;
+}
+
 // each output frame reads its own input frame and the two before it, with one kernel for each; what lies before the clip is zero
 ggml_tensor * mtmd_graph_wan_vae::conv_time(ggml_tensor * x, const std::string & name, bool first, int pad, int stride_t) const {
     if (has(name + ".weight")) {
@@ -140,28 +149,30 @@ ggml_tensor * mtmd_graph_wan_vae::conv_time(ggml_tensor * x, const std::string &
     const int64_t n_past = stride_t == 1 ? n_kernel - 1 : 1; // a group shrinks from an even number of frames and the one before them
     GGML_ASSERT(!first || x->ne[3] == 1);
 
-    ggml_tensor * past = nullptr;
-    if (history) {
-        ggml_tensor *& t = history->frames[name];
-        if (!t) {
-            GGML_ASSERT(history->ctx);
-            t = ggml_new_tensor_4d(history->ctx, GGML_TYPE_F16, x->ne[0], x->ne[1], x->ne[2], n_past);
-        }
-        past = t;
-    }
+    ggml_tensor * past = history ? kept(name, false, x, n_past) : nullptr;
+    ggml_tensor * next = history ? kept(name, true,  x, n_past) : nullptr; // the same one unless the entries take turns
     GGML_ASSERT(first || past);
 
     ggml_tensor * inp = ggml_scale(ctx0, x, 1.0f / conv_range);
-    if (!first) {
+    if (by_frame) {
+        auto & r = recent[name];
+        if (r.empty()) {
+            r = { frames_of(ctx0, past, 0, 1), frames_of(ctx0, past, 1, 1) };
+        }
+        ggml_tensor * now = ggml_cast(ctx0, inp, GGML_TYPE_F16);
+        ggml_tensor * two = ggml_concat(ctx0, ggml_cast(ctx0, r[r.size() - 2], GGML_TYPE_F32), ggml_cast(ctx0, r.back(), GGML_TYPE_F32), 3);
+        inp = ggml_concat(ctx0, two, inp, 3);
+        r.push_back(now);
+    } else if (!first) {
         inp = ggml_concat(ctx0, ggml_cast(ctx0, past, GGML_TYPE_F32), inp, 3);
     }
-    if (past) {
+    if (past && !by_frame) {
         const int64_t n_keep = first ? 1 : n_past;
         ggml_tensor * last = frames_of(ctx0, inp, inp->ne[3] - n_keep, n_keep);
         if (history->in_ram) {
             last = ggml_cast(ctx0, last, GGML_TYPE_F16); // on the card: half as much goes over the link
         }
-        ggml_build_forward_expand(gf, ggml_cpy(ctx0, last, frames_of(ctx0, past, n_past - n_keep, n_keep)));
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, last, frames_of(ctx0, next, n_past - n_keep, n_keep)));
     }
     if (first && stride_t > 1) {
         return x; // the first frame has nothing to join
@@ -280,12 +291,8 @@ ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_fram
 
 ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_frames, bool first) {
     const int w = width / n_downscale(), h = height / n_downscale(), c = n_channels(), n_up = n_levels("vae.decoder.up_blocks") - 1;
-    ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", c, w * h, n_frames);
-    x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("vae.latent_std")), weight("vae.latent_mean"));
-    x = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)), w, h, c, n_frames);
-
-    x = conv_time(conv(x, "vae.post_quant_conv", 1, 0), "vae.decoder.conv_in", first);
-    x = middle(x, "vae.decoder.mid_block", first);
+    const size_t n_cards = std::max<size_t>(1, lanes.size());
+    ggml_tensor * x = nullptr;
     auto level = [&](ggml_tensor * x, int i) {
         const std::string name = "vae.decoder.up_blocks." + std::to_string(i);
         ggml_tensor * y = x;
@@ -304,17 +311,40 @@ ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_fram
         y = conv(ggml_upscale(ctx0, y, 2, GGML_SCALE_MODE_NEAREST), name + ".upsampler.resample.1");
         return ggml_add(ctx0, y, dup_up(x, y->ne[2], factor_t, first));
     };
+    on_lane(0, [&](int, int) {
+    x = input(GGML_TYPE_F32, "inp_latent", c, w * h, n_frames);
+    x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("vae.latent_std")), weight("vae.latent_mean"));
+    x = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)), w, h, c, n_frames);
+
+    x = conv_time(conv(x, "vae.post_quant_conv", 1, 0), "vae.decoder.conv_in", first);
+    x = middle(x, "vae.decoder.mid_block", first);
     for (int i = 0; i < n_up - 1; i++) {
         x = level(x, i);
     }
+    });
     // all frames exist now. The large levels run them one after the other, which takes a quarter of the memory:
     // each frame is in the graph as a whole before the next one, which reads the history that it leaves
-    ggml_tensor * out = nullptr;
+    by_frame = history && history->turn >= 0 && x->ne[3] > 1;
+    std::vector<ggml_tensor *> done;
     for (int64_t t = 0; t < x->ne[3]; t++) {
-        ggml_tensor * y = level(level(frames_of(ctx0, x, t, 1), n_up - 1), n_up);
-        y = conv_time(ggml_silu(ctx0, norm(y, "vae.decoder.norm_out")), "vae.decoder.conv_out", first);
-        ggml_build_forward_expand(gf, y);
-        out = out ? ggml_concat(ctx0, out, y, 3) : y;
+        on_lane(t % n_cards, [&](int, int) {
+            ggml_tensor * y = level(level(frames_of(ctx0, x, t, 1), n_up - 1), n_up);
+            done.push_back(conv_time(ggml_silu(ctx0, norm(y, "vae.decoder.norm_out")), "vae.decoder.conv_out", first));
+            ggml_build_forward_expand(gf, done.back());
+        });
+    }
+    ggml_tensor * out = done[0];
+    on_lane(0, [&](int, int) {
+        for (size_t t = 1; t < done.size(); t++) {
+            out = ggml_concat(ctx0, out, done[t], 3);
+        }
+    });
+    if (by_frame) {
+        for (const auto & [name, r] : recent) {
+            for (int i : { 0, 1 }) {
+                ggml_build_forward_expand(gf, ggml_cpy(ctx0, r[r.size() - 2 + i], frames_of(ctx0, history->of(name, true), i, 1)));
+            }
+        }
     }
     return finish(out);
 }

@@ -53,7 +53,7 @@ void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> &
                 of_card.pop_back();
                 done[t]    = true;
                 nodes[i++] = t;
-                if (!of_card.empty() && of_card.back()->op == GGML_OP_MUL_MAT) {
+                if (!of_card.empty() && (of_card.back()->op == GGML_OP_MUL_MAT || of_card.back()->op == GGML_OP_CONV_2D)) {
                     break;
                 }
             }
@@ -178,7 +178,7 @@ bool mtmd_lane_cards::lay(const build_t & build) {
                     const ggml_tensor * d = weights[j].at(t->name);
                     here += ggml_backend_buffer_is_host(d->buffer) ? 0 : ggml_nbytes(d);
                 }
-                LOG_INF("%s: token rows: %s computes the rows %d to %d: %.1f of the %.1f MiB of the network stay there, %.1f MiB of work\n", __func__, ggml_backend_dev_name(dev(j)),
+                LOG_INF("%s: %s: %s computes %d to %d: %.1f of the %.1f MiB of the network stay there, %.1f MiB of work\n", __func__, what, ggml_backend_dev_name(dev(j)),
                         j == 0 ? 0 : borders[j - 1], borders[j], here / 1048576.0, bytes / 1048576.0, need[j] / 1048576.0);
             }
             return true;

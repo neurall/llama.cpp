@@ -11,7 +11,7 @@
 
 // !!! Internal header, to be used by mtmd only !!!
 
-// the operations of the cards take turns in the graph, one matmul each. The scheduler starts them in the order of the graph and waits when a card's places for weights that go
+// the operations of the cards take turns in the graph, one matmul or convolution each. The scheduler starts them in the order of the graph and waits when a card's places for weights that go
 // ahead are taken: with a whole layer of one card before the next card's, that one had nothing to do meanwhile (2026-12-27: 421 ms a step for 2 x 210).
 // A turn starts with its matmul: only the first operation of a piece gets its weight ahead (ggml_backend_sched_prefetch_target).
 // card_of: -1 for an operation without a place, it goes with the next one that has a place
@@ -49,6 +49,7 @@ struct mtmd_lane_cards {
     void done();
 
     std::vector<int> borders; // the row behind the last one of each card
+    const char * what = "token rows";
 
 private:
     std::vector<ggml_backend_t> backends; // the cards, then the CPU

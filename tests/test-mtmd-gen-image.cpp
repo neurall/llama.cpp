@@ -423,7 +423,7 @@ struct small_vae {
     }
 
     // the clip goes through in these groups of frames (latent frames when it is decoded)
-    std::vector<float> run(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, bool in_ram = false) {
+    std::vector<float> run(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, bool in_ram = false, int turn = -1) {
         ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend.get());
         auto build = [&](mtmd_graph_wan_vae & g, int n, bool first) {
@@ -434,6 +434,7 @@ struct small_vae {
         mtmd_gen_image_history history;
         history.ctx    = ctx_history.get();
         history.in_ram = in_ram;
+        history.turn   = turn;
         {
             mtmd_graph_wan_vae g(weights, &history);
             build(g, encode ? 4 : 1, false);
@@ -461,6 +462,7 @@ struct small_vae {
             ggml_backend_tensor_get(t, part.data(), 0, ggml_nbytes(t));
             res.insert(res.end(), part.begin(), part.end());
             i_frame += groups[i];
+            history.turn = history.turn < 0 ? -1 : 1 - history.turn;
         }
         return res;
     }
@@ -497,6 +499,8 @@ static void test_vae_groups(testing & t) {
     t.assert_true("decoded in groups = decoded whole", max_diff(whole, groups, whole.size()) <= tolerance * largest);
     // the graph for a history in RAM converts it before it is stored: the same bits
     t.assert_true("history in RAM = history on the card", vae.run(false, w, h, { 1, 1, 1, 1 }, latent, /* in_ram */ true) == groups);
+    // the graph for cards that take turns with the frames
+    t.assert_true("frames from hand to hand = frames through the history", vae.run(false, w, h, { 1, 1, 1, 1 }, latent, /* in_ram */ true, /* turn */ 0) == groups);
 
     // another last latent frame leaves the frames before it as they are and changes the ones it makes
     std::vector<float> other = latent;

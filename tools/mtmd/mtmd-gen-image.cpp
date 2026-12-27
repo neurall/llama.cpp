@@ -523,6 +523,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
             }
             out.insert(out.end(), part.begin(), part.end());
             i_frame += groups[i];
+            history.turn = history.turn < 0 ? -1 : 1 - history.turn;
         }
         if (!no_room) {
             leave();
@@ -605,7 +606,7 @@ void mtmd_gen_image_runner::compare_claim() {
 bool mtmd_gen_image_runner::enter_smaller() {
     claim = 0.0; // it was for another way
     if (split || lanes) {
-        LOG_WRN("%s: SLOW: the cards have no room for %s, one card goes on alone\n", __func__, lanes ? "their token rows" : "the parts of the matrices");
+        LOG_WRN("%s: SLOW: the cards have no room for %s, one card goes on alone\n", __func__, stage.part == DECODER ? "the frames in turns" : lanes ? "their token rows" : "the parts of the matrices");
     }
     if (lanes) {
         stage.i_choice = 0; // one card, all its ways
@@ -863,6 +864,10 @@ bool mtmd_gen_image_runner::enter_split() {
         lanes->set_weights(weights, prefix);
         by_rows = step_on_rows(*s);
     }
+    card_seconds.clear();
+    for (const auto & c : s->speeds) {
+        card_seconds.push_back(c.compute);
+    }
     std::vector<int> borders = lanes ? lanes->borders : std::vector<int>();
     const int row_chunks = n_chunks;
     lanes.reset();
@@ -947,8 +952,63 @@ bool mtmd_gen_image_runner::enter_split() {
     return false;
 }
 
+// --moe media-frames=0: never, =1: in any case
+bool mtmd_gen_image_runner::enter_frames() {
+    const char * o = llama_moe_get_opt("media-frames");
+    const bool forced = o && atoi(o) != 0;
+    if (stage.part != DECODER || !stage.make_kept || stage.one_card || (o && !forced) || !card.layered()) {
+        return false;
+    }
+    stage.one_card = true; // tried once
+    const std::string & prefix = mtmd_gen_image_parts()[DECODER].prefixes[0];
+    for (const auto & [name, t] : model.cbx_tensors) {
+        if (name.rfind(prefix, 0) == 0 && (!t->buffer || model.drive_offsets.count(name))) {
+            return false; // only the drive holds it
+        }
+    }
+    auto s = std::make_unique<mtmd_split_cards>(backends.backend, backends.backend_cpu);
+    // each card computes as many frames as the first one: a card that needs n times as long for a frame makes n cards as slow as one
+    const size_t n = s->n_cards();
+    const bool timed = card_seconds.size() == n;
+    const double slowest = timed ? *std::max_element(card_seconds.begin(), card_seconds.end()) / card_seconds[0] : 1.0;
+    if (n < 2) {
+        return false;
+    }
+    LOG_INF("%s: DECISION media_frames: %s; the slowest of %d cards needs %.2f times as long as the first one (%s)\n", __func__,
+            forced || slowest < n ? "the cards take turns with the frames" : "one card", (int) n, slowest, timed ? "timed with the network" : "cards of one make, not timed");
+    if (!forced && slowest >= n) {
+        return false;
+    }
+    leave();
+    card.close(); // its room goes back to the pool of the card
+    weights = model.cbx_tensors;
+    auto & kept = card.parts["kept"];
+    ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 2 * model.cbx_tensors.size(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+    kept.ctx.reset(ggml_init(params));
+    history.in_ram = true;
+    history.turn   = 0;
+    stage.make_kept(kept.ctx.get());
+    buf_kept.reset(ggml_backend_alloc_ctx_tensors_from_buft(kept.ctx.get(), ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backends.backend))));
+    if (!buf_kept) {
+        return false;
+    }
+    lanes = std::make_unique<mtmd_lane_cards>(s->backends(), backends.backend_cpu, 32768);
+    others = std::move(s);
+    lanes->what = "frames in turns";
+    lanes->set_weights(weights, prefix);
+    for (size_t j = 0; j < n; j++) {
+        lanes->borders.push_back((int) j + 1);
+    }
+    const auto & build = stage.graphs.back();
+    if (lanes->measure(build) && lanes->sent(0) == 0.0 && lanes->lay(build)) {
+        return true;
+    }
+    LOG_WRN("%s: the cards have no room for the frames in turns, one card goes on alone\n", __func__);
+    return false; // the next choice cleans up
+}
+
 bool mtmd_gen_image_runner::enter_choice() {
-    if (enter_split()) {
+    if (enter_split() || enter_frames()) {
         return true;
     }
     const auto & part   = mtmd_gen_image_parts()[stage.part];
@@ -1090,6 +1150,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 
 ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int height, int n_frames, bool first) {
     auto g = std::make_unique<mtmd_graph_wan_vae>(weights, card.parts.count("kept") ? &history : nullptr);
+    set_lanes(*g);
     ggml_cgraph * gf = encode ? g->build_encode(width, height, n_frames, first) : g->build_decode(width, height, n_frames, first);
     graph = std::move(g);
     return gf;
