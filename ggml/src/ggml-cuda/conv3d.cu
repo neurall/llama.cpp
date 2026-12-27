@@ -280,6 +280,64 @@ static void conv3d_launch_implicit_gemm(const half *          input,
     }
 }
 
+// fork: as conv2d_way_fork in conv2d.cu
+struct conv3d_way_fork {
+    bool    gemm    = false;
+    bool    mma     = false;
+    bool    blas    = false;
+    int     split_k = 1;
+    int64_t n_input = 0; // values of the padded input
+};
+
+static conv3d_way_fork conv3d_way_of(int id, const ggml_tensor * dst) {
+    const ggml_tensor * kernel = dst->src[0];
+    const ggml_tensor * input  = dst->src[1];
+    const int32_t *     p      = dst->op_params;
+    const int64_t       IW = input->ne[0], IH = input->ne[1], ID = input->ne[2];
+    const int64_t       OW = dst->ne[0], OH = dst->ne[1], OD = dst->ne[2];
+    const int64_t       KW = kernel->ne[0], KH = kernel->ne[1], KD = kernel->ne[2];
+    const int64_t       IC = p[9], B = p[10], OC = p[11];
+    const auto &        device = ggml_cuda_info().devices[id];
+
+    conv3d_way_fork w;
+    w.mma = turing_mma_available(device.cc) || amd_wmma_available(device.cc) || amd_mfma_available(device.cc);
+    const bool pointwise =
+        KW == 1 && KH == 1 && KD == 1 && p[0] == 1 && p[1] == 1 && p[2] == 1 && p[3] == 0 && p[4] == 0 && p[5] == 0;
+    w.blas = pointwise && fast_fp16_hardware_available(device.cc);
+    const int64_t limit = INT_MAX - 256;
+    const int64_t pw = IW + 2 * int64_t(p[3]), ph = IH + 2 * int64_t(p[4]), pd = ID + 2 * int64_t(p[5]);
+    const bool    padded_fits = pw > 0 && pw <= limit && ph > 0 && ph <= limit && pd > 0 && pd <= limit &&
+                             pw * ph <= limit / pd && IC * B <= limit / (pw * ph * pd);
+    w.gemm = kernel->type == GGML_TYPE_F16 && KW > 0 && KH > 0 && KD > 0 && ggml_nelements(input) <= limit &&
+        ggml_nelements(kernel) <= limit && ggml_nelements(dst) <= limit && padded_fits && p[3] >= 0 && p[4] >= 0 && p[5] >= 0 &&
+        (OW - 1) * p[0] + (KW - 1) * p[6] < pw && (OH - 1) * p[1] + (KH - 1) * p[7] < ph &&
+        (OD - 1) * p[2] + (KD - 1) * p[8] < pd && (OC + 63) / 64 <= 65535 && B <= 65535;
+    if (!w.gemm) {
+        return w;
+    }
+    w.n_input = pw * ph * pd * IC * B;
+    if (!w.blas) {
+        const int64_t blocks = ((OW * OH * OD + 63) / 64) * ((OC + 63) / 64) * B;
+        const int     target = 8 * device.nsm;
+        w.split_k = int(std::min({ int64_t(32), int64_t(65535) / B, (IC * KW * KH * KD + 63) / 64,
+                                   std::max(int64_t(1), (target + blocks - 1) / blocks) }));
+    }
+    return w;
+}
+
+// fork: what ggml_cuda_op_conv3d takes (see ggml_cuda_conv2d_scratch_fork)
+size_t ggml_cuda_conv3d_scratch_fork(const ggml_tensor * dst, size_t top) {
+    const conv3d_way_fork w = conv3d_way_of(ggml_cuda_get_device(), dst);
+    auto take = [&top](size_t n) { top = GGML_PAD(top, 256) + n; };
+    if (w.gemm) {
+        take(w.n_input * sizeof(half));
+        if (w.split_k > 1) {
+            take(ggml_nelements(dst) * w.split_k * sizeof(float));
+        }
+    }
+    return top;
+}
+
 void ggml_cuda_op_conv3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * kernel = dst->src[0];
     const ggml_tensor * input  = dst->src[1];
@@ -301,21 +359,11 @@ void ggml_cuda_op_conv3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const half *        w      = (const half *) kernel->data;
     float *             y      = (float *) dst->data;
     cudaStream_t        stream = ctx.stream();
-    const auto &        device = ggml_cuda_info().devices[ctx.device];
-    const bool          use_mma =
-        turing_mma_available(device.cc) || amd_wmma_available(device.cc) || amd_mfma_available(device.cc);
-    const bool pointwise =
-        KW == 1 && KH == 1 && KD == 1 && p[0] == 1 && p[1] == 1 && p[2] == 1 && p[3] == 0 && p[4] == 0 && p[5] == 0;
-    const bool    use_blas = pointwise && fast_fp16_hardware_available(device.cc);
-    const int64_t limit    = INT_MAX - 256;
-    const int64_t pw = IW + 2 * int64_t(p[3]), ph = IH + 2 * int64_t(p[4]), pd = ID + 2 * int64_t(p[5]);
-    const bool    padded_fits = pw > 0 && pw <= limit && ph > 0 && ph <= limit && pd > 0 && pd <= limit &&
-                             pw * ph <= limit / pd && IC * B <= limit / (pw * ph * pd);
-    if (kernel->type == GGML_TYPE_F16 && KW > 0 && KH > 0 && KD > 0 && ggml_nelements(input) <= limit &&
-        ggml_nelements(kernel) <= limit && total <= limit && padded_fits && p[3] >= 0 && p[4] >= 0 && p[5] >= 0 &&
-        (OW - 1) * p[0] + (KW - 1) * p[6] < pw && (OH - 1) * p[1] + (KH - 1) * p[7] < ph &&
-        (OD - 1) * p[2] + (KD - 1) * p[8] < pd && (OC + 63) / 64 <= 65535 && B <= 65535) {
-        const int                  padded_total = int(pw * ph * pd * IC * B);
+    const auto &          device = ggml_cuda_info().devices[ctx.device];
+    const conv3d_way_fork way    = conv3d_way_of(ctx.device, dst);
+    if (way.gemm) {
+        const int64_t pw = IW + 2 * int64_t(p[3]), ph = IH + 2 * int64_t(p[4]), pd = ID + 2 * int64_t(p[5]);
+        const int                  padded_total = int(way.n_input);
         ggml_cuda_pool_alloc<half> x_half(ctx.pool(), padded_total);
         // Match im2col's F16 input precision without materializing all patches in global memory.
         if (p[3] == 0 && p[4] == 0 && p[5] == 0) {
@@ -327,7 +375,7 @@ void ggml_cuda_op_conv3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         const conv3d_params padded_params = { pw,   ph, pd, OW, OH,   OD,   KW,   KH, KD, p[0], p[1],
                                               p[2], 0,  0,  0,  p[6], p[7], p[8], IC, OC, B,    total };
         const int           positions     = int(OW * OH * OD);
-        if (use_blas) {
+        if (way.blas) {
             const float    alpha = 1.0f, beta = 0.0f;
             cublasHandle_t cublas_h = ctx.cublas_handle();
             for (int n = 0; n < B; ++n) {
@@ -338,15 +386,12 @@ void ggml_cuda_op_conv3d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             }
             return;
         }
-        const int64_t blocks  = ((positions + 63) / 64) * ((OC + 63) / 64) * B;
-        const int     target  = 8 * device.nsm;
-        const int     split_k = int(std::min({ int64_t(32), int64_t(65535) / B, (IC * KW * KH * KD + 63) / 64,
-                                               std::max(int64_t(1), (target + blocks - 1) / blocks) }));
+        const int split_k = way.split_k;
         ggml_cuda_pool_alloc<float> partial(ctx.pool());
         float *                     result = split_k == 1 ? y : partial.alloc(total * split_k);
         const dim3                  block(device.warp_size, 4);
         const dim3 grid(unsigned((positions + 63) / 64), unsigned((OC + 63) / 64), unsigned(B * split_k));
-        if (use_mma) {
+        if (way.mma) {
             conv3d_launch_implicit_gemm<true>(x_half.get(), w, result, padded_params, split_k, grid, block, stream);
         } else {
             conv3d_launch_implicit_gemm<false>(x_half.get(), w, result, padded_params, split_k, grid, block, stream);

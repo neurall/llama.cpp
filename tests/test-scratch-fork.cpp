@@ -378,6 +378,36 @@ int main(int argc, char ** argv) {
                 check(asked, computed, true);
             }
         }
+        // CONV_2D and CONV_3D: the padded F16 input, an F32 kernel as F16, and one more output per part of a split sum (small maps). Until 2026-12-27 they were
+        // not counted: a picture decoder on a small card asked for up to 72 MiB beside its work memory and went to smaller tiles, once to the CPU
+        for (ggml_type ktype : { GGML_TYPE_F16, GGML_TYPE_F32 }) {
+            for (int64_t k : { 1, 3 }) {
+                for (int64_t w : { 16, 44, 130 }) {
+                    for (int64_t ch : { 3, 64, 1024 }) {
+                        for (int64_t batch : { 1, 3 }) {
+                            size_t asked = 0, computed = 0;
+                            const int64_t h = w + 4, depth = 4;
+                            if (run_op(be, (int) d, region, cap, [&](ggml_context * ctx, ggml_tensor **) {
+                                    return ggml_conv_2d_direct(ctx, ggml_new_tensor_4d(ctx, ktype, k, k, ch, 96), ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w, h, ch, batch),
+                                                               1, 1, (int) k / 2, (int) k / 2, 1, 1);
+                                }, no_ids, asked, computed)) {
+                                snprintf(what, sizeof(what), "CONV_2D %s kernel %lld, %lld x %lld, %lld channels, %lld pictures", ggml_type_name(ktype), (long long) k,
+                                         (long long) w, (long long) h, (long long) ch, (long long) batch);
+                                check(asked, computed, true);
+                            } else { n_skipped++; }
+                            if (run_op(be, (int) d, region, cap, [&](ggml_context * ctx, ggml_tensor **) {
+                                    return ggml_conv_3d_direct(ctx, ggml_new_tensor_4d(ctx, ktype, k, k, k, ch * 32), ggml_new_tensor_4d(ctx, GGML_TYPE_F32, w, h, depth, ch * batch),
+                                                               1, 1, 1, (int) k / 2, (int) k / 2, (int) k / 2, 1, 1, 1, (int) ch, (int) batch, 32);
+                                }, no_ids, asked, computed)) {
+                                snprintf(what, sizeof(what), "CONV_3D %s kernel %lld, %lld x %lld x %lld, %lld channels, %lld clips", ggml_type_name(ktype), (long long) k,
+                                         (long long) w, (long long) h, (long long) depth, (long long) ch, (long long) batch);
+                                check(asked, computed, true);
+                            } else { n_skipped++; }
+                        }
+                    }
+                }
+            }
+        }
         // what the computation costs: the pool asks it for every node of every graph (a decode step too), so each call must stay cheap. Printed, not checked.
         {
             struct ggml_init_params ip = { 32 * ggml_tensor_overhead(), nullptr, true };

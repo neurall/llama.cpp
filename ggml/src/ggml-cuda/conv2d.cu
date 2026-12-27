@@ -346,6 +346,75 @@ static void conv2d_cuda_f32(const float * X_D, const float * K_D, float * Y_D, c
     conv2d_cuda<float>(X_D, K_D, Y_D, P, st);
 }
 
+// fork: which way a convolution runs and what it takes from the pool, for the launch and for the scratch that is computed before a graph runs
+struct conv2d_way_fork {
+    bool    gemm    = false; // the ways with a padded F16 input
+    bool    mma     = false;
+    bool    blas    = false;
+    int     split_k = 1;
+    int64_t n_input = 0; // values of the padded input
+};
+
+static conv2d_way_fork conv2d_way_of(int id, const ggml_tensor * dst) {
+    const ggml_tensor * kernel = dst->src[0];
+    const ggml_tensor * input  = dst->src[1];
+    const int32_t *     p      = (const int32_t *) dst->op_params;
+    const int           ST_X = p[0], ST_Y = p[1], PD_X = p[2], PD_Y = p[3], DL_X = p[4], DL_Y = p[5];
+    const int64_t       IW = input->ne[0], IH = input->ne[1], IC = input->ne[2], B = input->ne[3];
+    const int64_t       OW = dst->ne[0], OH = dst->ne[1];
+    const int64_t       KW = kernel->ne[0], KH = kernel->ne[1], OC = kernel->ne[3];
+    const int64_t       total  = B * OC * OH * OW;
+    const auto &        device = ggml_cuda_info().devices[id];
+
+    conv2d_way_fork w;
+    w.mma = turing_mma_available(device.cc) || amd_wmma_available(device.cc) || amd_mfma_available(device.cc);
+    // Devices without a native fragment implementation in mma.cuh can share the tiling.
+    const bool use_simt  = GGML_CUDA_CC_IS_MTHREADS(device.cc) || (!w.mma && IC * KW * KH >= 64);
+    const bool pointwise = KW == 1 && KH == 1 && ST_X == 1 && ST_Y == 1 && PD_X == 0 && PD_Y == 0;
+    w.blas = pointwise && fast_fp16_hardware_available(device.cc);
+    // Short reductions on small maps do not amortize conversion and launch costs.
+    const bool small_conv = IC * KW * KH < 64 && OW * OH < 512;
+
+    const int64_t limit    = INT_MAX - 256;
+    const int64_t padded_w = IW + 2 * int64_t(PD_X), padded_h = IH + 2 * int64_t(PD_Y);
+    const bool    padded_fits = padded_w > 0 && padded_w <= limit && padded_h > 0 && padded_h <= limit &&
+                             padded_w * padded_h <= limit && IC * B <= limit / (padded_w * padded_h);
+    const bool kernel_ok = kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32;
+    w.gemm = kernel_ok && (w.mma || w.blas || use_simt) && (w.blas || !small_conv) &&
+        ggml_nelements(input) <= limit && ggml_nelements(kernel) <= limit && total <= limit && padded_fits &&
+        PD_X >= 0 && PD_Y >= 0 && ST_X > 0 && ST_Y > 0 && DL_X > 0 && DL_Y > 0 &&
+        (OW - 1) * ST_X + (KW - 1) * DL_X < padded_w && (OH - 1) * ST_Y + (KH - 1) * DL_Y < padded_h &&
+        (OC + 63) / 64 <= 65535 && B <= 65535;
+    if (!w.gemm) {
+        return w;
+    }
+    w.n_input = padded_w * padded_h * IC * B;
+    if (!w.blas) {
+        const int64_t blocks = ((OW * OH + 63) / 64) * ((OC + 63) / 64) * B;
+        const int     target = 8 * device.nsm;
+        // Split long reductions so small spatial maps still occupy the GPU.
+        w.split_k = int(std::min({ int64_t(32), int64_t(65535) / B, (IC * KW * KH + 63) / 64,
+                                   std::max(int64_t(1), (target + blocks - 1) / blocks) }));
+    }
+    return w;
+}
+
+// fork: what ggml_cuda_op_conv2d takes, in its order, all held until its end (ggml_backend_cuda_nodes_scratch_fork). tests/test-scratch-fork.cpp checks it.
+size_t ggml_cuda_conv2d_scratch_fork(const ggml_tensor * dst, size_t top) {
+    const conv2d_way_fork w = conv2d_way_of(ggml_cuda_get_device(), dst);
+    auto take = [&top](size_t n) { top = GGML_PAD(top, 256) + n; };
+    if (w.gemm) {
+        take(w.n_input * sizeof(half));
+        if (dst->src[0]->type == GGML_TYPE_F32) {
+            take(ggml_nelements(dst->src[0]) * sizeof(half));
+        }
+        if (w.split_k > 1) {
+            take(ggml_nelements(dst) * w.split_k * sizeof(float));
+        }
+    }
+    return top;
+}
+
 void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * kernel = dst->src[0];
     const ggml_tensor * input  = dst->src[1];
@@ -387,28 +456,11 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const int64_t total  = B * OC * OH * OW;
     conv_params   params = { IW, IH, OW, OH, KW, KH, ST_X, ST_Y, PD_X, PD_Y, DL_X, DL_Y, IC, OC, B, total };
 
-    const auto & device = ggml_cuda_info().devices[ctx.device];
-    const bool   use_mma =
-        turing_mma_available(device.cc) || amd_wmma_available(device.cc) || amd_mfma_available(device.cc);
-    // Devices without a native fragment implementation in mma.cuh can share the tiling.
-    const bool use_simt   = GGML_CUDA_CC_IS_MTHREADS(device.cc) || (!use_mma && IC * KW * KH >= 64);
-    const bool pointwise  = KW == 1 && KH == 1 && ST_X == 1 && ST_Y == 1 && PD_X == 0 && PD_Y == 0;
-    const bool use_blas   = pointwise && fast_fp16_hardware_available(device.cc);
-    // Short reductions on small maps do not amortize conversion and launch costs.
-    const bool small_conv = IC * KW * KH < 64 && OW * OH < 512;
-
-    const int64_t limit    = INT_MAX - 256;
-    const int64_t padded_w = IW + 2 * int64_t(PD_X), padded_h = IH + 2 * int64_t(PD_Y);
-    const bool    padded_fits = padded_w > 0 && padded_w <= limit && padded_h > 0 && padded_h <= limit &&
-                             padded_w * padded_h <= limit && IC * B <= limit / (padded_w * padded_h);
-    const bool kernel_ok = kernel->type == GGML_TYPE_F16 || kernel->type == GGML_TYPE_F32;
-    if (kernel_ok && (use_mma || use_blas || use_simt) && (use_blas || !small_conv) &&
-        ggml_nelements(input) <= limit && ggml_nelements(kernel) <= limit && total <= limit && padded_fits &&
-        PD_X >= 0 && PD_Y >= 0 && ST_X > 0 && ST_Y > 0 && DL_X > 0 && DL_Y > 0 &&
-        (OW - 1) * ST_X + (KW - 1) * DL_X < padded_w && (OH - 1) * ST_Y + (KH - 1) * DL_Y < padded_h &&
-        (OC + 63) / 64 <= 65535 && B <= 65535) {
-        const int pw = int(padded_w), ph = int(padded_h);
-        const int padded_total = int(padded_w * padded_h * IC * B);
+    const auto &          device = ggml_cuda_info().devices[ctx.device];
+    const conv2d_way_fork way    = conv2d_way_of(ctx.device, dst);
+    if (way.gemm) {
+        const int pw = int(IW + 2 * PD_X), ph = int(IH + 2 * PD_Y);
+        const int padded_total = int(way.n_input);
 
         ggml_cuda_pool_alloc<half> x_half(ctx.pool(), padded_total);
         // Match im2col's F16 input precision, but expand patches only in shared memory and accumulate in F32.
@@ -426,7 +478,7 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             ggml_get_to_fp16_cuda(GGML_TYPE_F32)(K_D, k_half.get(), ggml_nelements(kernel), st);
         }
         const conv_params padded_params = { pw, ph, OW, OH, KW, KH, ST_X, ST_Y, 0, 0, DL_X, DL_Y, IC, OC, B, total };
-        if (use_blas) {
+        if (way.blas) {
             const float    alpha = 1.0f, beta = 0.0f;
             const int      positions = int(OW * OH);
             cublasHandle_t cublas_h  = ctx.cublas_handle();
@@ -438,17 +490,13 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
             }
             return;
         }
-        const int64_t blocks  = ((OW * OH + 63) / 64) * ((OC + 63) / 64) * B;
-        const int     target  = 8 * ggml_cuda_info().devices[ctx.device].nsm;
-        // Split long reductions so small spatial maps still occupy the GPU.
-        const int     split_k = int(std::min({ int64_t(32), int64_t(65535) / B, (IC * KW * KH + 63) / 64,
-                                               std::max(int64_t(1), (target + blocks - 1) / blocks) }));
+        const int split_k = way.split_k;
 
         ggml_cuda_pool_alloc<float> partial(ctx.pool());
         float *                     result = split_k == 1 ? Y_D : partial.alloc(total * split_k);
         const dim3                  block(device.warp_size, 4);
         const dim3 grid(unsigned((OW * OH + 63) / 64), unsigned((OC + 63) / 64), unsigned(B * split_k));
-        if (use_mma) {
+        if (way.mma) {
             conv2d_launch_implicit_gemm<true>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
         } else {
             conv2d_launch_implicit_gemm<false>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);

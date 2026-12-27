@@ -4060,6 +4060,8 @@ size_t ggml_cuda_mean_scratch_fork(const ggml_tensor * dst, size_t top);      //
 size_t ggml_cuda_cumsum_scratch_fork(const ggml_tensor * dst, size_t top);    // cumsum.cu
 size_t ggml_cuda_solve_tri_scratch_fork(const ggml_tensor * dst, size_t top); // solve_tri.cu
 size_t ggml_cuda_ssm_scan_scratch_fork(const ggml_tensor * dst, size_t top);  // ssm-scan.cu
+size_t ggml_cuda_conv2d_scratch_fork(const ggml_tensor * dst, size_t top);    // conv2d.cu
+size_t ggml_cuda_conv3d_scratch_fork(const ggml_tensor * dst, size_t top);    // conv3d.cu
 size_t ggml_cuda_top_k_rows_scratch_fork(const ggml_tensor * dst);            // top-k-mask.cu: upstream's grouped top-k rows (QSA selection, bug-log 53)
 size_t ggml_cuda_mix_scratch_fork(const ggml_tensor * node);                  // mix-fork.cu: Inkling 2's fused depth mix (bug-log 53)
 size_t ggml_cuda_ctrl_scratch_fork(const ggml_tensor * node);                 // ctrl-fork.cu: Inkling 2's fused loop controller (bug-log 53)
@@ -4087,7 +4089,7 @@ static size_t ggml_cuda_fattn_scratch_fork(int device, const ggml_tensor * dst) 
 }
 
 // the most scratch any of the n nodes takes when they run on `device`; 0 for the ops that take none (and for any op without a mirror: GGML_CUDA_SCRATCH_CHECK=1
-// lists those; the ops that take pool memory and have none are training and vision ops: OUT_PROD, CROSS_ENTROPY_LOSS, CONV_2D/3D, and the tensor-parallel
+// lists those; the ops that take pool memory and have none are training ops: OUT_PROD, CROSS_ENTROPY_LOSS, and the tensor-parallel
 // all-reduce). The pool asks this once per split of every new graph (the scheduler keeps the value until it splits again): one call per split, the device set
 // once (some path tests read the current device's properties, ggml_cuda_should_use_mmq: shared memory per block; switching per node cost 0.2 ms per DeepSeek
 // 4.1 decode step).
@@ -4102,7 +4104,8 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
         const ggml_tensor * node = nodes[i];
         switch (node->op) {
             case GGML_OP_MUL_MAT_ID: case GGML_OP_MUL_MAT: case GGML_OP_FLASH_ATTN_EXT: case GGML_OP_TOP_K: case GGML_OP_ARGSORT:
-            case GGML_OP_SOFT_MAX: case GGML_OP_SUM: case GGML_OP_MEAN: case GGML_OP_CUMSUM: case GGML_OP_SOLVE_TRI: case GGML_OP_SSM_SCAN: case GGML_OP_CUSTOM: break;
+            case GGML_OP_SOFT_MAX: case GGML_OP_SUM: case GGML_OP_MEAN: case GGML_OP_CUMSUM: case GGML_OP_SOLVE_TRI: case GGML_OP_SSM_SCAN: case GGML_OP_CUSTOM:
+            case GGML_OP_CONV_2D: case GGML_OP_CONV_3D: break;
             default: continue;
         }
         if (prev < 0) {
@@ -4136,6 +4139,8 @@ static size_t ggml_backend_cuda_nodes_scratch_fork(int device, const ggml_tensor
             case GGML_OP_CUMSUM:         need = std::max(need, ggml_cuda_cumsum_scratch_fork(node, 0));                               break;
             case GGML_OP_SOLVE_TRI:      need = std::max(need, ggml_cuda_solve_tri_scratch_fork(node, 0));                            break;
             case GGML_OP_SSM_SCAN:       need = std::max(need, ggml_cuda_ssm_scan_scratch_fork(node, 0));                             break;
+            case GGML_OP_CONV_2D:        need = std::max(need, ggml_cuda_conv2d_scratch_fork(node, 0));                               break;
+            case GGML_OP_CONV_3D:        need = std::max(need, ggml_cuda_conv3d_scratch_fork(node, 0));                               break;
             case GGML_OP_CUSTOM: {       // upstream's internal ops (ggml_custom_4d with an id): the grouped top-k rows takes pool memory
                 const char * id = ggml_internal_op_id(node);
                 if (id && strcmp(id, "ggml_internal_top_k_rows") == 0) { need = std::max(need, ggml_cuda_top_k_rows_scratch_fork(node)); }
