@@ -611,7 +611,8 @@ void blocks_case(size_t n, size_t home, size_t most) {
 }   // namespace
 
 // the cards' own sum of two tensors, where their backend has one: sizes that rise (the CUDA backend's memory for them grows with the largest that came), one that falls,
-// and one above the most it takes, which goes in slices
+// and one above the most it takes, which goes in slices. Odd counts too: the CUDA backend stopped at a sum whose bytes are no multiple of 16 (Wan on
+// two cards, 2026-12-27)
 void sums_case(const std::vector<ggml_backend_t> & cards) {
     const ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cards[0]));
     const auto init = (ggml_backend_comm_init_t)             ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_init");
@@ -621,7 +622,7 @@ void sums_case(const std::vector<ggml_backend_t> & cards) {
     ggml_backend_t two[2] = { cards[0], cards[1] };
     void * comm = init(two, 2);
     if (!comm) { return; }
-    for (const int64_t n : { 1000, 300000, 700000, 300000, 9000000 }) {
+    for (const int64_t n : { 1000, 1001, 300000, 300003, 700000, 300000, 9000000, 9000001 }) {
         ggml_context_ptr ctx(ggml_init({ 4 * ggml_tensor_overhead(), nullptr, true }));
         ggml_tensor * t[2];
         ggml_backend_buffer_ptr buf[2];

@@ -2753,8 +2753,7 @@ static bool ggml_backend_cuda_comm_allreduce_internal(
                            __func__, i, tensors[i]->data, (int) type, ne);
             return false;
         }
-        GGML_ASSERT((ggml_nbytes(tensors[i]) & 0xF) == 0);
-    }
+    }   // fork: of any size, the kernels take the elements behind the last 16 bytes one by one: Wan's odd number of token rows stopped here (2026-12-27)
 
     return ggml_cuda_ar_allreduce(comm_ctx->ar_pipeline, comm_ctx->backends.data(), tensors);
 }
