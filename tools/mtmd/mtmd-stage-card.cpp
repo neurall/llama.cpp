@@ -1,7 +1,10 @@
 #include "mtmd-stage-card.h"
 
 #include "../../ggml/src/ggml-read-fork.h"
+#include "../../src/llama-layerlist-fork.h"
+#include "llama.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 
@@ -10,6 +13,132 @@ static void forget_places(ggml_context * ctx) {
         t->buffer = nullptr;
         t->data   = nullptr;
     }
+}
+
+// src/llama-moecache-fork.cpp (no header edit)
+LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);
+LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph);
+LLAMA_API bool   llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
+LLAMA_API void   llama_layer_pool_lift_fork(void);
+LLAMA_API void   llama_layer_pool_close_fork(void);
+
+bool mtmd_stage_card::layered() const {
+    return !on_cpu && (is_laid || (ggml_backend_dev_type(device()) == GGML_BACKEND_DEVICE_TYPE_GPU && !mtmd_pool_on(device())));
+}
+
+void mtmd_stage_card::lift() {
+    if (is_laid) {
+        llama_layer_pool_lift_fork();
+    }
+    is_laid = false;
+}
+
+void mtmd_stage_card::close() {
+    if (has_pool) {
+        llama_layer_pool_close_fork();
+    }
+    is_laid = has_pool = false;
+}
+
+bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i,
+        const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole) {
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(device());
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+    // small weights first: they are on the card in any case, the large matrices of a stage that does not fit are copied when they are read
+    auto weights_of = [&](size_t part) {
+        std::vector<ggml_tensor *> res;
+        for (const auto & [name, t] : model.cbx_tensors) {
+            for (const auto & prefix : prefixes[part]) {
+                if (name.rfind(prefix, 0) == 0) {
+                    res.push_back(t);
+                    break;
+                }
+            }
+        }
+        std::stable_sort(res.begin(), res.end(), [](const ggml_tensor * a, const ggml_tensor * b) { return ggml_nbytes(a) < ggml_nbytes(b); });
+        return res;
+    };
+    const auto own = weights_of(i);
+    size_t weights = 0;
+    for (const ggml_tensor * t : own) {
+        weights += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
+    }
+    const size_t kept = parts.count("kept") ? bytes("kept") : 0;
+
+    bool small_here = true; // a weight of a few rows in RAM would take its operation to the CPU
+    auto look = [&]() {
+        whole = small_here = true;
+        for (const ggml_tensor * t : own) {
+            if (ggml_backend_buffer_is_host(t->buffer)) {
+                whole      = false;
+                small_here = small_here && std::max(t->ne[1], t->ne[3]) >= 32;
+            }
+        }
+    };
+    if (is_laid) {
+        look();
+        if ((whole || (laid_for == i && small_here)) && kept + measure(builds) <= front) {
+            return true;
+        }
+        lift();
+    }
+
+    const size_t room     = llama_layer_pool_room_fork(device());
+    const size_t work_ram = measure(builds);
+    // the same as if all weights were on the card
+    std::vector<std::pair<ggml_backend_buffer_t, void *>> home;
+    ggml_backend_buffer_ptr nowhere(ggml_backend_buft_alloc_buffer(buft, 0));
+    for (ggml_tensor * t : own) {
+        home.emplace_back(t->buffer, t->data);
+        t->buffer = nowhere.get();
+        t->data   = (void *) (uintptr_t) 4096;
+    }
+    const size_t work = measure(builds);
+    for (size_t j = 0; j < own.size(); j++) {
+        own[j]->buffer = home[j].first;
+        own[j]->data   = home[j].second;
+    }
+
+    mtmd_stage_layout l;
+    if (!mtmd_stage_lay(room, weights, kept, work, work_ram, l)) {
+        LOG_INF("%s: %.1f MiB of state and %.1f MiB of work do not fit into the %.1f MiB of the card\n", __func__, kept / 1048576.0, work_ram / 1048576.0, room / 1048576.0);
+        return false;
+    }
+
+    llama_layer_list_fork list;
+    list.owner     = &model;
+    list.devs      = { device() };
+    list.layer_dev = { device() }; // one card: which layer a weight belongs to does not matter
+    list.n_layer   = 1;
+    list.ram_fixed = true;
+    for (size_t j = 0; j < prefixes.size(); j++) {
+        for (ggml_tensor * t : weights_of((i + j) % prefixes.size())) {
+            const auto it = model.drive_offsets.find(t->name);
+            const bool on_drive = it != model.drive_offsets.end();
+            list.add(t, 0, on_drive ? model.drive_fd() : -1, on_drive ? it->second : 0);
+        }
+    }
+
+    // the blocks of the pool and the scratch memory of the operations are known only when it stands: again with what was missing then
+    for (int n = 0; n < 3 && l.front <= room; n++) {
+        if (!llama_layer_pool_lay_fork(list, l.front)) {
+            return false;
+        }
+        is_laid = has_pool = true;
+        laid_for = i;
+        front    = l.front;
+        look();
+        if (!small_here) {
+            break;
+        }
+        const size_t need = kept + measure(builds);
+        if (need <= front) {
+            return true;
+        }
+        l.front = need;
+    }
+    lift();
+    return false;
 }
 
 void mtmd_stage_card::add_weights(const std::string & name, const mtmd_model & model, const std::vector<std::string> & prefixes) {
@@ -33,7 +162,7 @@ void mtmd_stage_card::add_weights(const std::string & name, const mtmd_model & m
         std::vector<std::pair<ggml_tensor *, size_t>> from_drive;
         for (const auto & [key, t] : part.tensors) {
             const ggml_tensor * src = model.cbx_tensors.at(key);
-            if (src->data) {
+            if (!model.drive_offsets.count(key)) {
                 GGML_ASSERT(ggml_backend_buffer_is_host(src->buffer)); // with a pool the weights wait in pinned memory
                 ggml_backend_tensor_set(t, src->data, 0, ggml_nbytes(t));
             } else {
@@ -78,7 +207,7 @@ size_t mtmd_stage_card::measure(const std::vector<std::function<ggml_cgraph * ()
     for (const auto & build : builds) {
         ggml_backend_sched_reset(sched);
         ggml_backend_sched_reserve_size(sched, build(), sizes.data());
-        res = std::max(res, sizes[0]);
+        res = std::max(res, llama_layer_pool_need_fork(sched, device(), sizes[0]));
     }
     ggml_backend_sched_reset(sched);
     for (ggml_context * ctx : marked) {
@@ -101,7 +230,7 @@ bool mtmd_stage_card::take(const std::string & name) {
             return false;
         }
     } else {
-        p.buf.reset(ggml_backend_alloc_ctx_tensors(ctx, backends.backend));
+        p.buf.reset(ggml_backend_alloc_ctx_tensors(ctx, on_cpu ? backends.backend_cpu : backends.backend));
         if (!p.buf) {
             forget_places(ctx);
             return false;

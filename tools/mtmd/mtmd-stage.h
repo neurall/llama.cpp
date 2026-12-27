@@ -90,8 +90,21 @@ static inline mtmd_stage_plan mtmd_stage_decide(const mtmd_stage & s, F && fits,
     return {};
 }
 
+// what lies in the memory of a card while a stage runs whose weights may wait in RAM: `front` bytes for its state and its graph, behind them its weights
+struct mtmd_stage_layout {
+    size_t front = 0;
+    bool   whole = false; // all its weights lie there, else as many as fit and the others are copied when a graph reads them
+};
+
+// work: bytes of its graph with all weights on the card, work_ram: with none (the copies lie in the graph's memory). false: no room for it in this size
+static inline bool mtmd_stage_lay(size_t room, size_t weights, size_t kept, size_t work, size_t work_ram, mtmd_stage_layout & res) {
+    res.whole = kept + work + weights <= room;
+    res.front = kept + (res.whole ? work : work_ram);
+    return res.front <= room;
+}
+
 // which stages keep no copy of their weights in RAM and are read from the drive each time: none when all fit into `ram` bytes,
-// else the largest of those that run once, until the rest fits. A stage that runs often always keeps its copy
+// else the largest of those that run once, until the rest fits, and at last those that run often
 static inline std::vector<bool> mtmd_stage_from_drive(const std::vector<mtmd_stage> & stages, size_t ram) {
     std::vector<bool> res(stages.size(), false);
     size_t sum = 0;
@@ -100,9 +113,15 @@ static inline std::vector<bool> mtmd_stage_from_drive(const std::vector<mtmd_sta
     }
     while (sum > ram) {
         size_t best = stages.size();
-        for (size_t i = 0; i < stages.size(); i++) {
-            if (!res[i] && stages[i].n_calls == 1 && (best == stages.size() || stages[i].all_weights() > stages[best].all_weights())) {
-                best = i;
+        for (bool often : { false, true }) {
+            for (size_t i = 0; i < stages.size(); i++) {
+                const bool candidate = !res[i] && (stages[i].n_calls > 1) == often;
+                if (candidate && (best == stages.size() || stages[i].all_weights() > stages[best].all_weights())) {
+                    best = i;
+                }
+            }
+            if (best < stages.size()) {
+                break;
             }
         }
         if (best == stages.size()) {

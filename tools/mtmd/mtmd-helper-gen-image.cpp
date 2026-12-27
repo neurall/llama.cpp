@@ -187,6 +187,9 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         const mtmd_gen_image_input inp = {
             text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0,
         };
+        if (input->encoded) {
+            input->encoded(input->encoded_user_data);
+        }
         return mtmd_gen_image(ctx, params, &inp, rgba);
     }
 
@@ -263,5 +266,8 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         /*.slots      =*/ slots.data(),
         /*.n_slots    =*/ slots.size(),
     };
+    if (input->encoded) {
+        input->encoded(input->encoded_user_data);
+    }
     return mtmd_gen_image(ctx, params, &inp, rgba);
 }

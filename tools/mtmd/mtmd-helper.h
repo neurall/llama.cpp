@@ -306,6 +306,9 @@ struct mtmd_helper_gen_image_input {
     const mtmd_bitmap * init_image;     // picture to start from (see strength in the parameters), for a video its first frame; of any size, NULL for none
     const mtmd_bitmap * const * images; // pictures to edit, of any size; needs a vision encoder in the mmproj
     size_t n_images;
+    // called when the text model has read the prompt: lctx is not used after it and may be freed there, so that the card is empty for the picture. NULL for none
+    void (*encoded)(void * user_data);
+    void * encoded_user_data;
 };
 
 // makes a picture with the text model of lctx as the encoder of the prompt: seq_id is cleared before and after

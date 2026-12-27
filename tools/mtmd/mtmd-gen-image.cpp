@@ -155,6 +155,20 @@ std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, 
     return res;
 }
 
+std::vector<int> mtmd_gen_image_tiles(int n, int tile, int overlap) {
+    std::vector<int> res = { 0 };
+    while (res.back() + tile < n) {
+        res.push_back(std::min(res.back() + tile - overlap, n - tile));
+    }
+    return res;
+}
+
+float mtmd_gen_image_tile_share(int n, int tile, int overlap, int start, int i) {
+    const float left  = start == 0        ? 1.0f : (i + 1.0f)         / (overlap + 1.0f);
+    const float right = start + tile >= n ? 1.0f : (float) (tile - i) / (overlap + 1.0f);
+    return std::min(1.0f, std::min(left, right));
+}
+
 std::vector<int> mtmd_gen_image_frame_groups(int n_frames) {
     std::vector<int> res(1 + (n_frames - 1) / 4, 4);
     res[0] = 1;
@@ -201,15 +215,24 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
 
 bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room) {
     no_room = false;
-    ggml_backend_sched_t sched = backends.sched.get();
+    if (card.on_cpu && !sched_cpu) {
+        sched_cpu.reset(ggml_backend_sched_new(&backends.backend_cpu, nullptr, 1, model.max_nodes, false, false));
+    }
+    ggml_backend_sched_t sched = card.on_cpu ? sched_cpu.get() : backends.sched.get();
     ggml_backend_sched_reset(sched);
     mtmd_pool_lease lease;
-    ggml_cgraph * gf = backends.alloc_graph(build, lease);
+    ggml_cgraph * gf = nullptr;
+    if (card.on_cpu) {
+        gf = build();
+        gf = ggml_backend_sched_alloc_graph(sched, gf) ? gf : nullptr;
+    } else {
+        gf = backends.alloc_graph(build, lease);
+    }
     if (!gf) {
         LOG_ERR("%s: failed to allocate compute graph\n", __func__);
         return false;
     }
-    if (card.pooled() && stages.held_bytes() > 0 && !lease.dev) {
+    if (card.pooled() && (card.layered() || stages.held_bytes() > 0) && !lease.dev) {
         no_room = true;
         ggml_backend_sched_reset(sched); // the graph reads tensors that lose their place
         return false;
@@ -236,7 +259,76 @@ static std::pair<const void *, size_t> bytes_of(const std::vector<T> & v) {
     return { v.data(), v.size() * sizeof(T) };
 }
 
-bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out) {
+bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out) {
+    bool no_room = false;
+    bool ok = run_groups(encode, width, height, groups, inp, out, /* cpu */ false, no_room);
+    if (!no_room) {
+        return ok;
+    }
+
+    // cells of the latent and of the pixels; a pixel cell holds n_vae_patch x n_vae_patch pixels
+    const int lw = width / n_downscale, lh = height / n_downscale, k = n_downscale / n_vae_patch;
+    const int n_pixel = n_colors * n_vae_patch * n_vae_patch;
+    int n_latent_frames = 0, n_pixel_frames = 0;
+    for (size_t i = 0; i < groups.size(); i++) {
+        n_latent_frames += encode ? (i == 0 ? 1 : groups[i] / 4) : groups[i];
+        n_pixel_frames  += encode ? groups[i] : (i == 0 ? 1 : 4 * groups[i]);
+    }
+    // f(index in the whole, index in the tile, column and row in the tile): pixels lie plane by plane in a frame, latents cell by cell
+    auto each = [&](bool pixels, int tw, int th, int x0, int y0, auto && f) {
+        const size_t s = pixels ? k : 1, n_c = pixels ? n_pixel : n_channels, n_f = pixels ? n_pixel_frames : n_latent_frames;
+        const size_t w = lw * s, n = w * lh * s, w1 = tw * s, h1 = th * s, n1 = w1 * h1;
+        for (size_t t = 0; t < n_f; t++) {
+            for (size_t y = 0; y < h1; y++) {
+                for (size_t x = 0; x < w1; x++) {
+                    const size_t big = (y0 * s + y) * w + x0 * s + x, small = y * w1 + x;
+                    for (size_t c = 0; c < n_c; c++) {
+                        f(pixels ? (t * n_c + c) * n + big : (t * n + big) * n_c + c, pixels ? (t * n_c + c) * n1 + small : (t * n1 + small) * n_c + c, (int) x, (int) y);
+                    }
+                }
+            }
+        }
+    };
+    const size_t n_cell_in  = encode ? (size_t) k * k * n_pixel * n_pixel_frames : (size_t) n_channels * n_latent_frames; // values of all frames per latent cell
+    const size_t n_cell_out = encode ? (size_t) n_channels * n_latent_frames : (size_t) k * k * n_pixel * n_pixel_frames;
+    const int side = std::max(lw, lh), so = encode ? 1 : k;
+    // 8 latent cells: below that a tile is mostly border
+    for (int n = 2; no_room && (side + n - 1) / n >= 8; n++) {
+        const int tile = (side + n - 1) / n, tw = std::min(tile, lw), th = std::min(tile, lh), ov = tile / 4;
+        std::vector<float> part_in(n_cell_in * tw * th), part_out, sum, share;
+        ok      = true;
+        no_room = false;
+        for (int y0 : mtmd_gen_image_tiles(lh, th, ov)) {
+            for (int x0 : mtmd_gen_image_tiles(lw, tw, ov)) {
+                if (!ok) {
+                    break;
+                }
+                each(encode, tw, th, x0, y0, [&](size_t big, size_t small, int, int) { part_in[small] = inp[big]; });
+                ok = run_groups(encode, tw * n_downscale, th * n_downscale, groups, part_in, part_out, /* cpu */ false, no_room);
+                if (ok) {
+                    sum.resize(n_cell_out * lw * lh, 0.0f);
+                    share.resize(sum.size(), 0.0f);
+                    each(!encode, tw, th, x0, y0, [&](size_t big, size_t small, int x, int y) {
+                        const float s = mtmd_gen_image_tile_share(lw * so, tw * so, ov * so, x0 * so, x) * mtmd_gen_image_tile_share(lh * so, th * so, ov * so, y0 * so, y);
+                        sum[big]   += s * part_out[small];
+                        share[big] += s;
+                    });
+                }
+            }
+        }
+        if (ok) {
+            for (size_t i = 0; i < sum.size(); i++) {
+                sum[i] /= share[i];
+            }
+            out = std::move(sum);
+            LOG_WRN("%s: SLOW: the card has no room for the %s in one piece, it ran in tiles of %d x %d pixels\n", __func__,
+                    mtmd_gen_image_parts()[encode ? ENCODER : DECODER].name, tw * n_downscale, th * n_downscale);
+        }
+    }
+    return no_room ? run_groups(encode, width, height, groups, inp, out, /* cpu */ true, no_room) : ok;
+}
+
+bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room) {
     int n_frames = 0;
     for (int n : groups) {
         n_frames += n;
@@ -249,6 +341,9 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     if (groups.size() > 1) {
         // without room for the weights of the VAE beside the history they are copied for each group
         next.choices   = { { true, true }, { false, true } };
+        if (cpu) {
+            next.choices = { { false, true, true } };
+        }
         next.graphs.push_back([=]() { return build_vae(encode, width, height, groups.back(), false); });
         next.make_kept = [=](ggml_context * ctx) {
             // a graph that is not run creates the history
@@ -258,9 +353,11 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
         };
     } else {
         next.choices = { { true, false }, { false, false } };
+        if (cpu) {
+            next.choices = { { false, false, true } };
+        }
     }
 
-    bool no_room = false;
     for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
         out.clear();
         for (const auto & [name, t] : history.frames) {
@@ -280,7 +377,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
             return ok;
         }
     }
-    LOG_ERR("%s: no room on the card for the frames that the convolutions keep, a smaller picture needs less\n", __func__);
+    no_room = !cpu;
     return false;
 }
 
@@ -295,12 +392,12 @@ bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, 
             pixels[cell + ((c * p + x % p) * p + y % p) * n_plane] = rgba[i * 4 + c] / 127.5f - 1.0f;
         }
     }
-    return run_groups(true, width, height, mtmd_gen_image_frame_groups(n_frames), pixels, latent);
+    return run_vae(true, width, height, mtmd_gen_image_frame_groups(n_frames), pixels, latent);
 }
 
 bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba) {
     std::vector<float> pixels;
-    if (!run_groups(false, width, height, std::vector<int>(1 + (n_frames - 1) / 4, 1), latent, pixels)) {
+    if (!run_vae(false, width, height, std::vector<int>(1 + (n_frames - 1) / 4, 1), latent, pixels)) {
         return false;
     }
     const int    p = n_vae_patch, w = width / p, h = height / p;
@@ -355,18 +452,26 @@ void mtmd_gen_image_runner::leave() {
 void mtmd_gen_image_runner::end() {
     leave();
     stages.end();
+    card.on_cpu = false;
+    card.close();
 }
 
 bool mtmd_gen_image_runner::enter_choice() {
     const auto & part   = mtmd_gen_image_parts()[stage.part];
-    const bool   pooled = card.pooled();
     for (; stage.i_choice < stage.choices.size(); stage.i_choice++) {
         const choice & c = stage.choices[stage.i_choice];
-        if (!pooled && stage.i_choice > 0 && stage.choices[stage.i_choice - 1].kept == c.kept) {
-            continue; // the weights are on the card already, so it is the same choice again
-        }
-        const bool with_weights = pooled && c.weights;
         leave();
+        card.on_cpu = c.cpu;
+        const bool layered = card.layered();
+        const bool pooled  = card.pooled() || layered;
+        if ((!pooled || layered) && !c.cpu && stage.i_choice > 0 && stage.choices[stage.i_choice - 1].kept == c.kept) {
+            continue; // where the weights are does not depend on the choice, so it is the same one again
+        }
+        const bool with_weights = pooled && !layered && c.weights;
+        if (c.cpu) {
+            card.lift();
+            LOG_WRN("%s: SLOW: the card has no room for the work memory of the %s, it runs on the CPU\n", __func__, part.name);
+        }
 
         mtmd_stage s;
         s.name    = part.name;
@@ -380,7 +485,7 @@ bool mtmd_gen_image_runner::enter_choice() {
                 weights[name] = t;
             }
             s.weights = card.bytes(part.name);
-        } else {
+        } else if (!layered) {
             read_to_ram(part.prefixes[0]);
         }
         if (c.kept) {
@@ -393,6 +498,16 @@ bool mtmd_gen_image_runner::enter_choice() {
             kept.ctx.reset(ggml_init(params));
             stage.make_kept(kept.ctx.get());
             s.kept = card.bytes("kept");
+        }
+        bool whole = true;
+        if (layered) {
+            std::vector<std::vector<std::string>> prefixes;
+            for (const auto & p : mtmd_gen_image_parts()) {
+                prefixes.push_back(p.prefixes);
+            }
+            if (!card.lay(model, prefixes, stage.part, stage.graphs, whole)) {
+                continue;
+            }
         }
         s.work = pooled ? card.measure(stage.graphs) : 0;
 
@@ -408,7 +523,18 @@ bool mtmd_gen_image_runner::enter_choice() {
                     s.work / 1048576.0, !others ? "" : plan.mode == MTMD_STAGE_STAY && !stage.alone ? ", beside the stages before" : ", in the place of the stages before",
                     (int) (ggml_time_ms() - t_start));
         }
-        if (pooled && !with_weights) {
+        if (layered && !whole) {
+            size_t here = 0, all = 0;
+            for (const auto & [name, t] : model.cbx_tensors) {
+                if (std::any_of(part.prefixes.begin(), part.prefixes.end(), [&](const std::string & p) { return name.rfind(p, 0) == 0; })) {
+                    all  += ggml_nbytes(t);
+                    here += ggml_backend_buffer_is_host(t->buffer) ? 0 : ggml_nbytes(t);
+                }
+            }
+            LOG_WRN("%s: SLOW: %.1f of the %.1f MiB of weights of the %s stay on the card, %.1f MiB are sent for each of its graphs\n", __func__,
+                    here / 1048576.0, all / 1048576.0, part.name, (all - here) / 1048576.0);
+        }
+        if (pooled && !layered && !with_weights) {
             LOG_WRN("%s: SLOW: the pool has no room for the weights of the %s, they are copied for each of its graphs\n", __func__, part.name);
         }
         return true;
@@ -474,7 +600,7 @@ void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_l
     this->layouts = layouts;
     running next;
     next.part    = NETWORK;
-    next.choices = { { true, true }, { true, false }, { false, false } };
+    next.choices = { { true, true }, { true, false }, { false, false }, { false, false, true } };
     for (size_t i = 0; i < layouts.size(); i++) {
         next.graphs.push_back([=]() { return build_network(i, n_text[i]); });
     }
@@ -494,7 +620,7 @@ void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_l
 void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given) {
     running next;
     next.part    = NETWORK;
-    next.choices = { { true, false }, { false, false } };
+    next.choices = { { true, false }, { false, false }, { false, false, true } };
     next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given); });
     enter(std::move(next));
 }

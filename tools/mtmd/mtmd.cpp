@@ -968,6 +968,8 @@ struct mtmd_context {
         const char * in_vram = llama_moe_get_opt("mmproj-vram");
         if (!no_alloc && device && !(in_vram && atoi(in_vram) != 0) && mtmd_pool_on(device) && ggml_backend_dev_host_buffer_type(device)) {
             buft = ggml_backend_dev_host_buffer_type(device);
+        }
+        if (!no_alloc && device) {
             const size_t ram = llama_get_memory_available(), floor = (size_t) 4 << 30; // the margin that every part of the fork leaves to the system
             model_params.ram_free = ram == 0 ? SIZE_MAX : ram - std::min(ram, floor);
         }

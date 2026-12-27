@@ -10,7 +10,10 @@
 #include <vector>
 #include <unordered_set>
 #include <cstdint>
+#include <cstdio>
 #include <cmath>
+#include <memory>
+#include <string>
 
 enum mtmd_modality {
     MTMD_MODALITY_VISION,
@@ -1295,10 +1298,13 @@ struct mtmd_model {
     ggml_backend_buffer_ptr buf;
     std::map<ggml_backend_dev_t, size_t> mem_weights;
 
-    // weights without a copy in RAM: their tensors have no data, the stage that needs them reads the file
-    ggml_context_ptr ctx_drive;
+    // weights without a copy in RAM: nobody may read their data, it comes from the file each time
+    ggml_context_ptr        ctx_drive;
+    ggml_backend_buffer_ptr buf_drive;
     std::string drive_path;
+    std::shared_ptr<FILE> drive_file;
     std::map<std::string, size_t> drive_offsets;
+    int drive_fd() const;
 
     // embeddings
     ggml_tensor * class_embedding = nullptr;

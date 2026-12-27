@@ -117,7 +117,27 @@ static void test_from_drive(testing & t) {
     t.assert_true("all in RAM",                   mtmd_stage_from_drive(wan, 12279 * MiB) == plan({ false, false, false }));
     t.assert_true("the text encoder is read",     mtmd_stage_from_drive(wan, 12278 * MiB) == plan({ true,  false, false }));
     t.assert_true("the decoder too",              mtmd_stage_from_drive(wan,  6510 * MiB) == plan({ true,  false, true  }));
-    t.assert_true("the network keeps its copy",   mtmd_stage_from_drive(wan,  1000 * MiB) == plan({ true,  false, true  }));
+    t.assert_true("the network keeps its copy",   mtmd_stage_from_drive(wan,  5182 * MiB) == plan({ true,  false, true  }));
+    t.assert_true("no room for it either",        mtmd_stage_from_drive(wan,  1000 * MiB) == plan({ true,  true,  true  }));
+}
+
+// every room from 0 bytes up: more room never makes a stage slower, and what is laid out always fits
+static void test_lay(testing & t) {
+    const size_t weights = 5182, kept = 200, work = 285, work_ram = 450;
+    int before = 0; // 0: not on the card, 1: a part of its weights is copied for each graph, 2: all are there
+    for (size_t room = 0; room <= 6000; room++) {
+        mtmd_stage_layout l;
+        const bool ok = mtmd_stage_lay(room, weights, kept, work, work_ram, l);
+        const int  now = !ok ? 0 : l.whole ? 2 : 1;
+        if (now < before || (ok && l.front + (l.whole ? weights : 0) > room) || (ok && l.front < kept + (l.whole ? work : work_ram))) {
+            t.assert_true("room of " + std::to_string(room), false);
+        }
+        if (now != before) {
+            t.assert_equal("room where the way changes", now == 1 ? kept + work_ram : kept + work + weights, room);
+        }
+        before = now;
+    }
+    t.assert_equal("all on the card at the end", 2, before);
 }
 
 // a card that writes down what is done with it
@@ -284,6 +304,7 @@ int main() {
     testing t(std::cout);
     t.test("what a stage does with the card", test_decide);
     t.test("what is read from the drive", test_from_drive);
+    t.test("a stage whose weights may wait in RAM", test_lay);
     t.test("the order in which stages take and give memory", test_manager);
     return t.summary();
 }

@@ -69,6 +69,11 @@ struct mtmd_gen_image_prefix {
 std::vector<float> mtmd_gen_image_patchify(const std::vector<float> & cells, int n_channels, int width, int height, int patch);
 std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, int n_channels, int width, int height, int patch);
 
+// where the tiles of a row of n cells begin: each has `tile` cells, neighbours share at least `overlap`, the last one ends at n
+std::vector<int> mtmd_gen_image_tiles(int n, int tile, int overlap);
+// share of cell i of a tile that begins at `start`: falls to a side where a neighbour takes over. The shares of a cell do not add up to 1, the sum divides them
+float mtmd_gen_image_tile_share(int n, int tile, int overlap, int start, int i);
+
 // frames that go through the VAE together: the first one alone, then groups of 4
 std::vector<int> mtmd_gen_image_frame_groups(int n_frames);
 
@@ -237,6 +242,7 @@ private:
     struct choice {
         bool weights;
         bool kept;
+        bool cpu = false; // no way on the card
     };
     // the stage that runs
     struct running {
@@ -261,6 +267,7 @@ private:
     std::vector<mtmd_gen_image_prefix> prefixes;
     mtmd_gen_image_history history;
     std::unique_ptr<mtmd_gen_image_graph> graph; // the one that runs
+    ggml_backend_sched_ptr sched_cpu; // for a stage that has no way on the card
 
     // brings the stage to the card with the first choice that has room; false: none has
     bool enter(running next);
@@ -275,8 +282,11 @@ private:
     ggml_cgraph * build_network_video(int n_tokens, int n_given);
     ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
 
-    // runs the groups of a clip through the VAE one after the other, `inp` and `out` hold all frames; the history stays on the card
-    bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out);
+    // runs a clip through the VAE: in one piece, else in the largest tiles that have room, else on the CPU
+    bool run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out);
+    // runs its groups one after the other, `inp` and `out` hold all frames; the history stays on the card
+    // no_room: the card has none for this size
+    bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room);
 
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then

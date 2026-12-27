@@ -8,6 +8,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "gguf.h"
+#include "llama.h"
 
 #include <algorithm>
 #include <cassert>
@@ -25,6 +26,9 @@
 #include <array>
 #include <functional>
 #include <float.h>
+
+// src/llama-model-loader.cpp (no header edit): address space without memory, for weights that stay in their file
+LLAMA_API ggml_backend_buffer_type_t llama_noaccess_buft_fork(void);
 
 //
 // mtmd_model_loader
@@ -1615,7 +1619,7 @@ struct mtmd_model_loader {
     }
 
     // moves the tensors of the parts that keep no copy in RAM to a context without memory
-    static void leave_on_drive(mtmd_model & model, std::vector<ggml_tensor *> & tensors_to_load, const std::map<std::string, size_t> & offsets, size_t ram_free) {
+    void leave_on_drive(mtmd_model & model, std::vector<ggml_tensor *> & tensors_to_load, const std::map<std::string, size_t> & offsets, size_t ram_free) {
         std::vector<mtmd_stage> stages;
         for (const auto & part : mtmd_gen_image_parts()) {
             mtmd_stage s;
@@ -1654,6 +1658,12 @@ struct mtmd_model_loader {
             ggml_set_name(t, name.c_str());
         }
         model.ctx_data = std::move(in_ram);
+        model.buf_drive.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_drive.get(), llama_noaccess_buft_fork()));
+        model.drive_file.reset(ggml_fopen(fname.c_str(), "rb"), [](FILE * f) { if (f) { fclose(f); } });
+        if (!model.buf_drive || !model.drive_file) {
+            throw std::runtime_error(mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
+        }
+        ggml_backend_buffer_set_usage(model.buf_drive.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         tensors_to_load.erase(std::remove_if(tensors_to_load.begin(), tensors_to_load.end(), [&](const ggml_tensor * t) {
             return model.drive_offsets.count(t->name) > 0;
         }), tensors_to_load.end());
@@ -4833,6 +4843,12 @@ struct mtmd_model_loader {
                 total_data_size += ggml_nbytes(t);
             }
 
+            // the weights of a picture model wait in pinned memory, its stages take them to the card in turns
+            ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
+            if (model.modality == MTMD_MODALITY_GEN_IMAGE && !no_alloc && dev && ggml_backend_dev_host_buffer_type(dev)) {
+                buft = ggml_backend_dev_host_buffer_type(dev);
+            }
+
             // alloc memory and offload data
             model.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
             ggml_backend_buffer_set_usage(model.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -5029,6 +5045,14 @@ struct mtmd_model_loader {
 //
 // loading
 //
+
+int mtmd_model::drive_fd() const {
+#ifdef _WIN32
+    return _fileno(drive_file.get());
+#else
+    return fileno(drive_file.get());
+#endif
+}
 
 mtmd_models mtmd_model_load(const char * fname, const mtmd_model_params & params, ggml_backend_buffer_type_t buft) {
     mtmd_model_loader loader(fname,

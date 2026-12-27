@@ -228,10 +228,11 @@ int main(int argc, char ** argv) {
     ggml_backend_load_all();
 
     // as in the server: the first pass of a chat model makes the pool, the picture model is loaded after it
+    // without a chat model the text encoder is loaded in the same way, as much of it on the card as fits, and leaves when it has read the prompt
     common_init_result_ptr chat;
-    if (is_gen && !o.pool.empty()) {
+    if (is_gen) {
         common_params cp;
-        std::vector<std::string> cargs = { argv[0], "-m", o.pool, "-c", std::to_string(2048 + 4096 * o.ref_images.size()), "-np", "1" };
+        std::vector<std::string> cargs = { argv[0], "-m", o.pool.empty() ? args[2] : o.pool, "-c", std::to_string(2048 + 4096 * o.ref_images.size()), "-np", "1" };
         std::vector<char *> cargv;
         for (auto & a : cargs) {
             cargv.push_back(a.data());
@@ -241,21 +242,27 @@ int main(int argc, char ** argv) {
             return 1;
         }
         mtmd_helper_log_set(common_log_default_callback, nullptr);
+        llama_model_params vp = llama_model_default_params();
+        vp.vocab_only = true;
+        llama_model_ptr vocab(o.pool.empty() ? llama_model_load_from_file(args[2].c_str(), vp) : nullptr);
+        if (vocab && llama_model_has_encoder(vocab.get())) {
+            cp.n_ctx = cp.n_batch = cp.n_ubatch = 512;
+            cp.embedding    = true;
+            cp.pooling_type = LLAMA_POOLING_TYPE_NONE;
+        }
         chat = common_init_from_params(cp);
         if (!chat || !chat->context()) {
             return 1;
         }
     }
-    const bool shared = chat && o.pool == args[2]; // one model for both
+    const bool shared = chat && (o.pool.empty() || o.pool == args[2]); // one model for both
 
     llama_model   * model = shared ? chat->model()   : nullptr;
     llama_context * lctx  = shared ? chat->context() : nullptr;
     if (is_gen && !shared) {
         llama_model_params mp = llama_model_default_params();
         ggml_backend_dev_t no_devices[] = { nullptr };
-        if (chat) {
-            mp.devices = no_devices; // the pool has the card, an encoder of its own runs on the CPU
-        }
+        mp.devices = no_devices; // the pool has the card, an encoder of its own runs on the CPU
         model = llama_model_load_from_file(args[2].c_str(), mp);
         llama_context_params cp = llama_context_default_params();
         cp.n_ctx = 2048 + 4096 * o.ref_images.size(); // a picture takes one token per 32 x 32 pixels
@@ -341,7 +348,10 @@ int main(int argc, char ** argv) {
                 return 1;
             }
         }
-        const mtmd_helper_gen_image_input inp = { args[3].c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size() };
+        void (*leave)(void *) = [](void * data) { ((common_init_result_ptr *) data)->reset(); };
+        const mtmd_helper_gen_image_input inp = {
+            args[3].c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() ? leave : nullptr, &chat,
+        };
         const size_t n_result = (size_t) gp.width * gp.height * 4 * gp.n_frames;
         std::vector<unsigned char> out(n_result * gp.n_batch);
         res = mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data());

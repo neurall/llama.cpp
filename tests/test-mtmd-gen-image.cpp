@@ -103,6 +103,35 @@ static void test_frames(testing & t) {
     t.assert_true("column", pos[2] == std::vector<int32_t>({ 0, 1, 2, 0, 1, 2 }));
 }
 
+static void test_tiles(testing & t) {
+    t.assert_true("one tile",       mtmd_gen_image_tiles(8, 8, 2)   == std::vector<int>({ 0 }));
+    t.assert_true("two",            mtmd_gen_image_tiles(10, 6, 2)  == std::vector<int>({ 0, 4 }));
+    t.assert_true("the last ends",  mtmd_gen_image_tiles(11, 6, 2)  == std::vector<int>({ 0, 4, 5 }));
+    for (int n = 8; n <= 60; n++) {
+        for (int tile = 8; tile <= n; tile++) {
+            const int overlap = tile / 4;
+            std::vector<float> sum(n, 0.0f);
+            for (int start : mtmd_gen_image_tiles(n, tile, overlap)) {
+                for (int i = 0; i < tile; i++) {
+                    const float s = mtmd_gen_image_tile_share(n, tile, overlap, start, i);
+                    if (start < 0 || start + tile > n || !(s > 0.0f && s <= 1.0f)) {
+                        t.assert_true("tile inside, share in (0, 1]", false);
+                        return;
+                    }
+                    sum[start + i] += s;
+                }
+            }
+            if (*std::min_element(sum.begin(), sum.end()) <= 0.0f) {
+                t.assert_true("each cell has a tile", false);
+                return;
+            }
+        }
+    }
+    // at the middle of the border both neighbours count the same
+    t.assert_equal("left of two",  0.5f, mtmd_gen_image_tile_share(13, 8, 3, 0, 6));
+    t.assert_equal("right of two", 0.5f, mtmd_gen_image_tile_share(13, 8, 3, 5, 1));
+}
+
 static void test_patchify(testing & t) {
     // two frames of 4 x 2 cells with one channel: a token takes its square row by row
     const std::vector<float> cells  = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17 };
@@ -512,6 +541,7 @@ int main(int argc, char ** argv) {
     t.test("noise", test_philox);
     t.test("latent packing", test_pack);
     t.test("frame groups and positions", test_frames);
+    t.test("tiles", test_tiles);
     t.test("tokens of latent cells", test_patchify);
     t.test("schedules", test_schedule);
     t.test("samplers", test_sampler);

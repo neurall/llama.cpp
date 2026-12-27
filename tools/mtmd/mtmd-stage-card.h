@@ -27,8 +27,20 @@ struct mtmd_stage_card : mtmd_stage_memory {
 
     explicit mtmd_stage_card(mtmd_backends & backends) : backends(backends) {}
 
-    // without a pool the weights lie on the card from the start
-    bool pooled() const { return mtmd_pool_on(device()); }
+    // without a pool the weights lie where they were loaded
+    bool pooled() const { return !on_cpu && mtmd_pool_on(device()); }
+
+    // the pool is made for these stages, no chat model has one: their weights are laid out in it by the code that moves the layers of the text models
+    bool layered() const;
+    // lays out the pool for the stage i (prefixes: of the names of the weights of each stage) and its part "kept", the weights of the other stages behind it
+    // as far as there is room. false: no room for it in this size. whole: all its weights lie on the card
+    bool lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole);
+    // the weights are at their own places again; the memory of the pool stays
+    void lift();
+    // the same, and the memory of the pool goes back to the card
+    void close();
+
+    bool on_cpu = false; // the stage that runs has no way on the card
 
     // creates the part `name` with copies of the weights of the model whose names begin with one of the prefixes
     void add_weights(const std::string & name, const mtmd_model & model, const std::vector<std::string> & prefixes);
@@ -51,6 +63,11 @@ private:
 
     mtmd_backends & backends;
     std::vector<place> places;
+
+    bool   is_laid  = false;
+    bool   has_pool = false; // of this kind
+    size_t laid_for = 0;     // the stage
+    size_t front    = 0;
 
     ggml_backend_dev_t device() const { return ggml_backend_get_device(backends.backend); }
 };
