@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <string>
 static int unbuf = (setvbuf(stdout, nullptr, _IONBF, 0), 0);
@@ -517,6 +518,29 @@ int main() {
         assert(!spec_prefer_drops_fork(true, false, nano, 25.3e6) && !spec_prefer_drops_fork(true, false, none, 0.0));
         assert(!spec_prefer_drops_fork(false, false, d, 15.2e6) && d == 3.8e6 && !spec_prefer_drops_fork(true, true, d, 15.2e6) && d == 3.8e6);
         assert(!spec_prefer_drops_fork(false, true, d, 15.2e6) && d == 0.0);
+    }
+    {   // copies come scattered: one round in six has a proposal, each of another length, so no size of 2 rows and more ever runs three times in a row. Its time was
+        // never booked and the size was tried again at every proposal: GLM 5.3 3.5-bit, 2026-12-27: 130 of 175 copy rounds were such trials, the answer 4 to 6 % slower
+        const auto answer = [](bool scattered, int & trials) {
+            spec_window_fork w; w.scattered = scattered; w.begin();
+            std::mt19937 rng(7); std::uniform_real_distribution<double> u(0.0, 1.0);
+            int64_t now = 1000; int n_gen = 1, tok = 0; double t = 0.0; trials = 0;
+            for (int r = 0; r < 1000; ++r) {
+                w.round(now, n_gen);
+                const int prop = r % 6 == 5 ? 1 + (int) (u(rng) * 16.0) : 0;
+                w.why[0] = 0;
+                const int j = w.pick(prop);
+                trials += j > 0 && strstr(w.why, "to measure") != nullptr;
+                int acc = 0; while (acc < j && u(rng) < 0.4) { ++acc; }
+                const double dt = 43200.0 + 21000.0 * j;   // a copy never pays here: 1.4 tokens for 64 ms
+                now += (int64_t) dt; n_gen += 1 + acc; tok += 1 + acc; t += dt;
+            }
+            return t / tok / 43200.0;   // time a token against no copies
+        };
+        int n_old = 0, n_new = 0;
+        const double old = answer(false, n_old), now = answer(true, n_new);
+        fprintf(stderr, "scattered copies: in a row %.3f of the time without copies, %d trials; counted in all %.3f, %d trials\n", old, n_old, now, n_new);
+        assert(n_old > 100 && n_new < 60 && now < 1.01 && now < old);
     }
     return 0;
 }

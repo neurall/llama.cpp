@@ -965,6 +965,7 @@ struct server_slot {
 
         if (spec && spec_window_on()) {   // the proposal's full length: the window is cut once it is known (spec_win.pick)
             const int64_t now = ggml_time_us();
+            spec_win.scattered = true;
             spec_win.round(now, stats.n_gen);
             spec_win_mtp.round(now, stats.n_gen);
             {   // the text's class for the next round: inside a markdown code fence or not (spec_window_fork::cls); only the new text is scanned

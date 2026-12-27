@@ -359,6 +359,9 @@ struct spec_window_fork {
     // token without drafts; the separate draft context settled on 4-row rounds of 122-138 ms for 2.4 tokens, slower than no draft
     static constexpr int STEADY = 3;
     int     prev_t = 0, streak = 0;                     // rows of the last round that ended; rounds in a row at that size
+    // copies: a proposal comes now and then, each of another length, so a size of 2 rows or more hardly ever runs three times in a row. Every round of it but its first
+    // counts then (the first captures the graph, which the size keeps); what a change of size costs belongs to such a round's price
+    bool    scattered = false;
     // a clean sample now costs STEADY rounds of that size, so a size whose time holds still is measured again less often: each new sample that agrees with
     // what the size had (within AGREE) makes its samples age slower, up to 3x (about 90, 180, 270 rounds before it counts as not measured); one that does not
     // agree (the cold start was over, the context grew) brings the size back to the normal age
@@ -460,7 +463,7 @@ struct spec_window_fork {
             streak = cur_t == prev_t ? streak + 1 : 1;
             prev_t = cur_t;
             seen[cur_t]++;
-            if (streak >= STEADY && !stall) {
+            if ((streak >= STEADY || (scattered && cur_t > 1 && seen[cur_t] > 1)) && !stall) {
                 // a size measured again starts from this sample: what is left of the old ones (a quarter of a round's weight at most) was taken in another stretch
                 // of the answer, often its cold start (decode-start refill, drive reads), and it kept the 1-row round slow for hundreds of rounds
                 if (!measured(cur_t)) {
