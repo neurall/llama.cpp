@@ -83,6 +83,7 @@ void llama_loader_noaccess_add_fork(const void * p, size_t n);   // llama-model-
 #include <unordered_set>
 #include <vector>
 #include <new>
+#include "llama-layerlist-fork.h"
 #include "llama-poolalloc-fork.h"
 #include "llama-poolguard-fork.h"   // the pool guard: the block that holds a write's bytes (guard_dma, guard_owners)
 #include "llama-room-fork.h"   // CUDA's room before a lend's scratch plan (room_lo_before_plan)
@@ -14828,7 +14829,7 @@ void llama_moe_cache_rp_take_room_fork(size_t released, size_t dec_buf) {
 }
 
 // ---- The weights a model without experts keeps in RAM (llama-denseram-fork.h): one-slice tensors of the RAM pool, held for the model's life ----
-static const llama_model * g_dense_ram_model = nullptr;
+static const void * g_dense_ram_owner = nullptr;   // the network whose weights they are
 static void * dense_ram_alloc(size_t bytes, void * ud) {
     ggml_pheap_lent_fork(true);
     ggml_backend_buffer_t b = ggml_backend_buft_alloc_buffer((ggml_backend_buffer_type_t) ud, bytes);
@@ -14885,31 +14886,42 @@ static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
 }
 void llama_dense_ram_free_fork(const llama_model * model);   // declared where it is called (llama-model.cpp), no header edit
 void llama_dense_ram_free_fork(const llama_model * model) {
-    if (!model || g_dense_ram_model != model) { return; }
-    g_dense_ram_model = nullptr;
+    if (!model || g_dense_ram_owner != model) { return; }
+    g_dense_ram_owner = nullptr;
     ggml_rampool_close_fork();
     for (ggml_backend_buffer_t b : g_dense_ram_bufs) { ggml_backend_buffer_free(b); }
     g_dense_ram_bufs.clear();
 }
-void llama_dense_ram_fill_fork(const llama_model & model);
-void llama_dense_ram_fill_fork(const llama_model & model) {
-    if (model.hparams.n_expert != 0) { return; }
+// a text model as a list of its layers: one walk over its tensor table
+static llama_layer_list_fork layer_list_of(const llama_model & model) {
+    llama_layer_list_fork ll;
+    ll.owner = &model;
+    for (const auto & md : model.devices) { ll.devs.push_back(md.dev); }
+    for (int il = 0; il < (int) model.hparams.n_layer_all; ++il) { ll.layer_dev.push_back(model.dev_layer(il)); }
+    ll.n_layer = (int) model.hparams.n_layer();
+    for (const auto & kv : model.tensors_by_name) {
+        int fd = -1; size_t off = 0;
+        if (!kv.second || !file_location(model, kv.second, &fd, &off)) { fd = -1; }   // the model's own handles (exps_fds), closed when it goes
+        ll.add(kv.second, llama_layer_of_name_fork(kv.first, "blk."), fd, off);
+    }
+    return ll;
+}
+static void dense_ram_fill(const llama_layer_list_fork & ll) {
     std::vector<ggml_tensor *> ts;
     size_t bytes = 0;
-    for (const auto & kv : model.tensors_by_name) {
-        ggml_tensor * t = kv.second;
-        int fd = -1; size_t off = 0;
-        if (!t || !t->data || t->view_src || !llama_loader_noaccess_fork(t->data)) { continue; }
-        if (!file_location(model, t, &fd, &off) || fd < 0) { throw std::runtime_error(std::string("dense weights in the RAM pool: no place in the file for ") + kv.first); }
-        ggml_rampool_add_fork(t, fd, off, 1, ggml_nbytes(t), 0, (int32_t) t->type);
+    for (const auto & e : ll.tensors) {
+        ggml_tensor * t = e.t;
+        if (!t->data || t->view_src || !llama_loader_noaccess_fork(t->data)) { continue; }
+        if (e.fd < 0) { throw std::runtime_error(std::string("dense weights in the RAM pool: no place in the file for ") + t->name); }
+        ggml_rampool_add_fork(t, e.fd, e.off, 1, ggml_nbytes(t), 0, (int32_t) t->type);
         ts.push_back(t); bytes += ggml_nbytes(t);
     }
     if (ts.empty()) { return; }
     const int64_t t0 = ggml_time_us();
     ggml_backend_buffer_type_t host = nullptr;
-    for (const auto & md : model.devices) { if (!host && ggml_backend_dev_is_gpu(md.dev)) { host = ggml_backend_dev_host_buffer_type(md.dev); } }
+    for (ggml_backend_dev_t dev : ll.devs) { if (!host && ggml_backend_dev_is_gpu(dev)) { host = ggml_backend_dev_host_buffer_type(dev); } }
     if (!host) { host = ggml_backend_cpu_buffer_type(); }   // a GPU that shares the RAM: plain RAM, no pin
-    g_dense_ram_model = &model;
+    g_dense_ram_owner = ll.owner;
     // the loader checked that the whole model fits in RAM: every weight gets a block, none is ever evicted (the pool's extra block a chunk is why twice the bytes are allowed)
     if (!ggml_rampool_open_fork(2 * bytes, dense_ram_alloc, [](const void *, int64_t, void *) { return 0.0; }, host, 8)) {
         throw std::runtime_error("dense weights in the RAM pool: no memory for the pool");
@@ -14923,6 +14935,8 @@ void llama_dense_ram_fill_fork(const llama_model & model) {
     }
     LLAMA_LOG_WARN("dense-pool: %zu weights (%.2f GiB) in the RAM pool, read from the file in %.0f ms, no mapping\n", ts.size(), bytes / 1073741824.0, (ggml_time_us() - t0) / 1e3);
 }
+void llama_dense_ram_fill_fork(const llama_model & model);
+void llama_dense_ram_fill_fork(const llama_model & model) { if (model.hparams.n_expert == 0) { dense_ram_fill(layer_list_of(model)); } }
 
 // ---- Layers of a model without experts that come and go in the pool (user 2026-12-23) ----
 // A movable layer runs on the card (its KV too) and its weights have a pinned copy in RAM all the time. In the pool: its tensors point at the pool's copy. Out: they
@@ -14953,31 +14967,30 @@ bool llama_moe_cache_dense_is_movable_fork(const ggml_tensor * t) {
     return false;
 }
 
-static void dense_cards_find(const llama_model & model) {
+static void dense_cards_find(const llama_layer_list_fork & ll) {
     g_dense_cards.clear();
-    for (const auto & md : model.devices) {
+    for (ggml_backend_dev_t dev : ll.devs) {
         dense_card dc;
-        dc.dev = md.dev;
-        const size_t al = ggml_backend_buft_get_alignment(ggml_backend_dev_buffer_type(md.dev));
-        for (int il = (int) model.hparams.n_layer_all - 1; il >= 0; --il) {
-            if (model.dev_layer(il) != md.dev) { continue; }
-            const std::string pre = "blk." + std::to_string(il) + ".";
+        dc.dev = dev;
+        const size_t al = ggml_backend_buft_get_alignment(ggml_backend_dev_buffer_type(dev));
+        for (int il = (int) ll.layer_dev.size() - 1; il >= 0; --il) {
+            if (ll.layer_dev[(size_t) il] != dev) { continue; }
             dense_layer l;
-            for (const auto & kv : model.tensors_by_name) {
-                ggml_tensor * t = kv.second;
-                if (!t || !t->buffer || t->view_src || t->extra || kv.first.compare(0, pre.size(), pre) != 0 || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
+            for (const auto & e : ll.tensors) {
+                ggml_tensor * t = e.t;
+                if (e.il != il || !t->buffer || t->view_src || t->extra || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
                 l.parts.push_back({ t, t->data, t->buffer, l.bytes });
-                l.bytes += (ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(md.dev), t) + al - 1) / al * al;
+                l.bytes += (ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(dev), t) + al - 1) / al * al;
             }
             if (!l.parts.empty()) { dc.bytes.push_back(l.bytes); dc.l.push_back(std::move(l)); }
         }
         if (dc.l.empty()) { continue; }
         if (g_dense_cards.empty()) {   // the scheduler sends the CPU's layers to the first card
             std::set<int> il_cpu;
-            for (const auto & kv : model.tensors_by_name) {
-                int il = -1;
-                if (!kv.second || sscanf(kv.first.c_str(), "blk.%d.", &il) != 1 || il < 0 || il >= (int) model.hparams.n_layer_all || ggml_backend_dev_is_gpu(model.dev_layer(il))) { continue; }
-                il_cpu.insert(il); dc.cpu_b += ggml_nbytes(kv.second);
+            for (const auto & e : ll.tensors) {
+                ggml_backend_dev_t on = ll.dev_of(e);
+                if (!on || ggml_backend_dev_is_gpu(on)) { continue; }
+                il_cpu.insert(e.il); dc.cpu_b += ggml_nbytes(e.t);
             }
             dc.n_cpu = (int32_t) il_cpu.size();
         }
@@ -15612,11 +15625,11 @@ void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
     if (g_open) { ggml_backend_pool_calls_fork(open_pool_take, open_pool_give, open_pool_left); }
 }
 
-static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
+static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
-    const std::string section = profile_path(model);
-    for (const auto & md : model.devices) {
-        ggml_backend_dev_t dev = md.dev;
+    const std::string & section = ll.section;
+    for (size_t i_dev = 0; i_dev < ll.devs.size(); ++i_dev) {
+        ggml_backend_dev_t dev = ll.devs[i_dev];
         if (!ggml_backend_dev_is_gpu(dev)) { continue; }
         size_t free = 0, total = 0;
         ggml_backend_dev_memory(dev, &free, &total);
@@ -15637,15 +15650,12 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
             for (const auto & r : g_kvt) { if (r.dev == dev) { kv_fit_b += poolx_kv_fit_bytes(r.bytes, r.row, cells, g_dense_pass_fork); } }
         }
         bool whole = false;
-        for (const auto & kv : model.tensors_by_name) {   // a layer of this card that waits in RAM comes and goes
-            int il = -1;
+        for (const auto & e : ll.tensors) {   // a layer of this card that waits in RAM comes and goes
             if (whole) { break; }
-            whole = kv.second && kv.second->buffer && sscanf(kv.first.c_str(), "blk.%d.", &il) == 1 && il >= 0 && il < (int) model.hparams.n_layer_all && model.dev_layer(il) == dev &&
-                    ggml_backend_buffer_is_host(kv.second->buffer);
+            whole = e.t->buffer && ll.dev_of(e) == dev && ggml_backend_buffer_is_host(e.t->buffer);
         }
         const auto gb = g_dense_graph_b_fork.find(dev);
-        size_t llama_dsplit_copy_bytes_fork(const llama_model & model, ggml_backend_dev_t dev);   // llama-dsplit-fork.cpp
-        const size_t copies = llama_dsplit_copy_bytes_fork(model, dev);
+        const size_t copies = i_dev < ll.beside.size() ? ll.beside[i_dev] : 0;
         const size_t want = dense_pool_cap(room, whole, kv_b, gb == g_dense_graph_b_fork.end() ? 0 : gb->second, cells, g_dense_pass_fork, g_dense_draft_b_fork[dev] + copies);
         {
             LLAMA_LOG_WARN("dense-pool: %s: the pool takes %.0f of %.0f MiB free: the KV of all %zu tokens in q8_0 is %.0f MiB, the largest pass (%zu tokens) %.0f MiB, a draft %.0f MiB, the two-card split's weight copies %.0f MiB; %s\n",
@@ -15672,12 +15682,11 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
         size_t t_res = 0, t_used = 0;
         if (dense_entries_on()) {
             ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
-            for (int il = (int) model.hparams.n_layer_all - 1; il >= 0; --il) {
-                if (model.dev_layer(il) != dev) { continue; }
-                const std::string pre = "blk." + std::to_string(il) + ".";
-                for (const auto & kv : model.tensors_by_name) {
-                    ggml_tensor * t = kv.second;
-                    if (!t || !t->buffer || t->view_src || t->extra || kv.first.compare(0, pre.size(), pre) != 0 || !ggml_backend_buffer_is_host(t->buffer) || !ggml_rampool_table_fork(t)) { continue; }   // a RAM pool element
+            for (int il = (int) ll.layer_dev.size() - 1; il >= 0; --il) {
+                if (ll.layer_dev[(size_t) il] != dev) { continue; }
+                for (const auto & e : ll.tensors) {
+                    ggml_tensor * t = e.t;
+                    if (e.il != il || !t->buffer || t->view_src || t->extra || !ggml_backend_buffer_is_host(t->buffer) || !ggml_rampool_table_fork(t)) { continue; }   // a RAM pool element
                     tw.push_back({ t, il });
                     tw_b.push_back(ggml_backend_buft_get_alloc_size(buft, t));
                 }
@@ -15750,13 +15759,13 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
     mc->ssd_lb.reset(new std::atomic<uint64_t>[1]());
     g_cache = mc;
     mc->dense_pool = true;
-    for (const auto & kv : model.tensors_by_name) {   // what a prompt pass sends whatever the entries do (llama_moe_cache_dense_pass_pick_fork)
-        const ggml_tensor * t = kv.second;
-        if (t && t->buffer && !t->view_src && kv.first.compare(0, 4, "blk.") == 0 && ggml_backend_buffer_is_host(t->buffer) && !mc->tensor_w.count(t)) { mc->dense_ram_b += ggml_nbytes(t); }
+    for (const auto & e : ll.tensors) {   // what a prompt pass sends whatever the entries do (llama_moe_cache_dense_pass_pick_fork)
+        const ggml_tensor * t = e.t;
+        if (t->buffer && !t->view_src && e.il >= 0 && ggml_backend_buffer_is_host(t->buffer) && !mc->tensor_w.count(t)) { mc->dense_ram_b += ggml_nbytes(t); }
     }
     g_dense_cpu_layers = false;
-    for (int il = 0; il < (int) model.hparams.n_layer_all && !g_dense_cpu_layers; ++il) { g_dense_cpu_layers = !ggml_backend_dev_is_gpu(model.dev_layer(il)); }
-    if (mc->tensors.empty()) { dense_cards_find(model); } else { tensors_sync(mc); }   // entries: each tensor with a block points at it from here on; the old layer moving has nothing to move
+    for (ggml_backend_dev_t on : ll.layer_dev) { g_dense_cpu_layers = g_dense_cpu_layers || !ggml_backend_dev_is_gpu(on); }
+    if (mc->tensors.empty()) { dense_cards_find(ll); } else { tensors_sync(mc); }   // entries: each tensor with a block points at it from here on; the old layer moving has nothing to move
     if (g_moe_pool_ready_fork) { g_moe_pool_ready_fork(); }   // a draft takes its area
     g_init_done = true;
     llama_moe_decision_fork("stage", "pool without experts ready", "");
@@ -15770,7 +15779,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_model & model) {
 // shortcut: one card, and only the size classes with the layer ring (the grid's claims move the bytes); upgrade when a two-card expert model's answers need it
 // shortcut: a tensor keeps its own pinned host buffer while it is on the card (w_ram_fixed: leaving copies nothing); on a model that does not fit RAM that place
 // must go back to the RAM pool while the weight is on the card (user 2026-12-25), upgrade before the Kimi work
-static void expert_tensors_start(moe_cache * mc, const llama_model & model) {
+static void expert_tensors_start(moe_cache * mc, const llama_layer_list_fork & ll) {
     const char * opt = moe_opt("expert-dense-layers");
     const int K = opt ? atoi(opt) : 0;
     if (K <= 0) { return; }
@@ -15785,15 +15794,13 @@ static void expert_tensors_start(moe_cache * mc, const llama_model & model) {
     std::vector<size_t> tw_b;
     std::vector<dense_tens> all;
     std::vector<poolx_dense_cand> cand;
-    for (int il = 0; il < (int) model.hparams.n_layer(); ++il) {   // not the MTP layer: the draft's
-        const std::string pre = "blk." + std::to_string(il) + ".";
-        for (const auto & kv : model.tensors_by_name) {
-            ggml_tensor * t = kv.second;
-            if (!t || !t->buffer || !t->data || t->view_src || t->extra || kv.first.compare(0, pre.size(), pre) != 0 || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
-            if (kv.first.find("_exps") != std::string::npos || mc->by_src.count(t)) { continue; }   // an expert tensor is the cache's own
-            int fd = -1; size_t off = 0;
+    for (int il = 0; il < ll.n_layer; ++il) {   // not the MTP layer: the draft's
+        for (const auto & e : ll.tensors) {
+            ggml_tensor * t = e.t;
+            if (e.il != il || !t->buffer || !t->data || t->view_src || t->extra || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
+            if (strstr(t->name, "_exps") || mc->by_src.count(t)) { continue; }   // an expert tensor is the cache's own
             const bool file = llama_loader_noaccess_fork(t->data);   // it lies only in its file: tier_up reads it from there
-            if (file && (t->ne[2] > 1 || !file_location(model, t, &fd, &off) || fd < 0)) { continue; }
+            if (file && (t->ne[2] > 1 || e.fd < 0)) { continue; }
             all.push_back({ t, il });
             cand.push_back({ il, ggml_backend_buft_get_alloc_size(buft, t), file });
         }
@@ -15941,7 +15948,13 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
         if (n_split > 0) {
             LLAMA_LOG_WARN("moe-cache: %zu layers keep gate and up experts in one tensor: split into two halves the cache can hold (their rows moved in RAM)\n", n_split);
         }
-        if (groups.empty() && model.hparams.n_expert == 0 && dense_pool_start(mc, model)) { return; }
+        if (groups.empty() && model.hparams.n_expert == 0) {
+            size_t llama_dsplit_copy_bytes_fork(const llama_model & model, ggml_backend_dev_t dev);   // llama-dsplit-fork.cpp
+            llama_layer_list_fork ll = layer_list_of(model);
+            ll.section = profile_path(model);
+            for (ggml_backend_dev_t dev : ll.devs) { ll.beside.push_back(llama_dsplit_copy_bytes_fork(model, dev)); }
+            if (dense_pool_start(mc, ll)) { return; }
+        }
         if (groups.empty()) {
             const std::string off = llama_cache_off_line_fork(n_skip);
             if (!off.empty()) {
@@ -17012,7 +17025,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     ls.pub.il, ls.pub.src[0]->name, ls.pub.src[0]->nb[2]);
         }
 
-        expert_tensors_start(mc, model);   // before the upload workers exist: the pool's classes are complete from here on
+        expert_tensors_start(mc, layer_list_of(model));   // before the upload workers exist: the pool's classes are complete from here on
         // fork: LLAMA_ASYNC_LOAD: the rest of the init needs no weight bytes on the default path, so it and the graph reserves after it run under the reads. What does read them waits
         // itself: the upload workers (below), resource_probe when it measures, the predictor's routers; the rampool setup fills from them
         if (const char * rv = moe_opt("rampool"); rv && atoi(rv) != 0) { llama_model_wait_loaded_fork(&model); }
@@ -26897,7 +26910,7 @@ void llama_moe_cache_free_fork() {
         return;
     }
     g_dense_cpu_layers = false;   // it describes the model of this pool
-    if (g_dense_ram_model) {   // the pool goes: every weight tensor a card holds moves into the RAM pool again (a blocking copy), the next context finds host weights
+    if (g_dense_ram_owner) {   // the pool goes: every weight tensor a card holds moves into the RAM pool again (a blocking copy), the next context finds host weights
         for (size_t i = 0; i < mc->tensors.size(); ++i) {
             layer_state & ls = mc->tensors[i];
             const int32_t b = ls.expert_slot[0];

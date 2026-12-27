@@ -185,6 +185,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     # these tests are disabled on Windows because they use internal functions not exported with LLAMA_API (when building with shared libraries)
     # the fork's expert pool rules (header-only, no GPU, no model): src/llama-poolalloc-fork.h, src/llama-kvzone-fork.h
     llama_build_and_test(test-pool-fork.cpp)
+    llama_build_and_test(test-layerlist-fork.cpp)   # the layers of a network as a list: src/llama-layerlist-fork.h
     llama_build_and_test(test-spec-types-fork.cpp)   # draft auto-pick: an mmproj beside the model has no block_count (common/speculative.cpp)
     llama_build_and_test(test-kfile-neutral-fork.cpp)   # kernel names: a Windows host library matches the Linux kernel files (ggml-cuda/kfile-neutral-fork.h)
     llama_build_and_test(test-kfile-archive-fork.cpp ../ggml/src/ggml-cuda/kfile-archive-fork.cpp)   # a release's solid kernel archives, unpacked at a card's first start
