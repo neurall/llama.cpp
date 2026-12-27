@@ -2297,8 +2297,12 @@ void llama_dsplit_bench_fork(const llama_model & model) {
     if (dl && atoi(dl) != 0) { drafts.insert(&model); }
     if (drafts.count(&model)) { return; }
     { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("weights read, before the split planner's probes"); }
-    dsplit_mm_bench(model, devs);
-    dsplit_xcopy_probe(devs);
+    // --moe start-probes=0: a text encoder reads one short prompt on one card, no plan is made for it (0.85 s of a 23 s picture, 2026-12-27)
+    const char * sp = llama_moe_get_opt("start-probes");
+    if (!sp || atoi(sp) != 0) {
+        dsplit_mm_bench(model, devs);
+        dsplit_xcopy_probe(devs);
+    }
     { void llama_mem_ledger_fork(const char *); llama_mem_ledger_fork("after the split planner's probes"); }
     dsplit_link_model(model, 0);   // the weight bytes a token reads, for llama_dsplit_compute_calc_us_fork before the first split plan
     // the state file's section and hardware key now, under the reads: the moe-cache's posteriors (pp.rls.*) are read through them. Set only by the first

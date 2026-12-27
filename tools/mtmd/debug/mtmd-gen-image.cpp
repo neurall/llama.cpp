@@ -258,12 +258,18 @@ int main(int argc, char ** argv) {
             return 1;
         }
         mtmd_helper_log_set(common_log_default_callback, nullptr);
+        size_t room = 0;
         if (o.pool.empty()) {
+            if (!llama_moe_get_opt("start-probes")) {
+                llama_moe_set_opt("start-probes", "0");
+            }
             // the encoder reads one prompt: one card is enough, and the timing of both cards for its own split took 11 s of a 36 s picture (2026-12-27).
             // The network's split finds the other card and opens its pool itself
             for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
                 if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
                     cp.devices = { ggml_backend_dev_get(i), nullptr };
+                    size_t total = 0;
+                    ggml_backend_dev_memory(ggml_backend_dev_get(i), &room, &total);
                     break;
                 }
             }
@@ -277,7 +283,7 @@ int main(int argc, char ** argv) {
             cp.embedding    = true;
             cp.pooling_type = LLAMA_POOLING_TYPE_NONE;
         }
-        if (vocab && cp.n_gpu_layers != 0) {
+        if (vocab && cp.n_gpu_layers != 0 && room < llama_model_size(vocab.get())) {
             // a card too small for one layer of the encoder beside its graph: the fit says so before anything is loaded
             common_params fit = cp;
             auto mparams = common_model_params_to_llama(fit);
