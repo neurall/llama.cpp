@@ -903,9 +903,10 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
     //   MoE          build_moe_ffn runs in range mode (moe_ranges): every card's chain reads all ranges, every range gets the sum of all cards' partial results.
     // Exact (the same operations on the same tokens; only the summation order of the partial results changes). Off for several sequences in one pass, for
     // a pass short enough to be rolled back (n_rs_seq > 0: its tokens stay pending) and for passes shorter than --moe dense-split-min tokens (default 512); every range has at least 4 x d_conv tokens.
+    // An MTP draft reads its rows (h_nextn) behind the output norm, from the ranges joined there: it does not keep a pass whole.
     struct drange { ggml_backend_t b; ggml_backend_dev_t dev; int64_t t0, t1; };
     std::vector<drange> R;
-    if (!lm_win && !cparams.embeddings_nextn && n_seqs == 1 && (cparams.n_rs_seq == 0 || (cparams.rs_replay && (int64_t) ubatch.n_seq_tokens > (int64_t) cparams.n_rs_seq + 1)) && ds_plan(4 * d_conv)) {   // a layer-major group runs its layers whole
+    if (!lm_win && n_seqs == 1 && (cparams.n_rs_seq == 0 || (cparams.rs_replay && (int64_t) ubatch.n_seq_tokens > (int64_t) cparams.n_rs_seq + 1)) && ds_plan(4 * d_conv)) {   // a layer-major group runs its layers whole
         for (const auto & r : ds_r) { R.push_back({ r.b, r.dev, r.t0, r.t1 }); }
     }
     // Everything created for a range is pinned to the range's card: pin() walks the tensors of ctx0 created since the last mark. Views take the card of their
