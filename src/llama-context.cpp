@@ -7134,7 +7134,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     if (!fork_resident && g_decode_depth <= 1) { llama_dsplit_note_pass_fork(g_decode_pass && ubatch.n_tokens > 1 && ubatch.pos ? (int64_t) ubatch.pos[0] : -1); }   // a decode call of a few tokens (a draft window's verify) is no pass of the split
     // fork: --moe dense-split: the configuration of this pass (one card or split over the cards), chosen before the graph is built; a changed choice rebuilds
     { void llama_moe_cache_lend_ahead_fork(bool); llama_moe_cache_lend_ahead_fork(cparams.pipeline_parallel && !cparams.ctx_other); }   // llama-moecache-fork.cpp (no header edit)
-    { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras ? loras->size() : 0); }   // qwen4exp runs the replay layout in ranges   // the split is weighed only for a context that can take ranges
+    { void llama_dsplit_ctx_set_fork(uint32_t, size_t); llama_dsplit_ctx_set_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_NEMOCHONK || model.arch == LLM_ARCH_GLM5_NEXT || model.arch == LLM_ARCH_KIMI_K31, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41 || model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP), loras ? loras->size() : 0); }   // qwen4exp runs the replay layout in ranges   // the split is weighed only for a context that can take ranges
     const bool ds_changed = [&] { st_piece sp(3); return !fork_resident && (g_decode_depth <= 1 && llama_dsplit_decide_fork(model, ubatch.n_tokens)); }();   // the per-pass split decision (and its log line) is part of what the exit skips
     // fork: the share controller of the expert split (llama-graph.cpp) moves the cards' expert counts from the measurement of an earlier pass; a changed count
     // needs a new graph
@@ -9197,8 +9197,12 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // Kimi K3.1 (kimi-k31.cpp): the state rows are the stream and the FFN input, the residual checkpoints carried rows. Opt-in until its output is checked:
     // only with --moe layer-major=N given (not the default -2, not auto). Refused: a shared-indexer layer (it reads the selection of a layer before it,
     // not carried), and rollback snapshots (n_rs_seq: the recurrent memory cannot replay a chunk, the call would abort)
+    // rollback states of the replay layout (rs_replay: one state plane, each view keeps what it replays) follow a pass view back; snapshots per token do not. A live
+    // draft that reads the layers' rows keeps the passes. Copying alone gave every Kimi K3.1 prompt the passes (2026-12-27: 27 i/s at 12k)
+    const bool lm_rs_ok = cparams.n_rs_seq == 0 || (cparams.rs_replay && !cparams.embeddings_nextn && !cparams.embeddings_layer_inp_dev &&
+        std::none_of(cparams.embeddings_layer_inp.begin(), cparams.embeddings_layer_inp.end(), [](bool b) { return b; }));
     const bool lm_k31_ok = [&] {
-        if (model.arch != LLM_ARCH_KIMI_K31 || lm_size == 0 || cparams.n_rs_seq != 0) { return false; }
+        if (model.arch != LLM_ARCH_KIMI_K31 || lm_size == 0 || !lm_rs_ok) { return false; }
         for (uint32_t il = 0; il < model.hparams.n_layer(); ++il) { if (!model.hparams.is_recr(il) && !model.hparams.is_indexer_full(il)) { return false; } }
         return true;
     }();
@@ -9242,7 +9246,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     bool lm_said = false;   // this call's DECISION layer_major line went out (one a prompt call, user 2026-12-04: "all planner decisions logged with unique keywords")
     // a memory that cannot replay a pass view (iSWA so far) keeps the passes, never the abort below. Rollback snapshots (n_rs_seq, a speculative draft on a
     // recurrent model) make the recurrent part refuse to replay: Qwen4 + its MTP draft aborted at the second request's first layer group
-    const bool lm_replay = memory && memory->can_replay_fork() && cparams.n_rs_seq == 0;
+    const bool lm_replay = memory && memory->can_replay_fork() && lm_rs_ok;
     if (lm_size != 0 && !lm_replay && lm_any && n_tokens_all > (int64_t) n_ubatch_call) {
         static int said_nr = 0;
         lm_said = true; if (said_nr++ < 4) { LLAMA_LOG_WARN("DECISION layer_major: rule=memory tokens=%lld mode=passes (this memory cannot replay a pass view)\n", (long long) n_tokens_all); }

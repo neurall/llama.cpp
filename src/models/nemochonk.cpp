@@ -398,7 +398,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
                     g     = ggml_reshape_4d(ctx0, g,     1, h, nr*n_hh, 1);
                     beta  = ggml_reshape_4d(ctx0, beta,  1, h, nr*n_hh, 1);
                     // the first range replays the kept tokens first, as the one-card op does (keep off: all tokens commit)
-                    const bool rep = ds_rep && r == 0;
+                    const bool rep = ds_rep && r == 0 && !inp_rs->rs_plain;   // nothing pending: the fast kernel
                     auto * res_g = ggml_gated_delta_net_ext(ctx0, q, k, value, g, beta, state, rep ? pk : nullptr, rep ? pv : nullptr, rep ? pgb : nullptr,
                             rep ? inp_rs->rep_n : nullptr, false);
                     const size_t rb = ggml_row_size(res_g->type, d);

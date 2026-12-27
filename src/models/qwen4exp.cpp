@@ -1103,7 +1103,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     }
                     // the conv window chain (ds_conv_chain), with the last range's write to the memory issued at the end of the layer: issued here it pulls
                     // the last range's projections into the graph in front of the earlier ranges' experts
-                    std::vector<ggml_tensor *> conv_in(NR);
+                    std::vector<ggml_tensor *> conv_in(NR), convs(NR);
                     {
                         ggml_tensor * rows = hist_rows(conv_all);
                         ds_skip();
@@ -1172,7 +1172,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                             kc = ggml_repeat_4d(ctx0, kc, head_k_dim, num_v_heads, nr, 1);
                         }
                         std::pair<ggml_tensor *, ggml_tensor *> os;
-                        if (!(ds_rep && r == 0)) {
+                        if (!(ds_rep && r == 0 && !inp_rs->rs_plain)) {   // nothing pending: the fast kernel
                             os = build_delta_net(qc, kc, vc, gate[r], beta[r], state);
                         } else {   // the first range replays the kept tokens first, as the one-card op does (keep off: all tokens commit)
                             ggml_tensor * res = ggml_gated_delta_net_ext(ctx0, qc, kc, vc, gate[r], beta[r], state, pk, pv, pgb, inp_rs->rep_n, false);

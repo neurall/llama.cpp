@@ -582,6 +582,7 @@ static void test_ctx_can_range() {
     report("replay rollback, recurrent parts joined (Qwen4 / Qwen3.5 MoE with MTP): yes", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, true, true, false), 0, false) == nullptr);
     report("replay rollback, a builder that does not join them: no", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, true, false, false), 0, false) != nullptr);
     report("snapshot rollback, state only in the joined attention (DeepSeek-V4.1 with DSpark): yes", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, false, false, true), 0, false) == nullptr);
+    report("snapshot rollback, state only in the joined attention and output convs (Inkling 2 with copying, 2026-12-27): yes", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(16, false, false, true), 0, false) == nullptr);
     report("snapshot rollback, any other builder: no", llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(8, false, true, false), 0, false) != nullptr);
     report("the attention in parts on several cards: no", llama_dsplit_ctx_refusal_fork(0, 0, true) != nullptr);
     std::string dsp, gr;

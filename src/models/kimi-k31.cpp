@@ -466,9 +466,9 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
     // the KDA layers (projections, conv and scan per range; the conv window and the recurrent state go from range to range, the last range writes both to the
     // memory, so the scan is sequential over the ranges), the dense-lead FFN, router, latent down / up, routed norm and shared expert. The DSA layers (indexer
     // and MLA) run for all tokens on the layer's card (first version, as GLM's dense-split-attn=0). The routed experts in range mode (build_moe_ffn with
-    // moe_ranges). The residual checkpoints are banked per range. Not inside a layer-major window and not with replay rows (rs_replay).
+    // moe_ranges). The residual checkpoints are banked per range. Not inside a layer-major window and not in a pass short enough to be rolled back (n_rs_seq).
     bool ds_done = false;
-    if (!lm_win && n_seqs == 1 && !cparams.rs_replay && ds_plan(4 * d_conv)) {
+    if (!lm_win && n_seqs == 1 && (cparams.n_rs_seq == 0 || (cparams.rs_replay && (int64_t) ubatch.n_seq_tokens > (int64_t) cparams.n_rs_seq + 1)) && ds_plan(4 * d_conv)) {
         ds_done = true;
         const size_t NR = ds_r.size();
         const size_t xr = llama_ds_xr_fork(ds_r);
@@ -510,9 +510,22 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
                 ggml_tensor * conv_state_all = build_rs(inp_rs, conv_states_all, conv_states_all->ne[0], n_seqs);
                 ggml_tensor * state = build_rs(inp_rs, ssm_states_all, hparams.n_embd_s(), n_seqs);
                 state = ggml_reshape_4d(ctx0, state, head_dim, head_dim, n_head_kda, n_seqs);
+                // replay layout: the pending inputs the rollback kept, for the first range (as qwen35moe.cpp); nothing pending: not read, the fast kernel
+                const bool rep0 = cparams.rs_replay && !inp_rs->rs_plain;
+                ggml_tensor * pk = nullptr, * pv = nullptr, * pgb = nullptr;
+                if (rep0) {
+                    const int64_t n_pend = (int64_t) cparams.n_rs_seq + 1;
+                    const auto pend = [&](ggml_tensor * rows, int64_t a, int64_t n) {
+                        return ggml_reshape_4d(ctx0, build_rs(inp_rs, rows, rows->ne[0], n_seqs, nullptr, true), a, n_head_kda, n, n_seqs);
+                    };
+                    pk  = pend(mctx_cur->get_spk_l(il),  head_dim, n_pend);
+                    pv  = pend(mctx_cur->get_spv_l(il),  head_dim, n_pend);
+                    pgb = pend(mctx_cur->get_spgb_l(il), head_dim, 2 * n_pend);
+                }
                 ds_skip();   // the memory reads run where the memory is
                 const int64_t conv_state_size = (d_conv - 1) * d_inner;
                 const int64_t n_embd_r_total  = 3 * conv_state_size;
+                const int64_t n_hist          = d_conv - 1 + (int64_t) cparams.n_rs_seq + 1;   // columns of a history in the replay layout
                 const size_t  es_s = ggml_element_size(conv_state_all);
                 const size_t  es_m = ggml_element_size(conv_states_all);
                 const float   eps_norm = hparams.f_norm_rms_eps;
@@ -526,14 +539,20 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
                     for (int q = 0; q < 3; ++q) {
                         ggml_tensor * W  = q == 0 ? Lr.wq : q == 1 ? Lr.wk : Lr.wv;
                         ggml_tensor * Cw = q == 0 ? Lr.ssm_q_conv : q == 1 ? Lr.ssm_k_conv : Lr.ssm_v_conv;
-                        ggml_tensor * prev = tail[q] ? tail[q] : ggml_view_3d(ctx0, conv_state_all, d_conv - 1, d_inner, n_seqs,
+                        ggml_tensor * prev = tail[q] ? tail[q] : cparams.rs_replay ?   // replay layout: [channels, window | pending] per projection, the window behind the kept pending tokens
+                                ggml_cont(ctx0, ggml_transpose(ctx0, ggml_get_rows(ctx0, ggml_view_3d(ctx0, conv_state_all, d_inner, n_hist, n_seqs,
+                                    d_inner * es_s, conv_state_all->nb[1], q * n_hist * d_inner * es_s), inp_rs->rep_cols_r))) :
+                                ggml_view_3d(ctx0, conv_state_all, d_conv - 1, d_inner, n_seqs,
                                 (d_conv - 1) * es_s, n_embd_r_total * es_s, q * conv_state_size * es_s);
                         ggml_tensor * x3 = ggml_reshape_3d(ctx0, ggml_mul_mat(ctx0, W, cr[r]), d_inner, n, n_seqs);
                         ggml_tensor * cx = ggml_concat(ctx0, prev, ggml_transpose(ctx0, x3), 0);
                         // the last d_conv-1 tokens: the next range's conv window, or (last range) the conv state written to the memory
                         ggml_tensor * win = llama_ds_conv_tail_fork(ctx0, x3, cx, d_conv - 1);
                         if (last) {
-                            conv_store[q] = ggml_cpy(ctx0, win, ggml_view_3d(ctx0, conv_states_all, d_conv - 1, d_inner, n_seqs,
+                            conv_store[q] = cparams.rs_replay ?
+                                ggml_cpy(ctx0, ggml_transpose(ctx0, win), ggml_view_3d(ctx0, conv_states_all, d_inner, d_conv - 1, n_seqs,
+                                    d_inner * es_m, conv_states_all->nb[1], kv_head * conv_states_all->nb[1] + q * n_hist * d_inner * es_m)) :
+                                ggml_cpy(ctx0, win, ggml_view_3d(ctx0, conv_states_all, d_conv - 1, d_inner, n_seqs,
                                     (d_conv - 1) * es_m, n_embd_r_total * es_m, (kv_head * n_embd_r_total + q * conv_state_size) * es_m));
                             if (!llama_ds_conv_apart_fork()) { ggml_build_forward_expand(gf, conv_store[q]); conv_store[q] = nullptr; }
                         } else {
@@ -555,7 +574,15 @@ llama_model_kimi_k31::graph::graph(const llm_graph_params & params) :
                     ggml_tensor * beta = ggml_sigmoid(ctx0, ggml_reshape_4d(ctx0, ggml_mul_mat(ctx0, Lr.ssm_beta, cr[r]), 1, n_head_kda, n, n_seqs));
                     ggml_tensor * Qc = build_gdn_l2_norm(ctx0, qkv[0], eps_norm);
                     ggml_tensor * Kc = build_gdn_l2_norm(ctx0, qkv[1], eps_norm);
-                    auto os = build_delta_net(Qc, Kc, qkv[2], g1, beta, state);
+                    std::pair<ggml_tensor *, ggml_tensor *> os;
+                    if (!(rep0 && r == 0)) {
+                        os = build_delta_net(Qc, Kc, qkv[2], g1, beta, state);
+                    } else {   // the kept tokens first, as the one-card op does (keep off: all tokens commit)
+                        ggml_tensor * res = ggml_gated_delta_net_ext(ctx0, Qc, Kc, qkv[2], g1, beta, state, pk, pv, pgb, inp_rs->rep_n, false);
+                        const size_t rh = ggml_row_size(res->type, head_dim), rt = rh * n_head_kda * n;
+                        os.first  = ggml_view_4d(ctx0, res, head_dim, n_head_kda, n, n_seqs, rh, rh * n_head_kda, rt, 0);
+                        os.second = ggml_view_4d(ctx0, res, head_dim, head_dim, n_head_kda, n_seqs, rh, rh * head_dim, rh * head_dim * n_head_kda, rt * n_seqs);
+                    }
                     ggml_tensor * output    = ggml_cont(ctx0, os.first);
                     ggml_tensor * new_state = ggml_cont(ctx0, os.second);
                     if (last) {

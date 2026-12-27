@@ -1063,8 +1063,9 @@ void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
 }
 
 void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mctx, const llama_ubatch * ubatch) {
-    // a plain pass reads neither input, unless it runs in token ranges
-    if (!has_rep || (rs_plain && !rep_n->buffer && !rep_cols->buffer)) {
+    // a plain pass reads neither input; in token ranges it reads the columns only
+    const bool put_n = has_rep && (!rs_plain || rep_n->buffer), put_c = has_rep && (!rs_plain || rep_cols->buffer);
+    if (!put_n && !put_c) {
         return;
     }
 
@@ -1073,17 +1074,17 @@ void llm_graph_input_rs::set_input_rep(const llama_memory_recurrent_context * mc
     int32_t * reps = (int32_t *) rep_n->data;
     int32_t * cols = (int32_t *) rep_cols->data;
 
-    GGML_ASSERT(ggml_backend_buffer_is_host(rep_n->buffer));
-    GGML_ASSERT(ggml_backend_buffer_is_host(rep_cols->buffer));
+    GGML_ASSERT(!put_n || ggml_backend_buffer_is_host(rep_n->buffer));
+    GGML_ASSERT(!put_c || ggml_backend_buffer_is_host(rep_cols->buffer));
 
     for (int64_t s = 0; s < n_seqs; ++s) {
         const int64_t n_rep = mctx->get_rs_rep(s);
         GGML_ASSERT(n_rep <= n_pend);
 
-        reps[s] = n_rep*n_rep_stride;
+        if (put_n) { reps[s] = n_rep*n_rep_stride; }
 
         // the conv history is [window | pending]: the window after the kept tokens
-        for (int64_t c = 0; c < n_conv; ++c) {
+        for (int64_t c = 0; put_c && c < n_conv; ++c) {
             cols[s*n_conv + c] = n_rep + c;
         }
     }
@@ -7644,7 +7645,7 @@ bool llm_graph_context::ds_plan(int64_t min_tokens) const {
         }
         return false;
     };
-    if (const char * w = llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_NEMOCHONK, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41), loras->size(), llama_kv_parts_on_fork())) { return refuse(w); }   // qwen4exp runs the replay layout in ranges (its builder)   // the planner's rule too (llama-splitplan-fork.h)
+    if (const char * w = llama_dsplit_ctx_refusal_fork(llama_dsplit_rs_seq_fork(cparams.n_rs_seq, cparams.rs_replay, model.arch == LLM_ARCH_QWEN4EXP || model.arch == LLM_ARCH_QWEN3NEXT || model.arch == LLM_ARCH_QWEN35MOE || model.arch == LLM_ARCH_QWEN35 || model.arch == LLM_ARCH_NEMOCHONK || model.arch == LLM_ARCH_GLM5_NEXT || model.arch == LLM_ARCH_KIMI_K31, model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_DEEPSEEK41 || model.arch == LLM_ARCH_INKLING2 || model.arch == LLM_ARCH_INKLING2_LOOP), loras->size(), llama_kv_parts_on_fork())) { return refuse(w); }   // qwen4exp runs the replay layout in ranges (its builder)   // the planner's rule too (llama-splitplan-fork.h)
     ds_r.clear();
     ds_cut.clear();
     ds_mark = nullptr;

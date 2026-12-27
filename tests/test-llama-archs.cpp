@@ -2593,51 +2593,79 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || !(llm_arch_caps_fork(arch) & 1)) { continue; }
         double cross_f16 = 0;
         for (const ggml_type type : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
-            std::vector<float> l[2];   // passes of 48 tokens, two split passes
-            int64_t n[2] = { 0, 0 };   // graphs in ranges
+            std::vector<float> l[5];   // passes of 48 tokens, two split passes, the same with rollback states, then layer by layer with them, then behind 6 tokens a rollback kept (copying is on by default; Kimi K3.1 and GLM 5 ran whole with it, 2026-12-27)
+            int64_t n[5] = { 0, 0, 0, 0, 0 }, n_walk = 0;   // graphs in ranges
             uint64_t xs[6] = {};
             int64_t read = 0, of = 0;  // the cells the last block of a split pass read (0 of 0: no blocks)
             int late = 0;   // results a card kept back behind its own attention: the other card waited for all of it
             int64_t att[3] = { 0, 0, 0 };   // the attentions of each card, the most queries of one: a whole pass = the other card stands still meanwhile
             std::string late_of;
             bool made = true;
+            size_t n_vocab = 0;
             try {
                 gguf_context_ptr gguf_ctx = get_gguf_ctx(arch, moe_mandatory(arch));
                 llama_model_ptr model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
-                for (int k = 0; k < 2 && made; ++k) {
+                n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+                for (int k = 0; k < 5 && made; ++k) {
+                    llama_moe_set_opt("layer-major", k == 3 ? "1" : "0");   // an architecture it does not know stays in split passes: as arm 2
                     llama_context_params cp = llama_context_default_params();
                     cp.n_ctx = 2048; cp.n_batch = n_long; cp.n_ubatch = k == 0 ? 48 : n_long / 2; cp.n_threads = 4; cp.n_threads_batch = 4;
                     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
                     cp.type_k = cp.type_v = type;
+                    cp.n_rs_seq = k >= 2 ? 16 : 0;
                     const int64_t n0 = llama_ds_graphs_fork();
                     llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
                     if (!lctx) { made = false; break; }
-                    ggml_xstage_stats_fork(xs, 1);
-                    llama_kv_block_last_fork(&read, &of);
+                    if (k < 2) { ggml_xstage_stats_fork(xs, 1); llama_kv_block_last_fork(&read, &of); }
                     ggml_backend_sched_late_note_fork(k == 1);
-                    l[k] = get_logits(model.get(), lctx.get(), tokens, false, true);
+                    const int64_t n1 = llama_ds_graphs_fork();
+                    if (k == 4) {   // 10 tokens, the last 4 taken back: the first split pass replays the 6 kept ones. The second half's logits are compared
+                        decode_range(lctx.get(), tokens.data(), 10, 0, 0, false);
+                        if (!llama_memory_seq_rm(llama_get_memory(lctx.get()), 0, 6, -1)) { continue; }
+                        decode_range(lctx.get(), tokens.data() + 6, n_long - 6, 6, 0, true);
+                        for (uint32_t i = n_long / 2; i < n_long; ++i) { const float * row = llama_get_logits_ith(lctx.get(), i - 6); l[k].insert(l[k].end(), row, row + n_vocab); }
+                    } else {
+                        l[k] = get_logits(model.get(), lctx.get(), tokens, false, true);
+                    }
+                    if (k == 3) { n_walk = llama_ds_graphs_fork() - n1; }
                     if (k == 1) { const char * nm = ""; late = ggml_backend_sched_late_fork(&nm, att); late_of = nm; }
                     ggml_backend_sched_late_note_fork(false);
-                    ggml_xstage_stats_fork(xs, 1);
-                    llama_kv_block_last_fork(&read, &of);
+                    if (k < 2) { ggml_xstage_stats_fork(xs, 1); llama_kv_block_last_fork(&read, &of); }
                     n[k] = llama_ds_graphs_fork() - n0;
                 }
             } catch (const std::exception &) {
                 made = false;
             }
+            const double e_rs = made ? nmse(l[0], l[2]) : NAN, e_lm = made ? nmse(l[0], l[3]) : NAN;
+            // one token's part of the squared error. A window or state handed over wrong spoils the few tokens behind a cut or a pass and hides in the mean: Qwen4's
+            // first three tokens of each split pass read an overwritten window, 35 % of the error on one of 917 tokens at 6e-6 in all (2026-12-27)
+            double one = 0;
+            for (int k = 1; k < 5 && made; ++k) {
+                const size_t row = n_vocab, off = l[0].size() - l[k].size();
+                double all = 0, most = 0;
+                for (size_t i = 0; i < l[k].size(); i += row) {
+                    double e2 = 0;
+                    for (size_t j = i; j < i + row; ++j) { const double d = l[k][j] - l[0][off + j]; e2 += d * d; }
+                    all += e2; most = std::max(most, e2);
+                }
+                if (all > 0) { one = std::max(one, most / all); }
+            }
+            // 0: the memory takes no tokens back
+            const double e_kept = made && !l[4].empty() ? nmse(std::vector<float>(l[0].end() - l[4].size(), l[0].end()), l[4]) : 0;
             const double e = made ? nmse(l[0], l[1]) : NAN, cross = xs[3] / 1048576.0;
             if (type == GGML_TYPE_F16) { cross_f16 = cross; }
             // these two test models have a part the ranges do not support (a classifier head, per-layer embeddings): their passes stay whole
             const bool none = arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_GEMMA4;
             // their window layers attend in blocks in a split pass too (MiMo V2.6's read every cell before a query there, 2026-12-25)
             const bool win = arch == LLM_ARCH_MIMO2 || arch == LLM_ARCH_MUSE_GLIMMER || arch == LLM_ARCH_DEEPSEEK4 || arch == LLM_ARCH_ERNIE5_5;
-            const bool ok = std::isfinite(e) && e <= (type == GGML_TYPE_F16 ? 1e-5 : 1e-4) && n[0] == 0 && (none || n[1] > 0) && (!win || (of > 0 && read < of)) && late == 0 &&
+            const double e_max = type == GGML_TYPE_F16 ? 1e-5 : 1e-4;
+            const bool ok = one <= 0.1 && std::isfinite(e) && e <= e_max && std::isfinite(e_rs) && e_rs <= e_max && n[2] == n[1] && std::isfinite(e_lm) && e_lm <= e_max && std::isfinite(e_kept) && e_kept <= e_max && (l[4].empty() || (n[4] > 0) == (n[1] > 0)) && n[0] == 0 && (none || n[1] > 0) && (!win || (of > 0 && read < of)) && late == 0 &&
                 cross <= cross_f16 + 0.25;   // the rotations' constants, 64 KiB each
             (ok ? n_ok : n_fail)++;
             if (n[1] > 0 && att[2] >= n_long / 2 && type == GGML_TYPE_F16) { one_card += std::string(one_card.empty() ? "" : " ") + llama_arch_name(arch); }
             if (late > 0) { fprintf(stderr, "%s: %s: %d results wait behind the own attention of the card that made them: %s\n", __func__, llama_arch_name(arch), late, late_of.c_str()); }
-            fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, %lld graphs in ranges against %lld, %.1f MiB between the cards, the last block reads %lld of %lld cells, attention %lld + %lld of up to %lld tokens  %s\n", __func__,
-                    llama_arch_name(arch), ggml_type_name(type), e, (long long) n[1], (long long) n[0], cross, (long long) read, (long long) of, (long long) att[0], (long long) att[1], (long long) att[2], ok ? "ok" : made ? "FAIL" : "FAIL: no context");
+            fprintf(stderr, "%s: %-16s %-4s cache: nmse %.2e, with rollback states %.2e (%lld graphs), layer by layer %.2e (%lld graphs), behind kept tokens %.2e (%lld graphs), one token at most %.0f %% of it, %lld graphs in ranges against %lld, %.1f MiB between the cards, the last block reads %lld of %lld cells, attention %lld + %lld of up to %lld tokens  %s\n", __func__,
+                    llama_arch_name(arch), ggml_type_name(type), e, e_rs, (long long) n[2], e_lm, (long long) n_walk, e_kept, (long long) n[4], 100 * one, (long long) n[1], (long long) n[0], cross, (long long) read, (long long) of, (long long) att[0], (long long) att[1], (long long) att[2], ok ? "ok" : made ? "FAIL" : "FAIL: no context");
         }
     }
     llama_log_set(ud.cb, ud.ud);

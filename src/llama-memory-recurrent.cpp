@@ -1484,7 +1484,7 @@ bool llama_memory_recurrent_context::apply() {
 }
 
 bool llama_memory_recurrent_context::replay_fork(uint32_t i) {
-    if (status != LLAMA_MEMORY_STATUS_SUCCESS || mem->n_rs_seq != 0 || i >= views_fork.size() || !views_fork[i].set) {
+    if (status != LLAMA_MEMORY_STATUS_SUCCESS || (mem->n_rs_seq != 0 && !mem->rs_replay) || i >= views_fork.size() || !views_fork[i].set) {
         return false;
     }
     i_next = i;

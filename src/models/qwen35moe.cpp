@@ -408,7 +408,7 @@ llama_model_qwen35moe::graph::graph(const llm_graph_params & params) :
                         kc = ggml_repeat_4d(ctx0, kc, head_k_dim, num_v_heads, nr, 1);
                     }
                     std::pair<ggml_tensor *, ggml_tensor *> os;
-                    if (!(ds_rep && r == 0)) {
+                    if (!(ds_rep && r == 0 && !inp_rs->rs_plain)) {   // nothing pending: the fast kernel
                         os = build_delta_net(qc, kc, vc, gate, beta, state);
                     } else {   // the first range replays the kept tokens first, as the one-card op does (keep off: all tokens commit)
                         ggml_tensor * res = ggml_gated_delta_net_ext(ctx0, qc, kc, vc, gate, beta, state, pk, pv, pgb, inp_rs->rep_n, false);
