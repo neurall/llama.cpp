@@ -17,6 +17,9 @@
 
 // Picture generation with Qwen-Image-2.1 and video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
 
+// the shift of the noise levels for a picture of n_tokens latent tokens, it grows with the picture
+float mtmd_gen_image_shift(int n_tokens);
+
 // noise levels of the flow-matching steps for a picture of n_tokens latent tokens: n_steps values falling from 1, then 0
 // shift: 0 = computed from n_tokens
 std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift = 0.0f);
@@ -47,7 +50,8 @@ mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & s
 std::pair<int, int> mtmd_gen_image_fit_size(int width, int height, int64_t area);
 
 // normal noise as torch draws it with a new generator on a CUDA card: Philox4x32-10 with a counter per value, so a seed gives the same noise on every system
-std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n);
+// draw: 0 for the first noise of a seed, then 1, 2 and so on for more of it
+std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n, uint32_t draw = 0);
 
 // [tokens] per channel to [channels] per token
 std::vector<float> mtmd_gen_image_pack(const std::vector<float> & planes, int n_channels);
@@ -70,15 +74,36 @@ std::vector<int> mtmd_gen_image_frame_groups(int n_frames);
 void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vector<int32_t> pos[3]);
 
 // noise levels of a flow-matching model by the name of the schedule, n_steps values and a 0 at the end; shift > 1 spends more steps on the high levels
-// empty when the name is unknown
+// throws with the known names when the name is unknown
 std::vector<float> mtmd_gen_image_schedule(const std::string & name, int n_steps, float shift);
+
+// a list of noise levels from the user: falls from at most 1, a missing 0 at the end is added; throws when it does not
+std::vector<float> mtmd_gen_image_own_sigmas(std::vector<float> sigmas);
+
+// index of the first step that runs when a picture is changed with this strength, 1 = all steps run
+int mtmd_gen_image_first_step(int n_steps, float strength);
 
 // velocity of x at a noise level; the step lets a model of several parts choose one
 using mtmd_gen_image_predict = std::function<bool(const std::vector<float> & x, float sigma, int step, std::vector<float> & v)>;
-// takes x from the first noise level to the last one, false when a prediction fails
-using mtmd_gen_image_sampler = bool (*)(std::vector<float> & x, const std::vector<float> & sigmas, const mtmd_gen_image_predict & predict);
-// nullptr when the name is unknown
-mtmd_gen_image_sampler mtmd_gen_image_sampler_get(const std::string & name);
+
+struct mtmd_gen_image_run {
+    std::vector<float> sigmas;                         // from the first noise level to the last one
+    mtmd_gen_image_predict predict;
+    std::function<void(std::vector<float> & x)> noise; // replaces x by new normal noise
+    float eta = 0.0f;                                  // share of new noise in each step, for the samplers that add noise
+};
+
+struct mtmd_gen_image_sampler {
+    const char * name;
+    bool (*sample)(std::vector<float> & x, const mtmd_gen_image_run & run); // takes x to the last noise level, false when a prediction fails
+    int   n_calls; // of the model in a step; the step to 0 needs one, for some the step from 1 too
+    bool  noisy;   // reads eta
+    float eta;     // the default
+};
+// throws with the known names when the name is unknown
+const mtmd_gen_image_sampler & mtmd_gen_image_sampler_get(const std::string & name);
+const std::vector<mtmd_gen_image_sampler> & mtmd_gen_image_samplers();
+std::vector<std::string> mtmd_gen_image_schedule_names();
 
 using mtmd_gen_image_weights = std::map<std::string, ggml_tensor *>;
 

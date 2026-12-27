@@ -213,8 +213,8 @@ struct mtmd_hparams {
     std::string gen_default_voice;
 
     // picture generation
-    int32_t            gen_image_steps      = 20;
-    float              gen_image_cfg_scale  = 6.0f;
+    int32_t            gen_image_steps      = 0;    // 0 = not in the file
+    float              gen_image_cfg_scale  = 0.0f; // 0 = not in the file
     float              gen_image_flow_shift = 0.0f; // 0 = computed from the size of the picture
     std::string        gen_image_schedule;          // empty = the one of the model family
     std::vector<float> gen_image_sigmas;

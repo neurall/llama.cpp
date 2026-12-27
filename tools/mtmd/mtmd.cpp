@@ -3082,25 +3082,44 @@ int32_t mtmd_gen_image_size_multiple(const mtmd_context * ctx) {
 }
 
 mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
-    const mtmd_hparams hparams = ctx->gen_image ? ctx->gen_image->model.hparams : mtmd_hparams();
     const bool is_video = mtmd_support_gen_video(ctx);
     mtmd_gen_image_params res;
     res.width      = is_video ? 832 : 1024;
     res.height     = is_video ? 480 : 1024;
     res.n_frames   = is_video ? 33 : 1;
-    res.n_steps    = hparams.gen_image_steps;
-    res.cfg_scale  = hparams.gen_image_cfg_scale;
+    res.n_batch    = 1;
+    res.n_steps    = 0;
+    res.cfg_scale  = -1.0f;
     res.seed       = UINT32_MAX;
     res.noise      = MTMD_GEN_IMAGE_NOISE_PHILOX;
-    res.sampler    = "euler";
+    res.sampler    = nullptr;
     res.schedule   = nullptr;
     res.flow_shift = 0.0f;
+    res.eta        = -1.0f;
+    res.strength   = -1.0f;
+    res.sigmas     = nullptr;
+    res.n_sigmas   = 0;
     res.step_callback           = nullptr;
     res.step_callback_user_data = nullptr;
     return res;
 }
 
-mtmd_bitmap * mtmd_gen_image_fit(const mtmd_context * ctx, const mtmd_bitmap * image, int32_t width, int32_t height) {
+float mtmd_gen_image_cfg_scale(const mtmd_context * ctx, const mtmd_gen_image_params * params) {
+    const float own = ctx->gen_image ? ctx->gen_image->model.hparams.gen_image_cfg_scale : 0.0f;
+    return params->cfg_scale >= 0.0f ? params->cfg_scale : own > 0.0f ? own : 6.0f;
+}
+
+const char * mtmd_gen_image_sampler_name(int32_t i) {
+    const auto & samplers = mtmd_gen_image_samplers();
+    return i >= 0 && (size_t) i < samplers.size() ? samplers[i].name : nullptr;
+}
+
+const char * mtmd_gen_image_schedule_name(int32_t i) {
+    static const std::vector<std::string> names = mtmd_gen_image_schedule_names();
+    return i >= 0 && (size_t) i < names.size() ? names[i].c_str() : nullptr;
+}
+
+mtmd_bitmap * mtmd_gen_image_fit(const mtmd_bitmap * image, int32_t width, int32_t height, bool exact) {
     int w = (int) mtmd_bitmap_get_nx(image), h = (int) mtmd_bitmap_get_ny(image);
     if (mtmd_bitmap_is_audio(image) || w <= 0 || h <= 0 || std::max(w, h) > 16 * (int64_t) std::min(w, h)) {
         return nullptr;
@@ -3108,8 +3127,8 @@ mtmd_bitmap * mtmd_gen_image_fit(const mtmd_context * ctx, const mtmd_bitmap * i
     std::pair<int, int> size(width, height);
     const uint8_t * data = mtmd_bitmap_get_data(image);
     std::vector<uint8_t> cut;
-    if (mtmd_support_gen_video(ctx)) {
-        // the middle part with the proportions of the video
+    if (exact) {
+        // the middle part with the proportions of the result
         const int cut_w = std::max(1, (int) std::min<int64_t>(w, (int64_t) h * width / height));
         const int cut_h = std::max(1, (int) std::min<int64_t>(h, (int64_t) w * height / width));
         cut.resize((size_t) cut_w * cut_h * 3);
@@ -3130,21 +3149,106 @@ mtmd_bitmap * mtmd_gen_image_fit(const mtmd_context * ctx, const mtmd_bitmap * i
     return mtmd_bitmap_init(size.first, size.second, dst.get_ro_buf().data());
 }
 
-// the noise levels of the steps, empty when the schedule is unknown
-static std::vector<float> gen_image_noise_levels(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params, int n_tokens) {
+// the values of a generation after the defaults are filled in
+struct gen_image_plan {
+    const mtmd_gen_image_sampler * sampler = nullptr;
+    std::vector<float> sigmas;
+    int      n_steps    = 0; // of the whole schedule
+    int      first_step = 0;
+    float    cfg_scale  = 1.0f;
+    float    eta        = 0.0f;
+    uint32_t seed       = 0;
+};
+
+// throws with a message for the user; writes one line with all values and where each comes from
+static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_gen_image_params * params, int n_tokens, bool has_init) {
+    const auto & runner  = *ctx->gen_image;
     const auto & hparams = runner.model.hparams;
-    const bool own = !params->schedule && params->flow_shift <= 0.0f;
-    if (own && hparams.gen_image_sigmas.size() == (size_t) params->n_steps) {
-        std::vector<float> sigmas = hparams.gen_image_sigmas;
-        sigmas.push_back(0.0f);
-        return sigmas;
+    const bool is_video  = runner.is_video();
+    std::string line;
+    auto say = [&](const std::string & name, const std::string & value, const char * origin) {
+        line += (line.empty() ? "" : ", ") + name + " " + value + " (" + origin + ")";
+    };
+    auto number = [](double value) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.5g", value);
+        return std::string(buf);
+    };
+    auto origin = [](bool given, bool from_file) { return given ? "given" : from_file ? "model file" : "default"; };
+
+    gen_image_plan plan;
+    const auto size = mtmd_gen_image_params_default(ctx);
+    say("size", std::to_string(params->width) + "x" + std::to_string(params->height), origin(params->width != size.width || params->height != size.height, false));
+    if (is_video) {
+        say("video-frames", std::to_string(params->n_frames), origin(params->n_frames != size.n_frames, false));
     }
-    const float       shift = params->flow_shift > 0.0f ? params->flow_shift : hparams.gen_image_flow_shift;
-    const std::string name  = params->schedule ? params->schedule : hparams.gen_image_schedule;
-    if (name.empty() && !runner.is_video()) {
-        return mtmd_gen_image_sigmas(params->n_steps, n_tokens, shift);
+
+    if (params->sigmas) {
+        plan.sigmas  = mtmd_gen_image_own_sigmas(std::vector<float>(params->sigmas, params->sigmas + params->n_sigmas));
+        plan.n_steps = (int) plan.sigmas.size() - 1;
+        if ((params->n_steps > 0 && params->n_steps != plan.n_steps) || params->schedule || params->flow_shift > 0.0f) {
+            throw std::runtime_error("own noise levels (" + std::to_string(plan.n_steps) + " steps) cannot be combined with another number of steps, a scheduler or a flow shift");
+        }
+        say("steps", std::to_string(plan.n_steps), "given");
+        say("sigmas", "own list", "given");
+    } else {
+        plan.n_steps = params->n_steps > 0 ? params->n_steps : hparams.gen_image_steps > 0 ? hparams.gen_image_steps : 20;
+        say("steps", std::to_string(plan.n_steps), origin(params->n_steps > 0, hparams.gen_image_steps > 0));
+        if (!params->schedule && params->flow_shift <= 0.0f && hparams.gen_image_sigmas.size() == (size_t) plan.n_steps) {
+            plan.sigmas = mtmd_gen_image_own_sigmas(hparams.gen_image_sigmas);
+            say("sigmas", "fixed list", "model file");
+        } else {
+            std::string name  = params->schedule ? params->schedule : hparams.gen_image_schedule;
+            float       shift = params->flow_shift > 0.0f ? params->flow_shift : hparams.gen_image_flow_shift;
+            const char * shift_origin = origin(params->flow_shift > 0.0f, shift > 0.0f);
+            if (shift <= 0.0f && is_video) {
+                shift = 1.0f;
+            } else if (shift <= 0.0f) {
+                shift = mtmd_gen_image_shift(n_tokens);
+                shift_origin = "computed from the size";
+            }
+            if (name.empty() && !is_video) {
+                plan.sigmas = mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift);
+                say("scheduler", "of the model family", "default");
+            } else {
+                const char * name_origin = origin(params->schedule != nullptr, !name.empty());
+                name = name.empty() ? "discrete" : name;
+                plan.sigmas = mtmd_gen_image_schedule(name, plan.n_steps, shift);
+                say("scheduler", name, name_origin);
+            }
+            say("flow-shift", number(shift), shift_origin);
+        }
     }
-    return mtmd_gen_image_schedule(name.empty() ? "discrete" : name, params->n_steps, shift > 0.0f ? shift : 1.0f);
+
+    plan.sampler = &mtmd_gen_image_sampler_get(params->sampler ? params->sampler : "euler");
+    say("sampling-method", plan.sampler->name, origin(params->sampler != nullptr, false));
+    if (plan.sampler->noisy) {
+        plan.eta = params->eta >= 0.0f ? params->eta : plan.sampler->eta;
+        say("eta", number(plan.eta), origin(params->eta >= 0.0f, false));
+    } else if (params->eta >= 0.0f) {
+        LOG_WRN("%s: eta has no effect: %s adds no noise\n", "mtmd_gen_image", plan.sampler->name);
+    }
+
+    plan.cfg_scale = mtmd_gen_image_cfg_scale(ctx, params);
+    say("cfg-scale", number(plan.cfg_scale), origin(params->cfg_scale >= 0.0f, hparams.gen_image_cfg_scale > 0.0f));
+
+    if (has_init && !is_video) {
+        const float strength = params->strength >= 0.0f ? params->strength : 0.75f;
+        if (strength > 1.0f) {
+            throw std::runtime_error("the strength must be from 0 to 1");
+        }
+        plan.first_step = mtmd_gen_image_first_step(plan.n_steps, strength);
+        say("strength", number(strength) + " = the last " + std::to_string(plan.n_steps - plan.first_step) + " steps", origin(params->strength >= 0.0f, false));
+    } else if (params->strength >= 0.0f) {
+        LOG_WRN("%s: strength has no effect: %s\n", "mtmd_gen_image", is_video ? "a video keeps its first frame" : "there is no picture to start from");
+    }
+
+    plan.seed = params->seed == UINT32_MAX ? std::random_device{}() : params->seed;
+    say("seed", std::to_string(plan.seed), params->seed == UINT32_MAX ? "random" : "given");
+    say("rng", params->noise == MTMD_GEN_IMAGE_NOISE_PHILOX ? "cuda" : "std_default", origin(params->noise != size.noise, false));
+    say("batch-count", std::to_string(params->n_batch), origin(params->n_batch != size.n_batch, false));
+    LOG_INF("%s: %s\n", "mtmd_gen_image", line.c_str());
+    return plan;
 }
 
 int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params, const mtmd_gen_image_input * input, unsigned char * rgba) {
@@ -3155,15 +3259,15 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     auto & runner = *ctx->gen_image;
     const bool is_video = runner.is_video();
     const int w = params->width, h = params->height, multiple = runner.size_multiple();
-    if (w <= 0 || h <= 0 || w % multiple != 0 || h % multiple != 0 || params->n_steps < 1 || input->n_text == 0) {
-        LOG_ERR("%s: %d x %d pixels in %d steps: both sides must be a multiple of %d, with at least one step and a prompt\n", __func__, w, h, params->n_steps, multiple);
+    if (w <= 0 || h <= 0 || w % multiple != 0 || h % multiple != 0 || params->n_batch < 1 || input->n_text == 0) {
+        LOG_ERR("%s: %d x %d pixels, %d times: both sides must be a multiple of %d, with a prompt and at least one time\n", __func__, w, h, params->n_batch, multiple);
         return 1;
     }
     if (params->n_frames < 1 || params->n_frames % 4 != 1 || (!is_video && params->n_frames != 1)) {
         LOG_ERR("%s: %d frames: %s\n", __func__, params->n_frames, is_video ? "a video has 4 * n + 1 frames" : "this model makes single pictures");
         return 1;
     }
-    const bool guided = params->cfg_scale != 1.0f;
+    const bool guided = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f;
     if (guided && input->n_text_neg == 0) {
         LOG_ERR("%s: guidance needs the encoded negative prompt\n", __func__);
         return 1;
@@ -3172,9 +3276,12 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: the model reads at most %d rows of text\n", __func__, mtmd_graph_wan::n_text);
         return 1;
     }
-    if (is_video && (input->n_images > 1 ||
-            (input->n_images == 1 && ((int) mtmd_bitmap_get_nx(input->images[0]) != w || (int) mtmd_bitmap_get_ny(input->images[0]) != h)))) {
-        LOG_ERR("%s: a video starts from one picture of its own size\n", __func__);
+    if (is_video && input->n_images > 0) {
+        LOG_ERR("%s: a video model cannot edit pictures, it takes a first frame\n", __func__);
+        return 1;
+    }
+    if (input->init_image && ((int) mtmd_bitmap_get_nx(input->init_image) != w || (int) mtmd_bitmap_get_ny(input->init_image) != h)) {
+        LOG_ERR("%s: the picture to start from must have the size of the result\n", __func__);
         return 1;
     }
 
@@ -3182,16 +3289,14 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     const int lw = w / n_downscale, lh = h / n_downscale, lt = 1 + (params->n_frames - 1) / 4; // latent cells and frames
     const size_t n_noise = (size_t) lw * lh * lt * n_channels;
 
-    const auto sample = mtmd_gen_image_sampler_get(params->sampler ? params->sampler : "euler");
-    if (!sample) {
-        LOG_ERR("%s: unknown sampler '%s'\n", __func__, params->sampler);
+    gen_image_plan plan;
+    try {
+        plan = gen_image_make_plan(ctx, params, lw * lh * lt, input->init_image != nullptr);
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: %s\n", __func__, e.what());
         return 1;
     }
-    const auto sigmas = gen_image_noise_levels(runner, params, lw * lh * lt);
-    if (sigmas.empty()) {
-        LOG_ERR("%s: unknown schedule '%s'\n", __func__, params->schedule ? params->schedule : runner.model.hparams.gen_image_schedule.c_str());
-        return 1;
-    }
+    const int n_steps = plan.n_steps - plan.first_step;
 
     mtmd_gen_image_layout layout, layout_neg; // of a picture
     std::vector<int32_t> pos[3];              // of a video
@@ -3221,9 +3326,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
 
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
 
-    std::vector<float> given; // latents of the input pictures
-    for (size_t i = 0; i < input->n_images; i++) {
-        const mtmd_bitmap * bmp = input->images[i];
+    auto encode = [&](const mtmd_bitmap * bmp, std::vector<float> & latent) {
         const size_t n = (size_t) mtmd_bitmap_get_nx(bmp) * mtmd_bitmap_get_ny(bmp);
         std::vector<uint8_t> pixels(n * 4, 255); // shortcut: a bitmap has no alpha channel, input pictures are opaque
         for (size_t j = 0; j < n; j++) {
@@ -3231,29 +3334,26 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
         std::vector<float> part;
         if (!runner.encode(pixels.data(), mtmd_bitmap_get_nx(bmp), mtmd_bitmap_get_ny(bmp), 1, part)) {
+            return false;
+        }
+        latent.insert(latent.end(), part.begin(), part.end());
+        return true;
+    };
+    std::vector<float> given; // latents of the pictures to edit
+    for (size_t i = 0; i < input->n_images; i++) {
+        if (!encode(input->images[i], given)) {
             return 2;
         }
-        given.insert(given.end(), part.begin(), part.end());
     }
-
-    const uint32_t seed = params->seed == UINT32_MAX ? std::random_device{}() : params->seed;
-    std::vector<float> x;
-    if (params->noise == MTMD_GEN_IMAGE_NOISE_PHILOX) {
-        x = mtmd_gen_image_philox(seed, n_noise);
-    } else {
-        std::mt19937 rng(seed);
-        std::normal_distribution<float> normal;
-        x.resize(n_noise);
-        for (float & v : x) {
-            v = normal(rng);
-        }
+    std::vector<float> init; // latent of the picture to start from
+    if (input->init_image && !encode(input->init_image, init)) {
+        return 2;
     }
-    x = mtmd_gen_image_pack(x, n_channels);
     if (is_video) {
-        std::copy(given.begin(), given.end(), x.begin()); // the first frame is known, the steps leave it as it is
-        x = mtmd_gen_image_patchify(x, n_channels, lw, lh, runner.n_patch);
+        // its tokens are the first ones of the clip
+        init = mtmd_gen_image_patchify(init, n_channels, lw, lh, runner.n_patch);
     }
-    const size_t n_given = is_video ? given.size() : 0;
+    const size_t n_fixed = is_video ? init.size() : 0; // known values at the start of x: the steps leave them as they are
 
     std::vector<const mtmd_gen_image_layout *> layouts;
     if (!is_video) {
@@ -3262,53 +3362,95 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
             layouts.push_back(&layout_neg);
         }
     }
-    runner.begin_steps(layouts);
-
-    // the image model sees the input pictures before the noisy one, the video model has its first frame in x
+    // the image model sees the pictures to edit before the noisy one, the video model has its first frame in x
     auto velocity = [&](size_t i, const std::vector<float> & x, float sigma, std::vector<float> & v) {
         const float * text   = i == 0 ? input->text   : input->text_neg;
         const int     n_text = (int) (i == 0 ? input->n_text : input->n_text_neg);
         if (is_video) {
-            return runner.velocity_video(x, (int) (n_given / (n_channels * runner.n_patch * runner.n_patch)), pos, text, n_text, sigma, v);
+            return runner.velocity_video(x, (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, text, n_text, sigma, v);
         }
         std::vector<float> latent = given;
         latent.insert(latent.end(), x.begin(), x.end());
         return runner.velocity(i, latent, text, n_text, sigma, v);
     };
     int32_t res = 0;
+    int n_calls = 0, last_step = -1;
     std::vector<float> v_neg;
     // shortcut: one model for all steps, a pair for high and low noise levels would be chosen here by the step
-    auto predict = [&](const std::vector<float> & x, float sigma, int step, std::vector<float> & v) {
-        if (params->step_callback && !params->step_callback(step, params->n_steps, params->step_callback_user_data)) {
+    auto predict = [&](const std::vector<float> & x_in, float sigma, int step, std::vector<float> & v) {
+        // a sampler may ask twice in a step
+        if (step != last_step && params->step_callback && !params->step_callback(step, n_steps, params->step_callback_user_data)) {
             res = 3;
             return false;
         }
+        last_step = step;
         const int64_t t_start = ggml_time_ms();
+        std::vector<float> x = x_in;
+        std::copy(init.begin(), init.begin() + n_fixed, x.begin()); // a sampler may have added noise to it
         if (!velocity(0, x, sigma, v) || (guided && !velocity(1, x, sigma, v_neg))) {
             res = 2;
             return false;
         }
         for (size_t j = 0; guided && j < v.size(); j++) {
-            v[j] = v_neg[j] + params->cfg_scale * (v[j] - v_neg[j]);
+            v[j] = v_neg[j] + plan.cfg_scale * (v[j] - v_neg[j]);
         }
-        std::fill(v.begin(), v.begin() + n_given, 0.0f);
-        LOG_INF("%s: step %d of %d, noise %.4f, %d ms\n", "mtmd_gen_image", step + 1, params->n_steps, sigma, (int) (ggml_time_ms() - t_start));
+        n_calls++;
+        LOG_INF("%s: step %d of %d, noise %.4f, %d ms\n", "mtmd_gen_image", step + 1, n_steps, sigma, (int) (ggml_time_ms() - t_start));
         return true;
     };
-    const bool ok = sample(x, sigmas, predict);
-    runner.end_steps(); // the decoder takes the same place
-    if (!ok) {
-        return res;
-    }
 
-    if (is_video) {
-        x = mtmd_gen_image_unpatchify(x, n_channels, lw, lh, runner.n_patch);
+    for (int b = 0; b < params->n_batch; b++) {
+        const uint32_t seed = plan.seed + (uint32_t) b;
+        std::mt19937 rng(seed);
+        std::normal_distribution<float> normal;
+        uint32_t n_draws = 0;
+
+        mtmd_gen_image_run run;
+        run.sigmas.assign(plan.sigmas.begin() + plan.first_step, plan.sigmas.end());
+        run.eta     = plan.eta;
+        run.predict = predict;
+        run.noise   = [&](std::vector<float> & noise) {
+            if (params->noise == MTMD_GEN_IMAGE_NOISE_PHILOX) {
+                noise = mtmd_gen_image_philox(seed, n_noise, n_draws++);
+            } else {
+                noise.resize(n_noise);
+                for (float & v : noise) {
+                    v = normal(rng);
+                }
+            }
+            noise = mtmd_gen_image_pack(noise, n_channels);
+            if (is_video) {
+                noise = mtmd_gen_image_patchify(noise, n_channels, lw, lh, runner.n_patch);
+            }
+        };
+
+        std::vector<float> x;
+        run.noise(x);
+        for (size_t j = 0; !is_video && j < init.size(); j++) {
+            x[j] = (1.0f - run.sigmas[0]) * init[j] + run.sigmas[0] * x[j];
+        }
+
+        const int64_t t_steps = ggml_time_ms();
+        n_calls   = 0;
+        last_step = -1;
+        runner.begin_steps(layouts);
+        const bool ok = plan.sampler->sample(x, run);
+        runner.end_steps(); // the decoder takes the same place
+        if (!ok) {
+            return res;
+        }
+        std::copy(init.begin(), init.begin() + n_fixed, x.begin());
+        LOG_INF("%s: seed %u: %d steps with %d model calls in %d ms\n", __func__, seed, n_steps, n_calls, (int) (ggml_time_ms() - t_steps));
+
+        if (is_video) {
+            x = mtmd_gen_image_unpatchify(x, n_channels, lw, lh, runner.n_patch);
+        }
+        const int64_t t_start = ggml_time_ms();
+        if (!runner.decode(x, w, h, params->n_frames, rgba + (size_t) b * params->n_frames * w * h * 4)) {
+            return 2;
+        }
+        LOG_INF("%s: %d frame(s) decoded in %d ms\n", __func__, params->n_frames, (int) (ggml_time_ms() - t_start));
     }
-    const int64_t t_start = ggml_time_ms();
-    if (!runner.decode(x, w, h, params->n_frames, rgba)) {
-        return 2;
-    }
-    LOG_INF("%s: %d frame(s) decoded in %d ms\n", __func__, params->n_frames, (int) (ggml_time_ms() - t_start));
     return 0;
 }
 

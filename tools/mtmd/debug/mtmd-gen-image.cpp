@@ -9,14 +9,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 // INTERNAL TOOL FOR DEBUGGING PURPOSES ONLY
-// writes pictures as PAM (RGBA); -c runs the picture model on the CPU, -n takes the noise of the C++ library, each -i gives a picture to edit
-// a video model writes <out>.0001.pam and so on, and <out> with ffmpeg when that is installed; -i gives its first frame
-// -f frames, -r frames per second, -g guidance scale, -s schedule, -S flow shift; steps 0 = the default of the model
-// vae with -f moves the picture a little from frame to frame
+// writes pictures as PAM (RGBA); a video model writes <out>.0001.pam and so on, and <out> with ffmpeg when that is installed
+// vae with --video-frames moves the picture a little from frame to frame
 
 static bool write_pam(const char * path, int w, int h, const unsigned char * rgba) {
     FILE * f = std::fopen(path, "wb");
@@ -28,19 +27,20 @@ static bool write_pam(const char * path, int w, int h, const unsigned char * rgb
     return std::fclose(f) == 0 && ok;
 }
 
-static bool write_result(const std::string & path, int w, int h, int n_frames, const char * fps, const std::vector<unsigned char> & rgba) {
+static bool write_result(const std::string & path, int w, int h, int n_frames, int fps, const unsigned char * rgba) {
+    const std::string rate = std::to_string(fps > 0 ? fps : 24);
     if (n_frames == 1) {
-        return write_pam(path.c_str(), w, h, rgba.data());
+        return write_pam(path.c_str(), w, h, rgba);
     }
     for (int i = 0; i < n_frames; i++) {
         char number[16];
         std::snprintf(number, sizeof(number), ".%04d.pam", i + 1);
-        if (!write_pam((path + number).c_str(), w, h, rgba.data() + (size_t) i * w * h * 4)) {
+        if (!write_pam((path + number).c_str(), w, h, rgba + (size_t) i * w * h * 4)) {
             return false;
         }
     }
     const std::string frames = path + ".%04d.pam";
-    const char * cmd[] = { "ffmpeg", "-y", "-loglevel", "error", "-framerate", fps, "-i", frames.c_str(), "-pix_fmt", "yuv420p", "-crf", "16", path.c_str(), nullptr };
+    const char * cmd[] = { "ffmpeg", "-y", "-loglevel", "error", "-framerate", rate.c_str(), "-i", frames.c_str(), "-pix_fmt", "yuv420p", "-crf", "16", path.c_str(), nullptr };
     subprocess_s proc;
     int code = 1;
     if (subprocess_create(cmd, subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr, &proc) != 0) {
@@ -53,43 +53,163 @@ static bool write_result(const std::string & path, int w, int h, int n_frames, c
     }
     subprocess_join(&proc, &code);
     subprocess_destroy(&proc);
-    std::printf("%s: %d frames, %s per second%s\n", path.c_str(), n_frames, fps, code == 0 ? "" : ", ffmpeg FAILED");
+    std::printf("%s: %d frames, %s per second%s\n", path.c_str(), n_frames, rate.c_str(), code == 0 ? "" : ", ffmpeg FAILED");
     return code == 0;
 }
 
-int main(int argc, char ** argv) {
-    bool use_cpu   = false;
-    bool std_noise = false;
-    std::vector<std::string> inputs;
-    int          n_frames   = 0;
-    const char * fps        = "24";
-    float        cfg_scale  = 0.0f;
-    const char * schedule   = nullptr;
-    float        flow_shift = 0.0f;
-    int  i_arg     = 1;
-    for (; i_arg < argc && argv[i_arg][0] == '-'; i_arg++) {
-        use_cpu   |= std::strcmp(argv[i_arg], "-c") == 0;
-        std_noise |= std::strcmp(argv[i_arg], "-n") == 0;
-        if (argv[i_arg][1] == '\0' || !std::strchr("ifrgsS", argv[i_arg][1]) || i_arg + 1 >= argc) {
-            continue;
-        }
-        const char   opt = argv[i_arg][1];
-        const char * val = argv[++i_arg];
-        switch (opt) {
-            case 'i': inputs.push_back(val);               break;
-            case 'f': n_frames   = std::atoi(val);         break;
-            case 'r': fps        = val;                    break;
-            case 'g': cfg_scale  = (float) std::atof(val); break;
-            case 's': schedule   = val;                    break;
-            case 'S': flow_shift = (float) std::atof(val); break;
-        }
+struct options {
+    bool use_cpu    = false;
+    int  width      = 0; // 0 = not given, as for all numbers here
+    int  height     = 0;
+    int  n_frames   = 0;
+    int  n_batch    = 0;
+    int  n_steps    = 0;
+    int  fps        = 0;
+    float cfg_scale  = -1.0f;
+    float flow_shift = 0.0f;
+    float eta        = -1.0f;
+    float strength   = -1.0f;
+    uint32_t    seed      = UINT32_MAX;
+    bool        std_noise = false;
+    std::string sampler, schedule, init_img;
+    std::string negative_prompt;
+    bool        negative_given = false;
+    std::vector<float>       sigmas;
+    std::vector<std::string> ref_images;
+};
+
+static double parse_number(const std::string & value, double lo, double hi) {
+    size_t end = 0;
+    double res = 0.0;
+    try {
+        res = std::stod(value, &end);
+    } catch (const std::exception &) {
+        end = 0;
     }
-    std::vector<std::string> args(argv + i_arg, argv + argc);
-    const bool is_vae = args.size() == 4 && args[0] == "vae";
-    const bool is_gen = args.size() == 9 && args[0] == "gen";
-    if (!is_vae && !is_gen) {
-        std::printf("usage: %s [-c] [-f <frames>] vae <mmproj> <picture> <out>\n"
-                    "       %s [-c] [-n] [-i <picture>]... [-f <frames>] [-r <fps>] [-g <cfg>] [-s <schedule>] [-S <shift>] gen <mmproj> <text model> <prompt> <width> <height> <steps> <seed> <out>\n", argv[0], argv[0]);
+    if (value.empty() || end != value.size() || !(res >= lo && res <= hi)) {
+        throw std::runtime_error("'" + value + "' is not a number from " + std::to_string(lo) + " to " + std::to_string(hi));
+    }
+    return res;
+}
+
+static int parse_int(const std::string & value, int lo, int hi) {
+    const double res = parse_number(value, lo, hi);
+    if (res != std::floor(res)) {
+        throw std::runtime_error("'" + value + "' is not a whole number");
+    }
+    return (int) res;
+}
+
+struct option {
+    const char * short_name;
+    const char * name;
+    const char * value; // nullptr for a switch without a value
+    std::string  help;
+    void (*set)(options & o, const std::string & value);
+};
+
+static std::string all_names(const char * (*name)(int32_t)) {
+    std::string res;
+    for (int32_t i = 0; name(i); i++) {
+        res += (i ? ", " : "") + std::string(name(i));
+    }
+    return res;
+}
+
+static const std::vector<option> & all_options() {
+    static const std::vector<option> res = {
+        { "-c", "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
+        { "-W", "--width",           "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.width = parse_int(v, 1, 16384); } },
+        { "-H", "--height",          "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.height = parse_int(v, 1, 16384); } },
+        { "-n", "--negative-prompt", "TEXT",    "what the result shall not show, read with a guidance scale that is not 1", [](options & o, const std::string & v) { o.negative_prompt = v; o.negative_given = true; } },
+        { "",   "--steps",           "N",       "default: from the model file",                              [](options & o, const std::string & v) { o.n_steps = parse_int(v, 1, 1000); } },
+        { "-g", "--cfg-scale",       "F",       "guidance scale, 1 = off; default: from the model file",     [](options & o, const std::string & v) { o.cfg_scale = (float) parse_number(v, 0, 1000); } },
+        { "",   "--sampling-method", "NAME",    all_names(mtmd_gen_image_sampler_name) + "; default: euler", [](options & o, const std::string & v) { o.sampler = v; } },
+        { "",   "--scheduler",       "NAME",    all_names(mtmd_gen_image_schedule_name) + "; default: from the model file", [](options & o, const std::string & v) { o.schedule = v; } },
+        { "",   "--sigmas",          "F,F,...", "own noise levels falling from at most 1, instead of --steps, --scheduler and --flow-shift", [](options & o, const std::string & v) {
+            size_t start = 0;
+            for (size_t end = 0; end != std::string::npos; start = end + 1) {
+                end = v.find(',', start);
+                o.sigmas.push_back((float) parse_number(v.substr(start, end == std::string::npos ? end : end - start), 0, 1));
+            }
+        } },
+        { "-S", "--flow-shift",      "F",       "above 1 more steps work on the large structures; default: from the model file", [](options & o, const std::string & v) { o.flow_shift = (float) parse_number(v, 1e-3, 1000); } },
+        { "",   "--eta",             "F",       "share of new noise in each step, for the sampling methods that add noise", [](options & o, const std::string & v) { o.eta = (float) parse_number(v, 0, 100); } },
+        { "-s", "--seed",            "N",       "default: random",                                           [](options & o, const std::string & v) { o.seed = (uint32_t) parse_number(v, 0, UINT32_MAX - 1.0); } },
+        { "",   "--rng",             "NAME",    "cuda, std_default; default: cuda",                          [](options & o, const std::string & v) {
+            if (v != "cuda" && v != "std_default") {
+                throw std::runtime_error("unknown generator '" + v + "', known are: cuda, std_default");
+            }
+            o.std_noise = v == "std_default";
+        } },
+        { "-i", "--init-img",        "FILE",    "picture to start from, for a video its first frame",        [](options & o, const std::string & v) { o.init_img = v; } },
+        { "",   "--strength",        "F",       "how far the picture to start from is changed, 0 to 1; default: 0.75", [](options & o, const std::string & v) { o.strength = (float) parse_number(v, 0, 1); } },
+        { "-r", "--ref-image",       "FILE",    "picture to edit, can be given several times",               [](options & o, const std::string & v) { o.ref_images.push_back(v); } },
+        { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video",                               [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
+        { "",   "--fps",             "N",       "frames per second of a video; default: 24",                 [](options & o, const std::string & v) { o.fps = parse_int(v, 1, 1000); } },
+        { "-b", "--batch-count",     "N",       "results to make, each with the next seed",                  [](options & o, const std::string & v) { o.n_batch = parse_int(v, 1, 1000); } },
+    };
+    return res;
+}
+
+static void print_usage(const char * program) {
+    std::printf("usage: %s [options] gen <mmproj> <text model> <prompt> <out>\n"
+                "       %s [options] gen <mmproj> <text model> <prompt> <width> <height> <steps, 0 = default> <seed> <out>\n"
+                "       %s [options] vae <mmproj> <picture> <out>\n", program, program, program);
+    for (const auto & o : all_options()) {
+        std::printf("  %-3s %-18s %-8s %s\n", o.short_name, o.name, o.value ? o.value : "", o.help.c_str());
+    }
+}
+
+// result k of several goes to name-k.ext
+static std::string batch_path(const std::string & path, int k, int n) {
+    if (n == 1) {
+        return path;
+    }
+    const size_t dot = path.find_last_of("./");
+    const size_t end = dot == std::string::npos || path[dot] == '/' ? path.size() : dot;
+    return path.substr(0, end) + "-" + std::to_string(k + 1) + path.substr(end);
+}
+
+int main(int argc, char ** argv) {
+    options o;
+    std::vector<std::string> args;
+    bool is_vae = false, is_gen = false;
+    try {
+        for (int i = 1; i < argc; i++) {
+            const std::string arg = argv[i];
+            if (!args.empty() || arg.empty() || arg[0] != '-') {
+                args.push_back(arg); // no options behind the command: a prompt may begin with a minus
+                continue;
+            }
+            const auto & all = all_options();
+            const auto it = std::find_if(all.begin(), all.end(), [&](const option & opt) { return arg == opt.name || arg == opt.short_name; });
+            if (it == all.end()) {
+                throw std::runtime_error("unknown option " + arg);
+            }
+            if (it->value && i + 1 >= argc) {
+                throw std::runtime_error(arg + " needs a value");
+            }
+            try {
+                it->set(o, it->value ? argv[++i] : "");
+            } catch (const std::exception & e) {
+                throw std::runtime_error(arg + ": " + e.what());
+            }
+        }
+        is_vae = args.size() == 4 && args[0] == "vae";
+        is_gen = (args.size() == 5 || args.size() == 9) && args[0] == "gen";
+        if (!is_vae && !is_gen) {
+            print_usage(argv[0]);
+            return 1;
+        }
+        if (is_gen && args.size() == 9) {
+            o.width   = parse_int(args[4], 1, 16384);
+            o.height  = parse_int(args[5], 1, 16384);
+            o.n_steps = args[6] == "0" ? o.n_steps : parse_int(args[6], 1, 1000);
+            o.seed    = (uint32_t) parse_number(args[7], 0, UINT32_MAX - 1.0);
+        }
+    } catch (const std::exception & e) {
+        std::printf("%s\n", e.what());
         return 1;
     }
     ggml_backend_load_all();
@@ -100,7 +220,7 @@ int main(int argc, char ** argv) {
         llama_model_params mp = llama_model_default_params();
         model = llama_model_load_from_file(args[2].c_str(), mp);
         llama_context_params cp = llama_context_default_params();
-        cp.n_ctx = 2048 + 4096 * inputs.size(); // a picture takes one token per 32 x 32 pixels
+        cp.n_ctx = 2048 + 4096 * o.ref_images.size(); // a picture takes one token per 32 x 32 pixels
         if (model && llama_model_has_encoder(model)) {
             cp.n_ctx = cp.n_batch = cp.n_ubatch = 512;
             cp.embeddings   = true;
@@ -113,7 +233,7 @@ int main(int argc, char ** argv) {
     }
 
     mtmd_context_params params = mtmd_context_params_default();
-    params.use_gpu   = !use_cpu;
+    params.use_gpu   = !o.use_cpu;
     params.n_threads = 16;
     mtmd::context_ptr ctx(mtmd_init_from_file(args[1].c_str(), model, params));
     if (!ctx || !mtmd_support_gen_image(ctx.get())) {
@@ -129,7 +249,7 @@ int main(int argc, char ** argv) {
         }
         const int w = (int) bmp.nx(), h = (int) bmp.ny();
         const size_t n = (size_t) w * h;
-        n_frames = std::max(n_frames, 1);
+        const int n_frames = std::max(o.n_frames, 1);
         std::vector<unsigned char> inp(n * 4 * n_frames, 255), out(inp.size());
         for (size_t i = 0; i < n * n_frames; i++) {
             const size_t row = i % n / w, x = (i % w + i / n * 4) % w; // 4 pixels to the left with each frame
@@ -145,44 +265,50 @@ int main(int argc, char ** argv) {
                 }
                 std::printf("frame %d: PSNR %.2f dB over the colors of %d x %d pixels\n", f + 1, 10.0 * std::log10(255.0 * 255.0 / (err / (n * 3))), w, h);
             }
-            res = write_result(args[3], w, h, n_frames, fps, out) ? 0 : 1;
+            res = write_result(args[3], w, h, n_frames, o.fps, out.data()) ? 0 : 1;
         }
     } else {
         mtmd_gen_image_params gp = mtmd_gen_image_params_default(ctx.get());
-        gp.width   = std::atoi(args[4].c_str());
-        gp.height  = std::atoi(args[5].c_str());
-        if (std::atoi(args[6].c_str()) > 0) {
-            gp.n_steps = std::atoi(args[6].c_str());
+        gp.width      = o.width    > 0 ? o.width    : gp.width;
+        gp.height     = o.height   > 0 ? o.height   : gp.height;
+        gp.n_frames   = o.n_frames > 0 ? o.n_frames : gp.n_frames;
+        gp.n_batch    = o.n_batch  > 0 ? o.n_batch  : gp.n_batch;
+        gp.n_steps    = o.n_steps;
+        gp.cfg_scale  = o.cfg_scale;
+        gp.sampler    = o.sampler.empty()  ? nullptr : o.sampler.c_str();
+        gp.schedule   = o.schedule.empty() ? nullptr : o.schedule.c_str();
+        gp.flow_shift = o.flow_shift;
+        gp.eta        = o.eta;
+        gp.strength   = o.strength;
+        gp.sigmas     = o.sigmas.empty() ? nullptr : o.sigmas.data();
+        gp.n_sigmas   = o.sigmas.size();
+        gp.seed       = o.seed;
+        gp.noise      = o.std_noise ? MTMD_GEN_IMAGE_NOISE_STD : MTMD_GEN_IMAGE_NOISE_PHILOX;
+        if (o.fps > 0 && gp.n_frames == 1) {
+            std::printf("warning: --fps has no effect on a picture\n");
         }
-        if (n_frames > 0) {
-            gp.n_frames = n_frames;
-        }
-        if (cfg_scale > 0.0f) {
-            gp.cfg_scale = cfg_scale;
-        }
-        gp.schedule   = schedule;
-        gp.flow_shift = flow_shift;
-        gp.seed    = (uint32_t) std::strtoul(args[7].c_str(), nullptr, 10);
-        if (std_noise) {
-            gp.noise = MTMD_GEN_IMAGE_NOISE_STD;
-        }
-        if (gp.width <= 0 || gp.height <= 0 || gp.n_frames <= 0) {
-            return 1;
-        }
-        std::vector<unsigned char> out((size_t) gp.width * gp.height * 4 * gp.n_frames);
+
         std::vector<mtmd::bitmap> pictures;
-        std::vector<const mtmd_bitmap *> picture_ptrs;
-        for (const auto & path : inputs) {
+        auto load = [&](const std::string & path) {
             pictures.emplace_back(mtmd_helper_bitmap_init_from_file(ctx.get(), path.c_str(), false, mtmd_helper_init_opt_default()).bitmap);
-            if (!pictures.back().ptr) {
+            return pictures.back().ptr.get();
+        };
+        std::vector<const mtmd_bitmap *> refs;
+        for (const auto & path : o.ref_images) {
+            refs.push_back(load(path));
+        }
+        const mtmd_bitmap * init = o.init_img.empty() ? nullptr : load(o.init_img);
+        for (const auto & picture : pictures) {
+            if (!picture.ptr) {
                 return 1;
             }
-            picture_ptrs.push_back(pictures.back().ptr.get());
         }
-        const mtmd_helper_gen_image_input inp = { args[3].c_str(), nullptr, picture_ptrs.data(), picture_ptrs.size() };
+        const mtmd_helper_gen_image_input inp = { args[3].c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size() };
+        const size_t n_result = (size_t) gp.width * gp.height * 4 * gp.n_frames;
+        std::vector<unsigned char> out(n_result * gp.n_batch);
         res = mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data());
-        if (res == 0) {
-            res = write_result(args[8], gp.width, gp.height, gp.n_frames, fps, out) ? 0 : 1;
+        for (int k = 0; res == 0 && k < gp.n_batch; k++) {
+            res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps, out.data() + k * n_result) ? 0 : 1;
         }
     }
     ctx.reset();

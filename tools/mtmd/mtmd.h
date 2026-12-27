@@ -485,17 +485,23 @@ enum mtmd_gen_image_noise {
     MTMD_GEN_IMAGE_NOISE_STD,    // the normal distribution of the C++ library
 };
 
+// a field that is not given takes the value of the model file, else a common one; the log line at the start names all values and where they come from
 struct mtmd_gen_image_params {
     int32_t  width;      // in pixels, a multiple of mtmd_gen_image_size_multiple()
     int32_t  height;
     int32_t  n_frames;   // 1 for a picture; a video has 4 * n + 1 frames
-    int32_t  n_steps;
-    float    cfg_scale;  // classifier-free guidance scale, 1 = off
+    int32_t  n_batch;    // pictures or videos to make, each has the seed of the one before it + 1
+    int32_t  n_steps;    // 0 = not given
+    float    cfg_scale;  // classifier-free guidance scale, 1 = off; below 0 = not given
     uint32_t seed;       // UINT32_MAX for random
     enum mtmd_gen_image_noise noise;
-    const char * sampler;    // "euler"
-    const char * schedule;   // "discrete", "simple"; NULL for the one of the model
-    float        flow_shift; // of the noise levels, above 1 more steps work on the large structures; 0 for the one of the model
+    const char * sampler;    // see mtmd_gen_image_sampler_name(), for example "euler"; NULL = not given
+    const char * schedule;   // see mtmd_gen_image_schedule_name(), for example "simple"; NULL = not given
+    float        flow_shift; // of the noise levels, above 1 more steps work on the large structures; 0 = not given
+    float        eta;        // share of new noise in each step, for the samplers that add noise; below 0 = not given
+    float        strength;   // how far init_image is changed, from 0 to 1 = not a trace of it; below 0 = not given
+    const float * sigmas;    // own noise levels, falling from at most 1, instead of n_steps, schedule and flow_shift; NULL = not given
+    size_t        n_sigmas;
 
     // called before each step, false ends the picture; can be NULL
     bool (*step_callback)(int32_t step, int32_t n_steps, void * user_data);
@@ -509,7 +515,9 @@ struct mtmd_gen_image_input {
     const float * text_neg; // the same for the negative prompt, read when cfg_scale is not 1
     size_t        n_text_neg;
 
-    // pictures to edit, both sides a multiple of 32; for a video its first frame, of the size of the video
+    // of the size of the result: a picture to start from, for a video its first frame; can be NULL
+    const mtmd_bitmap * init_image;
+    // pictures to edit, both sides a multiple of 32
     const mtmd_bitmap * const * images;
     size_t                      n_images;
     // for the first n_slots rows of both texts: 0 = text, i = a row of the i-th picture (from 1); the rows behind them are text
@@ -521,15 +529,20 @@ MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
 // the model makes videos (and reads the prompt through an encoder-only text model)
 MTMD_API bool mtmd_support_gen_video(const mtmd_context * ctx);
 
-// the size, steps and guidance that the model was made for
+// a size that suits the model, a random seed, everything else is not given
 MTMD_API struct mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx);
+// the guidance scale that will be used: not 1 = the negative prompt is read
+MTMD_API float mtmd_gen_image_cfg_scale(const mtmd_context * ctx, const struct mtmd_gen_image_params * params);
+// name of the i-th one, NULL behind the last one
+MTMD_API const char * mtmd_gen_image_sampler_name(int32_t i);
+MTMD_API const char * mtmd_gen_image_schedule_name(int32_t i);
 MTMD_API int32_t mtmd_gen_image_size_multiple(const mtmd_context * ctx);
 
 // scales a picture to about the area of width * height pixels, both sides become a multiple of 32; NULL when its sides differ too much
-// for a video model the result has exactly width * height pixels, what is too wide or too high is cut off
-MTMD_API mtmd_bitmap * mtmd_gen_image_fit(const mtmd_context * ctx, const mtmd_bitmap * image, int32_t width, int32_t height);
+// exact: the result has exactly width * height pixels, what is too wide or too high is cut off
+MTMD_API mtmd_bitmap * mtmd_gen_image_fit(const mtmd_bitmap * image, int32_t width, int32_t height, bool exact);
 
-// rgba: receives n_frames * width * height * 4 bytes
+// rgba: receives n_batch * n_frames * width * height * 4 bytes
 // returns 0 on success, 1 on invalid parameters, 2 when a graph fails, 3 when the callback ended it
 MTMD_API int32_t mtmd_gen_image(mtmd_context * ctx, const struct mtmd_gen_image_params * params, const struct mtmd_gen_image_input * input, unsigned char * rgba);
 

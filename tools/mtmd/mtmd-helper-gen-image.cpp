@@ -146,14 +146,14 @@ bool encode_video_prompt(llama_context * lctx, const char * prompt, std::vector<
 int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id,
                               const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, unsigned char * rgba) {
     const bool is_video = mtmd_support_gen_video(ctx);
-    if (input->n_images > 0 && !is_video && !mtmd_support_vision(ctx)) {
-        LOG_ERR("%s: editing a picture needs a vision encoder in the mmproj\n", __func__);
+    if (input->n_images > 0 && (is_video || !mtmd_support_vision(ctx))) {
+        LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;
     std::vector<const mtmd_bitmap *> image_ptrs;
     for (size_t i = 0; i < input->n_images; i++) {
-        images.emplace_back(mtmd_gen_image_fit(ctx, input->images[i], params->width, params->height));
+        images.emplace_back(mtmd_gen_image_fit(input->images[i], params->width, params->height, false));
         if (!images.back().ptr) {
             LOG_ERR("%s: input picture %zu cannot be used\n", __func__, i + 1);
             return 1;
@@ -161,7 +161,19 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         image_ptrs.push_back(images.back().ptr.get());
     }
 
-    const bool guided = params->cfg_scale != 1.0f;
+    mtmd::bitmap init;
+    if (input->init_image) {
+        init.ptr.reset(mtmd_gen_image_fit(input->init_image, params->width, params->height, true));
+        if (!init.ptr) {
+            LOG_ERR("%s: the picture to start from cannot be used\n", __func__);
+            return 1;
+        }
+    }
+
+    const bool guided = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f;
+    if (!guided && input->negative_prompt && input->negative_prompt[0]) {
+        LOG_WRN("%s: the negative prompt has no effect with a guidance scale of 1\n", __func__);
+    }
     if (is_video) {
         // what the authors of Wan steer away from: gaudy colors, overexposure, still pictures, subtitles, low quality, deformed bodies, walking backwards
         static const char * negative_default = u8"色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，"
@@ -173,7 +185,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         }
         const size_t n_embd = llama_model_n_embd(llama_get_model(lctx));
         const mtmd_gen_image_input inp = {
-            text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, image_ptrs.data(), image_ptrs.size(), /* slots */ nullptr, 0,
+            text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0,
         };
         return mtmd_gen_image(ctx, params, &inp, rgba);
     }
@@ -245,6 +257,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         /*.n_text     =*/ text.size() / n_embd,
         /*.text_neg   =*/ text_neg.data(),
         /*.n_text_neg =*/ text_neg.size() / n_embd,
+        /*.init_image =*/ init.ptr.get(),
         /*.images     =*/ image_ptrs.data(),
         /*.n_images   =*/ image_ptrs.size(),
         /*.slots      =*/ slots.data(),

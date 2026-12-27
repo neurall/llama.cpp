@@ -8,15 +8,18 @@
 #include <limits>
 #include <stdexcept>
 
-std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift) {
-    // the shift grows with the picture, on a line through these two points
+float mtmd_gen_image_shift(int n_tokens) {
+    // on a line through these two points
     const float base_shift = 0.5f, max_shift = 0.9f;
     const float base_tokens = 256.0f, max_tokens = 8192.0f;
-    const float terminal = 0.02f; // noise level of the last step
-
     const float slope = (max_shift - base_shift) / (max_tokens - base_tokens);
+    return std::exp((float) n_tokens * slope + base_shift - slope * base_tokens);
+}
+
+std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift) {
+    const float terminal = 0.02f; // noise level of the last step
     if (shift <= 0.0f) {
-        shift = std::exp((float) n_tokens * slope + base_shift - slope * base_tokens);
+        shift = mtmd_gen_image_shift(n_tokens);
     }
 
     std::vector<float> sigmas(n_steps + 1, 0.0f);
@@ -91,12 +94,12 @@ std::pair<int, int> mtmd_gen_image_fit_size(int width, int height, int64_t area)
     return { round(w), round(w * height / width) };
 }
 
-std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n) {
+std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n, uint32_t draw) {
     static constexpr float to_unit = 2.3283064e-10f; // 1 / 2^32
     static constexpr float two_pi  = 6.2831855f;
     std::vector<float> res(n);
     for (size_t i = 0; i < n; i++) {
-        uint32_t c[4] = { 0, 0, (uint32_t) i, (uint32_t) ((uint64_t) i >> 32) };
+        uint32_t c[4] = { draw, 0, (uint32_t) i, (uint32_t) ((uint64_t) i >> 32) };
         uint32_t k[2] = { (uint32_t) seed, (uint32_t) (seed >> 32) };
         for (int round = 0; round < 10; round++) {
             const uint64_t a = (uint64_t) c[0] * 0xD2511F53u;
@@ -168,70 +171,6 @@ void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vecto
             }
         }
     }
-}
-
-//
-// schedules and samplers
-//
-
-// noise level of one of the 1000 levels of the training, with the shift
-static float level_sigma(float level, float shift) {
-    const float t = (level + 1.0f) / 1000.0f;
-    return shift * t / (1.0f + (shift - 1.0f) * t);
-}
-
-// evenly spaced from the highest level to the lowest one, both are used
-static float schedule_discrete(int i, int n_steps, float shift) {
-    return level_sigma(n_steps == 1 ? 999.0f : 999.0f - 999.0f / (n_steps - 1) * i, shift);
-}
-
-// evenly spaced from the highest level on, 0 would be the next one after the last step
-static float schedule_simple(int i, int n_steps, float shift) {
-    return level_sigma(999.0f - (int) (i * (1000.0f / n_steps)), shift);
-}
-
-static const std::pair<const char *, float (*)(int, int, float)> schedules[] = {
-    { "discrete", schedule_discrete },
-    { "simple",   schedule_simple   },
-};
-
-std::vector<float> mtmd_gen_image_schedule(const std::string & name, int n_steps, float shift) {
-    std::vector<float> res;
-    for (const auto & [key, sigma] : schedules) {
-        if (name == key) {
-            for (int i = 0; i < n_steps; i++) {
-                res.push_back(sigma(i, n_steps, shift));
-            }
-            res.push_back(0.0f);
-        }
-    }
-    return res;
-}
-
-static bool sample_euler(std::vector<float> & x, const std::vector<float> & sigmas, const mtmd_gen_image_predict & predict) {
-    std::vector<float> v;
-    for (size_t i = 0; i + 1 < sigmas.size(); i++) {
-        if (!predict(x, sigmas[i], (int) i, v)) {
-            return false;
-        }
-        for (size_t j = 0; j < x.size(); j++) {
-            x[j] += v[j] * (sigmas[i + 1] - sigmas[i]);
-        }
-    }
-    return true;
-}
-
-static const std::pair<const char *, mtmd_gen_image_sampler> samplers[] = {
-    { "euler", sample_euler },
-};
-
-mtmd_gen_image_sampler mtmd_gen_image_sampler_get(const std::string & name) {
-    for (const auto & [key, sampler] : samplers) {
-        if (name == key) {
-            return sampler;
-        }
-    }
-    return nullptr;
 }
 
 //

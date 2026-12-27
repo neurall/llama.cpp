@@ -26,6 +26,7 @@ set(MTMD_CORE_SOURCES
     mtmd-model.cpp
     mtmd-subcontext.cpp
     mtmd-gen-image.cpp
+    mtmd-gen-image-sampler.cpp
     mtmd-gen-image.h
     mtmd-graph.cpp
     mtmd-subcontext.h

@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -121,28 +123,159 @@ static void test_schedule(testing & t) {
     // u = 1, 0.5005, 0.001
     near("discrete", mtmd_gen_image_schedule("discrete", 3, 5.0f), { 1.0, 0.8336109, 0.0049801, 0.0 });
     near("discrete, one step", mtmd_gen_image_schedule("discrete", 1, 5.0f), { 1.0, 0.0 });
-    t.assert_true("unknown schedule", mtmd_gen_image_schedule("none", 4, 5.0f).empty());
+
+    // every schedule falls from the highest noise level to 0 and gives the number of steps that was asked for
+    for (const auto & name : mtmd_gen_image_schedule_names()) {
+        for (int n : { 1, 2, 3, 4, 8, 20, 100 }) {
+            const auto sigmas = mtmd_gen_image_schedule(name, n, 3.0f);
+            bool falls = sigmas.size() == (size_t) n + 1;
+            for (size_t i = 0; falls && i + 1 < sigmas.size(); i++) {
+                falls = sigmas[i] > sigmas[i + 1];
+            }
+            t.assert_true(name + " falls in " + std::to_string(n) + " steps", falls);
+            t.assert_true(name + " goes from 1 to 0", std::fabs(sigmas.front() - 1.0f) < 1e-6f && sigmas.back() == 0.0f);
+        }
+    }
+    // the inverse of the beta distribution computed with scipy: beta.ppf([0.75, 0.5, 0.25], 0.6, 0.6)
+    near("beta", mtmd_gen_image_schedule("beta", 4, 1.0f), { 1.0, 0.8244953, 0.5005, 0.1765047, 0.0 });
+
+    // a name that nobody knows: the message lists the known ones
+    auto message = [](auto f) {
+        try {
+            f();
+        } catch (const std::exception & e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    const auto msg_schedule = message([] { mtmd_gen_image_schedule("none", 4, 5.0f); });
+    for (const auto & name : mtmd_gen_image_schedule_names()) {
+        t.assert_true("message names the scheduler " + name, msg_schedule.find(name) != std::string::npos);
+    }
+    const auto msg_sampler = message([] { mtmd_gen_image_sampler_get("none"); });
+    for (const auto & sampler : mtmd_gen_image_samplers()) {
+        t.assert_true(std::string("message names the sampler ") + sampler.name, msg_sampler.find(sampler.name) != std::string::npos);
+    }
+
+    near("own list", mtmd_gen_image_own_sigmas({ 1.0f, 0.5f }), { 1.0, 0.5, 0.0 });
+    near("own list with its 0", mtmd_gen_image_own_sigmas({ 0.9f, 0.5f, 0.0f }), { 0.9, 0.5, 0.0 });
+    for (const std::vector<float> & wrong : std::vector<std::vector<float>>({ {}, { 0.0f }, { 1.5f, 0.5f }, { 0.5f, 0.6f }, { 0.5f, 0.5f }, { NAN } })) {
+        t.assert_true("wrong own list", !message([&] { mtmd_gen_image_own_sigmas(wrong); }).empty());
+    }
+
+    t.assert_equal("strength 1",    0,  mtmd_gen_image_first_step(20, 1.0f));
+    t.assert_equal("strength 0.75", 4,  mtmd_gen_image_first_step(20, 0.75f));
+    t.assert_equal("strength 0",    19, mtmd_gen_image_first_step(20, 0.0f));
+}
+
+// the way of normally distributed values from noise to a picture has a formula: with the mean m and the deviation c of the pictures
+//   x(s) = (1 - s) * m + deviation(s) * z, deviation(s)^2 = ((1 - s) * c)^2 + s^2
+struct normal_flow {
+    double m, c;
+
+    double deviation(double s) const { return std::sqrt((1.0 - s) * (1.0 - s) * c * c + s * s); }
+    double at(double s, double z) const { return (1.0 - s) * m + deviation(s) * z; }
+    double velocity(double x, double s) const {
+        return -m + (x - (1.0 - s) * m) * (s - (1.0 - s) * c * c) / (deviation(s) * deviation(s));
+    }
+};
+
+static mtmd_gen_image_run make_run(const std::vector<float> & sigmas, float eta, std::function<double(double, double)> velocity, int * n_calls = nullptr) {
+    mtmd_gen_image_run run;
+    run.sigmas  = sigmas;
+    run.eta     = eta;
+    run.predict = [=](const std::vector<float> & x, float sigma, int, std::vector<float> & v) {
+        v.resize(x.size());
+        for (size_t i = 0; i < x.size(); i++) {
+            v[i] = (float) velocity(x[i], sigma);
+        }
+        if (n_calls) {
+            (*n_calls)++;
+        }
+        return true;
+    };
+    auto n_draws = std::make_shared<uint32_t>(1);
+    run.noise = [=](std::vector<float> & x) { x = mtmd_gen_image_philox(7, x.size(), (*n_draws)++); };
+    return run;
+}
+
+static std::vector<float> even_sigmas(double from, double to, int n) {
+    std::vector<float> res;
+    for (int i = 0; i <= n; i++) {
+        res.push_back((float) (from + (to - from) * i / n));
+    }
+    return res;
 }
 
 static void test_sampler(testing & t) {
-    const auto sigmas = mtmd_gen_image_schedule("simple", 4, 5.0f);
-    const auto euler  = mtmd_gen_image_sampler_get("euler");
-    // a constant velocity has an exact solution: x moves by v times the whole way from 1 to 0
-    std::vector<float> x = { 1.0f, 2.0f };
-    std::vector<int> steps;
-    t.assert_true("runs", euler(x, sigmas, [&](const std::vector<float> &, float, int step, std::vector<float> & v) {
-        steps.push_back(step);
-        v = { 3.0f, -1.0f };
-        return true;
-    }));
-    t.assert_true("constant velocity", std::fabs(x[0] + 2.0f) < 1e-6f && std::fabs(x[1] - 3.0f) < 1e-6f);
-    t.assert_true("steps", steps == std::vector<int>({ 0, 1, 2, 3 }));
-    // v = x: each step multiplies x by 1 + the change of the level
-    x = { 1.0f };
-    euler(x, { 1.0f, 0.5f, 0.0f }, [](const std::vector<float> & x, float, int, std::vector<float> & v) { v = x; return true; });
-    t.assert_true("linear velocity", std::fabs(x[0] - 0.25f) < 1e-6f);
-    t.assert_true("a failed prediction ends it", !euler(x, sigmas, [](const std::vector<float> &, float, int, std::vector<float> &) { return false; }));
-    t.assert_true("unknown sampler", mtmd_gen_image_sampler_get("none") == nullptr);
+    // how fast the error falls with the number of steps
+    const std::map<std::string, int> orders = {
+        { "euler", 1 }, { "euler_a", 1 }, { "heun", 2 }, { "dpm++2m", 2 }, { "unipc", 2 }, { "res_multistep", 2 },
+    };
+    const auto simple = mtmd_gen_image_schedule("simple", 5, 5.0f);
+    for (const auto & sampler : mtmd_gen_image_samplers()) {
+        const std::string name = sampler.name;
+        t.assert_true(name + " has a known order", orders.count(name) == 1);
+        const int order = orders.count(name) ? orders.at(name) : 0;
+
+        // all pictures are the same one: any number of steps ends there, with noise too
+        for (float eta : { 0.0f, sampler.eta }) {
+            std::vector<float> x = { 1.0f, -2.0f, 0.25f };
+            int n_calls = 0;
+            t.assert_true(name + " runs", sampler.sample(x, make_run(simple, eta, [](double x, double s) { return (x - 0.5) / s; }, &n_calls)));
+            for (float v : x) {
+                t.assert_true(name + " ends at the only picture", std::fabs(v - 0.5f) < 2e-6f);
+            }
+            t.assert_true(name + " calls the model as often as the table says", n_calls <= sampler.n_calls * 5 && n_calls >= sampler.n_calls * 5 - 2 * (sampler.n_calls - 1));
+        }
+        // the same velocity everywhere: a straight line, only for one the weights of the uneven steps do not add up
+        if (name != "dpm++2mv2") {
+            std::vector<float> x = { 1.0f };
+            sampler.sample(x, make_run(simple, 0.0f, [](double, double) { return 2.0; }));
+            t.assert_true(name + " is exact on a straight line", std::fabs(x[0] + 1.0f) < 2e-6f);
+        }
+
+        const normal_flow flow = { 0.3, 0.5 };
+        auto error = [&](int n) {
+            std::vector<float> x;
+            for (double z : { -2.0, -0.5, 1.0 }) {
+                x.push_back((float) flow.at(0.95, z));
+            }
+            sampler.sample(x, make_run(even_sigmas(0.95, 0.1, n), 0.0f, [=](double x, double s) { return flow.velocity(x, s); }));
+            double res = 0.0;
+            for (size_t i = 0; i < x.size(); i++) {
+                res = std::max(res, std::fabs(x[i] - flow.at(0.1, i == 0 ? -2.0 : i == 1 ? -0.5 : 1.0)));
+            }
+            return res;
+        };
+        const double e20 = error(20), e40 = error(40);
+        t.assert_true(name + ": error " + std::to_string(e20) + " in 20 steps, " + std::to_string(e40) + " in 40, order " + std::to_string(order),
+            e20 < 0.05 && e20 / e40 > std::pow(2.0, order) * 0.8);
+
+        // with noise: the values keep the deviation that belongs to the noise level
+        // not for the two that are made for models which jump to the picture: they lose deviation on any other model
+        if (sampler.noisy && name != "lcm" && name != "tcd") {
+            std::vector<float> x = mtmd_gen_image_philox(3, 20000);
+            sampler.sample(x, make_run(even_sigmas(1.0, 0.3, 100), 1.0f, [=](double x, double s) { return flow.velocity(x, s); }));
+            double mean = 0.0, var = 0.0;
+            for (float v : x) {
+                mean += v / x.size();
+            }
+            for (float v : x) {
+                var += (v - mean) * (v - mean) / x.size();
+            }
+            t.assert_true(name + ": deviation " + std::to_string(std::sqrt(var)) + " for " + std::to_string(flow.deviation(0.3)), std::fabs(std::sqrt(var) / flow.deviation(0.3) - 1.0) < 0.03);
+            t.assert_true(name + ": mean " + std::to_string(mean), std::fabs(mean - 0.7 * flow.m) < 0.02);
+        }
+    }
+
+    // a failed prediction ends the run
+    for (const auto & sampler : mtmd_gen_image_samplers()) {
+        auto run = make_run(simple, sampler.eta, [](double, double) { return 0.0; });
+        run.predict = [](const std::vector<float> &, float, int, std::vector<float> &) { return false; };
+        std::vector<float> x = { 1.0f };
+        t.assert_true(std::string(sampler.name) + " passes a failure on", !sampler.sample(x, run));
+    }
 }
 
 // a VAE of the video family with few channels and random weights
