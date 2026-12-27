@@ -2,12 +2,13 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string>
 #include <vector>
 
 // !!! Internal header, to be used by mtmd only !!!
 
 // A picture, video or sound model works in stages (text encoder, network, decoder) that take turns in the same memory of a card.
-// Here is only the arithmetic, nothing is allocated.
+// Here are only the decisions and their order, the memory itself is behind mtmd_stage_memory.
 
 struct mtmd_stage {
     const char * name = "";
@@ -42,9 +43,10 @@ struct mtmd_stage_plan {
     bool   draft_leaves = false; // the draft of the text model waits in RAM until the next answer
 };
 
-// room: bytes that the card can give to the draft and all stages together
-// draft: bytes of the draft of the text model at the front of the room, held: bytes of weights that lie there from the stages before
-static inline mtmd_stage_plan mtmd_stage_decide(const mtmd_stage & s, size_t room, size_t draft, size_t held) {
+// fits(bytes): can the card give so much to the draft and all stages together? Asked for the largest need first, so the first yes ends the search
+// draft: bytes of the draft of the text model at the front of the room, held: bytes of weights that lie there from the other stages
+template <typename F>
+static inline mtmd_stage_plan mtmd_stage_decide(const mtmd_stage & s, F && fits, size_t draft, size_t held) {
     const size_t all = s.all_weights();
     for (bool small : { false, true }) {
         if (small && s.work_min == 0) {
@@ -53,10 +55,20 @@ static inline mtmd_stage_plan mtmd_stage_decide(const mtmd_stage & s, size_t roo
         mtmd_stage_plan res;
         res.small_work = small;
         const size_t fixed = (small ? s.work_min : s.work) + s.kept;
-        if (fixed + all <= room) {
-            res.draft_leaves = draft + fixed + all > room;
-            res.mode = (res.draft_leaves ? 0 : draft) + held + fixed + all <= room ? MTMD_STAGE_STAY : MTMD_STAGE_OVERWRITE;
-            return res;
+        for (bool leaves : { false, true }) {
+            if (leaves && draft == 0) {
+                break;
+            }
+            const size_t need = (leaves ? 0 : draft) + fixed + all;
+            res.draft_leaves = leaves;
+            if (fits(need + held)) {
+                res.mode = MTMD_STAGE_STAY;
+                return res;
+            }
+            if (held > 0 && fits(need)) {
+                res.mode = MTMD_STAGE_OVERWRITE;
+                return res;
+            }
         }
         // the most layers that can stay beside the ring that the others need; a ring for fewer than three layers would hold them all
         // the draft leaves: it is copied once, a layer of this stage in every call
@@ -66,7 +78,7 @@ static inline mtmd_stage_plan mtmd_stage_decide(const mtmd_stage & s, size_t roo
             for (size_t i = n_stream; i < s.layers.size(); i++) {
                 stay += s.layers[i];
             }
-            if (fixed + s.weights + stay + ring <= room) {
+            if (fits(fixed + s.weights + stay + ring)) {
                 res.mode         = MTMD_STAGE_STREAM;
                 res.n_stay       = (int) (s.layers.size() - n_stream);
                 res.ring         = ring;
@@ -101,3 +113,116 @@ static inline std::vector<bool> mtmd_stage_from_drive(const std::vector<mtmd_sta
     }
     return res;
 }
+
+// the memory of a card as the manager sees it: places are taken behind each other and given back in the opposite order
+struct mtmd_stage_memory {
+    virtual ~mtmd_stage_memory() = default;
+    virtual bool fits(size_t bytes) = 0;           // is there so much behind all that is taken?
+    virtual bool take(const std::string & what) = 0; // takes a place for it and fills it; false: no room, nothing is taken then
+    virtual void give_back() = 0;                  // the last one taken
+};
+
+// the only one that asks for memory for the stages. The weights of a stage stay on the card when it is left, until another stage needs the place;
+// what it kept beside its graphs goes at once. When the manager goes, by an error or a cancelled request too, everything is given back
+class mtmd_stage_manager {
+public:
+    explicit mtmd_stage_manager(mtmd_stage_memory & memory) : memory(memory) {}
+    ~mtmd_stage_manager() { end(); }
+    mtmd_stage_manager(const mtmd_stage_manager &) = delete;
+    mtmd_stage_manager & operator=(const mtmd_stage_manager &) = delete;
+
+    // takes the weights of the stage under its name (none when weights == 0) and its state under kept_name (none when kept == 0)
+    // alone: the weights of the other stages leave in any case. MTMD_STAGE_CPU: no room, nothing is on the card then
+    // shortcut: a stage is on the card as a whole or not at all, its layers are not streamed yet (they come with the layer list of the text models)
+    mtmd_stage_plan enter(const mtmd_stage & s, const char * kept_name, bool alone = false) {
+        leave();
+        const size_t all = s.all_weights();
+        if (alone) {
+            leave_others(s.name);
+        }
+        size_t own = 0;
+        for (const auto & p : parts) {
+            own += p.name == s.name ? p.bytes : 0;
+        }
+        const size_t held = held_bytes();
+        mtmd_stage whole = s;
+        whole.weights = all;
+        whole.layers.clear();
+        auto plan = mtmd_stage_decide(whole, [&](size_t bytes) { return bytes <= held || memory.fits(bytes - held); }, 0, held - own);
+        if (plan.mode == MTMD_STAGE_CPU) {
+            end();
+            return plan;
+        }
+        if (plan.mode == MTMD_STAGE_OVERWRITE) {
+            leave_others(s.name);
+        }
+        const bool here = std::any_of(parts.begin(), parts.end(), [&](const part & p) { return p.name == s.name; });
+        if ((all == 0 || here || take(s.name, all)) && (s.kept == 0 || take(kept_name, s.kept))) {
+            has_kept = s.kept > 0;
+            return plan;
+        }
+        // the places need a little more than the sum of their bytes: once more without the others
+        const bool again = !alone && held > own;
+        end();
+        return again ? enter(s, kept_name, true) : mtmd_stage_plan();
+    }
+
+    // the graphs of the stage are done
+    void leave() {
+        if (has_kept) {
+            pop();
+            has_kept = false;
+        }
+    }
+
+    // the last stage is done
+    void end() {
+        while (!parts.empty()) {
+            pop();
+        }
+        has_kept = false;
+    }
+
+    // weights of other stages lie on the card
+    bool has_others(const std::string & name) const {
+        return std::any_of(parts.begin(), parts.end() - (has_kept ? 1 : 0), [&](const part & p) { return p.name != name; });
+    }
+
+    size_t held_bytes() const {
+        size_t res = 0;
+        for (const auto & p : parts) {
+            res += p.bytes;
+        }
+        return res;
+    }
+
+private:
+    struct part {
+        std::string name;
+        size_t bytes;
+    };
+
+    mtmd_stage_memory & memory;
+    std::vector<part> parts; // in the order of their places
+    bool has_kept = false;   // the last one is the state of the stage that runs
+
+    bool take(const std::string & name, size_t bytes) {
+        if (!memory.take(name)) {
+            return false;
+        }
+        parts.push_back({ name, bytes });
+        return true;
+    }
+
+    void pop() {
+        parts.pop_back(); // first: a place is never given back twice
+        memory.give_back();
+    }
+
+    // a stage at the front keeps its place, one behind others is copied again
+    void leave_others(const std::string & name) {
+        while (parts.size() > (!parts.empty() && parts[0].name == name ? 1 : 0)) {
+            pop();
+        }
+    }
+};
