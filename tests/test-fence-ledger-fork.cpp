@@ -84,6 +84,39 @@ int main() {
         check("nothing of A left", l.owned(D1, 0, 1000, A) == 0);
     }
 
+    {   // the staging slots: uploads on a queue of their own, over the bytes of one scheduler (Gemma 4 31B, garbage in warm requests, 2026-12-27)
+        fence_ledger l; std::vector<fence_ledger::hit> w;
+        int s0 = 0, s1 = 0;
+        const fence_ledger::fence F0 = { &s0, &ba }, F1 = { &s1, &ba };
+        l.claim(D1, 0, 1000, A, FA, w);                          // A's graph
+        l.claim(D1, 1000, 1100, &s0, F0, w, A, true);
+        l.claim(D1, 1100, 1200, &s1, F1, w, A, true);
+        check("slots nobody used before: no wait", w.empty());
+        l.claim(D1, 1000, 1100, &s0, F0, w, A, true);
+        check("the same slot at the same place: its own last reader only", w.size() == 1 && w[0].f.ev == &s0);
+        w.clear();
+        l.claim(D1, 0, 950, A, FA, w);
+        l.claim(D1, 0, 1200, A, FA, w);
+        check("the scheduler's own graph over its own slots: no wait, one queue", w.empty());
+        l.claim(D1, 1000, 1100, &s0, F0, w, A, true);
+        l.claim(D1, 1100, 1200, &s1, F1, w, A, true);
+        w.clear();
+        l.claim(D1, 0, 900, A, FA, w);                           // a smaller graph: the slots move down, over the graph before and over the other slot
+        l.claim(D1, 950, 1050, &s0, F0, w, A, true);
+        check("a slot that moved waits for the graph before and for the slot that lay there", w.size() == 2 && w[0].f.ev != w[1].f.ev);
+        w.clear();
+        l.claim(D1, 1050, 1150, &s1, F1, w, A, true);
+        check("the next one too: both slots it lies over", w.size() == 2);
+        w.clear();
+        l.claim(D1, 1000, 1100, B, FB, w);
+        check("another scheduler over the slots waits for their last readers", w.size() == 2);
+        w.clear();
+        l.claim(D1, 950, 1050, &s0, F0, w, A, true);
+        check("and the slot after it for that scheduler", w.size() == 2 && (w[0].f.ev == &eb || w[1].f.ev == &eb));
+        l.release(A);
+        check("a freed scheduler takes its slots along", l.owned(D1, 0, 2000, &s0) == 0 && l.owned(D1, 0, 2000, &s1) == 0 && l.owned(D1, 0, 2000, B) == 50);
+    }
+
     printf(g_fail ? "%d failed\n" : "fence ledger: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

@@ -1037,6 +1037,8 @@ static void test_range_async() {
                 n_take++;
                 const std::string f = fn_at(mc, at, body);
                 if (body.find("pool_hand_over(") == std::string::npos) { bad += std::string(" ") + pat + " in " + f; }
+                // the staging ring writes lent bytes on a stream of its own: whoever gives it its places tells it when they changed hands (Gemma 4 31B, garbage, 2026-12-27)
+                if (body.find("set_prefetch_region_dev(") != std::string::npos && body.find("prefetch_renew_fork(") == std::string::npos) { bad += " the staging ring is not told in " + f; }
             }
         }
         const size_t mb = mc.find("static void pool_move_begin(");

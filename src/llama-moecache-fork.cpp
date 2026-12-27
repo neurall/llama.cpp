@@ -3069,15 +3069,16 @@ static int pool_fence_wait(ggml_backend_t be, const void * p, size_t n) {   // t
     }
     return nw;
 }
-// an owner change of bytes [lo, hi) of a card's pool (see above). who: for the measuring line
-static void pool_hand_over(const moe_cache::alias_pool & ap, size_t lo, size_t hi, ggml_backend_t be, const char * who) {
-    if (hi <= lo || !ap.buf || !door_on()) { return; }
+// an owner change of bytes [lo, hi) of a card's pool (see above). who: for the measuring line. Returns the copies waited for
+static int pool_hand_over(const moe_cache::alias_pool & ap, size_t lo, size_t hi, ggml_backend_t be, const char * who) {
+    if (hi <= lo || !ap.buf || !door_on()) { return 0; }
     const int n = pool_fence_wait(be, (const char *) ggml_backend_buffer_get_base(ap.buf) + lo, hi - lo);
     static std::atomic<int> said{0};
     if (n > 0 && said++ < 16) {   // the measuring line: each is a copy-out the new owner would have overwritten
         LLAMA_LOG_WARN("pool-door: %s on %s: [%.1f, %.1f) MiB waits for %d copies card -> RAM still reading it (%s)\n", who, ggml_backend_dev_name(ap.dev),
                        lo / 1048576.0, hi / 1048576.0, n, be ? "the new owner's stream waits on the GPU, the host goes on" : "the host waits");
     }
+    return n;
 }
 // the door's totals, at a request's end: what the waits cost (the host's time is the only time the engine itself stood still)
 static void pool_door_report(const char * when) {
@@ -4637,6 +4638,20 @@ static void pool_dump_all(void) {
     LLAMA_LOG_ERROR("pool-dump: first NaN, pool dumped, exiting (--moe poison)\n");
     fflush(nullptr);
     _exit(3);
+}
+// what watches a pool while it runs (--moe ledger, guard, poison), set when a pool is made, with experts or without
+static void pool_debug_hooks() {
+    if (poison_on()) { ggml_sched_set_nan_hook_fork(pool_dump_all); }
+    if (led_on() || guard_level() > 0) {   // the guard chains to the ledger; a cstream pass puts its hook in front (cs_begin)
+        g_cs_hook_next = guard_level() > 0 ? guard_split_cb : led_split_cb;
+        ggml_sched_set_split_hook_fork(g_cs_hook_next);
+        ggml_backend_set_dma_hook_fork(guard_level() > 0 ? guard_dma : led_dma);
+    }
+    if (led_on()) {   // CUDA graph captures and replays with their scratch range go into the ledger
+        typedef void (*graph_hook_t)(int, const void *, const char *, const void *, size_t);
+        typedef void (*set_graph_hook_t)(graph_hook_t);
+        if (auto set = (set_graph_hook_t) cuda_obs_proc("ggml_backend_fork_set_graph_hook_fork")) { set(led_cuda_graph_hook); }
+    }
 }
 
 void ddr_trace(moe_cache * mc, int64_t t) {
@@ -10118,6 +10133,7 @@ static bool other_join(int link = -1) {
     if (link < 0) { g_other_wait.store(false, std::memory_order_release); }
     return true;
 }
+extern "C" GGML_API void ggml_backend_sched_prefetch_renew_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);   // ggml-backend.cpp (no header edit)
 static ggml_backend_t sched_be_of(ggml_backend_sched_t sched, ggml_backend_dev_t dev) {   // the scheduler's backend on a card (nullptr: none)
     if (!sched || !dev) { return nullptr; }
     for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
@@ -10508,7 +10524,10 @@ static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::
         g_ac.evict_n += n_ev;
         changed = changed || n_ev > 0;
     }
-    for (const auto & h : hand) { pool_hand_over(*h.ap, h.lo, h.hi, sched_be_of(sched, h.ap->dev), "lend"); }   // after every eviction this lend made (the segments' and pool-v2's)
+    for (const auto & h : hand) {   // after every eviction this lend made (the segments' and pool-v2's)
+        const int n = pool_hand_over(*h.ap, h.lo, h.hi, sched_be_of(sched, h.ap->dev), "lend");
+        if (changed || n > 0) { ggml_backend_sched_prefetch_renew_fork(sched, h.ap->dev); }   // the staging ring's stream is a writer of its own: it stands behind the same waits
+    }
     if (changed) {
         const int64_t s0 = ggml_time_us();
         // the previous graph may still read those blocks and the tables that point into them: it finishes first, then the tables change (flushed before
@@ -15826,6 +15845,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
         mc->alias.push_back(std::move(ap));
     }
     if (mc->alias.empty()) { return false; }
+    pool_debug_hooks();
     mc->profile = section;
     mc->ssd_lb.reset(new std::atomic<uint64_t>[1]());
     g_cache = mc;
@@ -16618,17 +16638,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     g_vram.push_back(d);
                 }
                 for (auto * b : ubufs) { ggml_backend_buffer_clear(b, 0); }
-                if (poison_on()) { ggml_sched_set_nan_hook_fork(pool_dump_all); }
-                if (led_on() || guard_level() > 0) {   // the guard chains to the ledger; a cstream pass puts its hook in front (cs_begin)
-                    g_cs_hook_next = guard_level() > 0 ? guard_split_cb : led_split_cb;
-                    ggml_sched_set_split_hook_fork(g_cs_hook_next);
-                }
-                if (led_on() || guard_level() > 0)         { ggml_backend_set_dma_hook_fork(guard_level() > 0 ? guard_dma : led_dma); }
-                if (led_on()) {   // CUDA graph captures and replays with their scratch range go into the ledger
-                    typedef void (*graph_hook_t)(int, const void *, const char *, const void *, size_t);
-                    typedef void (*set_graph_hook_t)(graph_hook_t);
-                    if (auto set = (set_graph_hook_t) cuda_obs_proc("ggml_backend_fork_set_graph_hook_fork")) { set(led_cuda_graph_hook); }
-                }
+                pool_debug_hooks();
                 for (auto * b : ubufs) { ggml_backend_buffer_set_usage(b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS); }
                 const size_t pool0 = mc->pool.size();
                 // The layer ring (--moe staging=0; user 2026-11-12: "split the pool into an area for n whole layers and one for whatever else fits"): every class's
