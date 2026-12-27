@@ -15,6 +15,9 @@
 struct ggml_msplit;
 typedef struct ggml_backend_meta_split_state ggml_msplit_state;
 
+// the graphs of a picture or video network are not recorded: a recording saves nothing there and takes the memory that CUDA keeps for its kernels
+void mtmd_no_recording(ggml_backend_t backend);
+
 // a picture or video network on the parts of its matrices, one part on each card, by the matrix split of the text models. The parts that find no room in the
 // pools of the cards wait in RAM and go to their card right before the piece of the graph that reads them
 struct mtmd_split_cards {

@@ -4586,7 +4586,9 @@ static const char * ggml_backend_cuda_get_name(ggml_backend_t backend) {
     return cuda_ctx->name.c_str();
 }
 
+static void ggml_backend_cuda_no_recording_fork(ggml_backend_t backend, bool on);
 static void ggml_backend_cuda_free(ggml_backend_t backend) {
+    ggml_backend_cuda_no_recording_fork(backend, false);   // the next backend may get this one's address
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *)backend->context;
 
     delete cuda_ctx;
@@ -6744,6 +6746,22 @@ static enum ggml_status ggml_cuda_dry_capture_fork(ggml_backend_cuda_context * c
     return GGML_STATUS_SUCCESS;
 }
 
+// fork: the graphs of these backends run unrecorded. A step of a picture network is half a second of card work: recording it saved nothing (497 against 497 ms),
+// its recordings filled CUDA's room and refused graphs made the step 545 ms (2026-12-27)
+static std::mutex            g_cuda_no_recording_mu_fork;
+static std::set<const void *> g_cuda_no_recording_of_fork;
+static std::atomic<int>      g_cuda_no_recording_n_fork{0};
+static bool ggml_cuda_no_recording_fork(const ggml_backend_cuda_context * ctx) {
+    if (g_cuda_no_recording_n_fork.load(std::memory_order_relaxed) == 0) { return false; }
+    std::lock_guard<std::mutex> lk(g_cuda_no_recording_mu_fork);
+    return g_cuda_no_recording_of_fork.count(ctx) > 0;
+}
+static void ggml_backend_cuda_no_recording_fork(ggml_backend_t backend, bool on) {
+    std::lock_guard<std::mutex> lk(g_cuda_no_recording_mu_fork);
+    if (on) { g_cuda_no_recording_of_fork.insert(backend->context); } else { g_cuda_no_recording_of_fork.erase(backend->context); }
+    g_cuda_no_recording_n_fork = (int) g_cuda_no_recording_of_fork.size();
+}
+
 static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     if (ggml_backend_dry_fork()) {
@@ -6765,7 +6783,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
 
     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
-    if (graph->is_enabled() && !ggml_cuda_graph_oom_disabled(graph_key)) {   // fork: not one whose instantiation ran out of VRAM (ggml_cuda_graph_oom_disabled)
+    if (graph->is_enabled() && !ggml_cuda_no_recording_fork(cuda_ctx) && !ggml_cuda_graph_oom_disabled(graph_key)) {   // fork: not one whose instantiation ran out of VRAM (ggml_cuda_graph_oom_disabled)
         // graph->uid is set only for a compatible graph (see ggml_cuda_graph_update_required), so a reused graph needs no new check
         const bool graph_reused     = cgraph->uid != 0 && cgraph->uid == graph->uid;
         const bool graph_compatible = graph_reused || ggml_cuda_graph_check_compability(cgraph);
@@ -8870,6 +8888,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_kernels_bytes_set_fork") == 0) {
         return (void *)ggml_backend_cuda_kernels_bytes_set_fork;
+    }
+    if (strcmp(name, "ggml_backend_cuda_no_recording_fork") == 0) {
+        return (void *)ggml_backend_cuda_no_recording_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_unit_views_fork") == 0) {
         return (void *)ggml_backend_cuda_unit_views_fork;

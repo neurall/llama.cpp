@@ -14,6 +14,15 @@ double llama_link_gbs_fork(ggml_backend_dev_t dev);                       // src
 
 static constexpr double MIB = 1024.0 * 1024.0;
 
+void mtmd_no_recording(ggml_backend_t backend) {
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+    auto fn = reg ? (void (*)(ggml_backend_t, bool)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_fork_no_recording_fork") : nullptr;
+    if (fn) {
+        fn(backend, true);
+    }
+}
+
 mtmd_split_cards::mtmd_split_cards(ggml_backend_t first, ggml_backend_t host) : host(host) {
     ggml_backend_dev_t dev = ggml_backend_get_device(first);
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
@@ -26,6 +35,7 @@ mtmd_split_cards::mtmd_split_cards(ggml_backend_t first, ggml_backend_t host) : 
             c.owned.reset(ggml_backend_dev_init(other, nullptr));
             c.backend = c.owned.get();
             if (c.backend) {
+                mtmd_no_recording(c.backend);
                 cards.push_back(std::move(c));
             }
         }

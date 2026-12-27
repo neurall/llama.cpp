@@ -1,4 +1,5 @@
 #include "mtmd-gen-image.h"
+#include "mtmd-split-card.h"
 #include "llama-fork.h"
 
 #include "ggml-backend.h"
@@ -240,6 +241,9 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
 
 mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads)
         : model(model), backends(backends), n_threads(n_threads), card(backends), stages(card) {
+    for (ggml_backend_t b : backends.ptrs) {
+        mtmd_no_recording(b);
+    }
     const mtmd_graph_wan_vae vae(model.cbx_tensors, nullptr);
     n_channels  = vae.n_channels();
     n_colors    = vae.n_colors();
