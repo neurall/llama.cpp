@@ -54,6 +54,11 @@ int main() {
         CHECK(!ggml_cuda_graph_asks_room(busy / 2, 0));     // refused for less than a graph stays in use: an idle graph's place may still come
         CHECK( ggml_cuda_graph_asks_room(busy, 0));         // no recorded graph and none came: the room is asked (the old rule never asked)
         CHECK(!ggml_cuda_graph_asks_room(60 * busy, 468));  // recorded graphs in turn (a draft's graphs of every length): the rest runs unrecorded, no room taken
+        // Inkling 2 Mini with copying on: the pause between two requests on a card that is short keeps the recordings, nothing has to be recorded again
+        CHECK(!ggml_cuda_graph_idle_goes(13 * busy, true, true));
+        CHECK( ggml_cuda_graph_idle_goes(13 * busy, true, false));   // room enough: as upstream
+        CHECK( ggml_cuda_graph_idle_goes(13 * busy, false, true));   // no recording: only host memory, it goes
+        CHECK(!ggml_cuda_graph_idle_goes(9 * busy, true, false));
         // a request after a pause: the 10 s sweep destroyed every recording, their memory is CUDA's still
         CHECK( ggml_cuda_graph_has_place(0, 2340, 5));       // the new graph takes a place: no drop, no lend
         CHECK( ggml_cuda_graph_may_record(63 * M, 64 * M, ggml_cuda_graph_has_place(0, 2340, 5)));   // ... and is recorded under the kept bytes (refused before: nothing to drop)

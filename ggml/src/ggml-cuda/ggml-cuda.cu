@@ -733,6 +733,7 @@ static thread_local const ggml_tensor * g_cuda_oom_node = nullptr;   // the node
 static thread_local int g_cuda_in_compute = 0;   // inside ggml_backend_cuda_graph_compute: a failure there is caught (ggml_cuda_oom)
 static std::atomic<bool> g_cuda_room_on_fork[GGML_CUDA_MAX_DEVICES] = {};      // the card's pool has a room for CUDA at its tail (ggml_backend_cuda_set_room_fork)
 static std::atomic<int>  g_cuda_load_trips_fork[GGML_CUDA_MAX_DEVICES] = {};   // guard trips in a row without room (ggml_cuda_kernel_load_guard_fork)
+#include "load-guard-fork.h"
 // fork: graphs and CUDA's room, counted per card since the start for the cache (llama_moe_cache_vram_watch_fork holds the room's give-back for the first,
 // lends the tail area once more for the second; load-guard-fork.h ggml_cuda_graph_asks_room)
 static std::atomic<uint64_t> g_cuda_graph_wait_fork[GGML_CUDA_MAX_DEVICES] = {};   // graph runs in their warmup: the next run with the same tensors records the graph
@@ -742,6 +743,7 @@ static std::atomic<uint64_t> g_cuda_graph_recs_fork[GGML_CUDA_MAX_DEVICES] = {};
 // with a draft's context beside the main one the smaller of the two gets places it never held, bounded by the three quarters of the kept bytes
 // (ggml_cuda_graph_may_record); upgrade to a number per context when a draft's graphs are seen to take the main context's places
 static std::atomic<size_t> g_cuda_graph_peak_fork[GGML_CUDA_MAX_DEVICES] = {};
+static std::atomic<bool>   g_cuda_graph_tight_fork[GGML_CUDA_MAX_DEVICES] = {};   // the last look found less free than the kept bytes (ggml_cuda_graph_idle_goes)
 static std::atomic<bool>   g_cuda_graph_place_fork { true };   // --moe graph-place=0: a destroyed graph's place is not used (ggml_backend_cuda_graph_place_set_fork)
 static void ggml_backend_cuda_graph_place_set_fork(int on) { g_cuda_graph_place_fork.store(on != 0); }
 static void ggml_backend_cuda_graph_counts_fork(int device, uint64_t * wait, uint64_t * asks, uint64_t * recs) {
@@ -1279,7 +1281,8 @@ ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_
     if (time_now >= next_graph_eviction_time) {
         next_graph_eviction_time = time_now + 5'000'000;
         for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
-            if (it->first != first_node_ptr && time_now - it->second->last_used_time >= 10'000'000) {
+            if (it->first != first_node_ptr && ggml_cuda_graph_idle_goes(time_now - it->second->last_used_time, !it->second->instances.empty(),
+                    g_cuda_graph_tight_fork[device].load(std::memory_order_relaxed))) {
                 it = cuda_graphs.erase(it);
             } else {
                 ++it;
@@ -6510,7 +6513,6 @@ static int ggml_backend_cuda_last_oom_fork(int * device, size_t * bytes, double 
 // or its capture), so before such a graph a card with the fork's room must have room for a kernel's code: else the out-of-memory comes now, before any of the
 // graph runs or loads, and libllama grows CUDA's room and runs the call again (fit = -1, CUDA's own memory). libllama keeps 64 MiB free after a give-back, so
 // this rarely trips. After 4 trips in a row without room (the room at its most) the graph runs as before.
-#include "load-guard-fork.h"
 extern "C" int ggml_backend_sched_gpu_ran_fork(void);   // ggml-backend.cpp: the non-CPU splits of the running compute that were issued
 static constexpr size_t GGML_CUDA_LOAD_ROOM_FORK = (size_t) 16 << 20;
 static void ggml_cuda_kernel_load_guard_fork(int device, const ggml_cgraph * cgraph) {
@@ -6583,7 +6585,9 @@ static bool ggml_cuda_graphs_trim_fork(ggml_backend_cuda_context * cuda_ctx, con
         (void) cudaGetLastError();
         return false;
     };
-    if (!free_now() || f >= want) { return true; }
+    const bool known = free_now();
+    g_cuda_graph_tight_fork[device].store(known && f < want, std::memory_order_relaxed);
+    if (!known || f >= want) { return true; }
     size_t n = 0;
     if (ggml_cuda_graph_may_record(f, want, 1)) {   // the longest unused graph's memory serves the new one; shorter than that a drop helps nobody
         std::vector<const void *> keys;

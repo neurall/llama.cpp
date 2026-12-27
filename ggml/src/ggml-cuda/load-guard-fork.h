@@ -37,6 +37,14 @@ static inline bool ggml_cuda_graph_has_place(size_t live_nodes, size_t peak_node
     return live_nodes + need_nodes <= peak_nodes;
 }
 
+// Does a graph unused for upstream's 10 s go? Not a recorded one while the card is short: its memory does not come back to the card, and the next recording is
+// refused below the kept bytes. Inkling 2 Mini with copying on, 2026-12-27: every copy length recorded, 33 MiB free; the next prompt took longer than 10 s, every
+// recording went, none was made again: one-token rounds 27 ms instead of 13 for the rest of the run. The number kept is bounded by the card's memory; a graph
+// without a recording always goes, and a recording still leaves for a new one (ggml_cuda_graph_drop_pick)
+static inline bool ggml_cuda_graph_idle_goes(int64_t idle_us, bool recorded, bool card_short) {
+    return idle_us >= 10000000 && !(recorded && card_short);
+}
+
 // A recorded graph counts as in use for this long after its last run: it is not dropped for another (ggml_cuda_graphs_trim_fork), and recordings refused for
 // this long were offered the place of every graph that went idle meanwhile
 static constexpr int64_t GGML_CUDA_GRAPH_BUSY_US = 1000000;
