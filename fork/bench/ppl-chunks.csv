@@ -1933,12 +1933,12 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-01 00:28:43,prefill_mix_6 -np 1 --moe pp-k=auto --moe sim-vram=4608,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
 2026-11-01 00:29:21,"prefill_mix_6 -np 1 --moe pp-k=auto,pp-depth=2,pf-slots=7 --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6617
 2026-11-01 00:29:21,"prefill_mix_6 -np 1 --moe pp-k=auto,pp-depth=2,pf-slots=7 --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
-2026-11-01 00:52:13,prefill_mix_6 -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini --moe sim-vram=4608,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6617
-2026-11-01 00:52:13,prefill_mix_6 -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini --moe sim-vram=4608,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
-2026-11-01 00:52:51,"prefill_mix_6 -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini,pp-mix=0 --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6617
-2026-11-01 00:52:51,"prefill_mix_6 -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini,pp-mix=0 --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
-2026-11-01 00:53:29,"prefill_mix_6 -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini,pp-k=auto --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6617
-2026-11-01 00:53:29,"prefill_mix_6 -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini,pp-k=auto --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
+2026-11-01 00:52:13,prefill_mix_6 -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini --moe sim-vram=4608,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6617
+2026-11-01 00:52:13,prefill_mix_6 -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini --moe sim-vram=4608,Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
+2026-11-01 00:52:51,"prefill_mix_6 -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini,pp-mix=0 --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6617
+2026-11-01 00:52:51,"prefill_mix_6 -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini,pp-mix=0 --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
+2026-11-01 00:53:29,"prefill_mix_6 -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini,pp-k=auto --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,1,1.6617
+2026-11-01 00:53:29,"prefill_mix_6 -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini,pp-k=auto --moe sim-vram=4608",Qwen3.6-35B-A3B-GSQ-hybrid.gguf,pplb,2,1.5188
 2026-10-28 13:52:33,dspark_fix3 -np 1,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,pplb,1,1.3701
 2026-10-28 13:52:33,dspark_fix3 -np 1,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,pplb,2,1.4243
 2026-10-28 13:54:08,dspark_fix3 -np 1,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,pplb,1,1.3701
@@ -2381,10 +2381,10 @@ start_ts,build,model,test,chunk,cum_ppl
 2026-11-09 02:22:59,vh1 --cpu-moe -t 6 -tb 8 --moe log=stats,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.434
 2026-11-09 02:26:17,mmap-back --cpu-moe -t 6 -tb 8 --moe log=stats,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3794
 2026-11-09 02:26:17,mmap-back --cpu-moe -t 6 -tb 8 --moe log=stats,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4351
-2026-11-09 02:29:50,"vh1 --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=/home/o/.claude/jobs/44ecfe4e/tmp/glmlog/vh1",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3711
-2026-11-09 02:29:50,"vh1 --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=/home/o/.claude/jobs/44ecfe4e/tmp/glmlog/vh1",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4241
-2026-11-09 02:35:40,"mmap-back --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=/home/o/.claude/jobs/44ecfe4e/tmp/glmlog/mmap-back",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3695
-2026-11-09 02:35:40,"mmap-back --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=/home/o/.claude/jobs/44ecfe4e/tmp/glmlog/mmap-back",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.425
+2026-11-09 02:29:50,"vh1 --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=$WRK/jobs/44ecfe4e/tmp/glmlog/vh1",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3711
+2026-11-09 02:29:50,"vh1 --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=$WRK/jobs/44ecfe4e/tmp/glmlog/vh1",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4241
+2026-11-09 02:35:40,"mmap-back --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=$WRK/jobs/44ecfe4e/tmp/glmlog/mmap-back",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3695
+2026-11-09 02:35:40,"mmap-back --cpu-moe -t 6 -tb 8 --moe log=planner,logdir=$WRK/jobs/44ecfe4e/tmp/glmlog/mmap-back",GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.425
 2026-11-09 02:41:24,vh1 --cpu-moe -t 6 -tb 8,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.372
 2026-11-09 02:41:24,vh1 --cpu-moe -t 6 -tb 8,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,2,1.4223
 2026-11-09 02:44:27,vh1 --cpu-moe -t 6 -tb 8 --load-mode pin,GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf,ppl,1,1.3694

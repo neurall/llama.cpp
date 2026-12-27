@@ -333,7 +333,7 @@ How are you?
 0.05.684.091 I common_memory_breakdown_print: |   - Host               |                 3785 =  3775 +       0 +      10                |
 0.05.684.764 I ~common_init_result: MoE placement decided: cache (stock -1.00/8.46, cache -1.00/4.26 ms per prompt/generated token)
 0.05.685.694 W moe-cache: steps=401 hits=47386 misses=6222 hit-rate=88.4%, prefill experts from cache 0/0, kept from prefill 0
-	Command being timed: "/p/bw/rels/release-b12230/llama-cli -m /m/o/8/4/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf -p write smallest html tetris game -n 400 --temp 0 -st -c 2048 --log-verbosity 4 --moe global-weight=16 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/sw-GW16.ini"
+	Command being timed: "/p/bw/rels/release-b12230/llama-cli -m /m/o/8/4/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf -p write smallest html tetris game -n 400 --temp 0 -st -c 2048 --log-verbosity 4 --moe global-weight=16 --moe state=$WRK/jobs/44ecfe4e/tmp/sw-GW16.ini"
 	User time (seconds): 17.63
 	System time (seconds): 4.12
 	Percent of CPU this job got: 366%

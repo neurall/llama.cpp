@@ -343,7 +343,7 @@ How are you?
 0.06.510.067 I common_memory_breakdown_print: | memory breakdown [MiB] | total   free    self   model   context   compute    unaccounted |
 0.06.510.070 I common_memory_breakdown_print: |   - CUDA0 (RTX 3090)   | 24124 =  975 + (2592 =  2172 +     256 +     163) +       20556 |
 0.06.510.070 I common_memory_breakdown_print: |   - Host               |                 1853 =  1843 +       0 +      10                |
-	Command being timed: "/p/bw/rels/release-b12230/llama-cli -m /m/o/8/4/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf -f /p/bw/wt-release-next/tools/experiments/gains/prompt.txt -n 200 --temp 0 -st -c 2048 --log-verbosity 4 --moe global-weight=16 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/sw-FRESH16.ini.fresh"
+	Command being timed: "/p/bw/rels/release-b12230/llama-cli -m /m/o/8/4/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf -f /p/bw/wt-release-next/tools/experiments/gains/prompt.txt -n 200 --temp 0 -st -c 2048 --log-verbosity 4 --moe global-weight=16 --moe state=$WRK/jobs/44ecfe4e/tmp/sw-FRESH16.ini.fresh"
 	User time (seconds): 15.26
 	System time (seconds): 2.42
 	Percent of CPU this job got: 263%

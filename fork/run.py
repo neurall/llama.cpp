@@ -10343,10 +10343,10 @@ def cmd_stop(a):
     def is_tool(argv):   # a server or tool of one of our builds, or an nsys wrapped around one
         exe = argv[0]
         return os.path.basename(exe) == "nsys" or any(exe.startswith(d) for d in (DEVBUILDS + "/", RELS + "/", GH_REL + "/") if d) or any(x.endswith("vramhold.py") for x in argv[1:3])
-    def is_driver(pid, argv):   # a test driver script (python/bash) started from a job directory (~/.claude/jobs/*/tmp): ascend.py, descend.py, w10down.py, stress.sh ...
+    def is_driver(pid, argv):   # a test driver script (python/bash) started from a job directory ($WRK/jobs/*/tmp): ascend.py, descend.py, w10down.py, stress.sh ...
         try: cwd = os.readlink(f"/proc/{pid}/cwd")
         except OSError: return False
-        return "/.claude/jobs/" in cwd and len(argv) >= 2 and os.path.basename(argv[0]) in ("bash", "sh", "python3", "python") and argv[1].lstrip("./").endswith((".py", ".sh"))
+        return bool(os.environ.get("WRK")) and cwd.startswith(os.environ["WRK"] + "/jobs/") and len(argv) >= 2 and os.path.basename(argv[0]) in ("bash", "sh", "python3", "python") and argv[1].lstrip("./").endswith((".py", ".sh"))
     def is_viewer(pid, argv):   # a foreground `run [LIST ...]` or `bg ...` only shows the detached run's log (the work is the RUN_DAEMON process); a plain `run` waits for the next run: stop leaves viewers (user 2026-11-11)
         i = next((k for k in range(1, min(len(argv), 4)) if argv[k].endswith("run.py")), None)
         if i is None or len(argv) < i + 2 or argv[i + 1] not in ("run", "jobs", "bg"):
@@ -10699,7 +10699,7 @@ Views:
 
 
     # csv: every worktree
-    for f in sorted(set(glob.glob(os.path.join(os.path.dirname(ROOT), "*/tools/bench/run-history.csv")) + glob.glob(os.path.join(os.path.dirname(ROOT), "*/fork/bench/run-history.csv")) + glob.glob(os.path.join(ROOT, ".claude/worktrees/*/tools/bench/run-history.csv")) + [os.path.join(ROOT, "fork/bench/run-history.csv")])):
+    for f in sorted(set(glob.glob(os.path.join(os.path.dirname(ROOT), "*/tools/bench/run-history.csv")) + glob.glob(os.path.join(os.path.dirname(ROOT), "*/fork/bench/run-history.csv")) + glob.glob(os.path.join(ROOT, ".*/worktrees/*/tools/bench/run-history.csv")) + [os.path.join(ROOT, "fork/bench/run-history.csv")])):
         read_csv_text(open(f, errors="replace").read(), "csv")
     for f in a.extra:
         if f.endswith(".csv"):

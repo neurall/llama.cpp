@@ -1,4 +1,4 @@
-run 21475 | dynhot_jitall2 | tetrisc | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 83.84 t/s | prompt 74.1 t/s | 1007 tokens | args: -np 1 --moe mode=cache,sim-vram=3000,upload-now=2,jit-all=1,uniqdump=/home/o/.claude/jobs/44ecfe4e/tmp/uniq-q36c-tet.txt,uniqseg=128,uniqtrace=1100,acts=1100,observe=0 | power 220+280 W | 2026-10-29 09:33:08
+run 21475 | dynhot_jitall2 | tetrisc | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 83.84 t/s | prompt 74.1 t/s | 1007 tokens | args: -np 1 --moe mode=cache,sim-vram=3000,upload-now=2,jit-all=1,uniqdump=$WRK/jobs/44ecfe4e/tmp/uniq-q36c-tet.txt,uniqseg=128,uniqtrace=1100,acts=1100,observe=0 | power 220+280 W | 2026-10-29 09:33:08
 
 Here's a thinking process:
 

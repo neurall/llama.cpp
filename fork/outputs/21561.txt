@@ -1,4 +1,4 @@
-run 21561 | dynhot_replay4 | pyasyncc | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 80.21 t/s | prompt 234.0 t/s | 269 tokens | args: -np 1 --moe sim-vram=3072,upload-now=2,jit-all=1,acts=1024,uniqdump=/home/o/.claude/jobs/44ecfe4e/tmp/uniq-acts.txt,observe=0 | power 220+280 W | 2026-10-29 11:11:28
+run 21561 | dynhot_replay4 | pyasyncc | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 80.21 t/s | prompt 234.0 t/s | 269 tokens | args: -np 1 --moe sim-vram=3072,upload-now=2,jit-all=1,acts=1024,uniqdump=$WRK/jobs/44ecfe4e/tmp/uniq-acts.txt,observe=0 | power 220+280 W | 2026-10-29 11:11:28
 
 
 ---

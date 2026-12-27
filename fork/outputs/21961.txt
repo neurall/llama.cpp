@@ -1,4 +1,4 @@
-run 21961 | rc_nan_fixes | tetrisc | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 102.8 t/s | prompt 73.9 t/s | 256 tokens | args: -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini --moe sim-vram=4608 | power 200+200 W | 2026-11-02 04:14:51
+run 21961 | rc_nan_fixes | tetrisc | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 102.8 t/s | prompt 73.9 t/s | 256 tokens | args: -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini --moe sim-vram=4608 | power 200+200 W | 2026-11-02 04:14:51
 
 Here's a thinking process:
 

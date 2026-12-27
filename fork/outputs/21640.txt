@@ -1,4 +1,4 @@
-run 21640 | up8_tile_kv_kernels | pf128k | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 70.82 t/s | prompt 2918.7 t/s | 256 tokens | args: -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini,fattn-kernel=tile --moe sim-vram=4608 | power 220+280 W | 2026-11-01 12:57:43
+run 21640 | up8_tile_kv_kernels | pf128k | Qwen3.6-35B-A3B-GSQ-hybrid.gguf | decode 70.82 t/s | prompt 2918.7 t/s | 256 tokens | args: -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini,fattn-kernel=tile --moe sim-vram=4608 | power 220+280 W | 2026-11-01 12:57:43
 
     if (num_physical_cores > 0) {
         return num_physical_cores;

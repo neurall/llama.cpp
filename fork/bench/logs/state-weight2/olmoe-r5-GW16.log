@@ -303,7 +303,7 @@ How are you?
 0.05.423.930 I common_memory_breakdown_print: |   - Host               |                 3795 =  3775 +       0 +      20                |
 0.05.427.004 I ~common_init_result: MoE placement decided: cache (stock 0.63/8.54, cache 0.79/5.56 ms per prompt/generated token)
 0.05.428.512 W moe-cache: steps=201 hits=21503 misses=4225 hit-rate=83.6%, prefill experts from cache 1789/2799, kept from prefill 4
-	Command being timed: "/p/bw/rels/release-b12230/llama-cli -m /m/o/8/4/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf -f /p/bw/wt-release-next/tools/experiments/gains/prompt.txt -n 200 --temp 0 -st -c 2048 --log-verbosity 4 --moe global-weight=16 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/sw-GW16.ini"
+	Command being timed: "/p/bw/rels/release-b12230/llama-cli -m /m/o/8/4/OLMoE-1B-7B-0924-Instruct-Q4_K_M.gguf -f /p/bw/wt-release-next/tools/experiments/gains/prompt.txt -n 200 --temp 0 -st -c 2048 --log-verbosity 4 --moe global-weight=16 --moe state=$WRK/jobs/44ecfe4e/tmp/sw-GW16.ini"
 	User time (seconds): 13.75
 	System time (seconds): 3.88
 	Percent of CPU this job got: 310%

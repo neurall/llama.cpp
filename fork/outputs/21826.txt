@@ -1,4 +1,4 @@
-run 21826 | up8_gather_mask_fix | pf128k | GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf | decode 16.4 t/s | prompt 666.8 t/s | 256 tokens | args: -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini | power 220+280 W | 2026-11-01 21:47:45
+run 21826 | up8_gather_mask_fix | pf128k | GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf | decode 16.4 t/s | prompt 666.8 t/s | 256 tokens | args: -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini | power 220+280 W | 2026-11-01 21:47:45
 
     return num_physical_cores > 0 ? num_physical_cores : default_threads;
 #endif

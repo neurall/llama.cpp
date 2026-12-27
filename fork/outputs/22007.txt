@@ -1,4 +1,4 @@
-run 22007 | rel_prompt_auto | tetrisc | GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf | decode 20.5 t/s | prompt 9.2 t/s | 1005 tokens | args: -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini | power 200+200 W | 2026-11-02 04:57:22
+run 22007 | rel_prompt_auto | tetrisc | GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf | decode 20.5 t/s | prompt 9.2 t/s | 1005 tokens | args: -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini | power 200+200 W | 2026-11-02 04:57:22
 
 The user wants the smallest HTML Tetris game. This is a fun challenge — code golf style Tetris. But I also care about quality. The user explicitly asks for "smallest" — so this is a code-golf request. I should honor that: produce a genuinely tiny Tetris in a single HTML file, while still making it playable and not totally ugly.
 

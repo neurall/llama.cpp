@@ -1,4 +1,4 @@
-run 22004 | rel_prompt_auto | pf5k | GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf | decode 18.93 t/s | prompt 479.2 t/s | 1024 tokens | args: -np 1 --moe state=/home/o/.claude/jobs/44ecfe4e/tmp/state_ppw.ini | power 200+200 W | 2026-11-02 04:50:56
+run 22004 | rel_prompt_auto | pf5k | GLM-5.3-Flash-GSQ-RCO-3.0bit.gguf | decode 18.93 t/s | prompt 479.2 t/s | 1024 tokens | args: -np 1 --moe state=$WRK/jobs/44ecfe4e/tmp/state_ppw.ini | power 200+200 W | 2026-11-02 04:50:56
 
 <think>Let me analyze this code carefully. This is a JSON schema to GBNF grammar converter, likely from llama.cpp. The file appears to be cut off mid-way (it ends abruptly at `min_times = std::stoi(nums[0]);` and then `       ` — the file is truncated).
 
