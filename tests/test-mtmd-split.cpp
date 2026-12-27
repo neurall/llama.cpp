@@ -519,6 +519,9 @@ int main(int argc, char ** argv) {
         t.assert_true("two small cards, sending ahead", way_pick({ mtmd_plan_one(small[0], 6.27, true), mtmd_plan_split(small, s, sent, part, 0.1, true) }) == MTMD_PLAN_MATRICES);
         t.assert_true("one card, sending ahead: the longer of both", std::fabs(mtmd_plan_one(small[0], 6.27, true) - 0.26) < 1e-9);
         t.assert_true("one card, a slow link: it waits for the weights that are sent", std::fabs(mtmd_plan_one({ 0.26, 6.5, 1.3 }, 6.27, true) - (0.26 * 1.3 / 6.27 + (6.27 - 1.3) / 6.5)) < 1e-9);
+        // measured on 2026-12-27: 1.2 s to time a card, 0.24 s to load the picture network
+        t.assert_true("20 steps of a picture: the second card is timed", mtmd_plan_worth_timing(20, 0.49, 2, 1.2, 0.24));
+        t.assert_true("4 steps of a picture: over before that", !mtmd_plan_worth_timing(4, 0.49, 2, 1.2, 0.24));
         t.assert_true("one card that holds all", std::fabs(mtmd_plan_one({ 0.26, 6.5, 6.3 }, 6.27, true) - 0.26) < 1e-9);
 
         // the same network with little to compute and many sums

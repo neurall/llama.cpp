@@ -261,6 +261,7 @@ struct mtmd_gen_image_runner {
     bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent);
     bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
+    int  n_steps = 1; // of the picture to make: the planner compares what all of them take. Set before begin_steps
     // before the first step: brings to the card what all steps need. Each picture of `layouts` (with and without the prompt, n_text rows of it) has its
     // own prefix; with less room the prefixes are left out, then the weights, which are copied for each step then
     void begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
@@ -324,7 +325,7 @@ private:
     // seconds of one step on the first card, calculated; infinite: it has no way there
     double step_on_one_card(mtmd_split_cards & s, double bytes, const std::vector<double> & seconds);
     // of the network on each card, measured with all its weights there; empty: a card cannot run it
-    std::vector<double> seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix);
+    std::vector<double> seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix, double bytes); // bytes: of its weights
     // the planner's word for a step in seconds, 0: none, and what the steps took
     double claim = 0.0;
     std::vector<double> took;

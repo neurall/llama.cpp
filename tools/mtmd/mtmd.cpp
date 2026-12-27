@@ -3460,6 +3460,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         const int64_t t_steps = ggml_time_ms();
         n_calls   = 0;
         last_step = -1;
+        runner.n_steps = n_steps;
         if (is_video) {
             runner.begin_steps_video((int) pos[0].size(), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)));
         } else {

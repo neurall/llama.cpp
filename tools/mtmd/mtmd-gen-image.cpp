@@ -16,6 +16,8 @@ LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev); // src/llam
 #include <stdexcept>
 #include <thread>
 
+double llama_link_gbs_fork(ggml_backend_dev_t dev); // src/llama-gpu-probe-fork.cpp
+
 float mtmd_gen_image_shift(int n_tokens) {
     // on a line through these two points
     const float base_shift = 0.5f, max_shift = 0.9f;
@@ -657,7 +659,7 @@ static std::map<std::string, ggml_tensor *> one_layer_of(const std::map<std::str
     return res;
 }
 
-std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix) {
+std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix, double bytes) {
     const auto & build = stage.together.empty() ? stage.graphs[0] : stage.together[0];
     const auto   few   = one_layer_of(weights, prefix);
     const int64_t t0 = ggml_time_us();
@@ -702,6 +704,14 @@ std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & 
             return {};
         }
         res.push_back(took[1] + (all > some[1] ? (took[1] - took[0]) / (some[1] - some[0]) * (all - some[1]) : 0.0));
+        ggml_backend_dev_t dev = ggml_backend_get_device(b);
+        const double timing = (ggml_time_us() - t0) / 1e6, link = llama_link_gbs_fork(dev) * 1e9;
+        const char * o = llama_moe_get_opt("media-split");
+        if (res.size() == 1 && !o && link > 0.0 && bytes <= (double) llama_layer_pool_room_fork(dev) &&
+            !mtmd_plan_worth_timing(n_steps, res[0], (int) s.n_cards(), timing, bytes / link)) {
+            LOG_INF("%s: DECISION media_split: one card; its %d steps of %.0f ms are over before the other cards are timed and loaded\n", __func__, n_steps, 1e3 * res[0]);
+            return {};
+        }
     }
     LOG_INF("%s: a step with all weights on the card takes %.0f ms on the first one and %.0f ms on the last one, measured in %.1f s\n", __func__, 1e3 * res.front(), 1e3 * res.back(),
             (ggml_time_us() - t0) / 1e6);
@@ -845,7 +855,7 @@ bool mtmd_gen_image_runner::enter_split() {
     leave();
     card.close(); // its room goes back to the pool of the card
     weights  = model.cbx_tensors;
-    const double one = step_on_one_card(*s, bytes, seconds_of_a_step(*s, prefix));
+    const double one = step_on_one_card(*s, bytes, seconds_of_a_step(*s, prefix, bytes));
     const int    way = forced ? atoi(o) : 0;
     double by_rows = std::numeric_limits<double>::infinity();
     if (way != 1) {
@@ -905,7 +915,11 @@ bool mtmd_gen_image_runner::enter_split() {
         if (split->prepare(weights, prefix, model.hparams.n_embd / model.hparams.n_head, graphs) && (!c.together || split->sent() > 0)) {
             const bool   known = split->speeds.size() == split->n_cards();
             const double all   = known ? split->seconds(graphs.size()) : std::numeric_limits<double>::infinity();
-            const int    pick  = forced ? (int) MTMD_PLAN_MATRICES : way_pick({ one, all, by_rows });
+            double load = 0.0; // the weights of the other cards, once: the longest way, the cards load at once
+            for (size_t j = 1; known && j < split->speeds.size(); j++) {
+                load = std::max(load, std::min(bytes, split->speeds[j].room) / split->speeds[j].link);
+            }
+            const int    pick  = forced ? (int) MTMD_PLAN_MATRICES : way_pick({ n_steps * one, n_steps * all + load, n_steps * by_rows + load });
             const bool   rows  = pick == MTMD_PLAN_ROWS;
             const bool   takes = pick == MTMD_PLAN_MATRICES || (pick == MTMD_PLAN_ONE && std::isinf(one));   // one card cannot run it: the parts are tried without a claim
             say(rows ? "token rows" : takes ? "matrices" : "one card", all, rows ? by_rows : takes ? all : one);
