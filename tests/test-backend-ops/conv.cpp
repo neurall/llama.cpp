@@ -1221,6 +1221,12 @@ void add_perf_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
         {  512,  512,  256,  256, 3, 1, 1 },  // up block at 512x512
         { 1024, 1024,  128,  128, 3, 1, 1 },  // up block at 1024x1024
         { 1024, 1024,  128,    3, 3, 1, 1 },  // conv_out to RGB
+        // Wan 2.2 5B video VAE decoder, 832x480 clip
+        {   52,   30, 1024, 1024, 3, 1, 1 },
+        {  104,   60, 1024, 1024, 3, 1, 1 },
+        {  208,  120,  512,  512, 3, 1, 1 },
+        {  416,  240,  256,  256, 3, 1, 1 },
+        {  416,  240,  256,   12, 3, 1, 1 },  // conv_out
     };
     for (const conv2d_diffusion_case & c : conv2d_diffusion_cases) {
         test_cases.emplace_back(new test_conv_2d({ c.IW, c.IH, c.Cin, 1 }, { c.K, c.K, c.Cin, c.Cout }, GGML_TYPE_F16,
