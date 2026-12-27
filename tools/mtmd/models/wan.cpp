@@ -57,12 +57,14 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
             auto part = [&](int i) {
                 return ggml_view_1d(ctx0, m, n_embd, row * m->nb[2] + i * m->nb[1]);
             };
-            ggml_tensor * y = ggml_view_2d(ctx0, x, n_embd, to - from, x->nb[1], from * x->nb[1]);
+            ggml_tensor * y = to - from == x->ne[1] ? x : ggml_view_2d(ctx0, x, n_embd, to - from, x->nb[1], from * x->nb[1]);
             if (i_shift < 0) {
                 return ggml_mul(ctx0, y, part(i_scale));
             }
-            y = ggml_mul(ctx0, y, ggml_scale_bias(ctx0, part(i_scale), 1.0f, 1.0f));
-            return ggml_add(ctx0, y, part(i_shift));
+            ggml_tensor * scale = ggml_scale_bias(ctx0, part(i_scale), 1.0f, 1.0f), * shift = part(i_shift);
+            ggml_build_forward_expand(gf, scale); // before the norm of x: norm, scale and shift follow each other then, and CUDA has one kernel for them
+            ggml_build_forward_expand(gf, shift);
+            return ggml_add(ctx0, ggml_mul(ctx0, y, scale), shift);
         };
         const int n = l.to - l.from, given = std::min(n, std::max(0, n_given - l.from)); // of its rows
         ggml_tensor * clip = given < n ? run(given, n, 0) : nullptr;
