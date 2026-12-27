@@ -1125,18 +1125,22 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                                 ds_skip();   // the write runs where the memory is
                             } else {
                                 tail = llama_ds_conv_tail_fork(ctx0, qkv[r], in, k_conv - 1);
+                                ggml_build_forward_expand(gf, tail);
+                                // this range's conv before the last range's store: the first one reads the stored window, and nothing else orders the two since the
+                                // next range's window comes from the projection (the first 3 tokens of every split pass read the new window, 2026-12-27)
+                                ds_skip();
+                                convs[r] = ggml_silu(ctx0, ggml_ssm_conv(ctx0, in, L[r].ssm_conv1d));
+                                ggml_build_forward_expand(gf, convs[r]);
+                                ds_pin(ds_r[r].b);
                             }
                         }
                     }
                     // the convs before the state read: CONCAT, the store, SSM_CONV, SILU in a row is the conv state fuser's pattern (the state read in between
                     // left CONCAT and CPY alone in every delta-net layer, Qwen4 decode fuse-why 2026-12-13)
-                    std::vector<ggml_tensor *> convs(NR);
-                    for (size_t r = 0; r < NR; ++r) {
-                        ds_skip();
-                        convs[r] = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv_in[r], L[r].ssm_conv1d));
-                        ggml_build_forward_expand(gf, convs[r]);
-                        ds_pin(ds_r[r].b);
-                    }
+                    ds_skip();
+                    convs[NR - 1] = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv_in[NR - 1], L[NR - 1].ssm_conv1d));
+                    ggml_build_forward_expand(gf, convs[NR - 1]);
+                    ds_pin(ds_r[NR - 1].b);
                     ds_skip();
                     ggml_tensor * state = ggml_reshape_4d(ctx0, build_rs(inp_rs, ssm_all, hparams.n_embd_s(), 1, llama_rs_inplace_getter_fork(inp_rs, ubatch, cparams.n_rs_seq)), head_v_dim, head_v_dim, num_v_heads, 1);
                     // replay layout: the pending inputs the rollback kept (k, v, gates then betas), read as copies like build_recurrent_attn_replay
