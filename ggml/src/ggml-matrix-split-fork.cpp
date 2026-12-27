@@ -1080,7 +1080,8 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
 
             // The offset can be internal to the data split, in those cases the view offset should not be scaled.
             // If however, the offset is larger than the data split then it needs to be scaled proportionally.
-            bool split_internal_offset = t->view_offs <= tensor->view_src->nb[d_src];
+            // An offset shorter than one step along the cut axis is inside a step (the second part of a head, rotated by another position: the video network of Wan).
+            bool split_internal_offset = t->view_offs <= tensor->view_src->nb[d_src] || t->view_offs < tensor->nb[d];
             for (int i = 0; i < GGML_MAX_DIMS; i++) {
                 const size_t dim_size = tensor->ne[i] * tensor->nb[i];
                 if (tensor->view_offs <= dim_size && dim_size < tensor->nb[d]) {
