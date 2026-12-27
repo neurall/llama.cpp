@@ -357,7 +357,7 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
         return;
     }
 
-    inpL = lm_lo > 0 ? lm_rows_input_fork(*this, n_embd) : build_inp_embd(model.tok_embd);   // a later group: the stream from the state rows
+    inpL = build_inp_embd(model.tok_embd);   // a later group: the state rows come in as the embd rows (only the FFN halves and wider states use embd_state)
 
     ggml_tensor * inp_pos = lm_layers ? build_inp_pos() : nullptr;
 
