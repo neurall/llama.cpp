@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "llama-misssplit-fork.h"   // moe_no_fetch_override_fork (pp_after_overrides)
+#include "llama-waypick-fork.h"   // way_pick: the lowest claim wins
 #include "llama-rls-fork.h"   // rls_voi_pick: the pick among the prompt paths (pp_pick)
 
 // the dense split's look at the cards (sysfs reads, a device query: 67 to 80 us): a prompt pass takes it every time, a decode-sized call (a token, or a
@@ -1261,4 +1262,62 @@ static inline dense_plan_fork dense_plan_calc_fork(const dense_req_fork & r, boo
         if (best.pass <= 0 || p.total() < best.total()) { best = p; }
     }
     return best;
+}
+
+// ---- A model without experts whose weights do not all fit the cards: where a token of the answer meets the weights that lie in RAM (user 2026-12-27: "for each strategy write
+// estimator", the planner compares what they claim) ----
+// One function per way, us a token, all from what this PC measured at this start: which of link, RAM and card is the slow one differs from PC to PC. INFINITY: this way cannot run
+// here, or a number it rests on was not measured. Nothing here decides: dense_way_pick compares the claims, the start then times the way it took (llama_split_time_fork)
+struct dense_way_in {
+    int32_t n_layer = 0;
+    double  layer_b = 0;             // bytes of one layer's weights
+    double  n_fit = 0;               // the layers the cards hold together, beside their own KV and the graphs, while the other layers' KV lies in RAM
+    double  kv_layer_b = 0;          // a layer's KV for the request expected: the ways that compute every layer on a card have all of it there
+    std::vector<double> card_us;     // one layer for one token, whole on each card
+    std::vector<double> link_bps;    // RAM -> each card
+    double  cut_us = 0;              // the same layer with its matrices cut over all cards, sums included; 0: not measured
+    double  cpu_us = 0;              // the same layer on the CPU, from RAM
+};
+enum dense_way { DENSE_CPU, DENSE_SENT, DENSE_CUT, DENSE_N_WAYS };
+static inline const char * dense_way_name(int w) { static const char * const n[DENSE_N_WAYS] = { "cpu", "sent", "cut" }; return w >= 0 && w < DENSE_N_WAYS ? n[w] : "?"; }
+static inline double dense_card_us(const dense_way_in & in) {   // a layer on a card: the cards hold about as many each
+    double sum = 0;
+    for (double v : in.card_us) { if (!(v > 0)) { return INFINITY; } sum += v; }
+    return in.card_us.empty() ? INFINITY : sum / in.card_us.size();
+}
+// the layers the cards still hold when the KV of the layers in RAM lies there too: each of those takes kv_layer_b from the weights
+static inline double dense_fit_with_kv(const dense_way_in & in) {
+    const double room = in.n_fit * in.layer_b - (in.n_layer - in.n_fit) * in.kv_layer_b;
+    return std::min<double>(in.n_layer, std::max(0.0, std::floor(room / in.layer_b)));
+}
+// the CPU computes the layers in RAM, the cards the others
+static inline double estimate_dense_cpu_time_per_token(const dense_way_in & in) {
+    return in.cpu_us > 0 ? in.n_fit * dense_card_us(in) + (in.n_layer - in.n_fit) * in.cpu_us : INFINITY;
+}
+// every layer in RAM is sent whole to its card, the next one while this one is computed: the slower of the two is its time. One card or several, which take turns
+static inline double estimate_dense_sent_time_per_token(const dense_way_in & in) {
+    double sum = 0;
+    if (in.link_bps.size() != in.card_us.size()) { return INFINITY; }
+    for (size_t j = 0; j < in.card_us.size(); ++j) { if (!(in.link_bps[j] > 0)) { return INFINITY; } sum += std::max(in.card_us[j], in.layer_b / in.link_bps[j] * 1e6); }
+    const double k = dense_fit_with_kv(in);
+    return in.card_us.empty() ? INFINITY : k * dense_card_us(in) + (in.n_layer - k) * sum / in.card_us.size();
+}
+// every layer in RAM is cut over the cards: each is sent its part over its own link, all at the same time, and computes it. The layers on a card stay whole there
+static inline double estimate_dense_cut_time_per_token(const dense_way_in & in) {
+    const size_t N = in.card_us.size();
+    if (N < 2 || in.link_bps.size() != N || !(in.cut_us > 0)) { return INFINITY; }
+    double send = 0;
+    for (double v : in.link_bps) { if (!(v > 0)) { return INFINITY; } send = std::max(send, in.layer_b / N / v * 1e6); }
+    const double k = dense_fit_with_kv(in);
+    return k * dense_card_us(in) + (in.n_layer - k) * std::max(in.cut_us, send);
+}
+struct dense_way_bids { double us[DENSE_N_WAYS]; int pick = DENSE_CPU; };
+// The planner's part: ask all, take the lowest claim (way_pick). The CPU's way needs the least of the cards and is the one to beat. can: the ways
+// this start may take (the architecture has a cut, the user's own split, ...)
+static inline dense_way_bids dense_way_pick(const dense_way_in & in, const bool can[DENSE_N_WAYS]) {
+    double (* const ask[DENSE_N_WAYS])(const dense_way_in &) = { estimate_dense_cpu_time_per_token, estimate_dense_sent_time_per_token, estimate_dense_cut_time_per_token };
+    dense_way_bids r;
+    for (int w = 0; w < DENSE_N_WAYS; ++w) { r.us[w] = can[w] && in.n_layer > 0 && in.layer_b > 0 ? ask[w](in) : INFINITY; }
+    r.pick = way_pick({ r.us, r.us + DENSE_N_WAYS });
+    return r;
 }

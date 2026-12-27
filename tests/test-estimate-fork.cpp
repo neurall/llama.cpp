@@ -1359,6 +1359,39 @@ int main() {
         thread_ladder cut; cut.start({ 32, 48 });
         check("thread start: no visit finished: the computed start", cut.best() == 32);
     }
+    {   // where an answer's token meets the weights in RAM: each way claims its time, the lowest claim runs
+        // Qwen3.8 27B on two 6 GB cards: 65 layers of 252 MB, 36 of them on the cards; a layer takes a 3090 330 us, cut over two 190
+        dense_way_in m;
+        m.n_layer = 65; m.layer_b = 252e6; m.n_fit = 36; m.card_us = { 330, 330 }; m.link_bps = { 26.7e9, 26.7e9 }; m.cut_us = 190; m.cpu_us = 2680;
+        const bool all[DENSE_N_WAYS] = { true, true, true };
+        const auto near = [](double a, double b) { return fabs(a - b) < 1.0; };
+        check("layers in RAM: the CPU's way is its layers on the CPU and the others on the cards", near(estimate_dense_cpu_time_per_token(m), 36 * 330.0 + 29 * 2680.0));
+        check("layers in RAM: sent whole, a layer takes as long as its way over the link", near(estimate_dense_sent_time_per_token(m), 36 * 330.0 + 29 * 252e6 / 26.7e9 * 1e6));
+        check("layers in RAM: cut, two links send half each at the same time", near(estimate_dense_cut_time_per_token(m), 36 * 330.0 + 29 * 126e6 / 26.7e9 * 1e6));
+        check("layers in RAM: eight channels of memory beat two links: the CPU computes them", dense_way_pick(m, all).pick == DENSE_CPU);
+        dense_way_in pc = m;   // two channels of DDR4, about 40 GB/s
+        pc.cpu_us = 6300;
+        check("layers in RAM: on a PC with two memory channels both cards together win", dense_way_pick(pc, all).pick == DENSE_CUT);
+        const bool no_cut[DENSE_N_WAYS] = { true, true, false };
+        pc.cpu_us = 12000;
+        check("layers in RAM: no cut for the model and a slow CPU: sent whole", dense_way_pick(pc, no_cut).pick == DENSE_SENT);
+        pc.link_bps = { 3.2e9, 3.2e9 };
+        check("layers in RAM: behind slow links the CPU keeps them", dense_way_pick(pc, all).pick == DENSE_CPU);
+        dense_way_in one = m;
+        one.card_us = { 330 }; one.link_bps = { 26.7e9 }; one.cpu_us = 12000;
+        check("layers in RAM: one card has nothing to cut, but takes them whole", std::isinf(estimate_dense_cut_time_per_token(one)) && dense_way_pick(one, all).pick == DENSE_SENT);
+        dense_way_in kv = m;
+        kv.kv_layer_b = 126e6;   // the KV of 29 layers takes the room of 14.5 layers
+        check("layers in RAM: their KV on the cards costs layers there, only for the ways that need it", dense_fit_with_kv(kv) == 21 && near(estimate_dense_cpu_time_per_token(kv), estimate_dense_cpu_time_per_token(m)) &&
+              estimate_dense_cut_time_per_token(kv) > estimate_dense_cut_time_per_token(m));
+        dense_way_in not_measured = m;
+        not_measured.link_bps = { 0, 26.7e9 }; not_measured.cut_us = 0;
+        check("layers in RAM: a speed nobody measured is no claim", std::isinf(estimate_dense_sent_time_per_token(not_measured)) && std::isinf(estimate_dense_cut_time_per_token(not_measured)) &&
+              dense_way_pick(not_measured, all).pick == DENSE_CPU);
+        dense_way_in close = m;
+        close.cpu_us = 252e6 / 2 / 26.7e9 * 1e6 * 1.01;
+        check("layers in RAM: claims nearer than 3 % are equal: the CPU's way stays", dense_way_pick(close, all).pick == DENSE_CPU);
+    }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

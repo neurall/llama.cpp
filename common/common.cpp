@@ -2344,6 +2344,7 @@ bool common_autotune_on(const common_params & params) {
 // Returns 0 when the probe fails (the caller keeps the fork's old default).
 void common_fit_last_dry_run_times(double & t_model, double & t_ctx);   // common/fit.cpp: the split of the last dry run
 
+static double g_dense_kv_tok_fork = 0.0;   // bytes of KV a token takes, all layers together (common_auto_ctx's dry runs); 0: not known
 static bool g_dense_kv_short_fork = false;   // the KV of the model's longest context does not fit beside it in q4_0 (dense_kv_short)
 static uint32_t common_auto_ctx(common_params & params) {
     const double   AUTO_CTX_SHARE = 1.0;   // the cards' whole cache VRAM: the limit is the model's max or what the VRAM holds, no share (user 2026-12-04: "stop putting arbitrary random constrains"); the KV grows into it only as the context does (kv-tail)
@@ -2383,6 +2384,8 @@ static uint32_t common_auto_ctx(common_params & params) {
     }
     for (size_t d = 0; d < per.size(); ++d) { per[d] = { (double) cache0[d], per[d].kv / (C2 - C1), per[d].graph / (C2 - C1) }; }
     g_dense_kv_short_fork = dense_kv_short(per, C1, trained);
+    g_dense_kv_tok_fork = 0.0;
+    for (const auto & p : per) { g_dense_kv_tok_fork += p.kv; }
     double c = (double) trained;
     for (size_t d = 0; d < s1.size(); ++d) {
         const double slope = (double) (s2[d] - s1[d]) / (double) (C2 - C1);   // bytes per cell on this card
@@ -3042,6 +3045,82 @@ static bool common_cut_room(common_params & params, cut_room & r, uint32_t & tra
 // cards' parts as given (tests). A split mode, layer shares or an adapter given by the user keep the layers.
 // pool: the dense pool holds the KV and the graphs. Then only the answer's passes are cut, in the memory of the whole layers, and nothing else of the start changes: the context
 // is told (--moe split-by-pass) and the pool's placement, context and passes stay the caller's: false
+static cut_gate cut_gate_of(const common_params & params, const std::string & arch, bool plain, bool own_split) {
+    const char * o = llama_moe_get_opt("dense-halves");
+    cut_gate gate;
+    gate.off        = o != nullptr;
+    gate.given      = o && atoi(o) != 0;
+    gate.plain      = plain;
+    gate.embedding  = params.embedding;
+    gate.own_split  = params.split_mode != LLAMA_SPLIT_MODE_LAYER || own_split;
+    gate.adapters   = !params.lora_adapters.empty() || !params.control_vectors.empty();
+    gate.arch       = llama_arch_supports_sm_tensor(llama_arch_from_string(arch));
+    gate.shared_gpu = g_gpu_shared_only;
+    gate.cards      = g_gpu_used.size();
+    gate.max_cards  = GGML_BACKEND_META_MAX_DEVICES;
+    return gate;
+}
+
+// What common_fit_apply asks once it knows how many of a dense model's layers the cards hold: where a token of the answer meets the weights that wait in RAM. Every way has its own
+// estimator (src/llama-estimate-fork.h, estimate_dense_*), here they get what this PC measures now. --moe dense-ram=cpu|sent|cut takes one of them by hand
+LLAMA_API double llama_cpu_probe_layer_fork(int type, int64_t n_embd, double layer_bytes, int n_threads);   // src/llama-gpu-probe-fork.cpp
+static struct { std::string arch; uint32_t n_embd = 0; bool plain = false; } g_dense_src_fork;   // set where the start reads the model's file
+static double g_dense_claim_us_fork = 0.0;   // what the way taken claims for a token of the answer; common_warmup_decode_fork times it. 0: nobody was asked
+typedef void (*offload_min_fork_t)(int);
+static std::vector<offload_min_fork_t> offload_min_procs() {   // empty: a card's backend has none
+    std::vector<offload_min_fork_t> r;
+    for (ggml_backend_dev_t d : g_gpu_used) {
+        auto f = (offload_min_fork_t) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(d), "ggml_backend_fork_offload_min_fork");
+        if (!f) { return {}; }
+        r.push_back(f);
+    }
+    return r;
+}
+static int common_dense_ram_way(const common_params & params, int n_layer, int n_fit, bool own_split) {
+    const char * given = llama_moe_get_opt("dense-ram");
+    int hand = -1;
+    for (int w = 0; w < DENSE_N_WAYS && given; ++w) { if (strcmp(given, dense_way_name(w)) == 0) { hand = w; } }
+    if (given && hand < 0) { LOG_WRN("%s: --moe dense-ram=%s is no way (cpu, sent or cut): the planner picks\n", __func__, given); }
+    if (hand == DENSE_CPU || n_layer <= 0 || n_fit >= n_layer || g_gpu_used.empty() || g_dense_src_fork.n_embd == 0) { return DENSE_CPU; }
+    cut_gate gate = cut_gate_of(params, g_dense_src_fork.arch, g_dense_src_fork.plain, own_split);
+    gate.bytes = 1; gate.room = 2;   // the cards need not hold the model here
+    const char * no_cut = cut_refused(gate);
+    const bool can[DENSE_N_WAYS] = { true, !g_gpu_shared_only && !offload_min_procs().empty(), !no_cut };
+    const int64_t   t0   = ggml_time_us();
+    const size_t    N    = g_gpu_used.size();
+    const ggml_type type = common_model_main_type(params.model.path);
+    dense_way_in in;
+    in.n_layer = n_layer;
+    in.n_fit   = n_fit;
+    in.layer_b = (double) common_model_file_size(params.model.path) / n_layer;
+    in.kv_layer_b = g_dense_kv_tok_fork / n_layer * (moe_auto_est_prompt(params) + moe_auto_est_gen(params));
+    const std::vector<int> toks = { 1, 256, 512, 2048 };   // an answer's token; the others are what the pipeline's curve asks for later (llama_gpu_layer_curve_fork)
+    std::vector<double> us(N * toks.size(), 0.0);
+    if (llama_gpu_probe_layer_fork(g_gpu_used.data(), (int) N, type, g_dense_src_fork.n_embd, in.layer_b, toks.data(), (int) toks.size(), us.data())) {
+        for (size_t j = 0; j < N; ++j) { in.card_us.push_back(us[j * toks.size()]); }
+    }
+    for (ggml_backend_dev_t d : g_gpu_used) { in.link_bps.push_back(llama_moe_link_gbs_fork(d) * 1e9); }
+    if (can[DENSE_CUT]) {
+        const std::vector<double> equal(N, 1.0 / N);
+        const int one = 1;
+        if (!llama_gpu_probe_cut_fork(g_gpu_used.data(), (int) N, equal.data(), type, g_dense_src_fork.n_embd, in.layer_b, &one, 1, &in.cut_us)) { in.cut_us = 0.0; }
+    }
+    // the probe's layer may lie in the CPU's cache, a model's never does: no faster than the RAM is read
+    const auto & topo = common_cpu_topo_get_fork();
+    in.cpu_us = llama_cpu_probe_layer_fork(type, g_dense_src_fork.n_embd, in.layer_b, params.cpuparams.n_threads > 0 ? params.cpuparams.n_threads : topo.plateau_threads);
+    if (in.cpu_us > 0.0 && topo.plateau_gbs > 0.0) { in.cpu_us = std::max(in.cpu_us, in.layer_b / topo.plateau_gbs / 1e3); }
+    const dense_way_bids b = dense_way_pick(in, can);
+    const int way = hand >= 0 && can[hand] ? hand : b.pick;
+    g_dense_claim_us_fork = std::isinf(b.us[way]) ? 0.0 : b.us[way];
+    std::string bids, each;
+    for (int w = 0; w < DENSE_N_WAYS; ++w) { bids += string_format("%s%s ", w ? ", " : "", dense_way_name(w)) + (std::isinf(b.us[w]) ? std::string("no claim") : string_format("%.1f ms", b.us[w] / 1e3)); }
+    for (size_t j = 0; j < N; ++j) { each += string_format("%s%.0f us and %.1f GB/s", j ? ", " : "", j < in.card_us.size() ? in.card_us[j] : 0.0, in.link_bps[j] / 1e9); }
+    decide_fork("dense_ram", dense_way_name(way), string_format("a token of the answer: %s%s; measured here: a layer of %.0f MiB on each card and its link %s, cut over the cards %.0f us%s%s, on the CPU %.0f us; "
+                "%d of %d layers on the cards, %.0f with all the KV there (%.2f s; --moe dense-ram=cpu|sent|cut)", bids.c_str(), way == b.pick ? "" : " (set by hand)", in.layer_b / 1048576.0, each.c_str(),
+                in.cut_us, no_cut ? ": " : "", no_cut ? no_cut : "", in.cpu_us, n_fit, n_layer, dense_fit_with_kv(in), (ggml_time_us() - t0) / 1e6));
+    return way;
+}
+
 static bool common_dense_halves(common_params & params, const std::string & arch, int n_layer, uint32_t n_embd, bool plain, bool prefer_in, bool prefer_out, bool pool) {
     const char * o = llama_moe_get_opt("dense-halves");
     const bool given = o && atoi(o) != 0;
@@ -3056,17 +3135,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const size_t bytes = common_model_file_size(params.model.path);
     size_t room = 0;
     for (ggml_backend_dev_t d : g_gpu_used) { size_t f = 0, t = 0; ggml_backend_dev_memory(d, &f, &t); room += f; }
-    cut_gate gate;
-    gate.off        = o != nullptr;
-    gate.given      = given;
-    gate.plain      = plain;
-    gate.embedding  = params.embedding;
-    gate.own_split  = params.split_mode != LLAMA_SPLIT_MODE_LAYER || std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });
-    gate.adapters   = !params.lora_adapters.empty() || !params.control_vectors.empty();
-    gate.arch       = llama_arch_supports_sm_tensor(llama_arch_from_string(arch));
-    gate.shared_gpu = g_gpu_shared_only;
-    gate.cards      = g_gpu_used.size();
-    gate.max_cards  = GGML_BACKEND_META_MAX_DEVICES;
+    cut_gate gate = cut_gate_of(params, arch, plain, std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; }));
     gate.bytes      = (double) bytes;
     gate.room       = (double) room;
     if (const char * no = cut_refused(gate)) {
@@ -3282,6 +3351,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         common_gpu_free(vf, vm, ng, params.devices);
         const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
         const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
+        g_dense_src_fork.arch = arch; g_dense_src_fork.n_embd = n_embd; g_dense_src_fork.plain = loop_n <= 1 && !folded;
         const bool pool = dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding);
         // the joint device of -sm tensor keeps its own buffers: no pool under it (given by hand, or picked here)
         const bool cut = params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out, pool);
@@ -4435,7 +4505,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     cparams.n_ubatch = n_ubatch_before_fit;
     // no --moe dense-layers given: a model that is not whole on the cards keeps this fit, and the weights of its card layers are entries of the cache (dense_entries_auto).
     // One that is whole does so when its longest context needs the layers' room. Not beside the answer on the matrices' parts, which has the weights on the cards for good
-    const int  n_card  = dense_card_layers(g_dense_movable_fork, mparams.n_gpu_layers);
+    int        n_card  = dense_card_layers(g_dense_movable_fork, mparams.n_gpu_layers);
     const bool halves  = llama_moe_get_opt("split-by-pass") && atoi(llama_moe_get_opt("split-by-pass")) != 0, kv_short = g_dense_kv_short_fork && !halves;
     bool       whole_moves = false;
     if (g_dense_stay_fork && g_dense_movable_fork > 0) {
@@ -4450,6 +4520,15 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
                         "leave for %s and come back for the answer; %.1f GiB of RAM for the whole model, %.1f GiB free (--moe dense-layers=stay: fixed layers)",
                         whole_moves ? "the model is whole on the cards, the KV of its longest context does not fit beside it in q4_0" : "the model is not whole on the cards",
                         n_card - 1, g_dense_movable_fork, whole_moves ? "a KV that needs their room" : "a prompt's larger pass", copy_b / 1073741824.0, ram_b / 1073741824.0).c_str());
+            const int way = whole_moves ? (int) DENSE_CPU : common_dense_ram_way(params, g_dense_movable_fork, n_card - 1, ts_before_fit);
+            if (way != DENSE_CPU) {   // every layer is a card's, its KV lies there, and the pool holds the weights of as many as fit; the others wait in pinned RAM
+                whole_moves = true;
+                n_card = mparams.n_gpu_layers = g_dense_movable_fork + 1;
+                if (!llama_moe_get_opt("pipeline")) { llama_moe_set_opt("pipeline", "0"); }   // passes that overlap would each need places for the weights on their way
+                if (way == DENSE_CUT) { llama_moe_set_opt("split-by-pass", "1"); }
+                if (way == DENSE_SENT) { for (offload_min_fork_t f : offload_min_procs()) { f(1); } }
+            }
+            llama_moe_set_opt("dense-ram", dense_way_name(way));
         } else if (const char * no = dense_entries_refused(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short)) {
             LOG_WRN("%s: moved layers are OFF, long prompts run slower: %s (%.1f GiB and a tenth needed, %.1f GiB free)\n", __func__, no, copy_b / 1073741824.0, ram_b / 1073741824.0);
         }
@@ -5181,6 +5260,18 @@ void common_warmup_decode_fork(llama_context * lctx, int n_max, int n_widest) {
         llama_memory_clear(llama_get_memory(lctx), true);
     }
     split_time(true);
+    if (g_dense_claim_us_fork > 0.0) {   // the claim against the clock: a way whose estimator is off is seen here, on this PC
+        run(1);   // builds the graph
+        std::vector<double> v;
+        for (double t; v.size() < 8 && (t = run(1)) > 0.0; ) { v.push_back(t); }
+        if (!v.empty()) {
+            std::sort(v.begin(), v.end());
+            const double got = v[v.size() / 2];
+            LOG_WRN("dense_ram: %s claimed %.1f ms a token, the start measured %.1f ms (%+.0f %%)\n", llama_moe_get_opt("dense-ram"), g_dense_claim_us_fork / 1e3, got / 1e3, 100.0 * (got / g_dense_claim_us_fork - 1.0));
+        }
+        llama_memory_clear(llama_get_memory(lctx), true);
+        g_dense_claim_us_fork = 0.0;
+    }
     {   // the pipeline over several cards: one pass of the real graph timed at a few lengths, each twice (the first builds its graph), for the calculated pass sizes
         LLAMA_API int  llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens, int cap);   // llama-context.cpp (no header edit)
         LLAMA_API void llama_pipe_probe_end_fork(const int * lens, const double * us, int n);

@@ -274,13 +274,17 @@ static ggml_backend_meta_split_state cut_state(const ggml_tensor * t, void * ud)
 
 // us of one layer of a dense model on dev (a card, or the joint device of two), per pass length: norms, two square matrices of the model's width, three feed-forward
 // ones that fill the layer up to layer_bytes. The scheduler runs it as it runs a model's graph (one graph id, so recorded launches and the joint device's merges count)
-static bool layer_us(ggml_backend_dev_t dev, ggml_type type, int64_t n_embd, double layer_bytes, const int * toks, int n, double * us) {
+static bool layer_us(ggml_backend_dev_t dev, ggml_type type, int64_t n_embd, double layer_bytes, const int * toks, int n, double * us, int n_threads = 0) {
     const int64_t blk = 2 * std::max<int64_t>(256, ggml_blck_size(type));   // a half stays whole blocks
     const int64_t E   = std::max<int64_t>(1, (n_embd + blk / 2) / blk) * blk;
     const double  row = (double) ggml_row_size(type, E);
     const int64_t F   = std::max<int64_t>(1, (int64_t) ((layer_bytes - 2.0 * row * E) / (3.0 * row) / blk + 0.5)) * blk;
     ggml_backend_t be[2] = { ggml_backend_dev_init(dev, nullptr), ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr) };
     bool ok = be[0] && be[1];
+    if (n_threads > 0 && be[0]) {   // dev is the CPU
+        auto * set = (ggml_backend_set_n_threads_t) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_set_n_threads");
+        if (set) { set(be[0], n_threads); } else { ok = false; }
+    }
     if (ok) {
         dev_ctx w(ggml_tensor_overhead() * 8);
         auto weight = [&](const char * name, int64_t a, int64_t b) { ggml_tensor * t = ggml_new_tensor_2d(w.ctx, type, a, b); ggml_set_name(t, name); return t; };
@@ -339,6 +343,14 @@ LLAMA_API bool llama_gpu_probe_layer_fork(const ggml_backend_dev_t * devs, int n
     g_layer_us.assign(n, 0.0);
     for (int j = 0; j < n_dev; ++j) { for (int i = 0; i < n; ++i) { g_layer_us[i] = std::max(g_layer_us[i], us[(size_t) j * n + i]); } }
     return true;
+}
+// ... and one such layer for one token on the CPU with n_threads threads, from RAM. 0: it could not run
+LLAMA_API double llama_cpu_probe_layer_fork(int type, int64_t n_embd, double layer_bytes, int n_threads) {
+    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+    const int one = 1;
+    double us = 0.0;
+    llama_moe_kernel_probe_wait_fork();
+    return dev && layer_us(dev, (ggml_type) type, n_embd, layer_bytes, &one, 1, &us, std::max(1, n_threads)) ? us : 0.0;
 }
 // ... and with every matrix cut over the cards by their shares (share[j] > 0 for every card given), merges and launches included: us[i]. Cards of any make: those
 // without a merge of their own merge by plain copies, and the time measured here says what that costs. false: the layer could not run.

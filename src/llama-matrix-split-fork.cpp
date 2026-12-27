@@ -37,6 +37,7 @@ struct placed {
     const llama_kv_cache *     kv;     // the cache it belongs to, null: a weight or a recurrent state (all of it moves)
     size_t                     home;   // the card it lies whole on
     bool                       swapped = false;   // its parts lie in the memory of the whole tensors of its group (parts::halves)
+    bool                       comes   = false;   // a weight that comes and goes in the pool (state::ram): where its part is, is asked when a graph is cut
 };
 
 using tensor_list = std::vector<std::pair<ggml_tensor *, const llama_kv_cache *>>;
@@ -87,6 +88,10 @@ struct state {
     uint32_t said = 0;                      // the answer length whose "no" is in the log
     std::set<int> whole;                    // the layers whose KV a draft reads in place: their attention is not cut
     std::set<int> alone;                    // and those without a twin on every other card
+    // --moe dense-ram=cut: the model's layers come and go in the pool. Those on a card stay whole there, and a layer in RAM is cut: each card is sent its part when a graph reads it
+    bool ram = false;
+    parts same, states;                     // memory taken once, before the pool: what every card holds whole (norms), and the recurrent states' parts
+    std::vector<bool> lay;                  // which weights lay in RAM when the parts were made
     bool w_on = false;                      // the weights lie in parts now (the KV may be whole: read outside a graph between two calls of an answer)
 };
 std::map<const void *, state> g_state;      // a context's calls come from one thread
@@ -404,9 +409,10 @@ bool even(const state & s, const placed & p) {
 
 // The weights that change places. A layer has two units, its attention and the rest, a recurrent layer is one; a unit needs a twin on every other card: the same tensors, cut the same
 // way. A unit without twins is not cut: it stays whole on its card and needs nothing beside it (s.alone: then its KV or its states neither)
-void pair_weights(state & s, const llama_model & model, parts & ps) {
+// s.ram: only units that lie in RAM are cut, and nothing changes place: a twin is asked for all the same, the KV of a cut layer lies in its twin's. The number of units cut
+size_t pair_weights(state & s, const llama_model & model, parts & ps) {
     const int n_layer = (int) model.hparams.n_layer();
-    for (int il = 0; il < n_layer; ++il) { if ((int) model.hparams.kv_source((uint32_t) il) != il) { return; } }   // shortcut: layers that read another's KV would have to go together with it
+    for (int il = 0; il < n_layer; ++il) { if ((int) model.hparams.kv_source((uint32_t) il) != il) { return 0; } }   // shortcut: layers that read another's KV would have to go together with it
     const auto recurrent = [&](int il) { return il < n_layer && model.hparams.is_recr((uint32_t) il); };
     using unit = std::pair<int, bool>;   // (layer, is it the attention)
     std::map<unit, std::map<std::string, size_t>> units;   // the names behind "blk.N" and their places in ps.t
@@ -424,7 +430,7 @@ void pair_weights(state & s, const llama_model & model, parts & ps) {
         std::string key = !u.second ? "rest" : ok && model.hparams.is_swa((uint32_t) u.first) ? "window attention" : "attention";   // its KV needs the twin too, and a window's is another cache
         for (const auto & [name, i] : ts) {
             const placed & p = ps.t[i];
-            ok = ok && p.home == h && (even(s, p) || in_blocks(p.st));
+            ok = ok && p.home == h && (even(s, p) || in_blocks(p.st)) && (!s.ram || ggml_backend_buffer_is_host(p.t->buffer));
             key += name + format(" %d %lld %lld %d", (int) p.t->type, (long long) p.t->ne[0], (long long) p.t->ne[1], (int) p.st.axis);
         }
         if (ok) { auto & l = like[key]; l.resize(s.n); l[h].push_back(u); }
@@ -435,6 +441,7 @@ void pair_weights(state & s, const llama_model & model, parts & ps) {
         for (const auto & one : l) { m = std::min(m, one.size()); }
         for (size_t x = 0; x < m; ++x) {
             for (const auto & one : l) { twins.insert(one[x]); }
+            if (s.ram) { continue; }
             for (const auto & [name, i] : units[l[0][x]]) {
                 const placed & p = ps.t[i];
                 if (!even(s, p)) { continue; }   // cut inside blocks: its parts lie beside it
@@ -450,6 +457,7 @@ void pair_weights(state & s, const llama_model & model, parts & ps) {
         if (u.second || recurrent(u.first)) { s.alone.insert(u.first); }
         for (const auto & [name, i] : ts) { if (ps.t[i].home < s.n) { all_on(ps.t[i], s.n, ps.t[i].home); } }
     }
+    return twins.size();
 }
 
 // The KV tensors that change places: any of the same shape are twins. Its cells keep their rows, the attention reads them with the gaps
@@ -473,6 +481,22 @@ void pair_kv(const state & s, parts & ps) {
     }
 }
 
+tensor_list state_tensors(const llama_memory_i * m);
+
+ggml_context_ptr card_ctx(size_t n) { ggml_init_params ip = { n * ggml_tensor_overhead(), nullptr, true }; return ggml_context_ptr(ggml_init(ip)); }
+
+// how a weight or a memory's tensor is cut over the cards
+ggml_msplit_state rule_of(state & s, const llama_model & model, const ggml_tensor * t) {
+    ggml_msplit_state st = llama_meta_device_get_split_state(t, &s.ud);
+    if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { st.axis = GGML_BACKEND_SPLIT_AXIS_MIRRORED; }   // no rule: a copy on every card
+    if (t == model.output && t != model.tok_embd && st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && t->ne[2] * t->ne[3] == 1) {
+        // the embeddings used as the output matrix (Gemma): the rule goes by the name and copies them; as an output each card computes its share of the vocabulary
+        st.axis = GGML_BACKEND_SPLIT_AXIS_1;
+        for (size_t j = 0; j < s.n; ++j) { st.ne[j] = t->ne[1] * (int64_t) (j + 1) / (int64_t) s.n - t->ne[1] * (int64_t) j / (int64_t) s.n; }
+    }
+    return st;
+}
+
 // The parts of the tensors ts on every card: the weights' (kind 2) or a memory's (kind 1). false: a card does not hold them, or a tensor is cut in a way this mode does not move
 bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, parts & ps, int kind) {
     ps = parts();
@@ -480,17 +504,11 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
     ps.t.reserve(ts.size());
     for (const auto & [t, kv] : ts) {   // how each is cut
         const size_t home = std::find(s.bufts.begin(), s.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - s.bufts.begin();
-        placed p = { t, llama_meta_device_get_split_state(t, &s.ud), std::vector<ggml_tensor *>(s.n, nullptr), kv, home };
-        if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { p.st.axis = GGML_BACKEND_SPLIT_AXIS_MIRRORED; }   // no rule: a copy on every card
+        placed p = { t, rule_of(s, c.model, t), std::vector<ggml_tensor *>(s.n, nullptr), kv, home };
         if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || (kv && (p.st.axis != GGML_BACKEND_SPLIT_AXIS_0 || home >= s.n))) {
             LLAMA_LOG_WARN("matrix split: this mode has no parts for %s\n", t->name);
             ps = parts();
             return false;
-        }
-        if (t == c.model.output && t != c.model.tok_embd && p.st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && t->ne[2] * t->ne[3] == 1) {
-            // the embeddings used as the output matrix (Gemma): the rule goes by the name and copies them; as an output each card computes its share of the vocabulary
-            p.st.axis = GGML_BACKEND_SPLIT_AXIS_1;
-            for (size_t j = 0; j < s.n; ++j) { p.st.ne[j] = t->ne[1] * (int64_t) (j + 1) / (int64_t) s.n - t->ne[1] * (int64_t) j / (int64_t) s.n; }
         }
         // a draft reads this layer's KV in place, or its attention has no twin: all of its heads on the card it lies on
         const int il = attn_layer(t, c.model);
@@ -507,7 +525,6 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
         ps = parts();
         return false;
     }
-    const auto card_ctx = [](size_t n) { ggml_init_params ip = { n * ggml_tensor_overhead(), nullptr, true }; return ggml_context_ptr(ggml_init(ip)); };
     llama_pool_who_fork(kind, kind == 2 ? "the parts of the weights" : "the parts of the KV");
     for (size_t j = 0; j < s.n && ok && halves_spare(ps.halves) > 0; ++j) {
         size_t behind = 0;   // what a card reads behind a matrix whose rows are no whole number of its kernels' steps
@@ -569,6 +586,108 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
     return ok;
 }
 
+bool in_ram(const placed & p) { return ggml_backend_buffer_is_host(p.t->buffer); }
+bool whole_at_home(const placed & p) { return one_axis(p.st) && p.home < p.part.size() && p.st.ne[p.home] == p.t->ne[p.st.axis]; }
+
+// s.ram: which weights are cut, as they lie now: those of layers in RAM that have a twin in RAM on every other card. Everything else is whole on its layer's card, and is sent there
+// when a graph reads it from RAM. Takes no memory after the first call
+bool make_ram_weights(state & s, const matrix_split_ctx & c) {
+    for (int il = 0; il < (int) c.model.hparams.n_layer(); ++il) {
+        if ((int) c.model.hparams.kv_source((uint32_t) il) != il) { LLAMA_LOG_WARN("matrix split: layer %d reads the KV of another layer\n", il); return false; }   // pair_weights cuts none of them
+    }
+    s.w = parts();
+    s.alone.clear();
+    tensor_list copies;
+    const bool first = s.same.t.empty();
+    size_t n_all = 0;
+    for (const auto & one : c.model.tensors_by_name) {
+        ggml_tensor * t = one.second;
+        int il = -1;
+        if (!t || !t->buffer) { continue; }
+        if (sscanf(t->name, "blk.%d.", &il) != 1) { il = -1; }
+        const bool host = ggml_backend_buffer_is_host(t->buffer);
+        if (host && il < 0) { continue; }   // the token embeddings: the host reads its rows
+        size_t home = s.n;
+        for (size_t j = 0; j < s.n; ++j) { if (host ? c.model.dev_layer(il) == c.model.devices[j].dev : s.bufts[j] == ggml_backend_buffer_get_type(t->buffer)) { home = j; break; } }
+        if (home == s.n) { LLAMA_LOG_WARN("matrix split: %s lies on no card of the model\n", t->name); return false; }   // a layer of the CPU
+        placed p = { t, rule_of(s, c.model, t), std::vector<ggml_tensor *>(s.n, nullptr), nullptr, home };
+        if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) { if (first) { copies.push_back({ t, nullptr }); } continue; }
+        if (!one_axis(p.st)) { LLAMA_LOG_WARN("matrix split: this mode has no parts for %s\n", t->name); return false; }
+        p.comes = true;
+        if (il < 0 || s.whole.count(attn_layer(t, c.model))) { all_on(p, s.n, home); }   // the output matrix: its other part would take the room of layers
+        n_all++;
+        s.w.t.push_back(std::move(p));
+    }
+    if (first) {   // small, the same on every card, and where they lie does not depend on the layers that come and go
+        size_t bytes = 0;
+        for (size_t j = 0; j < s.n; ++j) { s.same.ctx.push_back(card_ctx(copies.size() + 1)); }
+        for (const auto & [t, kv] : copies) {
+            placed p = { t, { GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1 }, {}, nullptr, 0 };
+            for (size_t j = 0; j < s.n; ++j) { p.part.push_back(ggml_msplit_part_shape(s.same.ctx[j].get(), t, &p.st, s.n, j)); }
+            bytes += ggml_nbytes(t);
+            s.same.t.push_back(std::move(p));
+        }
+        llama_pool_who_fork(2, "the norms on every card");
+        for (size_t j = 0; j < s.n && !copies.empty(); ++j) {
+            s.same.buf.emplace_back(ggml_backend_alloc_ctx_tensors_from_buft(s.same.ctx[j].get(), s.bufts[j]));
+            if (!s.same.buf.back()) { llama_pool_who_fork(0, "a graph"); s.same = parts(); return false; }
+            ggml_backend_buffer_set_usage(s.same.buf.back().get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        }
+        llama_pool_who_fork(0, "a graph");
+        std::vector<uint8_t> all;
+        for (const placed & p : s.same.t) {
+            all.resize(ggml_nbytes(p.t));
+            ggml_backend_tensor_get(p.t, all.data(), 0, all.size());
+            for (ggml_tensor * q : p.part) { ggml_backend_tensor_set(q, all.data(), 0, all.size()); }
+        }
+        LLAMA_LOG_WARN("matrix split: %zu norms and other small weights lie on every card (%.1f MiB each)\n", copies.size(), bytes / 1048576.0);
+    }
+    const size_t units = pair_weights(s, c.model, s.w);
+    for (size_t j = 0; j < s.n; ++j) { s.w.ctx.push_back(card_ctx(n_all + 1)); }
+    s.lay.clear();
+    double cut_b = 0, ram_b = 0;
+    for (placed & p : s.w.t) {
+        const bool all = whole_at_home(p);
+        s.lay.push_back(in_ram(p));
+        if (in_ram(p)) { ram_b += ggml_nbytes(p.t); cut_b += all ? 0 : ggml_nbytes(p.t); }
+        for (size_t j = 0; j < s.n && all; ++j) { if (j != p.home) { p.part[j] = ggml_msplit_part_shape(s.w.ctx[j].get(), p.t, &p.st, s.n, j); } }   // nothing of it on the other cards
+    }
+    LLAMA_LOG_WARN("matrix split: %.0f MiB of weights wait in RAM: %.0f MiB of them (%zu attentions, feed-forwards and recurrent layers) are cut, every one of %zu cards is sent its part; the rest whole to its card\n",
+                   ram_b / 1048576.0, cut_b / 1048576.0, units, s.n);
+    return true;
+}
+
+// the recurrent states of s.ram: a cut layer's have their parts in the memory taken once, any other's stay where they are
+bool make_ram_states(state & s, const matrix_split_ctx & c) {
+    if (s.states.ctx.empty()) {
+        const std::set<int> whole = std::move(s.whole), alone = std::move(s.alone);
+        s.whole.clear(); s.alone.clear();
+        const bool ok = make_parts(s, c, state_tensors(c.memory), s.states, 1);
+        s.whole = whole; s.alone = alone;
+        if (!ok) { return false; }
+    }
+    s.fixed = parts();
+    for (size_t j = 0; j < s.n; ++j) { s.fixed.ctx.push_back(card_ctx(s.states.t.size() + 1)); }
+    for (placed p : s.states.t) {
+        const int il = attn_layer(p.t, c.model);
+        if (one_axis(p.st) && p.home < s.n && (s.whole.count(il) || s.alone.count(il))) {
+            all_on(p, s.n, p.home);
+            for (size_t j = 0; j < s.n; ++j) { p.part[j] = j == p.home ? p.t : ggml_msplit_part_shape(s.fixed.ctx[j].get(), p.t, &p.st, s.n, j); }
+        }
+        s.fixed.t.push_back(std::move(p));
+    }
+    return true;
+}
+
+// s.ram, while the calls run on the parts: a cut weight came to a card. The parts are made again then
+bool cut_came_back(const state & s) {
+    return s.ram && std::any_of(s.w.t.begin(), s.w.t.end(), [](const placed & p) { return !whole_at_home(p) && !in_ram(p); });
+}
+bool lies_as_before(const state & s) {
+    for (size_t i = 0; i < s.w.t.size(); ++i) { if (in_ram(s.w.t[i]) != s.lay[i]) { return false; } }
+    return true;
+}
+
 // the card a tensor lies on that has no parts and is no view of one that has; none: s.n
 size_t lone_card(const state & s, const ggml_tensor * t) {
     if (!t->buffer || ggml_backend_buffer_is_host(t->buffer) || s.of.count(t) || (t->view_src && s.of.count(t->view_src))) { return s.n; }
@@ -590,6 +709,10 @@ ggml_msplit_state leaf_of(const ggml_tensor * t, void * ud) {
 ggml_tensor * part_of(const ggml_tensor * t, size_t j, void * ud) {
     const state & s = *(const state *) ud;
     const auto it = s.of.find(t);
+    if (it != s.of.end() && it->second->comes) {   // in RAM: no part, the cut sends each card what is its own (ggml_msplit_late)
+        const placed & p = *it->second;
+        return in_ram(p) ? nullptr : j == p.home ? p.t : p.part[j];
+    }
     return it != s.of.end() ? it->second->part[j] : lone_card(s, t) == j ? const_cast<ggml_tensor *>(t) : nullptr;
 }
 
@@ -600,7 +723,7 @@ void parts_changed(state & s) {
     s.cut.clear();
     s.need.clear();
     s.of.clear();
-    for (const parts * ps : { &s.w, &s.fixed, &s.kv, &s.rot }) { for (const placed & p : ps->t) { s.of[p.t] = &p; } }
+    for (const parts * ps : { &s.w, &s.same, &s.fixed, &s.kv, &s.rot }) { for (const placed & p : ps->t) { s.of[p.t] = &p; } }
 }
 
 // the caches of a memory this mode knows; none: it stays on whole layers
@@ -621,8 +744,7 @@ const llama_memory_recurrent * recurrent_of(const llama_memory_i * m) {
 
 bool refuse(state & s, const char * why) {
     s.off = true;
-    s.w = parts();
-    s.fixed = parts();
+    for (parts * ps : { &s.w, &s.fixed, &s.same, &s.states }) { *ps = parts(); }
     LLAMA_LOG_WARN("matrix split: %s: every call stays on whole layers per card\n", why);
     return false;
 }
@@ -701,17 +823,21 @@ bool make_weights(matrix_split_ctx & c, state & s) {
         ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(c.model.devices[0].dev);
         s.land.reset(ggml_backend_buft_alloc_buffer(host ? host : ggml_backend_cpu_buffer_type(), LAND));
     }
+    const tensor_list st = state_tensors(c.memory);
+    if (lie(st) != ON_CARDS) { return refuse(s, "states of recurrent layers lie in RAM"); }
+    const char * way = llama_moe_get_opt("dense-ram");
+    s.ram = way && strcmp(way, "cut") == 0;
     tensor_list ts;
     for (const auto & one : c.model.tensors_by_name) {
         ggml_tensor * t = one.second;
-        if (!t || !t->buffer) { continue; }
+        if (!t || !t->buffer || s.ram) { continue; }
         if (!ggml_backend_buffer_is_host(t->buffer)) { ts.push_back({ t, nullptr }); continue; }
         int il = -1;
         if (sscanf(t->name, "blk.%d.", &il) == 1 && !strstr(t->name, "_exps") && ggml_backend_dev_is_gpu(c.model.dev_layer(il))) { return refuse(s, "a layer's matrices lie in RAM"); }   // the layer comes and goes
     }
-    const tensor_list st = state_tensors(c.memory);
-    if (lie(st) != ON_CARDS) { return refuse(s, "states of recurrent layers lie in RAM"); }
-    if (!s.land || !make_parts(s, c, ts, s.w, 2) || !make_parts(s, c, st, s.fixed, 1)) { return refuse(s, "no parts of the weights"); }
+    if (!s.land || (s.ram && !(make_ram_weights(s, c) && make_ram_states(s, c)))) { return refuse(s, "no parts of the weights in RAM"); }
+    if (!s.ram && !make_parts(s, c, ts, s.w, 2)) { return refuse(s, "no parts of the weights"); }
+    if (!s.ram && !make_parts(s, c, st, s.fixed, 1)) { return refuse(s, "no parts of the weights"); }
     s.cards = cards;
     s.host = c.backends.back();
     s.in.clear();
@@ -720,6 +846,7 @@ bool make_weights(matrix_split_ctx & c, state & s) {
         if (std::any_of(s.in.begin(), s.in.end(), [](const ggml_backend_ptr & b) { return !b; })) { s.in.clear(); }
     }
     parts_changed(s);
+    if (s.ram) { return true; }
     const size_t b = move(s, s.w, true, BESIDE);   // once, now; the others change places with every change of mode
     std::string own, kept;
     size_t paired = 0;
@@ -803,6 +930,12 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
         matrix_split_drop_kv_fork(c);
         s.whole = whole;
     }
+    if (s.ram && !s.cards.empty() && (s.on ? cut_came_back(s) : !lies_as_before(s))) {   // layers came or left: which are cut, and whose KV with them, is decided again
+        matrix_merge_fork(c, true);
+        matrix_split_drop_kv_fork(c, false);
+        if (!make_ram_weights(s, c) || !make_ram_states(s, c)) { return refuse(s, "no parts of the weights in RAM"); }
+        parts_changed(s);
+    }
     if (s.on) { return true; }
     if (s.off || s.kv_off || !c.memory) { return false; }
     if (s.cards.empty() && !make_weights(c, s)) { return false; }
@@ -810,7 +943,7 @@ bool matrix_split_fork(matrix_split_ctx & c, bool & fresh) {
         const tensor_list kv = kv_tensors(c.memory);
         const int where = lie(kv);
         if (where == NOWHERE) { return false; }
-        const char * why = where == IN_RAM ? "the KV lies in RAM" : (!s.fixed.ctx.empty() || make_parts(s, c, state_tensors(c.memory), s.fixed, 1)) && make_parts(s, c, kv, s.kv, 1) ? nullptr :
+        const char * why = where == IN_RAM ? "the KV lies in RAM" : (!s.fixed.ctx.empty() || (s.ram ? make_ram_states(s, c) : make_parts(s, c, state_tensors(c.memory), s.fixed, 1))) && make_parts(s, c, kv, s.kv, 1) ? nullptr :
                            "the cards do not hold the KV's parts";
         if (why) {
             s.kv_off = true;
@@ -880,7 +1013,7 @@ void matrix_split_drop_kv_fork(matrix_split_ctx & c, bool states) {
     s.kv_off  = false;
     s.kv_made = false;
     s.kv      = parts();
-    if (states) { s.fixed = parts(); }
+    if (states) { s.fixed = parts(); s.states = parts(); }
     s.rot     = parts();
     parts_changed(s);   // the graphs' cuts point at the KV's parts
 }
@@ -888,7 +1021,7 @@ void matrix_split_drop_kv_fork(matrix_split_ctx & c, bool states) {
 void matrix_split_free_fork(matrix_split_ctx & c) {
     if (const auto it = g_state.find(c.key); it != g_state.end()) {   // the memory goes with the context: only the weights, which the model keeps, come back to their whole places
         ggml_backend_sched_synchronize(c.sched.get());
-        it->second.kv = parts(); it->second.fixed = parts();
+        it->second.kv = parts(); it->second.fixed = parts(); it->second.states = parts();
     }
     matrix_merge_fork(c, true);
     matrix_split_drop_kv_fork(c);
@@ -931,8 +1064,14 @@ bool matrix_split_cut_fork(const void * key, ggml_cgraph * gf, const std::vector
     if (!sp) { return false; }
     state & s = *sp;
     ggml_msplit *& m = s.run[gf];
-    if (!m) { m = ggml_msplit_new(s.cards.data(), s.n, s.host, leaf_of, part_of, &s); }
+    if (!m) {
+        m = ggml_msplit_new(s.cards.data(), s.n, s.host, leaf_of, part_of, &s);
+        const char * dp = llama_moe_get_opt("dense-prefetch");
+        ggml_msplit_late(m, s.ram);
+        ggml_msplit_late_ahead(m, s.ram && !(dp && atoi(dp) == 0));
+    }
     s.cut.erase(gf);
+    if (cut_came_back(s)) { LLAMA_LOG_ERROR("matrix split: a cut matrix came to a card while a graph was cut\n"); return false; }
     const int64_t t0 = ggml_time_us();
     follow(s.kv);   // the pool may have moved the KV since the cut before
     for (const matrix_split_place & p : pool) {

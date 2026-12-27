@@ -22190,10 +22190,14 @@ static bool ggml_backend_vk_device_supports_buft(ggml_backend_dev_t dev, ggml_ba
     return buft_ctx->device->idx == ctx->device;
 }
 
+// fork: as in the CUDA backend: from how many rows on a product with a weight in RAM is computed on a card, set by the planner. 0: as the environment says
+static int g_offload_min_fork = 0;
+static void ggml_backend_vk_offload_min_fork(int n) { g_offload_min_fork = n; }
+
 static bool ggml_backend_vk_device_offload_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_vk_device_context * dev_ctx = (ggml_backend_vk_device_context *)dev->context;
 
-    return ggml_vk_get_op_batch_size(op) >= dev_ctx->op_offload_min_batch_size;
+    return ggml_vk_get_op_batch_size(op) >= (g_offload_min_fork > 0 ? g_offload_min_fork : dev_ctx->op_offload_min_batch_size);
 }
 
 static ggml_backend_event_t ggml_backend_vk_device_event_new(ggml_backend_dev_t dev) {
@@ -22448,6 +22452,9 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     }
     if (strcmp(name, "ggml_backend_fork_event_query_fork") == 0) {
         return (void *) ggml_backend_vk_event_query_fork;
+    }
+    if (strcmp(name, "ggml_backend_fork_offload_min_fork") == 0) {
+        return (void *) ggml_backend_vk_offload_min_fork;
     }
     if (strcmp(name, "ggml_backend_fork_att_skip_fork") == 0) {
         return (void *) ggml_backend_vk_att_skip_fork;

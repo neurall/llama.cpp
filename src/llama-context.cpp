@@ -8923,6 +8923,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     if (on_parts) {
         MATRIX_SPLIT_CTX(ms);
         bool fresh = false;
+        // layers that wait in RAM: those with room come back to their cards first, the others are the ones that are cut (--moe dense-ram=cut)
+        bool llama_moe_cache_dense_layers_fork(ggml_backend_sched_t sched, uint32_t n_tokens, uint32_t ubatch);   // llama-moecache-fork.cpp (no header edit)
+        if (cparams.moe_cache && !matrix_split_on_fork(this) && llama_moe_cache_dense_layers_fork(sched.get(), n_tokens_all, cparams.n_ubatch)) { gf_res_prev_active = nullptr; }
         // each card's memory for a graph's parts is taken when the graph is cut. Refused: this call runs on whole layers, the weights with it
         if (!matrix_split_fork(ms, fresh)) { matrix_merge_fork(ms, true); }
     }

@@ -211,6 +211,7 @@ static void usage(char ** argv) {
     LOG("  --token-ranges           Two GPUs: a prompt pass split by tokens over the cards against short passes\n");
     LOG("  --kv-file                One GPU: K/V of the sparse attention layers in a file against K/V on the card\n");
     LOG("  --matrix-parts           Two GPUs: an answer on the parts of every matrix against whole layers\n");
+    LOG("  --matrix-parts-ram       the same with the weights of some layers in RAM: each card is sent its part of them (--moe dense-ram=cut)\n");
     LOG("  --rot-draft              The same over decode steps with rejected drafts\n");
     LOG("  -h, --help               Show this help message\n\n");
     LOG("Examples:\n");
@@ -2684,7 +2685,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
 // "ggml op not implemented: MOE_BELL" with Qwen3.6 35B and Qwen4 35B, on two cards only (2026-12-26). An architecture the split leaves whole is listed, not failed.
 // Two GPUs or it tests nothing
 bool matrix_split_on_fork(const void * key);   // llama-matrix-split-fork.cpp
-static int test_matrix_parts(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity) {
+static int test_matrix_parts(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity, const bool ram) {
     std::vector<ggml_backend_dev_t> gpus;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
         if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU && gpus.size() < 2) { gpus.push_back(ggml_backend_dev_get(i)); }
@@ -2704,11 +2705,14 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
     const std::vector<llama_token> tokens = get_tokens(n_prompt + n_answer, 128, seed);
     int n_fail = 0, n_ok = 0, n_case = 0;
     std::string whole;
+    // ram: the cards hold layers 0 to 3 and 4 to 7; 0, 1, 4 and 5 are cut, 2 has no twin in RAM and goes whole to its card
+    const llama_model_tensor_buft_override in_ram[2] = { { "^blk\\.(0|1|2|4|5)\\.", ggml_backend_dev_host_buffer_type(gpus[0]) }, { nullptr, nullptr } };
+    llama_moe_set_opt("dense-ram", ram ? "cut" : "");
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
         if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
         for (const bool moe : { false, true }) {
-            if (moe ? !moe_implemented(arch) : moe_mandatory(arch)) { continue; }
+            if (moe ? !moe_implemented(arch) || ram : moe_mandatory(arch)) { continue; }
             // named before it runs: an op a card does not have aborts
             fprintf(stderr, "%s: %-16s %-5s ", __func__, llama_arch_name(arch), moe ? "MoE" : "dense");
             std::vector<float> l[2];   // whole layers, the matrices' parts
@@ -2723,10 +2727,10 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
                 }
                 llama_model_ptr model;
                 try {
-                    model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
+                    model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus, LLAMA_SPLIT_MODE_LAYER, ram ? in_ram : nullptr);
                 } catch (const std::exception &) {
                     gguf_ctx = get_gguf_ctx(arch, moe);
-                    model    = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus);
+                    model    = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus, LLAMA_SPLIT_MODE_LAYER, ram ? in_ram : nullptr);
                 }
                 const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
                 for (int k = 0; k < 2 && made; ++k) {
@@ -2761,6 +2765,7 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
         }
     }
     llama_log_set(ud.cb, ud.ud);
+    llama_moe_set_opt("dense-ram", "");
     fprintf(stderr, "%s: %d ok, %d failed; left whole:%s\n", __func__, n_ok, n_fail, whole.empty() ? " none" : whole.c_str());
     return n_fail == 0 ? 0 : 1;
 }
@@ -2970,6 +2975,7 @@ int main(int argc, char ** argv) {
     bool graph_size = false;
     bool kv_file = false;         // fork: K/V of the sparse layers in a file against K/V on the card (test_kv_file)
     bool window_blocks = false;   // fork: a long pass in blocks of queries vs short passes (test_window_blocks)
+    bool matrix_parts_ram = false;
     bool matrix_parts  = false;   // fork: an answer on every matrix's parts over two cards vs whole layers (test_matrix_parts)
     bool token_ranges  = false;   // fork: a pass split by tokens over two cards vs short passes (test_token_ranges)
     bool quant_k    = false;   // fork: quantized K cache vs f32 K (test_quant_k)
@@ -3059,8 +3065,9 @@ int main(int argc, char ** argv) {
             window_blocks = true;
         } else if (strcmp(argv[i], "--kv-file") == 0) {
             kv_file = true;
-        } else if (strcmp(argv[i], "--matrix-parts") == 0) {
-            matrix_parts = true;
+        } else if (strcmp(argv[i], "--matrix-parts") == 0 || strcmp(argv[i], "--matrix-parts-ram") == 0) {
+            matrix_parts     = true;
+            matrix_parts_ram = strcmp(argv[i], "--matrix-parts-ram") == 0;
         } else if (strcmp(argv[i], "--token-ranges") == 0) {
             token_ranges = true;
         } else if (strcmp(argv[i], "--quant-k") == 0) {
@@ -3093,7 +3100,7 @@ int main(int argc, char ** argv) {
             return test_graph_size(arch_filter, seed, stdev, verbosity);
         }
         if (matrix_parts) {
-            return test_matrix_parts(arch_filter, seed, stdev, verbosity);
+            return test_matrix_parts(arch_filter, seed, stdev, verbosity, matrix_parts_ram);
         }
         if (token_ranges) {
             return test_token_ranges(arch_filter, seed, stdev, verbosity);

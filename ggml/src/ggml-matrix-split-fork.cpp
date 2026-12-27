@@ -687,6 +687,11 @@ static msplit_state msplit_state_of(msplit_rules & R, const struct ggml_tensor *
                 split_state = handle_generic(src_ss, /*scalar_only =*/ true);
             } break;
             case GGML_OP_SET_ROWS: {
+                if (!split_states_equal(src_ss[0], src_ss[2])) {
+                    GGML_LOG_ERROR("matrix split: the rows %s (axis %d: %lld %lld) and their place %s (axis %d: %lld %lld) are not cut the same way\n",
+                            tensor->src[0]->name, (int) src_ss[0].axis, (long long) src_ss[0].ne[0], (long long) src_ss[0].ne[1],
+                            tensor->src[2]->name, (int) src_ss[2].axis, (long long) src_ss[2].ne[0], (long long) src_ss[2].ne[1]);
+                }
                 split_state = handle_set_rows(src_ss);
             } break;
             case GGML_OP_DIAG: {
@@ -1378,8 +1383,14 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             return t->op == GGML_OP_NONE && t->view_src == nullptr && ((t->flags & GGML_TENSOR_FLAG_INPUT) != 0 || t->buffer == nullptr);
         };
         const auto ram_weight = [&](const ggml_tensor * t) {
-            return t->op == GGML_OP_NONE && t->view_src == nullptr && !input(t) && ggml_backend_buffer_is_host(t->buffer) &&
-                   (m.part == nullptr || m.part(t, 0, m.R.ud) == nullptr);
+            if (t->op != GGML_OP_NONE || t->view_src != nullptr || input(t) || !ggml_backend_buffer_is_host(t->buffer) || (m.part != nullptr && m.part(t, 0, m.R.ud) != nullptr)) {
+                return false;
+            }
+            if (m.late_on) {   // a cut weight is sent to the cards, also where only inputs meet it (EXAONE 4's first layer reads the token rows without a norm before)
+                const int axis = m.R.leaf(t, m.R.ud).axis;
+                if (axis >= 0 && axis < GGML_MAX_DIMS) { return false; }
+            }
+            return true;
         };
         for (int i = 0; i < gf->n_nodes; i++) {
             ggml_tensor * node = gf->nodes[i];

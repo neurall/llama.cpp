@@ -8396,10 +8396,14 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
     }
 }
 
+// fork: from how many rows on a product with a weight in RAM is computed on a card, set by the planner (--moe dense-ram=sent: 1, a single token too). 0: as the environment says
+static int g_offload_min_fork = 0;
+static void ggml_backend_cuda_offload_min_fork(int n) { g_offload_min_fork = n; }
+
 static bool ggml_backend_cuda_device_offload_op(ggml_backend_dev_t dev, const ggml_tensor * op) {
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *) dev->context;
 
-    return get_op_batch_size(op) >= dev_ctx->op_offload_min_batch_size;
+    return get_op_batch_size(op) >= (g_offload_min_fork > 0 ? g_offload_min_fork : dev_ctx->op_offload_min_batch_size);
 }
 
 static ggml_backend_event_t ggml_backend_cuda_device_event_new(ggml_backend_dev_t dev) {
@@ -8809,6 +8813,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_cuda_fa_lists_fork") == 0) {   // fork: void (unsigned long long [2]) the cells and count of the 8-query sparse lists (fattn.cu)
         return (void *) ggml_backend_cuda_fa_lists_fork;
+    }
+    if (strcmp(name, "ggml_backend_fork_offload_min_fork") == 0) {   // fork: void (int) from how many rows on a product with a weight in RAM is computed on a card
+        return (void *) ggml_backend_cuda_offload_min_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_h2d_bytes") == 0) {
         return (void *)ggml_backend_cuda_h2d_bytes;
