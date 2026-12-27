@@ -1690,7 +1690,10 @@ int32_t llama_batch_ext_add_embd_tensor(llama_batch_ext * batch, llama_seq_id se
         ggml_context_ptr ctx(ggml_init({ ggml_tensor_overhead(), nullptr, true }));
         ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, src->ne[0], batch->n_tokens_max);
         auto * dev = batch->embd_dev;
-        auto * buft = dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_META
+        // fork: with an expert pool on the card the rows wait in host memory, which takes only the pages they touch. On the card this was 512 MiB outside the pool for a
+        // picture of 0.8k tokens (2026-12-27: sized for the largest batch)
+        LLAMA_API bool llama_media_pool_fork(ggml_backend_dev_t dev);   // src/llama-context.cpp (no header edit)
+        auto * buft = dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_META && !llama_media_pool_fork(dev)
                 ? ggml_backend_dev_buffer_type(dev) : ggml_backend_cpu_buffer_type();
         batch->embd_buf = ggml_backend_buffer_ptr(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft));
         if (!batch->embd_buf) {

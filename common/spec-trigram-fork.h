@@ -20,6 +20,7 @@ struct spec_trigram_fork {
     void gen(int32_t tok) { push(tok, true); }
 
     // share of the last `window` generated tokens the lookup would have guessed; -1 until a full window was scored
+    bool   last_hit() const { return last; }   // had the lookup guessed the last scored token?
     double rate() const { return (int) hits.size() < window ? -1.0 : (double) n_hit / window; }
 
     // the decision, with hysteresis: on at margin x cost; off under cost (so at the latest when no guess was right in the last `window` tokens,
@@ -34,7 +35,7 @@ struct spec_trigram_fork {
 
 private:
     double cost; int window; double margin;
-    bool live = false;
+    bool live = false, last = false;
     int32_t t0 = -1, t1 = -1, t2 = -1;   // the three tokens before
     int n_seen = 0, n_hit = 0;
     size_t head = 0;
@@ -53,12 +54,35 @@ private:
             const bool hit = e.check == check && e.tok == tok;
             e.check = check; e.tok = tok;
             if (scored) {
+                last = hit;
                 if ((int) hits.size() < window) { hits.push_back(hit); n_hit += hit; }
                 else { n_hit += (int) hit - (int) hits[head]; hits[head] = hit; head = (head + 1) % window; }
             }
         }
         t0 = t1; t1 = t2; t2 = tok; ++n_seen;
     }
+};
+
+// fork: copying rests while the text repeats nothing (user 2026-12-27: "start with copying on and if no 100 tokens win turn off but still monitor triplets"). It
+// starts awake. After a full window of answer tokens of which the free guess above had fewer than `rest_under` right it rests: no proposal is made, nothing is
+// verified. `wake` right guesses in a row wake it, and it stays awake for a full window from there. Replayed on 37 stored answers: right guesses in describing
+// 5 of 100 tokens, code edits 26, drawing SVG 56; it rests in 33 % of describing, 0 % of drawing, 13 % of code edits.
+// watch: the answer starts at rest and copies after the first `wake` right guesses in a row. The first copy of each size in a request pays for its plan (about 20 ms),
+// and the first ones of a code edit of 232 tokens mostly missed: 11 % slower than without copies (Qwen4, 2026-12-27).
+struct spec_copy_rest_fork {
+    explicit spec_copy_rest_fork(bool watch = false, double rest_under = 0.10, int wake = 2, int window = 100) : resting(watch), rest_under(rest_under), wake(wake), window(window) {}
+    // one answer token: did the free guess hold, and the share of right ones over the last window (-1: not a full one yet)
+    void token(bool hit, double rate) {
+        run = hit ? run + 1 : 0;
+        since++;
+        if (resting) { rested++; if (run >= wake) { resting = false; since = 0; } }
+        else if (since >= window && rate >= 0.0 && rate < rest_under) { resting = true; }
+    }
+    bool resting;
+    int  rested  = 0;    // answer tokens without copying so far
+private:
+    double rest_under; int wake, window;
+    int run = 0, since = 0;
 };
 
 // fork: how many tokens a model draft (MTP head) offers this round, from the repetition of the text (user 2026-12-22: "keep track of repeated triplets last

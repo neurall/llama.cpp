@@ -128,6 +128,30 @@ int main() {
         assert(!m.on() && k == 100);
     }
 
+    // 6. copying rests: awake at first, off after 100 tokens without a right guess, two right guesses in a row wake it for at least 100 tokens more
+    {
+        spec_copy_rest_fork r;
+        int k = 0;
+        for (; k < 300 && !r.resting; ++k) { r.token(false, k + 1 < 100 ? -1.0 : 0.0); }
+        assert(k == 100);
+        r.token(true, 0.01); assert(r.resting);      // one right guess is chance
+        r.token(false, 0.01); r.token(true, 0.02); assert(r.resting);
+        r.token(true, 0.03); assert(!r.resting);
+        for (k = 0; k < 300 && !r.resting; ++k) { r.token(false, 0.02); }
+        assert(k == 100);
+        spec_copy_rest_fork e;                       // a text that repeats (an edit: 26 of 100) never rests
+        for (int i = 0; i < 1000; ++i) { e.token(i % 4 == 0, i < 99 ? -1.0 : 0.25); }
+        assert(!e.resting && e.rested == 0);
+        spec_copy_rest_fork w(true);                 // an answer that starts at rest: chance hits do not wake it, two in a row do
+        for (int i = 0; i < 50; ++i) { w.token(i % 5 == 0, -1.0); assert(w.resting); }
+        w.token(true, -1.0); assert(w.resting); w.token(true, -1.0); assert(!w.resting && w.rested == 52);
+        for (int i = 0; i < 99; ++i) { w.token(false, 0.02); assert(!w.resting); }   // then it stays awake for a full window
+        w.token(false, 0.02); assert(w.resting);
+        spec_trigram_fork m(COST);                   // the free guess says for each token whether it held
+        for (int i = 0; i < 7; ++i) { m.gen(i % 3); }
+        assert(m.last_hit()); m.gen(7); assert(!m.last_hit());
+    }
+
     printf("ok\n");
     return 0;
 }

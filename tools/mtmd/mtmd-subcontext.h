@@ -34,6 +34,18 @@ struct mtmd_subctx_params {
 // the device the weights and the graphs are placed on, nullptr means CPU
 ggml_backend_dev_t mtmd_select_device(bool use_gpu, ggml_backend_dev_t device);
 
+// fork: an encode's graph in the expert pool of its card (llama_media_lend_fork). Lives over the encode: the pool gets the room back when it ends
+struct mtmd_pool_lease {
+    ggml_backend_dev_t dev = nullptr;   // set: lent
+    size_t was = 0;
+    ~mtmd_pool_lease();
+};
+bool mtmd_pool_on(ggml_backend_dev_t dev);
+// builds the graph and places it: in the pool when the card has one (on the CPU when even the whole lend is too small), else nullptr is returned and *pooled is false
+ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease, bool * pooled);
+// plans a worst-case graph: measured only when the card has a pool, nothing is allocated then
+void mtmd_sched_plan(ggml_backend_sched_t sched, ggml_cgraph * gf);
+
 // shared by the subcontexts, not thread-safe
 struct mtmd_backends {
     ggml_backend_t backend     = nullptr; // backend_cpu if no accelerator
@@ -64,7 +76,7 @@ struct mtmd_backends {
     // the graphs change shape with the input, so a graph can need another layout than the last graph with the same size:
     // in that case its layout is planned first, the buffers only grow if the graph is bigger than the warmup graphs
     // the reserve splits the graph in place, so the graph to allocate is built again after it
-    ggml_cgraph * alloc_graph(const std::function<ggml_cgraph * ()> & build);
+    ggml_cgraph * alloc_graph(const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease);
 
     // device nullptr means CPU
     mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_nodes,

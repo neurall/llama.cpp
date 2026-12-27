@@ -11,6 +11,14 @@
 using namespace cub;
 #endif  // GGML_CUDA_USE_CUB
 
+// fork: false on a card under Turing: its kernels come from CUDA 12 (13 cannot build them), whose CUB names its own kernels differently from the CUB in this
+// host code: none of CUB's launches finds its kernel there, so the paths without CUB run
+#ifdef GGML_CUDA_USE_CUB
+bool ggml_cuda_cub_fork();   // ggml-cuda.cu
+#else
+static bool ggml_cuda_cub_fork() { return false; }
+#endif  // GGML_CUDA_USE_CUB
+
 static __global__ void init_indices(int * indices, const int ncols, const int nrows) {
     const int col = blockIdx.x * blockDim.x + threadIdx.x;
     const int row = blockIdx.y;
@@ -265,7 +273,6 @@ void argsort_f32_i32_cuda_bitonic(const float *   x,
     }
 }
 
-#ifndef GGML_CUDA_USE_CUB
 struct argsort_kv {
     float key;
     int   idx;
@@ -385,7 +392,6 @@ static void argsort_f32_i32_cuda_bitonic_global(ggml_cuda_pool & pool, const flo
         GGML_ABORT("fatal error");
     }
 }
-#endif  // GGML_CUDA_USE_CUB
 
 void ggml_cuda_op_argsort(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
@@ -403,6 +409,7 @@ void ggml_cuda_op_argsort(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     enum ggml_sort_order order = (enum ggml_sort_order) dst->op_params[0];
 
 #ifdef GGML_CUDA_USE_CUB
+    if (ggml_cuda_cub_fork()) {
     const int    ncols_pad      = next_power_of_2(ncols);
     const size_t shared_mem     = ncols_pad * sizeof(int);
     const size_t max_shared_mem = ggml_cuda_info().devices[ggml_cuda_get_device()].smpb;
@@ -425,7 +432,9 @@ void ggml_cuda_op_argsort(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         src0_d += ncols * iter_nrows;
         dst_d  += ncols * iter_nrows;
     }
-#else
+    return;
+    }
+#endif  // GGML_CUDA_USE_CUB
     const size_t shared_mem = next_power_of_2(ncols) * sizeof(int);
     if (shared_mem <= ggml_cuda_info().devices[ggml_cuda_get_device()].smpb) {
         argsort_f32_i32_cuda_bitonic(src0_d, (int *) dst_d, ncols, nrows, order, stream);
@@ -443,7 +452,6 @@ void ggml_cuda_op_argsort(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         src0_d += ncols * iter_nrows;
         dst_d  += ncols * iter_nrows;
     }
-#endif
 }
 
 // fork: the scratch the expert-cache pool lends a graph is computed per node before the graph runs (ggml_backend_cuda_node_scratch_fork, ggml-cuda.cu). These
@@ -498,8 +506,9 @@ size_t ggml_cuda_argsort_cub_scratch_fork(const int ncols, const int nrows, cons
 // ggml_cuda_op_argsort: the bitonic sort in shared memory takes nothing; CUB, or without it (AMD) the bitonic sort in device memory, sorts in chunks of rows, one
 // after another (each frees its buffers): the larger of a full chunk and the last, shorter one
 size_t ggml_cuda_argsort_scratch_fork(const ggml_tensor * dst, size_t top) {
-#ifdef GGML_CUDA_USE_CUB
     const ggml_tensor * src0 = dst->src[0];
+#ifdef GGML_CUDA_USE_CUB
+    if (ggml_cuda_cub_fork()) {
     const int64_t ncols = src0->ne[0];
     const int64_t nrows = ggml_nrows(src0);
     const enum ggml_sort_order order = (enum ggml_sort_order) dst->op_params[0];
@@ -514,8 +523,8 @@ size_t ggml_cuda_argsort_scratch_fork(const ggml_tensor * dst, size_t top) {
         need = std::max(need, ggml_cuda_argsort_cub_scratch_fork(ncols, (int) (nrows % chunk_nrows), order, top));
     }
     return need;
-#else
-    const ggml_tensor * src0 = dst->src[0];
+    }
+#endif  // GGML_CUDA_USE_CUB
     const int64_t ncols_pad  = next_power_of_2(src0->ne[0]);
     const size_t  shared_mem = ncols_pad * sizeof(int);
     if (shared_mem <= ggml_cuda_info().devices[ggml_cuda_get_device()].smpb) {
@@ -523,5 +532,4 @@ size_t ggml_cuda_argsort_scratch_fork(const ggml_tensor * dst, size_t top) {
     }
     const int64_t chunk_nrows = std::min(ggml_cuda_chunk_nrows(2 * shared_mem, ggml_nrows(src0)), 65535);
     return GGML_PAD(top, 256) + (size_t) ncols_pad * chunk_nrows * sizeof(argsort_kv);
-#endif  // GGML_CUDA_USE_CUB
 }

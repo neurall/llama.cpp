@@ -11,6 +11,15 @@
 #include <iterator>
 #include <vector>
 
+// The pools (groups of kpool cells) a sparse layer's graph scores: every pool the cells the graph reads can hold, rounded to 64 with one pool spare, never fewer
+// than the n_pool in use. Counted from the pools in use alone, the shape changed every 64 pools (256 tokens at 4 cells a pool) while the graph read 1024 cells:
+// every kept plan of Qwen4 was built again 4 times as often as its cells asked for, 18 of 20 refusals of an answer with copying (2026-12-27, 14 ms each).
+// n_kv 0: the pools in use alone.
+static inline uint32_t llama_kpool_graph_fork(uint32_t n_pool, uint32_t n_kv, uint32_t kpool) {
+    const uint32_t n = std::max(n_pool, n_kv / std::max(1u, kpool));
+    return std::max(64u, (n + 1 + 63) / 64 * 64);
+}
+
 // The pad of a one-token pass from what a rebuild costs against a token (both measured by the context, microseconds): one rebuild per pad tokens may take half
 // a percent of the decode time. 256 (the rule for every other pass) until both are known. Never past 2048: the cells past the ones in use are read and masked,
 // by attention that reads every cell at a cost per cell (the measured models: under 0.4 us a cell for a token, a few percent of what the rebuilds cost).

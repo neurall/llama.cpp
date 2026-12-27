@@ -9,6 +9,14 @@
 #   include <cub/cub.cuh>
 #endif // GGML_CUDA_USE_CUB
 
+// fork: false on a card under Turing: its kernels come from CUDA 12 (13 cannot build them), whose CUB names its own kernels differently from the CUB in this
+// host code: none of CUB's launches finds its kernel there, so the paths without CUB run
+#ifdef GGML_CUDA_USE_CUB
+bool ggml_cuda_cub_fork();   // ggml-cuda.cu
+#else
+static bool ggml_cuda_cub_fork() { return false; }
+#endif  // GGML_CUDA_USE_CUB
+
 template<typename T, int BLOCK_SIZE>
 static __global__ void cumsum_cub_kernel(
         const T * __restrict__ src,
@@ -251,18 +259,18 @@ static void cumsum_cub(ggml_cuda_pool & pool,
     size_t tmp_size = 0;
 
     // Query how much temp storage CUDA UnBound (CUB) needs
-    cub::DeviceScan::InclusiveSum(nullptr,   // d_temp_storage (null = just query size)
+    CUDA_CHECK(cub::DeviceScan::InclusiveSum(nullptr,   // d_temp_storage (null = just query size)
                                   tmp_size,  // reference to size (will be set by CUB)
                                   src,       // input pointer
                                   dst,       // output pointer
                                   ne,        // number of elements
                                   stream     // CUDA stream to use
-    );
+    ));
 
     ggml_cuda_pool_alloc<uint8_t> tmp_alloc(pool, tmp_size);
 
     // Perform the inclusive scan
-    cub::DeviceScan::InclusiveSum((void *) tmp_alloc.get(), tmp_size, src, dst, ne, stream);
+    CUDA_CHECK(cub::DeviceScan::InclusiveSum((void *) tmp_alloc.get(), tmp_size, src, dst, ne, stream));
 }
 #endif // GGML_CUDA_USE_CUB
 
@@ -285,7 +293,7 @@ static void cumsum_cuda(
         const int64_t nrows = ne01 * ne02 * ne03;
         // TODO: Compare with DeviceSegmentedScan::InclusiveSegmentedSum for nrows > 1 once InclusiveSegmentedSum is released
         // Heuristics were determined as part of https://github.com/ggml-org/llama.cpp/pull/17004
-        if (((nrows == 1) && (ne00 > 1024)) || (ne00 / nrows > 4096)) {
+        if (ggml_cuda_cub_fork() && (((nrows == 1) && (ne00 > 1024)) || (ne00 / nrows > 4096))) {
             for (int64_t i = 0; i < nrows; i++) {
                 const int64_t i3 = i / (ne02 * ne01);
                 const int64_t i2 = (i - i3 * ne02 * ne01) / ne01;
@@ -310,8 +318,7 @@ static void cumsum_cuda(
     const int warps_per_block = block_size / warp_size;
     const size_t shmem_size = (block_size + warps_per_block + 2) * sizeof(float);
 
-#ifndef GGML_CUDA_USE_CUB
-    {
+    if (!ggml_cuda_cub_fork()) {
         const int64_t nrows   = ne01 * ne02 * ne03;
         const int64_t seg_len = 4 * CUDA_CUMSUM_BLOCK_SIZE;
         const int64_t nseg    = (ne00 + seg_len - 1) / seg_len;
@@ -333,7 +340,6 @@ static void cumsum_cuda(
             return;
         }
     }
-#endif // GGML_CUDA_USE_CUB
 
     if (use_cub && ne00 >= 1024) {
         cumsum_cub_kernel<T, CUDA_CUMSUM_BLOCK_SIZE><<<grid_dims, CUDA_CUMSUM_BLOCK_SIZE, 0, stream>>>(
@@ -402,29 +408,31 @@ void ggml_cuda_op_cumsum(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 // temporary storage freed before the next one's: one row's. Without CUB (AMD) few long rows are cut into segments, over 8 of them with a sum each.
 // tests/test-scratch-fork.cpp checks it.
 size_t ggml_cuda_cumsum_scratch_fork(const ggml_tensor * dst, size_t top) {
-#ifdef GGML_CUDA_USE_CUB
     const ggml_tensor * src0 = dst->src[0];
+#ifdef GGML_CUDA_USE_CUB
     if (src0->type != GGML_TYPE_F32) {
         return top;
     }
     const int64_t ne00  = src0->ne[0];
     const int64_t nrows = src0->ne[1] * src0->ne[2] * src0->ne[3];
     const bool is_contiguous = src0->nb[0] == sizeof(float) && dst->nb[0] == sizeof(float);
-    if (is_contiguous && (((nrows == 1) && (ne00 > 1024)) || (ne00 / nrows > 4096))) {
+    if (ggml_cuda_cub_fork() && is_contiguous && (((nrows == 1) && (ne00 > 1024)) || (ne00 / nrows > 4096))) {
         size_t tmp_size = 0;
         CUDA_CHECK(cub::DeviceScan::InclusiveSum(nullptr, tmp_size, (const float *) nullptr, (float *) nullptr, ne00, (cudaStream_t) nullptr));
         if (tmp_size > 0) {
             top = GGML_PAD(top, 256) + tmp_size;
         }
     }
+    if (ggml_cuda_cub_fork()) {
+        return top;
+    }
 #else
-    const ggml_tensor * src0 = dst->src[0];
     const int64_t nrows   = src0->ne[1] * src0->ne[2] * src0->ne[3];
+#endif // GGML_CUDA_USE_CUB
     const int64_t seg_len = 4 * CUDA_CUMSUM_BLOCK_SIZE;
     const int64_t nseg    = (src0->ne[0] + seg_len - 1) / seg_len;
     if (nseg > 8 && nrows < ggml_cuda_info().devices[ggml_cuda_get_device()].nsm && nrows <= 65535) {
         top = GGML_PAD(top, 256) + (size_t) (nseg * nrows) * sizeof(float);
     }
-#endif // GGML_CUDA_USE_CUB
     return top;
 }

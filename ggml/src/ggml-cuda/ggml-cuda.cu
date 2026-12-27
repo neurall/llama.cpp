@@ -409,6 +409,10 @@ static const bool g_cuda_launch_queues_fork = [] {
 
 #if !defined(GGML_USE_MUSA)
 extern "C" void ggml_kf_flush_fork();   // kfile-fork.cpp: registers the .cu files' kernels from the kernel folders of the cards present
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+extern "C" int  ggml_kf_sim_cc_fork();   // tests: the compute capability every card counts as, 0 the real one
+#endif
+extern "C" int  ggml_kf_served_fork(int card);   // whether they serve a card
 #endif
 
 static ggml_cuda_device_info ggml_cuda_init() {
@@ -429,10 +433,17 @@ static ggml_cuda_device_info ggml_cuda_init() {
 
     // by default expose exactly the physical devices; GGML_CUDA_DEVICES can request a different
     // number of (virtual) devices to emulate multi-GPU systems on a machine with fewer GPUs
-    info.device_count = info.physical_device_count;
+    int served[GGML_CUDA_MAX_DEVICES] = {}, n_served = 0;   // fork: without the cards that have no kernel files (kfile-fork.cpp names each)
+    for (int id = 0; id < info.physical_device_count; ++id) {
+#if !defined(GGML_USE_MUSA)
+        if (!ggml_kf_served_fork(id)) { continue; }
+#endif
+        served[n_served++] = id;
+    }
+    info.device_count = n_served;
 
     const char * devices_env = getenv("GGML_CUDA_DEVICES");
-    if (devices_env != nullptr && info.physical_device_count > 0) {
+    if (devices_env != nullptr && n_served > 0) {
         const int requested = atoi(devices_env);
         if (requested > 0) {
             info.device_count = requested;
@@ -452,7 +463,7 @@ static ggml_cuda_device_info ggml_cuda_init() {
     int physical_share_count[GGML_CUDA_MAX_DEVICES] = {};
     GGML_ASSERT(info.device_count == 0 || info.physical_device_count > 0);
     for (int id = 0; id < info.device_count; ++id) {
-        info.devices[id].physical_device = id % info.physical_device_count;
+        info.devices[id].physical_device = served[id % n_served];
         info.devices[id].virtual_index  = physical_share_count[info.devices[id].physical_device]++;
     }
 
@@ -464,7 +475,7 @@ static ggml_cuda_device_info ggml_cuda_init() {
     }
     GGML_LOG_INFO("%s: found %d " GGML_CUDA_NAME " devices (Total VRAM: %zu MiB):\n",
                   __func__, info.physical_device_count, (size_t)(total_vram / (1024 * 1024)));
-    if (info.device_count != info.physical_device_count) {
+    if (info.device_count > info.physical_device_count) {
         GGML_LOG_INFO("%s: emulating %d virtual device(s) on %d physical device(s) (GGML_CUDA_DEVICES)\n",
                       __func__, info.device_count, info.physical_device_count);
     }
@@ -615,12 +626,20 @@ static ggml_cuda_device_info ggml_cuda_init() {
                       id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
                       device_vram_mib);
 #else
+#if !defined(GGML_USE_MUSA)
+        if (const int s = ggml_kf_sim_cc_fork()) {
+            prop.major = s / 10;
+            prop.minor = s % 10;
+            if (s < 70) { prop.sharedMemPerBlockOptin = 0; }
+        }
+        if (prop.sharedMemPerBlockOptin == 0) { prop.sharedMemPerBlockOptin = prop.sharedMemPerBlock; }   // a card without the opt-in for more (before Volta)
+#endif
         info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
         info.devices[id].cc = 100*prop.major + 10*prop.minor;
         if (info.devices[id].virtual_index == 0) {
             info.devices[id].prefer_fp32_acc = should_use_fp32_acc(prop, info.devices[id].cc);
         } else {
-            info.devices[id].prefer_fp32_acc = info.devices[physical_id].prefer_fp32_acc;
+            info.devices[id].prefer_fp32_acc = info.devices[id % n_served].prefer_fp32_acc;
         }
         GGML_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
                       id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
@@ -699,6 +718,14 @@ const ggml_cuda_device_info & ggml_cuda_info() {
     static ggml_cuda_device_info info = ggml_cuda_init();
     return info;
 }
+
+#ifdef GGML_CUDA_USE_CUB
+// fork: whether CUB's kernels exist for the current card: those of a card under Turing come from CUDA 12, whose CUB names them differently (sum.cu, mean.cu,
+// cumsum.cu, argsort.cu, top-k.cu run their other paths there)
+bool ggml_cuda_cub_fork() {
+    return ggml_cuda_info().devices[ggml_cuda_get_device()].cc >= GGML_CUDA_CC_TURING;
+}
+#endif  // GGML_CUDA_USE_CUB
 
 // #define DEBUG_CUDA_MALLOC
 
@@ -1629,7 +1656,7 @@ static std::atomic<uint64_t> g_h2d_bytes_fork[GGML_CUDA_MAX_DEVICES];
 static double ggml_cuda_link_measure(int device) {   // pinned host to device GB/s, the fastest of three 64 MiB copies after a warm-up (as early_link_gbs), 0 when it cannot allocate
     int cur = 0;
     CUDA_CHECK(cudaGetDevice(&cur));
-    CUDA_CHECK(cudaSetDevice(device));
+    CUDA_CHECK(cudaSetDevice(ggml_cuda_get_physical_device(device)));
     const size_t n = 64u << 20;
     void * h = nullptr, * d = nullptr;
     double best = 0.0;
@@ -2278,7 +2305,7 @@ static bool ggml_cuda_kmeasure_once_fork(int device, const char * spec, long lon
 #else   // CUDA 12 (the Volta kernels' toolkit): no parameter for the context's options
     const auto ctx_create = [&]() { return cuCtxCreate(&ctx, 0, dev); };
 #endif
-    if (cuDeviceGet(&dev, device) != CUDA_SUCCESS || ctx_create() != CUDA_SUCCESS) {
+    if (cuDeviceGet(&dev, ggml_cuda_get_physical_device(device)) != CUDA_SUCCESS || ctx_create() != CUDA_SUCCESS) {
         return false;
     }
     struct img { CUmodule m; size_t n; const char * const * names; };

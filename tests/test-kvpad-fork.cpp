@@ -548,6 +548,16 @@ int main() {
             }
         }
     }
-    printf("ok: a query's window cells, decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
+    // the pools of a sparse layer's graph: one shape as long as the graph reads the same cells (Qwen4, 4 cells a pool, answers read 1024 cells at a step)
+    {
+        std::set<uint32_t> shapes;
+        for (uint32_t used = 1; used <= 1024; ++used) { shapes.insert(llama_kpool_graph_fork(used / 4, 1024, 4)); }
+        CHECK(shapes.size() == 1);
+        CHECK(llama_kpool_graph_fork(256, 1024, 4) > 256);     // one pool spare: the padding pool
+        CHECK(llama_kpool_graph_fork(255, 1024, 4) == llama_kpool_graph_fork(0, 1024, 4));
+        CHECK(llama_kpool_graph_fork(63, 0, 4) == 64 && llama_kpool_graph_fork(64, 0, 4) == 128);   // the pools in use alone
+        CHECK(llama_kpool_graph_fork(700, 1024, 4) == 704);    // two sequences sharing cells: more pools than the cells hold once
+    }
+    printf("ok: a query's window cells, pools of a sparse layer, decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
     return 0;
 }

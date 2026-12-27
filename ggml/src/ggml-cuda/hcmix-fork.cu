@@ -727,8 +727,9 @@ static int hcf_try2(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph,
     static double bw[GGML_CUDA_MAX_DEVICES] = {};
     if (bw[ctx.device] == 0.0) {
         int clk_khz = 0, bus_bits = 0;
-        CUDA_CHECK(cudaDeviceGetAttribute(&clk_khz, cudaDevAttrMemoryClockRate, ctx.device));
-        CUDA_CHECK(cudaDeviceGetAttribute(&bus_bits, cudaDevAttrGlobalMemoryBusWidth, ctx.device));
+        const int card = ggml_cuda_info().devices[ctx.device].physical_device;
+        CUDA_CHECK(cudaDeviceGetAttribute(&clk_khz, cudaDevAttrMemoryClockRate, card));
+        CUDA_CHECK(cudaDeviceGetAttribute(&bus_bits, cudaDevAttrGlobalMemoryBusWidth, card));
         bw[ctx.device] = 2.0 * clk_khz * 1e3 * bus_bits / 8;
     }
     // block slots of each kernel on this card (SMs x resident blocks, CUDA occupancy API): a block past the slots waits a whole wave

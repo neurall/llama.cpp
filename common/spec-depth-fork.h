@@ -430,14 +430,21 @@ struct spec_window_fork {
     }
 
     // a round boundary: the window that ran ended with the request at n_gen tokens (the next round starts now)
-    void round(int64_t now_us, int n_gen) {
+    // built_us: time spent building graphs so far (llama_graph_built_us_fork). A size whose graph had to be built again is priced without that: it is paid once and
+    // not a round. A 3-row copy of 22 ms read 54 (Qwen4, 2026-12-27), so copies looked dear where they were rare. A size that builds in every round keeps it
+    int64_t built0 = 0;
+    bool    built_last[T_MAX + 1] = {};
+    void round(int64_t now_us, int n_gen, int64_t built_us = 0) {
         // no token yet: a model whose state cannot be cut back (recurrent layers) restores it after a rejected draft and decodes the accepted part again. That is
         // one round, and the second decode is its price. Qwen3-Next 80B + MTP (2026-12-23): only the rounds without a rejection were counted, 137 of 871, 4.0 ms a
         // token believed against 8.6 real, and the draft stayed at 117 o/s against 171 without it
         if (cur_t > 0 && t0 != 0 && n_gen == n0) { return; }
         if (t0 != 0 && n_gen > n0) { all_tok += n_gen - n0; since++; }
         if (cur_t > 0 && t0 != 0 && n_gen > n0) {
-            const double dt  = (double) (now_us - t0);
+            const double raw = (double) (now_us - t0), blt = (double) std::max<int64_t>(0, built_us - built0);
+            const double dt  = blt > 0.0 && !built_last[cur_t] ? std::max(0.1 * raw, raw - blt) : raw;
+            const bool rebuilt = known[cur_t] && blt > 0.0 && !built_last[cur_t];
+            built_last[cur_t] = blt > 0.0;
             const int    acc = std::min(n_gen - n0 - 1, cur_t - 1);
             // every round ages what was seen, offered or not: a draft not offered for long goes back toward the prior and is offered again (the text may
             // have turned into a copy of the context since it last lost)
@@ -455,7 +462,7 @@ struct spec_window_fork {
             for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; }
             for (int b = 0; b < NPB; ++b) { ptested[b] *= DECAY; ptaken[b] *= DECAY; }
             const bool stall = cw[cur_t] >= 4.0 && dt > 5.0 * cost[cur_t] / cw[cur_t];   // another slot, a context shift: no round of this size
-            if (!stall && since > 16) { on_us += dt; on_tok += n_gen - n0; on_n++; }
+            if (!stall && since > 16) { on_us += raw; on_tok += n_gen - n0; on_n++; }
             // every size's samples age each round, run or not: a size measured once while the answer started cold kept that time for the whole answer
             // (W10 Qwen4 + MTP, 2026-12-06: the 1-row round measured once at 155 ms, then 354 rounds of 4 rows at 98 ms for 2.8 tokens, 28 o/s against 48
             // without drafts). Under one round's weight a size counts as not measured: best() measures the 1-row round again
@@ -463,7 +470,7 @@ struct spec_window_fork {
             streak = cur_t == prev_t ? streak + 1 : 1;
             prev_t = cur_t;
             seen[cur_t]++;
-            if ((streak >= STEADY || (scattered && cur_t > 1 && seen[cur_t] > 1)) && !stall) {
+            if ((streak >= STEADY || (scattered && cur_t > 1 && seen[cur_t] > 1)) && !stall && !rebuilt) {
                 // a size measured again starts from this sample: what is left of the old ones (a quarter of a round's weight at most) was taken in another stretch
                 // of the answer, often its cold start (decode-start refill, drive reads), and it kept the 1-row round slow for hundreds of rounds
                 if (!measured(cur_t)) {
@@ -481,12 +488,21 @@ struct spec_window_fork {
         } else {
             prev_t = 0; streak = 0;   // no round ended here (a pause, a slot without tokens): the next one starts a new run of rounds
         }
-        t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1; own = 0.0;
+        t0 = now_us; n0 = n_gen; cur_t = 0; cur_b = -1; own = 0.0; built0 = built_us;
     }
     // a round without drafts still makes the first guess (dropped by pick) and has the draft compute the token it kept: that time (us) ends with the draft (pays).
     // W10 Nano, 2026-12-22: the guess left out put the round without the draft at 44 ms, real 36: a draft that lost was kept
     double own = 0.0, own1 = 0.0;   // of the round that runs; summed over the 1-row rounds, weighed as cost[1]
     double own_us() const { return cw[1] > 1e-9 ? own1 / cw[1] : 0.0; }
+    // round times measured at the server's start: us[t] of t rows (0: not run). They stand in until an answer has timed a size itself, so no copy is made only to
+    // time it. A longer prompt changes the plan of every size once, and that size's next round is slow: it is left out. A 2-row round of 9.1 ms read 18.0, five
+    // sizes were tried in the first 25 tokens, and a code edit of 232 tokens lost 17 % (Qwen4, 2026-12-27)
+    bool known[T_MAX + 1] = {};
+    void warmed(const double * us) {
+        if (!(us[1] > 0.0)) { return; }
+        cost[1] = us[1]; cw[1] = 1.0; seen[1] = std::max(seen[1], 1);
+        for (int t = 2; t <= T_MAX; ++t) { if (us[t] > 0.0) { known[t] = true; prior_ratio[t] = us[t] / us[1]; seen[t] = std::max(seen[t], 2 * STEADY + 2); } }
+    }
     void begin() { t0 = 0; since = 0; cur_t = 0; cur_b = -1; prev_t = 0; streak = 0; }   // a pause between requests is no round
 
     // the chance draft k holds when the drafts before it did: its own rounds while it has about one round's weight, else the deepest draft before it that
@@ -525,7 +541,12 @@ struct spec_window_fork {
     // Its rounds hold the draft's own steps too, so a copy is never priced too cheap
     const spec_window_fork * beside = nullptr;
     // a copy's window comes in a few lengths: each keeps a graph of its own on the card and has to be timed. A proposal between two takes the shorter
-    bool size_ok(int j) const { return !beside || j <= 4 || j == 6 || j == 8 || j == 12 || j == 16; }
+    // Copies that come scattered: lengths by doubling, 2, 3, 5, 9 and 17 rows. Each size's graph is built again whenever the KV grows a step and at a new request,
+    // 14 to 28 ms, more than a copy round itself, and nine sizes shared some 20 copy rounds an answer (Qwen4, 2026-12-27)
+    bool size_ok(int j) const {
+        if (scattered) { return j <= 2 || j == 4 || j == 8 || j == 16; }
+        return !beside || j <= 4 || j == 6 || j == 8 || j == 12 || j == 16;
+    }
     // a proposal of this window lost to the model draft: what it learned of matches fades, so a length that failed once is tried again
     void dropped() { for (int b = 0; b < NB; ++b) { mtested[b] *= DECAY; mtaken[b] *= DECAY; } }
     double cost_est(int t) const {
@@ -584,7 +605,7 @@ struct spec_window_fork {
         if (!trying && r_best > 0.0) {
             int x = -1; double r_x = 0.0;
             for (int j = 0; j <= n_prop; ++j) {
-                if (measured(j + 1) || !size_ok(j)) { continue; }
+                if (measured(j + 1) || known[j + 1] || !size_ok(j)) { continue; }
                 const double c = cost_est(j + 1);
                 if (c <= 0.0) { continue; }
                 const double r = tokens(j, match) / (c * (1.0 - (xerr < 0.0 ? 0.5 : std::min(xerr, 0.5))));   // the price at most halved: a size the line puts at under half the best rate is never run

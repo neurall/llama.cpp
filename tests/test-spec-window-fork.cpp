@@ -519,6 +519,38 @@ int main() {
         assert(!spec_prefer_drops_fork(false, false, d, 15.2e6) && d == 3.8e6 && !spec_prefer_drops_fork(true, true, d, 15.2e6) && d == 3.8e6);
         assert(!spec_prefer_drops_fork(false, true, d, 15.2e6) && d == 0.0);
     }
+    {   // a copy size whose graph is built again now and then is priced by its rounds alone, one that builds in every round with the build; only a few sizes are used
+        const auto price = [](int every) {
+            spec_window_fork w; w.scattered = true; w.begin(); int64_t now = 1000, built = 0; int n_gen = 1;
+            w.round(now, n_gen, built);
+            for (int i = 0; i < 24; ++i) {
+                w.ran(2); const bool b = i % every == 0;
+                now += 12000 + (b ? 25000 : 0); built += b ? 25000 : 0; n_gen += 2; w.round(now, n_gen, built);
+                w.ran(0); now += 7000; n_gen += 1; w.round(now, n_gen, built);
+            }
+            return w.cost[3] / w.cw[3];
+        };
+        assert(std::fabs(price(4) - 12000.0) < 1.0 && std::fabs(price(1) - 37000.0) < 1000.0);
+        spec_window_fork w; w.scattered = true; int n = 0; for (int j = 0; j <= 16; ++j) { n += w.size_ok(j); }
+        assert(n == 6 && w.size_ok(16) && !w.size_ok(3));
+    }
+    {   // round times from the server's start: no copy is made only to time a size, and the slow first round after a rebuilt plan is not taken as the size's price
+        double us[spec_window_fork::T_MAX + 1] = {};
+        us[1] = 6700; us[2] = 9100; us[3] = 10200; us[5] = 13300; us[9] = 16800; us[17] = 19700;
+        spec_window_fork w; w.scattered = true; w.warmed(us); w.begin();
+        int64_t now = 1000, built = 0; int n_gen = 1, copies = 0;
+        w.round(now, n_gen, built);
+        for (int i = 0; i < 200; ++i) {   // nothing the copy proposes holds
+            const int j = w.pick(16, 0);
+            assert(std::strstr(w.why, "to measure") == nullptr); w.why[0] = 0;
+            const bool first = j > 0 && ++copies == 1;
+            now += first ? 27000 : (int64_t) (j > 0 ? us[j + 1] : us[1]); built += first ? 9000 : 0; n_gen += 1;
+            w.round(now, n_gen, built);
+            if (first) { assert(w.cost_est(j + 1) < 1.1 * us[j + 1]); }
+        }
+        fprintf(stderr, "times from the start: %d of 200 rounds copied where nothing holds\n", copies);
+        assert(copies >= 1 && copies <= 12);
+    }
     {   // copies come scattered: one round in six has a proposal, each of another length, so no size of 2 rows and more ever runs three times in a row. Its time was
         // never booked and the size was tried again at every proposal: GLM 5.3 3.5-bit, 2026-12-27: 130 of 175 copy rounds were such trials, the answer 4 to 6 % slower
         const auto answer = [](bool scattered, int & trials) {

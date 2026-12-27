@@ -142,6 +142,7 @@ if (CUDAToolkit_FOUND)
                              ${GGML_HEADERS_CUDA}
                              ${GGML_SOURCES_CUDA}
                              kfile-fork.cpp   # fork: kernels from nv/<arch>/<source>.fatbin beside the module
+                             kfile-archive-fork.cpp   # fork: a card's folder out of kernels.zst at its first start
                             )
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})

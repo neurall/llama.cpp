@@ -208,6 +208,7 @@ static std::string joint_cards_note(ggml_backend_sched_t sched, std::vector<doub
 #include "llama-io.h"
 #include "llama-memory.h"
 #include "llama-memory-hybrid-idx.h"
+#include "llama-memory-hybrid-iswa.h"
 #include "llama-lmcarry-fork.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
@@ -1740,6 +1741,13 @@ bool   llama_moe_cache_tgt_park_fork();
 void   llama_moe_cache_park_count_fork(int key, int64_t us);
 int32_t llama_bell_max_tok_fork(const struct llama_context * ctx);
 int32_t llama_bell_run_tok_fork(const struct llama_context * ctx);
+// a recurrent model's step that neither replays nor keeps undo rows (get_rs_plain): another graph than the step of the same size that does
+static bool rs_plain_step_fork(const llama_memory_context_i * mctx) {
+    const llama_memory_recurrent_context * r = dynamic_cast<const llama_memory_recurrent_context *>(mctx);
+    if (const auto * h = dynamic_cast<const llama_memory_hybrid_context *>(mctx))      { r = h->get_recr(); }
+    if (const auto * h = dynamic_cast<const llama_memory_hybrid_iswa_context *>(mctx)) { r = h->get_recr(); }
+    return r && r->get_rs_plain();
+}
 struct tgt_park_slot {
     llm_graph_result_ptr res;              // while the slot is the current one: a spare, the context's gf_res_prev holds its graph
     ggml_backend_sched_ptr sched;
@@ -2233,6 +2241,7 @@ static size_t pool_front_fork(ggml_backend_dev_t dev) { std::lock_guard<std::mut
 // record and every other parked scheduler was marked stale, so each change of call size built its graph twice and captured it once (Qwen4 16k two cards
 // + MTP, 2026-12-12: the 2-row rounds behind a change 20, 19, 16-27 ms against 10.3 steady; the window policy measured 26.6 ms and stopped drafting)
 static bool g_alias_keep_off = false;
+extern "C" GGML_API void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on);   // ggml-backend.cpp, no header edit
 void llama_context::apply_moe_alias() {
     // prefetch overlap: --prefetch-experts-slots / --moe pf-slots; unset (-1) = the expert tensors of one layer (up, gate and down; 2 when gate and up are
     // one tensor): the next layer's uploads run while this one computes. They are only filled when expert weights are host-resident and a prompt batch computes
@@ -2245,6 +2254,10 @@ void llama_context::apply_moe_alias() {
                 n = std::max(n, (l.ffn_up_exps != nullptr) + (l.ffn_gate_exps != nullptr) + (l.ffn_down_exps != nullptr) + (l.ffn_gate_up_exps != nullptr));
             }
         }
+        const char * dp = llama_moe_get_opt("dense-prefetch");
+        const bool dense_pf = model.hparams.n_expert == 0 && (!dp || atoi(dp) != 0);
+        ggml_backend_sched_set_dense_pf_fork(sched.get(), dense_pf);
+        n = ppx_ring_slots(n, dense_pf);
         ggml_backend_sched_set_prefetch_experts_slots(sched.get(), n);
     }
     // a new scheduler reserves its worst case: a pass that splits (behind the dense split's copies, --moe mirror-pool) when the split may be used
@@ -2384,6 +2397,55 @@ bool llama_context::draft_area_grow_fork(ggml_cgraph * gf) {
                        cur / 1048576.0, c / 1048576.0, sz[bi] / 1048576.0, (ggml_time_us() - t0) / 1e3, (t1 - t0) / 1e3);
     }
     return grew;
+}
+
+// fork: the --mmproj file's graphs run in the pool (user 2026-12-27). A picture or a sound is encoded between the target's calls: the area at the pool's start
+// grows to what this input's graph and its CUDA scratch need, the experts leave those blocks, and after the encode the area is what it was (a draft's, or none).
+// Before: the worst case of every input and the weights were kept free beside the pool for the whole run
+size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev);                                               // src/llama-moecache-fork.cpp (no header edit)
+size_t llama_moe_cache_media_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf);
+size_t llama_moe_cache_draft_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t f, size_t area, bool lend);
+void   llama_moe_cache_draft_scratch_done_fork(ggml_backend_dev_t dev);
+LLAMA_API bool llama_media_pool_fork(ggml_backend_dev_t dev) { return dev && llama_moe_cache_draft_span_fork(dev) > 0; }
+// the same before the pool is laid out: the vision or sound file loads after the target's context and before its first pass, which starts the pool. Asked for the
+// pool alone, it always got "none": its weights and its worst-case graph went to the card beside the pool (2026-12-27)
+static bool pre_pool_alias_fork(int moe_predict);   // below
+LLAMA_API bool llama_media_pool_due_fork(ggml_backend_dev_t dev) {
+    if (!dev || !ggml_backend_dev_is_gpu(dev)) { return false; }
+    if (llama_media_pool_fork(dev)) { return true; }
+    std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
+    return std::any_of(g_live_ctx.begin(), g_live_ctx.end(), [&](llama_context * o) {
+        const llama_cparams & cp = o->get_cparams();
+        return cp.moe_cache && !cp.moe_cache_started && pre_pool_alias_fork(cp.moe_predict);
+    });
+}
+// places sched's next graph (measured: `bytes`) in the pool; *was: the area to give back to. false: the pool has no room for it
+LLAMA_API bool llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was) {
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    {
+        std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
+        for (llama_context * o : g_live_ctx) { o->synchronize(); }   // their graphs are done with the blocks
+    }
+    const size_t f    = pool_front_fork(dev);
+    const size_t need = f + poolx_draft_need(0, bytes, llama_moe_cache_graph_scratch_fork(sched, dev));
+    *was = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
+    ggml_backend_buffer_t buf = nullptr;
+    const size_t c = llama_moe_cache_media_area_fork(dev, need, &buf);
+    if (c < need || !buf) {
+        ggml_backend_sched_set_external_buffer(sched, backend, nullptr, 0, 0);
+        return false;
+    }
+    ggml_backend_sched_set_external_buffer(sched, backend, buf, f, c - f);
+    return true;
+}
+// the graph is placed: its CUDA scratch goes behind it
+LLAMA_API void llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev) {
+    const size_t f = pool_front_fork(dev), c = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
+    (void) llama_moe_cache_draft_scratch_fork(sched, dev, f, c > f ? c - f : 0, true);
+}
+LLAMA_API void llama_media_return_fork(ggml_backend_dev_t dev, size_t was) {
+    llama_moe_cache_draft_scratch_done_fork(dev);
+    llama_moe_cache_draft_area_set_fork(dev, was, nullptr);
 }
 
 // fork: the answer starts: the draft's area goes back to its decode calls on every card (the prompt catch-up's growth is given back to the experts)
@@ -6949,6 +7011,9 @@ LLAMA_API int llama_kv_pad_start_fork(const llama_context * ctx, const double * 
     return 0;
 }
 static int64_t g_lm_sync_us[3] = {};   // layer-major: of marks 1-2, the time the dsplit synchronizes waited for the previous graph (the GPU's work, not host overhead)
+static std::atomic<int64_t> g_graph_built_us{0};
+LLAMA_API int64_t llama_graph_built_us_fork();
+int64_t llama_graph_built_us_fork() { return g_graph_built_us.load(std::memory_order_relaxed); }
 static int64_t g_lm_prep_us[3] = {}, g_lm_ub_n[3] = {}, g_lm_step_us[3][7] = {}, g_lm_bld_us[3] = {};   // + build_graph, alloc_graph, allocs (all phases)   // layer-major: process_ubatch time before the compute, and graphs, per half (said at the call's head)
 static int64_t g_st_m[8] = {0}, g_st_ms[8] = {0};   // dev: marks inside process_ubatch (entry, after apply+tail, graph decided, reuse/build done, inputs set, freeze/verify done)
 llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
@@ -7052,7 +7117,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         static bool said = false;
         if (!park_started && !said) { said = true; LLAMA_LOG_WARN("%s: target park starts: a verify call of %d tokens (%d output rows); calls before it ran on the context's own scheduler\n", __func__, (int) ubatch.n_tokens, (int) n_outputs); }
         const int o   = n_outputs > 0;
-        const int key = ((int) ubatch.n_tokens <= llama_bell_run_tok_fork(this) ? (int) ubatch.n_tokens : 0) * 2 + o;
+        const int key = tgt_park_key((int) ubatch.n_tokens, llama_bell_run_tok_fork(this), o, rs_plain_step_fork(mctx));
         auto & p = g_tgt_park[this];
         if (p.cur < 0) {   // the first call: the context's own scheduler and graph become the prompt passes' (key 0: a call above the bell's sizes, no logits; all a call's passes but its last)
             // It is the one reserved for the largest pass (sched_reserve); a prompt pass on a scheduler the park built grew its buffers at every pass and
@@ -7086,7 +7151,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
                 ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
                 g_alias_keep_off = true; apply_moe_alias(); g_alias_keep_off = false;
                 active = false;
-                llama_moe_cache_park_count_fork(key, ggml_time_us() - t_sn);   // hot path counter: schedulers the park built this request (log letter h)
+                llama_moe_cache_park_count_fork(key % TGT_PARK_PLAIN, ggml_time_us() - t_sn);   // hot path counter: schedulers the park built this request (log letter h)
             } else if (s.stale) {   // kept over a soft drop (tgt_park_drop): its graph is gone, its place may have moved
                 ggml_backend_sched_reset(sched.get());
                 g_alias_keep_off = true; apply_moe_alias(); g_alias_keep_off = false;
@@ -7454,6 +7519,7 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
         if (lip_read) { lip_built[this] = lip_target_gen + 1; lip_set_built[this] = { lip->src[0], g_layer_inp_leaf_epoch_fork }; }
         if (this == g_layer_inp_pass_fork.ctx) { lip_target_gen++; }
     }
+    if (graph_rebuilt && !cparams.ctx_other) { g_graph_built_us.fetch_add(ggml_time_us() - t_graph0, std::memory_order_relaxed); }
     if (graph_rebuilt) {   // fork: LLAMA_GRAPH_WHY=1: every graph built again, by context and cause, with its host cost (build + alloc) and the totals so far
         static const bool why_on = getenv("LLAMA_GRAPH_WHY") != nullptr;
         if (why_on) {
@@ -7464,6 +7530,8 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
             t.first++; t.second += us;
             LLAMA_LOG_WARN("graph-why: %s graph of %u tokens built again: %s, %.1f ms (this cause %lld builds, %.0f ms in all)\n", who, ubatch.n_tokens,
                     rebuild_why ? rebuild_why : "?", us / 1e3, (long long) t.first, t.second / 1e3);
+            const auto * h = dynamic_cast<const llama_memory_hybrid_context *>(mctx);
+            if (h) { LLAMA_LOG_WARN("graph-why: reads %u KV cells, mask from %u, state cell %u of %u, zeroed %d, undo rows %s\n", h->get_attn()->get_n_kv(), h->get_attn()->get_kq_mask_k0(), h->get_recr()->get_head(), h->get_recr()->get_n_rs(), (int) h->get_recr()->get_rs_z(), h->get_recr()->get_rs_plain() ? "left out" : "in"); }
         }
     }
     if (graph_rebuilt && ubatch.n_tokens >= 32) {

@@ -119,7 +119,7 @@ static __global__ void k_moe_rows(float * __restrict__ down, const int32_t * __r
     if (ids[e] >= 0 && slots[e] < 0) {
         if (i == 0) {
             while (b->flag != seq) {
-#if defined(GGML_USE_HIP)
+#if defined(GGML_USE_HIP) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 700)   // the sleep instruction came with sm70
                 for (volatile int w = 0; w < 64; ++w) { }
 #else
                 __nanosleep(100);

@@ -25,6 +25,20 @@ static inline double pp_up_of(const pp_metrics & m, int p, double drop_us, doubl
     return 0.0;
 }
 
+// The metrics of a decided call, kept until its passes ran: a pass that also measured the drives' rate must teach its path with the estimate at that rate. Learned at
+// the old estimate the slow drive counts twice, once in the path's coefficient and once in every later estimate: Qwen4 35B on a 6 GB card, 16 GB of RAM, the stream
+// calculated 2.1 s at 4.68 GB/s and took 12.2; the next call priced it 12.6 s x 5.8 = 73 s and took the prompt chain, 19.5 s (2026-12-27).
+struct pp_repricer {
+    pp_metrics m;
+    double Uk[PP_KN] = {}, Mk[PP_KN] = {}, drop = 0.0, k_late = 1.0;
+    void keep(const pp_metrics & now, double drop_us, double late) {
+        m = now; drop = drop_us; k_late = late;
+        for (int i = 0; i < PP_KN; ++i) { Uk[i] = now.Uk ? now.Uk[i] : 0.0; Mk[i] = now.Mk ? now.Mk[i] : 0.0; }
+        m.Uk = Uk; m.Mk = Mk;
+    }
+    double up(int p, double ssd_gbs) { m.ssd_gbs = ssd_gbs; return pp_up_of(m, p, drop, k_late); }
+};
+
 // One record: pp_decide's inputs with the storage its pointers need, and the planner's per-path state that turns an estimate into a mean.
 struct pp_di_rec {
     pp_decide_in in;

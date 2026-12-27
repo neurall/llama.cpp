@@ -143,15 +143,97 @@ static uint64_t mtmd_graph_signature(ggml_cgraph * gf) {
     return sig;
 }
 
-ggml_cgraph * mtmd_backends::alloc_graph(const std::function<ggml_cgraph * ()> & build) {
-    ggml_cgraph * gf = build();
+// src/llama-context.cpp, src/llama-moecache-fork.cpp (no header edit)
+LLAMA_API bool llama_media_pool_fork(ggml_backend_dev_t dev);
+LLAMA_API bool llama_media_pool_due_fork(ggml_backend_dev_t dev);
+LLAMA_API bool llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was);
+LLAMA_API void llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
+LLAMA_API void llama_media_return_fork(ggml_backend_dev_t dev, size_t was);
+LLAMA_API void llama_fa_media_fork(int dk, int dv, int tk, int tv);
+
+bool mtmd_pool_on(ggml_backend_dev_t dev) { return llama_media_pool_due_fork(dev); }
+
+mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { llama_media_return_fork(dev, was); } }
+
+// the state a stream keeps between its steps. shortcut: with a pool it waits in pinned host memory (in-place slots are then written by the CPU), a place in the pool when a voice model needs the speed
+static ggml_backend_buffer_t mtmd_alloc_state(ggml_context * ctx, ggml_backend_t backend) {
+    ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+    if (mtmd_pool_on(dev) && ggml_backend_dev_host_buffer_type(dev)) {
+        return ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_dev_host_buffer_type(dev));
+    }
+    return ggml_backend_alloc_ctx_tensors(ctx, backend);
+}
+
+static ggml_backend_dev_t mtmd_sched_dev(ggml_backend_sched_t sched) { return ggml_backend_get_device(ggml_backend_sched_get_backend(sched, 0)); }
+
+// the encoders read their result from the last node and do not all flag it: unflagged it counts as computed for nothing (galloc: UNREAD)
+static ggml_cgraph * mtmd_mark_output(ggml_cgraph * gf) {
+    ggml_set_output(ggml_graph_node(gf, -1));
+    return gf;
+}
+
+void mtmd_sched_plan(ggml_backend_sched_t sched, ggml_cgraph * gf) {
+    mtmd_mark_output(gf);
+    if (!mtmd_pool_on(mtmd_sched_dev(sched))) {
+        ggml_backend_sched_reserve(sched, gf);
+        return;
+    }
+    std::vector<size_t> sizes(ggml_backend_sched_get_n_backends(sched), 0);
+    ggml_backend_sched_reserve_size(sched, gf, sizes.data());
+}
+
+ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease, bool * pooled) {
+    ggml_backend_t     backend = ggml_backend_sched_get_backend(sched, 0);
+    ggml_backend_dev_t dev     = ggml_backend_get_device(backend);
+    *pooled = llama_media_pool_fork(dev);   // laid out, not only due: it lends now
+    if (!*pooled) {
+        return nullptr;
+    }
+    const int n_backends = ggml_backend_sched_get_n_backends(sched);
+    std::vector<size_t> sizes(n_backends, 0);
+    ggml_backend_sched_reserve_size(sched, mtmd_mark_output(build()), sizes.data());
+    const bool lent = llama_media_lend_fork(sched, backend, sizes[0], &lease.was);
+    if (lent) {
+        lease.dev = dev;
+    } else if (sizes[0] > 0) {   // 0: no node of it runs on the card anyway (a speech model's small graph in front of its encoder)
+        LOG_WRN("%s: SLOW: the pool on %s has no room for the encode's %.1f MiB, it runs on the CPU\n", __func__, ggml_backend_dev_name(dev), sizes[0] / 1048576.0);
+    }
+    // the reserve splits the graph in place, so it is built again after it
+    auto place = [&]() {
+        ggml_backend_sched_reset(sched);
+        ggml_cgraph * gf = mtmd_mark_output(build());
+        for (int i = 0; !lent && i < ggml_graph_n_nodes(gf); i++) {
+            ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), ggml_backend_sched_get_backend(sched, n_backends - 1));
+        }
+        return gf;
+    };
+    if (!ggml_backend_sched_reserve(sched, place())) {
+        return nullptr;
+    }
+    ggml_cgraph * gf = place();
+    if (!ggml_backend_sched_alloc_graph(sched, gf)) {
+        return nullptr;
+    }
+    if (lent) {
+        llama_media_scratch_fork(sched, dev);
+    }
+    LOG_INF("%s: encode graph of %.1f MiB on %s\n", __func__, sizes[0] / 1048576.0, lent ? ggml_backend_dev_name(dev) : "the CPU");
+    return gf;
+}
+
+ggml_cgraph * mtmd_backends::alloc_graph(const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease) {
+    bool pooled = false;
+    if (ggml_cgraph * g = mtmd_pool_alloc(sched.get(), build, lease, &pooled); pooled) {
+        return g;
+    }
+    ggml_cgraph * gf = mtmd_mark_output(build());
     const uint64_t sig = mtmd_graph_signature(gf);
     if (sig != last_graph_sig) {
         if (!ggml_backend_sched_reserve(sched.get(), gf)) {
             return nullptr;
         }
         last_graph_sig = sig;
-        gf = build();
+        gf = mtmd_mark_output(build());
     }
     return ggml_backend_sched_alloc_graph(sched.get(), gf) ? gf : nullptr;
 }
@@ -167,7 +249,7 @@ mtmd_backends::~mtmd_backends() {
 }
 
 void mtmd_backends::reserve_output() {
-    if (!output_size || output_buf || backend == backend_cpu) {
+    if (!output_size || output_buf || backend == backend_cpu || mtmd_pool_on(ggml_backend_get_device(backend))) {   // fork: with a pool the result waits in host memory
         return;
     }
     const auto buft = bufts.front();
@@ -327,7 +409,7 @@ void mtmd_subcontext::warmup(const mtmd_image_f32_batch & batch) {
 }
 
 void mtmd_subcontext::reserve_step(const mtmd_image_f32_batch & imgs, const mtmd_subctx_encode_params & params) {
-    ggml_backend_sched_reserve(backends.sched.get(), mtmd_get_graph_builder(this, imgs, &params)->build());
+    mtmd_sched_plan(backends.sched.get(), mtmd_get_graph_builder(this, imgs, &params)->build());
     backends.last_graph_sig = 0;
 }
 
@@ -641,7 +723,7 @@ mtmd_subcontext::support_info_graph mtmd_subcontext::reserve_compute_meta(const 
             backends.output_size = std::max(backends.output_size, ggml_backend_buft_get_alloc_size(backends.bufts.front(), out));
         }
     }
-    ggml_backend_sched_reserve(backends.sched.get(), gf);
+    mtmd_sched_plan(backends.sched.get(), gf);
     backends.last_graph_sig = 0;
 
     const int n_splits = ggml_backend_sched_get_n_splits(backends.sched.get());
@@ -658,6 +740,9 @@ mtmd_subcontext::support_info_graph mtmd_subcontext::reserve_compute_meta(const 
     // check op support
     for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
         ggml_tensor * node = ggml_graph_node(gf, i);
+        if (node->op == GGML_OP_FLASH_ATTN_EXT && backends.backend != backends.backend_cpu) {
+            llama_fa_media_fork((int) node->src[0]->ne[0], (int) node->src[2]->ne[0], node->src[1]->type, node->src[2]->type);
+        }
         res.ops.push_back({node->op, node->type, {node->ne[0], node->ne[1], node->ne[2], node->ne[3]}, true});
         if (!ggml_backend_supports_op(backends.backend, node)) {
             res.ops.back().is_accel = false;
@@ -740,7 +825,7 @@ static mtmd_log_mel_graph mtmd_log_mel_build(const mtmd_audio_mel_config & confi
 void mtmd_audio_log_mel_reserve(const mtmd_audio_mel_config & config) {
     GGML_ASSERT(config.sched != nullptr && config.n_fft_bins > 0 && config.n_mel > 0 && config.hop_length > 0);
     auto g = mtmd_log_mel_build(config);
-    ggml_backend_sched_reserve(config.sched, g.gf);
+    mtmd_sched_plan(config.sched, g.gf);
 }
 
 bool mtmd_audio_log_mel(const mtmd_audio_mel_config & config, const float * samples, const float * window, int64_t n_frames, float * out) {
@@ -768,13 +853,20 @@ bool mtmd_audio_log_mel(const mtmd_audio_mel_config & config, const float * samp
 
     // the graph is small, plan its layout every time: the last graph on the shared scheduler can have the same size
     // the reserve splits the graph in place, so the graph to allocate is built again
-    if (!ggml_backend_sched_reserve(sched, mtmd_log_mel_build(config).gf)) {
-        LOG_ERR("%s: failed to reserve compute graph\n", __func__);
-        return false;
+    mtmd_log_mel_graph g;
+    mtmd_pool_lease lease;
+    bool pooled = false;
+    bool placed = mtmd_pool_alloc(sched, [&]() { g = mtmd_log_mel_build(config); return g.gf; }, lease, &pooled) != nullptr;
+    if (!pooled) {
+        if (!ggml_backend_sched_reserve(sched, mtmd_log_mel_build(config).gf)) {
+            LOG_ERR("%s: failed to reserve compute graph\n", __func__);
+            return false;
+        }
+        g = mtmd_log_mel_build(config);
+        ggml_backend_sched_reset(sched);
+        placed = ggml_backend_sched_alloc_graph(sched, g.gf);
     }
-    auto g = mtmd_log_mel_build(config);
-    ggml_backend_sched_reset(sched);
-    if (!ggml_backend_sched_alloc_graph(sched, g.gf)) {
+    if (!placed) {
         LOG_ERR("%s: failed to allocate compute graph\n", __func__);
         return false;
     }
@@ -935,7 +1027,7 @@ mtmd_subctx_gen_state * mtmd_subcontext::gen_state_init(uint32_t seed) {
         ggml_format_name(t, "gen_state_%s", slot.name.c_str());
         st->slots.push_back(t);
     }
-    st->buf.reset(ggml_backend_alloc_ctx_tensors(st->ctx_data.get(), backends.backend));
+    st->buf.reset(mtmd_alloc_state(st->ctx_data.get(), backends.backend));
     if (!st->buf) {
         LOG_ERR("%s: failed to allocate the gen state\n", __func__);
         return nullptr;
@@ -1021,7 +1113,7 @@ mtmd_subctx_enc_state * mtmd_subcontext::enc_state_init(int32_t n_frames_max) {
             ggml_format_name(t, "enc_state_%s", slot.name.c_str());
             st->slots.push_back(t);
         }
-        st->buf.reset(ggml_backend_alloc_ctx_tensors(st->ctx_data.get(), backends.backend));
+        st->buf.reset(mtmd_alloc_state(st->ctx_data.get(), backends.backend));
         if (!st->buf) {
             LOG_ERR("%s: failed to allocate the encoder state\n", __func__);
             return nullptr;
@@ -1061,7 +1153,7 @@ mtmd_subctx_enc_state * mtmd_subcontext::enc_state_init(int32_t n_frames_max) {
         st->k.push_back(k);
         st->v.push_back(v);
     }
-    st->buf.reset(ggml_backend_alloc_ctx_tensors(st->ctx_data.get(), backends.backend));
+    st->buf.reset(mtmd_alloc_state(st->ctx_data.get(), backends.backend));
     if (!st->buf) {
         LOG_ERR("%s: failed to allocate the encoder state\n", __func__);
         return nullptr;
@@ -1268,11 +1360,12 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
     // read it before scheduling: backends may reorder the nodes of graphs with several outputs (Metal)
     ggml_tensor * embeddings = nullptr;
     ggml_backend_sched_reset(backends.sched.get());
+    mtmd_pool_lease lease;
     ggml_cgraph * gf = backends.alloc_graph([&]() {
         ggml_cgraph * g = mtmd_get_graph_builder(this, imgs, params)->build();
         embeddings = params->out_embd ? ggml_graph_node(g, -1) : nullptr;
         return g;
-    });
+    }, lease);
     if (!gf) {
         LOG_ERR("%s: failed to allocate compute graph\n", __func__);
         return false;

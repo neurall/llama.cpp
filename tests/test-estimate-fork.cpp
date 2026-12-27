@@ -934,6 +934,8 @@ int main() {
         check("dense pool, no switch given: pinned RAM short of the card weights and a tenth more: the layers stay fixed",
               !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB) && !dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB / 4) && dense_entries_auto(false, 64, 23, 5 * GiB, 5 * GiB + GiB * 6 / 10));
         check("dense pool: a switch the user gave is kept (stay, 0, auto, entries)", !dense_entries_auto(true, 64, 23, 5 * GiB, 200 * GiB));
+        check("dense pool: moved layers need the whole model in RAM (Gemma 4 31B, 17.5 GiB, 16 GB of RAM; 32 GB hold it)",
+              !dense_entries_auto(false, 60, 13, 17 * GiB + GiB / 2, 14 * GiB) && dense_entries_auto(false, 60, 13, 17 * GiB + GiB / 2, 28 * GiB));
         check("moved layers off for want of RAM: says so", dense_entries_refused(false, 64, 23, 5 * GiB, 5 * GiB) != nullptr);
         check("moved layers: nothing to say when they move, the model is whole, no layer is on the card, or the user chose",
               !dense_entries_refused(false, 64, 23, 5 * GiB, 200 * GiB) && !dense_entries_refused(false, 64, 65, 15 * GiB, GiB) && !dense_entries_refused(false, 64, 1, 0, GiB) &&

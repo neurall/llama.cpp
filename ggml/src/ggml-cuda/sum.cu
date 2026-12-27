@@ -9,12 +9,24 @@ using namespace cub;
 
 #include <cstdint>
 
+// fork: false on a card under Turing: its kernels come from CUDA 12 (13 cannot build them), whose CUB names its own kernels differently from the CUB in this
+// host code: none of CUB's launches finds its kernel there, so the paths without CUB run
+#ifdef GGML_CUDA_USE_CUB
+bool ggml_cuda_cub_fork();   // ggml-cuda.cu
+#else
+static bool ggml_cuda_cub_fork() { return false; }
+#endif  // GGML_CUDA_USE_CUB
+
 void sum_f32_cuda(ggml_cuda_pool & pool, const float * x, float * dst, const int64_t ne, cudaStream_t stream) {
 #ifdef GGML_CUDA_USE_CUB
+    if (!ggml_cuda_cub_fork()) {
+        sum_rows_f32_cuda(x, dst, ne, 1, stream);
+        return;
+    }
     size_t tmp_size = 0;
-    DeviceReduce::Sum(nullptr,       tmp_size, x, dst, ne, stream);
+    CUDA_CHECK(DeviceReduce::Sum(nullptr,       tmp_size, x, dst, ne, stream));
     ggml_cuda_pool_alloc<uint8_t> tmp_alloc(pool, tmp_size);
-    DeviceReduce::Sum(tmp_alloc.ptr, tmp_size, x, dst, ne, stream);
+    CUDA_CHECK(DeviceReduce::Sum(tmp_alloc.ptr, tmp_size, x, dst, ne, stream));
 #else
     // Use (inefficient) sum_rows implementation as a fallback.
     // For AMD there is rocPRIM which could be used as a drop-in replacement via hipcub but this would require C++11 -> C++14.
@@ -45,6 +57,9 @@ void ggml_cuda_op_sum(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 // mirrors sum_f32_cuda: CUB's temporary storage for the whole tensor, from CUB's own size query with the same types. tests/test-scratch-fork.cpp checks it.
 size_t ggml_cuda_sum_scratch_fork(const ggml_tensor * dst, size_t top) {
 #ifdef GGML_CUDA_USE_CUB
+    if (!ggml_cuda_cub_fork()) {
+        return top;
+    }
     size_t tmp_size = 0;
     const int64_t ne = ggml_nelements(dst->src[0]);
     CUDA_CHECK(DeviceReduce::Sum(nullptr, tmp_size, (const float *) nullptr, (float *) nullptr, ne, (cudaStream_t) nullptr));

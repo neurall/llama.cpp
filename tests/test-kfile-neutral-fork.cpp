@@ -1,8 +1,11 @@
 // fork: the compiler-neutral kernel name (ggml/src/ggml-cuda/kfile-neutral-fork.h): a Windows host library's name matches the Linux kernel file's
 #include "../ggml/src/ggml-cuda/kfile-neutral-fork.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 
 static int fails = 0;
 static void same(const char * what, const char * a, const char * b) {
@@ -29,6 +32,28 @@ int main() {
         const bool ok = ggml_kf_common_source({ &iq1, &gb10, &two, nullptr }, absent) == "mmq-instance-iq1_s" && absent == 2 &&
                         ggml_kf_common_source({ &iq1, &other }, absent).empty() && ggml_kf_common_source({ &gb10 }, absent).empty();
         if (!ok) { printf("FAIL: the source of a file with kernels of one card type only\n"); return 1; }
+    }
+    {   // the folder a card takes: its own, else the nearest older one of its generation; none for a generation without kernels
+        const std::vector<std::string> all = { "sm50", "sm60", "sm61", "sm70", "sm75", "sm80", "sm86", "sm89", "sm90", "sm100", "sm103", "sm120a", "sm121a" };
+        struct { int major, minor; const char * folder; } cards[] = {
+            { 5, 0, "sm50" }, { 5, 2, "sm50" }, { 6, 0, "sm60" }, { 6, 1, "sm61" }, { 6, 2, "sm61" }, { 7, 0, "sm70" }, { 7, 2, "sm70" }, { 7, 5, "sm75" }, { 8, 0, "sm80" }, { 8, 6, "sm86" },
+            { 8, 7, "sm86" }, { 8, 9, "sm89" }, { 9, 0, "sm90" }, { 10, 0, "sm100" }, { 10, 3, "sm103" }, { 12, 0, "sm120a" }, { 12, 1, "sm121a" }, { 3, 5, "" }, { 13, 0, "" },
+        };
+        for (const auto & c : cards) {
+            const std::string f = pick_arch_folder(all, c.major, c.minor);
+            printf("%s card %d.%d: '%s'\n", f == c.folder ? "ok  " : "FAIL", c.major, c.minor, f.c_str());
+            fails += f != c.folder;
+        }
+    }
+    {   // the release a kernel folder is of
+        const std::string d = std::filesystem::temp_directory_path().string() + "/kfile-rev-" + std::to_string((long long) std::chrono::steady_clock::now().time_since_epoch().count());
+        std::filesystem::create_directory(d);
+        const bool none = ggml_kf_folder_rev(d).empty();
+        std::ofstream(d + "/rev") << "184c52f2-faON\n";
+        const bool ok = none && ggml_kf_folder_rev(d) == "184c52f2-faON";
+        std::filesystem::remove_all(d);
+        printf("%s a folder's release stamp\n", ok ? "ok  " : "FAIL");
+        fails += !ok;
     }
     return fails ? EXIT_FAILURE : EXIT_SUCCESS;
 }

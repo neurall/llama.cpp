@@ -58,6 +58,25 @@ static inline size_t poolx_tensor_classes(const std::vector<size_t> & bytes, siz
     return used;
 }
 
+// Which dense weights of an expert model come to the card for an answer. K = the layers whose dense weights fit there: their bytes are the room. The weights that
+// have no place in RAM come first, whatever their layer: off the card each is read from its file for every token (MiMo V2.6 on 6 GB / 16 GB RAM, 2026-12-27: 11
+// weights, 0.56 GB, 211 of 857 ms a token), on it once an answer. The rest of the room goes to whole layers from the first on. Returns the candidates' indices in that order
+struct poolx_dense_cand { int il; size_t bytes; bool file; };
+static inline std::vector<size_t> poolx_dense_pick(const std::vector<poolx_dense_cand> & c, int K) {
+    std::vector<size_t> out;
+    size_t room = 0;
+    for (const auto & x : c) { room += x.il < K ? x.bytes : 0; }
+    for (size_t i = 0; i < c.size(); ++i) { if (c[i].file && c[i].bytes <= room) { out.push_back(i); room -= c[i].bytes; } }
+    for (int il = 0; il < K; ++il) {
+        size_t b = 0;
+        for (const auto & x : c) { b += x.il == il && !x.file ? x.bytes : 0; }
+        if (b > room) { break; }
+        room -= b;
+        for (size_t i = 0; i < c.size(); ++i) { if (c[i].il == il && !c[i].file) { out.push_back(i); } }
+    }
+    return out;
+}
+
 // The bytes of one KV record that the layer fit kept free beside the card's layers (common_fit_apply: a context of 4096 tokens in passes of 512). A growing record
 // (as many rows as the model's context, `cells`) counts at 4096 rows. A sliding-window ring (fewer rows: its window and one pass) counts with the fit's pass in
 // place of the pool's largest one, `pass` (Gemma 4 31B on a simulated 8 GiB card, 2026-12-24: its rings counted at a 4096-token pass, 1200 MiB where the fit kept
@@ -335,10 +354,11 @@ template <class S> static int32_t poolx_lend_blocks(const S & sg, size_t need_b)
 // Qwen3.8 + its MTP draft (2026-11-25): the draft's buffer came after the pool and took 349 MiB on CUDA0 (1265 MiB on CUDA1 with two cards) beside it.
 // fixed: the draft's weights at the area's start (llama_moe_cache_draft_fixed_fork). They were beside the pool before, so the half counts what is left without them.
 static inline size_t poolx_draft_most(size_t lendable, size_t fixed) { return fixed < lendable ? fixed + (lendable - fixed) / 2 : 0; }   // the biggest area
-template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable, size_t fixed = 0) {
+// alone: a picture's or sound's encode (llama_media_lend_fork). It runs between the target's calls and gives the area back before the next one, so it may take all the pool lends
+template <class P> static size_t poolx_draft_area(const P & ap, size_t need, size_t lendable, size_t fixed = 0, bool alone = false) {
     if (need == 0) { return ap.draft_c; }
     const size_t c = std::max(ap.draft_c, poolx_lend_round(ap, need));
-    return c <= poolx_draft_most(lendable, fixed) ? c : 0;
+    return c <= (alone ? lendable : poolx_draft_most(lendable, fixed)) ? c : 0;
 }
 // what a draft's area holds: for every shape the draft runs, the graph and the CUDA scratch behind it. The biggest graph and the biggest scratch belong to different shapes:
 // NemoChonk Nano, 2026-12-22: 3.3 + 1.7 MiB at 1 row, 2.0 + 5.5 at 4; an area of the graphs alone (4.8) sent the scratch to CUDA's own memory: out of it, HTTP 500

@@ -10113,6 +10113,30 @@ static ggml_backend_t sched_be_of(ggml_backend_sched_t sched, ggml_backend_dev_t
     }
     return nullptr;
 }
+// --moe dense-prefetch (ggml-backend.cpp, no header edit): the dense weights a graph sends to a card, and what was staged ahead since the last read
+extern "C" GGML_API size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
+extern "C" GGML_API void   ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n);
+double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);
+// one line when a card's ring changes, and one at the answer's first graph: how much of what the prompt's passes sent went ahead of its matmul
+static void dense_pf_say(ggml_backend_dev_t dev, int32_t n_tokens, int slots, size_t slot_b, size_t send_b) {
+    static std::map<ggml_backend_dev_t, std::pair<int, size_t>> last;
+    static double sent = 0;
+    if (n_tokens >= 64) {
+        sent += (double) send_b;
+        auto & l = last.emplace(dev, std::make_pair(-1, (size_t) 0)).first->second;   // -1: a card without places says so once too
+        if (send_b > 0 && l != std::make_pair(slots, slot_b)) {
+            l = { slots, slot_b };
+            LLAMA_LOG_WARN("dense-prefetch: %s: a pass of %d tokens sends %.2f GB of dense weights: %s\n", ggml_backend_dev_name(dev), n_tokens, send_b / 1e9,
+                    slots ? tr_fmt("%d places of %.0f MiB, the next matrix is copied while one computes", slots, slot_b / 1048576.0).c_str() : "no places (no room, or they cost more than they hide)");
+        }
+        return;
+    }
+    if (sent <= 0) { return; }
+    uint64_t b = 0, n = 0;
+    ggml_backend_sched_dense_pf_took_fork(&b, &n);
+    LLAMA_LOG_WARN("dense-prefetch: the prompt's passes sent %.2f GB of dense weights, %.2f GB of it ahead of its matmul (%llu matrices)\n", sent / 1e9, b / 1e9, (unsigned long long) n);
+    sent = 0;
+}
 static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::vector<lend_cut> * cut);
 bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) { return alias_lend(sched, n_tokens, nullptr); }
 // the same lend for a graph the scheduler does not run: the matrix split cut it over the cards itself (llama-matrix-split-fork.h). sched: the context's, whose backends are the
@@ -10227,8 +10251,13 @@ static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::
             // no slots for a graph that stages nothing (--moe staging=0, or a call that streams into the cache's blocks): they were lent all the same, evicted cached
             // experts and counted in the pass's measured need, so the KV fit refused a 5056-token pass at 13720 cells (Qwen3.8 12k, 2026-11-12)
             const bool   no_stg = cut || pp_no_staging() || (n_tokens >= 64 && g_pp_cstream_call.load(std::memory_order_relaxed));
-            const int    fit    = no_stg ? 0 : ppx_stage_slots(slot_b, cap_b, stage_off, n_cfg, n_tokens >= 64 ? g_pp_k.load() : -1);   // the pass planner's choice: more slots evict more cached experts
+            const size_t send_b = mc->dense_pool && !cut && n_tokens >= 64 ? ggml_backend_sched_dense_pf_bytes_fork(sched, ap.dev) : 0;   // dense weights this pass sends (--moe dense-prefetch)
+            const auto * prb    = send_b > 0 ? llama_gpu_probe_find_fork(ap.dev) : nullptr;
+            const int    fit    = mc->dense_pool ? (send_b > 0 ? ppx_dense_slots(slot_b, cap_b, stage_off, (double) send_b, llama_moe_cache_link_gbs_fork(ap.dev) * 1e9,
+                                      prb ? (prb->compute_sust > 0.0 ? prb->compute_sust : prb->compute) : 0.0, n_tokens) : 0) :
+                                  no_stg ? 0 : ppx_stage_slots(slot_b, cap_b, stage_off, n_cfg, n_tokens >= 64 ? g_pp_k.load() : -1);   // the pass planner's choice: more slots evict more cached experts
             stage = slot_b * (size_t) fit;
+            dense_pf_say(ap.dev, n_tokens, fit, slot_b, send_b);
             ap.slot_b  = slot_b;
             ap.n_stage = fit;
             ap.n_cfg   = n_cfg;
@@ -10513,6 +10542,12 @@ void llama_moe_cache_draft_fixed_fork(ggml_backend_dev_t dev, size_t bytes) {
     if (!g_cache) { return; }
     for (auto & a : g_cache->alias) { if (a.dev == dev) { a.draft_w = bytes; } }
 }
+// the flash-attention instances of the --mmproj file's graphs, named while the server measures them, before the pool is made (";dk:dv:tk:tv" each)
+static std::string g_fa_media;
+LLAMA_API void llama_fa_media_fork(int dk, int dv, int tk, int tv) {
+    const std::string s = ";" + std::to_string(dk) + ":" + std::to_string(dv) + ":" + std::to_string(tk) + ":" + std::to_string(tv);
+    if (g_fa_media.find(s) == std::string::npos) { g_fa_media += s; }
+}
 // what the pool on dev can lend at most (0: no pool there)
 size_t llama_moe_cache_draft_span_fork(ggml_backend_dev_t dev) {
     if (g_cache && alias_on()) { for (const auto & a : g_cache->alias) { if (a.dev == dev) { return a.span_full; } } }
@@ -10535,6 +10570,14 @@ size_t llama_moe_cache_draft_most_fork(ggml_backend_dev_t dev) {
     return 0;
 }
 static void dense_layers_give(moe_cache * mc, moe_cache::alias_pool & ap, size_t lend);   // below
+static bool g_area_alone = false;   // the area is asked for a picture's or sound's encode, which shares the pool with no graph (poolx_draft_area)
+size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf);
+size_t llama_moe_cache_media_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
+    g_area_alone = true;
+    const size_t c = llama_moe_cache_draft_area_fork(dev, need, buf);
+    g_area_alone = false;
+    return c;
+}
 size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml_backend_buffer_t * buf) {
     moe_cache * mc = g_cache;
     if (!mc || !alias_on()) { return 0; }
@@ -10542,10 +10585,10 @@ size_t llama_moe_cache_draft_area_fork(ggml_backend_dev_t dev, size_t need, ggml
     for (auto & a : mc->alias) { if (a.dev == dev) { ap = &a; } }
     if (!ap) { return 0; }
     if (need == 0) { if (buf && ap->draft_c) { *buf = ap->buf; } return ap->draft_c; }
-    const size_t c = poolx_draft_area(*ap, need, ap->span_full, ap->draft_w);   // the lend's reach without the KV zone (the zone moves behind the area)
+    const size_t c = poolx_draft_area(*ap, need, ap->span_full, ap->draft_w, g_area_alone);   // the lend's reach without the KV zone (the zone moves behind the area)
     if (c == 0) {
-        LLAMA_LOG_WARN("moe-cache: draft: its graphs need %.1f MiB on %s, more than half of the %.1f MiB the pool lends: they keep a buffer of their own\n",
-                need / 1048576.0, ggml_backend_dev_name(dev), ap->span_full / 1048576.0);
+        LLAMA_LOG_WARN("moe-cache: %s need %.1f MiB on %s of the %.1f MiB the pool lends\n",
+                g_area_alone ? "media: the encode's graph is refused, it" : "draft: more than half of the lend, its graphs keep a buffer of their own, they", need / 1048576.0, ggml_backend_dev_name(dev), ap->span_full / 1048576.0);
         return 0;
     }
     if (buf) { *buf = ap->buf; }
@@ -14817,7 +14860,19 @@ static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
     if (!ls.w || !ls.w_ram || ls.expert_slot[0] >= 0) { return false; }
     const int32_t b = tensor_block_take(mc, li, floor);
     if (b < 0) { return false; }
-    pool_set(nullptr, &ls.w_c, ls.w_ram, slot_off(&ls.w_c, ls, b), ggml_nbytes(ls.w));
+    const size_t at = slot_off(&ls.w_c, ls, b), nb = ggml_nbytes(ls.w);
+    if (ls.w_ram_fixed && llama_loader_noaccess_fork(ls.w_ram)) {   // no copy in RAM (expert_tensors_start): from the file, 8 MiB at a time
+        const size_t chunk = (size_t) 8 << 20;
+        std::vector<uint8_t> buf(std::min(chunk, nb) + 3 * direct_align());
+        for (size_t o = 0; o < nb; o += chunk) {
+            const size_t n = std::min(chunk, nb - o);
+            const void * p = moe_read_fn_raw(ls.w, o, n, buf.data(), buf.size(), mc);
+            if (!p) { GGML_ABORT("moe-cache: %s cannot be read from its file for the answer", ls.w->name); }
+            pool_set(nullptr, &ls.w_c, p, at + o, n);
+        }
+    } else {
+        pool_set(nullptr, &ls.w_c, ls.w_ram, at, nb);
+    }
     if (!ls.w_ram_fixed) {   // a fixed RAM place is no RAM pool element and stays the entry's
         ggml_rampool_drop_fork(ls.w, 0);
         ggml_rampool_free_fork(ls.w, 0);
@@ -15728,15 +15783,25 @@ static void expert_tensors_start(moe_cache * mc, const llama_model & model) {
     ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(ap.dev);
     std::vector<dense_tens> tw;
     std::vector<size_t> tw_b;
-    for (int il = 0; il < K; ++il) {   // the first layers first: when the region is short, the walk ends at a whole layer's start
+    std::vector<dense_tens> all;
+    std::vector<poolx_dense_cand> cand;
+    for (int il = 0; il < (int) model.hparams.n_layer(); ++il) {   // not the MTP layer: the draft's
         const std::string pre = "blk." + std::to_string(il) + ".";
         for (const auto & kv : model.tensors_by_name) {
             ggml_tensor * t = kv.second;
             if (!t || !t->buffer || !t->data || t->view_src || t->extra || kv.first.compare(0, pre.size(), pre) != 0 || !ggml_backend_buffer_is_host(t->buffer)) { continue; }
-            if (kv.first.find("_exps") != std::string::npos || mc->by_src.count(t) || llama_loader_noaccess_fork(t->data)) { continue; }   // an expert tensor is the cache's own; a weight only in the file has no RAM place
-            tw.push_back({ t, il });
-            tw_b.push_back(ggml_backend_buft_get_alloc_size(buft, t));
+            if (kv.first.find("_exps") != std::string::npos || mc->by_src.count(t)) { continue; }   // an expert tensor is the cache's own
+            int fd = -1; size_t off = 0;
+            const bool file = llama_loader_noaccess_fork(t->data);   // it lies only in its file: tier_up reads it from there
+            if (file && (t->ne[2] > 1 || !file_location(model, t, &fd, &off) || fd < 0)) { continue; }
+            all.push_back({ t, il });
+            cand.push_back({ il, ggml_backend_buft_get_alloc_size(buft, t), file });
         }
+    }
+    size_t n_file = 0, b_file = 0;
+    for (size_t i : poolx_dense_pick(cand, K)) {
+        tw.push_back(all[i]); tw_b.push_back(cand[i].bytes);
+        if (cand[i].file) { n_file++; b_file += cand[i].bytes; }
     }
     const size_t align = std::max<size_t>(1, ggml_backend_buft_get_alignment(buft));
     std::vector<poolx_tclass> tcls;
@@ -15773,9 +15838,9 @@ static void expert_tensors_start(moe_cache * mc, const llama_model & model) {
         const size_t c = (size_t) tcls_of[i];
         tensor_entry_add(mc, tctx, tw[i].t, tw[i].il, tpc[c], tcls[c].n, tcls[c].B, ap.buf, base + tbase[c], true);
     }
-    LLAMA_LOG_WARN("moe-cache: %s: the dense weights of layers 0-%d are entries of the pool: %zu tensors, %zu of them with a block (%.0f MiB) in [%.0f, %.0f) MiB over the "
+    LLAMA_LOG_WARN("moe-cache: %s: the dense weights of layers 0-%d at most are entries of the pool: %zu tensors (%zu of any layer, %.0f MiB, that lie only in the file), %zu of them with a block (%.0f MiB) in [%.0f, %.0f) MiB over the "
             "experts' blocks, size classes %s; they wait in RAM, an answer brings them to the card and a prompt sends them back (--moe expert-dense-entries=0: they stay in RAM)\n",
-            ggml_backend_dev_name(ap.dev), K - 1, tw.size(), t_res, t_used / 1048576.0, region / 1048576.0, at / 1048576.0, ct.c_str());
+            ggml_backend_dev_name(ap.dev), K - 1, tw.size(), n_file, b_file / 1048576.0, t_res, t_used / 1048576.0, region / 1048576.0, at / 1048576.0, ct.c_str());
 }
 
 void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32_t max_inserts, int32_t prefetch_slots, int32_t window,
@@ -15988,7 +16053,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                         for (const auto & r : g_kvt) { types.push_back({ (int) r.type_k, (int) r.type_v }); }
                     }
                     const char * lst = moe_opt("kv-fallback");
-                    return kvx_fa_spec(dims, types, kvx_drop_unbuilt(kvx_allowed(lst ? lst : KVX_DEFAULT), llama_fork_fa_quants()));   // no kernel load for a pair the build lacks
+                    return kvx_fa_spec(dims, types, kvx_drop_unbuilt(kvx_allowed(lst ? lst : KVX_DEFAULT), llama_fork_fa_quants())) + g_fa_media;   // no kernel load for a pair the build lacks
                 }();
                 typedef size_t (*kbytes_t)(int, const char *);
                 auto kb = (kbytes_t) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_set_fork");
@@ -25464,6 +25529,19 @@ void llama_moe_cache_prompt_run_fork(uint32_t cells_left, uint32_t n, double us,
     if (n < 1024 || call_passes == 0) { return; }   // the planner cuts no prompt this short
     if (const double w = llama_dsplit_card_wait_us_fork(call_passes == 1 ? us : 0.0); w >= 0.0) { g_pass_wait_us = w; }
 }
+// A pass (or a call of P passes, us in all) that read the drives: their rate, and the path's estimate at that rate, before the time teaches the path (pp_repricer).
+// Under g_pp_mu. Only a stream pass reads the mapped experts; the chains read few
+static pp_repricer g_pp_repr;
+static bool        g_pp_ssd_by_pass = false;   // this call's passes measured the rate: its end adds no second sample
+static void pp_learn_ssd_rate(int path, double P, double us, bool by_pass) {
+    if (!(g_pp_ssd_m > 0.0) || path == PP_DEC || path == PP_CHAIN || path == PP_DENSE || (!by_pass && g_pp_ssd_by_pass)) { return; }
+    const unsigned long long rb = pp_self_read_bytes();
+    if (rb <= g_pp_rb0 + (1ull << 30)) { return; }
+    const double g = ppx_ssd_rate_gbs(g_pp_ssd_m, P, us);   // every pass read its mapped bytes (llama-passplan-fork.h); mapped bytes through the passes per second: the page cache holds a part of them (DeepSeek 2026-11-03: 30 GB read of 110 GB mapped), so the bytes read alone would over-count
+    g_pp_ssd_gbs = g_pp_ssd_gbs > 0.0 ? 0.7 * g_pp_ssd_gbs + 0.3 * g : g;
+    if (by_pass) { g_pp_ssd_by_pass = true; }
+    if (g_pp_phi[path][1] > 0.0) { g_pp_phi[path][3] = g_pp_repr.up(path, g_pp_ssd_gbs); }
+}
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
@@ -25478,6 +25556,7 @@ void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     const double planned = g_pp_phi[path][1];
     if ((double) n < 0.8 * planned || (double) n > 1.25 * planned) { return; }   // a pass of another size than the features were built for (the call's tail)
     dsf_rls & rp = pp_rls(path);
+    if ((double) n >= PP_MIN_BATCH) { pp_learn_ssd_rate(path, 1.0, us, true); }
     const double nis = rls_update(rp, g_pp_phi[path], us);
     pp_lo_ratio_add(g_pp_lo_r[path], us, g_pp_phi[path][3]);
     if (nis > 1.0) { g_pp_redraw = true; }
@@ -25604,13 +25683,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
         const int learned = g_pp_pass_learned;
         g_pp_pass_learned = 0;
         // the SSD rate of the stream: the bytes the process read from storage over this call (only a stream pass, which reads the mapped experts; the chains read few)
-        if (g_pp_ssd_m > 0.0 && path != PP_DEC && path != PP_CHAIN && path != PP_DENSE && (double) n_tokens >= PP_MIN_BATCH) {
-            const unsigned long long rb = pp_self_read_bytes();
-            if (rb > g_pp_rb0 + (1ull << 30)) {
-                const double g = ppx_ssd_rate_gbs(g_pp_ssd_m, P, (double) us);   // every pass read its mapped bytes (llama-passplan-fork.h); mapped bytes through the passes per second: the page cache holds a part of them (DeepSeek 2026-11-03: 30 GB read of 110 GB mapped), so the bytes read alone would over-count
-                g_pp_ssd_gbs = g_pp_ssd_gbs > 0.0 ? 0.7 * g_pp_ssd_gbs + 0.3 * g : g;
-            }
-        }
+        if ((double) n_tokens >= PP_MIN_BATCH) { pp_learn_ssd_rate(path, P, (double) us, false); }
         g_pp_ssd_m = 0.0;
         // stats.log: what this call took against the best known at its size, read before its own measurement goes in. The first run of a path that loses counts against the budget of later tries (pp_try_ok)
         {
@@ -26016,6 +26089,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     const double ssd_rate = pp_ssd_rate_gbs();
     const double Ts = ssd_rate > 0.0 ? std::max(U, M / (ssd_rate * 1e3)) : U;
     g_pp_ssd_m = M;
+    g_pp_ssd_by_pass = false;
     g_pp_rb0 = pp_self_read_bytes();
     const double de0 = up + cpu > 0.0 ? up * cpu / (up + cpu) : 0.0;
     g_pp_de0 = de0;
@@ -26098,6 +26172,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     pp_metrics_cards(pm, sums);
     const bool home_all = moe_split_mode() != 0 && pp_home_holds_all(sums, has_slower);   // nothing to copy anywhere: each layer where it sits (--moe moe-split=expert: never)
     g_pp_home_all = home_all;
+    g_pp_repr.keep(pm, drop_us, PP_K_LATE);
     cand(PP_RING, pp_up_of(pm, PP_RING, drop_us, PP_K_LATE));   // llama-ppreplay-fork.h: the estimate the replay test prices with too
     // layer parallel (user 2026-11-13: the old staging=0 layout as a planner option, priced by its own estimator and weighed on every call): staging=0 with layers on two
     // or more cards; each card computes its own layers' experts, the cached ones where they sit, the others over its own link, the cards in turns. --moe moe-split=expert: never.
@@ -26573,7 +26648,7 @@ std::string llama_moe_cache_map_fork() {
 // The live pool maps for GET /moe/stats, built at each request (user 2026-11-11: "live poolmaps per gpu who owns what ie how long is kv or moes", "rampool how
 // many are being swapped frequently and how many stick around longer"): each card's pool in address order as 160 cells, each the owner of most of its bytes, and
 // every owner's GiB: m dense-split copies, g the graph lend (graph, scratch, staging slots), r the KV zone's fixed records, k its rows, E an expert there 10 s or
-// longer, e one that came within 10 s (the churn), a an upload in flight, f free, o anything else (gaps between classes, zero blocks). The RAM pool the same way
+// longer, e one that came within 10 s (the churn), a an upload in flight, D a dense weight that came for the answer, f free (gaps too). The RAM pool the same way
 // (ggml_rampool_live_fork), with the bytes it served so far by source for run.py's rates.
 extern "C" void ggml_rampool_live_fork(char * cells, int n, uint64_t * parts, uint64_t * rd, int64_t churn_us);
 std::string llama_moe_cache_map_json_fork() {
@@ -26581,7 +26656,8 @@ std::string llama_moe_cache_map_json_fork() {
     if (!mc) { return "\"map\":null"; }
     constexpr int NC = 160;
     constexpr int64_t CHURN_US = 10000000;
-    static const char KIND[] = "mgrkEeafo";
+    static const char KIND[] = "mgrkEeafoD";
+    constexpr int NK = 10;
     const double G = 1073741824.0;
     const int64_t now = ggml_time_us();
     std::string s = "\"map\":{\"churn_s\":10,\"cards\":[";
@@ -26591,27 +26667,29 @@ std::string llama_moe_cache_map_json_fork() {
         for (auto & ap : mc->alias) {
             const size_t total = ap.buf ? ggml_backend_buffer_get_size(ap.buf) : 0;
             if (total == 0) { continue; }
-            std::vector<double> cb((size_t) NC * 9, 0.0);
-            double part[9] = {};
+            std::vector<double> cb((size_t) NC * NK, 0.0);
+            double part[NK] = {};
             const auto add = [&](size_t lo, size_t hi, int k) {
                 part[k] += (double) (hi - lo);
                 while (lo < hi) {
                     const size_t ci = std::min<size_t>(NC - 1, lo / ((total + NC - 1) / NC)), end = std::min(hi, (ci + 1) * ((total + NC - 1) / NC));
                     const size_t e2 = end > lo ? end : hi;
-                    cb[ci * 9 + k] += (double) (e2 - lo);
+                    cb[ci * NK + k] += (double) (e2 - lo);
                     lo = e2;
                 }
             };
             const size_t ring_hi = ap.kv_start + ap.kv_fixed;
-            size_t known = 0;
             for (const auto & sg : ap.segs) {
                 const auto & ps = mc->pool[sg.pcls];
                 for (int32_t b = 0; b < sg.n && b < (int32_t) ps.owner.size(); ++b) {
                     const size_t lo = sg.base + (size_t) b * sg.B, hi = lo + sg.B;
                     const int32_t o = ps.owner[b];
+                    if (o == -1 || o == -4) { continue; }   // free, or another class's bytes: that class says who has them (the moved dense weights' blocks lie over the experts')
                     int k = 7;   // free
                     if (o == -2) { k = lo < ap.mirror_b ? 0 : 1; }
                     else if (o == -3) { k = lo < ring_hi ? 2 : 3; }
+                    else if (o == POOLX_ROOM) { k = 8; }   // CUDA's room: the driver's kernels and recorded graphs
+                    else if (o >= 0 && ps.tens) { k = 9; }   // a dense weight that came to the card for the answer
                     else if (o >= 0) {
                         const layer_state & ls = csl(mc, (size_t) o);
                         const int32_t v = b < (int32_t) ls.slot_expert.size() ? ls.slot_expert[b] : -1;
@@ -26624,19 +26702,22 @@ std::string llama_moe_cache_map_json_fork() {
                         }
                     }
                     add(lo, hi, k);
-                    known += sg.B;
                 }
             }
-            part[8] = total > known ? (double) (total - known) : 0.0;   // outside every block: gaps, the class zero blocks
-            std::string cells(NC, 'o');
+            {   // what nobody owns is free: gaps and zero blocks too (counted by blocks, two classes over the same bytes made moved dense weights look free: MiMo, 6 GB card)
+                double own = 0;
+                for (int k = 0; k < NK; ++k) { own += k == 7 ? 0.0 : part[k]; }
+                part[7] = std::max(0.0, (double) total - own);
+            }
+            std::string cells(NC, 'f');
             const double csz = (double) ((total + NC - 1) / NC);
             for (int i = 0; i < NC; ++i) {
-                double got = 0; int best = 8; double bv = 0;
-                for (int k = 0; k < 8; ++k) { got += cb[(size_t) i * 9 + k]; if (cb[(size_t) i * 9 + k] > bv) { bv = cb[(size_t) i * 9 + k]; best = k; } }
-                cells[i] = csz - got > bv ? 'o' : KIND[best];
+                double got = 0; int best = 7; double bv = 0;
+                for (int k = 0; k < NK; ++k) { got += cb[(size_t) i * NK + k]; if (cb[(size_t) i * NK + k] > bv) { bv = cb[(size_t) i * NK + k]; best = k; } }
+                cells[i] = csz - got > bv ? 'f' : KIND[best];
             }
             s += format("%s{\"dev\":\"%s\",\"gib\":%.3f,\"cells\":\"%s\",\"gb\":{", first ? "" : ",", ggml_backend_dev_name(ap.dev), total / G, cells.c_str());
-            for (int k = 0; k < 9; ++k) { s += format("%s\"%c\":%.3f", k ? "," : "", KIND[k], part[k] / G); }
+            for (int k = 0; k < NK; ++k) { s += format("%s\"%c\":%.3f", k ? "," : "", KIND[k], part[k] / G); }
             s += "}}";
             first = false;
         }

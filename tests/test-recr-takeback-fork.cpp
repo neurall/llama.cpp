@@ -14,12 +14,15 @@ int main() {
     assert(pend == 0 && max == 0);   // the retry replays nothing (the old rule replayed 2 unwritten rows: NaN)
     // Qwen3.8 27B with copying (n_rs_seq 16): a 512-token prompt pass builds without the pending rows, unless something is pending, its state is not in
     // place (the first pass of a prompt clears it) or a rollback can take the whole pass back
-    assert( llama_rs_plain_pass_fork(true,  512, 16, 0));
-    assert(!llama_rs_plain_pass_fork(true,  512, 16, 3));
-    assert(!llama_rs_plain_pass_fork(false, 512, 16, 0));
-    assert(!llama_rs_plain_pass_fork(true,   17, 16, 0));
-    assert( llama_rs_plain_pass_fork(true,   18, 16, 0));
-    assert(!llama_rs_plain_pass_fork(true,    1, 16, 0));   // answer passes keep one graph shape
+    assert( llama_rs_plain_pass_fork(true,  512, 16, 0, true));
+    assert(!llama_rs_plain_pass_fork(true,  512, 16, 3, true));
+    assert(!llama_rs_plain_pass_fork(false, 512, 16, 0, true));
+    assert(!llama_rs_plain_pass_fork(true,   17, 16, 0, true));
+    assert( llama_rs_plain_pass_fork(true,   18, 16, 0, true));
+    assert(!llama_rs_plain_pass_fork(true,    1, 16, 0, false));   // the default; --moe rs-plain-one=1 turns it on
+    assert( llama_rs_plain_pass_fork(true,    1, 16, 0, true));    // a round without a copy: nothing to replay, nothing to keep
+    assert(!llama_rs_plain_pass_fork(true,    1, 16, 2, true));    // after a copy held in part: two tokens to replay
+    assert(!llama_rs_plain_pass_fork(true,    2, 16, 0, true));
     printf("test-recr-takeback-fork: ok\n");
     return 0;
 }

@@ -2325,6 +2325,9 @@ bool llm_graph_result::can_reuse(const llm_graph_params & params) {
     for (auto & input : inputs) {
         const bool cur = input->can_reuse(params);
 
+        static const bool why_on = getenv("LLAMA_GRAPH_WHY") != nullptr;   // fork: which input no longer fits (llama-context.cpp logs the rebuild and its cost)
+        if (why_on && !cur) { LLAMA_LOG_WARN("graph-why: %u tokens: refused by %s\n", params.ubatch.n_tokens, typeid(*input).name()); }
+
         if (debug > 1) {
             LLAMA_LOG_DEBUG("%s: can_reuse = %d\n", "placeholder", cur);
         }

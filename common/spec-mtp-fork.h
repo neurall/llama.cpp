@@ -39,6 +39,15 @@ inline int common_spec_draft_room_fork(double draft_bytes, double draft_expert_b
     return SPEC_DRAFT_DROP;
 }
 
+// The automatic pick's draft found no room: the first of the other drafts beside the model that has some (bytes, expert bytes: one entry a draft, the fastest measured
+// first). -1: none. Qwen3.6 35B on a 6 GB card: the 0.95 GiB DSpark was refused and the 0.35 GiB MTP head beside it never tried (2026-12-27)
+inline int common_spec_draft_next_fork(const std::vector<double> & bytes, const std::vector<double> & expert_bytes, double cache_need, double vram_free, double ring_min, double most) {
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        if (common_spec_draft_room_fork(bytes[i], expert_bytes[i], cache_need, vram_free, ring_min, most) != SPEC_DRAFT_DROP) { return (int) i; }
+    }
+    return -1;
+}
+
 // A draft file that is not loaded takes its own types with it (first..last: the draft models' range of common_speculative_type), copying stays: ERNIE 5.5 Flash, whose
 // 10.3 GiB draft was refused, also lost its copies (2026-12-27). true: some type is left, false: none, `none` stands there
 template <typename T> bool common_spec_drop_drafts_fork(std::vector<T> & types, T first, T last, T none) {

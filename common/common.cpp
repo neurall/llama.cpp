@@ -10,6 +10,7 @@
 #include "build-info.h"
 #include "common.h"
 #include <mutex>
+#include <numeric>
 #include "../src/llama-backend-fork.h"
 #include "../src/llama-sidefile-fork.h"
 #include "../src/llama-densecache-fork.h"
@@ -1426,6 +1427,14 @@ bool common_model_dense_fork(const std::string & path) {
     return dense;
 }
 
+// this start makes an expert pool on the cards: a model with experts always, a dense one by dense_pool_on (the --mmproj file then needs no room beside it)
+bool common_pool_expected_fork(const common_params & params);
+bool common_pool_expected_fork(const common_params & params) {
+    const char * alias = llama_moe_get_opt("alias");
+    if (params.fork_off || (alias && atoi(alias) == 0)) { return false; }
+    return !common_model_dense_fork(params.model.path) || dense_pool_on(params.fork_off, 1, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding);
+}
+
 // each layer's dense bytes (blk.N tensors that are not experts), over all splits; the vector's size is the layer count
 static std::vector<double> common_model_dense_per_layer(const std::string & path_model) {
     std::vector<double> v;
@@ -1700,6 +1709,8 @@ static bool spec_types_none(const common_params & params) {
 static std::pair<std::string, std::string> g_spec_auto_key;   // where this start's request times go (empty: no pick made)
 static bool g_spec_auto_picked = false;                        // a draft this start runs because of the pick: common_spec_auto keeps it (no size guess)
 static std::string g_spec_auto_none;                           // the "none" key of this start: a request the picked free draft sat out is recorded there
+struct spec_auto_other { std::string name, path; common_speculative_type type; double ms_tok; };
+static std::vector<spec_auto_other> g_spec_auto_others;        // the draft files the pick left, the fastest measured first: common_spec_auto takes one when the pick finds no room
 std::pair<std::string, std::string> common_spec_auto_key_fork() { return g_spec_auto_key; }
 
 static spec_auto_meta spec_auto_read_meta(const std::string & path) {
@@ -1834,6 +1845,12 @@ void common_spec_auto_pick_fork(common_params & params) {
     g_spec_auto_key = { sect, names[k] + "." + gpus };
     g_spec_auto_picked = names[k] != "none";
     g_spec_auto_none = free[k] ? "none." + gpus : std::string();
+    g_spec_auto_others.clear();
+    for (size_t i = 0; i < names.size(); ++i) {   // files only; 1e6 ms: it did not load before (common_spec_auto_failed_fork)
+        if (i == k || paths[i].empty() || (recs[i].n > 0 && recs[i].ms_tok >= 1e6)) { continue; }
+        g_spec_auto_others.push_back({ names[i], paths[i], types[i][0], recs[i].n > 0 ? recs[i].ms_tok : 1e6 });
+    }
+    std::stable_sort(g_spec_auto_others.begin(), g_spec_auto_others.end(), [](const auto & a, const auto & b) { return a.ms_tok < b.ms_tok; });
     params.speculative.types = types[k];   // copies of the text go in front of it (common_spec_copies_fork)
     if (!paths[k].empty()) { params.speculative.draft.mparams.path = paths[k]; }
     LOG_WRN("DECISION spec_auto: %s (%s; candidates: %s; KV room: %s; --moe spec-auto=0: off)\n", names[k].c_str(),
@@ -1940,10 +1957,31 @@ void common_spec_auto(common_params & params) {
     }
     if (params.speculative.has_dft()) { llama_moe_set_opt("target-file", params.model.path.c_str()); }   // fork: a draft file without a tokenizer reads its target's (llama-model-loader.cpp)
     if (params.speculative.has_dft()) {   // fork: a draft file the card cannot hold beside the target and the expert ring (common_spec_draft_room_fork)
-        const double d  = (double) common_model_file_size(dft.mparams.path);
-        const double de = (double) common_model_expert_bytes(dft.mparams.path);
+        double d  = (double) common_model_file_size(dft.mparams.path);
+        double de = (double) common_model_expert_bytes(dft.mparams.path);
         const char * sc = llama_moe_get_opt("draft-start-check");
-        const int    r  = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min, sc && atoi(sc) == 0 ? 1.0 : 0.35);
+        const double most = sc && atoi(sc) == 0 ? 1.0 : 0.35;
+        int r = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min, most);
+        if (r == SPEC_DRAFT_DROP && g_spec_auto_picked) {   // the automatic pick has no room: another draft beside the model may
+            std::vector<double> b, be;
+            for (const auto & o : g_spec_auto_others) { b.push_back((double) common_model_file_size(o.path)); be.push_back((double) common_model_expert_bytes(o.path)); }
+            const int n = common_spec_draft_next_fork(b, be, g_place_cache_need, g_place_vram_free, g_place_ring_min, most);
+            if (n >= 0) {
+                const auto & o = g_spec_auto_others[n];
+                LOG_WRN("DECISION spec_auto: %s (%.2f GiB) in place of '%s' (%.2f GiB), which finds no room on the card\n", o.name.c_str(), b[n] / 1073741824.0, dft.mparams.path.c_str(), d / 1073741824.0);
+                auto & ts = params.speculative.types;
+                common_spec_drop_drafts_fork(ts, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE, COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR, COMMON_SPECULATIVE_TYPE_NONE);
+                ts.erase(std::remove(ts.begin(), ts.end(), COMMON_SPECULATIVE_TYPE_NONE), ts.end());
+                ts.push_back(o.type);
+                dft.mparams = {};
+                dft.mparams.path = o.path;
+                g_spec_auto_key.second = o.name + "." + common_spec_state_key(params).second.substr(6);
+                llama_moe_set_opt("draft-file", o.path.substr(o.path.find_last_of("/\\") + 1).c_str());   // as the server set them for the pick
+                if (o.type == COMMON_SPECULATIVE_TYPE_DRAFT_MTP && llama_moe_get_opt("mtp-fold") == nullptr) { llama_moe_set_opt("mtp-fold", "1"); }
+                d = b[n]; de = be[n];
+                r = common_spec_draft_room_fork(d, de, g_place_cache_need, g_place_vram_free, g_place_ring_min, most);
+            }
+        }
         if (r != SPEC_DRAFT_CARD) {
             const std::string why = string_format("draft '%s' (%.1f GiB, experts %.1f GiB) does not fit, or takes over 35%% of the experts' room, beside the target (%.1f GiB of non-expert weights, KV and "
                     "compute) and one expert layer's ring (%.2f GiB) in the free VRAM %.1f GiB", dft.mparams.path.c_str(), d / 1073741824.0, de / 1073741824.0,
@@ -1956,6 +1994,7 @@ void common_spec_auto(common_params & params) {
             } else {
                 LOG_WRN("%s: %s: serving without the draft (--moe draft-start-check=0 loads one that fits)\n", __func__, why.c_str());
                 if (!g_spec_auto_key.first.empty()) { g_spec_auto_key.second = "none." + common_spec_state_key(params).second.substr(6); }   // its answers are no record of the draft
+                g_spec_auto_picked = false;   // this start runs without a draft: its times are "none"'s
                 dft.mparams = {};
                 if (!common_spec_drop_drafts_fork(params.speculative.types, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE, COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR, COMMON_SPECULATIVE_TYPE_NONE)) { return; }
             }
@@ -4400,13 +4439,15 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     const bool halves  = llama_moe_get_opt("split-by-pass") && atoi(llama_moe_get_opt("split-by-pass")) != 0, kv_short = g_dense_kv_short_fork && !halves;
     bool       whole_moves = false;
     if (g_dense_stay_fork && g_dense_movable_fork > 0) {
-        const size_t copy_b = common_model_file_size(params.model.path) / g_dense_movable_fork * (size_t) std::max(0, n_card - 1), ram_b = common_ram_available();
+        // the layers the CPU computes lie in RAM too, nothing is loaded yet: the whole model must fit there. Only the card layers' part was asked for: Gemma 4 31B with
+        // 14 GiB free "needed" 3.5 GiB and took 19 (6 GB card, 16 GB of RAM, 2026-12-27)
+        const size_t copy_b = common_model_file_size(params.model.path), ram_b = common_ram_available();
         if (dense_entries_auto(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short)) {
             llama_moe_set_opt("dense-layers", "entries");
             g_dense_stay_fork = false;
             whole_moves = n_card > g_dense_movable_fork;
             decide_fork("dense_layers", "entries", string_format("%s (%d of %d layers and the output beside a pass of 512 tokens): the weights of its card layers "
-                        "leave for %s and come back for the answer; %.1f GiB of pinned RAM for them, %.1f GiB free (--moe dense-layers=stay: fixed layers)",
+                        "leave for %s and come back for the answer; %.1f GiB of RAM for the whole model, %.1f GiB free (--moe dense-layers=stay: fixed layers)",
                         whole_moves ? "the model is whole on the cards, the KV of its longest context does not fit beside it in q4_0" : "the model is not whole on the cards",
                         n_card - 1, g_dense_movable_fork, whole_moves ? "a KV that needs their room" : "a prompt's larger pass", copy_b / 1073741824.0, ram_b / 1073741824.0).c_str());
         } else if (const char * no = dense_entries_refused(g_dense_layers_given_fork, g_dense_movable_fork, mparams.n_gpu_layers, copy_b, ram_b, kv_short)) {
@@ -5339,6 +5380,12 @@ common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {
     tmp.push_back(0);
 
     int ret;
+    // fork: a decoder that reads an encoder's output needs one encode before its first call. The warm-up made it, and it does not run with kv-tail:
+    // cohere-transcribe aborted at load ("llama_encode must be called first", 2026-12-27)
+    if (llama_model_has_encoder(llama_get_model(ctx)) && llama_model_has_decoder(llama_get_model(ctx))) {
+        common_batch batch = common_batch_get_one(ctx, tmp);
+        llama_process(ctx, LLAMA_PROCESS_TYPE_ENCODE, batch.get());
+    }
     {
         common_batch batch = common_batch_get_one(ctx, tmp);
         std::vector<float> zeros;

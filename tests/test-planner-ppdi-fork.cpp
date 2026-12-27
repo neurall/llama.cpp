@@ -106,6 +106,27 @@ static int replay_file(const std::string & path, std::map<std::string, model_sum
     return fails;
 }
 
+// Qwen4 35B, 6 GB card, 16 GB of RAM, 3511 tokens (2026-12-27): the stream's first pass took 12.2 s and measured the drives at 0.59 GB/s. It must teach the path at the
+// estimate of that rate; learned at the old one the next call expected 73 s and ran the prompt chain (33 s expected, 19.5 taken)
+static int slow_drive_counts_once() {
+    const double n = 3511, took = 12.2e6, c = 45.74, th0[4] = { 0.0, c, 1.0, 1.0 }, fl[4] = { 64.0 * c, 0.0, 0.0, 0.0 };
+    pp_metrics m; m.n = n; m.comp_us_tok = c; m.ssd_gbs = 4.68; m.U = 2.092e6; m.M = 7.277e9;
+    const double chain = 33.2e6, rate = m.M / took / 1e3;
+    auto next = [&](bool fixed) {
+        pp_repricer rp; rp.keep(m, 0.0, 1.3);
+        dsf_rls r; rls_init(r, 4, th0, fl);
+        double phi[4] = { 1.0, n, 0.0, pp_up_of(m, PP_RING, 0.0, 1.3) };
+        if (fixed) { phi[3] = rp.up(PP_RING, rate); }
+        rls_update(r, phi, took);
+        phi[3] = rp.up(PP_RING, rate);   // the next call is priced at the measured rate either way
+        return rls_pred(r, phi, nullptr);
+    };
+    const double was = next(false), now = next(true);
+    const bool ok = was > chain && now < 1.1 * took && now > 0.9 * took;
+    printf("a slow drive counts once: next stream pass %.1f s (learned at the old estimate: %.1f s), took %.1f s: %s\n", now / 1e6, was / 1e6, took / 1e6, ok ? "OK" : "FAILED");
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char ** argv) {
     std::vector<std::string> files;
     bool verbose = false;
@@ -135,6 +156,7 @@ int main(int argc, char ** argv) {
         printf("PPDI round trip: %s\n", ok ? "OK" : "FAILED");
         if (!ok) { return 1; }
     }
+    if (slow_drive_counts_once()) { return 1; }
     if (files.empty()) { printf("no fixtures found (tools/planner_fixtures.py writes them)\n"); return 0; }
     std::map<std::string, model_sum> sums;
     int fails = 0;

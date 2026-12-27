@@ -68,7 +68,7 @@ static inline uint32_t dense_stay_ubatch(uint32_t pool_ubatch, bool prefer_in, b
 // No --moe dense-layers given: a model that is not whole on the cards keeps the fit for layers that move, and the weights of its card layers are entries of the cache
 // (--moe dense-layers=entries): they leave for a prompt's larger pass and come back for the answer. Qwen3.8 27B, simulated 8 GB, no draft, 2026-12-24: 1210 i/s and 9.1 o/s
 // against 1106 and 8.5 with fixed layers. A model that is whole on the cards stays as it is: nothing would move (42.2 o/s both ways) and its pool does not take the whole
-// card. Off the card a weight waits in pinned RAM: without room for the card layers' weights there (copy_b and a tenth more) the layers stay fixed. ram_b 0: not known,
+// card. Off the card a weight waits in pinned RAM, beside the layers the CPU computes: without room for all of them there (copy_b and a tenth more) the layers stay fixed. ram_b 0: not known,
 // taken as enough. A fit that leaves the card only the output (n_gpu_layers 1) or nothing has no weight to move
 // kv_short: the model is whole on the cards, but the KV of its longest context does not fit beside it in q4_0 (dense_kv_short): its layers must be able to leave before the KV
 // goes to RAM (user 2026-12-26). They stay on the card until a request asks for that
@@ -95,7 +95,7 @@ static inline int expert_entries_auto(bool opt_off, int k, int k_fit) { return !
 // 38 % of its prompt speed (700 against 1120 i/s). nullptr: they move, or nothing is lost (whole on the cards, no layer there to move, the user's own switch)
 static inline const char * dense_entries_refused(bool opt_given, int n_layer, int n_gpu_layers, size_t copy_b, size_t ram_b, bool kv_short = false) {
     if (!dense_entries_auto(opt_given, n_layer, n_gpu_layers, copy_b, 0, kv_short) || dense_entries_auto(opt_given, n_layer, n_gpu_layers, copy_b, ram_b, kv_short)) { return nullptr; }
-    return "too little free RAM for the card layers' weights";
+    return "too little free RAM for the whole model";
 }
 
 // A model without experts in the pool (user 2026-12-23: "drop arena use pool as any other moe model"): the KV, the graphs and a draft live in it as for an expert

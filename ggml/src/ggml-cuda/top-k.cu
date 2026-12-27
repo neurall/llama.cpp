@@ -48,6 +48,14 @@ using namespace cub;
 #    endif
 #endif // GGML_CUDA_TOP_K_NROWS_THRESHOLD
 
+// fork: false on a card under Turing: its kernels come from CUDA 12 (13 cannot build them), whose CUB names its own kernels differently from the CUB in this
+// host code: none of CUB's launches finds its kernel there, so the paths without CUB run
+#ifdef GGML_CUDA_USE_CUB
+bool ggml_cuda_cub_fork();   // ggml-cuda.cu
+#else
+static bool ggml_cuda_cub_fork() { return false; }
+#endif  // GGML_CUDA_USE_CUB
+
 #ifdef CUB_TOP_K_AVAILABLE
 
 static void top_k_cub(ggml_cuda_pool & pool,
@@ -447,6 +455,11 @@ void ggml_cuda_op_top_k(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         return;
     }
 
+    if (!ggml_cuda_cub_fork()) {
+        top_k_radix_cuda(pool, src0_d, dst_d, ncols, nrows, k, stream);
+        return;
+    }
+
 #ifdef CUB_TOP_K_AVAILABLE
     // TODO: Assess perf of `DeviceBatchedTopK` for multi-row TopK & CCCL >= 3.5.0, re-running perf sweep of https://github.com/ggml-org/llama.cpp/pull/28713
     for (int64_t i = 0; i < nrows; i++) {
@@ -527,6 +540,9 @@ size_t ggml_cuda_top_k_scratch_fork(const ggml_tensor * dst, size_t top) {
         return top;   // no pool memory
     }
     if (nrows > GGML_CUDA_TOP_K_NROWS_THRESHOLD) {
+        return top_k_radix_scratch_fork((int) ncols, nrows, top);
+    }
+    if (!ggml_cuda_cub_fork()) {
         return top_k_radix_scratch_fork((int) ncols, nrows, top);
     }
 #ifdef CUB_TOP_K_AVAILABLE

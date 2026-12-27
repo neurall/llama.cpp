@@ -70,6 +70,7 @@ void common_speculative_overlap_join_fork(common_speculative * spec);
 
 LLAMA_API void llama_kv_fit_out_fork(uint32_t n_out);   // fork: llama-context.cpp (no header edit), the answer tokens of the next llama_kv_fit_select
 
+LLAMA_API int64_t llama_graph_built_us_fork();   // fork: llama-context.cpp (no header edit), time spent building the targets' graphs so far
 LLAMA_API void llama_dsplit_request_cells_fork(int64_t n);   // llama-dsplit-fork.cpp (no header edit)
 
 constexpr int HTTP_POLLING_SECONDS = 1;
@@ -563,10 +564,19 @@ struct server_slot {
         return spec_hit.depth(ms);
     }
     mutable spec_src_track spec_src;   // fork: the drafting source by generated token position (common/spec-auto-fork.h), logged at changes and at the end
+    mutable spec_copy_rest_fork spec_rest;   // fork: copying pauses while the text repeats nothing (--moe spec-rest=0: never, 2: an answer starts at rest)
+    bool copy_rests() const {
+        static const bool on = [] { const char * o = llama_moe_get_opt("spec-rest"); return !o || atoi(o) != 0; }();
+        if (!on) { return false; }
+        const bool was = spec_rest.resting;
+        lookup_live();
+        if (spec_rest.resting != was) { SLT_INF(*this, "copying %s: %.0f%% of the last 100 tokens guessed right\n", spec_rest.resting ? "rests" : "wakes", 100.0 * spec_tri.rate()); }
+        return spec_rest.resting;
+    }
     // feeds the tokens added since the last call (generated ones are scored) and returns the gate; logs each change
     bool lookup_live() const {
         if (spec_tri_fed > prompt.tokens.size()) { spec_tri_fed = prompt.tokens.size(); }   // the text was cut (a context shift): score from its end
-        for (; spec_tri_fed < prompt.tokens.size(); ++spec_tri_fed) { spec_tri.gen(prompt.tokens[spec_tri_fed]); }
+        for (; spec_tri_fed < prompt.tokens.size(); ++spec_tri_fed) { spec_tri.gen(prompt.tokens[spec_tri_fed]); spec_rest.token(spec_tri.last_hit(), spec_tri.rate()); }
         const bool on = spec_tri.on();
         if (on != spec_tri_was) {
             SLT_INF(*this, "lookup draft %s: the lookup would have guessed %.0f%% of the last 100 generated tokens (on from %.0f%%, off under %.0f%%)\n",
@@ -952,7 +962,9 @@ struct server_slot {
         }
         // fork: only lookup drafters and their gate is closed: a plain decode round, the spec path's own cost is not paid
         { int common_speculative_lookup_kind_fork(const common_speculative * spec);
-          if (common_speculative_lookup_kind_fork(spec) == 1 && !spec_arbiter_on() && !lookup_live()) { return 0; } }
+          if (common_speculative_lookup_kind_fork(spec) == 1) {
+              if (!spec_arbiter_on() && !lookup_live()) { return 0; }
+              if (spec_arbiter_on() && copy_rests()) { spec_win.begin(); return 0; } } }   // begin: the pause is no round's time
 
         // determine the max draft that fits the current slot state
         // note: slot.prompt is not yet expanded with the `id` token sampled above
@@ -966,8 +978,9 @@ struct server_slot {
         if (spec && spec_window_on()) {   // the proposal's full length: the window is cut once it is known (spec_win.pick)
             const int64_t now = ggml_time_us();
             spec_win.scattered = true;
-            spec_win.round(now, stats.n_gen);
-            spec_win_mtp.round(now, stats.n_gen);
+            const int64_t built = llama_graph_built_us_fork();
+            spec_win.round(now, stats.n_gen, built);
+            spec_win_mtp.round(now, stats.n_gen, built);
             {   // the text's class for the next round: inside a markdown code fence or not (spec_window_fork::cls); only the new text is scanned
                 const std::string & t = generated.text;
                 if (spec_fence_pos > t.size()) { spec_fence_pos = 0; spec_fence_n = 0; }
@@ -1746,13 +1759,14 @@ private:
         if (spec_mtp && llama_moe_get_opt("mtp-fold") == nullptr) {
             llama_moe_set_opt("mtp-fold", "1");
         }
-        // fork: no draft model and no mmproj: only this model's attention runs, so CUDA's tail area of the expert pool holds the flash-attention instances of its
+        // fork: no draft model: only this model's attention runs, so CUDA's tail area of the expert pool holds the flash-attention instances of its
         // head sizes and KV types only, not all of the build's (1982 of 2068 MiB on a 3090: Qwen3.8 14k ran 5 passes where 2 fit, 2026-12-11)
         // A draft model's attention is counted beside it ("draft"), its KV types being f16 (each K/V type is a kernel of its own; another one keeps the room for all):
         // GLM 5.3 on 8 GB kept 794 MiB a card for every instance where its set takes 522, and the first prompt ran two passes where one fits (2026-12-23)
         const auto & sdft = params.speculative.draft;
         const bool draft_f16 = sdft.cache_type_k == GGML_TYPE_F16 && sdft.cache_type_v == GGML_TYPE_F16;
-        if (!has_mmproj && (!has_draft || draft_f16) && llama_moe_get_opt("fa-set") == nullptr) {
+        // An mmproj names its own instances when it is measured, below and before the pool is made (llama_fa_media_fork)
+        if ((!has_draft || draft_f16) && llama_moe_get_opt("fa-set") == nullptr) {
             llama_moe_set_opt("fa-set", has_draft ? "draft" : "model");
         }
 
@@ -1806,7 +1820,20 @@ private:
 
         // optionally fit mmproj memory usage, also read by --moe-cache-fit as its margin
         // on resume params_base already holds the margin from the first load
-        if (has_mmproj && (params_base.fit_params || params_base.moe_cache_fit) && !is_resume) {
+        // fork: with an expert pool nothing is kept free for it: its graphs borrow from the pool while they run and its weights wait in RAM (llama_media_lend_fork)
+        bool common_pool_expected_fork(const common_params & params);   // common/common.cpp (no header edit)
+        const bool mmproj_in_pool = has_mmproj && common_pool_expected_fork(params_base);
+        const char * mmproj_vram = llama_moe_get_opt("mmproj-vram");   // --moe mmproj-vram=1: only the weights' room is kept free beside the pool
+        if (mmproj_in_pool && mmproj_vram && atoi(mmproj_vram) != 0 && !is_resume) {
+            const size_t bytes = std::filesystem::file_size(mmproj_path);
+            for (const auto & [dev, size] : mmproj_usage.backend_mem_usage) {
+                for (size_t i = 0; i < ggml_backend_dev_count() && i < params_base.fit_params_target.size(); i++) {
+                    if (ggml_backend_dev_get(i) == dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) { params_base.fit_params_target[i] += bytes; }
+                }
+            }
+            SRV_WRN("mmproj-vram: %.0f MiB of weights stay on the card beside the pool\n", bytes / 1048576.0);
+        }
+        if (has_mmproj && !mmproj_in_pool && (params_base.fit_params || params_base.moe_cache_fit) && !is_resume) {
             const auto & mmproj_mem = mmproj_usage.backend_mem_usage;
             const int64_t t_elapsed = mmproj_usage_t_us;
             if (!mmproj_mem.empty()) {
@@ -1880,8 +1907,9 @@ private:
         add_bos_token = llama_vocab_get_add_bos(vocab);
 
         // fork: the target's start may drop the draft (common_spec_auto after the placement: no room for it beside the expert ring on a small card)
-        const bool spec_kept = std::any_of(params_base.speculative.types.begin(), params_base.speculative.types.end(),
-                                           [](auto t) { return t != COMMON_SPECULATIVE_TYPE_NONE; });
+        // copies of the text need no draft context: with them alone the start tried the refused draft again, called it a failed load and stored that as the time of "none"
+        const bool spec_kept = params_base.speculative.has_dft() ||
+                               std::find(params_base.speculative.types.begin(), params_base.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
         if (has_spec && !spec_kept) {
             load_progress_callback(1.0f, &load_progress_spec);   // the draft's stage is done: nothing to load
         }
@@ -1951,6 +1979,19 @@ private:
                 }
             }
 
+            // fork: a pool was expected and there is none (the card could not hold one): nothing was kept free, so a file that does not fit now runs on the CPU
+            if (mmproj_in_pool) {
+                LLAMA_API bool llama_media_pool_due_fork(ggml_backend_dev_t dev);   // src/llama-context.cpp (no header edit)
+                for (const auto & [dev, size] : mmproj_usage.backend_mem_usage) {
+                    if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || llama_media_pool_due_fork(dev)) { continue; }
+                    size_t free = 0, total = 0;
+                    ggml_backend_dev_memory(dev, &free, &total);
+                    if (free < size) {
+                        SRV_WRN("SLOW: no pool on %s and %.0f MiB free of the %.0f MiB the mmproj needs: it runs on the CPU\n", ggml_backend_dev_name(dev), free / 1048576.0, size / 1048576.0);
+                        mparams.use_gpu = false;
+                    }
+                }
+            }
             mctx = mtmd_init_from_file(mmproj_path.c_str(), model_tgt, mparams);
             if (mctx == nullptr) {
                 SRV_ERR("failed to load multimodal model, '%s'\n", mmproj_path.c_str());
@@ -4658,6 +4699,56 @@ private:
                 base, out ? "" : " (its weights still on the card)", t[0], t[1], t[2], replay ? ", twice after a rejected draft" : "", n_held, n_first, 100.0 * q, pays ? "pays, kept" : "does not pay, unloaded before the first request", (ggml_time_us() - t_all) / 1e6);
         if (!pays) { spec_drop_fork(); }
     }
+    // Copying alone: every size its steps come in is decoded a few times before the first request. Each size keeps a plan of its own (llama-park-fork.h), and making
+    // the seven of them took 283 to 297 ms of request 1, half to all of what copying cost there (Qwen4, Qwen3.6, 2026-12-27). The times go to the slots' windows,
+    // so an answer does not try sizes to time them. --moe spec-warm=0: off
+    void spec_copy_warm_fork() {
+        const char * o = llama_moe_get_opt("spec-warm");
+        int common_speculative_lookup_kind_fork(const common_speculative * spec);
+        if ((o && atoi(o) == 0) || slots.empty() || !spec_arbiter_on() || common_speculative_lookup_kind_fork(spec.get()) != 1 || !slots[0].spec_window_on() ||
+            ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO || ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) { return; }
+        const llama_tokens toks = common_tokenize(ctx_tgt, "The harbour was quiet when the last ferry came in. Two men carried a wooden crate up the steps, and nobody asked "
+            "them what was inside. Later that week the newspaper wrote about a storm which had never reached the coast, and the old captain laughed at every line of it.", true, false);
+        const int n_head = 16, n_max = common_speculative_n_max(spec.get());
+        if ((int) toks.size() < n_head + 8 || n_ctx_slot() < 256) { return; }
+        auto * mem = llama_get_memory(ctx_tgt);
+        llama_memory_clear(mem, true);
+        common_batch b(ctx_tgt);
+        int pos = 0;
+        auto call = [&](int rows, bool all) {
+            b.clear();
+            for (int i = 0; i < rows; ++i) { b.add(toks[(pos + i) % toks.size()], pos + i, 0, all || i == rows - 1); }
+            if (llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, b.get()) != 0) { return false; }
+            llama_synchronize(ctx_tgt);
+            return true;
+        };
+        const int64_t t0 = ggml_time_us();
+        double us[spec_window_fork::T_MAX + 1] = {};
+        bool ok = call(n_head, false);
+        pos = n_head;
+        int n_sizes = 0;
+        // the smallest size first: its verify call starts the kept plans. A single token behind each size: with and without a taken back step before it
+        for (int rows : { 2, 3, 5, 9, 17, 1 }) {
+            if (!ok || rows - 1 > n_max || (rows > 2 && ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && rows - 1 > (int) llama_n_rs_seq(ctx_tgt))) { continue; }
+            if (ggml_time_us() - t0 > 2000000 && rows > 1) { continue; }   // slow drives: two seconds at most, the single tokens always
+            for (int i = 0; ok && i < 4; ++i) {
+                const int64_t t1 = ggml_time_us();
+                ok = call(rows, true);
+                const double t = (double) (ggml_time_us() - t1);
+                if (i > 1) { us[rows] = us[rows] > 0.0 ? std::min(us[rows], t) : t; }   // the first builds the plan, the second records it
+                pos += 1;
+                if (ok && rows > 1) { ok = llama_memory_seq_rm(mem, 0, pos, -1); }
+            }
+            n_sizes += ok;
+        }
+        llama_memory_clear(mem, true);
+        llama_synchronize(ctx_tgt);
+        llama_perf_context_reset(ctx_tgt);
+        if (!ok) { SRV_WRN("%s", "copying: a warm-up call failed, the answers time the sizes themselves\n"); return; }
+        for (auto & slot : slots) { slot.spec_win.warmed(us); }
+        SRV_WRN("copying: plans of %d step sizes made before the first request in %.2f s: 1, 2, 3, 5, 9, 17 rows %.1f, %.1f, %.1f, %.1f, %.1f, %.1f ms\n",
+                n_sizes, (ggml_time_us() - t0) / 1e6, us[1] / 1e3, us[2] / 1e3, us[3] / 1e3, us[5] / 1e3, us[9] / 1e3, us[17] / 1e3);
+    }
     void spec_drop_fork() {
         const int64_t t0 = ggml_time_us();
         llama_synchronize(ctx_tgt);
@@ -6538,6 +6629,7 @@ private:
                     for (size_t i = 0; i < slot.prompt.tokens.size(); ++i) { slot.spec_tri.history(slot.prompt.tokens[i]); }
                     slot.spec_tri_fed = slot.prompt.tokens.size();
                     slot.spec_tri_was = false;
+                    { const char * o = llama_moe_get_opt("spec-rest"); slot.spec_rest = spec_copy_rest_fork(o && atoi(o) == 2); }
                     slot.spec_rep = server_slot::repeat_make(common_speculative_n_max(spec.get()));   // the prompt's tokens are fed at the first round
                     slot.spec_hit     = server_slot::hitrate_make(common_speculative_n_max(spec.get()));
                     slot.spec_hit_tri = spec_trigram_fork(0.17, 1);
@@ -6928,7 +7020,7 @@ void server_context::terminate() {
     impl->queue_results.terminate();
 }
 
-void server_context::spec_start_check_fork() { impl->spec_start_check_fork(); }
+void server_context::spec_start_check_fork() { impl->spec_start_check_fork(); impl->spec_copy_warm_fork(); }
 
 llama_context * server_context::get_llama_context() const {
     return impl->ctx_tgt;

@@ -41,8 +41,8 @@ std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_
 // shortcut: depth 1, one sequence, no layer-major walk and no dense split (those passes leave the MTP layer's cells unwritten: drafts degrade after them).
 bool llama_mtp_fold_on_fork(const llama_model * model);
 LLAMA_API bool llama_mtp_fold_on_fork(const llama_model * model) {
-    static const bool on = [] { const char * o = llama_moe_get_opt("mtp-fold"); return o && atoi(o) != 0; }();
-    return on && model->arch == LLM_ARCH_QWEN4EXP && model->hparams.n_layer_nextn == 1;
+    const char * o = llama_moe_get_opt("mtp-fold");   // read each time: common.cpp sets it after its dry runs
+    return o && atoi(o) != 0 && model->arch == LLM_ARCH_QWEN4EXP && model->hparams.n_layer_nextn == 1;
 }
 // this request drafts (--moe draft-req, set by the server at the request's start; unset: every request does). A request that runs without the draft builds
 // no MTP layer: folded, it ran in every call anyway, its 256 experts on the CPU (W10 4060, Qwen4 35B IQ4_XS llama-cli: 9 t/s against 32-43 with spec-auto=0,

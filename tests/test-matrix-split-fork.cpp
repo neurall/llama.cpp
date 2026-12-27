@@ -655,6 +655,41 @@ void env_default(const char * name, const char * value) {
 #endif
 }
 
+// the rows of a table come with the call, as an input (Qwen4's second token table, read from the file), in a type a CUDA card looks up only in rows of 256 values:
+// the lookup is the host's. Sent to the cards it ended the server at its first token (Qwen4 35B, row 57866, 2026-12-27)
+void input_table_case(ggml_backend_t host, std::vector<ggml_backend_t> cards) {
+    const int64_t n = 128, rows = 6;
+    ggml_init_params ip = { 16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+    ggml_context_ptr c(ggml_init(ip));
+    ggml_tensor * tab = ggml_new_tensor_2d(c.get(), GGML_TYPE_IQ4_NL, n, rows);
+    ggml_tensor * ids = ggml_new_tensor_1d(c.get(), GGML_TYPE_I32, rows);
+    ggml_set_name(tab, "tab"); ggml_set_input(tab);
+    ggml_set_name(ids, "ids"); ggml_set_input(ids);
+    ggml_tensor * out = ggml_scale(c.get(), ggml_get_rows(c.get(), tab, ids), 2.0f);
+    ggml_set_output(out);
+    ggml_cgraph * gf = ggml_new_graph(c.get());
+    ggml_build_forward_expand(gf, out);
+    ggml_msplit * m = ggml_msplit_new(cards.data(), cards.size(), host,
+        [](const ggml_tensor *, void *) { ggml_msplit_state s = {}; s.axis = GGML_BACKEND_SPLIT_AXIS_UNKNOWN; s.nr[0] = 1; s.n_segments = 1; return s; },
+        [](const ggml_tensor *, size_t, void *) -> ggml_tensor * { return nullptr; }, nullptr);
+    if (!ggml_msplit_cut(m, gf)) { printf("  a table that comes with the call: the cut failed\n"); fails++; ggml_msplit_free(m); return; }
+    std::vector<float>   f(n * rows), back(n * rows), want(n * rows);
+    std::vector<char>    q(ggml_nbytes(tab));
+    std::vector<int32_t> pick(rows);
+    for (size_t i = 0; i < f.size(); i++) { f[i] = std::sin(0.37f * (float) i); }
+    ggml_quantize_chunk(tab->type, f.data(), q.data(), 0, rows, n, nullptr);
+    ggml_get_type_traits(tab->type)->to_float(q.data(), back.data(), n * rows);
+    for (int64_t r = 0; r < rows; r++) {
+        pick[r] = (int32_t) (rows - 1 - r);
+        for (int64_t i = 0; i < n; i++) { want[r * n + i] = 2.0f * back[pick[r] * n + i]; }
+    }
+    ggml_backend_tensor_set(tab, q.data(), 0, q.size());
+    ggml_backend_tensor_set(ids, pick.data(), 0, ggml_nbytes(ids));
+    if (ggml_msplit_run(m) != GGML_STATUS_SUCCESS) { printf("  a table that comes with the call: it did not run\n"); fails++; }
+    else { check("rows", want, out, "a table that comes with the call"); }
+    ggml_msplit_free(m);
+}
+
 int main(int argc, char ** argv) {
     for (size_t n : { 2, 3, 4 }) { for (size_t most : { 100, 5000 }) { for (bool late : { false, true }) { halves_case(n, most, late); } } }
     for (size_t n : { 2, 3 }) { for (size_t most : { 10, 100, 5000 }) { blocks_case(n, n - 1, most); } }
@@ -726,6 +761,7 @@ int main(int argc, char ** argv) {
         fails += !ok;
     }
     sums_case(cards);
+    input_table_case(host.get(), cards);
     printf("%s\n", fails ? "FAILED" : "all equal");
     return fails ? 1 : 0;
 }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 
 // the compiler-neutral form of a mangled kernel name: what the host library's compiler (nvcc with gcc or MSVC, clang host-only on Windows)
@@ -96,4 +97,29 @@ static inline std::string ggml_kf_common_source(const std::vector<const std::vec
         if (common.empty()) { return ""; }
     }
     return common.empty() ? "" : common[0];
+}
+
+// the architecture folder whose cubins run on a card of compute capability major.minor: an arch-specific folder (sm120a) only on its exact
+// capability, a plain one (sm86) on any card of its major with an equal or higher minor (SASS runs forward within a major); the closest wins, "" for none
+static inline std::string pick_arch_folder(const std::vector<std::string> & folders, int major, int minor) {
+    std::string best;
+    int         best_minor = -1;
+    for (const std::string & f : folders) {
+        if (f.size() < 4 || f.compare(0, 2, "sm") != 0) continue;
+        const bool   specific = !isdigit((unsigned char) f.back());
+        const std::string d   = f.substr(2, f.size() - 2 - (specific ? 1 : 0));
+        if (d.size() < 2 || d.find_first_not_of("0123456789") != std::string::npos) continue;
+        const int fmaj = atoi(d.substr(0, d.size() - 1).c_str()), fmin = d.back() - '0';
+        if (fmaj != major || fmin > minor || (specific && fmin != minor)) continue;
+        if (fmin > best_minor || (fmin == best_minor && specific)) { best = f; best_minor = fmin; }
+    }
+    return best;
+}
+
+// the device code stamp a kernel folder was compiled for (its file "rev", scripts/kernel-files.py), "" when it has none
+static inline std::string ggml_kf_folder_rev(const std::string & folder) {
+    std::ifstream f(folder + "/rev");
+    std::string   rev;
+    f >> rev;
+    return rev;
 }

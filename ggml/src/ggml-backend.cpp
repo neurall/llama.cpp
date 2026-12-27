@@ -624,6 +624,13 @@ GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_b
     return p;
 }
 
+// copies the object `src` to `dst`, which has room for a pointer behind it (ggml-alloc.c, struct ext_twin): a part keeps its address there
+static_assert(sizeof(ggml_backend_buffer_part) <= sizeof(ggml_backend_buffer) + sizeof(void *), "struct ext_twin holds a part");
+extern "C" void ggml_backend_buffer_twin_fork(ggml_backend_buffer * dst, const ggml_backend_buffer * src);
+void ggml_backend_buffer_twin_fork(ggml_backend_buffer * dst, const ggml_backend_buffer * src) {
+    if (src->iface.get_base == part_get_base) { *static_cast<ggml_backend_buffer_part *>(dst) = *static_cast<const ggml_backend_buffer_part *>(src); } else { *dst = *src; }
+}
+
 const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
     return ggml_backend_buft_name(ggml_backend_buffer_get_type(buffer));
 }
@@ -1605,6 +1612,16 @@ static const void * ggml_moe_read(const struct ggml_tensor * w, size_t off, size
 }
 // this weight's bytes can be read from its file
 static bool ggml_moe_read_serves(const struct ggml_tensor * w) { return ggml_moe_read(w, 0, 0, NULL, 0) != NULL; }
+// the registered weight whose file bytes hold t, and where t starts in it: t itself, or the base of a view (GLM 5.3 reads blk.N.hc_attn_base in three parts: a part
+// has no file place of its own, and its copy read the no-access space at the load probe on 6 GB VRAM / 16 GB RAM). NULL: not in a file
+static const struct ggml_tensor * ggml_moe_read_base(const struct ggml_tensor * t, size_t * offs) {
+    *offs = 0;
+    if (!g_moe_read_fn) { return NULL; }
+    if (ggml_moe_read_serves(t)) { return t; }
+    if (!t->view_src || t->view_src->ne[2] > 1 || !ggml_is_contiguous(t) || !ggml_moe_read_serves(t->view_src)) { return NULL; }
+    *offs = t->view_offs;
+    return t->view_src;
+}
 // fork: --moe batch-reads (SSD streaming only, the expert cache sets it): all file runs of one weight in ONE call, read as one queue (32 x 1 MiB in flight across the
 // runs, full from the first to the last). dst_of(i, bytes, cb_ud) right before run i's first read: a 4 KiB aligned place for it (may wait for a ring chunk), NULL: not
 // read there; done(i, got, cb_ud) once per run as it completes: got = its first byte, NULL = read it another way. Returns how many were read.
@@ -2610,6 +2627,7 @@ struct ggml_backend_sched {
     int                     prefetch_n_rings;
     struct sched_rd_ring    rd_ring[GGML_SCHED_MAX_PF_RINGS];   // fork: --moe read-direct, ggml_backend_sched_upload_weight
     int                     rd_n_rings;
+    bool                    dense_pf;                // fork: the rings stage dense weights too (--moe dense-prefetch)
     int                     prefetch_n_slots;        // configured number of slots per ring (0 = off); a ring drops to fewer when memory is short
     size_t                  prefetch_slot_bytes;     // largest staged expert tensor (padded), set while splits are scanned
     int n_backends;
@@ -2878,8 +2896,9 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
             if (src->buffer != NULL && src->buffer->usage == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
                 int src_backend_id = ggml_backend_sched_backend_from_buffer(sched, src, tensor);
                 // fork: a dense weight streamed from its file (no host copy: its data is no-access) runs on the first GPU that can, whatever the batch
+                size_t src_offs;
                 if (src_backend_id == sched->n_backends - 1 && tensor->op != GGML_OP_MUL_MAT_ID && tensor->op != GGML_OP_GET_ROWS && src->ne[2] <= 1 && g_moe_read_fn &&   // GET_ROWS: rows from the file on the CPU (a card would upload the whole table)
-                        ggml_moe_read_serves(src)) {
+                        ggml_moe_read_base(src, &src_offs)) {
                     for (int b = 0; b < src_backend_id; b++) {
                         if (ggml_backend_supports_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.strm"); return b; }
                     }
@@ -3777,7 +3796,7 @@ static bool ggml_backend_sched_is_host_weight(const struct ggml_tensor * t) {
         ggml_backend_buffer_is_host(t->buffer);
 }
 
-static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n);
+static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n, size_t src_offs = 0);
 // the card's ring of pinned read chunks (made at the first read), NULL when this weight cannot be read from its file or the ring cannot be had
 static struct sched_rd_ring * ggml_backend_sched_rd_ring(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input) {
     if (!ggml_moe_read_serves(input)) { return NULL; }
@@ -4025,7 +4044,8 @@ static void ggml_backend_sched_upload_weight(ggml_backend_sched_t sched, ggml_ba
 
 // fork: [off, off + n) of a host weight into its copy on the card, on this backend's stream. Weights the expert cache can read direct (--moe read-direct: they stayed mapped) go from
 // the file into pinned chunks at the SSD's queue depth; all others from their host memory, as ever. A failed read leaves the rest to the mapping.
-static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n) {
+// src_offs: where input_cpy's first byte lies in input (a view's part of its weight)
+static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, ggml_backend_t backend, const struct ggml_tensor * input, struct ggml_tensor * input_cpy, size_t off, size_t n, size_t src_offs) {
     size_t done = 0;
     struct sched_rd_ring * R = ggml_backend_sched_rd_ring(sched, backend, input);
     while (R && done < n) {
@@ -4033,7 +4053,7 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
         if (i < 0) { break; }
         const size_t len = std::min(GGML_SCHED_RD_CHUNK, n - done);
         const int64_t t0 = ggml_time_us();
-        const void * got = ggml_moe_read(input, off + done, len, (char *) ggml_backend_buffer_get_base(R->buf) + (size_t) i*GGML_SCHED_RD_SLOT, GGML_SCHED_RD_SLOT);
+        const void * got = ggml_moe_read(input, src_offs + off + done, len, (char *) ggml_backend_buffer_get_base(R->buf) + (size_t) i*GGML_SCHED_RD_SLOT, GGML_SCHED_RD_SLOT);
         g_up_stat[4] += (uint64_t) (ggml_time_us() - t0);
         if (!got) { break; }
         ggml_backend_tensor_set_async(backend, input_cpy, got, off + done, len);
@@ -4050,7 +4070,7 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
         ggml_backend_synchronize(backend);   // the splits before may still read input_cpy
         while (done < n) {
             const size_t len = std::min(GGML_SCHED_RD_CHUNK, n - done);
-            const void * got = ggml_moe_read(input, off + done, len, tmp.data(), tmp.size());
+            const void * got = ggml_moe_read(input, src_offs + off + done, len, tmp.data(), tmp.size());
             if (!got) { break; }
             ggml_backend_tensor_set(input_cpy, got, off + done, len);   // synchronous: tmp is free again on return
             g_up_stat[2] += len; g_up_stat[3] += 1;
@@ -4058,7 +4078,7 @@ static void ggml_backend_sched_upload_weight_file(ggml_backend_sched_t sched, gg
         }
     }
     if (done < n) {
-        ggml_backend_tensor_set_async(backend, input_cpy, (const char *) input->data + off + done, off + done, n - done);
+        ggml_backend_tensor_set_async(backend, input_cpy, (const char *) input->data + src_offs + off + done, off + done, n - done);
         g_up_stat[1] += n - done;
     }
 }
@@ -4252,6 +4272,24 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
         }
     }
 
+    // fork: a whole weight in host memory is queued on the card's own stream too, on a scheduler without the expert cache's copy callback (the picture and sound
+    // encoders, their weights wait in RAM): stream order puts it behind everything that may still read that memory, and a weight's host bytes never change. The
+    // path below drains the card and copies on the host once per weight: 334 times a picture of Qwen4's encoder, 0.07 s against the 0.03 s of its 0.9 GB on the
+    // link (ten 2048x1536 pictures, 2026-12-27). GGML_SCHED_WEIGHT_ASYNC=0 restores it.
+    if (sched->callback_copy == NULL && ggml_backend_sched_is_host_weight(input) && split_backend->iface.set_tensor_async != NULL &&
+            sched->events[split_backend_id][sched->cur_copy] == NULL && !ggml_moe_read_serves(input) && !(input->view_src && ggml_moe_read_serves(input->view_src)) &&
+            ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
+        static const bool weight_async = !(getenv("GGML_SCHED_WEIGHT_ASYNC") && atoi(getenv("GGML_SCHED_WEIGHT_ASYNC")) == 0);
+        if (weight_async) {
+            ggml_backend_sched_link_add(ggml_backend_get_device(split_backend), NULL, ggml_nbytes(input));
+            int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));
+            ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
+            if (ggml_is_quantized(input_cpy->type)) { ggml_backend_tensor_zero_tail_fork(split_backend, input_cpy); }
+            ggml_backend_sched_up_end(split_backend, ue);
+            return;
+        }
+    }
+
     // fork: a tensor a CPU split computed goes to its card as an upload queued on that card's own stream, as a user input does above: stream order puts it behind
     // everything queued there before, which is all the drain below protects, and the host waits for nothing. Its source is the CPU's graph memory, which a later
     // CPU split may write again: that split waits for the upload first (h2d_pending, the split loop). With the drain the host stood still until the layer's cache
@@ -4334,15 +4372,13 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
 
     // fork: a dense weight streamed from its file (the loader left it in the no-access space; the expert cache registered its file place, ggml_backend_set_moe_read_fn_fork):
     // read from the file into the card's pinned ring and uploaded on the split's stream; nothing reads input->data (user 2026-12-05: dense beyond VRAM and RAM is seek-read)
-    // a whole-tensor view of a streamed weight (K3.1: ggml_reshape_3d(ssm_a)) reads its base's file bytes: the view itself is not registered, and its copy read the
-    // no-access space at the load probe (2026-12-06)
-    const struct ggml_tensor * wsrc = input;
-    if (input->view_src && input->view_offs == 0 && ggml_nbytes(input) == ggml_nbytes(input->view_src) && ggml_is_contiguous(input->view_src) &&
-            g_moe_read_fn && !ggml_moe_read_serves(input)) { wsrc = input->view_src; }
-    if (ggml_backend_sched_is_host_weight(input) && ggml_moe_read_serves(wsrc) && wsrc->ne[2] <= 1 &&
+    // a view of a streamed weight, whole (K3.1: ggml_reshape_3d(ssm_a)) or a part, reads its base's file bytes
+    size_t wsrc_offs;
+    const struct ggml_tensor * wsrc = ggml_moe_read_base(input, &wsrc_offs);
+    if (ggml_backend_sched_is_host_weight(input) && wsrc && wsrc->ne[2] <= 1 &&
             ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_GPU && ggml_is_contiguous(input) && ggml_is_contiguous(input_cpy)) {
         int64_t * ue = ggml_backend_sched_up_begin(split_backend, ggml_nbytes(input));
-        ggml_backend_sched_upload_weight_file(sched, split_backend, wsrc, input_cpy, 0, ggml_nbytes(input));
+        ggml_backend_sched_upload_weight_file(sched, split_backend, wsrc, input_cpy, 0, ggml_nbytes(input), wsrc_offs);
         if (ggml_is_quantized(input_cpy->type)) { ggml_backend_tensor_zero_tail_fork(split_backend, input_cpy); }
         ggml_backend_sched_up_end(split_backend, ue);
         return;
@@ -4418,6 +4454,22 @@ static struct sched_pf_ring * ggml_backend_sched_pf_ring_for(ggml_backend_sched_
 // ---- prefetch overlap helpers ----------------------------------------------------------------------------------------------------------------
 // The split whose first node is a MUL_MAT_ID over a host-resident weight and a batch large enough that nearly every expert is used (ids >= 2 x
 // experts): its full expert tensor is staged on a second stream while the previous split computes.
+// fork: --moe dense-prefetch (default on, 0: off): a matmul over a dense weight that waits in RAM is staged the same way (a layer that left the card for a long prompt, a layer of the
+// CPU whose prompt passes the card computes): the next matrix crosses the link while the card computes this one, instead of at the start of its own split.
+extern "C" GGML_API void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on);
+void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on) { sched->dense_pf = on; }   // models without experts only: the rings of the others hold experts
+// the id range of an expert matmul; none (0, 0) for a dense one: these op slots mean nothing there (ggml-op-slots-fork.h)
+static int64_t ggml_backend_sched_range_lo(const struct ggml_tensor * n) { return n->op == GGML_OP_MUL_MAT_ID ? ggml_fork_mmid_range_lo(n) : 0; }
+static int64_t ggml_backend_sched_range_hi(const struct ggml_tensor * n) { return n->op == GGML_OP_MUL_MAT_ID ? ggml_fork_mmid_range_hi(n) : 0; }
+// a node of the split looks into the copy through a view: the view took its address when the graph was placed, so the copy cannot point at a slot
+static bool ggml_backend_sched_copy_viewed(const struct ggml_backend_sched_split * s, const struct ggml_tensor * cpy) {
+    for (int i = 0; i < s->graph.n_nodes; i++) {
+        if (s->graph.nodes[i]->view_src == cpy) { return true; }
+        for (int k = 0; k < GGML_MAX_SRC; k++) { if (s->graph.nodes[i]->src[k] && s->graph.nodes[i]->src[k]->view_src == cpy) { return true; } }
+    }
+    return false;
+}
+
 static bool ggml_backend_sched_prefetch_target(ggml_backend_sched_t sched, struct ggml_backend_sched_split * s, ggml_tensor ** input, ggml_tensor ** input_cpy, int * why = nullptr) {
     // why (GGML_PF_STATS): 1 split has no inputs, 2 its first node is not a MUL_MAT_ID, 3 its weight is not one of its inputs, 4 the weight is not host-resident, 5 few ids
     int dummy; if (!why) { why = &dummy; }
@@ -4426,7 +4478,9 @@ static bool ggml_backend_sched_prefetch_target(ggml_backend_sched_t sched, struc
         return false;
     }
     ggml_tensor * node = s->head;
-    if (node->op != GGML_OP_MUL_MAT_ID) {
+    const bool dense = node->op == GGML_OP_MUL_MAT && sched->dense_pf &&
+        ggml_backend_dev_type(ggml_backend_get_device(sched->backends[s->backend_id])) == GGML_BACKEND_DEVICE_TYPE_GPU;
+    if (node->op != GGML_OP_MUL_MAT_ID && !dense) {
         *why = 2;
         return false;
     }
@@ -4435,7 +4489,7 @@ static bool ggml_backend_sched_prefetch_target(ggml_backend_sched_t sched, struc
     // Measured (nsys, GLM 8k, 25% on the x4 card): without the staging the x16's upload of the layer (1 GB, 38 ms) ran in front of its compute, 229 gaps over 5 ms
     // with no kernel on either card, 8.4 s in all, the pass 20.75 s against 17.4 s with it.
     static const bool pf_split = !(getenv("GGML_PF_SPLIT") && atoi(getenv("GGML_PF_SPLIT")) == 0);
-    if (!pf_split && ggml_fork_mmid_range_hi(node) > ggml_fork_mmid_range_lo(node)) {
+    if (!pf_split && ggml_backend_sched_range_hi(node) > ggml_backend_sched_range_lo(node)) {
         *why = 6;
         return false;
     }
@@ -4451,6 +4505,15 @@ static bool ggml_backend_sched_prefetch_target(ggml_backend_sched_t sched, struc
         if (!ggml_backend_sched_is_host_weight(cand)) {
             *why = 4;
             return false;
+        }
+        if (dense) {
+            if (!ggml_is_contiguous(cand) || cand->ne[2] != 1 || cand->ne[3] != 1 || ggml_backend_sched_copy_viewed(s, cand_cpy)) {
+                *why = 6;
+                return false;
+            }
+            *input = cand;
+            *input_cpy = cand_cpy;
+            return true;
         }
         const ggml_tensor * ids = node->src[2];
         // few ids: the pass needs a part of the experts, so the copy callback uploads just those once the router's ids are known. GGML_PF_FEW = ids per expert below which that holds.
@@ -4510,12 +4573,29 @@ static size_t ggml_backend_sched_prefetch_bytes(ggml_backend_sched_t sched, cons
     static const bool compact = !(getenv("GGML_PF_COMPACT") && atoi(getenv("GGML_PF_COMPACT")) == 0);
     const size_t full = ggml_backend_buft_get_alloc_size(ggml_backend_get_default_buffer_type(sched->backends[s->backend_id]), in);
     const struct ggml_tensor * node = s->head;
-    if (compact && ggml_fork_mmid_range_hi(node) > ggml_fork_mmid_range_lo(node) && in->ne[2] > 0) {
-        const int64_t lo = ggml_fork_mmid_range_lo(node), hi = std::min<int64_t>(ggml_fork_mmid_range_hi(node), in->ne[2]);
+    if (compact && ggml_backend_sched_range_hi(node) > ggml_backend_sched_range_lo(node) && in->ne[2] > 0) {
+        const int64_t lo = ggml_backend_sched_range_lo(node), hi = std::min<int64_t>(ggml_backend_sched_range_hi(node), in->ne[2]);
         const size_t tail = full > ggml_nbytes(in) ? full - ggml_nbytes(in) : 0;
         if (hi > lo) { return std::min(full, (size_t) (hi - lo)*in->nb[2] + std::max<size_t>(512, tail) + 512); }
     }
     return full;
+}
+
+// fork: dense weights staged ahead since the last read (their bytes and count), and the bytes and count of all that the current graph could stage on card `dev`
+static std::atomic<uint64_t> g_dense_pf_b { 0 }, g_dense_pf_n { 0 };
+extern "C" GGML_API void ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n);
+void ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n) { *bytes = g_dense_pf_b.exchange(0); *n = g_dense_pf_n.exchange(0); }
+extern "C" GGML_API size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
+size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev) {
+    size_t sum = 0;
+    if (!sched->dense_pf) { return 0; }
+    for (int i = 0; i < sched->n_splits; i++) {
+        struct ggml_backend_sched_split * s = &sched->splits[i];
+        ggml_tensor * in = NULL, * cpy = NULL;
+        if (s->graph.n_nodes == 0 || s->head->op != GGML_OP_MUL_MAT || ggml_backend_get_device(sched->backends[s->backend_id]) != dev) { continue; }
+        if (ggml_backend_sched_prefetch_target(sched, s, &in, &cpy)) { sum += ggml_nbytes(in); }
+    }
+    return sum;
 }
 
 // bytes of the largest staged expert tensor (as the device reads it: padded rows; a card's own id range in the multi-GPU prompt split)
@@ -5441,7 +5521,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         // launch, and nothing of this card overtakes a deferred upload)
         int pred_T = -1;
         int pred_look = 0;
-        if (pred_k > 0 && !pred.empty()) {
+        const bool dense = s->head->op == GGML_OP_MUL_MAT;
+        if (pred_k > 0 && !pred.empty() && !dense) {
             int T = -1;
             if (sscanf(input->name, "blk.%d.", &T) == 1 && T >= 0 && T < (int) pred.size() && pred[T].prod >= 0) {
                 if (!pred[T].queued) {
@@ -5461,7 +5542,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         ggml_backend_t s_backend = sched->backends[s->backend_id];
         // The ring of this split's card (created on first use): its own stream, events and slots, and the staging blocks the expert cache lent on THIS card.
         struct sched_pf_ring * R = ggml_backend_sched_pf_ring_for(sched, s_backend->device);
-        if (R == NULL || R->n_slots < 2) {
+        if (R == NULL || R->n_slots < 2 || (dense && R->region_buf == NULL)) {   // a dense weight's slots come from the pool only, never from a buffer beside it
             pfs_dev++;
             return;
         }
@@ -5485,7 +5566,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         if (pf_trace && sched->n_splits > 300) {
             const ggml_tensor * mmn = s->head;
             GGML_LOG_WARN("pf-trace: staged split %d card %s experts [%d,%d) issued at %lld us while launching split %d\n", target_id, ggml_backend_name(s_backend),
-                    (int) ggml_fork_mmid_range_lo(mmn), (int) ggml_fork_mmid_range_hi(mmn), (long long) (ggml_time_us() - pft_t0), pft_cur);
+                    (int) ggml_backend_sched_range_lo(mmn), (int) ggml_backend_sched_range_hi(mmn), (long long) (ggml_time_us() - pft_t0), pft_cur);
         }
         const int slot = R->cur;
         R->cur = (R->cur + 1) % R->n_slots;
@@ -5518,7 +5599,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         // not the whole tensor. The padding after the range is the MMQ rule of sched_copy_experts: the next expert's first bytes must not hold NaNs.
         const ggml_tensor * mm_node = s->head;
         p.lo = 0; p.hi = input->ne[2];
-        if (ggml_fork_mmid_range_hi(mm_node) > ggml_fork_mmid_range_lo(mm_node)) { p.lo = ggml_fork_mmid_range_lo(mm_node); p.hi = std::min<int64_t>(ggml_fork_mmid_range_hi(mm_node), input->ne[2]); }
+        if (ggml_backend_sched_range_hi(mm_node) > ggml_backend_sched_range_lo(mm_node)) { p.lo = ggml_backend_sched_range_lo(mm_node); p.hi = std::min<int64_t>(ggml_backend_sched_range_hi(mm_node), input->ne[2]); }
         // A slot that holds only the range (see ggml_backend_sched_prefetch_bytes) starts with expert `lo`: the tensor's data pointer is moved back by lo experts,
         // so expert id still sits at data + id x expert size. The matmul reads only ids in [lo, hi) (the others are -1), so it never leaves the slot.
         if (p.lo > 0 && need < ggml_backend_buft_get_alloc_size(ggml_backend_get_default_buffer_type(s_backend), input)) {
@@ -5538,7 +5619,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             ggml_backend_buffer_t where_buf = NULL;
             int n_res = 0;
             where.assign((size_t) (p.hi - p.lo), NULL);
-            if (g_moe_where_fn) {
+            if (g_moe_where_fn && !dense) {
                 n_res = g_moe_where_fn(input, (int32_t) p.lo, (int32_t) p.hi, s_backend->device, where.data(), &where_buf, g_moe_where_ud);
             }
             // the prompt mix: another card computes these experts from its own blocks, no id of this card's matmul reads them (1 = neither copied nor uploaded)
@@ -5576,6 +5657,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             if ((n_res <= 0 || where_buf == NULL) && wanted.empty()) {
                 ggml_backend_sched_upload_weight(sched, R->backend, input, input_cpy, off, (size_t) (p.hi - p.lo)*esz + pad);
                 pfs_up_b += (double) (p.hi - p.lo)*esz;
+                if (dense) { g_dense_pf_b.fetch_add((uint64_t) (p.hi - p.lo)*esz, std::memory_order_relaxed); g_dense_pf_n.fetch_add(1, std::memory_order_relaxed); }
                 ggml_backend_sched_upload_add(s_backend->device, (uint64_t) (p.hi - p.lo)*esz);
             } else {
                 typedef bool (*copy_slices_t)(ggml_backend_t, const void * const *, void * const *, size_t, size_t);

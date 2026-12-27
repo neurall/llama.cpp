@@ -576,6 +576,10 @@ struct ggml_gallocr_buf_pool {
     uint64_t gen; // incremented when an allocator reallocates a buffer, or resets a buffer whose reset frees tensor state
 };
 
+// fork: a copy of a buffer object; behind it the address of a pool's part (ggml_backend_buffer_part_fork), which a plain copy lost
+struct ext_twin { struct ggml_backend_buffer b; void * part_base; };
+void ggml_backend_buffer_twin_fork(struct ggml_backend_buffer * dst, const struct ggml_backend_buffer * src);   // ggml-backend.cpp
+
 struct ggml_gallocr {
     ggml_backend_buffer_type_t * bufts; // [n_buffers]
     struct ggml_gallocr_buf_pool * pool;
@@ -594,7 +598,7 @@ struct ggml_gallocr {
     ggml_backend_buffer_t * ext_buf;    // [n_buffers]
     size_t * ext_off;                   // [n_buffers]
     size_t * ext_cap;                   // [n_buffers]
-    struct ggml_backend_buffer * ext_twin;   // [n_buffers] the external buffer as compute memory (ggml_gallocr_set_external_buffer)
+    struct ext_twin * ext_twin;   // [n_buffers] the external buffer as compute memory (ggml_gallocr_set_external_buffer)
 
     struct leaf_alloc * leaf_allocs; // [n_leafs]
     int n_leafs;
@@ -749,7 +753,7 @@ ggml_gallocr_t ggml_gallocr_new_n(ggml_backend_buffer_type_t * bufts, int n_bufs
     galloc->ext_buf = calloc(n_bufs, sizeof(ggml_backend_buffer_t));
     galloc->ext_off = calloc(n_bufs, sizeof(size_t));
     galloc->ext_cap = calloc(n_bufs, sizeof(size_t));
-    galloc->ext_twin = calloc(n_bufs, sizeof(struct ggml_backend_buffer));
+    galloc->ext_twin = calloc(n_bufs, sizeof(struct ext_twin));
     GGML_ASSERT(galloc->ext_buf != NULL && galloc->ext_off != NULL && galloc->ext_cap != NULL && galloc->ext_twin != NULL);
 
     for (int i = 0; i < n_bufs; i++) {
@@ -822,13 +826,13 @@ void ggml_gallocr_set_external_buffer(ggml_gallocr_t galloc, int buffer_id, ggml
     // graph tensor when the graph was placed, before the expert cache lent the blocks: keep-hot then carried those zeros into the experts it moved out (qni4's
     // streamed down tensors, ne0 640: 216 and 408 bytes; DeepSeek; verify -r 2, 2026-11-10). As compute memory the matmuls clear it when they run (mmq.cu, mmvq.cu).
     if (buffer != NULL) {
-        galloc->ext_twin[buffer_id] = *buffer;
-        galloc->ext_twin[buffer_id].usage = GGML_BACKEND_BUFFER_USAGE_COMPUTE;
+        ggml_backend_buffer_twin_fork(&galloc->ext_twin[buffer_id].b, buffer);
+        galloc->ext_twin[buffer_id].b.usage = GGML_BACKEND_BUFFER_USAGE_COMPUTE;
     }
     // GGML_GALLOC_TWIN=0 places through the pool buffer itself, as before: only to test that the pool guard (--moe guard) finds that bug
     static int twin = -1;
     if (twin < 0) { const char * e = getenv("GGML_GALLOC_TWIN"); twin = !(e != NULL && atoi(e) == 0); }
-    galloc->ext_buf[buffer_id] = buffer ? (twin ? &galloc->ext_twin[buffer_id] : buffer) : NULL;
+    galloc->ext_buf[buffer_id] = buffer ? (twin ? &galloc->ext_twin[buffer_id].b : buffer) : NULL;
     galloc->ext_off[buffer_id] = offset;
     // fork: never past the buffer's end: a lend whose capacity reached beyond the pool placed a layer-major FFN half outside it (ggml_backend_tensor_alloc assert,
     // W10 4060, Qwen3.8 --moe lm-hold=0, 2026-12-02); clamped, a graph that does not fit is refused at reserve

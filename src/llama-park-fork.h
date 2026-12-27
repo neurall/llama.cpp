@@ -14,3 +14,12 @@ static inline bool tgt_park_runs(bool started, bool spec_on, int32_t n_tokens, i
     if (started) { return true; }
     return n_outputs > 1 && n_tokens > 1 && n_tokens <= bell_max_tok;   // a verify call: the drafts' rows checked, a size the bell runs
 }
+
+// The slot of a call: its size (0: larger than the bell runs, a prompt's pass), whether it has output rows, and whether its graph leaves a recurrent model's
+// undo rows out. The last one apart: beside copy steps a single token comes in both kinds, and one slot for both built its graph again at every change
+// (Qwen4 130 -> 112 o/s, Qwen3.6 156 -> 140, 2026-12-27). A slot is made at the first call of its kind, so a kind that never comes costs nothing.
+static const int TGT_PARK_PLAIN = 1 << 20;
+static inline int tgt_park_key(int n_tokens, int bell_max_tok, int has_output, bool rs_plain) {
+    const int n = n_tokens <= bell_max_tok ? n_tokens : 0;
+    return n*2 + has_output + (rs_plain && n > 0 ? TGT_PARK_PLAIN : 0);
+}

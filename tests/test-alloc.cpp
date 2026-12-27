@@ -1,3 +1,4 @@
+#include "ggml-fork-api.h"   // GGML_FORK_API
 #include "ggml-alloc.h"
 #include "ggml-alloc-fork.h"   // fork API
 #include "../ggml/src/ggml-backend-impl.h"
@@ -449,6 +450,31 @@ static void test_external_buffer_one_chunk() {
     check_all_allocated(graph);
     check_max_size(ctx);   // the allocator's own chunks keep the type's 16 bytes
     ggml_backend_buffer_free(ext);
+}
+
+// the lent region of a pool made before the load is a part of its buffer: the graph's tensors get the part's address (the first picture step died without one, 2026-12-27)
+GGML_FORK_API ggml_backend_buffer_t ggml_backend_buffer_part_fork(ggml_backend_buffer_t parent, size_t off, size_t size);
+static void test_external_buffer_part() {
+    dummy_backend backend      = dummy_backend_init(256);
+    auto [ctx, graph, ctx_ptr] = make_context();
+    ggml_tensor * a = make_input_with_size(ctx, 16);
+    ggml_tensor * b = ggml_add(ctx, a, a);
+    assign_names(ctx);
+    ggml_set_output(b);
+    ggml_build_forward_expand(graph, b);
+
+    ggml_backend_buffer_t pool = ggml_backend_buft_alloc_buffer(&backend.buffer_type, 256);
+    ggml_backend_buffer_t part = ggml_backend_buffer_part_fork(pool, 128, 64);
+    GGML_ASSERT(part != nullptr);
+    ggml_gallocr_ptr galloc = ggml_gallocr_ptr(ggml_gallocr_new(&backend.buffer_type));
+    ggml_gallocr_set_external_buffer(galloc.get(), 0, part, 0, 64);
+    GGML_ASSERT(ggml_gallocr_alloc_graph(galloc.get(), graph));
+    for (ggml_tensor * t : { a, b }) {
+        GGML_ASSERT((uint8_t *) t->data >= alloc_base + 128 && (uint8_t *) t->data + ggml_nbytes(t) <= alloc_base + 192);
+    }
+    galloc.reset();
+    ggml_backend_buffer_free(part);
+    ggml_backend_buffer_free(pool);
 }
 
 // Fill up leftover unallocated space of a chunk after allocating a large tensor that
@@ -1498,6 +1524,7 @@ int main() {
     run("test_tensor_larger_than_max_size", test_tensor_larger_than_max_size);
     run("test_not_enough_chunks", test_not_enough_chunks);
     run("test_external_buffer_one_chunk", test_external_buffer_one_chunk);
+    run("test_external_buffer_part", test_external_buffer_part);
     run("test_fill_leftover_space", test_fill_leftover_space);
     run("test_view_inplace", test_view_inplace);
     run("test_glu_inplace", test_glu_inplace);

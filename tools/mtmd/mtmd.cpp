@@ -9,6 +9,7 @@
 
 #include "llama.h"
 #include "llama-cpp.h"
+#include "llama-fork.h"
 #include "../src/llama-ext.h"
 
 // fix problem with std::min and std::max
@@ -959,7 +960,14 @@ struct mtmd_context {
         ggml_backend_buffer_type_t buft = device
             ? ggml_backend_dev_buffer_type(device)
             : ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+        // fork: with an expert pool on the card the weights wait in pinned RAM, the scheduler copies each to the card when its operation runs (an encode reads each once)
+        // --moe mmproj-vram=1: the weights stay on the card, to measure what the copies cost (the server keeps their room free)
+        const char * in_vram = llama_moe_get_opt("mmproj-vram");
+        if (!no_alloc && device && !(in_vram && atoi(in_vram) != 0) && mtmd_pool_on(device) && ggml_backend_dev_host_buffer_type(device)) {
+            buft = ggml_backend_dev_host_buffer_type(device);
+        }
         models = mtmd_model_load(mmproj_fname, model_params, buft);
+        if (!no_alloc) { LOG_WRN("%s: vision and sound weights in %s\n", __func__, ggml_backend_buft_name(buft)); }
 
         // soprano and pocket-tts without voice cloning have no encoder
         if (!models.v && !models.a && !models.gen_a) {

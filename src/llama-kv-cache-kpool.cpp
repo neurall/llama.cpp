@@ -6,6 +6,7 @@
 #include "llama-batch.h"
 #include "llama-io.h"
 #include "llama-model.h"
+#include "llama-kvpad-fork.h"   // llama_kpool_graph_fork
 
 #include <algorithm>
 #include <cassert>
@@ -710,7 +711,10 @@ const llama_kv_cache_kpool_context::kpool_state & llama_kv_cache_kpool_context::
 }
 
 uint32_t llama_kv_cache_kpool_context::get_n_kpool() const {
-    return kpool_pad(kpool_cur().n_pool_ub);
+    // fork: --moe kpool-wide=0: the pools in use alone. A reserve counts its own (kpool_build_sizes): its view may be the whole context
+    static const bool wide = [] { const char * o = llama_moe_get_opt("kpool-wide"); return !o || atoi(o) != 0; }();
+    const auto & st = kpool_cur();
+    return wide && !st.reserve ? llama_kpool_graph_fork(st.n_pool_ub, get_idx()->get_n_kv(), mem->get_kpool()) : kpool_pad(st.n_pool_ub);
 }
 
 uint32_t llama_graph_reserve_tokens_fork();   // llama-context.cpp (no header edit)
@@ -749,7 +753,7 @@ void llama_kv_cache_kpool_context::set_input_kpool(ggml_tensor * pool_cells, ggm
     const uint32_t n_tail_slots = (uint32_t) tail_idxs->ne[0];
     const bool tail_full = n_tail_slots == kpool;
 
-    GGML_ASSERT(n_pool == kpool_pad(st.n_pool_ub));
+    GGML_ASSERT(n_pool == get_n_kpool());
     GGML_ASSERT(st.is_new.size() == st.n_pool_real);
     GGML_ASSERT(pool_mask->ne[0] == (int64_t) n_pool && pool_mask->ne[1] == (int64_t) n_tokens);
     GGML_ASSERT((n_tail_slots == kpool - 1 || tail_full) && tail_idxs->ne[1] == (int64_t) n_tokens);

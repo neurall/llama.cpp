@@ -118,7 +118,7 @@ static bool ewc_build(const ggml_cgraph * cgraph, int i, ewc_prog & P, int * ix,
             for (int jj = kk + 1; jj < m; ++jj) {
                 for (int s = 0; s < GGML_MAX_SRC; ++s) { uses += cgraph->nodes[ix[jj]]->src[s] == t; }
             }
-            ok = uses == ggml_node_get_use_count(cgraph, ix[kk]);
+            ok = uses > 0 && uses == ggml_node_get_use_count(cgraph, ix[kk]);   // no reader at all: a result of the graph, it must be written
         }
         if (!ok) { continue; }
         P = ewc_prog{};

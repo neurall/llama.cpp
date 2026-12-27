@@ -30,6 +30,11 @@ int main() {
     std::vector<int> both = { 5, 11 }, alone = { 5 };
     assert( common_spec_drop_drafts_fork(both,  1, 7, 0) && both  == std::vector<int>{ 11 });
     assert(!common_spec_drop_drafts_fork(alone, 1, 7, 0) && alone == std::vector<int>{ 0 });
+    // Qwen3.6 35B on a 6 GB card (2026-12-27): the 0.95 GiB DSpark is refused, the 0.35 GiB MTP head beside it has room; nothing fits: no draft
+    assert(common_spec_draft_room_fork(0.95 * G, 0.5 * G, 3.7 * G, 6.0 * G, 0.03 * G, 0.35) == SPEC_DRAFT_DROP);
+    assert(common_spec_draft_next_fork({ 0.95 * G, 0.35 * G }, { 0.5 * G, 0.0 }, 3.7 * G, 6.0 * G, 0.03 * G, 0.35) == 1);
+    assert(common_spec_draft_next_fork({ 0.95 * G }, { 0.5 * G }, 3.7 * G, 6.0 * G, 0.03 * G, 0.35) == -1);
+    assert(common_spec_draft_next_fork({}, {}, 3.7 * G, 6.0 * G, 0.03 * G, 0.35) == -1);
     printf("test-spec-mtp-fork: ok\n");
     return 0;
 }

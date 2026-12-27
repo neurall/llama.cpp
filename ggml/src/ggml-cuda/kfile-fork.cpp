@@ -17,9 +17,11 @@
 // module, and calls the HIP runtime's own through its library (the one that holds hipGetDeviceCount). The files are kernels/amd/<gfx>/<source>.hsaco, code
 // objects of one target each (W10's ROCm 7.13 runtime runs a PC1-built gfx1103 code object, 2026-12-16), joined into a clang offload bundle for the cards present.
 
+#include "kfile-archive-fork.h"
 #include "kfile-neutral-fork.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -30,7 +32,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "../ggml-module-dir-fork.h"
+#include "../ggml-module-dir-fork.h"   // windows.h
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #ifdef GGML_USE_HIP
 #include <hip/hip_runtime_api.h>
@@ -171,6 +176,8 @@ struct kfiles {
     bool                                                      on = false;
     std::filesystem::path                                     nv;
     std::vector<std::string>                                  archs;      // the architecture folders present (sm86, sm120a, ...)
+    std::unordered_map<std::string, ggml_kf_block>            packed;     // the folders in kernels.zst: a release's form, unpacked at a card's first start
+    std::unordered_map<std::string, std::filesystem::path>    at;         // a folder that is not in nv: this user's own cache (nv could not be written)
     struct entry {
         std::vector<std::string>                     srcs, names;       // the sources defining it and the name in each source's file of the index's first folder
         bool                                         ambiguous = false; // two names of one form in one source: two kernels, not one
@@ -206,6 +213,9 @@ struct kfiles {
             if (e.is_directory()) {
                 archs.push_back(e.path().filename().string());
             }
+        }
+        for (const auto & [f, block] : ggml_kf_archive_folders(archive())) {
+            if (f.rfind(KF_KIND "/", 0) == 0) { packed[f.substr(strlen(KF_KIND "/"))] = block; }
         }
         std::ifstream idx(nv / "kernels.idx");   // "rev <commit>": the device code the files are of; then "<source> <symbol name>" per kernel and device variable,
                                                  // and "<folder>/<source> <symbol name>" where a folder's file names it otherwise
@@ -248,11 +258,75 @@ struct kfiles {
                     nv.string().c_str(), rev.empty() ? "unknown" : rev.c_str(), *GGML_KF_REV ? GGML_KF_REV : "unknown");
             return;
         }
-        on = !archs.empty() && !names.empty();
+        on = (!archs.empty() || !packed.empty()) && !names.empty();
         if (!on) {
             fprintf(stderr, KF_LOG ": kernel folder %s unused (%zu architecture folders, %zu names in kernels.idx): the embedded images\n",
                     nv.string().c_str(), archs.size(), names.size());
         }
+    }
+
+    std::filesystem::path archive() const { return nv.parent_path() / "kernels.zst"; }
+
+    std::filesystem::path dir(const std::string & folder) const {
+        const auto it = at.find(folder);
+        return it == at.end() ? nv / folder : it->second;
+    }
+
+    // the folder out of its archive, beside it, or in the user's cache where that place cannot be written; "" or what went wrong
+    std::string unpack(const std::string & folder) {
+        const char * c = getenv("LLAMA_CACHE");   // common/common.cpp's fs_get_cache_directory
+#ifdef _WIN32
+        const char * h = getenv("LOCALAPPDATA");
+        const std::filesystem::path home = c ? c : h ? std::filesystem::path(h) / "llama.cpp" : std::filesystem::path();
+        const unsigned long         pid  = GetCurrentProcessId();
+#else
+        const char * x = getenv("XDG_CACHE_HOME");
+        const char * h = getenv("HOME");
+        const std::filesystem::path home = c ? c : x ? std::filesystem::path(x) / "llama.cpp" : h ? std::filesystem::path(h) / ".cache" / "llama.cpp" : std::filesystem::path();
+        const unsigned long         pid  = (unsigned long) getpid();
+#endif
+        std::string err;
+        for (const std::filesystem::path & base : { nv, home.empty() ? home : home / ("kernels-" GGML_KF_REV) / KF_KIND }) {
+            if (base.empty()) { break; }
+            const std::filesystem::path to = base / folder, part = base / (".part-" + folder + "-" + std::to_string(pid));
+            std::error_code ec;
+            if (ggml_kf_folder_rev(to.string()) != GGML_KF_REV) {
+                fprintf(stderr, KF_LOG ": first start on this card: unpacking its kernels into %s\n", to.string().c_str());
+                const auto t0 = std::chrono::steady_clock::now();
+                if (!(err = ggml_kf_archive_unpack(archive(), packed[folder], KF_KIND "/" + folder, part)).empty()) {
+                    fprintf(stderr, KF_LOG ": %s\n", err.c_str());
+                    continue;
+                }
+                std::filesystem::remove_all(to, ec);   // another release's
+                std::filesystem::rename(part, to, ec);
+                std::filesystem::remove_all(part, ec);
+                if (const std::string rev = ggml_kf_folder_rev(to.string()); rev != GGML_KF_REV) {   // not renamed (a second start that was first has put its own there: rev is right)
+                    err = to.string() + (rev.empty() ? " could not be put in place" : " is of another release");
+                    fprintf(stderr, KF_LOG ": %s\n", err.c_str());
+                    continue;
+                }
+                fprintf(stderr, KF_LOG ": %s ready in %.1f s\n", to.string().c_str(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            }
+            if (base != nv) { at[folder] = to; }
+            return "";
+        }
+        return err;
+    }
+
+    // the folder a card takes (pick: the best one of a list), out of its archive when it is not unpacked yet
+    template <typename PICK>
+    std::string folder_for(PICK && pick) {
+        std::vector<std::string> all = archs;
+        for (const auto & p : packed) { all.push_back(p.first); }
+        const std::string f = pick(all);
+        if (f.empty() || std::find(archs.begin(), archs.end(), f) != archs.end()) {
+            return f;
+        }
+        if (!unpack(f).empty()) {
+            return pick(archs);
+        }
+        archs.push_back(f);
+        return f;
     }
 
     static std::string neutral(const std::string & n) { return ggml_kf_neutral(n); }   // kfile-neutral-fork.h
@@ -287,7 +361,7 @@ struct kfiles {
     std::vector<char> image(const std::string & src, std::string & why) const {
         std::vector<std::pair<std::string, std::vector<char>>> objs;
         for (const std::string & a : archs) {
-            const std::filesystem::path p = nv / a / (src + KF_EXT);
+            const std::filesystem::path p = dir(a) / (src + KF_EXT);
             std::ifstream f(p, std::ios::binary);
             if (!f) {
                 why = p.string() + " missing";
@@ -308,7 +382,7 @@ struct kfiles {
     std::vector<char> image(const std::string & src, std::string & why) const {
         std::vector<char> payload;
         for (const std::string & a : archs) {
-            const std::filesystem::path p = nv / a / (src + ".fatbin");
+            const std::filesystem::path p = dir(a) / (src + ".fatbin");
             std::ifstream f(p, std::ios::binary);
             if (!f) {
                 why = p.string() + " missing";
@@ -351,23 +425,6 @@ kfiles & files() {
     return k;
 }
 
-// the architecture folder whose cubins run on a card of compute capability major.minor: an arch-specific folder (sm120a) only on its exact
-// capability, a plain one (sm86) on any card of its major with an equal or higher minor (SASS runs forward within a major); the closest wins, "" for none
-[[maybe_unused]] std::string pick_arch_folder(const std::vector<std::string> & folders, int major, int minor) {
-    std::string best;
-    int         best_minor = -1;
-    for (const std::string & f : folders) {
-        if (f.size() < 4 || f.compare(0, 2, "sm") != 0) continue;
-        const bool   specific = !isdigit((unsigned char) f.back());
-        const std::string d   = f.substr(2, f.size() - 2 - (specific ? 1 : 0));
-        if (d.size() < 2 || d.find_first_not_of("0123456789") != std::string::npos) continue;
-        const int fmaj = atoi(d.substr(0, d.size() - 1).c_str()), fmin = d.back() - '0';
-        if (fmaj != major || fmin > minor || (specific && fmin != minor)) continue;
-        if (fmin > best_minor || (fmin == best_minor && specific)) { best = f; best_minor = fmin; }
-    }
-    return best;
-}
-
 // the target folder of an AMD card: its gcnArchName up to the first feature (gfx90a:sramecc+:xnack- -> gfx90a), "" when absent
 [[maybe_unused]] std::string pick_gfx_folder(const std::vector<std::string> & folders, const char * gcn_arch) {
     const std::string g = std::string(gcn_arch).substr(0, std::string(gcn_arch).find(':'));
@@ -396,6 +453,12 @@ std::unordered_map<void **, size_t> & image_of() {   // a runtime handle -> its 
 // the architecture (860, 1200) of the kernel folder each card capability is served from, filled by ggml_kf_flush_fork when the files serve every card
 std::vector<std::pair<int, int>> & file_archs() {
     static std::vector<std::pair<int, int>> v;
+    return v;
+}
+
+// per card: the kernel files serve it (ggml_kf_flush_fork); empty: no kernel files in use, the module's own code serves every card
+std::vector<char> & served() {
+    static std::vector<char> v;
     return v;
 }
 
@@ -457,6 +520,15 @@ void ggml_kf_register_fatbin_end(void ** h) {
 }
 #endif
 
+#ifndef GGML_USE_HIP
+// tests: every card counts as one of this compute capability (GGML_KF_SIM_CC=61: a GTX 10xx), with the sm61 folder's kernels, there as PTX the driver compiles for the real card.
+// An older generation's machine code runs on no newer card
+int ggml_kf_sim_cc_fork() {
+    static const char * e = getenv("GGML_KF_SIM_CC");
+    return e ? atoi(e) : 0;
+}
+#endif
+
 // the cards' architectures pick the kernel folders (only those files are read), then every held .cu file is registered. Called by ggml_cuda_init before
 // any other CUDA use; a module loaded but never initialized registers nothing
 void ggml_kf_flush_fork() {
@@ -469,13 +541,32 @@ void ggml_kf_flush_fork() {
     int      n = 0;
     std::vector<std::string> use;
     std::string              said;
+    const char * mode = getenv("GGML_CUDA_KERNEL_FILES");
+    // a folder of another release: same kernel names, other parameters (wrong results, not an error). A new release unzipped over an old one leaves the old one's folder
+    if (!(mode && strcmp(mode, "any") == 0)) {
+        for (size_t i = 0; i < k.archs.size();) {
+            const std::string rev = ggml_kf_folder_rev((k.nv / k.archs[i]).string());
+            if (rev == GGML_KF_REV) { ++i; continue; }
+            if (!k.packed.count(k.archs[i])) {
+                fprintf(stderr, KF_LOG ": %s is of another release (device code %s, this build is %s): not used\n", (k.nv / k.archs[i]).string().c_str(),
+                        rev.empty() ? "unknown" : rev.c_str(), GGML_KF_REV);
+            }
+            k.archs.erase(k.archs.begin() + i);
+        }
+    }
+    const char * out_env = getenv("GGML_KF_LEAVE_OUT");   // tests: this card counts as one without kernels
+    const int    out     = out_env ? atoi(out_env) : -1;
 #ifdef GGML_USE_HIP
     bool all = hipGetDeviceCount(&n) == hipSuccess && n > 0;   // every card has a folder: the files replace the embedded images, which then no card has
     if (all) {
         for (int d = 0; d < n; d++) {
             hipDeviceProp_t prop{};
             (void) hipGetDeviceProperties(&prop, d);
-            const std::string f = pick_gfx_folder(k.archs, prop.gcnArchName);
+            const std::string f = d == out ? "" : k.folder_for([&](const std::vector<std::string> & v) { return pick_gfx_folder(v, prop.gcnArchName); });
+            served().push_back(!f.empty());
+            if (f.empty()) {
+                fprintf(stderr, KF_LOG ": ROCm%d (%s, %s) has no kernels in %s: this release has none for it\n", d, prop.name, prop.gcnArchName, k.nv.string().c_str());
+            }
             said += (said.empty() ? "" : ", ") + std::string("ROCm") + std::to_string(d) + " " + prop.gcnArchName + ": " + (f.empty() ? "none" : f);
             if (!f.empty() && std::find(use.begin(), use.end(), f) == use.end()) use.push_back(f);
             all &= !f.empty();
@@ -488,7 +579,14 @@ void ggml_kf_flush_fork() {
             int maj = 0, min = 0;
             cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, d);
             cudaDeviceGetAttribute(&min, cudaDevAttrComputeCapabilityMinor, d);
-            const std::string f = pick_arch_folder(k.archs, maj, min);
+            if (const int s = ggml_kf_sim_cc_fork()) { maj = s / 10; min = s % 10; }
+            const std::string f = d == out ? "" : k.folder_for([&](const std::vector<std::string> & v) { return pick_arch_folder(v, maj, min); });
+            served().push_back(!f.empty());
+            if (f.empty()) {
+                cudaDeviceProp prop{};
+                (void) cudaGetDeviceProperties(&prop, d);
+                fprintf(stderr, KF_LOG ": CUDA%d (%s, compute capability %d.%d) has no kernels in %s: this release has none for it\n", d, prop.name, maj, min, k.nv.string().c_str());
+            }
             said += (said.empty() ? "" : ", ") + std::string("CUDA") + std::to_string(d) + " " + std::to_string(maj) + "." + std::to_string(min) + ": " + (f.empty() ? "none" : f);
             if (!f.empty() && std::find(use.begin(), use.end(), f) == use.end()) use.push_back(f);
             if (!f.empty()) file_archs().push_back({ 100 * maj + 10 * min, atoi(f.c_str() + 2) * 10 });   // "sm120a" -> 1200
@@ -497,6 +595,15 @@ void ggml_kf_flush_fork() {
     }
 #endif
     k.archs = use;
+#if defined(GGML_USE_HIP) || defined(GGML_KF_SHARED) || defined(GGML_KF_HOST_ONLY)   // the module's own code is a slow fallback or nothing
+    if (!all && n > 0 && !(mode && strcmp(mode, "debug") == 0)) {   // the cards without kernels stay unused (ggml_cuda_init): one such card put every card of the PC on the
+        fprintf(stderr, KF_LOG ": kernels from %s (%s; %zu names indexed); a card with none is not used\n", k.nv.string().c_str(), said.c_str(), k.names.size());   // fallback
+        for (tu * t : pending()) { finish(t); }
+        pending().clear();
+        return;
+    }
+#endif
+    served().clear();
     if (!all) {
         file_archs().clear();
         k.archs.clear();   // finish(): the embedded image for every .cu file
@@ -523,6 +630,11 @@ const void * ggml_kf_image_fork(size_t i, size_t * n_names, const char * const *
     *n_names = images()[i].names.size();
     *names   = images()[i].names.data();
     return images()[i].image;
+}
+
+// the card (the runtime's number) has kernels: ggml_cuda_init lists no other
+int ggml_kf_served_fork(int card) {
+    return served().empty() || (card < (int) served().size() && served()[card]);
 }
 
 int ggml_kf_file_arch_fork(int cc) {

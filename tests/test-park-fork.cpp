@@ -23,6 +23,12 @@ int main() {
     CHECK(tgt_park_runs(true, true, 1963, 1, bell));
     // a request that does not draft after one that did: no park, whatever the call
     for (int n : { 1, 2, 4, 1963 }) { CHECK(!tgt_park_runs(true, false, n, n, bell)); CHECK(!tgt_park_runs(true, false, n, 1, bell)); }
+    // one slot per kind of call: a single token with and without undo rows never shares one (each change built the graph again), and no two calls meet by accident
+    CHECK(tgt_park_key(1, bell, 1, true) != tgt_park_key(1, bell, 1, false));
+    CHECK(tgt_park_key(1, bell, 1, true) == tgt_park_key(1, bell, 1, true));
+    CHECK(tgt_park_key(1963, bell, 0, true) == 0 && tgt_park_key(1963, bell, 0, false) == 0);   // a prompt's passes stay on the context's own scheduler
+    CHECK(tgt_park_key(2, bell, 1, true) % TGT_PARK_PLAIN == tgt_park_key(2, bell, 1, false));   // the log line's size
+    for (int a = 1; a <= bell; a++) { for (int b = 1; b <= bell; b++) { CHECK(tgt_park_key(a, bell, 1, true) != tgt_park_key(b, bell, 1, false)); } }
     if (g_fail == 0) { printf("test-park-fork: all passed\n"); }
     return g_fail == 0 ? 0 : 1;
 }

@@ -11,6 +11,8 @@
 //                                     than the equal ones when the passes before it can take the pad)
 //
 // build: cmake --build <dir> --target test-pass-fork;  run: ctest -R test-pass-fork   or   test-pass-fork [iterations] [seed]
+#undef NDEBUG
+#include <cassert>
 #include "../src/llama-passplan-fork.h"
 #include "../src/llama-kvpad-fork.h"
 #include "../src/llama-poolalloc-fork.h"
@@ -198,6 +200,20 @@ static void test_prefetch() {
     }
     report("2 or none; at most configured / planned; inside the lendable bytes; no room wasted", bad == 0, first);
     report("room for exactly 1 slot gives none, for 2 gives 2", ppx_stage_slots(100, 150, 0, 8, -1) == 0 && ppx_stage_slots(100, 200, 0, 8, -1) == 2);
+}
+
+static void test_dense_prefetch() {
+    // the start's default (staging=0) turns the experts' places off, never the dense ones
+    assert(ppx_ring_slots(0, true) == 3 && ppx_ring_slots(0, false) == 0 && ppx_ring_slots(4, true) == 4);
+    printf("Testing the ring of dense weights:\n");
+    const size_t M = 1 << 20;
+    report("a long pass with 40 layers in RAM gets the ring", ppx_dense_slots(72*M, 4096*M, 1024*M, 10400.0*M, 25e9, 4e13, 4096) == 3);
+    report("nothing to send, no ring",                        ppx_dense_slots(0, 4096*M, 0, 0, 25e9, 4e13, 4096) == 0);
+    report("less to send than the ring holds, no ring",       ppx_dense_slots(72*M, 4096*M, 0, 200.0*M, 25e9, 4e13, 4096) == 0);
+    report("no room for 3 slots, no ring",                    ppx_dense_slots(72*M, 1024*M, 900*M, 10400.0*M, 25e9, 4e13, 4096) == 0);
+    report("the graph alone fills the pool, no ring",         ppx_dense_slots(72*M, 1024*M, 1100*M, 10400.0*M, 25e9, 4e13, 4096) == 0);
+    report("a tiny pass hides less than the ring costs",      ppx_dense_slots(72*M, 4096*M, 0, 300.0*M, 5e9, 4e13, 64) == 0);
+    report("unknown rates: the ring when it is the smaller",  ppx_dense_slots(72*M, 4096*M, 0, 300.0*M, 0, 0, 64) == 3);
 }
 
 // ---- prompt passes ------------------------------------------------------------------------------------------------------------------------------
@@ -1204,6 +1220,7 @@ int main(int argc, char ** argv) {
     test_hot_cache();
     test_hot_order();
     test_prefetch();
+    test_dense_prefetch();
     test_passes();
     test_dense_split();
     test_stream_chunks();

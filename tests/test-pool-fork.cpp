@@ -2091,6 +2091,8 @@ static void test_regress_draft_area() {
     // the draft's weights in the area: the half is of what they leave
     report("weights over half of the lend are taken when they are named fixed", poolx_draft_area(q, lend2 / 2 + 2 * B, lend2, lend2 / 2 + B) >= lend2 / 2 + 2 * B);
     report("graphs over half of what the weights leave are refused", poolx_draft_area(q, lend2 - B, lend2, lend2 / 2) == 0);
+    report("a picture's encode shares the pool with no graph: over half of the lend is given", poolx_draft_area(q, lend2 / 2 + B, lend2, 0, true) >= lend2 / 2 + B);
+    report("a picture's encode bigger than the lend is refused", poolx_draft_area(q, lend2 + B, lend2, 0, true) == 0);
     {   // GLM 5.3, 75 of its draft's experts on 8 GB: a refused pass says what share of it fits
         const size_t most = poolx_draft_most((size_t) 2331 * MiB, (size_t) 1167 * MiB);
         const double sh = poolx_draft_share(most, (size_t) 1199 * MiB, (size_t) 869 * MiB);
@@ -2575,6 +2577,32 @@ static int test_tensor_classes() {
     return bad;
 }
 
+// the dense weights of an expert model that come to the card for an answer (poolx_dense_pick): those that lie only in the file first
+static int test_dense_pick() {
+    int bad = 0;
+    auto check = [&](bool ok, const char * what) { if (!ok) { fprintf(stderr, "FAIL dense pick: %s\n", what); bad++; } };
+    using V = std::vector<size_t>;
+    const std::vector<poolx_dense_cand> c = { { 0, 10, false }, { 0, 5, false }, { 1, 15, false }, { 2, 15, false }, { 3, 12, true }, { 4, 9, true } };
+    check(poolx_dense_pick(c, 2) == V({ 4, 5 }), "30 of room: the file weights of 12 and 9 leave 9, no whole layer fits");
+    check(poolx_dense_pick(c, 3) == V({ 4, 5, 0, 1 }), "45 of room: both file weights, then layer 0; layer 1 does not fit whole");
+    check(poolx_dense_pick(c, 0).empty(), "no layer fits: nothing moves");
+    const std::vector<poolx_dense_cand> r = { { 0, 10, false }, { 1, 10, false }, { 2, 10, false } };
+    check(poolx_dense_pick(r, 2) == V({ 0, 1 }), "every weight in RAM: the first K layers, as before");
+    std::mt19937_64 rng(3);
+    for (int it = 0; it < 2000; ++it) {
+        std::vector<poolx_dense_cand> x(rng() % 60);
+        for (auto & e : x) { e = { (int) (rng() % 12), 1 + rng() % 100, rng() % 4 == 0 }; }
+        const int K = (int) (rng() % 13);
+        size_t room = 0, used = 0;
+        for (const auto & e : x) { room += e.il < K ? e.bytes : 0; }
+        std::set<size_t> seen;
+        bool ram = false;
+        for (size_t i : poolx_dense_pick(x, K)) { used += x[i].bytes; check(seen.insert(i).second, "a weight comes once"); ram = ram || !x[i].file; check(!ram || !x[i].file, "file weights come first"); }
+        check(used <= room, "never more than the K layers' bytes");
+    }
+    return bad;
+}
+
 // the bytes of a KV record that the layer fit kept free beside the card's layers (poolx_kv_fit_bytes): the classes' blocks are cut from what is left, a figure
 // above the fit's own leaves weight tensors without a block for good
 static int test_kv_fit_bytes() {
@@ -3048,6 +3076,7 @@ int main(int argc, char ** argv) {
     n_failed += test_entry_index();
     n_failed += test_tensor_classes();
     n_failed += test_kv_fit_bytes();
+    n_failed += test_dense_pick();
     {   // layers of a model without experts at the pool's end: 3 of 5 MiB in a pool of 32 MiB, blocks of 2 MiB
         const std::vector<size_t> l(3, (size_t) 5 << 20);
         const size_t M = (size_t) 1 << 20;

@@ -126,7 +126,7 @@ def compiler_version(exe):
     return " ".join(r.stdout.split())
 
 
-def nv_command(cmd, arch, out):
+def nv_command(cmd, arch, out, unpacked=False):
     """an nvcc compile of the tree made into the device code of one architecture: no host object, the tree's arch list and output replaced"""
     t, o, i = split(cmd), [], 0
     while i < len(t):
@@ -142,7 +142,8 @@ def nv_command(cmd, arch, out):
             continue
         o.append(x)
         i += 1
-    return o + ["--fatbin", f"-gencode=arch=compute_{arch},code=sm_{arch}", "-MD", "-MF", q(out + ".d"), "-o", q(out)]
+    cc = arch[:-3] if arch.endswith("ptx") else arch   # 61ptx: PTX for tests of an old card's code on a newer one (GGML_KF_SIM_CC, kfile-fork.cpp)
+    return o + (["--no-compress"] if unpacked else []) + ["--fatbin", f"-gencode=arch=compute_{cc},code={'compute' if cc != arch else 'sm'}_{cc}", "-MD", "-MF", q(out + ".d"), "-o", q(out)]
 
 
 def amd_command(cmd, gfx, out):
@@ -209,7 +210,7 @@ def write_index(top, folders, names_of, stamp):
     print(f"{top}/kernels.idx: {len(lines)} names, stamp {stamp}", flush=True)
 
 
-def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=()):
+def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=(), unpacked=False):
     cc = json.load(open(os.path.join(build, "compile_commands.json")))
     ents = [e for e in cc if e["file"].endswith(".cu") and re.search(r"[\\/]ggml-cuda[\\/]", e["file"])]
     stamp = stamp_of(build, kind)
@@ -241,7 +242,7 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=()):
             src = os.path.basename(e["file"])[:-3]
             name = src + (".fatbin" if kind == "nv" else ".hsaco")
             o = os.path.join(d, name)
-            c = nv_command(e["command"], a, o + ".part") if kind == "nv" else amd_command(e["command"], a, o + ".part")
+            c = nv_command(e["command"], a, o + ".part", unpacked) if kind == "nv" else amd_command(e["command"], a, o + ".part")
             dl = deps.get(src) or deps_of(o + ".d", root) or next((rd[src] for _, _, rd in reuse if src in rd), None)   # a new folder: the reused one's list
             k = file_key(c, dl, root, version) if dl else None
             if k and os.path.exists(o) and keys.get(f"{fn}/{name}") == k:
@@ -289,6 +290,11 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=()):
     write_keys(top, keys, deps)
     if bad:
         sys.exit(f"{kind}: {len(bad)} files failed; they are compiled again on the next run")
+    for d in folders:   # the loader takes no folder of another release (a new release unzipped over an old one leaves the old one's)
+        with open(os.path.join(d, "rev"), "w", newline="\n") as f:
+            f.write(stamp + "\n")
+    if all(a.endswith("ptx") for a in archs):   # no machine code, no names to index: the card's own folder has them
+        return
     if not jobs_list and not linked and idx_rev(top) == stamp:
         print(f"{top}: nothing changed, kernels.idx kept (stamp {stamp})", flush=True)
         return
@@ -325,11 +331,12 @@ def main():
     ap.add_argument("--archs", nargs="*", help="CUDA architectures (86, 120a) or gfx targets; default: the tree's own")
     ap.add_argument("--jobs", type=int, default=os.cpu_count())
     ap.add_argument("--reuse", nargs="*", default=[], help="other output folders: their files of equal key are hard-linked, not compiled")
+    ap.add_argument("--unpacked", action="store_true", help="CUDA: each file's machine code as it is, not packed by nvcc (about 8 times the size; a release packs all cards' files together, HIP's are never packed)")
     a = ap.parse_args()
     b = os.path.abspath(a.build)
     did = False
     if cache(b, "GGML_CUDA") == "ON":
-        gpu_kernels(b, a.out, "nv", a.archs, a.jobs, a.reuse); did = True
+        gpu_kernels(b, a.out, "nv", a.archs, a.jobs, a.reuse, a.unpacked); did = True
     if cache(b, "GGML_HIP") == "ON":
         gpu_kernels(b, a.out, "amd", a.archs, a.jobs, a.reuse); did = True
     if cache(b, "GGML_VULKAN") == "ON" and cache(b, "GGML_SHARED_KERNELS") == "ON":

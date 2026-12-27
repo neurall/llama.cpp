@@ -147,8 +147,23 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
             s03 *= src0_bs;
         } else {
             const auto convert_func = traits::convert_nc(src0->type);
-            GGML_ASSERT(convert_func != nullptr);
-            convert_func(src0->data, src0_alloc.get(), ne00, ne01, ne02, ne03, s01, s02, s03, main_stream);
+            if (convert_func != nullptr) {
+                convert_func(src0->data, src0_alloc.get(), ne00, ne01, ne02, ne03, s01, s02, s03, main_stream);
+            } else {
+                // fork: block types convert contiguous data only: matrix by matrix, or row by row if the rows have gaps (a card before Pascal, which has no MMQ)
+                const auto convert_rows = traits::convert(src0->type);
+                GGML_ASSERT(convert_rows != nullptr);
+                const bool    rows_contiguous = nb01 == ggml_row_size(src0->type, ne00);
+                const int64_t rows_per_call   = rows_contiguous ? ne01 : 1;
+                for (int64_t i03 = 0; i03 < ne03; i03++) {
+                    for (int64_t i02 = 0; i02 < ne02; i02++) {
+                        for (int64_t i01 = 0; i01 < ne01; i01 += rows_per_call) {
+                            convert_rows((const char *) src0->data + i03*nb03 + i02*nb02 + i01*nb01,
+                                src0_alloc.get() + ((i03*ne02 + i02)*ne01 + i01)*ne00, ne00*rows_per_call, main_stream);
+                        }
+                    }
+                }
+            }
             s01 = ne00;
             s02 = ne01*s01;
             s03 = ne02*s02;

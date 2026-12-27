@@ -1254,7 +1254,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         }
     }
 
-    // 1. What the host makes: a node that reads a weight lying in RAM (a token table), and beside it nothing but inputs and other such nodes. Its result
+    // 1. What the host makes: a node that reads a weight lying in RAM (a token table) or that a card cannot run, and beside it nothing but inputs and other such nodes. Its result
     //    goes to every card. A node that only reads what the host made runs on the cards.
     std::vector<char>          on_host(gf->n_nodes, 0);
     std::vector<ggml_tensor *> host_nodes;
@@ -1284,6 +1284,8 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             if (node->view_src != nullptr) {
                 see(node->view_src);
             }
+            // rows of a table that comes with each call (read from the file: Qwen4's second token table, IQ4_NL rows of 128) in a type or shape the cards do not look up
+            any = any || (all && node->view_src == nullptr && !std::all_of(m.cards.begin(), m.cards.end(), [&](ggml_backend_t b) { return ggml_backend_supports_op(b, node); }));
             if (any && all && msplit_base(m.R, node) != node) {   // a layer's K or V is memory, not a result, wherever its rows lie
                 m.R.host.insert(node);
                 host_nodes.push_back(node);

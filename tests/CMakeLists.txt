@@ -187,6 +187,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-pool-fork.cpp)
     llama_build_and_test(test-spec-types-fork.cpp)   # draft auto-pick: an mmproj beside the model has no block_count (common/speculative.cpp)
     llama_build_and_test(test-kfile-neutral-fork.cpp)   # kernel names: a Windows host library matches the Linux kernel files (ggml-cuda/kfile-neutral-fork.h)
+    llama_build_and_test(test-kfile-archive-fork.cpp ../ggml/src/ggml-cuda/kfile-archive-fork.cpp)   # a release's solid kernel archives, unpacked at a card's first start
     llama_build_and_test(test-draft-arch-fork.cpp)   # a draft model given with -m: one clear error, not out of memory (common/draft-arch-fork.h)
     llama_build_and_test(test-spec-mtp-fork.cpp)     # an asked MTP draft on a model without MTP layers leaves the types before the target context (common/spec-mtp-fork.h)
     llama_build_and_test(test-splithead-fork.cpp)   # a split named by its cut node, not by its first node after a reorder (2026-12-17 NaN class)
@@ -322,6 +323,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-fork-off.cpp)
     # the CUDA scratch the expert pool lends a graph, against what the real op takes (needs a CUDA card, skipped without one)
     llama_build_and_test(test-scratch-fork.cpp)
+    llama_build_and_test(test-weight-view-fork.cpp)   # a weight only in its file, read in parts: each part from its own place in the file (GLM 5.3 crash on a small PC; needs a GPU, skips without)
     llama_build_and_test(test-hooks-fork.cpp)   # every scheduler hook call behind its NULL test (bug-log 52: mode=stock null call), source lint, no GPU
     llama_build_and_test(test-scratch-lint-fork.cpp)   # every CUDA source taking pool memory has a scratch mirror the lend calls (bug-log 53), source lint, no GPU
     llama_build_and_test(test-cuda-device-fork.cpp)   # every CUDA backend entry point makes its card current before its stream (bug-log 54), source lint, no GPU
@@ -398,6 +400,9 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
 endif()
 
 llama_build(test-llama-archs.cpp)
+if (WIN32 AND BUILD_SHARED_LIBS)
+    set_target_properties(test-llama-archs PROPERTIES EXCLUDE_FROM_ALL TRUE)   # fork: it calls internal functions the DLL does not export
+endif()
 if (GGML_CPU AND (NOT WIN32 OR NOT BUILD_SHARED_LIBS))
     llama_build(test-fp8.cpp)
     set(FP8_MODEL_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-models-fp8")

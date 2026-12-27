@@ -75,6 +75,7 @@ ggml_add_backend_library(ggml-hip
                          ${GGML_HEADERS_ROCM}
                          ${GGML_SOURCES_ROCM}
                          ../ggml-cuda/kfile-fork.cpp   # fork: kernels from kernels/amd/<gfx>/<source>.hsaco beside the module (defines the __hipRegister* calls)
+                         ../ggml-cuda/kfile-archive-fork.cpp   # fork: a card's folder out of kernels.zst at its first start
                         )
 include(../ggml-cuda/kf-stamp.cmake)   # fork: GGML_KF_REV on kfile-fork.cpp
 

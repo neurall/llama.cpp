@@ -575,7 +575,8 @@ static inline bool ggml_cuda_fattn_tile_use_native_kv(const int cc, const ggml_t
 template<typename T, int warp_size, int nwarps, int I, int J, int J_padding, bool oob_check, ggml_type type_KV>
 static __device__ __forceinline__ void flash_attn_tile_load_tile_quant(
         const char * const __restrict__ KV, T * const __restrict__ tile_KV, const int stride_KV, const int i_sup, const int j_offset = 0) {
-    constexpr int cpy_nb   = ggml_cuda_get_max_cpy_bytes();
+    // 16 on every card, as in flash_attn_tile_iter_KQ: with the 8 of a card before Volta a step was 2 floats, but one decode writes 4 (past tmp, from unaligned BF16)
+    constexpr int cpy_nb   = 16;
     constexpr int cpy_ne   = cpy_nb / 4;
     constexpr int spt      = std::is_same_v<T, half2> ? 2 : 1;
     constexpr int JT       = J / spt;
