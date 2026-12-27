@@ -1394,6 +1394,12 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
     // remember the old state of the cells so we can restore it in the end
     std::vector<state_t> states;
 
+    // fork: a later pass of the call clears the positions below the ones it overwrites (apply_ubatch), cells of earlier calls too that no pass of this call takes: the
+    // copies above do not hold them. Low placement of the ring (ring-low) met it with a first message shorter than the window and a long second one: the second did not
+    // see the first (Gemma 4, Inkling 2, MiMo V2, DeepSeek V4, 2026-12-27). The ring as a whole goes back
+    std::vector<llama_kv_cells> ring_old;
+    if (n_swa > 0 && ubatches.size() > 1) { ring_old = v_cells; }
+
     bool success = true;
 
     for (const auto & ubatch : ubatches) {
@@ -1438,6 +1444,7 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
             head = it->v_heads_old[s];
         }
     }
+    if (!ring_old.empty()) { v_cells = std::move(ring_old); }
 
     if (!success) {
         return {};
