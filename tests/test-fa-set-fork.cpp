@@ -36,6 +36,13 @@ int main() {
     const std::string mla = kvx_fa_spec({}, {}, kvx_allowed("f16,k8tq,tq"));
     CHECK(fa_set_has_fork(mla.c_str(), 576, 512, 44, 44) && fa_set_has_fork(mla.c_str(), 576, 512, 8, 44) && !fa_set_has_fork(mla.c_str(), 576, 512, 8, 8));
 
+    // the types of the files behind the set: a kernel for another quant is not called, one without a type or for a plain type may be
+    const char * q8 = "_Z7mul_matIL9ggml_type8EEvPKf", * iq2 = "_Z7mul_matIL9ggml_type17EEvPKf", * f16 = "_Z7mul_matIL9ggml_type1EEvPKf";
+    CHECK(!fa_set_other_type_fork("0:0:1:1@8,12,", q8, "0,1,") && fa_set_other_type_fork("0:0:1:1@8,12,", iq2, "0,1,"));
+    CHECK(!fa_set_other_type_fork("0:0:1:1@8,12,", f16, "0,1,") && !fa_set_other_type_fork("0:0:1:1@8,12,", comb, "0,1,"));
+    CHECK(fa_set_other_type_fork("0:0:1:1@1,", iq2, "0,1,") && !fa_set_other_type_fork("0:0:1:1", iq2, "0,1,")); // 17 is not 1; no list: every type
+    CHECK(fa_set_has_fork("0:0:1:1@8,12,", 128, 128, 1, 1) && !fa_set_has_fork("0:0:1:1@8,12,", 128, 128, 8, 8));
+
     // a target and its draft: both models' heads, a K/V type outside the tiers stays out; one of them MLA: any head size, still only these types
     const std::string both = kvx_fa_spec(kvx_fa_dims({ { { 256, 256 } }, { { 128, 128 }, { 128, 128 } } }), {}, kvx_allowed(KVX_DEFAULT));
     CHECK(fa_set_has_fork(both.c_str(), 256, 256, 1, 1) && fa_set_has_fork(both.c_str(), 128, 128, 8, 8) && !fa_set_has_fork(both.c_str(), 112, 112, 1, 1));

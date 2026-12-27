@@ -1308,6 +1308,7 @@ struct mtmd_model {
     int drive_fd() const;
     // the data of `buf` is on its way from the file: get() before the first use, it throws when a read failed. Behind `buf`: it ends first
     std::shared_future<void> reading;
+    std::shared_ptr<struct mtmd_ahead> ahead; // the read that fills `buf`, when it began before the load
 
     // embeddings
     ggml_tensor * class_embedding = nullptr;

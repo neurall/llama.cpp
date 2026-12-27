@@ -2725,6 +2725,12 @@ static size_t common_cgroup_room() {
     return SIZE_MAX;
 }
 
+// a program that makes one picture or clip and ends (--moe media-start=1, set by it): its text model only encodes the prompt
+static bool common_media_start_fork() {
+    const char * o = llama_moe_get_opt("media-start");
+    return o && atoi(o) != 0;
+}
+
 static void common_auto_pin(common_params & params) {
     const size_t model_size = common_model_file_size(params.model.path);
     // pinned weights (no mmap, llama-server only: startup takes longer, pays off over many requests):
@@ -2751,7 +2757,7 @@ static void common_auto_pin(common_params & params) {
         // come after the pin (the scheduler's read ring, layer-major's state rows, the CPU side of the graphs, the RAM pool's first piece) need commit beyond the
         // 0.5 GiB reserve. Ergo 8g sim (12-05): the add-back made the pin 9.7 instead of 6.2 GiB, 0.14 GiB of commit was left, the ring (512 MiB) and the state
         // rows (493 MiB) were refused and every cell failed; at 6.2 GiB 3.6 GiB stayed free and it ran. A whole pin (Inkling W10) keeps the add-back.
-        const size_t pass_buf = common_pass_buffer_reserve(params);   // the largest prompt pass's host buffer, also taken off the part pin's commit below
+        const size_t pass_buf = common_media_start_fork() ? 0 : common_pass_buffer_reserve(params);   // the largest prompt pass's host buffer, also taken off the part pin's commit below
         size_t avail_part = avail;
         // the commit a whole pin may take: the part pin's cap (the host work after the pool and the pass buffer kept). W10 2026-12-06 (18.6 GiB of commit,
         // 6.9 GiB of free VRAM): Inkling's 10.6 GiB passed the whole-pin test on the commit with the margin added back, the VRAM pool left 1.02 GiB of commit
@@ -4658,25 +4664,8 @@ static bool common_gpus_in_use_fork(const common_params & params) {
     return false;
 }
 
-common_init_result::common_init_result(common_params & params, bool model_only) :
-    pimpl(new impl{}) {
-    // fork (2026-12-18): a draft model (DSpark/DFlash, EAGLE3, Gemma 4 assistant) given as the main model cannot run alone: it reads the target's embeddings
-    // and output. Said once here; before, the fit and the placement retries reported "out of memory" three times.
-    if (!params.model.path.empty()) {
-        gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
-        if (gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp)) {
-            const int64_t k = gguf_find_key(g, "general.architecture");
-            const std::string arch = k >= 0 ? gguf_get_val_str(g, k) : "";
-            gguf_free(g);
-            if (common_arch_draft_only_fork(arch)) {
-                LOG_ERR("%s: '%s' is a draft model (architecture %s): it runs only beside its target model. Give the target with -m and this file with -md\n",
-                        __func__, params.model.path.c_str(), arch.c_str());
-                return;
-            }
-        }
-    }
-    common_refresh_ssd(params);
-    common_moe_cache_auto(params);
+// what only a model that writes text needs before its load: drafts, the switches of its passes, output sizes, the thread search, the expert cache's fit
+static void common_text_start_fork(common_params & params) {
     common_spec_auto(params);
     common_features_pick(params);
     // fork: the server sized the target's outputs from the draft cap of its own common_spec_auto call, before the placement picked the cards. This call's
@@ -4696,6 +4685,30 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         if (!params.threads_batch_set) { params.cpuparams_batch.n_threads = std::min<int32_t>(params.cpuparams_batch.n_threads, params.cpuparams.n_threads); }
     }
     common_moe_cache_fit(params);
+}
+
+common_init_result::common_init_result(common_params & params, bool model_only) :
+    pimpl(new impl{}) {
+    // fork (2026-12-18): a draft model (DSpark/DFlash, EAGLE3, Gemma 4 assistant) given as the main model cannot run alone: it reads the target's embeddings
+    // and output. Said once here; before, the fit and the placement retries reported "out of memory" three times.
+    if (!params.model.path.empty()) {
+        gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+        if (gguf_context * g = gguf_init_from_file(params.model.path.c_str(), gp)) {
+            const int64_t k = gguf_find_key(g, "general.architecture");
+            const std::string arch = k >= 0 ? gguf_get_val_str(g, k) : "";
+            gguf_free(g);
+            if (common_arch_draft_only_fork(arch)) {
+                LOG_ERR("%s: '%s' is a draft model (architecture %s): it runs only beside its target model. Give the target with -m and this file with -md\n",
+                        __func__, params.model.path.c_str(), arch.c_str());
+                return;
+            }
+        }
+    }
+    common_refresh_ssd(params);
+    common_moe_cache_auto(params);
+    if (!common_media_start_fork()) {
+        common_text_start_fork(params);
+    }
 
     auto mparams = common_model_params_to_llama(params);
     auto cparams = common_context_params_to_llama(params);

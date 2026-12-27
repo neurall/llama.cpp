@@ -4835,7 +4835,7 @@ struct mtmd_model_loader {
             }
 
             // the parts of a picture model that run once stay on the drive when RAM is short
-            if (model.modality == MTMD_MODALITY_GEN_IMAGE) {
+            if (model.modality == MTMD_MODALITY_GEN_IMAGE && !mtmd_ahead_size(fname)) { // what is read ahead has its RAM
                 leave_on_drive(model, tensors_to_load, tensor_offset, ram_free);
             }
 
@@ -4859,11 +4859,23 @@ struct mtmd_model_loader {
                 }, &tensor_offset);
             }
             const int64_t t_alloc = ggml_time_us();
-            model.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
+            auto ahead = model.modality == MTMD_MODALITY_GEN_IMAGE && !no_alloc && ggml_backend_buft_is_host(buft) ? mtmd_ahead_take(fname) : nullptr;
+            if (ahead) {
+                // the file lies in RAM as it is, or will soon
+                char * base = (char *) ggml_get_first_tensor(ahead->ctx.get())->data;
+                for (ggml_tensor * t = ggml_get_first_tensor(model.ctx_data.get()); t; t = ggml_get_next_tensor(model.ctx_data.get(), t)) {
+                    ggml_backend_tensor_alloc(ahead->buf.get(), t, base + (tensor_offset.at(t->name) - ahead->begin));
+                }
+                model.buf     = std::move(ahead->buf);
+                model.reading = ahead->reading;
+                model.ahead   = std::move(ahead);
+            } else {
+                model.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
+            }
             ggml_backend_set_alloc_phase_fn_fork(nullptr, nullptr);
             ggml_backend_buffer_set_usage(model.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             // read the weight from file
-            if (!no_alloc) {
+            if (!no_alloc && !model.ahead) {
                 std::vector<std::pair<ggml_tensor *, size_t>> places;
                 for (auto & t : tensors_to_load) {
                     ggml_tensor * cur = ggml_get_tensor(model.ctx_data.get(), t->name);
@@ -4888,7 +4900,7 @@ struct mtmd_model_loader {
                 if (progress_callback && !progress_callback(1.0f, progress_callback_user_data)) {
                     throw std::runtime_error(mtmd_format("%s: model loading cancelled by progress_callback\n", __func__));
                 }
-            } else {
+            } else if (no_alloc) {
                 LOG_DBG("%s: no_alloc is set, skipping tensor data loading (%zu tensors)\n", __func__, tensors_to_load.size());
             }
             fin.close();

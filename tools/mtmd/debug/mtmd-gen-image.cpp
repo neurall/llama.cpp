@@ -5,6 +5,8 @@
 #include "llama-fork.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
+#include "mtmd-stage-card.h"
+#include "../../../src/llama-ext.h"
 
 #include "sheredom/subprocess.h"
 
@@ -13,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -243,6 +247,15 @@ int main(int argc, char ** argv) {
         }
     }
 
+    // the weights of the picture model come into RAM while the text encoder and the pool start
+    if (is_gen && !o.use_cpu) {
+        std::error_code ec;
+        const size_t ram = llama_get_memory_available(), taken = (size_t(4) << 30) + std::filesystem::file_size(std::filesystem::u8path(o.pool.empty() ? args[2] : o.pool), ec);
+        if (!ec && ram > taken) { // the margin of the system, and the text encoder in RAM
+            mtmd_ahead_start(args[1], ram - taken);
+        }
+    }
+
     // as in the server: the first pass of a chat model makes the pool, the picture model is loaded after it
     // without a chat model the text encoder is loaded in the same way, as much of it on the card as fits, and leaves when it has read the prompt
     common_init_result_ptr chat;
@@ -260,6 +273,20 @@ int main(int argc, char ** argv) {
         mtmd_helper_log_set(common_log_default_callback, nullptr);
         size_t room = 0;
         if (o.pool.empty()) {
+            // one picture and then the end: only the kernels for the types of these two files count, not those of every type a server can be asked for
+            std::set<int> types;
+            for (const auto & file : { args[1], args[2] }) {
+                gguf_context_ptr gguf(gguf_init_from_file(file.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+                for (int64_t i = 0; gguf && i < gguf_get_n_tensors(gguf.get()); i++) {
+                    types.insert((int) gguf_get_tensor_type(gguf.get(), i));
+                }
+            }
+            std::string list;
+            for (int t : types) {
+                list += std::to_string(t) + ",";
+            }
+            llama_moe_set_opt("kernel-types", list.c_str());
+            llama_moe_set_opt("media-start", "1");
             if (!llama_moe_get_opt("start-probes")) {
                 llama_moe_set_opt("start-probes", "0");
             }
@@ -293,6 +320,9 @@ int main(int argc, char ** argv) {
                 LOG_WRN("%s: SLOW: the card has no room for a layer of the text encoder, its weights stay in RAM\n", __func__);
                 cp.n_gpu_layers = 0;
             }
+        }
+        if (o.pool.empty() && vocab && room >= llama_model_size(vocab.get())) {
+            cp.fit_params = false; // the encoder fits, and its context is given: nothing to fit
         }
         chat = common_init_from_params(cp);
         if (!chat || !chat->context()) {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 
 static void forget_places(ggml_context * ctx) {
@@ -369,4 +370,61 @@ void mtmd_read_from_drive(const std::string & path, std::vector<std::pair<ggml_t
             i++;
         }
     }
+}
+
+static std::unique_ptr<mtmd_ahead> g_ahead;
+
+mtmd_ahead::~mtmd_ahead() {
+    if (reading.valid()) {
+        reading.wait(); // it writes into buf
+    }
+}
+
+void mtmd_ahead_start(const std::string & path, size_t ram_free) {
+    auto a = std::make_unique<mtmd_ahead>();
+    a->path = path;
+    gguf_context_ptr gguf(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+    std::error_code ec;
+    const size_t n_file = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
+    ggml_backend_buffer_type_t buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
+    if (!gguf || ec || !buft) {
+        return;
+    }
+    a->begin = gguf_get_data_offset(gguf.get()) / direct_align() * direct_align();
+    if (n_file <= a->begin || n_file - a->begin > ram_free) {
+        return;
+    }
+    a->size = n_file - a->begin;
+    a->ctx.reset(ggml_init({ ggml_tensor_overhead(), nullptr, true }));
+    ggml_tensor * all = ggml_new_tensor_1d(a->ctx.get(), GGML_TYPE_I8, a->size);
+    auto placed = std::make_shared<std::promise<bool>>();
+    a->placed  = placed->get_future().share();
+    a->reading = std::async(std::launch::async, [a = a.get(), all, buft, dev, placed] {
+        const int64_t t0 = ggml_time_us();
+        a->buf.reset(ggml_backend_buft_alloc_buffer(buft, a->size + direct_align()));
+        if (!a->buf) {
+            placed->set_value(false);
+            return;
+        }
+        all->buffer = a->buf.get();
+        all->data   = (void *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(a->buf.get()), direct_align());
+        placed->set_value(true);
+        const int64_t t1 = ggml_time_us();
+        mtmd_read_from_drive(a->path, { { all, a->begin } }, dev);
+        LOG_INF("mtmd_ahead: %.1f MiB of weights: memory in %.2f s, read in %.2f s\n", a->size / 1048576.0, (t1 - t0) * 1e-6, (ggml_time_us() - t1) * 1e-6);
+    }).share();
+    g_ahead = std::move(a);
+}
+
+size_t mtmd_ahead_size(const std::string & path) {
+    return g_ahead && g_ahead->path == path ? g_ahead->size : 0;
+}
+
+std::unique_ptr<mtmd_ahead> mtmd_ahead_take(const std::string & path) {
+    if (!mtmd_ahead_size(path)) {
+        return nullptr;
+    }
+    auto a = std::move(g_ahead);
+    return a->placed.get() ? std::move(a) : nullptr;
 }

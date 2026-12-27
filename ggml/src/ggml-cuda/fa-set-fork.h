@@ -47,6 +47,30 @@ static inline bool fa_set_has_fork(const char * spec, int dk, int dv, int tk, in
     return false;
 }
 
+// a set can end with "@2,8,": the ggml types of all matrices that this run reads. true: the kernel works on a type that is not among them, so the run cannot call it.
+// always: types that no file has to hold (F32, F16, BF16, integers), as "0,1,30,". Only a program that knows all its files says it (--moe kernel-types, a single picture)
+static inline bool fa_set_other_type_fork(const char * spec, const char * name, const char * always) {
+    const char * types = spec ? strchr(spec, '@') : nullptr;
+    if (!types) { return false; }
+    const auto has = [](const char * list, int t) {
+        for (const char * p = list; *p; ) {
+            char * e = nullptr;
+            const int v = (int) strtol(p, &e, 10);
+            if (e == p) { break; }
+            if (v == t) { return true; }
+            p = *e == ',' ? e + 1 : e;
+        }
+        return false;
+    };
+    for (const char * p = strstr(name, "9ggml_type"); p; p = strstr(p + 10, "9ggml_type")) {
+        const char * d = p + 10;
+        if (*d < '0' || *d > '9') { continue; }
+        const int t = atoi(d);
+        if (!has(types + 1, t) && !has(always, t)) { return true; }
+    }
+    return false;
+}
+
 // CUDA's own memory with the kernels this run can call: every kernel loaded (all: eager less lazy), less every flash-attention instance (fa_all, all of them
 // loaded lazily), plus the instances of the set (fa_set, only they loaded lazily). fa_all 0: not measured, all stands.
 static inline size_t fa_kernels_bytes_fork(size_t all, size_t fa_all, size_t fa_set) {
