@@ -2,8 +2,14 @@
 
 #include "mtmd-gen-image.h"
 
+#include "ggml-backend.h"
+#include "ggml-alloc.h"
+
+#include <algorithm>
 #include <cmath>
+#include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 // the expected noise levels are the formulas of the reference (stable-diffusion.cpp, FluxScheduler with the values of Qwen-Image-2.1),
@@ -81,6 +87,246 @@ static void test_pack(testing & t) {
             mtmd_gen_image_pack({ 1, 2, 3, 10, 20, 30 }, 2) == std::vector<float>({ 1, 10, 2, 20, 3, 30 }));
 }
 
+static void test_frames(testing & t) {
+    t.assert_true("one frame",  mtmd_gen_image_frame_groups(1)  == std::vector<int>({ 1 }));
+    t.assert_true("five",       mtmd_gen_image_frame_groups(5)  == std::vector<int>({ 1, 4 }));
+    t.assert_true("seventeen",  mtmd_gen_image_frame_groups(17) == std::vector<int>({ 1, 4, 4, 4, 4 }));
+
+    std::vector<int32_t> pos[3];
+    mtmd_gen_image_video_positions(2, 1, 3, pos);
+    t.assert_true("time",   pos[0] == std::vector<int32_t>({ 0, 0, 0, 1, 1, 1 }));
+    t.assert_true("row",    pos[1] == std::vector<int32_t>({ 0, 0, 0, 0, 0, 0 }));
+    t.assert_true("column", pos[2] == std::vector<int32_t>({ 0, 1, 2, 0, 1, 2 }));
+}
+
+static void test_patchify(testing & t) {
+    // two frames of 4 x 2 cells with one channel: a token takes its square row by row
+    const std::vector<float> cells  = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17 };
+    const std::vector<float> tokens = { 0, 1, 4, 5, 2, 3, 6, 7, 10, 11, 14, 15, 12, 13, 16, 17 };
+    t.assert_true("tokens", mtmd_gen_image_patchify(cells, 1, 4, 2, 2) == tokens);
+    t.assert_true("and back", mtmd_gen_image_unpatchify(tokens, 1, 4, 2, 2) == cells);
+    t.assert_true("channels stay together", mtmd_gen_image_patchify({ 0, 1, 2, 3, 4, 5, 6, 7 }, 2, 2, 2, 2) == std::vector<float>({ 0, 1, 2, 3, 4, 5, 6, 7 }));
+    t.assert_true("patch of one cell", mtmd_gen_image_patchify(cells, 2, 4, 2, 1) == cells);
+}
+
+static void test_schedule(testing & t) {
+    auto near = [&](const std::string & name, const std::vector<float> & got, const std::vector<double> & want) {
+        t.assert_equal(name + ": size", want.size(), got.size());
+        for (size_t i = 0; i < want.size() && i < got.size(); i++) {
+            t.assert_true(name + " " + std::to_string(i), std::fabs(got[i] - want[i]) < 2e-6);
+        }
+    };
+    // 5 u / (1 + 4 u) with u = 1, 0.75, 0.5, 0.25
+    near("simple", mtmd_gen_image_schedule("simple", 4, 5.0f), { 1.0, 0.9375, 0.8333333, 0.625, 0.0 });
+    // u = 1, 0.5005, 0.001
+    near("discrete", mtmd_gen_image_schedule("discrete", 3, 5.0f), { 1.0, 0.8336109, 0.0049801, 0.0 });
+    near("discrete, one step", mtmd_gen_image_schedule("discrete", 1, 5.0f), { 1.0, 0.0 });
+    t.assert_true("unknown schedule", mtmd_gen_image_schedule("none", 4, 5.0f).empty());
+}
+
+static void test_sampler(testing & t) {
+    const auto sigmas = mtmd_gen_image_schedule("simple", 4, 5.0f);
+    const auto euler  = mtmd_gen_image_sampler_get("euler");
+    // a constant velocity has an exact solution: x moves by v times the whole way from 1 to 0
+    std::vector<float> x = { 1.0f, 2.0f };
+    std::vector<int> steps;
+    t.assert_true("runs", euler(x, sigmas, [&](const std::vector<float> &, float, int step, std::vector<float> & v) {
+        steps.push_back(step);
+        v = { 3.0f, -1.0f };
+        return true;
+    }));
+    t.assert_true("constant velocity", std::fabs(x[0] + 2.0f) < 1e-6f && std::fabs(x[1] - 3.0f) < 1e-6f);
+    t.assert_true("steps", steps == std::vector<int>({ 0, 1, 2, 3 }));
+    // v = x: each step multiplies x by 1 + the change of the level
+    x = { 1.0f };
+    euler(x, { 1.0f, 0.5f, 0.0f }, [](const std::vector<float> & x, float, int, std::vector<float> & v) { v = x; return true; });
+    t.assert_true("linear velocity", std::fabs(x[0] - 0.25f) < 1e-6f);
+    t.assert_true("a failed prediction ends it", !euler(x, sigmas, [](const std::vector<float> &, float, int, std::vector<float> &) { return false; }));
+    t.assert_true("unknown sampler", mtmd_gen_image_sampler_get("none") == nullptr);
+}
+
+// a VAE of the video family with few channels and random weights
+struct small_vae {
+    static constexpr int n_latent = 2;
+
+    ggml_context_ptr ctx;
+    mtmd_gen_image_weights weights;
+    std::mt19937 rng{ 1 };
+
+    small_vae() {
+        ggml_init_params params = { /*.mem_size =*/ 16 * 1024 * 1024, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ false };
+        ctx.reset(ggml_init(params));
+        add("latent_mean", n_latent);
+        add("latent_std",  n_latent);
+        conv("quant_conv", 1, 2 * n_latent, 2 * n_latent);
+        conv("post_quant_conv", 1, n_latent, n_latent);
+        const int down[] = { 4, 4, 8, 8, 8 }, up[] = { 8, 8, 8, 8, 4 };
+        conv_time("encoder.conv_in", 3, 12, down[0]);
+        conv_time("decoder.conv_in", 3, n_latent, up[0]);
+        for (int i = 0; i < 4; i++) {
+            const std::string e = "encoder.down_blocks." + std::to_string(i), d = "decoder.up_blocks." + std::to_string(i);
+            resnet(e + ".resnets.0", down[i], down[i + 1]);
+            resnet(e + ".resnets.1", down[i + 1], down[i + 1]);
+            resnet(d + ".resnets.0", up[i], up[i + 1]);
+            resnet(d + ".resnets.1", up[i + 1], up[i + 1]);
+            resnet(d + ".resnets.2", up[i + 1], up[i + 1]);
+            if (i < 3) {
+                conv(e + ".downsampler.resample.1", 3, down[i + 1], down[i + 1]);
+                conv_time(e + ".downsampler.time_conv", 1, down[i + 1], down[i + 1]);
+                conv(d + ".upsampler.resample.1", 3, up[i + 1], up[i + 1]);
+                conv_time(d + ".upsampler.time_conv", 1, up[i + 1], 2 * up[i + 1]);
+            }
+        }
+        for (const std::string side : { "encoder", "decoder" }) {
+            const std::string name = side + ".mid_block";
+            resnet(name + ".resnets.0", 8, 8);
+            resnet(name + ".resnets.1", 8, 8);
+            add(name + ".attentions.0.norm.gamma", 8);
+            conv(name + ".attentions.0.to_qkv", 1, 8, 24);
+            conv(name + ".attentions.0.proj", 1, 8, 8);
+        }
+        add("encoder.norm_out.gamma", 8);
+        add("decoder.norm_out.gamma", 4);
+        conv_time("encoder.conv_out", 3, 8, 2 * n_latent);
+        conv_time("decoder.conv_out", 3, 4, 12);
+    }
+
+    void add(const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) {
+        ggml_tensor * t = ggml_new_tensor_4d(ctx.get(), ne3 == 1 && ne2 == 1 && ne1 == 1 ? GGML_TYPE_F32 : GGML_TYPE_F16, ne0, ne1, ne2, ne3);
+        std::uniform_real_distribution<float> dist(0.1f, 0.5f);
+        for (int64_t i = 0; i < ggml_nelements(t); i++) {
+            const float v = t->type == GGML_TYPE_F32 ? dist(rng) : dist(rng) - 0.3f;
+            if (t->type == GGML_TYPE_F32) {
+                ((float *) t->data)[i] = v;
+            } else {
+                ((ggml_fp16_t *) t->data)[i] = ggml_fp32_to_fp16(v);
+            }
+        }
+        weights["v.gen.vae." + name] = t;
+    }
+    void conv(const std::string & name, int k, int n_in, int n_out) {
+        add(name + ".weight", k, k, n_in, n_out);
+        add(name + ".bias", n_out);
+    }
+    void conv_time(const std::string & name, int k, int n_in, int n_out) {
+        for (int i = 0; i < 3; i++) {
+            add(name + ".weight." + std::to_string(i), k, k, n_in, n_out);
+        }
+        add(name + ".bias", n_out);
+    }
+    void resnet(const std::string & name, int n_in, int n_out) {
+        add(name + ".norm1.gamma", n_in);
+        add(name + ".norm2.gamma", n_out);
+        conv_time(name + ".conv1", 3, n_in, n_out);
+        conv_time(name + ".conv2", 3, n_out, n_out);
+        if (n_in != n_out) {
+            conv(name + ".conv_shortcut", 1, n_in, n_out);
+        }
+    }
+
+    // the clip goes through in these groups of frames (latent frames when it is decoded)
+    std::vector<float> run(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp) {
+        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend.get());
+        auto build = [&](mtmd_graph_wan_vae & g, int n, bool first) {
+            return encode ? g.build_encode(width, height, n, first) : g.build_decode(width, height, n, first);
+        };
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 256, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_context_ptr ctx_history(ggml_init(params));
+        mtmd_gen_image_history history;
+        history.ctx = ctx_history.get();
+        {
+            mtmd_graph_wan_vae g(weights, &history);
+            build(g, encode ? 4 : 1, false);
+        }
+        history.ctx = nullptr;
+        ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx_history.get(), buft));
+        ggml_backend_buffer_clear(buf.get(), 0);
+
+        size_t n_all = 0;
+        for (int n : groups) {
+            n_all += n;
+        }
+        std::vector<float> res;
+        size_t i_frame = 0;
+        for (size_t i = 0; i < groups.size(); i++) {
+            mtmd_graph_wan_vae g(weights, &history);
+            ggml_cgraph * gf = build(g, groups[i], i == 0);
+            ggml_gallocr_ptr alloc(ggml_gallocr_new(buft));
+            ggml_gallocr_alloc_graph(alloc.get(), gf);
+            ggml_tensor * t = ggml_graph_get_tensor(gf, encode ? "inp_pixels" : "inp_latent");
+            ggml_backend_tensor_set(t, inp.data() + i_frame * (inp.size() / n_all), 0, ggml_nbytes(t));
+            ggml_backend_graph_compute(backend.get(), gf);
+            t = ggml_graph_get_tensor(gf, "out");
+            std::vector<float> part(ggml_nelements(t));
+            ggml_backend_tensor_get(t, part.data(), 0, ggml_nbytes(t));
+            res.insert(res.end(), part.begin(), part.end());
+            i_frame += groups[i];
+        }
+        return res;
+    }
+};
+
+static float max_diff(const std::vector<float> & a, const std::vector<float> & b, size_t n) {
+    float res = 0.0f;
+    for (size_t i = 0; i < n; i++) {
+        res = std::max(res, std::fabs(a[i] - b[i]));
+    }
+    return res;
+}
+
+static void test_vae_groups(testing & t) {
+    static constexpr int w = 32, h = 48, n_latent_frames = 4, n_frames = 13;
+    small_vae vae;
+    const mtmd_graph_wan_vae sizes(vae.weights, nullptr);
+    t.assert_equal("colors", 3, sizes.n_colors());
+    t.assert_equal("patch", 2, sizes.n_patch());
+    t.assert_equal("pixels per cell", 16, sizes.n_downscale());
+
+    std::vector<float> latent = mtmd_gen_image_philox(1, (size_t) (w / 16) * (h / 16) * small_vae::n_latent * n_latent_frames);
+    const auto whole  = vae.run(false, w, h, { 1, 3 }, latent);
+    const auto groups = vae.run(false, w, h, { 1, 1, 1, 1 }, latent);
+    t.assert_equal("decoded values", (size_t) w * h * 3 * n_frames, whole.size());
+    t.assert_equal("decoded values in groups", whole.size(), groups.size());
+    float largest = 0.0f;
+    for (float v : whole) {
+        largest = std::max(largest, std::fabs(v));
+    }
+    t.assert_true("the frames are not empty", std::isfinite(largest) && largest > 1e-3f);
+    t.assert_true("decoded in groups = decoded whole", max_diff(whole, groups, whole.size()) <= 1e-5f * largest);
+
+    // another last latent frame leaves the frames before it as they are and changes the ones it makes
+    std::vector<float> other = latent;
+    for (size_t i = other.size() / n_latent_frames * (n_latent_frames - 1); i < other.size(); i++) {
+        other[i] += 1.0f;
+    }
+    const auto changed = vae.run(false, w, h, { 1, 3 }, other);
+    const size_t n_before = whole.size() / n_frames * (n_frames - 4);
+    t.assert_true("a later frame has no influence", max_diff(whole, changed, n_before) <= 1e-5f * largest);
+    t.assert_true("it changes its own frames", max_diff(whole, changed, whole.size()) > 1e-3f * largest);
+    // the one before it has
+    for (size_t i = 0; i < other.size(); i++) {
+        other[i] = latent[i] + (i < other.size() / n_latent_frames * 3 && i >= other.size() / n_latent_frames * 2 ? 1.0f : 0.0f);
+    }
+    const auto past = vae.run(false, w, h, { 1, 1, 1, 1 }, other);
+    float last = 0.0f;
+    for (size_t i = n_before; i < whole.size(); i++) {
+        last = std::max(last, std::fabs(whole[i] - past[i]));
+    }
+    t.assert_true("the group before it has", last > 1e-3f * largest);
+
+    std::vector<float> pixels = mtmd_gen_image_philox(2, (size_t) w * h * 3 * n_frames);
+    const auto enc_whole  = vae.run(true, w, h, { 1, 12 }, pixels);
+    const auto enc_groups = vae.run(true, w, h, { 1, 4, 4, 4 }, pixels);
+    t.assert_equal("encoded values", latent.size(), enc_whole.size());
+    t.assert_equal("encoded values in groups", latent.size(), enc_groups.size());
+    largest = 0.0f;
+    for (float v : enc_whole) {
+        largest = std::max(largest, std::fabs(v));
+    }
+    t.assert_true("encoded in groups = encoded whole", std::isfinite(largest) && largest > 0.0f && max_diff(enc_whole, enc_groups, enc_whole.size()) <= 1e-5f * largest);
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -91,5 +337,10 @@ int main(int argc, char ** argv) {
     t.test("size of an input picture", test_fit_size);
     t.test("noise", test_philox);
     t.test("latent packing", test_pack);
+    t.test("frame groups and positions", test_frames);
+    t.test("tokens of latent cells", test_patchify);
+    t.test("schedules", test_schedule);
+    t.test("samplers", test_sampler);
+    t.test("VAE in groups of frames", test_vae_groups);
     return t.summary();
 }

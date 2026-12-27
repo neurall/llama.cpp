@@ -230,6 +230,11 @@ struct mtmd_model_loader {
                 // these are unused, but still need to be set to avoid issues
                 hparams.image_size = 0;
                 hparams.patch_size = 1;
+                get_u32(KEY_GEN_IMAGE_STEPS, hparams.gen_image_steps, false);
+                get_f32(KEY_GEN_IMAGE_CFG_SCALE, hparams.gen_image_cfg_scale, false);
+                get_f32(KEY_GEN_IMAGE_FLOW_SHIFT, hparams.gen_image_flow_shift, false);
+                get_string(KEY_GEN_IMAGE_SCHEDULE, hparams.gen_image_schedule, false);
+                get_arr_f32(KEY_GEN_IMAGE_SIGMAS, hparams.gen_image_sigmas, false);
 
             } else {
                 GGML_ASSERT(false && "unknown modality");
@@ -1312,6 +1317,7 @@ struct mtmd_model_loader {
                         hparams.audio_hop_len     = 512;
                     } break;
                 case PROJECTOR_TYPE_QWEN_IMAGE:
+                case PROJECTOR_TYPE_WAN:
                     break;
                 case PROJECTOR_TYPE_KOKORO:
                 case PROJECTOR_TYPE_TINY_VOCA:
@@ -1788,6 +1794,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_SOPRANO &&
             model.proj_type != PROJECTOR_TYPE_KOKORO &&
             model.proj_type != PROJECTOR_TYPE_QWEN_IMAGE &&
+            model.proj_type != PROJECTOR_TYPE_WAN &&
             model.proj_type != PROJECTOR_TYPE_TINY_VOCA &&
             model.proj_type != PROJECTOR_TYPE_MUSE_SPARK_AUDIO &&
             model.proj_type != PROJECTOR_TYPE_VIBEVOICE_ASR &&
@@ -3987,8 +3994,9 @@ struct mtmd_model_loader {
                     LOG_INF("%s: %zu predefined voices\n", __func__, model.gen_voices.size());
                 } break;
             case PROJECTOR_TYPE_QWEN_IMAGE:
+            case PROJECTOR_TYPE_WAN:
                 {
-                    // the graphs look the tensors up by name, see models/qwen-image.cpp
+                    // the graphs look the tensors up by name, see models/qwen-image.cpp and models/wan.cpp
                     for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta.get()); t; t = ggml_get_next_tensor(ctx_meta.get(), t)) {
                         const std::string name = t->name;
                         if (name.rfind("v.gen.", 0) == 0) {
@@ -5717,6 +5725,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_KOKORO:
         case PROJECTOR_TYPE_TINY_VOCA:
         case PROJECTOR_TYPE_QWEN_IMAGE:
+        case PROJECTOR_TYPE_WAN:
             return hparams.projection_dim;
         case PROJECTOR_TYPE_PARAKEET:
             return mm_1_w->ne[1];

@@ -4,6 +4,7 @@
 
 #include "llama.h"
 
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -95,23 +96,86 @@ struct gen_image_encoder {
     }
 };
 
+// the prompt of a video model: the output of an encoder-only text model
+bool encode_video_prompt(llama_context * lctx, const char * prompt, std::vector<float> & rows) {
+    static constexpr int n_max = 512; // the model was made with prompts cut to this length
+    std::string text;
+    for (const char * c = prompt ? prompt : ""; *c; c++) {
+        // each run of white space becomes one space, none at the ends
+        if (!std::isspace((unsigned char) *c)) {
+            text += *c;
+        } else if (!text.empty() && text.back() != ' ') {
+            text += ' ';
+        }
+    }
+    if (!text.empty() && text.back() == ' ') {
+        text.pop_back();
+    }
+    const llama_model * model = llama_get_model(lctx);
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    std::vector<llama_token> tokens(text.size() + 2);
+    const int n = llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), tokens.data(), (int32_t) tokens.size(), /* add_special */ true, /* parse_special */ false);
+    if (n <= 0) {
+        LOG_ERR("%s: failed to tokenize the prompt\n", __func__);
+        return false;
+    }
+    tokens.resize(n);
+    if (n > n_max) {
+        LOG_WRN("%s: the prompt has %d tokens, the model reads the first %d\n", __func__, n, n_max);
+        tokens.resize(n_max);
+        tokens.back() = llama_vocab_eos(vocab);
+    }
+    if (llama_encode(lctx, llama_batch_get_one(tokens.data(), (int32_t) tokens.size())) != 0) {
+        LOG_ERR("%s: the text model failed on the prompt\n", __func__);
+        return false;
+    }
+    const int n_embd = llama_model_n_embd(model);
+    for (size_t i = 0; i < tokens.size(); i++) {
+        const float * row = llama_get_embeddings_ith(lctx, (int32_t) i);
+        if (!row) {
+            LOG_ERR("%s: the text model did not hand out its output, embeddings must be on\n", __func__);
+            return false;
+        }
+        rows.insert(rows.end(), row, row + n_embd);
+    }
+    return true;
+}
+
 } // namespace
 
 int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id,
                               const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, unsigned char * rgba) {
-    if (input->n_images > 0 && !mtmd_support_vision(ctx)) {
+    const bool is_video = mtmd_support_gen_video(ctx);
+    if (input->n_images > 0 && !is_video && !mtmd_support_vision(ctx)) {
         LOG_ERR("%s: editing a picture needs a vision encoder in the mmproj\n", __func__);
         return 1;
     }
     std::vector<mtmd::bitmap> images;
     std::vector<const mtmd_bitmap *> image_ptrs;
     for (size_t i = 0; i < input->n_images; i++) {
-        images.emplace_back(mtmd_gen_image_fit(input->images[i], params->width, params->height));
+        images.emplace_back(mtmd_gen_image_fit(ctx, input->images[i], params->width, params->height));
         if (!images.back().ptr) {
             LOG_ERR("%s: input picture %zu cannot be used\n", __func__, i + 1);
             return 1;
         }
         image_ptrs.push_back(images.back().ptr.get());
+    }
+
+    const bool guided = params->cfg_scale != 1.0f;
+    if (is_video) {
+        // what the authors of Wan steer away from: gaudy colors, overexposure, still pictures, subtitles, low quality, deformed bodies, walking backwards
+        static const char * negative_default = u8"色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，JPEG压缩残留，"
+            u8"丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走";
+        std::vector<float> text, text_neg;
+        if (!encode_video_prompt(lctx, input->prompt, text) ||
+                (guided && !encode_video_prompt(lctx, input->negative_prompt ? input->negative_prompt : negative_default, text_neg))) {
+            return 2;
+        }
+        const size_t n_embd = llama_model_n_embd(llama_get_model(lctx));
+        const mtmd_gen_image_input inp = {
+            text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, image_ptrs.data(), image_ptrs.size(), /* slots */ nullptr, 0,
+        };
+        return mtmd_gen_image(ctx, params, &inp, rgba);
     }
 
     const std::string system = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n";
@@ -129,7 +193,6 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         const std::string text = prompt && prompt[0] ? prompt : " ";
         return tokenize(head + text + "<|im_end|>\n<|im_start|>assistant\n", true, chunks);
     };
-    const bool guided = params->cfg_scale != 1.0f;
     mtmd::input_chunks chunks_system, chunks, chunks_neg;
     if (!tokenize(system, false, chunks_system) || !prompt_chunks(input->prompt, chunks) || (guided && !prompt_chunks(input->negative_prompt, chunks_neg))) {
         LOG_ERR("%s: failed to tokenize the prompt\n", __func__);

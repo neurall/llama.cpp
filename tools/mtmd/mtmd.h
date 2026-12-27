@@ -478,7 +478,7 @@ MTMD_API int64_t mtmd_audio_stream_get_n_rows(const mtmd_audio_stream * stream);
 MTMD_API int64_t mtmd_audio_stream_get_n_rows_flushed(const mtmd_audio_stream * stream);
 
 /////////////////////////////////////////
-// EXPERIMENTAL API for picture generation, subjected to breaking changes
+// EXPERIMENTAL API for picture and video generation, subjected to breaking changes
 
 enum mtmd_gen_image_noise {
     MTMD_GEN_IMAGE_NOISE_PHILOX, // the noise of torch on a CUDA card, the same on every system
@@ -486,12 +486,16 @@ enum mtmd_gen_image_noise {
 };
 
 struct mtmd_gen_image_params {
-    int32_t  width;     // in pixels, a multiple of 32
+    int32_t  width;      // in pixels, a multiple of mtmd_gen_image_size_multiple()
     int32_t  height;
+    int32_t  n_frames;   // 1 for a picture; a video has 4 * n + 1 frames
     int32_t  n_steps;
-    float    cfg_scale; // classifier-free guidance scale, 1 = off
-    uint32_t seed;      // UINT32_MAX for random
+    float    cfg_scale;  // classifier-free guidance scale, 1 = off
+    uint32_t seed;       // UINT32_MAX for random
     enum mtmd_gen_image_noise noise;
+    const char * sampler;    // "euler"
+    const char * schedule;   // "discrete", "simple"; NULL for the one of the model
+    float        flow_shift; // of the noise levels, above 1 more steps work on the large structures; 0 for the one of the model
 
     // called before each step, false ends the picture; can be NULL
     bool (*step_callback)(int32_t step, int32_t n_steps, void * user_data);
@@ -500,12 +504,12 @@ struct mtmd_gen_image_params {
 
 // the encoded prompt, see mtmd_helper_gen_image() for the encoding
 struct mtmd_gen_image_input {
-    const float * text;     // n_text rows of the text model's last layer before its output norm
+    const float * text;     // n_text rows of the text model: of its last layer before the output norm, for a video model the output of the encoder
     size_t        n_text;
     const float * text_neg; // the same for the negative prompt, read when cfg_scale is not 1
     size_t        n_text_neg;
 
-    // pictures to edit, both sides a multiple of 32
+    // pictures to edit, both sides a multiple of 32; for a video its first frame, of the size of the video
     const mtmd_bitmap * const * images;
     size_t                      n_images;
     // for the first n_slots rows of both texts: 0 = text, i = a row of the i-th picture (from 1); the rows behind them are text
@@ -514,18 +518,23 @@ struct mtmd_gen_image_input {
 };
 
 MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
+// the model makes videos (and reads the prompt through an encoder-only text model)
+MTMD_API bool mtmd_support_gen_video(const mtmd_context * ctx);
 
-MTMD_API struct mtmd_gen_image_params mtmd_gen_image_params_default(void);
+// the size, steps and guidance that the model was made for
+MTMD_API struct mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx);
+MTMD_API int32_t mtmd_gen_image_size_multiple(const mtmd_context * ctx);
 
 // scales a picture to about the area of width * height pixels, both sides become a multiple of 32; NULL when its sides differ too much
-MTMD_API mtmd_bitmap * mtmd_gen_image_fit(const mtmd_bitmap * image, int32_t width, int32_t height);
+// for a video model the result has exactly width * height pixels, what is too wide or too high is cut off
+MTMD_API mtmd_bitmap * mtmd_gen_image_fit(const mtmd_context * ctx, const mtmd_bitmap * image, int32_t width, int32_t height);
 
-// rgba: receives width * height * 4 bytes
+// rgba: receives n_frames * width * height * 4 bytes
 // returns 0 on success, 1 on invalid parameters, 2 when a graph fails, 3 when the callback ended it
 MTMD_API int32_t mtmd_gen_image(mtmd_context * ctx, const struct mtmd_gen_image_params * params, const struct mtmd_gen_image_input * input, unsigned char * rgba);
 
-// test function: encodes a picture to its latent and decodes it again
-MTMD_API int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, unsigned char * out);
+// test function: encodes a picture or a clip to its latent and decodes it again
+MTMD_API int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, const unsigned char * rgba, unsigned char * out);
 
 /////////////////////////////////////////
 // EXPERIMENTAL API for audio generation, subjected to breaking changes

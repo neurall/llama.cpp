@@ -106,6 +106,8 @@ add_library(mtmd
             models/soprano.cpp
             models/kokoro.cpp
             models/qwen-image.cpp
+            models/wan.cpp
+            models/wan-vae.cpp
             models/tiny-voca.cpp
             models/step3vl.cpp
             models/siglip.cpp

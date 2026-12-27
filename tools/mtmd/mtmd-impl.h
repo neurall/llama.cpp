@@ -107,6 +107,13 @@
 // picture generation (gen-image)-specific
 #define KEY_GEN_IMAGE_PROJ_TYPE    "clip.gen.image.projector_type" // for models with mixed modalities
 // audio generation (gen-audio)-specific
+// what the picture model was made for, all optional
+#define KEY_GEN_IMAGE_STEPS        "clip.gen.image.sampling.steps"
+#define KEY_GEN_IMAGE_CFG_SCALE    "clip.gen.image.sampling.cfg_scale"
+#define KEY_GEN_IMAGE_FLOW_SHIFT   "clip.gen.image.sampling.flow_shift"
+#define KEY_GEN_IMAGE_SCHEDULE     "clip.gen.image.sampling.schedule"
+#define KEY_GEN_IMAGE_SIGMAS       "clip.gen.image.sampling.sigmas"     // fixed noise levels without the last 0
+
 #define KEY_GEN_AUDIO_PROJ_TYPE    "clip.gen.audio.projector_type" // for models with mixed modalities
 // name of the weight variant, for settings that are not in the checkpoint
 #define KEY_GEN_AUDIO_VARIANT      "clip.gen.audio.model_variant"
@@ -651,6 +658,7 @@ enum projector_type {
     PROJECTOR_TYPE_CHATTERBOX_SPKENC,
     PROJECTOR_TYPE_INKLING2V,
     PROJECTOR_TYPE_QWEN_IMAGE,
+    PROJECTOR_TYPE_WAN,
     PROJECTOR_TYPE_UNKNOWN,
 };
 
@@ -761,6 +769,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_CHATTERBOX_SPKENC, "chatterbox_spkenc"},
     { PROJECTOR_TYPE_INKLING2V,         "inkling2v"},
     { PROJECTOR_TYPE_QWEN_IMAGE,        "qwen_image_2.1"},
+    { PROJECTOR_TYPE_WAN,               "wan"},
 };
 
 static projector_type projector_type_from_string(const std::string & str) {

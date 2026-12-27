@@ -15,10 +15,11 @@
 
 // !!! Internal header, to be used by mtmd only !!!
 
-// Picture generation with Qwen-Image-2.1, ported from stable-diffusion.cpp (see licenses/)
+// Picture generation with Qwen-Image-2.1 and video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
 
 // noise levels of the flow-matching steps for a picture of n_tokens latent tokens: n_steps values falling from 1, then 0
-std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens);
+// shift: 0 = computed from n_tokens
+std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift = 0.0f);
 
 // a run of tokens in the sequence of the image model that sees everything before it: a text is causal, a picture sees all of itself
 struct mtmd_gen_image_segment {
@@ -58,50 +59,113 @@ struct mtmd_gen_image_prefix {
     bool filled = false; // a pass has written them
 };
 
+// [channels, width, height, frames] to tokens of patch x patch cells (the cells of a token follow each other row by row, each with all its channels), and back
+std::vector<float> mtmd_gen_image_patchify(const std::vector<float> & cells, int n_channels, int width, int height, int patch);
+std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, int n_channels, int width, int height, int patch);
+
+// frames that go through the VAE together: the first one alone, then groups of 4
+std::vector<int> mtmd_gen_image_frame_groups(int n_frames);
+
+// rope positions of the tokens of a clip: time, row, column
+void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vector<int32_t> pos[3]);
+
+// noise levels of a flow-matching model by the name of the schedule, n_steps values and a 0 at the end; shift > 1 spends more steps on the high levels
+// empty when the name is unknown
+std::vector<float> mtmd_gen_image_schedule(const std::string & name, int n_steps, float shift);
+
+// velocity of x at a noise level; the step lets a model of several parts choose one
+using mtmd_gen_image_predict = std::function<bool(const std::vector<float> & x, float sigma, int step, std::vector<float> & v)>;
+// takes x from the first noise level to the last one, false when a prediction fails
+using mtmd_gen_image_sampler = bool (*)(std::vector<float> & x, const std::vector<float> & sigmas, const mtmd_gen_image_predict & predict);
+// nullptr when the name is unknown
+mtmd_gen_image_sampler mtmd_gen_image_sampler_get(const std::string & name);
+
 using mtmd_gen_image_weights = std::map<std::string, ggml_tensor *>;
 
-// builds the graphs, the weights are looked up by name
-struct mtmd_graph_qwen_image {
-    static constexpr int n_channels  = 64; // values of a latent token
-    static constexpr int n_downscale = 16; // pixels per latent token in each direction
+// the last input frames of each convolution over time: a clip that goes through the VAE in groups gives the same frames as in one piece
+struct mtmd_gen_image_history {
+    std::map<std::string, ggml_tensor *> frames; // F16 [width, height, channels, 2 or 1], zero before the first group
+    ggml_context * ctx = nullptr;                // set: a graph that asks for a missing entry creates it here
+};
 
-    const mtmd_model & model;
+// what the graphs share, the weights are looked up by name
+struct mtmd_gen_image_graph {
     const mtmd_gen_image_weights & weights;
     ggml_context_ptr ctx0_ptr;
     ggml_context * ctx0;
     ggml_cgraph * gf;
 
-    mtmd_graph_qwen_image(const mtmd_model & model, const mtmd_gen_image_weights & weights);
+    explicit mtmd_gen_image_graph(const mtmd_gen_image_weights & weights);
 
-    // "inp_pixels" [width, height, 4] in [-1, 1] to "out" [n_channels, tokens]
-    ggml_cgraph * build_encode(int width, int height);
-    // "inp_latent" [n_channels, tokens] to "out" [width, height, 4] in [-1, 1]
-    ggml_cgraph * build_decode(int width, int height);
+protected:
+    ggml_tensor * weight(const std::string & name) const;
+    bool          has(const std::string & name) const;
+    ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
+    ggml_cgraph * finish(ggml_tensor * out) const;
+    // x: [head size, heads, tokens], each head turns dims[i] values by the position "inp_pos_i"
+    ggml_tensor * rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3]) const;
+};
+
+// the picture and video VAE of the Wan 2.2 family; sizes and levels come from the weights
+struct mtmd_graph_wan_vae : mtmd_gen_image_graph {
+    mtmd_gen_image_history * history; // nullptr: the first group is the only one
+
+    mtmd_graph_wan_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) : mtmd_gen_image_graph(weights), history(history) {}
+
+    int n_channels()  const; // values of a latent cell
+    int n_colors()    const; // 3, or 4 with an alpha channel
+    int n_patch()     const; // side of the pixel square that is one input cell
+    int n_downscale() const; // pixels per latent cell in each direction
+
+    // "inp_pixels" [width / n_patch, height / n_patch, n_colors * n_patch * n_patch, frames] in [-1, 1] to "out" [n_channels, cells, latent frames]
+    // first: the group holds the first frame alone, else a multiple of 4 frames, and one latent frame for each 4 of them
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first);
+    // the other way, n_frames: latent frames
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first);
+
+private:
+    int n_levels(const std::string & name) const;
+    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
+    ggml_tensor * conv_time(ggml_tensor * x, const std::string & name, bool first, int pad = 1, int stride_t = 1) const;
+    ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * resnet(ggml_tensor * x, const std::string & name, bool first) const;
+    ggml_tensor * middle(ggml_tensor * x, const std::string & name, bool first) const;
+    ggml_tensor * avg_down(ggml_tensor * x, int64_t n_out, int factor_t) const;
+    ggml_tensor * dup_up(ggml_tensor * x, int64_t n_out, int factor_t, bool first) const;
+};
+
+struct mtmd_graph_qwen_image : mtmd_gen_image_graph {
+    const mtmd_model & model;
+
+    mtmd_graph_qwen_image(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
     // one pass of the image model: "inp_latent" (the input pictures, then the noisy picture), "inp_text", "inp_time", "inp_pos_*" and "inp_mask_*"
     // to "out", the velocity of the noisy picture [n_channels, tokens]
     // prefix: nullptr, or written by this pass; once it is filled the pass runs the noisy picture alone and has no input of the tokens before it
     ggml_cgraph * build_velocity(const mtmd_gen_image_layout & layout, int n_text, const mtmd_gen_image_prefix * prefix);
-
-private:
-    ggml_tensor * weight(const std::string & name) const;
-    ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) const;
-    ggml_cgraph * finish(ggml_tensor * out) const;
-
-    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
-    ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
-    ggml_tensor * resnet(ggml_tensor * x, const std::string & name) const;
-    ggml_tensor * middle(ggml_tensor * x, const std::string & name) const;
-    ggml_tensor * avg_down(ggml_tensor * x, int64_t n_out, int factor_t, int factor_s) const;
-    ggml_tensor * dup_up(ggml_tensor * x, int64_t n_out, int factor_t) const;
 };
 
-// what stays on the card over the steps of a picture
+struct mtmd_graph_wan : mtmd_gen_image_graph {
+    static constexpr int n_text = 512; // rows of text the model reads, zero behind the prompt
+
+    const mtmd_model & model;
+
+    mtmd_graph_wan(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
+    // one pass of the video model: "inp_latent" [values, tokens], "inp_text" [text width, n_text], "inp_time" (of the clip, of the given frame) and "inp_pos_*"
+    // to "out", the velocity of all tokens
+    // n_given: tokens of a given first frame, which are free of noise
+    ggml_cgraph * build_velocity(int n_tokens, int n_given);
+};
+
+// what stays on the card over several graphs
 struct mtmd_gen_image_held {
     ggml_context_ptr ctx;
-    ggml_backend_buffer_ptr buf;             // without a pool: the prefixes
-    mtmd_pool_hold hold;                     // with a pool: the prefixes and the weights of the image model
+    ggml_backend_buffer_ptr buf;             // without a pool
+    mtmd_pool_hold hold;                     // with a pool
     mtmd_gen_image_weights weights;          // empty: the ones of the model are read
     std::vector<mtmd_gen_image_prefix> prefixes;
+    mtmd_gen_image_history history;
 };
 
 // runs the graphs on the shared backends, not thread-safe
@@ -110,11 +174,22 @@ struct mtmd_gen_image_runner {
     mtmd_backends & backends;
     int n_threads;
 
-    mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads) : model(model), backends(backends), n_threads(n_threads) {}
+    // read from the weights
+    int n_channels;  // values of a latent cell
+    int n_colors;    // of the VAE: 3 or 4
+    int n_vae_patch; // side of the pixel square that is one input cell of the VAE
+    int n_downscale; // pixels per latent cell in each direction
+    int n_patch;     // side of the square of latent cells that is one token
 
-    // rgba: width * height * 4 bytes, both sides a multiple of 16
-    bool encode(const uint8_t * rgba, int width, int height, std::vector<float> & latent);
-    bool decode(const std::vector<float> & latent, int width, int height, std::vector<uint8_t> & rgba);
+    mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads);
+
+    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN; }
+    // both sides of a picture are a multiple of it
+    int  size_multiple() const { return is_video() ? n_downscale * n_patch : 32; }
+
+    // rgba: n_frames pictures of width * height * 4 bytes, both sides a multiple of n_downscale; latent: [n_channels, cells of all latent frames]
+    bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent);
+    bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
     // before the first step: brings to the card what all steps need. Each picture of `layouts` (with and without the prompt) has its own prefix
     // with less room the prefixes are left out, then the weights, which are copied for each step then
@@ -123,6 +198,8 @@ struct mtmd_gen_image_runner {
 
     // latent: the input pictures, then the noisy picture; time in [0, 1]; i_layout: the index of the layout in begin_steps()
     bool velocity(size_t i_layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out);
+    // latent: the tokens of the clip, the first n_given are free of noise
+    bool velocity_video(const std::vector<float> & latent, int n_given, const std::vector<int32_t> pos[3], const float * text, int n_text, float time, std::vector<float> & out);
 
 private:
     enum hold_level { HOLD_NONE, HOLD_WEIGHTS, HOLD_ALL };
@@ -131,6 +208,11 @@ private:
     std::unique_ptr<mtmd_gen_image_held> held;
 
     void hold(hold_level wanted);
+    // brings the weights whose name begins with `prefix` (nullptr: none) and the tensors that `add` creates to the card, they lie there until `held` is reset; false: no room
+    bool hold_tensors(const char * prefix, size_t n_tensors, const std::function<void(ggml_context *)> & add);
+
+    // runs the groups of a clip through the VAE one after the other, `inp` and `out` hold all frames; the history stays on the card
+    bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out);
 
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     // no_room: set when the pool holds the weights but has no room for the graph, which did not run then

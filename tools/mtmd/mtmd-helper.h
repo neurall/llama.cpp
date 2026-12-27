@@ -302,13 +302,14 @@ DEPRECATED(MTMD_API bool mtmd_helper_support_video(const struct mtmd_context * c
 
 struct mtmd_helper_gen_image_input {
     const char * prompt;
-    const char * negative_prompt;       // can be NULL
-    const mtmd_bitmap * const * images; // pictures to edit, of any size; needs a vision encoder in the mmproj
+    const char * negative_prompt;       // NULL for the usual one of the model
+    const mtmd_bitmap * const * images; // pictures to edit, of any size; needs a vision encoder in the mmproj. For a video: its first frame
     size_t n_images;
 };
 
 // makes a picture with the text model of lctx as the encoder of the prompt: seq_id is cleared before and after
-// rgba: receives params->width * params->height * 4 bytes; returns 0 on success, else as mtmd_gen_image()
+// for a video model lctx holds an encoder-only text model with embeddings on, no pooling and n_ubatch of at least 512
+// rgba: receives params->n_frames * params->width * params->height * 4 bytes; returns 0 on success, else as mtmd_gen_image()
 MTMD_API int32_t mtmd_helper_gen_image(mtmd_context * ctx, struct llama_context * lctx, llama_seq_id seq_id,
                                        const struct mtmd_helper_gen_image_input * input, const struct mtmd_gen_image_params * params, unsigned char * rgba);
 
