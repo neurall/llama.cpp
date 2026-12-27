@@ -197,6 +197,9 @@ ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build, const std::string & 
     ggml_backend_sched_reset(sched.get());
     ggml_backend_sched_reserve_size_placed_fork(sched.get(), built(build), sizes.data());
     for (size_t j = 0; j < n_cards(); j++) {
+        if (sizes[j] == 0) {
+            continue; // this graph has nothing for the card: the first frame of a clip
+        }
         lent[j] = llama_media_lend_fork(sched.get(), backends[j], sizes[j], &was[j]);
         if (!lent[j]) {
             done();
@@ -216,7 +219,9 @@ ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build, const std::string & 
         return nullptr;
     }
     for (size_t j = 0; j < n_cards(); j++) {
-        llama_media_scratch_fork(sched.get(), dev(j));
+        if (lent[j]) {
+            llama_media_scratch_fork(sched.get(), dev(j));
+        }
     }
     placed_as = as;
     placed_gf = gf;
