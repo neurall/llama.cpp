@@ -3215,6 +3215,12 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
                 name = name.empty() ? "discrete" : name;
                 plan.sigmas = mtmd_gen_image_schedule(name, plan.n_steps, shift);
                 say("scheduler", name, name_origin);
+                // karras, exponential and kl_optimal: a flow model lays out the picture at the highest noise levels, one large step there cannot be repaired later
+                const float first = 1.0f - plan.sigmas[1], first_simple = 1.0f - mtmd_gen_image_schedule("simple", plan.n_steps, shift)[1];
+                if (first > 2.0f * first_simple) {
+                    LOG_WRN("%s: the first step of scheduler %s goes from noise level 1 to %.3f, %.1f times as far as with simple: a flow model can give a broken or pale picture, more steps help\n",
+                        "mtmd_gen_image", name.c_str(), plan.sigmas[1], first / first_simple);
+                }
             }
             say("flow-shift", number(shift), shift_origin);
         }
