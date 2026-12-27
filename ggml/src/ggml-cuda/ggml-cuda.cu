@@ -2320,15 +2320,12 @@ static bool ggml_cuda_kmeasure_once_fork(int device, const char * spec, long lon
         CUmodule m;
         if (cuModuleLoadFatBinary(&m, im) == CUDA_SUCCESS) { ms.push_back({ m, n, names }); }   // no code for this card: none of its kernels runs here
     }
-    std::string plain; // the types that are no quants: temporaries have them in every run
-    for (int t = 0; t < GGML_TYPE_COUNT; ++t) { if (!ggml_is_quantized((ggml_type) t)) { plain += std::to_string(t) + ","; } }
     auto load = [&](bool in_set) {   // under lazy loading cuFuncLoad loads one kernel
         for (const img & x : ms) {
             for (size_t k = 0; k < x.n; ++k) {
                 int dk, dv, tk, tv;
                 const bool fa = spec && fa_kernel_key_fork(x.names[k], dk, dv, tk, tv), has = fa && fa_set_has_fork(spec, dk, dv, tk, tv);
                 if (has != in_set || (only && fa && !has)) { continue; }
-                if (only && !fa && fa_set_other_type_fork(spec, x.names[k], plain.c_str())) { continue; }
                 CUfunction f;
                 if (cuModuleGetFunction(&f, x.m, x.names[k]) == CUDA_SUCCESS) { (void) cuFuncLoad(f); }
             }

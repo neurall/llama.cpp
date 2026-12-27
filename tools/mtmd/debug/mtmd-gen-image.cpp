@@ -16,7 +16,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -273,19 +272,6 @@ int main(int argc, char ** argv) {
         mtmd_helper_log_set(common_log_default_callback, nullptr);
         size_t room = 0;
         if (o.pool.empty()) {
-            // one picture and then the end: only the kernels for the types of these two files count, not those of every type a server can be asked for
-            std::set<int> types;
-            for (const auto & file : { args[1], args[2] }) {
-                gguf_context_ptr gguf(gguf_init_from_file(file.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
-                for (int64_t i = 0; gguf && i < gguf_get_n_tensors(gguf.get()); i++) {
-                    types.insert((int) gguf_get_tensor_type(gguf.get(), i));
-                }
-            }
-            std::string list;
-            for (int t : types) {
-                list += std::to_string(t) + ",";
-            }
-            llama_moe_set_opt("kernel-types", list.c_str());
             llama_moe_set_opt("media-start", "1");
             if (!llama_moe_get_opt("start-probes")) {
                 llama_moe_set_opt("start-probes", "0");

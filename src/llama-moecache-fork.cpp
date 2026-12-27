@@ -15683,7 +15683,7 @@ void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
         // shortcut: only the picture and video path sets it; matrix split keeps the margin until its speed and answers are measured with the tail
         const char * ot = moe_opt("pool-tail");
         size_t pins = 0, room_max = 0, gran = 0, vsz = 0;
-        const size_t need = ot && atoi(ot) != 0 && room_capable(buft, free) ? room_area_need(dev, (kvx_fa_spec({}, {}, {}) + g_fa_media + (moe_opt("kernel-types") ? std::string("@") + moe_opt("kernel-types") : "")).c_str(), free, pins) : 0;
+        const size_t need = ot && atoi(ot) != 0 && room_capable(buft, free) ? room_area_need(dev, (kvx_fa_spec({}, {}, {}) + g_fa_media).c_str(), free, pins) : 0;
         const size_t margin = need > 0 ? 0 : vram_margin(dev, "", false, nullptr, nullptr);
         const int32_t n = free > margin ? (int32_t) ((free - margin) / B) : 0;
         const size_t area_b = poolx_tail_area_bytes(need + pins, B, (size_t) std::max(0, n));
