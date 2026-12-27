@@ -71,6 +71,9 @@ struct mtmd_gen_image_prefix {
 std::vector<float> mtmd_gen_image_patchify(const std::vector<float> & cells, int n_channels, int width, int height, int patch);
 std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, int n_channels, int width, int height, int patch);
 
+// the output of the VAE decoder, [width / patch, height / patch, n_colors * patch * patch, frames] in [-1, 1], as RGBA bytes; false: a value is not a number
+bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int height, int n_frames, int patch, int n_colors, uint8_t * rgba);
+
 // where the tiles of a row of n cells begin: each has `tile` cells, neighbours share at least `overlap`, the last one ends at n
 std::vector<int> mtmd_gen_image_tiles(int n, int tile, int overlap);
 struct mtmd_gen_image_tile { int w, h; };

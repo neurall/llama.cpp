@@ -10,9 +10,11 @@ LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev); // src/llam
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <thread>
 
 float mtmd_gen_image_shift(int n_tokens) {
     // on a line through these two points
@@ -159,6 +161,40 @@ std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, 
         std::copy_n(&tokens[place * n_channels], n_channels, &res[cell * n_channels]);
     });
     return res;
+}
+
+bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int height, int n_frames, int p, int n_colors, uint8_t * rgba) {
+    const int    w = width / p;
+    const size_t n_plane = (size_t) w * (height / p), n_frame = n_plane * n_colors * p * p, n_rows = (size_t) height * n_frames;
+    GGML_ASSERT(pixels.size() == n_frame * n_frames);
+    auto rows = [&](size_t from, size_t to) {
+        bool ok = true;
+        for (size_t row = from; row < to; row++) {
+            const int      y    = (int) (row % height);
+            const float *  cell = &pixels[row / height * n_frame + (size_t) (y / p) * w];
+            uint8_t *      out  = rgba + row * width * 4;
+            for (int x = 0; x < width; x++) {
+                for (int c = 0; c < n_colors; c++) {
+                    const float v = (cell[x / p + ((c * p + x % p) * p + y % p) * n_plane] + 1.0f) * 127.5f;
+                    ok = ok && std::isfinite(v);
+                    out[x * 4 + c] = (uint8_t) (std::min(std::max(v, 0.0f), 255.0f) + 0.5f);
+                }
+                out[x * 4 + 3] = 255;
+            }
+        }
+        return ok;
+    };
+    // a long clip took 0.7 s on one thread
+    const size_t n_threads = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), n_rows);
+    std::vector<std::future<bool>> parts;
+    for (size_t i = 0; i < n_threads; i++) {
+        parts.push_back(std::async(std::launch::async, rows, n_rows * i / n_threads, n_rows * (i + 1) / n_threads));
+    }
+    bool ok = true;
+    for (auto & part : parts) {
+        ok = part.get() && ok;
+    }
+    return ok;
 }
 
 std::vector<int> mtmd_gen_image_tiles(int n, int tile, int overlap) {
@@ -480,6 +516,9 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
             std::vector<float> part;
             ok = compute([&]() { return build_vae(encode, width, height, groups[i], i == 0); },
                 { { encode ? "inp_pixels" : "inp_latent", { inp.data() + i_frame * n_frame, groups[i] * n_frame * sizeof(float) } } }, part, no_room);
+            if (i == 1) {
+                out.reserve(out.size() + (groups.size() - 1) * part.size()); // all later groups are of this size
+            }
             out.insert(out.end(), part.begin(), part.end());
             i_frame += groups[i];
         }
@@ -511,21 +550,9 @@ bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width,
     if (!run_vae(false, width, height, std::vector<int>(1 + (n_frames - 1) / 4, 1), latent, pixels)) {
         return false;
     }
-    const int    p = n_vae_patch, w = width / p, h = height / p;
-    const size_t n_plane = (size_t) w * h, n_frame = n_plane * n_colors * p * p;
-    GGML_ASSERT(pixels.size() == n_frame * n_frames);
-    for (size_t i = 0; i < (size_t) width * height * n_frames; i++) {
-        const int    x = (int) (i % width), y = (int) (i / width % height);
-        const size_t cell = i / ((size_t) width * height) * n_frame + (size_t) (y / p) * w + x / p;
-        rgba[i * 4 + 3] = 255;
-        for (int c = 0; c < n_colors; c++) {
-            const float v = (pixels[cell + ((c * p + x % p) * p + y % p) * n_plane] + 1.0f) * 127.5f;
-            if (!std::isfinite(v)) {
-                LOG_ERR("%s: the decoded picture holds a value that is not a number\n", __func__);
-                return false;
-            }
-            rgba[i * 4 + c] = (uint8_t) std::lround(std::min(std::max(v, 0.0f), 255.0f));
-        }
+    if (!mtmd_gen_image_to_rgba(pixels, width, height, n_frames, n_vae_patch, n_colors, rgba)) {
+        LOG_ERR("%s: the decoded picture holds a value that is not a number\n", __func__);
+        return false;
     }
     return true;
 }

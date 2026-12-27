@@ -149,6 +149,30 @@ static void test_patchify(testing & t) {
     t.assert_true("patch of one cell", mtmd_gen_image_patchify(cells, 2, 4, 2, 1) == cells);
 }
 
+static void test_to_rgba(testing & t) {
+    const int w = 6, h = 4, n = 3, p = 2, n_colors = 3;
+    std::vector<float> pixels(w * h * n * n_colors);
+    std::vector<uint8_t> want(w * h * n * 4, 255), got(want.size());
+    for (int f = 0; f < n; f++) {
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                for (int c = 0; c < n_colors; c++) {
+                    const int v = (f * 71 + y * 31 + x * 13 + c * 5) % 256;
+                    want[((f * h + y) * w + x) * 4 + c] = (uint8_t) v;
+                    const int channel = (c * p + x % p) * p + y % p;
+                    pixels[((f * n_colors * p * p + channel) * (h / p) + y / p) * (w / p) + x / p] = v / 127.5f - 1.0f;
+                }
+            }
+        }
+    }
+    t.assert_true("finite", mtmd_gen_image_to_rgba(pixels, w, h, n, p, n_colors, got.data()));
+    t.assert_true("bytes", want == got);
+    pixels[0] = 7.0f;
+    t.assert_true("too bright", mtmd_gen_image_to_rgba(pixels, w, h, n, p, n_colors, got.data()) && got[0] == 255);
+    pixels.back() = NAN;
+    t.assert_true("not a number", !mtmd_gen_image_to_rgba(pixels, w, h, n, p, n_colors, got.data()));
+}
+
 static void test_schedule(testing & t) {
     auto near = [&](const std::string & name, const std::vector<float> & got, const std::vector<double> & want) {
         t.assert_equal(name + ": size", want.size(), got.size());
@@ -571,6 +595,7 @@ int main(int argc, char ** argv) {
     t.test("frame groups and positions", test_frames);
     t.test("tiles", test_tiles);
     t.test("tokens of latent cells", test_patchify);
+    t.test("tokens of latent cells", test_to_rgba);
     t.test("schedules", test_schedule);
     t.test("samplers", test_sampler);
     t.test("VAE in groups of frames", test_vae_groups);
