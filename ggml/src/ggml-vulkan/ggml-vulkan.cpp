@@ -1197,7 +1197,7 @@ uint32_t ggml_vk_find_queue_family_index(std::vector<vk::QueueFamilyProperties>&
 }
 
 // fork: integrated-GPU keep-alive, see vk_device_struct::keepalive. `iters` = GGML_VK_IGPU_KEEPALIVE: 1 = default spin length, more = loop iterations.
-static const vk_compiled_shader & ggml_vk_cached_shader(size_t size, const char * data);   // below: the SPIR-V of a shader recipe, compiled once
+static const vk_compiled_shader & ggml_vk_cached_shader(size_t size, const char * data, bool optimize);   // below: the SPIR-V of a shader recipe, compiled once
 
 static void ggml_vk_keepalive_init(vk_device & device, uint32_t family, uint32_t index, uint32_t iters) {
     auto & ka = device->keepalive;
@@ -1210,7 +1210,7 @@ static void ggml_vk_keepalive_init(vk_device & device, uint32_t family, uint32_t
             qi.flags = eInternallySynchronizedKHR;
         }
         ka.queue = device->device.getQueue2(qi);
-        const auto & ka_shader = ggml_vk_cached_shader(keepalive_len, keepalive_data);
+        const auto & ka_shader = ggml_vk_cached_shader(keepalive_len, keepalive_data, device->spirv_opt);
         if (ka_shader.spirv.empty()) {
             GGML_LOG_WARN("ggml_vulkan: %s: keep-alive not available (%s)\n", device->name.c_str(), ka_shader.error.c_str());
             return;
@@ -5913,7 +5913,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested, const std::u
                 }
                 try {
                     const std::string recipe = ggml_vk_shader_recipe(device, t.shader_size, t.shader_data);
-                    const auto & shader = ggml_vk_cached_shader(recipe.size(), recipe.data());
+                    const auto & shader = ggml_vk_cached_shader(recipe.size(), recipe.data(), device->spirv_opt);
                     if (shader.spirv.empty()) {
                         throw vk::SystemError(vk::make_error_code(vk::Result::eErrorInitializationFailed), shader.error);
                     }
