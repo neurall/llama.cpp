@@ -6751,7 +6751,8 @@ static enum ggml_status ggml_cuda_dry_capture_fork(ggml_backend_cuda_context * c
 static std::mutex            g_cuda_no_recording_mu_fork;
 static std::set<const void *> g_cuda_no_recording_of_fork;
 static std::atomic<int>      g_cuda_no_recording_n_fork{0};
-static bool ggml_cuda_no_recording_fork(const ggml_backend_cuda_context * ctx) {
+bool ggml_cuda_no_recording_fork(const ggml_backend_cuda_context * ctx);
+bool ggml_cuda_no_recording_fork(const ggml_backend_cuda_context * ctx) {
     if (g_cuda_no_recording_n_fork.load(std::memory_order_relaxed) == 0) { return false; }
     std::lock_guard<std::mutex> lk(g_cuda_no_recording_mu_fork);
     return g_cuda_no_recording_of_fork.count(ctx) > 0;

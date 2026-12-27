@@ -5,7 +5,10 @@
 #include "convert.cuh"
 
 #include <algorithm>
+#include <type_traits>
 #include "mma.cuh"
+#include "media-blocks-fork.cuh"
+#include "ggml-impl.h"
 
 struct conv_params {
     const int64_t IW, IH;
@@ -128,14 +131,36 @@ conv2d_pad_f16(const float * input, half * output, int iw, int ih, int pw, int p
         (unsigned) x < (unsigned) iw && (unsigned) y < (unsigned) ih ? input[(nc * ih + y) * iw + x] : 0.0f);
 }
 
-template <int KW, int KH, bool use_mma>
+// fork: what a graph does with the result of a convolution before anything else reads it: (value + sum) * scale + shift + bias of the channel + rest
+struct conv2d_tail_fork {
+    const float * sum;   // these three may be missing
+    const float * bias;
+    const float * rest;
+    float         scale, shift;
+};
+struct conv2d_no_tail_fork {};
+
+template <typename TAIL>
+static __device__ __forceinline__ float conv2d_result_fork(const float v, const TAIL & tail, const int channel, const int64_t at) {
+    if constexpr (std::is_same_v<TAIL, conv2d_tail_fork>) {
+        float r = ((tail.sum ? tail.sum[at] : 0.0f) + v) * tail.scale + tail.shift;
+        r += tail.bias ? tail.bias[channel] : 0.0f;
+        r += tail.rest ? tail.rest[at] : 0.0f;
+        return r;
+    } else {
+        return v;
+    }
+}
+
+template <int KW, int KH, bool use_mma, typename TAIL>
 static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
                                                 const half * __restrict__ weight,
                                                 float * __restrict__ output,
                                                 const conv_params P,
                                                 const int         split_k,
                                                 const uint3       kw_fd,
-                                                const uint3       kwkh_fd) {
+                                                const uint3       kwkh_fd,
+                                                const TAIL        tail) {
     using namespace ggml_cuda_mma;
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     constexpr int nthreads  = 4 * warp_size;
@@ -277,7 +302,8 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
                     const int co  = m0 + wm + 16 * i + c[i][j].get_i(l);
                     const int pos = n0 + wn + 16 * j + c[i][j].get_j(l);
                     if (co < oc && pos < ow * oh) {
-                        output[(int64_t(blockIdx.z) * oc + co) * ow * oh + pos] = c[i][j].x[l];
+                        const int64_t at = (int64_t(blockIdx.z) * oc + co) * ow * oh + pos;
+                        output[at] = conv2d_result_fork(c[i][j].x[l], tail, co, at);
                     }
                 }
             }
@@ -290,7 +316,8 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
             for (int j = 0; j < RN; ++j) {
                 const int co = m0 + simt_m + i, pos = n0 + simt_n + j;
                 if (co < oc && pos < ow * oh) {
-                    output[(int64_t(blockIdx.z) * oc + co) * ow * oh + pos] = c_simt[i][j];
+                    const int64_t at = (int64_t(blockIdx.z) * oc + co) * ow * oh + pos;
+                    output[at] = conv2d_result_fork(c_simt[i][j], tail, co, at);
                 }
             }
         }
@@ -315,7 +342,7 @@ static __global__ void conv2d_reduce_split_k(const float * __restrict__ partial,
     output[i] = sum;
 }
 
-template <bool use_mma>
+template <bool use_mma, typename TAIL>
 static void conv2d_launch_implicit_gemm(const half *        input,
                                         const half *        weight,
                                         float *             output,
@@ -323,18 +350,19 @@ static void conv2d_launch_implicit_gemm(const half *        input,
                                         int                 split_k,
                                         dim3                grid,
                                         dim3                block,
-                                        cudaStream_t        stream) {
+                                        cudaStream_t        stream,
+                                        const TAIL &        tail) {
     const uint3 kw_fd   = init_fastdiv_values(uint64_t(params.KW));
     const uint3 kwkh_fd = init_fastdiv_values(uint64_t(params.KW * params.KH));
     if (params.KW == 3 && params.KH == 3) {
-        conv2d_implicit_gemm_f16<3, 3, use_mma>
-            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd);
+        conv2d_implicit_gemm_f16<3, 3, use_mma, TAIL>
+            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
     } else if (params.KW == 1 && params.KH == 1) {
-        conv2d_implicit_gemm_f16<1, 1, use_mma>
-            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd);
+        conv2d_implicit_gemm_f16<1, 1, use_mma, TAIL>
+            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
     } else {
-        conv2d_implicit_gemm_f16<0, 0, use_mma>
-            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd);
+        conv2d_implicit_gemm_f16<0, 0, use_mma, TAIL>
+            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
     }
 }
 
@@ -415,12 +443,13 @@ size_t ggml_cuda_conv2d_scratch_fork(const ggml_tensor * dst, size_t top) {
     return top;
 }
 
-void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+// fork: out and tail: the result goes through the tail to out (only the ways of conv2d_tail_match_fork)
+static void conv2d_run_fork(ggml_backend_cuda_context & ctx, const ggml_tensor * dst, const ggml_tensor * out = nullptr, const conv2d_tail_fork & tail = {}) {
     const ggml_tensor * kernel = dst->src[0];
     const ggml_tensor * input  = dst->src[1];
     float *             K_D    = (float *) kernel->data;
     const float *       X_D    = (const float *) input->data;
-    float *             Y_D    = (float *) dst->data;
+    float *             Y_D    = (float *) (out ? out : dst)->data;
 
     GGML_ASSERT(input->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32);
     GGML_ASSERT(ggml_is_contiguous(input));
@@ -496,10 +525,17 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         float *                     result = split_k == 1 ? Y_D : partial.alloc(total * split_k);
         const dim3                  block(device.warp_size, 4);
         const dim3 grid(unsigned((OW * OH + 63) / 64), unsigned((OC + 63) / 64), unsigned(B * split_k));
-        if (way.mma) {
-            conv2d_launch_implicit_gemm<true>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
+        const auto launch = [&](const auto & t) {
+            if (way.mma) {
+                conv2d_launch_implicit_gemm<true>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st, t);
+            } else {
+                conv2d_launch_implicit_gemm<false>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st, t);
+            }
+        };
+        if (out) {
+            launch(tail);
         } else {
-            conv2d_launch_implicit_gemm<false>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st);
+            launch(conv2d_no_tail_fork{});
         }
         if (split_k > 1) {
             conv2d_reduce_split_k<<<(total + 255) / 256, 256, 0, st>>>(result, Y_D, int(total), int(OC * OW * OH),
@@ -513,4 +549,89 @@ void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     } else {
         conv2d_cuda_f32(X_D, K_D, Y_D, params, st);
     }
+}
+
+void ggml_cuda_op_conv2d(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    conv2d_run_fork(ctx, dst);
+}
+
+namespace {
+
+struct conv2d_tail_nodes_fork {
+    const ggml_tensor * sum = nullptr, * bias = nullptr, * rest = nullptr;
+    float scale = 1.0f, shift = 0.0f;
+    int   last  = -1;
+};
+
+// the longest run behind convolution i: [add another result] [scale] [add a bias for each channel] [add another tensor], each read by the next one only
+bool conv2d_tail_match_fork(int device, const ggml_cgraph * g, int i, conv2d_tail_nodes_fork & m) {
+    const ggml_tensor *   conv = g->nodes[i];
+    const conv2d_way_fork way  = conv2d_way_of(device, conv);
+    // shortcut: a small map whose reduction is split over blocks, and a 1x1 convolution (cuBLAS), keep their own launches
+    if (!way.gemm || way.blas || way.split_k != 1 || !ggml_is_contiguous(conv)) {
+        return false;
+    }
+    int step = 0; // of the four
+    m.last = i;
+    for (int j = i + 1; j < g->n_nodes; ++j) {
+        const ggml_tensor * t = g->nodes[j], * cur = g->nodes[m.last];
+        if (t->op == GGML_OP_NONE || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE) {
+            continue;
+        }
+        if (ggml_node_get_use_count(g, m.last) != 1 || (cur->flags & GGML_TENSOR_FLAG_OUTPUT) || t->type != GGML_TYPE_F32 || !ggml_are_same_shape(t, conv) ||
+                !ggml_is_contiguous(t)) {
+            break;
+        }
+        if (t->op == GGML_OP_SCALE && t->src[0] == cur && step < 2) {
+            m.scale = ggml_get_op_params_f32(t, 0);
+            m.shift = ggml_get_op_params_f32(t, 1);
+            step = 2;
+        } else if (t->op == GGML_OP_ADD && (t->src[0] == cur) != (t->src[1] == cur)) {
+            const ggml_tensor * o = t->src[0] == cur ? t->src[1] : t->src[0];
+            if (o->type != GGML_TYPE_F32 || !ggml_is_contiguous(o)) {
+                break;
+            }
+            if (ggml_are_same_shape(o, conv)) {
+                if (step == 0) {
+                    m.sum = o;
+                    step  = 1;
+                } else if (step < 4) {
+                    m.rest = o;
+                    step   = 4;
+                } else {
+                    break;
+                }
+            } else if (step < 3 && o == t->src[1] && o->ne[0] == 1 && o->ne[1] == 1 && o->ne[2] == conv->ne[2] && o->ne[3] == 1) {
+                m.bias = o;
+                step   = 3;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+        m.last = j;
+    }
+    return m.last > i;
+}
+
+} // namespace
+
+int ggml_cuda_try_fuse_conv2d_tail_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i) {
+    conv2d_tail_nodes_fork m;
+    if (!conv2d_tail_match_fork(ctx.device, cgraph, i, m)) {
+        return 0;
+    }
+    // the input is copied before the first result is written, so the output may lie on it; what the tail reads may lie exactly on the output or apart from it
+    const ggml_tensor * out = cgraph->nodes[m.last];
+    const char * o0 = (const char *) out->data, * o1 = o0 + ggml_nbytes(out);
+    for (const ggml_tensor * t : { m.sum, m.bias, m.rest }) {
+        const char * t0 = t ? (const char *) t->data : nullptr;
+        if (t && t0 < o1 && o0 < t0 + ggml_nbytes(t) && (t0 != o0 || t == m.bias)) {
+            return 0;
+        }
+    }
+    const auto at = [](const ggml_tensor * t) { return t ? (const float *) t->data : nullptr; };
+    conv2d_run_fork(ctx, cgraph->nodes[i], out, { at(m.sum), at(m.bias), at(m.rest), m.scale, m.shift });
+    return m.last - i;
 }

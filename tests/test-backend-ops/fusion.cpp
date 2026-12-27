@@ -195,6 +195,81 @@ struct test_rope_set_rows : public test_case {
 };
 
 // GGML_OP_RMS_NORM with optional GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW and GGML_OP_SET_ROWS
+// fork: the chains that picture and video networks repeat, one kernel each on CUDA (media-blocks-fork.cu, conv2d.cu)
+struct test_media_block : public test_case {
+    const std::string            kind; // norm, conv or rope
+    const std::array<int64_t, 4> ne;   // [width, height, channels, frames], rope: [head size, heads, tokens, 1]
+    const int                    form; // how much of the chain is there
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "MEDIA_BLOCK";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string vars() override { return VARS_TO_STR3(kind, ne, form); }
+
+    double max_nmse_err() override { return kind == "conv" ? 5e-4 : 1e-6; } // a convolution reads its input in F16
+
+    test_media_block(const std::string & kind, std::array<int64_t, 4> ne, int form) : kind(kind), ne(ne), form(form) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * x = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data());
+        ggml_set_name(x, "x");
+        ggml_tensor * out = nullptr;
+        if (kind == "norm") {
+            out = ggml_cont(ctx, ggml_permute(ctx, x, 1, 2, 0, 3));
+            out = ggml_mul(ctx, ggml_rms_norm(ctx, out, 1e-6f), ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[2]));
+            out = ggml_cont(ctx, ggml_permute(ctx, out, 2, 0, 1, 3));
+            if (form & 1) {
+                out = ggml_silu(ctx, out);
+            }
+            if (form & 2) {
+                out = ggml_scale_bias(ctx, out, 1.0f / 128.0f, 0.25f);
+            }
+        } else if (kind == "conv") {
+            auto conv = [&]() { return ggml_conv_2d_direct(ctx, ggml_new_tensor_4d(ctx, GGML_TYPE_F16, 3, 3, ne[2], ne[2]), x, 1, 1, 1, 1, 1, 1); };
+            out = conv();
+            for (int i = 0; i < form; i++) { // the slices of a convolution over time
+                out = ggml_add(ctx, out, conv());
+            }
+            out = ggml_scale(ctx, out, 3.0f);
+            out = ggml_add(ctx, out, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, 1, ne[2]));
+            out = ggml_add(ctx, out, x);
+        } else {
+            const int64_t dims[3] = { ne[0] / 4, ne[0] / 2, ne[0] / 4 };
+            size_t offset = 0;
+            for (int i = 0; i < 3; i++) {
+                ggml_tensor * pos  = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, ne[2]);
+                ggml_tensor * part = ggml_view_3d(ctx, x, dims[i], ne[1], ne[2], x->nb[1], x->nb[2], offset);
+                part = ggml_rope_ext(ctx, part, pos, nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                out  = out ? ggml_concat(ctx, out, part, 0) : part;
+                offset += dims[i] * sizeof(float);
+            }
+            if (form) {
+                out = ggml_cast(ctx, out, GGML_TYPE_F16);
+            }
+        }
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type == GGML_TYPE_I32) {
+                std::vector<int32_t> pos(t->ne[0]);
+                for (size_t i = 0; i < pos.size(); i++) {
+                    pos[i] = (int32_t) (i * 7 % 61);
+                }
+                ggml_backend_tensor_set(t, pos.data(), 0, ggml_nbytes(t));
+            } else if (!t->view_src && t->op == GGML_OP_NONE) {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
 struct test_rms_norm_mul_rope : public test_case {
     const std::array<int64_t, 4> ne;
     const float eps;
@@ -5457,6 +5532,16 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         }
     }
 
+    for (int form : { 0, 1, 2, 3 }) {
+        test_cases.emplace_back(new test_media_block("norm", { 40, 26, 96, 2 }, form));
+    }
+    for (int form : { 0, 1, 2 }) {
+        test_cases.emplace_back(new test_media_block("conv", { 256, 176, 32, 1 }, form));
+    }
+    for (int form : { 0, 1 }) {
+        test_cases.emplace_back(new test_media_block("rope", { 128, 6, 77, 1 }, form));
+    }
+
     for (ggml_type set_rows_type : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }) {
         test_cases.emplace_back(new test_rms_norm_mul_rope({ 256, 1, 1, 1 }, 1e-6f, false, true, false, GGML_ROPE_TYPE_NORMAL, false, false, set_rows_type));
         test_cases.emplace_back(new test_rms_norm_mul_rope({ 128, 4, 3, 1 }, 1e-6f, false, true, false, GGML_ROPE_TYPE_NORMAL, false, false, set_rows_type));
@@ -6346,6 +6431,10 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
 #endif
 
 void add_perf_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    test_cases.emplace_back(new test_media_block("norm", { 416, 240, 256, 1 }, 3));
+    test_cases.emplace_back(new test_media_block("conv", { 416, 240, 256, 1 }, 2));
+    test_cases.emplace_back(new test_media_block("rope", { 128, 32, 1046, 1 }, 1));
+
     // fork: the hc mix (christmas tree kernel) at the Qwen4 verify shape, fused vs GGML_CUDA_HC_FUSE=0
     // fork (fusegate, bug-log 67): every fuser at the token counts it fires on, the plain decode's 1 token included (only 2 was timed: the 1-token
     // hc mix lost 7% of Qwen4 decode unseen). tools/fusegate.py times each case with its switch on and off

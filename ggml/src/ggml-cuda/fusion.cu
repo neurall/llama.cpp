@@ -6,6 +6,10 @@
 #include <set>
 #include "ew-epi-fork.cuh"   // ggml_cuda_ew_epi (the matvec epilogue chain)
 #include "graph.cuh"
+#include "media-blocks-fork.cuh"
+
+bool ggml_cuda_no_recording_fork(const ggml_backend_cuda_context * ctx); // ggml-cuda.cu
+
 #include "binbcast.cuh"
 #include "dsv4-hc.cuh"
 #include "fp8.cuh"
@@ -2949,6 +2953,9 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
             return n;
         }
     }
+    if (const int n = ggml_cuda_try_fuse_media_block_fork(*cuda_ctx, cgraph, i, ggml_cuda_no_recording_fork(cuda_ctx))) {   // fork: the repeated chains of picture and video networks (media-blocks-fork.cu)
+        return n;
+    }
     {   // fork: one-token short conv step (concat, state store, ssm_conv) in one kernel (conv-step-fork.cu)
         extern int ggml_cuda_try_fuse_conv_step_fork(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph, int i, std::vector<bool> & nodes_fused);
         if (const int n = ggml_cuda_try_fuse_conv_step_fork(*cuda_ctx, cgraph, i, nodes_fused)) {
@@ -4028,9 +4035,12 @@ void ggml_cuda_fusion_add_alloc_deps(ggml_backend_cuda_context * cuda_ctx, ggml_
             i = cm.last;
             continue;
         }
-        const ggml_tensor * keep[3];
+        const ggml_tensor * keep[GGML_CUDA_MEDIA_BLOCK_KEEP_FORK];
         int n_keep = 0;
-        const int last = ggml_cuda_conv_step_keep_fork(cgraph, i, keep, n_keep);
+        int last = ggml_cuda_conv_step_keep_fork(cgraph, i, keep, n_keep);
+        if (last < 0) {
+            last = ggml_cuda_media_block_keep_fork(cgraph, i, keep, n_keep);
+        }
         if (last >= 0) {
             for (int k = 0; k < n_keep; ++k) {
                 params->add_alloc_dep(params->user_data, const_cast<ggml_tensor *>(keep[k]), cgraph->nodes[last]);
