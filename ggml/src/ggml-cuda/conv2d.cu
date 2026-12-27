@@ -2,14 +2,9 @@
 #include "common-context.cuh"
 #include "common-fastdiv.cuh"
 #include "conv2d.cuh"
-#include "conv-shape-fork.h"
 #include "convert.cuh"
 
 #include <algorithm>
-#include <cstdlib>
-#include <iterator>
-#include <map>
-#include <mutex>
 #include <type_traits>
 #include "mma.cuh"
 #include "media-blocks-fork.cuh"
@@ -157,8 +152,7 @@ static __device__ __forceinline__ float conv2d_result_fork(const float v, const 
     }
 }
 
-// fork: BM channels x BN pixels a block, BK values of the reduction at a time (conv2d_pick_shape_fork)
-template <int KW, int KH, bool use_mma, typename TAIL, int BM, int BN, int BK>
+template <int KW, int KH, bool use_mma, typename TAIL>
 static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
                                                 const half * __restrict__ weight,
                                                 float * __restrict__ output,
@@ -169,9 +163,8 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
                                                 const TAIL        tail) {
     using namespace ggml_cuda_mma;
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
-    constexpr int nthreads  = BM / 16 * warp_size;
-    constexpr int CN = BN / 32;           // tiles of 16 columns a warp
-    constexpr int WN = BN / (16 * CN);    // warps side by side
+    constexpr int nthreads  = 4 * warp_size;
+    constexpr int BM = 64, BN = 64, BK = 64;
     constexpr int AS = BK / 2 + 4;
     constexpr int BS = BN / 2 + 4;
     __shared__ __align__(16) half2 a_s[BM][AS];
@@ -187,15 +180,15 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
     const int m0 = blockIdx.y * BM, n0 = blockIdx.x * BN;
 
     const int k_total   = ic * kw * kh;
-    const int load_lane = tid % (BN / 2);
-    const int load_row  = tid / (BN / 2);
+    const int load_lane = warp_size == 32 ? threadIdx.x : threadIdx.x % (BN / 2);
+    const int load_row  = threadIdx.y * (warp_size / (BN / 2)) + (warp_size == 32 ? 0 : threadIdx.x / (BN / 2));
     const int spatial   = n0 + 2 * load_lane;
     const int spatial0 = min(spatial, ow * oh - 1), spatial1 = min(spatial + 1, ow * oh - 1);
     const int y0 = spatial0 / ow, x0 = spatial0 % ow;
     const int y1 = spatial1 / ow, x1 = spatial1 % ow;
     const int pos0 = y0 * sy * iw + x0 * sx, pos1 = y1 * sy * iw + x1 * sx;
 
-    [[maybe_unused]] const int wm = threadIdx.y / WN * 32, wn = threadIdx.y % WN * 16 * CN;
+    [[maybe_unused]] const int wm = threadIdx.y / 2 * 32, wn = threadIdx.y % 2 * 32;
 #if defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
     using tile_ab = tile<16, 8, half2, get_input_data_layout()>;
 #    if defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
@@ -204,7 +197,7 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
 #    else
     using tile_c = tile<16, 16, float>;
 #    endif
-    [[maybe_unused]] tile_c c[2][CN];
+    [[maybe_unused]] tile_c c[2][2];
 #else
     if constexpr (use_mma) {
         NO_DEVICE_CODE;
@@ -260,19 +253,16 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
 #if defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
 #    pragma unroll
             for (int k = 0; k < BK; k += 16) {
-                tile_ab a[2], b[CN];
+                tile_ab a[2], b[2];
 #    pragma unroll
                 for (int i = 0; i < 2; ++i) {
                     load_ldmatrix(a[i], &a_s[wm + 16 * i][k / 2], AS);
-                }
-#    pragma unroll
-                for (int i = 0; i < CN; ++i) {
                     load_ldmatrix_trans(b[i], &b_s[k][(wn + 16 * i) / 2], BS);
                 }
 #    pragma unroll
                 for (int i = 0; i < 2; ++i) {
 #    pragma unroll
-                    for (int j = 0; j < CN; ++j) {
+                    for (int j = 0; j < 2; ++j) {
                         mma(c[i][j], a[i], b[j]);
                     }
                 }
@@ -306,7 +296,7 @@ static __global__ void conv2d_implicit_gemm_f16(const half * __restrict__ input,
 #    pragma unroll
         for (int i = 0; i < 2; ++i) {
 #    pragma unroll
-            for (int j = 0; j < CN; ++j) {
+            for (int j = 0; j < 2; ++j) {
 #    pragma unroll
                 for (int l = 0; l < c[i][j].ne; ++l) {
                     const int co  = m0 + wm + 16 * i + c[i][j].get_i(l);
@@ -352,7 +342,7 @@ static __global__ void conv2d_reduce_split_k(const float * __restrict__ partial,
     output[i] = sum;
 }
 
-template <bool use_mma, int BM, int BN, int BK, typename TAIL>
+template <bool use_mma, typename TAIL>
 static void conv2d_launch_implicit_gemm(const half *        input,
                                         const half *        weight,
                                         float *             output,
@@ -365,20 +355,14 @@ static void conv2d_launch_implicit_gemm(const half *        input,
     const uint3 kw_fd   = init_fastdiv_values(uint64_t(params.KW));
     const uint3 kwkh_fd = init_fastdiv_values(uint64_t(params.KW * params.KH));
     if (params.KW == 3 && params.KH == 3) {
-        conv2d_implicit_gemm_f16<3, 3, use_mma, TAIL, BM, BN, BK>
+        conv2d_implicit_gemm_f16<3, 3, use_mma, TAIL>
             <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
-        return;
-    }
-    if constexpr (BM == 64 && BN == 64) { // the other shapes are for 3x3 only
-        if (params.KW == 1 && params.KH == 1) {
-            conv2d_implicit_gemm_f16<1, 1, use_mma, TAIL, BM, BN, BK>
-                <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
-        } else {
-            conv2d_implicit_gemm_f16<0, 0, use_mma, TAIL, BM, BN, BK>
-                <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
-        }
+    } else if (params.KW == 1 && params.KH == 1) {
+        conv2d_implicit_gemm_f16<1, 1, use_mma, TAIL>
+            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
     } else {
-        GGML_ABORT("conv2d: no kernel of this size in this shape");
+        conv2d_implicit_gemm_f16<0, 0, use_mma, TAIL>
+            <<<grid, block, 0, stream>>>(input, weight, output, params, split_k, kw_fd, kwkh_fd, tail);
     }
 }
 
@@ -390,37 +374,12 @@ static void conv2d_cuda_f32(const float * X_D, const float * K_D, float * Y_D, c
     conv2d_cuda<float>(X_D, K_D, Y_D, P, st);
 }
 
-static conv2d_shape_fork conv2d_pick_shape_fork(const conv2d_card_fork & c, int64_t pixels, int64_t channels, int64_t batch, int64_t k_total) {
-    static const int fixed = [] { const char * e = getenv("GGML_CUDA_CONV_SHAPE"); return e ? atoi(e) : -1; }(); // to measure one shape: its place in the list
-    if (fixed >= 0 && fixed < (int) std::size(conv2d_shapes_fork)) {
-        return conv2d_shapes_fork[fixed];
-    }
-    return conv2d_best_shape_fork(c, pixels, channels, batch, k_total);
-}
-
-static conv2d_card_fork conv2d_card_of_fork(int id) {
-    static std::mutex                mutex;
-    static std::map<int, conv2d_card_fork> cards;
-    std::lock_guard<std::mutex> lock(mutex);
-    auto it = cards.find(id);
-    if (it == cards.end()) {
-        cudaDeviceProp p;
-        int physical; // the backend made it the current one
-        CUDA_CHECK(cudaGetDevice(&physical));
-        CUDA_CHECK(cudaGetDeviceProperties(&p, physical));
-        const auto & device = ggml_cuda_info().devices[id];
-        it = cards.emplace(id, conv2d_card_fork{ device.nsm, (int64_t) p.sharedMemPerMultiprocessor, p.maxThreadsPerMultiProcessor, device.warp_size }).first;
-    }
-    return it->second;
-}
-
 // fork: which way a convolution runs and what it takes from the pool, for the launch and for the scratch that is computed before a graph runs
 struct conv2d_way_fork {
     bool    gemm    = false; // the ways with a padded F16 input
     bool    mma     = false;
     bool    blas    = false;
     int     split_k = 1;
-    conv2d_shape_fork shape;
     int64_t n_input = 0; // values of the padded input
 };
 
@@ -461,10 +420,6 @@ static conv2d_way_fork conv2d_way_of(int id, const ggml_tensor * dst) {
     if (!w.blas) {
         const int64_t blocks = ((OW * OH + 63) / 64) * ((OC + 63) / 64) * B;
         const int     target = 8 * device.nsm;
-        // a map that needs a split reduction keeps the small shape: it has too few blocks already
-        if (w.mma && KW == 3 && KH == 3 && blocks >= target) {
-            w.shape = conv2d_pick_shape_fork(conv2d_card_of_fork(id), OW * OH, OC, B, IC * KW * KH);
-        }
         // Split long reductions so small spatial maps still occupy the GPU.
         w.split_k = int(std::min({ int64_t(32), int64_t(65535) / B, (IC * KW * KH + 63) / 64,
                                    std::max(int64_t(1), (target + blocks - 1) / blocks) }));
@@ -568,24 +523,13 @@ static void conv2d_run_fork(ggml_backend_cuda_context & ctx, const ggml_tensor *
 
         ggml_cuda_pool_alloc<float> partial(ctx.pool());
         float *                     result = split_k == 1 ? Y_D : partial.alloc(total * split_k);
-        const conv2d_shape_fork     sh = way.shape;
-        const dim3                  block(device.warp_size, sh.bm / 16);
-        const dim3 grid(unsigned((OW * OH + sh.bn - 1) / sh.bn), unsigned((OC + sh.bm - 1) / sh.bm), unsigned(B * split_k));
+        const dim3                  block(device.warp_size, 4);
+        const dim3 grid(unsigned((OW * OH + 63) / 64), unsigned((OC + 63) / 64), unsigned(B * split_k));
         const auto launch = [&](const auto & t) {
-            const auto run = [&](auto mma, auto bm, auto bn, auto bk) {
-                conv2d_launch_implicit_gemm<mma(), bm(), bn(), bk()>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st, t);
-            };
-            constexpr std::integral_constant<int, 32>  i32{};
-            constexpr std::integral_constant<int, 64>  i64{};
-            constexpr std::integral_constant<int, 128> i128{};
-            if (!way.mma) {
-                run(std::false_type{}, i64, i64, i64);
-            } else if (sh.bm == 64) {
-                sh.bn == 64 ? run(std::true_type{}, i64, i64, i64) : run(std::true_type{}, i64, i128, i64);
-            } else if (sh.bn == 64) {
-                run(std::true_type{}, i128, i64, i64);
+            if (way.mma) {
+                conv2d_launch_implicit_gemm<true>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st, t);
             } else {
-                sh.bk == 32 ? run(std::true_type{}, i128, i128, i32) : run(std::true_type{}, i128, i128, i64);
+                conv2d_launch_implicit_gemm<false>(x_half.get(), K_H, result, padded_params, split_k, grid, block, st, t);
             }
         };
         if (out) {

@@ -325,7 +325,6 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-fork-off.cpp)
     # the CUDA scratch the expert pool lends a graph, against what the real op takes (needs a CUDA card, skipped without one)
     llama_build_and_test(test-scratch-fork.cpp)
-    llama_build_and_test(test-conv-shape-fork.cpp)
     llama_build_and_test(test-weight-view-fork.cpp)   # a weight only in its file, read in parts: each part from its own place in the file (GLM 5.3 crash on a small PC; needs a GPU, skips without)
     llama_build_and_test(test-hooks-fork.cpp)   # every scheduler hook call behind its NULL test (bug-log 52: mode=stock null call), source lint, no GPU
     llama_build_and_test(test-scratch-lint-fork.cpp)   # every CUDA source taking pool memory has a scratch mirror the lend calls (bug-log 53), source lint, no GPU

@@ -905,9 +905,6 @@ void add_eval_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_conv_2d({ 54, 78, 32, 3 }, { 3, 3, 32, 128 }, kernel_type, 1, 1, 0, 0, 1, 1));
         test_cases.emplace_back(new test_conv_2d({ 40, 24, 32, 1 }, { 3, 3, 32, 112 }, kernel_type, 1, 1, 1, 1, 1, 1));
     }
-    // fork: enough results for the tiles of 128 x 128, the last one half empty
-    test_cases.emplace_back(new test_conv_2d({ 416, 239, 20, 1 }, { 3, 3, 20, 128 }, GGML_TYPE_F16, 1, 1, 1, 1, 1, 1));
-    test_cases.emplace_back(new test_conv_2d({ 209, 121, 32, 2 }, { 3, 3, 32, 256 }, GGML_TYPE_F16, 1, 1, 1, 1, 1, 1));
     test_cases.emplace_back(new test_conv_2d({ 19, 17, 8, 2 }, { 3, 3, 8, 65 }, GGML_TYPE_F16, 1, 1, 1, 1, 1, 1));
     test_cases.emplace_back(new test_conv_2d({ 19, 17, 16, 3 }, { 3, 3, 16, 33 }, GGML_TYPE_F16, 2, 3, 4, 2, 2, 1));
     test_cases.emplace_back(new test_conv_2d({ 13, 11, 16, 3 }, { 1, 1, 16, 33 }, GGML_TYPE_F16, 1, 1, 0, 0, 1, 1));
