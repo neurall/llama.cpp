@@ -104,7 +104,7 @@ int main() {
         CHECK(!has(l, "galloc: UNREAD"), "a 4 MiB unread tensor reported: [%s]", l.c_str());
     }
 
-    for (int how = 0; how < 4; ++how) {   // llama_rows_twice_fork. 0: once; 1: twice in a row; 2: twice with ops between; 3: two tensors, once each
+    for (int how = 0; how < 5; ++how) {   // llama_rows_twice_fork. 0: once; 1: twice in a row; 2: twice with ops between; 3: two tensors, once each; 4: a draft layer's own batch
         ggml_init_params ip = { 32 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
         ggml_context * ctx = ggml_init(ip);
         ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8, 16), * y = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 8, 16), * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 4);
@@ -112,6 +112,10 @@ int main() {
         ggml_tensor * r = ggml_get_rows(ctx, ggml_mul(ctx, x, x), ids);
         if (how == 2) { r = ggml_reshape_2d(ctx, ggml_add(ctx, ggml_reshape_3d(ctx, r, 4, 2, 4), ggml_reshape_3d(ctx, r, 4, 2, 4)), 8, 4); }
         if (how == 1 || how == 2) { r = ggml_get_rows(ctx, r, ids); }
+        if (how == 4) {   // the token picked from the output rows, embedded behind the batch's other rows: 12 + 4 rows again, of which the output rows are taken
+            ggml_tensor * e = ggml_concat(ctx, ggml_view_2d(ctx, y, 8, 12, y->nb[1], 0), ggml_get_rows(ctx, y, ggml_argmax(ctx, r)), 1);
+            r = ggml_get_rows(ctx, ggml_add(ctx, e, x), ids);
+        }
         if (how == 3) { r = ggml_add(ctx, r, ggml_get_rows(ctx, y, ids)); }
         ggml_cgraph * gf = ggml_new_graph(ctx);
         ggml_build_forward_expand(gf, r);

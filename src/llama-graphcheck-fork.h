@@ -37,7 +37,10 @@ inline const ggml_tensor * llama_rows_twice_fork(ggml_cgraph * gf) {
         const bool takes = t->op == GGML_OP_GET_ROWS && t->src[1] && strcmp(t->src[1]->name, "out_ids") == 0;
         if (takes && cut.count(t->src[0])) { return t; }
         bool of = takes;
-        if (!cut.empty()) { for (int j = 0; j < GGML_MAX_SRC && !of; ++j) { of = t->src[j] && cut.count(t->src[j]); } }
+        // a lookup's rows are its table's: the row numbers in src[1] may come from cut rows (Qwen4's own draft layer embeds the token picked from the output row
+        // into a full batch and takes the output rows of that batch, once: refused at load 2026-12-27)
+        const int n_src = t->op == GGML_OP_GET_ROWS ? 1 : GGML_MAX_SRC;
+        if (!cut.empty()) { for (int j = 0; j < n_src && !of; ++j) { of = t->src[j] && cut.count(t->src[j]); } }
         if (of) { cut.insert(t); }
     }
     return nullptr;
