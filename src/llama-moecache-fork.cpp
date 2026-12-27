@@ -6354,6 +6354,7 @@ static ggml_backend_buffer_t dense_ram_buf_of(const char * p, size_t n) {
 static bool tensors_sync(moe_cache * mc) {
     bool changed = false, drained = false;
     for (auto & ls : mc->tensors) {
+        if (!ls.w) { continue; }   // its model went (open_pool_give): the pool of a second card, opened after that, came here (2026-12-27)
         const int32_t b = ls.expert_slot.empty() ? -1 : ls.expert_slot[0];
         if (b < 0 && !ls.w_ram) {
             if (!drained) { evict_drain(); drained = true; }
@@ -15811,7 +15812,13 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
                 }
             }
             const size_t pass = std::max<size_t>(1, g_dense_pass_fork);
-            const size_t front = ((kv_fit_b + (gb == g_dense_graph_b_fork.end() ? 0 : gb->second * std::min<size_t>(512, pass) / pass) + g_dense_draft_b_fork[dev] + copies) / B + 1) * B;
+            const size_t own = kv_fit_b + (gb == g_dense_graph_b_fork.end() ? 0 : gb->second * std::min<size_t>(512, pass) / pass) + g_dense_draft_b_fork[dev];
+            const size_t lay = std::accumulate(tw_b.begin(), tw_b.end(), (size_t) 0), beside = poolx_copies_place((size_t) n * B, own + B, lay, copies);
+            if (beside < copies) {
+                LLAMA_LOG_WARN("dense-pool: %s: the two-card split's %.0f MiB of weight copies do not fit beside the card's own layers (%.0f MiB): no place is kept for them\n", ggml_backend_dev_name(dev),
+                        copies / 1048576.0, lay / 1048576.0);
+            }
+            const size_t front = ((own + beside) / B + 1) * B;
             t_used = poolx_tensor_classes(tw_b, ggml_backend_buft_get_alignment(buft), (size_t) n * B > front ? (size_t) n * B - front : 0, tcls, tcls_of, t_res);
         }
         if (dense_entries_on() && tw.empty() && !ll.ram_fixed) {

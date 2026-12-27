@@ -5,6 +5,7 @@
 #include "mtmd-split.h"
 #include "mtmd-split-plan.h"
 #include "mtmd-lane-card.h"
+#include "llama-fork.h"
 
 #include "../ggml/src/ggml-matrix-split-fork.h"
 
@@ -15,6 +16,9 @@
 
 // ggml/src/ggml-backend.cpp
 extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
+
+LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev); // src/llama-moecache-fork.cpp
+void llama_pool_who_fork(int kind, const char * who);
 
 static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 4 * n_embd, n_text_embd = 48, n_values = 16;
 
@@ -540,6 +544,27 @@ int main(int argc, char ** argv) {
         // no room at all beside the work
         const auto none = mtmd_plan_shares({ { 0.2, 26.0, 0.0 }, { 0.2, 26.0, 0.0 } }, 6.27);
         t.assert_true("without room", std::fabs(none[0] - 0.5f) < 1e-4f);
+    });
+    t.test("a model goes, then the pool of a second card is opened", [&](testing & t) { // the text encoder went, then the network asked for the other card: a null weight was read (2026-12-27)
+        if (argc <= 1 || cards.size() < 3) {
+            return; // needs two real cards
+        }
+        llama_moe_set_opt("pool-first", "1");
+        llama_moe_set_opt("pool-tail", "1");
+        ggml_backend_dev_t first = ggml_backend_get_device(cards[1]), second = ggml_backend_get_device(cards[2]);
+        t.assert_true("the first card has a pool", llama_layer_pool_room_fork(first) > 0);
+        {
+            ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 4, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+            ggml_context_ptr ctx(ggml_init(params));
+            for (int i = 0; i < 2; i++) {
+                ggml_set_name(ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 1 << 20), ("blk." + std::to_string(i) + ".weight").c_str());
+            }
+            llama_pool_who_fork(2, "weights");
+            ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_dev_buffer_type(first)));
+            llama_pool_who_fork(0, "a graph");
+            t.assert_true("the model's weights", buf != nullptr);
+        }
+        t.assert_true("the second card has a pool", llama_layer_pool_room_fork(second) > 0);
     });
 
     return t.summary();

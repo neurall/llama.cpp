@@ -2610,6 +2610,10 @@ static int test_dense_pick() {
 static int test_kv_fit_bytes() {
     int bad = 0;
     auto check = [&](bool ok, const char * what) { if (!ok) { fprintf(stderr, "FAIL kv fit bytes: %s\n", what); bad++; } };
+    const size_t M = (size_t) 1 << 20;   // the second of two 8 GB cards with a 27B model: 5750 MiB of its own layers, the other card's 13642 MiB for the two-card split of a prompt
+    check(poolx_copies_place(6494 * M, 600 * M, 5750 * M, 13642 * M) == 0, "copies that do not fit take no place from the card's own layers");
+    check(poolx_copies_place(6494 * M, 600 * M, 5000 * M, 895 * M) == 0, "copies are laid whole or not at all");
+    check(poolx_copies_place(23000 * M, 600 * M, 7000 * M, 9000 * M) == 9000 * M, "a card with room keeps the place for all of them");
     const size_t row = 245760, grow = 24576, cells = 262144;   // Gemma 4 31B on a simulated 8 GiB card (2026-12-24): rings of 1024 + pass rows, 262144 tokens of context
     check(poolx_kv_fit_bytes((1024 + 4096) * row, row, cells, 4096) == (1024 + 512) * row, "a ring laid for a 4096-token pass counts with the fit's 512-token pass (1200 MiB counted whole left 4 of 249 tensors in RAM)");
     check(poolx_kv_fit_bytes((1024 + 512) * row, row, cells, 512) == (1024 + 512) * row, "a ring laid for the fit's own pass counts whole");

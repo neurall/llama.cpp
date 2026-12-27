@@ -23,6 +23,13 @@
 #include <utility>
 #include <vector>
 
+// The place a card keeps in front of its layers for `copies` bytes of another card's weights (the two-card split of a prompt): all of them when they fit beside `front` and the
+// card's own layers, else nothing: they are laid whole or not at all, and a card must not send its own layers to RAM for copies that then find no room (2026-12-27: 27B on two 8 GB
+// cards kept 13.6 GB for them, all 357 weights of the second card's layers waited in RAM and the card was idle)
+static inline size_t poolx_copies_place(size_t pool, size_t front, size_t layers, size_t copies) {
+    return front + layers + copies <= pool ? copies : 0;
+}
+
 static inline size_t poolx_up(size_t x, size_t a) { return (x + a - 1) / a * a; }
 // Owner tags below -4 (bug 2026-11-16: the room took -5, the first stream shadow's tag too, and the shadows' reset swept unmapped room blocks back to free):
 static constexpr int32_t POOLX_ROOM    = -5;   // CUDA's room: a tail-area block whose memory CUDA holds (unmapped), never a cache, ring, lend or KV block
