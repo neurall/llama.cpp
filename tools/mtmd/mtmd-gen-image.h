@@ -176,15 +176,22 @@ private:
     ggml_tensor * dup_up(ggml_tensor * x, int64_t n_out, int factor_t, bool first) const;
 };
 
+// a pass of the image model: the picture with one text
+struct mtmd_gen_image_pass {
+    const mtmd_gen_image_layout * layout;
+    int n_text;
+    const mtmd_gen_image_prefix * prefix; // nullptr, or written by the pass; once it is filled the pass runs the noisy picture alone and has no input of the tokens before it
+};
+
 struct mtmd_graph_qwen_image : mtmd_gen_image_graph {
     const mtmd_model & model;
 
     mtmd_graph_qwen_image(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
 
-    // one pass of the image model: "inp_latent" (the input pictures, then the noisy picture), "inp_text", "inp_time", "inp_pos_*" and "inp_mask_*"
-    // to "out", the velocity of the noisy picture [n_channels, tokens]
-    // prefix: nullptr, or written by this pass; once it is filled the pass runs the noisy picture alone and has no input of the tokens before it
-    ggml_cgraph * build_velocity(const mtmd_gen_image_layout & layout, int n_text, const mtmd_gen_image_prefix * prefix);
+    // the passes of a step at one noise level: "inp_latent" (the input pictures, then the noisy picture), "inp_text", "inp_time", "inp_pos_*" and "inp_mask_*"
+    // (by the first token of the text in all passes) to "out", the velocity of the noisy picture [n_channels, tokens]. Inputs and output of the passes follow each other.
+    // Each matrix multiplies the tokens of all passes at once: one that waits in RAM is sent once for all of them. Only the attention is separate
+    ggml_cgraph * build_velocity(const std::vector<mtmd_gen_image_pass> & passes);
 };
 
 struct mtmd_graph_wan : mtmd_gen_image_graph {
@@ -241,8 +248,8 @@ struct mtmd_gen_image_runner {
     // nothing more is to come: gives the memory of all stages back, to be called after an error too
     void end();
 
-    // latent: the input pictures, then the noisy picture; time in [0, 1]; i_layout: the index of the layout in begin_steps()
-    bool velocity(size_t i_layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out);
+    // latent: the input pictures, then the noisy picture; time in [0, 1]; texts: rows for each layout of begin_steps(); out: a velocity for each
+    bool velocity(const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out);
     // latent: the tokens of the clip, the first n_given are free of noise
     bool velocity_video(const std::vector<float> & latent, int n_given, const std::vector<int32_t> pos[3], const float * text, int n_text, float time, std::vector<float> & out);
 
@@ -255,14 +262,17 @@ private:
         bool kept;
         int  n_chunks = 1;
         bool cpu = false; // no way on the card
+        bool together = false; // one graph for all passes of a step
     };
-    static std::vector<choice> network_choices(bool with_kept);
+    static std::vector<choice> network_choices(bool with_kept, bool with_together);
     // the stage that runs
     struct running {
         int part = 0;
         std::vector<choice> choices; // the best one first
         std::function<void(ggml_context *)> make_kept;
         std::vector<std::function<ggml_cgraph * ()>> graphs; // the largest ones, to measure them
+        std::vector<std::function<ggml_cgraph * ()>> together; // one graph instead of them
+        const std::vector<std::function<ggml_cgraph * ()>> & graphs_of(const choice & c) const { return c.together ? together : graphs; }
         std::vector<std::pair<int, int>> tokens; // of each graph of the network: all, and those of them that a step need not compute again when they are kept
         size_t i_choice = 0;
         bool   one_card = false; // the split was given up
@@ -281,12 +291,15 @@ private:
     ggml_type net_type = GGML_TYPE_COUNT; // of most of its weights
     std::unique_ptr<mtmd_split_cards> split; // the network runs on parts of its matrices, one on each card
     bool enter_split();
+    // a step sends less when each matrix serves all its passes, although their graph takes more room (--moe media-passes=0: never)
+    bool together_sends_less();
     // seconds of one step on the first card, calculated; infinite: it has no way there
     double step_on_one_card(mtmd_split_cards & s, double bytes);
     std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
 
     // kept by the stage
     std::vector<const mtmd_gen_image_layout *> layouts;
+    std::vector<int> n_text; // rows of each
     std::vector<mtmd_gen_image_prefix> prefixes;
     mtmd_gen_image_history history;
     std::unique_ptr<mtmd_gen_image_graph> graph; // the one that runs
@@ -301,7 +314,9 @@ private:
     // weights of the stage that only the drive holds
     void read_to_ram(const std::string & prefix);
 
-    ggml_cgraph * build_network(size_t i_layout, int n_text);
+    // the passes [from, to) in one graph
+    ggml_cgraph * build_network(size_t from, size_t to);
+    bool run_passes(size_t from, size_t to, const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out, bool & no_room);
     ggml_cgraph * build_network_video(int n_tokens, int n_given);
     ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
 

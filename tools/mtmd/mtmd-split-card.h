@@ -35,6 +35,7 @@ struct mtmd_split_cards {
     bool prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds);
     static bool ahead(); // the next weights are sent while the card computes with these
     double seconds(size_t n_passes) const; // calculated, of all graphs of prepare()
+    size_t sent() const; // bytes of the parts that wait in RAM
     bool place();
     // cuts the graph over the cards, set writes its inputs, then it runs; its results lie in host memory after it
     ggml_cgraph * cut(const build_t & build);

@@ -35,6 +35,8 @@ struct mtmd_stage_card : mtmd_stage_memory {
     // lays out the pool for the stage i (prefixes: of the names of the weights of each stage) and its part "kept", the weights of the other stages behind it
     // as far as there is room. false: no room for it in this size. whole: all its weights lie on the card
     bool lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole);
+    // bytes of the stage's weights that such a layout leaves in RAM: each graph reads them from there. SIZE_MAX: no room for it in this size
+    size_t sent(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds);
     // the weights are at their own places again; the memory of the pool stays
     void lift();
     // the same, and the memory of the pool goes back to the card
@@ -68,6 +70,11 @@ private:
     bool   has_pool = false; // of this kind
     size_t laid_for = 0;     // the stage
     size_t front    = 0;
+
+    // the weights of a stage, the small ones first
+    std::vector<ggml_tensor *> weights_of(const mtmd_model & model, const std::vector<std::string> & prefixes) const;
+    // the layout for a stage with these weights and its part "kept"; the weights are in RAM. false: no room
+    bool plan(const std::vector<ggml_tensor *> & own, const std::vector<std::function<ggml_cgraph * ()>> & builds, mtmd_stage_layout & l, size_t & weights);
 
     ggml_backend_dev_t device() const { return ggml_backend_get_device(backends.backend); }
 };

@@ -299,7 +299,7 @@ int main() {
         compare(t, "picture", n, [&](bool split, int n_chunks) {
             graphs[split] = std::make_unique<mtmd_graph_qwen_image>(model, n.weights);
             graphs[split]->n_chunks = n_chunks;
-            return graphs[split]->build_velocity(layout, n_text, nullptr);
+            return graphs[split]->build_velocity({ { &layout, n_text, nullptr } });
         }, [&](ggml_cgraph * gf) {
             set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));
             set_input(gf, "inp_text", text.data(), text.size() * sizeof(float));
@@ -319,6 +319,74 @@ int main() {
             }
         }, cards);
     });
+    // the passes of a step in one graph: what each gives alone, first with its text, then from the kept keys and values
+    t.test("picture network, two passes in one graph", [&](testing & t) {
+        network n;
+        make_qwen(n);
+        n.fill(cards[0]);
+        const std::vector<int> n_text = { 8, 5 };
+        const mtmd_gen_image_layout layouts[2] = {
+            mtmd_gen_image_layout_build(std::vector<int32_t>(n_text[0], 0), { { 16, 24 } }), mtmd_gen_image_layout_build(std::vector<int32_t>(n_text[1], 0), { { 16, 24 } }) };
+        const auto latent = mtmd_gen_image_philox(1, 384 * n_values), text = mtmd_gen_image_philox(2, n_text_embd * 13);
+        const float times[2] = { 700.0f, 0.0f };
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 64, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_context_ptr ctx(ggml_init(params));
+        std::vector<mtmd_gen_image_prefix> kept[2] = { std::vector<mtmd_gen_image_prefix>(2), std::vector<mtmd_gen_image_prefix>(2) }; // of one graph for both, of one for each
+        for (auto & k : kept) {
+            for (int p = 0; p < 2; p++) {
+                for (int il = 0; il < n_layer; il++) {
+                    k[p].k.push_back(ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, n_embd / n_head, n_head, n_text[p]));
+                    k[p].v.push_back(ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, n_embd / n_head, n_head, n_text[p]));
+                }
+            }
+        }
+        ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), cards[0]));
+        auto run = [&](std::vector<mtmd_gen_image_prefix> & k, int from, int to) {
+            mtmd_graph_qwen_image g(model, n.weights);
+            std::vector<mtmd_gen_image_pass> passes;
+            for (int p = from; p < to; p++) { passes.push_back({ &layouts[p], n_text[p], &k[p] }); }
+            const bool reuse = k[from].filled;
+            ggml_cgraph * gf = g.build_velocity(passes);
+            ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
+            ggml_gallocr_alloc_graph(alloc.get(), gf);
+            std::vector<float> latents;
+            std::vector<int32_t> pos[3];
+            int base = 0, rows = 0;
+            for (int p = from; p < to; p++) {
+                latents.insert(latents.end(), latent.begin(), latent.end());
+                for (int i = 0; i < 3; i++) { pos[i].insert(pos[i].end(), layouts[p].pos[i].begin() + (reuse ? n_text[p] : 0), layouts[p].pos[i].end()); }
+                std::vector<ggml_fp16_t> mask((size_t) n_text[p] * n_text[p], ggml_fp32_to_fp16(0.0f));
+                for (int q = 0; q < n_text[p]; q++) { std::fill(mask.begin() + q * n_text[p] + q + 1, mask.begin() + (q + 1) * n_text[p], ggml_fp32_to_fp16(-INFINITY)); }
+                if (!reuse) { set_input(gf, "inp_mask_" + std::to_string(base), mask.data(), mask.size() * sizeof(ggml_fp16_t)); }
+                base += layouts[p].n_tokens();
+                rows += n_text[p];
+            }
+            set_input(gf, "inp_latent", latents.data(), latents.size() * sizeof(float));
+            set_input(gf, "inp_time", times, sizeof(times));
+            if (!reuse) { set_input(gf, "inp_text", text.data() + (from == 0 ? 0 : n_text[0] * n_text_embd), rows * n_text_embd * sizeof(float)); }
+            for (int i = 0; i < 3; i++) { set_input(gf, "inp_pos_" + std::to_string(i), pos[i].data(), pos[i].size() * sizeof(int32_t)); }
+            ggml_backend_graph_compute(cards[0], gf);
+            int n_mul = 0;
+            for (int i = 0; i < ggml_graph_n_nodes(gf); i++) { n_mul += ggml_graph_node(gf, i)->op == GGML_OP_MUL_MAT; }
+            for (int p = from; p < to; p++) { k[p].filled = true; }
+            const ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+            return std::make_pair(std::vector<float>((const float *) out->data, (const float *) out->data + ggml_nelements(out)), n_mul);
+        };
+        for (const char * how : { "with their texts", "from the kept rows" }) {
+            const auto both = run(kept[0], 0, 2);
+            auto one = run(kept[1], 0, 1);
+            const auto two = run(kept[1], 1, 2);
+            t.assert_true(std::string(how) + ": the texts matter", one.first != two.first);
+            t.assert_true(std::string(how) + ": as many products as one pass", both.second == one.second);
+            one.first.insert(one.first.end(), two.first.begin(), two.first.end());
+            float largest = 0.0f, off = both.first.size() == one.first.size() ? 0.0f : INFINITY;
+            for (size_t i = 0; i < one.first.size() && off < INFINITY; i++) {
+                largest = std::max(largest, std::fabs(one.first[i]));
+                off     = std::max(off, std::fabs(one.first[i] - both.first[i]));
+            }
+            t.assert_true(std::string(how) + ": equal to each pass alone", largest > 1e-4f && off <= largest / 1024);
+        }
+    });
     // GB and seconds; the first one is the 6 GB picture network on 2 GB cards as measured on 2026-12-27: 0.26 s a pass on a whole card, 1.3 GB of room
     t.test("one card or all of them", [](testing & t) {
         auto ends = [](const std::vector<mtmd_plan_card> & c, double w) {
@@ -330,12 +398,12 @@ int main() {
         const std::vector<mtmd_plan_card> small = { { 0.26, 26.7, 1.3 }, { 0.26, 26.7, 1.3 } };
         auto [s, sent] = ends(small, 6.27);
         t.assert_true("equal cards, equal parts", std::fabs(s[0] - 0.5f) < 1e-4f && std::fabs(s[1] - 0.5f) < 1e-4f);
-        t.assert_true("two small cards", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, false, 0), mtmd_plan_split(small, s, sent, 0.7, false)));
+        t.assert_true("two small cards", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, false), mtmd_plan_split(small, s, sent, 0.7, false)));
 
-        t.assert_true("two small cards, sending ahead", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, true, 0.23), mtmd_plan_split(small, s, sent, 0.1, true)));
-        t.assert_true("one card, sending ahead: the longer of both", std::fabs(mtmd_plan_one(small[0], 6.27, true, 0.23) - 0.26) < 1e-9);
-        t.assert_true("one card, a slow link: the places cost room", std::fabs(mtmd_plan_one({ 0.26, 6.5, 1.3 }, 6.27, true, 0.23) - (6.27 - 1.07) / 6.5) < 1e-9);
-        t.assert_true("one card that holds all: no places", std::fabs(mtmd_plan_one({ 0.26, 6.5, 6.3 }, 6.27, true, 0.23) - 0.26) < 1e-9);
+        t.assert_true("two small cards, sending ahead", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, true), mtmd_plan_split(small, s, sent, 0.1, true)));
+        t.assert_true("one card, sending ahead: the longer of both", std::fabs(mtmd_plan_one(small[0], 6.27, true) - 0.26) < 1e-9);
+        t.assert_true("one card, a slow link: it waits for the weights", std::fabs(mtmd_plan_one({ 0.26, 6.5, 1.3 }, 6.27, true) - (6.27 - 1.3) / 6.5) < 1e-9);
+        t.assert_true("one card that holds all", std::fabs(mtmd_plan_one({ 0.26, 6.5, 6.3 }, 6.27, true) - 0.26) < 1e-9);
 
         // the same network with little to compute and many sums
         t.assert_true("sums cost more than they give", !mtmd_plan_takes_split(0.05, mtmd_plan_split({ { 0.05, 26.7, 24 }, { 0.05, 26.7, 24 } }, s, { 0, 0 }, 0.7, true)));
@@ -346,7 +414,7 @@ int main() {
         t.assert_true("the slow card has the smaller part", u[1] < u[0] && u[1] > 0.0f && std::fabs(u[0] + u[1] - 1.0f) < 1e-4f);
         const double a = std::max(u[0] * 0.2, usent[0] / 26.0), b = std::max(u[1] * 0.6, usent[1] / 6.0);
         t.assert_true("both end together", std::fabs(a - b) < 1e-3 * a);
-        t.assert_true("faster than the fast card alone", a < mtmd_plan_one(unequal[0], 6.27, true, 0.23));
+        t.assert_true("faster than the fast card alone", a < mtmd_plan_one(unequal[0], 6.27, true));
 
         // no room at all beside the work
         const auto none = mtmd_plan_shares({ { 0.2, 26.0, 0.0 }, { 0.2, 26.0, 0.0 } }, 6.27);

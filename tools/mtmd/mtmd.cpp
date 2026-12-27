@@ -3380,19 +3380,28 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
     }
     // the image model sees the pictures to edit before the noisy one, the video model has its first frame in x
-    auto velocity = [&](size_t i, const std::vector<float> & x, float sigma, std::vector<float> & v) {
-        const float * text   = i == 0 ? input->text   : input->text_neg;
-        const int     n_text = (int) (i == 0 ? input->n_text : input->n_text_neg);
-        if (is_video) {
-            return runner.velocity_video(x, (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, text, n_text, sigma, v);
+    // v: with the prompt, then with the text to keep away from
+    auto velocity = [&](const std::vector<float> & x, float sigma, std::vector<std::vector<float>> & v) {
+        std::vector<const float *> texts = { input->text };
+        if (guided) {
+            texts.push_back(input->text_neg);
         }
-        std::vector<float> latent = given;
-        latent.insert(latent.end(), x.begin(), x.end());
-        return runner.velocity(i, latent, text, n_text, sigma, v);
+        if (!is_video) {
+            std::vector<float> latent = given;
+            latent.insert(latent.end(), x.begin(), x.end());
+            return runner.velocity(latent, texts, sigma, v);
+        }
+        v.resize(texts.size());
+        for (size_t i = 0; i < texts.size(); i++) { // shortcut: a clip runs its passes one after the other, the fast models have one; one graph for both when a guided one is slow
+            if (!runner.velocity_video(x, (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, texts[i], (int) (i == 0 ? input->n_text : input->n_text_neg), sigma, v[i])) {
+                return false;
+            }
+        }
+        return true;
     };
     int32_t res = 0;
     int n_calls = 0, last_step = -1;
-    std::vector<float> v_neg;
+    std::vector<std::vector<float>> vs;
     // shortcut: one model for all steps, a pair for high and low noise levels would be chosen here by the step
     auto predict = [&](const std::vector<float> & x_in, float sigma, int step, std::vector<float> & v) {
         // a sampler may ask twice in a step
@@ -3404,12 +3413,13 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         const int64_t t_start = ggml_time_ms();
         std::vector<float> x = x_in;
         std::copy(init.begin(), init.begin() + n_fixed, x.begin()); // a sampler may have added noise to it
-        if (!velocity(0, x, sigma, v) || (guided && !velocity(1, x, sigma, v_neg))) {
+        if (!velocity(x, sigma, vs)) {
             res = 2;
             return false;
         }
+        v.swap(vs[0]);
         for (size_t j = 0; guided && j < v.size(); j++) {
-            v[j] = v_neg[j] + plan.cfg_scale * (v[j] - v_neg[j]);
+            v[j] = vs[1][j] + plan.cfg_scale * (v[j] - vs[1][j]);
         }
         n_calls++;
         LOG_INF("%s: step %d of %d, noise %.4f, %d ms\n", "mtmd_gen_image", step + 1, n_steps, sigma, (int) (ggml_time_ms() - t_start));

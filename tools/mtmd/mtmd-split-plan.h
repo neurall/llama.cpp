@@ -21,10 +21,9 @@ static inline double mtmd_plan_end(double compute, double send, bool ahead) {
     return ahead ? std::max(compute, send) : compute + send;
 }
 
-// seconds of one pass on one card: what has no room is sent in each pass. ring: bytes of the places it is sent to ahead
-static inline double mtmd_plan_one(const mtmd_plan_card & c, double weights, bool ahead, double ring) {
-    const double room = ahead && weights > c.room ? std::max(0.0, c.room - ring) : c.room;
-    return mtmd_plan_end(c.compute, std::max(0.0, weights - room) / c.link, ahead);
+// seconds of one pass on one card: what has no room is sent in each pass
+static inline double mtmd_plan_one(const mtmd_plan_card & c, double weights, bool ahead) {
+    return mtmd_plan_end(c.compute, std::max(0.0, weights - c.room) / c.link, ahead);
 }
 
 // the shares with which all cards end at the same time, their sum is 1: the rule of the text models. Without sending ahead they are only near that

@@ -41,29 +41,71 @@ void mtmd_stage_card::close() {
     is_laid = has_pool = false;
 }
 
-bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i,
-        const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole) {
-    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(device());
-    const size_t align = ggml_backend_buft_get_alignment(buft);
-    // small weights first: they are on the card in any case, the large matrices of a stage that does not fit are copied when they are read
-    auto weights_of = [&](size_t part) {
-        std::vector<ggml_tensor *> res;
-        for (const auto & [name, t] : model.cbx_tensors) {
-            for (const auto & prefix : prefixes[part]) {
-                if (name.rfind(prefix, 0) == 0) {
-                    res.push_back(t);
-                    break;
-                }
+// small weights first: they are on the card in any case, the large matrices of a stage that does not fit are copied when they are read
+std::vector<ggml_tensor *> mtmd_stage_card::weights_of(const mtmd_model & model, const std::vector<std::string> & prefixes) const {
+    std::vector<ggml_tensor *> res;
+    for (const auto & [name, t] : model.cbx_tensors) {
+        for (const auto & prefix : prefixes) {
+            if (name.rfind(prefix, 0) == 0) {
+                res.push_back(t);
+                break;
             }
         }
-        std::stable_sort(res.begin(), res.end(), [](const ggml_tensor * a, const ggml_tensor * b) { return ggml_nbytes(a) < ggml_nbytes(b); });
-        return res;
-    };
-    const auto own = weights_of(i);
-    size_t weights = 0;
+    }
+    std::stable_sort(res.begin(), res.end(), [](const ggml_tensor * a, const ggml_tensor * b) { return ggml_nbytes(a) < ggml_nbytes(b); });
+    return res;
+}
+
+bool mtmd_stage_card::plan(const std::vector<ggml_tensor *> & own, const std::vector<std::function<ggml_cgraph * ()>> & builds, mtmd_stage_layout & l, size_t & weights) {
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(device());
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+    weights = 0;
     for (const ggml_tensor * t : own) {
         weights += GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align);
     }
+    const size_t kept     = parts.count("kept") ? bytes("kept") : 0;
+    const size_t room     = llama_layer_pool_room_fork(device());
+    const size_t work_ram = measure(builds);
+    // the same as if all weights were on the card
+    std::vector<std::pair<ggml_backend_buffer_t, void *>> home;
+    ggml_backend_buffer_ptr nowhere(ggml_backend_buft_alloc_buffer(buft, 0));
+    for (ggml_tensor * t : own) {
+        home.emplace_back(t->buffer, t->data);
+        t->buffer = nowhere.get();
+        t->data   = (void *) (uintptr_t) 4096;
+    }
+    const size_t work = measure(builds);
+    for (size_t j = 0; j < own.size(); j++) {
+        own[j]->buffer = home[j].first;
+        own[j]->data   = home[j].second;
+    }
+    if (!mtmd_stage_lay(room, weights, kept, work, work_ram, l)) {
+        LOG_INF("%s: %.1f MiB of state and %.1f MiB of work do not fit into the %.1f MiB of the card\n", __func__, kept / 1048576.0, work_ram / 1048576.0, room / 1048576.0);
+        return false;
+    }
+    return true;
+}
+
+size_t mtmd_stage_card::sent(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds) {
+    const auto own = weights_of(model, prefixes[i]);
+    if (is_laid) {
+        if (std::none_of(own.begin(), own.end(), [](const ggml_tensor * t) { return ggml_backend_buffer_is_host(t->buffer); })) {
+            return 0;
+        }
+        lift();
+    }
+    mtmd_stage_layout l;
+    size_t weights = 0;
+    if (!plan(own, builds, l, weights)) {
+        return SIZE_MAX;
+    }
+    const size_t left = llama_layer_pool_room_fork(device()) - l.front;
+    return l.whole || weights <= left ? 0 : weights - left;
+}
+
+bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i,
+        const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole) {
+    const auto own = weights_of(model, prefixes[i]);
     const size_t kept = parts.count("kept") ? bytes("kept") : 0;
 
     bool small_here = true; // a weight of a few rows in RAM would take its operation to the CPU
@@ -84,25 +126,10 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
         lift();
     }
 
-    const size_t room     = llama_layer_pool_room_fork(device());
-    const size_t work_ram = measure(builds);
-    // the same as if all weights were on the card
-    std::vector<std::pair<ggml_backend_buffer_t, void *>> home;
-    ggml_backend_buffer_ptr nowhere(ggml_backend_buft_alloc_buffer(buft, 0));
-    for (ggml_tensor * t : own) {
-        home.emplace_back(t->buffer, t->data);
-        t->buffer = nowhere.get();
-        t->data   = (void *) (uintptr_t) 4096;
-    }
-    const size_t work = measure(builds);
-    for (size_t j = 0; j < own.size(); j++) {
-        own[j]->buffer = home[j].first;
-        own[j]->data   = home[j].second;
-    }
-
+    const size_t room = llama_layer_pool_room_fork(device());
     mtmd_stage_layout l;
-    if (!mtmd_stage_lay(room, weights, kept, work, work_ram, l)) {
-        LOG_INF("%s: %.1f MiB of state and %.1f MiB of work do not fit into the %.1f MiB of the card\n", __func__, kept / 1048576.0, work_ram / 1048576.0, room / 1048576.0);
+    size_t weights = 0;
+    if (!plan(own, builds, l, weights)) {
         return false;
     }
 
@@ -113,7 +140,7 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
     list.n_layer   = 1;
     list.ram_fixed = true;
     for (size_t j = 0; j < prefixes.size(); j++) {
-        for (ggml_tensor * t : weights_of((i + j) % prefixes.size())) {
+        for (ggml_tensor * t : weights_of(model, prefixes[(i + j) % prefixes.size()])) {
             const auto it = model.drive_offsets.find(t->name);
             const bool on_drive = it != model.drive_offsets.end();
             list.add(t, 0, on_drive ? model.drive_fd() : -1, on_drive ? it->second : 0);

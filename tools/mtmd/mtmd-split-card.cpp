@@ -105,6 +105,14 @@ double mtmd_split_cards::seconds(size_t n_passes) const {
     return mtmd_plan_split(speeds, shares, sent, sums, ahead());
 }
 
+size_t mtmd_split_cards::sent() const {
+    size_t res = 0;
+    for (const auto & c : cards) {
+        res += c.whole - c.here;
+    }
+    return res;
+}
+
 ggml_msplit_state mtmd_split_cards::cut_of(const ggml_tensor * t) const {
     const auto rule = mtmd_split_rule_of(t->name, t->ne[0], d_head, block);
     return mtmd_split_state(rule, rule.axis < 0 ? 0 : t->ne[rule.axis], shares);
