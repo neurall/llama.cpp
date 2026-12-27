@@ -28,6 +28,9 @@ set(MTMD_CORE_SOURCES
     mtmd-gen-image.cpp
     mtmd-gen-image-sampler.cpp
     mtmd-gen-image.h
+    mtmd-stage.h
+    mtmd-stage-card.cpp
+    mtmd-stage-card.h
     mtmd-graph.cpp
     mtmd-subcontext.h
     mtmd-impl.h
@@ -229,6 +232,6 @@ if (LLAMA_BUILD_TOOLS)
 
     # picture generation by hand
     add_executable(llama-mtmd-gen-image debug/mtmd-gen-image.cpp)
-    target_link_libraries(llama-mtmd-gen-image PRIVATE mtmd vendor::sheredom Threads::Threads)
+    target_link_libraries(llama-mtmd-gen-image PRIVATE llama-common mtmd vendor::sheredom Threads::Threads)
     target_compile_features(llama-mtmd-gen-image PRIVATE cxx_std_17)
 endif()

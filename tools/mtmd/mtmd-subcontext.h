@@ -43,6 +43,8 @@ struct mtmd_pool_lease {
     ~mtmd_pool_lease();
 };
 bool mtmd_pool_on(ggml_backend_dev_t dev);
+// can the pool give so many bytes behind what is held?
+bool mtmd_pool_fits(ggml_backend_dev_t dev, size_t bytes);
 // fork: tensors that keep a place in the pool over several encodes (llama_media_hold_fork), the graphs' leases go behind them
 struct mtmd_pool_hold {
     ggml_backend_dev_t dev = nullptr;   // set: held

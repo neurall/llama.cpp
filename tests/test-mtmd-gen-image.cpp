@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <random>
@@ -465,6 +467,39 @@ static void test_vae_groups(testing & t) {
     t.assert_true("encoded in groups = encoded whole", std::isfinite(largest) && largest > 0.0f && max_diff(enc_whole, enc_groups, enc_whole.size()) <= tolerance * largest);
 }
 
+// tensors with holes between them, one larger than what is read at once, one across its border
+static void test_read_from_drive(testing & t) {
+    const std::string path = "test-mtmd-gen-image.tmp";
+    const std::vector<std::pair<size_t, size_t>> places = { { 70000001, 5000 }, { 33, 100 }, { 4096, 40000000 }, { 40004096, 1 }, { 67100000, 20000 } }; // offset, bytes
+    std::vector<uint8_t> data(70005001);
+    std::mt19937 rng(1);
+    for (auto & v : data) {
+        v = (uint8_t) rng();
+    }
+    FILE * f = ggml_fopen(path.c_str(), "wb");
+    t.assert_true("file written", f && fwrite(data.data(), 1, data.size(), f) == data.size());
+    fclose(f);
+
+    ggml_context_ptr ctx(ggml_init({ ggml_tensor_overhead() * places.size(), nullptr, true }));
+    std::vector<std::pair<ggml_tensor *, size_t>> tensors;
+    for (const auto & p : places) {
+        tensors.emplace_back(ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I8, p.second), p.first);
+    }
+    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_cpu_buffer_type()));
+    mtmd_read_from_drive(path, tensors, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+    for (const auto & [tensor, offset] : tensors) {
+        t.assert_true("bytes from " + std::to_string(offset), std::memcmp(tensor->data, data.data() + offset, ggml_nbytes(tensor)) == 0);
+    }
+    std::remove(path.c_str());
+    bool thrown = false;
+    try {
+        mtmd_read_from_drive(path, tensors, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+    } catch (const std::exception &) {
+        thrown = true;
+    }
+    t.assert_true("a missing file is an error", thrown);
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -481,5 +516,6 @@ int main(int argc, char ** argv) {
     t.test("schedules", test_schedule);
     t.test("samplers", test_sampler);
     t.test("VAE in groups of frames", test_vae_groups);
+    t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

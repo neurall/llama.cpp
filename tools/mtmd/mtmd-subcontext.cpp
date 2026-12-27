@@ -159,6 +159,16 @@ mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { llama_media_return_fork(dev, wa
 
 mtmd_pool_hold::~mtmd_pool_hold() { if (dev) { llama_media_drop_fork(dev, was); } }
 
+bool mtmd_pool_fits(ggml_backend_dev_t dev, size_t bytes) {
+    ggml_backend_buffer_t buf = nullptr;
+    size_t at = 0, was[2] = { 0, 0 };
+    if (!llama_media_hold_fork(dev, bytes, &buf, &at, was)) {
+        return false;
+    }
+    llama_media_drop_fork(dev, was);
+    return true;
+}
+
 bool mtmd_pool_hold::take(ggml_backend_dev_t dev, ggml_context * ctx) {
     GGML_ASSERT(!this->dev);
     ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);

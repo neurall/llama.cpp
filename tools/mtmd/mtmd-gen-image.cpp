@@ -173,12 +173,21 @@ void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vecto
     }
 }
 
+const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
+    static const std::vector<mtmd_gen_image_part> parts = {
+        { "VAE encoder", 1, { "v.gen.vae.encoder.", "v.gen.vae.quant_conv.",      "v.gen.vae.latent_" } },
+        { "network",     2, { "v.gen.dit." } },
+        { "VAE decoder", 1, { "v.gen.vae.decoder.", "v.gen.vae.post_quant_conv.", "v.gen.vae.latent_" } },
+    };
+    return parts;
+}
+
 //
 // mtmd_gen_image_runner
 //
 
 mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads)
-        : model(model), backends(backends), n_threads(n_threads) {
+        : model(model), backends(backends), n_threads(n_threads), card(backends), stages(card) {
     const mtmd_graph_wan_vae vae(model.cbx_tensors, nullptr);
     n_channels  = vae.n_channels();
     n_colors    = vae.n_colors();
@@ -190,7 +199,8 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     }
 }
 
-bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool * no_room) {
+bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room) {
+    no_room = false;
     ggml_backend_sched_t sched = backends.sched.get();
     ggml_backend_sched_reset(sched);
     mtmd_pool_lease lease;
@@ -199,8 +209,8 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
         LOG_ERR("%s: failed to allocate compute graph\n", __func__);
         return false;
     }
-    if (no_room && held && held->hold.dev && !lease.dev) {
-        *no_room = true;
+    if (card.pooled() && stages.held_bytes() > 0 && !lease.dev) {
+        no_room = true;
         ggml_backend_sched_reset(sched); // the graph reads tensors that lose their place
         return false;
     }
@@ -227,64 +237,51 @@ static std::pair<const void *, size_t> bytes_of(const std::vector<T> & v) {
 }
 
 bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out) {
-    const char * inp_name = encode ? "inp_pixels" : "inp_latent";
-    auto build = [&](mtmd_graph_wan_vae & g, int n_frames, bool first) {
-        return encode ? g.build_encode(width, height, n_frames, first) : g.build_decode(width, height, n_frames, first);
-    };
     int n_frames = 0;
     for (int n : groups) {
         n_frames += n;
     }
     const size_t n_frame = inp.size() / n_frames; // values of an input frame
 
-    // without room for the weights of the VAE beside the history they are copied for each group
-    bool no_room = true;
-    for (int with_weights = 1; with_weights >= 0 && no_room; with_weights--) {
-        no_room = false;
+    running next;
+    next.part = encode ? ENCODER : DECODER;
+    next.graphs.push_back([=]() { return build_vae(encode, width, height, groups[0], true); });
+    if (groups.size() > 1) {
+        // without room for the weights of the VAE beside the history they are copied for each group
+        next.choices   = { { true, true }, { false, true } };
+        next.graphs.push_back([=]() { return build_vae(encode, width, height, groups.back(), false); });
+        next.make_kept = [=](ggml_context * ctx) {
+            // a graph that is not run creates the history
+            history.ctx = ctx;
+            build_vae(encode, width, height, groups.back(), false);
+            history.ctx = nullptr;
+        };
+    } else {
+        next.choices = { { true, false }, { false, false } };
+    }
+
+    bool no_room = false;
+    for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
         out.clear();
-        if (groups.size() > 1) {
-            const bool ok = hold_tensors(with_weights ? "v.gen.vae." : nullptr, model.cbx_tensors.size(), [&](ggml_context * ctx) {
-                // a graph that is not run creates the history
-                held->history.ctx = ctx;
-                mtmd_graph_wan_vae g(model.cbx_tensors, &held->history);
-                build(g, groups.back(), false);
-                held->history.ctx = nullptr;
-            });
-            if (!ok) {
-                no_room = true;
-                continue;
-            }
-            size_t n_bytes = 0;
-            for (const auto & [name, t] : held->history.frames) {
-                ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
-                n_bytes += ggml_nbytes(t);
-            }
-            LOG_INF("%s: %.1f MiB for the last frames that the convolutions keep\n", __func__, n_bytes / 1048576.0);
+        for (const auto & [name, t] : history.frames) {
+            ggml_backend_tensor_memset(t, 0, 0, ggml_nbytes(t));
         }
         size_t i_frame = 0;
-        for (size_t i = 0; i < groups.size(); i++) {
-            std::unique_ptr<mtmd_graph_wan_vae> g;
+        bool ok = true;
+        for (size_t i = 0; ok && i < groups.size(); i++) {
             std::vector<float> part;
-            const bool ok = compute([&]() {
-                g = std::make_unique<mtmd_graph_wan_vae>(held && !held->weights.empty() ? held->weights : model.cbx_tensors, held ? &held->history : nullptr);
-                return build(*g, groups[i], i == 0);
-            }, { { inp_name, { inp.data() + i_frame * n_frame, groups[i] * n_frame * sizeof(float) } } }, part, &no_room);
-            if (no_room) {
-                break;
-            }
-            if (!ok) {
-                held.reset();
-                return false;
-            }
+            ok = compute([&]() { return build_vae(encode, width, height, groups[i], i == 0); },
+                { { encode ? "inp_pixels" : "inp_latent", { inp.data() + i_frame * n_frame, groups[i] * n_frame * sizeof(float) } } }, part, no_room);
             out.insert(out.end(), part.begin(), part.end());
             i_frame += groups[i];
         }
-        held.reset();
+        if (!no_room) {
+            leave();
+            return ok;
+        }
     }
-    if (no_room) {
-        LOG_ERR("%s: no room on the card for the frames that the convolutions keep, a smaller picture needs less\n", __func__);
-    }
-    return !no_room;
+    LOG_ERR("%s: no room on the card for the frames that the convolutions keep, a smaller picture needs less\n", __func__);
+    return false;
 }
 
 bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent) {
@@ -325,86 +322,186 @@ bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width,
     return true;
 }
 
-bool mtmd_gen_image_runner::hold_tensors(const char * prefix, size_t n_tensors, const std::function<void(ggml_context *)> & add) {
-    held.reset(); // before the next one takes its place
-    ggml_backend_dev_t dev = ggml_backend_get_device(backends.backend);
-    const bool pooled = mtmd_pool_on(dev);
-    held = std::make_unique<mtmd_gen_image_held>();
+//
+// memory of the stages
+//
+
+bool mtmd_gen_image_runner::enter(running next) {
+    leave();
+    stage = std::move(next);
+    return enter_choice();
+}
+
+bool mtmd_gen_image_runner::enter_smaller() {
+    if (!stage.alone && stages.has_others(mtmd_gen_image_parts()[stage.part].name)) {
+        stage.alone = true;
+    } else {
+        stage.i_choice++;
+    }
+    return enter_choice();
+}
+
+void mtmd_gen_image_runner::leave() {
+    stages.leave();
+    graph.reset();
+    prefixes.clear();
+    history = {};
+    weights.clear();
+    buf_ram.reset();
+    ctx_ram.reset();
+    card.parts.erase("kept");
+}
+
+void mtmd_gen_image_runner::end() {
+    leave();
+    stages.end();
+}
+
+bool mtmd_gen_image_runner::enter_choice() {
+    const auto & part   = mtmd_gen_image_parts()[stage.part];
+    const bool   pooled = card.pooled();
+    for (; stage.i_choice < stage.choices.size(); stage.i_choice++) {
+        const choice & c = stage.choices[stage.i_choice];
+        if (!pooled && stage.i_choice > 0 && stage.choices[stage.i_choice - 1].kept == c.kept) {
+            continue; // the weights are on the card already, so it is the same choice again
+        }
+        const bool with_weights = pooled && c.weights;
+        leave();
+
+        mtmd_stage s;
+        s.name    = part.name;
+        s.n_calls = part.n_calls;
+        weights   = model.cbx_tensors;
+        if (with_weights) {
+            if (!card.parts.count(part.name)) {
+                card.add_weights(part.name, model, part.prefixes);
+            }
+            for (const auto & [name, t] : card.parts.at(part.name).tensors) {
+                weights[name] = t;
+            }
+            s.weights = card.bytes(part.name);
+        } else {
+            read_to_ram(part.prefixes[0]);
+        }
+        if (c.kept) {
+            ggml_init_params params = {
+                /*.mem_size   =*/ ggml_tensor_overhead() * (model.cbx_tensors.size() + 2 * model.hparams.n_layer * layouts.size()),
+                /*.mem_buffer =*/ nullptr,
+                /*.no_alloc   =*/ true,
+            };
+            auto & kept = card.parts["kept"];
+            kept.ctx.reset(ggml_init(params));
+            stage.make_kept(kept.ctx.get());
+            s.kept = card.bytes("kept");
+        }
+        s.work = pooled ? card.measure(stage.graphs) : 0;
+
+        const int64_t t_start = ggml_time_ms();
+        const bool    others  = stages.has_others(part.name);
+        const auto    plan    = stages.enter(s, "kept", stage.alone);
+        if (plan.mode == MTMD_STAGE_CPU && s.weights + s.kept > 0) {
+            stage.alone = true; // the others are gone
+            continue;
+        }
+        if (pooled) {
+            LOG_INF("%s: %s: %.1f MiB of weights, %.1f MiB of state, %.1f MiB of work%s, %d ms\n", __func__, part.name, s.weights / 1048576.0, s.kept / 1048576.0,
+                    s.work / 1048576.0, !others ? "" : plan.mode == MTMD_STAGE_STAY && !stage.alone ? ", beside the stages before" : ", in the place of the stages before",
+                    (int) (ggml_time_ms() - t_start));
+        }
+        if (pooled && !with_weights) {
+            LOG_WRN("%s: SLOW: the pool has no room for the weights of the %s, they are copied for each of its graphs\n", __func__, part.name);
+        }
+        return true;
+    }
+    leave();
+    return false;
+}
+
+void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
+    std::vector<std::pair<ggml_tensor *, size_t>> tensors;
     ggml_init_params params = {
-        /*.mem_size   =*/ ggml_tensor_overhead() * (model.cbx_tensors.size() + n_tensors),
+        /*.mem_size   =*/ ggml_tensor_overhead() * (model.drive_offsets.size() + 1),
         /*.mem_buffer =*/ nullptr,
         /*.no_alloc   =*/ true,
     };
-    held->ctx.reset(ggml_init(params));
-    ggml_context * ctx = held->ctx.get();
-    if (pooled && prefix) { // else they are on the card already
-        for (const auto & [name, t] : model.cbx_tensors) {
-            if (name.rfind(prefix, 0) == 0) {
-                held->weights[name] = ggml_dup_tensor(ctx, t);
-                ggml_set_name(held->weights[name], name.c_str());
+    ctx_ram.reset(ggml_init(params));
+    for (const auto & [name, offset] : model.drive_offsets) {
+        if (name.rfind(prefix, 0) == 0) {
+            ggml_tensor * t = ggml_dup_tensor(ctx_ram.get(), model.cbx_tensors.at(name));
+            ggml_set_name(t, name.c_str());
+            weights[name] = t;
+            tensors.emplace_back(t, offset);
+        }
+    }
+    if (tensors.empty()) {
+        return;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(backends.backend);
+    buf_ram.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx_ram.get(), ggml_backend_dev_host_buffer_type(dev)));
+    if (!buf_ram) {
+        throw std::runtime_error("no memory for the weights of a stage");
+    }
+    ggml_backend_buffer_set_usage(buf_ram.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    mtmd_read_from_drive(model.drive_path, std::move(tensors), dev);
+}
+
+//
+// the graphs of the stages
+//
+
+ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int height, int n_frames, bool first) {
+    auto g = std::make_unique<mtmd_graph_wan_vae>(weights, card.parts.count("kept") ? &history : nullptr);
+    ggml_cgraph * gf = encode ? g->build_encode(width, height, n_frames, first) : g->build_decode(width, height, n_frames, first);
+    graph = std::move(g);
+    return gf;
+}
+
+ggml_cgraph * mtmd_gen_image_runner::build_network(size_t i_layout, int n_text) {
+    auto g = std::make_unique<mtmd_graph_qwen_image>(model, weights);
+    ggml_cgraph * gf = g->build_velocity(*layouts[i_layout], n_text, prefixes.empty() ? nullptr : &prefixes[i_layout]);
+    graph = std::move(g);
+    return gf;
+}
+
+ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_given) {
+    auto g = std::make_unique<mtmd_graph_wan>(model, weights);
+    ggml_cgraph * gf = g->build_velocity(n_tokens, n_given);
+    graph = std::move(g);
+    return gf;
+}
+
+void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) {
+    this->layouts = layouts;
+    running next;
+    next.part    = NETWORK;
+    next.choices = { { true, true }, { true, false }, { false, false } };
+    for (size_t i = 0; i < layouts.size(); i++) {
+        next.graphs.push_back([=]() { return build_network(i, n_text[i]); });
+    }
+    next.make_kept = [this](ggml_context * ctx) {
+        const int n_head = model.hparams.n_head;
+        for (const auto * layout : this->layouts) {
+            prefixes.emplace_back();
+            for (int il = 0; il < model.hparams.n_layer; il++) {
+                prefixes.back().k.push_back(ggml_new_tensor_3d(ctx, GGML_TYPE_F16, model.hparams.n_embd / n_head, n_head, layout->n_prefix));
+                prefixes.back().v.push_back(ggml_new_tensor_3d(ctx, GGML_TYPE_F16, model.hparams.n_embd / n_head, n_head, layout->n_prefix));
             }
         }
-    }
-    add(ctx);
-    if (!pooled) {
-        held->buf.reset(ggml_backend_alloc_ctx_tensors(ctx, backends.backend));
-        if (!held->buf) {
-            held.reset();
-        }
-        return held != nullptr;
-    }
-    if (!held->hold.take(dev, ctx)) {
-        held.reset();
-        return false;
-    }
-    const int64_t t_start = ggml_time_ms();
-    size_t n_bytes = 0;
-    for (const auto & [name, t] : held->weights) {
-        const ggml_tensor * src = model.cbx_tensors.at(name);
-        GGML_ASSERT(ggml_backend_buffer_is_host(src->buffer)); // with a pool the weights wait in pinned memory
-        ggml_backend_tensor_set(t, src->data, 0, ggml_nbytes(t));
-        n_bytes += ggml_nbytes(t);
-    }
-    LOG_INF("%s: %.1f MiB of weights in the pool, copied in %d ms\n", __func__, n_bytes / 1048576.0, (int) (ggml_time_ms() - t_start));
-    return true;
+    };
+    enter(std::move(next));
 }
 
-void mtmd_gen_image_runner::hold(hold_level wanted) {
-    held.reset();
-    const bool pooled = mtmd_pool_on(ggml_backend_get_device(backends.backend));
-    for (level = wanted; level > HOLD_NONE; level = (hold_level) (level - 1)) {
-        if (level == HOLD_WEIGHTS && !pooled) {
-            continue; // they are on the card already
-        }
-        const int n_layer = model.hparams.n_layer;
-        if (hold_tensors("v.gen.dit.", 2 * n_layer * layouts.size(), [&](ggml_context * ctx) {
-                const int n_head = model.hparams.n_head;
-                for (size_t i = 0; level == HOLD_ALL && i < layouts.size(); i++) {
-                    held->prefixes.emplace_back();
-                    auto & p = held->prefixes.back();
-                    for (int il = 0; il < n_layer; il++) {
-                        p.k.push_back(ggml_new_tensor_3d(ctx, GGML_TYPE_F16, model.hparams.n_embd / n_head, n_head, layouts[i]->n_prefix));
-                        p.v.push_back(ggml_new_tensor_3d(ctx, GGML_TYPE_F16, model.hparams.n_embd / n_head, n_head, layouts[i]->n_prefix));
-                    }
-                }
-            })) {
-            LOG_INF("%s: all steps share what is on the card, %s the keys and values of the prompt\n", __func__, level == HOLD_ALL ? "with" : "without");
-            return;
-        }
-    }
-    if (pooled) {
-        LOG_WRN("%s: SLOW: the pool has no room for the image model, its weights are copied for each step\n", __func__);
-    }
-}
-
-void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts) {
-    this->layouts = layouts;
-    hold(layouts.empty() ? HOLD_WEIGHTS : HOLD_ALL);
+void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given) {
+    running next;
+    next.part    = NETWORK;
+    next.choices = { { true, false }, { false, false } };
+    next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given); });
+    enter(std::move(next));
 }
 
 bool mtmd_gen_image_runner::velocity(size_t i_layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out) {
     const mtmd_gen_image_layout & layout = *layouts[i_layout];
-    mtmd_gen_image_prefix * prefix = held && !held->prefixes.empty() ? &held->prefixes[i_layout] : nullptr;
+    mtmd_gen_image_prefix * prefix = prefixes.empty() ? nullptr : &prefixes[i_layout];
     const bool reuse = prefix && prefix->filled;
     const int  first = reuse ? layout.n_prefix : 0;
 
@@ -436,14 +533,9 @@ bool mtmd_gen_image_runner::velocity(size_t i_layout, const std::vector<float> &
     }
 
     bool no_room = false;
-    std::unique_ptr<mtmd_graph_qwen_image> g;
-    const bool ok = compute([&]() {
-        g = std::make_unique<mtmd_graph_qwen_image>(model, held && !held->weights.empty() ? held->weights : model.cbx_tensors);
-        return g->build_velocity(layout, n_text, prefix);
-    }, inp, out, &no_room);
+    const bool ok = compute([&]() { return build_network(i_layout, n_text); }, inp, out, no_room);
     if (no_room) {
-        hold((hold_level) (level - 1));
-        return velocity(i_layout, latent, text, n_text, time, out);
+        return enter_smaller() && velocity(i_layout, latent, text, n_text, time, out);
     }
     if (ok && prefix) {
         prefix->filled = true;
@@ -465,16 +557,10 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         { "inp_pos_1",  bytes_of(pos[1]) },
         { "inp_pos_2",  bytes_of(pos[2]) },
     };
-    while (true) {
-        bool no_room = false;
-        std::unique_ptr<mtmd_graph_wan> g;
-        const bool ok = compute([&]() {
-            g = std::make_unique<mtmd_graph_wan>(model, held && !held->weights.empty() ? held->weights : model.cbx_tensors);
-            return g->build_velocity(n_tokens, n_given);
-        }, inp, out, &no_room);
-        if (!no_room) {
-            return ok;
-        }
-        hold(HOLD_NONE);
+    bool no_room = false;
+    bool ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room);
+    while (no_room && enter_smaller()) {
+        ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room);
     }
+    return ok;
 }

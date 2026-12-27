@@ -3,6 +3,8 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "mtmd-model.h"
+#include "mtmd-stage.h"
+#include "mtmd-stage-card.h"
 #include "mtmd-subcontext.h"
 
 #include <cstdint>
@@ -121,6 +123,7 @@ struct mtmd_gen_image_graph {
     ggml_cgraph * gf;
 
     explicit mtmd_gen_image_graph(const mtmd_gen_image_weights & weights);
+    virtual ~mtmd_gen_image_graph() = default;
 
 protected:
     ggml_tensor * weight(const std::string & name) const;
@@ -183,15 +186,13 @@ struct mtmd_graph_wan : mtmd_gen_image_graph {
     ggml_cgraph * build_velocity(int n_tokens, int n_given);
 };
 
-// what stays on the card over several graphs
-struct mtmd_gen_image_held {
-    ggml_context_ptr ctx;
-    ggml_backend_buffer_ptr buf;             // without a pool
-    mtmd_pool_hold hold;                     // with a pool
-    mtmd_gen_image_weights weights;          // empty: the ones of the model are read
-    std::vector<mtmd_gen_image_prefix> prefixes;
-    mtmd_gen_image_history history;
+// the stages of a picture or video model behind the text encoder, in their order
+struct mtmd_gen_image_part {
+    const char * name;
+    int n_calls;                       // 1, or 2 for many
+    std::vector<std::string> prefixes; // of the names of its weights; those of the first one belong to it alone
 };
+const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts();
 
 // runs the graphs on the shared backends, not thread-safe
 struct mtmd_gen_image_runner {
@@ -216,10 +217,13 @@ struct mtmd_gen_image_runner {
     bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent);
     bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
-    // before the first step: brings to the card what all steps need. Each picture of `layouts` (with and without the prompt) has its own prefix
-    // with less room the prefixes are left out, then the weights, which are copied for each step then
-    void begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts);
-    void end_steps() { held.reset(); }
+    // before the first step: brings to the card what all steps need. Each picture of `layouts` (with and without the prompt, n_text rows of it) has its
+    // own prefix; with less room the prefixes are left out, then the weights, which are copied for each step then
+    void begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
+    void begin_steps_video(int n_tokens, int n_given);
+
+    // nothing more is to come: gives the memory of all stages back, to be called after an error too
+    void end();
 
     // latent: the input pictures, then the noisy picture; time in [0, 1]; i_layout: the index of the layout in begin_steps()
     bool velocity(size_t i_layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out);
@@ -227,19 +231,54 @@ struct mtmd_gen_image_runner {
     bool velocity_video(const std::vector<float> & latent, int n_given, const std::vector<int32_t> pos[3], const float * text, int n_text, float time, std::vector<float> & out);
 
 private:
-    enum hold_level { HOLD_NONE, HOLD_WEIGHTS, HOLD_ALL };
-    hold_level level = HOLD_NONE;
-    std::vector<const mtmd_gen_image_layout *> layouts;
-    std::unique_ptr<mtmd_gen_image_held> held;
+    enum { ENCODER, NETWORK, DECODER }; // index in mtmd_gen_image_parts()
 
-    void hold(hold_level wanted);
-    // brings the weights whose name begins with `prefix` (nullptr: none) and the tensors that `add` creates to the card, they lie there until `held` is reset; false: no room
-    bool hold_tensors(const char * prefix, size_t n_tensors, const std::function<void(ggml_context *)> & add);
+    // what a stage wants on the card over its graphs
+    struct choice {
+        bool weights;
+        bool kept;
+    };
+    // the stage that runs
+    struct running {
+        int part = 0;
+        std::vector<choice> choices; // the best one first
+        std::function<void(ggml_context *)> make_kept;
+        std::vector<std::function<ggml_cgraph * ()>> graphs; // the largest ones, to measure them
+        size_t i_choice = 0;
+        bool   alone    = false; // the weights of the other stages have to leave
+    } stage;
+
+    mtmd_stage_card    card;
+    mtmd_stage_manager stages; // behind the card: it gives back first
+
+    // where the graphs of the stage find the weights: on the card, else in RAM
+    mtmd_gen_image_weights weights;
+    ggml_context_ptr        ctx_ram; // weights that the drive holds, for a stage that has no room for them on the card
+    ggml_backend_buffer_ptr buf_ram;
+
+    // kept by the stage
+    std::vector<const mtmd_gen_image_layout *> layouts;
+    std::vector<mtmd_gen_image_prefix> prefixes;
+    mtmd_gen_image_history history;
+    std::unique_ptr<mtmd_gen_image_graph> graph; // the one that runs
+
+    // brings the stage to the card with the first choice that has room; false: none has
+    bool enter(running next);
+    bool enter_choice();
+    // the pool had no room for a graph after all: without the other stages, then with the next choice
+    bool enter_smaller();
+    void leave();
+    // weights of the stage that only the drive holds
+    void read_to_ram(const std::string & prefix);
+
+    ggml_cgraph * build_network(size_t i_layout, int n_text);
+    ggml_cgraph * build_network_video(int n_tokens, int n_given);
+    ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
 
     // runs the groups of a clip through the VAE one after the other, `inp` and `out` hold all frames; the history stays on the card
     bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out);
 
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
-    // no_room: set when the pool holds the weights but has no room for the graph, which did not run then
-    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool * no_room = nullptr);
+    // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
+    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room);
 };

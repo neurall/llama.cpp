@@ -1,5 +1,6 @@
 #include "mtmd-impl.h"
 #include "mtmd-model.h"
+#include "mtmd-gen-image.h"
 #include "models/models.h"
 
 #include "ggml.h"
@@ -1613,7 +1614,52 @@ struct mtmd_model_loader {
         }
     }
 
-    void load_tensors(mtmd_model & model, ggml_backend_buffer_type_t buft, bool no_alloc) {
+    // moves the tensors of the parts that keep no copy in RAM to a context without memory
+    static void leave_on_drive(mtmd_model & model, std::vector<ggml_tensor *> & tensors_to_load, const std::map<std::string, size_t> & offsets, size_t ram_free) {
+        std::vector<mtmd_stage> stages;
+        for (const auto & part : mtmd_gen_image_parts()) {
+            mtmd_stage s;
+            s.name    = part.name;
+            s.n_calls = part.n_calls;
+            for (const auto & [name, t] : model.cbx_tensors) {
+                s.weights += name.rfind(part.prefixes[0], 0) == 0 ? ggml_nbytes(t) : 0;
+            }
+            stages.push_back(s);
+        }
+        const auto on_drive = mtmd_stage_from_drive(stages, ram_free);
+        for (size_t i = 0; i < stages.size(); i++) {
+            if (!on_drive[i]) {
+                continue;
+            }
+            const std::string prefix = mtmd_gen_image_parts()[i].prefixes[0];
+            LOG_INF("%s: RAM is short: the %.1f MiB of the %s are read from the drive each time it runs\n", __func__, stages[i].weights / 1048576.0, stages[i].name);
+            for (auto & [name, t] : model.cbx_tensors) {
+                if (name.rfind(prefix, 0) == 0) {
+                    model.drive_offsets[name] = offsets.at(name);
+                }
+            }
+        }
+        if (model.drive_offsets.empty()) {
+            return;
+        }
+        ggml_init_params params = {
+            /*.mem_size   =*/ (model.cbx_tensors.size() + 1) * ggml_tensor_overhead(),
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        ggml_context_ptr in_ram(ggml_init(params));
+        model.ctx_drive.reset(ggml_init(params));
+        for (auto & [name, t] : model.cbx_tensors) {
+            t = ggml_dup_tensor(model.drive_offsets.count(name) ? model.ctx_drive.get() : in_ram.get(), t);
+            ggml_set_name(t, name.c_str());
+        }
+        model.ctx_data = std::move(in_ram);
+        tensors_to_load.erase(std::remove_if(tensors_to_load.begin(), tensors_to_load.end(), [&](const ggml_tensor * t) {
+            return model.drive_offsets.count(t->name) > 0;
+        }), tensors_to_load.end());
+    }
+
+    void load_tensors(mtmd_model & model, ggml_backend_buffer_type_t buft, bool no_alloc, size_t ram_free) {
         auto & hparams = model.hparams;
         std::map<std::string, size_t> tensor_offset;
         std::vector<ggml_tensor *> tensors_to_load;
@@ -4776,6 +4822,11 @@ struct mtmd_model_loader {
                 progress_callback(0.0, progress_callback_user_data);
             }
 
+            // the parts of a picture model that run once stay on the drive when RAM is short
+            if (model.modality == MTMD_MODALITY_GEN_IMAGE) {
+                leave_on_drive(model, tensors_to_load, tensor_offset, ram_free);
+            }
+
             // compute total tensor data size for progress reporting
             size_t total_data_size = 0;
             for (auto & t : tensors_to_load) {
@@ -4990,7 +5041,8 @@ mtmd_models mtmd_model_load(const char * fname, const mtmd_model_params & params
         model->hparams.custom_image_min_tokens = params.image_min_tokens;
         model->hparams.custom_image_max_tokens = params.image_max_tokens;
         loader.load_hparams(*model, modality);
-        loader.load_tensors(*model, buft, params.no_alloc);
+        loader.load_tensors(*model, buft, params.no_alloc, params.ram_free);
+        model->drive_path = fname;
         const std::string & def = model->hparams.gen_default_voice;
         if (!def.empty() && model->gen_voices.find(def) == model->gen_voices.end()) {
             throw std::runtime_error(mtmd_format("%s: default voice \"%s\" is not a predefined voice\n", __func__, def.c_str()));

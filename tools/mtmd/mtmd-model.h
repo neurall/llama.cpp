@@ -1295,6 +1295,11 @@ struct mtmd_model {
     ggml_backend_buffer_ptr buf;
     std::map<ggml_backend_dev_t, size_t> mem_weights;
 
+    // weights without a copy in RAM: their tensors have no data, the stage that needs them reads the file
+    ggml_context_ptr ctx_drive;
+    std::string drive_path;
+    std::map<std::string, size_t> drive_offsets;
+
     // embeddings
     ggml_tensor * class_embedding = nullptr;
     ggml_tensor * class_position_embedding = nullptr;
@@ -1735,6 +1740,7 @@ struct mtmd_model_params {
     int32_t image_min_tokens = -1;
     int32_t image_max_tokens = -1;
     bool no_alloc = false; // only create the tensors, do not read their data
+    size_t ram_free = SIZE_MAX; // for the weights; with less than all need, parts that run once stay on the drive
     mtmd_progress_callback progress_callback = nullptr;
     void * progress_callback_user_data = nullptr;
 };

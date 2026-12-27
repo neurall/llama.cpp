@@ -1,3 +1,6 @@
+#include "arg.h"
+#include "common.h"
+#include "log.h"
 #include "llama.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -71,7 +74,7 @@ struct options {
     float strength   = -1.0f;
     uint32_t    seed      = UINT32_MAX;
     bool        std_noise = false;
-    std::string sampler, schedule, init_img;
+    std::string sampler, schedule, init_img, pool;
     std::string negative_prompt;
     bool        negative_given = false;
     std::vector<float>       sigmas;
@@ -128,6 +131,7 @@ static std::string known_name(const std::string & value, const char * (*name)(in
 static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
         { "-c", "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
+        { "-p", "--pool",            "MODEL",   "text model of a chat whose memory pool on the card the picture model shares; the text encoder itself when it is the same file", [](options & o, const std::string & v) { o.pool = v; } },
         { "-W", "--width",           "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.width = parse_int(v, 1, 16384); } },
         { "-H", "--height",          "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.height = parse_int(v, 1, 16384); } },
         { "-n", "--negative-prompt", "TEXT",    "what the result shall not show, read with a guidance scale that is not 1", [](options & o, const std::string & v) { o.negative_prompt = v; o.negative_given = true; } },
@@ -223,10 +227,35 @@ int main(int argc, char ** argv) {
     }
     ggml_backend_load_all();
 
-    llama_model   * model = nullptr;
-    llama_context * lctx  = nullptr;
-    if (is_gen) {
+    // as in the server: the first pass of a chat model makes the pool, the picture model is loaded after it
+    common_init_result_ptr chat;
+    if (is_gen && !o.pool.empty()) {
+        common_params cp;
+        std::vector<std::string> cargs = { argv[0], "-m", o.pool, "-c", std::to_string(2048 + 4096 * o.ref_images.size()), "-np", "1" };
+        std::vector<char *> cargv;
+        for (auto & a : cargs) {
+            cargv.push_back(a.data());
+        }
+        common_init();
+        if (!common_params_parse((int) cargv.size(), cargv.data(), cp, LLAMA_EXAMPLE_MTMD)) {
+            return 1;
+        }
+        mtmd_helper_log_set(common_log_default_callback, nullptr);
+        chat = common_init_from_params(cp);
+        if (!chat || !chat->context()) {
+            return 1;
+        }
+    }
+    const bool shared = chat && o.pool == args[2]; // one model for both
+
+    llama_model   * model = shared ? chat->model()   : nullptr;
+    llama_context * lctx  = shared ? chat->context() : nullptr;
+    if (is_gen && !shared) {
         llama_model_params mp = llama_model_default_params();
+        ggml_backend_dev_t no_devices[] = { nullptr };
+        if (chat) {
+            mp.devices = no_devices; // the pool has the card, an encoder of its own runs on the CPU
+        }
         model = llama_model_load_from_file(args[2].c_str(), mp);
         llama_context_params cp = llama_context_default_params();
         cp.n_ctx = 2048 + 4096 * o.ref_images.size(); // a picture takes one token per 32 x 32 pixels
@@ -321,7 +350,9 @@ int main(int argc, char ** argv) {
         }
     }
     ctx.reset();
-    llama_free(lctx);
-    llama_model_free(model);
+    if (!shared) {
+        llama_free(lctx);
+        llama_model_free(model);
+    }
     return res;
 }

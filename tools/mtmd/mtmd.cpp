@@ -968,6 +968,8 @@ struct mtmd_context {
         const char * in_vram = llama_moe_get_opt("mmproj-vram");
         if (!no_alloc && device && !(in_vram && atoi(in_vram) != 0) && mtmd_pool_on(device) && ggml_backend_dev_host_buffer_type(device)) {
             buft = ggml_backend_dev_host_buffer_type(device);
+            const size_t ram = llama_get_memory_available(), floor = (size_t) 4 << 30; // the margin that every part of the fork leaves to the system
+            model_params.ram_free = ram == 0 ? SIZE_MAX : ram - std::min(ram, floor);
         }
         models = mtmd_model_load(mmproj_fname, model_params, buft);
         if (!no_alloc) { LOG_WRN("%s: vision and sound weights in %s\n", __func__, ggml_backend_buft_name(buft)); }
@@ -3257,7 +3259,13 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
     return plan;
 }
 
-int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params, const mtmd_gen_image_input * input, unsigned char * rgba) {
+// the memory on the card goes back after the last stage, an error or a cancelled run
+struct gen_image_end {
+    mtmd_gen_image_runner & runner;
+    ~gen_image_end() { runner.end(); }
+};
+
+int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params, const mtmd_gen_image_input * input, unsigned char * rgba) try {
     if (!ctx->gen_image) {
         LOG_ERR("%s: the mmproj has no picture generation model\n", __func__);
         return 1;
@@ -3331,6 +3339,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     }
 
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { runner };
 
     auto encode = [&](const mtmd_bitmap * bmp, std::vector<float> & latent) {
         const size_t n = (size_t) mtmd_bitmap_get_nx(bmp) * mtmd_bitmap_get_ny(bmp);
@@ -3439,9 +3448,12 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         const int64_t t_steps = ggml_time_ms();
         n_calls   = 0;
         last_step = -1;
-        runner.begin_steps(layouts);
+        if (is_video) {
+            runner.begin_steps_video((int) pos[0].size(), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)));
+        } else {
+            runner.begin_steps(layouts, { (int) input->n_text, (int) input->n_text_neg });
+        }
         const bool ok = plan.sampler->sample(x, run);
-        runner.end_steps(); // the decoder takes the same place
         if (!ok) {
             return res;
         }
@@ -3458,16 +3470,23 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_INF("%s: %d frame(s) decoded in %d ms\n", __func__, params->n_frames, (int) (ggml_time_ms() - t_start));
     }
     return 0;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_image", e.what());
+    return 2;
 }
 
-int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, const unsigned char * rgba, unsigned char * out) {
+int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, const unsigned char * rgba, unsigned char * out) try {
     if (!ctx->gen_image || width <= 0 || height <= 0 || n_frames < 1 || n_frames % 4 != 1 || (n_frames > 1 && !ctx->gen_image->is_video()) ||
             width % ctx->gen_image->n_downscale != 0 || height % ctx->gen_image->n_downscale != 0) {
         return 1;
     }
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { *ctx->gen_image };
     std::vector<float> latent;
     return ctx->gen_image->encode(rgba, width, height, n_frames, latent) && ctx->gen_image->decode(latent, width, height, n_frames, out) ? 0 : 2;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_image_roundtrip", e.what());
+    return 2;
 }
 
 //
