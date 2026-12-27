@@ -275,7 +275,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
         return true;
     }
     if (lanes) {
-        ggml_cgraph * gf = lanes->alloc(build);
+        ggml_cgraph * gf = lanes->alloc(build, as);
         if (!gf) {
             no_room = true;
             return false;
@@ -292,27 +292,36 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
             out.resize(ggml_nelements(t));
             ggml_backend_tensor_get(t, out.data(), 0, ggml_nbytes(t));
         }
-        lanes->done();
+        if (status != GGML_STATUS_SUCCESS) {
+            lanes->done();
+        }
         return status == GGML_STATUS_SUCCESS;
     }
     if (card.on_cpu && !sched_cpu) {
         sched_cpu.reset(ggml_backend_sched_new(&backends.backend_cpu, nullptr, 1, model.max_nodes, false, false));
     }
     ggml_backend_sched_t sched = card.on_cpu ? sched_cpu.get() : backends.sched.get();
-    ggml_backend_sched_reset(sched);
-    mtmd_pool_lease lease;
+    const bool keep = !as.empty() && !card.on_cpu && card.layered();
+    struct at_end { mtmd_gen_image_runner * r; ~at_end() { if (r) { r->unplace(); } } } end = { this }; // unless it ran and stays
     ggml_cgraph * gf = nullptr;
-    if (card.on_cpu) {
-        gf = build();
-        gf = ggml_backend_sched_alloc_graph(sched, gf) ? gf : nullptr;
+    if (keep && as == placed_as) {
+        gf = placed_gf;
     } else {
-        gf = backends.alloc_graph(build, lease);
+        unplace();
+        ggml_backend_sched_reset(sched);
+        placed = std::make_unique<mtmd_pool_lease>();
+        if (card.on_cpu) {
+            gf = build();
+            gf = ggml_backend_sched_alloc_graph(sched, gf) ? gf : nullptr;
+        } else {
+            gf = backends.alloc_graph(build, *placed);
+        }
     }
     if (!gf) {
         LOG_ERR("%s: failed to allocate compute graph\n", __func__);
         return false;
     }
-    if (card.pooled() && (card.layered() || stages.held_bytes() > 0) && !lease.dev) {
+    if (card.pooled() && (card.layered() || stages.held_bytes() > 0) && !placed->dev) {
         no_room = true;
         ggml_backend_sched_reset(sched); // the graph reads tensors that lose their place
         return false;
@@ -336,6 +345,11 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
     out.resize(ggml_nelements(t));
     ggml_backend_tensor_get(t, out.data(), 0, ggml_nbytes(t));
+    if (keep) {
+        placed_as = as;
+        placed_gf = gf;
+        end.r     = nullptr;
+    }
     return true;
 }
 
@@ -530,12 +544,27 @@ std::vector<mtmd_gen_image_runner::choice> mtmd_gen_image_runner::network_choice
 }
 
 bool mtmd_gen_image_runner::enter(running next) {
+    compare_claim();
     leave();
     stage = std::move(next);
     return enter_choice();
 }
 
+void mtmd_gen_image_runner::compare_claim() {
+    if (claim > 0.0 && took.size() > 1) {
+        std::sort(took.begin() + 1, took.end()); // the first step loads kernels and records
+        const double t = took[1 + (took.size() - 1) / 2];
+        LOG_INF("%s: DECISION media_split: %.0f ms a step were promised, %.0f ms measured (%+.0f %%)\n", __func__, 1e3 * claim, 1e3 * t, 100.0 * (t / claim - 1.0));
+    }
+    claim = 0.0;
+    took.clear();
+}
+
 bool mtmd_gen_image_runner::enter_smaller() {
+    claim = 0.0; // it was for another way
+    if (split || lanes) {
+        LOG_WRN("%s: SLOW: the cards have no room for %s, one card goes on alone\n", __func__, lanes ? "their token rows" : "the parts of the matrices");
+    }
     if (lanes) {
         stage.i_choice = 0; // one card, all its ways
     } else if (!stage.alone && stages.has_others(mtmd_gen_image_parts()[stage.part].name)) {
@@ -550,6 +579,7 @@ void mtmd_gen_image_runner::leave() {
     split.reset();
     lanes.reset();
     others.reset();
+    unplace();
     stages.leave();
     graph.reset();
     prefixes.clear();
@@ -561,19 +591,87 @@ void mtmd_gen_image_runner::leave() {
 }
 
 void mtmd_gen_image_runner::end() {
+    compare_claim();
     leave();
     stages.end();
     card.on_cpu = false;
     card.close();
 }
 
-double mtmd_gen_image_runner::step_on_one_card(mtmd_split_cards & s, double bytes) {
+// the weights of the network with the ones of its first layer in every layer: they find room on a small card, and the graph computes as long as with all of them
+static std::map<std::string, ggml_tensor *> one_layer_of(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix) {
+    auto res = weights;
+    for (auto & [name, t] : res) {
+        for (size_t at = name.rfind(prefix, 0) == 0 ? name.find('.', prefix.size()) : std::string::npos; at != std::string::npos; at = name.find('.', at + 1)) {
+            const size_t end = name.find_first_not_of("0123456789", at + 1);
+            if (end != std::string::npos && end > at + 1 && name[end] == '.') {
+                const auto first = weights.find(name.substr(0, at + 1) + "0" + name.substr(end));
+                if (first != weights.end() && ggml_are_same_shape(first->second, t)) {
+                    t = first->second;
+                }
+                break;
+            }
+        }
+    }
+    return res;
+}
+
+std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix) {
+    const auto & build = stage.together.empty() ? stage.graphs[0] : stage.together[0];
+    const auto   few   = one_layer_of(weights, prefix);
+    const int64_t t0 = ggml_time_us();
+    const int all = model.hparams.n_layer, some[2] = { std::min(2, all), std::min(6, all) }; // the layers are alike: two lengths tell what one costs and what the rest does
+    int rows = 0;
+    for (const auto & t : stage.tokens) {
+        rows += t.first;
+    }
+    std::vector<double> res;
+    for (ggml_backend_t b : s.backends()) {
+        lanes = std::make_unique<mtmd_lane_cards>(std::vector<ggml_backend_t>{ b }, backends.backend_cpu, 32768); // all rows on this card
+        lanes->set_weights(few, prefix);
+        lanes->borders = { rows };
+        double took[2] = { INFINITY, INFINITY };
+        for (int n : { 1, 4, 16 }) {
+            n_chunks = n;
+            n_layers = some[1];
+            if (!lanes->measure(build) || lanes->sent(0) > 0.0 || !lanes->lay(build)) {
+                continue;
+            }
+            for (int k : { 1, 0 }) {
+                n_layers = some[k];
+                ggml_cgraph * gf = lanes->alloc(build, "");
+                for (int i = 0; gf && i < 8; i++) { // the first run loads kernels, the second one is recorded; then until the clocks are up
+                    const int64_t t1 = ggml_time_us();
+                    if (ggml_backend_sched_graph_compute(lanes->get_sched(), gf) != GGML_STATUS_SUCCESS) {
+                        break;
+                    }
+                    const double t = (ggml_time_us() - t1) / 1e6, before = took[k];
+                    took[k] = std::min(before, t);
+                    if (i > 2 && t > 0.99 * before) {
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+        n_layers = 0;
+        lanes.reset();
+        if (std::isinf(took[0]) || std::isinf(took[1])) {
+            LOG_WRN("%s: the speed of %s stays unknown\n", __func__, ggml_backend_name(b));
+            return {};
+        }
+        res.push_back(took[1] + (all > some[1] ? (took[1] - took[0]) / (some[1] - some[0]) * (all - some[1]) : 0.0));
+    }
+    LOG_INF("%s: a step with all weights on the card takes %.0f ms on the first one and %.0f ms on the last one, measured in %.1f s\n", __func__, 1e3 * res.front(), 1e3 * res.back(),
+            (ggml_time_us() - t0) / 1e6);
+    return res;
+}
+
+double mtmd_gen_image_runner::step_on_one_card(mtmd_split_cards & s, double bytes, const std::vector<double> & seconds) {
     const double room = (double) llama_layer_pool_room_fork(ggml_backend_get_device(backends.backend));
     double kept = 0.0;
-    std::vector<int> tokens;
     for (const auto & t : stage.tokens) {
         kept += 2.0 * model.hparams.n_layer * model.hparams.n_embd * t.second * ggml_type_size(GGML_TYPE_F16);
-        tokens.push_back(t.first);
     }
     double res = std::numeric_limits<double>::infinity();
     for (const auto * graphs : { &stage.graphs, &stage.together }) { // passes one after the other, or each matrix once for all of them
@@ -583,7 +681,7 @@ double mtmd_gen_image_runner::step_on_one_card(mtmd_split_cards & s, double byte
             if (work > room) {
                 continue;
             }
-            if (!s.measure(net_type, model.hparams.n_embd, model.hparams.n_layer, bytes, tokens, work)) {
+            if (!s.measure(seconds, work)) {
                 return 0.0; // unknown: it stays on one card
             }
             mtmd_plan_card c = s.speeds[0];
@@ -602,7 +700,7 @@ double mtmd_gen_image_runner::step_on_one_card(mtmd_split_cards & s, double byte
         }
     }
     if (std::isinf(res)) {
-        s.measure(net_type, model.hparams.n_embd, model.hparams.n_layer, bytes, tokens, room); // for the shares
+        s.measure(seconds, room); // for the shares
     }
     return res;
 }
@@ -658,14 +756,15 @@ double mtmd_gen_image_runner::step_on_rows(mtmd_split_cards & s) {
                 continue;
             }
             std::vector<float>  shares;
-            std::vector<double> sent;
+            std::vector<double> sent, part;
             for (size_t j = 0; j < borders.size(); j++) {
                 shares.push_back((borders[j] - (j == 0 ? 0 : borders[j - 1])) / (float) borders.back());
                 sent.push_back(lanes->sent(j));
+                part.push_back(sent.back() / lanes->whole());
             }
             // keys and values in half precision
             const double keys = 2.0 * sizeof(ggml_fp16_t) * model.hparams.n_embd * model.hparams.n_layer * mtmd_plan_rows_sent(borders, stage.tokens);
-            const double t    = mtmd_plan_split(s.speeds, shares, sent, keys, mtmd_split_cards::ahead());
+            const double t    = mtmd_plan_split(s.speeds, shares, sent, part, keys, mtmd_split_cards::ahead());
             if (t < res) {
                 res         = t;
                 best        = borders;
@@ -690,14 +789,12 @@ bool mtmd_gen_image_runner::enter_split() {
     stage.one_card = true; // until it stands
     const std::string & prefix = mtmd_gen_image_parts()[NETWORK].prefixes[0];
     double bytes = 0.0;
-    std::map<ggml_type, double> of_type;
     for (const auto & [name, t] : model.cbx_tensors) {
         if (name.rfind(prefix, 0) == 0) {
             if (!t->buffer || model.drive_offsets.count(name)) {
                 return false; // only the drive holds it
             }
             bytes += ggml_nbytes(t);
-            of_type[t->type] += ggml_nbytes(t);
         }
     }
     auto s = std::make_unique<mtmd_split_cards>(backends.backend, backends.backend_cpu);
@@ -707,8 +804,7 @@ bool mtmd_gen_image_runner::enter_split() {
     leave();
     card.close(); // its room goes back to the pool of the card
     weights  = model.cbx_tensors;
-    net_type = std::max_element(of_type.begin(), of_type.end(), [](const auto & a, const auto & b) { return a.second < b.second; })->first;
-    const double one = step_on_one_card(*s, bytes);
+    const double one = step_on_one_card(*s, bytes, seconds_of_a_step(*s, prefix));
     const int    way = forced ? atoi(o) : 0;
     double by_rows = std::numeric_limits<double>::infinity();
     if (way != 1) {
@@ -733,12 +829,19 @@ bool mtmd_gen_image_runner::enter_split() {
         others.reset();
         return false;
     };
-    auto say = [&](const char * what, double all) {
-        LOG_INF("%s: DECISION media_split: %s; a step is calculated to take %.0f ms on one card, %.0f ms on parts of the matrices, %.0f ms on parts of the token rows%s\n", __func__,
-                what, 1e3 * one, 1e3 * all, 1e3 * by_rows, forced ? " (forced)" : "");
+    std::string of_cards; // what the claims are calculated from
+    for (const auto & c : s->speeds) {
+        char buf[96];
+        snprintf(buf, sizeof(buf), "%s%.0f ms and %.1f GB/s, room for %.0f MiB", of_cards.empty() ? "" : "; ", 1e3 * c.compute, c.link / 1e9, c.room / 1048576.0);
+        of_cards += buf;
+    }
+    auto say = [&](const char * what, double all, double word) {
+        claim = std::isinf(word) ? 0.0 : word;
+        LOG_INF("%s: DECISION media_split: %s; a step is calculated to take %.0f ms on one card, %.0f ms on parts of the matrices, %.0f ms on parts of the token rows%s. The whole step on each card: %s\n", __func__,
+                what, 1e3 * one, 1e3 * all, 1e3 * by_rows, forced ? " (forced)" : "", of_cards.c_str());
     };
     if (way == 2) {
-        say("token rows", 0.0);
+        say("token rows", 0.0, by_rows);
         if (std::isinf(by_rows)) {
             LOG_WRN("%s: the cards have no room for the rows, or their speed is unknown\n", __func__);
             return false;
@@ -760,10 +863,11 @@ bool mtmd_gen_image_runner::enter_split() {
         }
         if (split->prepare(weights, prefix, model.hparams.n_embd / model.hparams.n_head, graphs) && (!c.together || split->sent() > 0)) {
             const bool   known = split->speeds.size() == split->n_cards();
-            const double all   = known ? split->seconds(graphs.size()) : 0.0;
-            const bool   rows  = !forced && known && by_rows < all && mtmd_plan_takes_split(one, by_rows);
-            const bool   takes = !rows && (forced || std::isinf(one) || (known && mtmd_plan_takes_split(one, all)));
-            say(rows ? "token rows" : takes ? "matrices" : "one card", all);
+            const double all   = known ? split->seconds(graphs.size()) : std::numeric_limits<double>::infinity();
+            const int    pick  = forced ? (int) MTMD_PLAN_MATRICES : way_pick({ one, all, by_rows });
+            const bool   rows  = pick == MTMD_PLAN_ROWS;
+            const bool   takes = pick == MTMD_PLAN_MATRICES || (pick == MTMD_PLAN_ONE && std::isinf(one));   // one card cannot run it: the parts are tried without a claim
+            say(rows ? "token rows" : takes ? "matrices" : "one card", all, rows ? by_rows : takes ? all : one);
             if (rows) {
                 s = std::move(split);
                 s->close();
@@ -930,6 +1034,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int heigh
 ggml_cgraph * mtmd_gen_image_runner::build_network(size_t from, size_t to) {
     auto g = std::make_unique<mtmd_graph_qwen_image>(model, weights);
     g->n_chunks = n_chunks;
+    g->n_layers = n_layers;
     set_lanes(*g);
     std::vector<mtmd_gen_image_pass> passes;
     for (size_t i = from; i < to; i++) {
@@ -943,6 +1048,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(size_t from, size_t to) {
 ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_given) {
     auto g = std::make_unique<mtmd_graph_wan>(model, weights);
     g->n_chunks = n_chunks;
+    g->n_layers = n_layers;
     g->split    = split != nullptr;
     set_lanes(*g);
     ggml_cgraph * gf = g->build_velocity(n_tokens, n_given);
@@ -1049,6 +1155,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
 
 bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out) {
     out.resize(layouts.size());
+    const int64_t t0 = ggml_time_us();
     while (true) {
         const size_t n = lanes || stage.choices[stage.i_choice].together ? layouts.size() : 1;
         bool ok = true, no_room = false;
@@ -1056,6 +1163,7 @@ bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const st
             ok = run_passes(i, i + n, latent, texts, time, out, no_room);
         }
         if (ok || !no_room || !enter_smaller()) {
+            took.push_back((ggml_time_us() - t0) / 1e6);
             return ok;
         }
     }
@@ -1076,10 +1184,12 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         { "inp_pos_2",  bytes_of(pos[2]) },
     };
     bool no_room = false;
+    const int64_t t0 = ggml_time_us();
     const auto as = [&]() { return "clip of " + std::to_string(n_tokens) + ", " + std::to_string(n_given) + " given, in " + std::to_string(n_chunks); };
     bool ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room, as());
     while (no_room && enter_smaller()) {
         ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room, as());
     }
+    took.push_back((ggml_time_us() - t0) / 1e6);
     return ok;
 }

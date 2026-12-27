@@ -135,6 +135,10 @@ struct mtmd_gen_image_graph {
     // > 1: a network computes the tokens of each layer in so many runs, with the same result and less work memory
     int n_chunks = 1;
 
+    // > 0: the network has only so many of its layers, to time them
+    int n_layers = 0;
+    int layers_of(int all) const { return n_layers > 0 ? std::min(n_layers, all) : all; }
+
     // the rows of tokens that a card computes: from the one before up to `to`, with its own tensors of the weights. Empty: one card computes all
     struct lane { const mtmd_gen_image_weights * weights; int to; };
     std::vector<lane> lanes;
@@ -301,7 +305,7 @@ private:
     ggml_backend_buffer_ptr buf_ram;
 
     int n_chunks = 1; // of the graphs of the network
-    ggml_type net_type = GGML_TYPE_COUNT; // of most of its weights
+    int n_layers = 0; // of them, 0: all
     std::unique_ptr<mtmd_split_cards> split; // the network runs on parts of its matrices, one on each card
     std::unique_ptr<mtmd_split_cards> others; // the cards of `lanes`
     std::unique_ptr<mtmd_lane_cards>  lanes; // each card computes a part of the rows of the tokens
@@ -312,7 +316,13 @@ private:
     // a step sends less when each matrix serves all its passes, although their graph takes more room (--moe media-passes=0: never)
     bool together_sends_less();
     // seconds of one step on the first card, calculated; infinite: it has no way there
-    double step_on_one_card(mtmd_split_cards & s, double bytes);
+    double step_on_one_card(mtmd_split_cards & s, double bytes, const std::vector<double> & seconds);
+    // of the network on each card, measured with all its weights there; empty: a card cannot run it
+    std::vector<double> seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix);
+    // the planner's word for a step in seconds, 0: none, and what the steps took
+    double claim = 0.0;
+    std::vector<double> took;
+    void compare_claim();
     std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
 
     // kept by the stage
@@ -322,6 +332,11 @@ private:
     mtmd_gen_image_history history;
     std::unique_ptr<mtmd_gen_image_graph> graph; // the one that runs
     ggml_backend_sched_ptr sched_cpu; // for a stage that has no way on the card
+    // `graph` keeps its place in the pool of one card for the next steps of the same name, as in mtmd_split_cards and mtmd_lane_cards. Not beside a chat model, which uses the pool in between
+    std::unique_ptr<mtmd_pool_lease> placed;
+    std::string   placed_as;
+    ggml_cgraph * placed_gf = nullptr;
+    void unplace() { placed.reset(); placed_as.clear(); }
 
     // brings the stage to the card with the first choice that has room; false: none has
     bool enter(running next);

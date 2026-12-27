@@ -7177,18 +7177,29 @@ void ggml_backend_sched_reset(ggml_backend_sched_t sched) {
     sched->is_alloc = false;
 }
 
-void ggml_backend_sched_reserve_size(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes) {
+static void ggml_backend_sched_reserve_size_impl(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes, bool reset) {
     GGML_ASSERT(sched);
     GGML_ASSERT(sizes);
     ggml_backend_sched_fit_graph(sched, measure_graph);
 
-    ggml_backend_sched_reset(sched);
+    if (reset) { ggml_backend_sched_reset(sched); }
 
     ggml_backend_sched_synchronize(sched);
 
     ggml_backend_sched_split_graph(sched, measure_graph);
 
     ggml_gallocr_reserve_n_size(sched->galloc, &sched->graph, sched->node_backend_ids, sched->leaf_backend_ids, sizes);
+}
+
+void ggml_backend_sched_reserve_size(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes) {
+    ggml_backend_sched_reserve_size_impl(sched, measure_graph, sizes, true);
+}
+
+// fork: the same for a graph whose builder placed nodes on backends (ggml_backend_sched_set_tensor_backend). The reset above forgets those places: token rows over two cards were measured
+// as if one card computed them all, found no room when they were laid out, and the run went on with one card (2026-12-27). The caller resets before it builds
+extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
+void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes) {
+    ggml_backend_sched_reserve_size_impl(sched, measure_graph, sizes, false);
 }
 
 bool ggml_backend_sched_reserve(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph) {

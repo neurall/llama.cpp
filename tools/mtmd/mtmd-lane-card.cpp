@@ -5,6 +5,9 @@
 
 #include "../../src/llama-layerlist-fork.h"
 
+#include <algorithm>
+#include <unordered_map>
+
 // src/llama-context.cpp, src/llama-moecache-fork.cpp (no header edit)
 LLAMA_API void   llama_media_ring_fork(ggml_backend_sched_t sched);
 LLAMA_API bool   llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was);
@@ -15,6 +18,58 @@ LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_bac
 LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 LLAMA_API bool   llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
 LLAMA_API void   llama_layer_pool_close_fork(void);
+
+// ggml/src/ggml-backend.cpp
+extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
+
+void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> & card_of) {
+    const int n = ggml_graph_n_nodes(gf);
+    ggml_tensor ** nodes = ggml_graph_nodes(gf);
+    std::unordered_map<const ggml_tensor *, bool> done; // of each operation
+    std::vector<std::vector<ggml_tensor *>> todo;
+    int card = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        const int own = card_of(nodes[i]);
+        card = own < 0 ? card : own;
+        if ((int) todo.size() <= card) {
+            todo.resize(card + 1);
+        }
+        todo[card].push_back(nodes[i]); // the first one at the end
+        done[nodes[i]] = false;
+    }
+    auto ready = [&](const ggml_tensor * t) {
+        auto has = [&](const ggml_tensor * s) {
+            const auto it = s && s != t ? done.find(s) : done.end(); // a cast names itself as its target
+            return it == done.end() || it->second;
+        };
+        return has(t->view_src) && std::all_of(t->src, t->src + GGML_MAX_SRC, has);
+    };
+    // the first operation of the old order that is left is always ready: each round takes one at least
+    for (int i = 0; i < n;) {
+        const int before = i;
+        for (auto & of_card : todo) {
+            while (!of_card.empty() && ready(of_card.back())) {
+                ggml_tensor * t = of_card.back();
+                of_card.pop_back();
+                done[t]    = true;
+                nodes[i++] = t;
+                if (!of_card.empty() && of_card.back()->op == GGML_OP_MUL_MAT) {
+                    break;
+                }
+            }
+        }
+        GGML_ASSERT(i > before);
+    }
+}
+
+ggml_cgraph * mtmd_lane_cards::built(const build_t & build) const {
+    ggml_cgraph * gf = build();
+    mtmd_lane_order(gf, [this](ggml_tensor * t) {
+        const auto it = std::find(backends.begin(), backends.end() - 1, ggml_backend_sched_get_tensor_backend(sched.get(), t));
+        return it == backends.end() - 1 ? -1 : (int) (it - backends.begin());
+    });
+    return gf;
+}
 
 mtmd_lane_cards::mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml_backend_t host, int max_nodes) : backends(cards) {
     backends.push_back(host);
@@ -39,7 +94,7 @@ void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & a
     weights.assign(n_cards(), all);
     order.clear();
     for (const auto & [name, t] : all) {
-        if (name.rfind(prefix, 0) == 0) {
+        if (name.rfind(prefix, 0) == 0 && std::find(order.begin(), order.end(), t) == order.end()) { // one tensor may serve many names (one_layer_of)
             order.push_back(t);
         }
     }
@@ -68,7 +123,7 @@ bool mtmd_lane_cards::measure(const build_t & build) {
     }
     std::vector<size_t> sizes(backends.size(), 0);
     ggml_backend_sched_reset(sched.get());
-    ggml_backend_sched_reserve_size(sched.get(), build(), sizes.data());
+    ggml_backend_sched_reserve_size_placed_fork(sched.get(), built(build), sizes.data());
     need.clear();
     bool fits = true;
     for (size_t j = 0; j < n_cards(); j++) {
@@ -133,11 +188,14 @@ bool mtmd_lane_cards::lay(const build_t & build) {
     return false;
 }
 
-ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build) {
+ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build, const std::string & as) {
+    if (!as.empty() && as == placed_as) {
+        return placed_gf;
+    }
     done();
     std::vector<size_t> sizes(backends.size(), 0);
     ggml_backend_sched_reset(sched.get());
-    ggml_backend_sched_reserve_size(sched.get(), build(), sizes.data());
+    ggml_backend_sched_reserve_size_placed_fork(sched.get(), built(build), sizes.data());
     for (size_t j = 0; j < n_cards(); j++) {
         lent[j] = llama_media_lend_fork(sched.get(), backends[j], sizes[j], &was[j]);
         if (!lent[j]) {
@@ -147,12 +205,12 @@ ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build) {
     }
     // the reserve splits the graph in place, so it is built again after it
     ggml_backend_sched_reset(sched.get());
-    if (!ggml_backend_sched_reserve(sched.get(), build())) {
+    if (!ggml_backend_sched_reserve(sched.get(), built(build))) {
         done();
         return nullptr;
     }
     ggml_backend_sched_reset(sched.get());
-    ggml_cgraph * gf = build();
+    ggml_cgraph * gf = built(build);
     if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
         done();
         return nullptr;
@@ -160,10 +218,13 @@ ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build) {
     for (size_t j = 0; j < n_cards(); j++) {
         llama_media_scratch_fork(sched.get(), dev(j));
     }
+    placed_as = as;
+    placed_gf = gf;
     return gf;
 }
 
 void mtmd_lane_cards::done() {
+    placed_as.clear();
     for (size_t j = 0; j < n_cards(); j++) {
         if (lent[j]) {
             llama_media_return_fork(sched.get(), dev(j), was[j]);

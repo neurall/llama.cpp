@@ -107,7 +107,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         });
     };
 
-    for (int il = 0; il < model.hparams.n_layer; il++) {
+    for (int il = 0; il < layers_of(model.hparams.n_layer); il++) {
         const std::string name = "blocks." + std::to_string(il);
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int, int) {

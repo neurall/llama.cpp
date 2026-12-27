@@ -26,10 +26,10 @@ struct mtmd_split_cards {
 
     size_t n_cards() const { return cards.size(); }
     std::vector<ggml_backend_t> backends() const;
-    // what the plan calculates with, measured: a pass of n_layer layers of this type and size over each of these numbers of tokens, and the links.
-    // work: bytes beside the weights. false: a card could not run it
-    bool measure(ggml_type type, int64_t n_embd, int n_layer, double weights, const std::vector<int> & tokens, double work);
-    std::vector<mtmd_plan_card> speeds; // of each card, for all passes of `tokens` together
+    // what the plan calculates with. seconds: of a step on each card with all weights there; the links are measured. work: bytes beside the weights.
+    // false: a card's speed is unknown
+    bool measure(const std::vector<double> & seconds, double work);
+    std::vector<mtmd_plan_card> speeds; // of each card, for all passes of a step together
 
     // weights: those of the network in RAM, whole. builds: its largest graphs. false: a card has no room for its part of a graph
     // nothing is sent before place()

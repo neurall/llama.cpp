@@ -4,26 +4,29 @@
 #include <vector>
 
 #include "../../src/llama-splitplan-fork.h"
+#include "../../src/llama-waypick-fork.h"
 
 // !!! Internal header, to be used by mtmd only !!!
 
-// one card or all of them for a picture or video network, by calculated times: how long the card computes one pass is measured on a layer of the same type
-// and size, how long a copy takes on its link
+// one card or all of them for a picture or video network, by calculated times: how long the card computes one pass is measured on the network's own graph,
+// how long a copy takes on its link
 
 struct mtmd_plan_card {
-    double compute = 0.0; // seconds of one pass with the whole network on this card
+    double compute = 0.0; // seconds of one pass with the whole network on this card, measured
     double link    = 0.0; // bytes a second from RAM
     double room    = 0.0; // bytes for weights, beside the work memory
 };
 
-// when a card is done with what it computes and what it receives. ahead: the next matrix crosses the link while this one is computed (--moe dense-prefetch)
-static inline double mtmd_plan_end(double compute, double send, bool ahead) {
-    return ahead ? std::max(compute, send) : compute + send;
+// when a card is done with what it computes and what it receives. ahead: the next matrix crosses the link while this one is computed (--moe dense-prefetch).
+// part: of its weights that is sent; while it computes with the others nothing has to cross the link
+static inline double mtmd_plan_end(double compute, double send, bool ahead, double part) {
+    return ahead ? compute * (1.0 - part) + std::max(compute * part, send) : compute + send;
 }
 
 // seconds of one pass on one card: what has no room is sent in each pass
 static inline double mtmd_plan_one(const mtmd_plan_card & c, double weights, bool ahead) {
-    return mtmd_plan_end(c.compute, std::max(0.0, weights - c.room) / c.link, ahead);
+    const double sent = std::max(0.0, weights - c.room);
+    return mtmd_plan_end(c.compute, sent / c.link, ahead, sent / weights);
 }
 
 // the shares with which all cards end at the same time, their sum is 1: the rule of the text models. Without sending ahead they are only near that
@@ -36,12 +39,13 @@ static inline std::vector<float> mtmd_plan_shares(const std::vector<mtmd_plan_ca
     return std::vector<float>(s.begin(), s.end());
 }
 
-// seconds of one pass on all cards. sent: bytes of weights each card receives in a pass, sums: bytes of the partial results that go to the other cards and
-// come from them
-static inline double mtmd_plan_split(const std::vector<mtmd_plan_card> & cards, const std::vector<float> & shares, const std::vector<double> & sent, double sums, bool ahead) {
+// seconds of one pass on all cards. sent: bytes of weights each card receives in a pass, part: of its weights that is; sums: bytes of the partial results that go
+// to the other cards and come from them
+static inline double mtmd_plan_split(const std::vector<mtmd_plan_card> & cards, const std::vector<float> & shares, const std::vector<double> & sent,
+                                     const std::vector<double> & part, double sums, bool ahead) {
     double res = 0.0;
     for (size_t j = 0; j < cards.size(); j++) {
-        res = std::max(res, mtmd_plan_end(shares[j] * cards[j].compute, sent[j] / cards[j].link, ahead) + 2.0 * sums / cards[j].link);
+        res = std::max(res, mtmd_plan_end(shares[j] * cards[j].compute, sent[j] / cards[j].link, ahead, part[j]) + 2.0 * sums / cards[j].link);
     }
     return res;
 }
@@ -95,7 +99,5 @@ static inline int mtmd_plan_rows_sent(const std::vector<int> & borders, const st
     return res;
 }
 
-// more cards have to be at least 3 % faster than one
-static inline bool mtmd_plan_takes_split(double one, double split) {
-    return split < 0.97 * one;
-}
+// the ways a step can take, in the order of their claims for way_pick: one card, the matrices on all cards, the rows of the tokens on all cards
+enum mtmd_plan_way { MTMD_PLAN_ONE, MTMD_PLAN_MATRICES, MTMD_PLAN_ROWS };

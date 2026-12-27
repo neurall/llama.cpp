@@ -11,6 +11,12 @@
 
 // !!! Internal header, to be used by mtmd only !!!
 
+// the operations of the cards take turns in the graph, one matmul each. The scheduler starts them in the order of the graph and waits when a card's places for weights that go
+// ahead are taken: with a whole layer of one card before the next card's, that one had nothing to do meanwhile (2026-12-27: 421 ms a step for 2 x 210).
+// A turn starts with its matmul: only the first operation of a piece gets its weight ahead (ggml_backend_sched_prefetch_target).
+// card_of: -1 for an operation without a place, it goes with the next one that has a place
+void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> & card_of);
+
 // a picture or video network with the rows of its tokens divided over the cards, each with the whole network: what has no room on a card waits in RAM and is sent
 // ahead of its matmul, as on one card. A border between two passes of a step costs nothing, one inside a pass sends the keys and values of its rows to the other cards
 struct mtmd_lane_cards {
@@ -32,11 +38,13 @@ struct mtmd_lane_cards {
     bool measure(const build_t & build);
     // bytes of the weights of this card that find no room beside them
     double sent(size_t card) const;
+    double whole() const { return bytes; }
     // the weights take their places. false: no room
     bool lay(const build_t & build);
 
-    // the graph in the pools of the cards; nullptr: no room. After it ran and its output was read: done()
-    ggml_cgraph * alloc(const build_t & build);
+    // the graph in the pools of the cards; nullptr: no room. It stays there until done() or a graph of another name; one of the same name (not empty) is not built again: a new graph for
+    // each step was recorded anew by CUDA each time, until the card had no memory left for the decoder (2026-12-27)
+    ggml_cgraph * alloc(const build_t & build, const std::string & as);
     ggml_backend_sched_t get_sched() const { return sched.get(); }
     void done();
 
@@ -52,6 +60,9 @@ private:
     std::vector<bool> lent;
     double bytes = 0.0;
     bool is_laid = false;
+    ggml_cgraph * built(const build_t & build) const; // in the order of mtmd_lane_order
+    std::string   placed_as; // the graph that lies in the pools
+    ggml_cgraph * placed_gf = nullptr;
 
     ggml_backend_dev_t dev(size_t card) const { return ggml_backend_get_device(backends[card]); }
 };

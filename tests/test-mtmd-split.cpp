@@ -4,6 +4,7 @@
 #include "mtmd-gen-image.h"
 #include "mtmd-split.h"
 #include "mtmd-split-plan.h"
+#include "mtmd-lane-card.h"
 
 #include "../ggml/src/ggml-matrix-split-fork.h"
 
@@ -11,6 +12,9 @@
 #include <cstring>
 #include <random>
 #include <sstream>
+
+// ggml/src/ggml-backend.cpp
+extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
 
 static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 4 * n_embd, n_text_embd = 48, n_values = 16;
 
@@ -433,6 +437,67 @@ int main(int argc, char ** argv) {
             t.assert_true(std::string(how) + ": equal to each pass alone", largest > 1e-4f && off <= largest / 1024);
         }
     });
+    t.test("the cards take turns in the graph", [](testing & t) {
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 64 + ggml_graph_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_context_ptr ctx(ggml_init(params));
+        ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 8, 8);
+        ggml_cgraph * gf = ggml_new_graph(ctx.get());
+        std::map<const ggml_tensor *, int> card, of; // of: also of the views
+        ggml_tensor * x[2];
+        for (int j = 0; j < 2; j++) { // three matmuls of one card, then three of the other
+            x[j] = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 8, 8);
+            for (int i = 0; i < 3; i++) {
+                x[j] = ggml_mul_mat(ctx.get(), w, ggml_view_2d(ctx.get(), x[j], 8, 8, x[j]->nb[1], 0)); // the view has no place
+                card[x[j]] = j;
+                x[j] = ggml_cast(ctx.get(), x[j], GGML_TYPE_F32); // reads itself
+                card[x[j]] = j;
+            }
+            ggml_build_forward_expand(gf, x[j]);
+        }
+        ggml_tensor * sum = ggml_add(ctx.get(), x[0], x[1]);
+        card[sum] = 0;
+        ggml_build_forward_expand(gf, sum);
+        const int n = ggml_graph_n_nodes(gf);
+        for (int i = n - 1, j = 0; i >= 0; i--) {
+            of[ggml_graph_node(gf, i)] = j = card.count(ggml_graph_node(gf, i)) ? card[ggml_graph_node(gf, i)] : j;
+        }
+        mtmd_lane_order(gf, [&](ggml_tensor * t) { return card.count(t) ? card[t] : -1; });
+        std::string turns;
+        std::map<const ggml_tensor *, int> at;
+        bool after = true, starts = true;
+        for (int i = 0; i < n; i++) {
+            const ggml_tensor * o = ggml_graph_node(gf, i);
+            at[o] = i;
+            for (const ggml_tensor * s : o->src) {
+                after = after && (!s || s->op == GGML_OP_NONE || at.count(s));
+            }
+            turns += o->op == GGML_OP_MUL_MAT ? std::to_string(card[o]) : "";
+            starts = starts && (o->op != GGML_OP_MUL_MAT || of.at(ggml_graph_node(gf, i - 1)) != card[o]);
+        }
+        t.assert_true("one matmul each: " + turns, turns == "010101");
+        t.assert_true("a turn starts with its matmul", starts);
+        t.assert_true("each operation once, behind what it reads", after && (int) at.size() == n && at.at(sum) == n - 1);
+    });
+    t.test("a graph is measured on the cards its builder chose", [&](testing & t) {
+        if (cards.size() < 3 || ggml_backend_get_default_buffer_type(cards[1]) == ggml_backend_get_default_buffer_type(cards[2])) {
+            return; // needs two memories
+        }
+        ggml_backend_t both[3] = { cards[1], cards[2], cards[0] };
+        ggml_backend_sched_ptr sched(ggml_backend_sched_new(both, nullptr, 3, 64, false, true));
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 16 + ggml_graph_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_context_ptr ctx(ggml_init(params));
+        ggml_tensor * a = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 1 << 20);
+        ggml_set_input(a);
+        ggml_backend_sched_reset(sched.get());
+        ggml_tensor * b = ggml_sqr(ctx.get(), a);
+        ggml_backend_sched_set_tensor_backend(sched.get(), b, both[1]);
+        ggml_set_output(b);
+        ggml_cgraph * gf = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(gf, b);
+        size_t sizes[3] = { 0, 0, 0 };
+        ggml_backend_sched_reserve_size_placed_fork(sched.get(), gf, sizes);
+        t.assert_true("the second card has the work", sizes[1] >= ggml_nbytes(b) && sizes[0] < ggml_nbytes(b));
+    });
     // GB and seconds; the first one is the 6 GB picture network on 2 GB cards as measured on 2026-12-27: 0.26 s a pass on a whole card, 1.3 GB of room
     t.test("one card or all of them", [](testing & t) {
         auto ends = [](const std::vector<mtmd_plan_card> & c, double w) {
@@ -444,15 +509,16 @@ int main(int argc, char ** argv) {
         const std::vector<mtmd_plan_card> small = { { 0.26, 26.7, 1.3 }, { 0.26, 26.7, 1.3 } };
         auto [s, sent] = ends(small, 6.27);
         t.assert_true("equal cards, equal parts", std::fabs(s[0] - 0.5f) < 1e-4f && std::fabs(s[1] - 0.5f) < 1e-4f);
-        t.assert_true("two small cards", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, false), mtmd_plan_split(small, s, sent, 0.7, false)));
+        const std::vector<double> part = { sent[0] / (s[0] * 6.27), sent[1] / (s[1] * 6.27) };
+        t.assert_true("two small cards", way_pick({ mtmd_plan_one(small[0], 6.27, false), mtmd_plan_split(small, s, sent, part, 0.7, false) }) == MTMD_PLAN_MATRICES);
 
-        t.assert_true("two small cards, sending ahead", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, true), mtmd_plan_split(small, s, sent, 0.1, true)));
+        t.assert_true("two small cards, sending ahead", way_pick({ mtmd_plan_one(small[0], 6.27, true), mtmd_plan_split(small, s, sent, part, 0.1, true) }) == MTMD_PLAN_MATRICES);
         t.assert_true("one card, sending ahead: the longer of both", std::fabs(mtmd_plan_one(small[0], 6.27, true) - 0.26) < 1e-9);
-        t.assert_true("one card, a slow link: it waits for the weights", std::fabs(mtmd_plan_one({ 0.26, 6.5, 1.3 }, 6.27, true) - (6.27 - 1.3) / 6.5) < 1e-9);
+        t.assert_true("one card, a slow link: it waits for the weights that are sent", std::fabs(mtmd_plan_one({ 0.26, 6.5, 1.3 }, 6.27, true) - (0.26 * 1.3 / 6.27 + (6.27 - 1.3) / 6.5)) < 1e-9);
         t.assert_true("one card that holds all", std::fabs(mtmd_plan_one({ 0.26, 6.5, 6.3 }, 6.27, true) - 0.26) < 1e-9);
 
         // the same network with little to compute and many sums
-        t.assert_true("sums cost more than they give", !mtmd_plan_takes_split(0.05, mtmd_plan_split({ { 0.05, 26.7, 24 }, { 0.05, 26.7, 24 } }, s, { 0, 0 }, 0.7, true)));
+        t.assert_true("sums cost more than they give", way_pick({ 0.05, mtmd_plan_split({ { 0.05, 26.7, 24 }, { 0.05, 26.7, 24 } }, s, { 0, 0 }, { 0, 0 }, 0.7, true) }) == MTMD_PLAN_ONE);
 
         // a card of a third of the speed computes less, both end together
         const std::vector<mtmd_plan_card> unequal = { { 0.2, 26.0, 1.3 }, { 0.6, 6.0, 5.0 } };

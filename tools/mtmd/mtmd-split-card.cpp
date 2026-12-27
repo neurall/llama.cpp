@@ -11,7 +11,6 @@
 GGML_FORK_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev); // ggml-backend.cpp
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);      // src/llama-moecache-fork.cpp (no header edit)
 double llama_link_gbs_fork(ggml_backend_dev_t dev);                       // src/llama-gpu-probe-fork.cpp
-LLAMA_API bool llama_gpu_probe_layer_fork(const ggml_backend_dev_t * devs, int n_dev, int type, int64_t n_embd, double layer_bytes, const int * toks, int n, double * us);
 
 static constexpr double MIB = 1024.0 * 1024.0;
 
@@ -79,21 +78,19 @@ void mtmd_split_cards::lend_scratch(card & c, bool on) {
     }
 }
 
-bool mtmd_split_cards::measure(ggml_type type, int64_t n_embd, int n_layer, double weights, const std::vector<int> & tokens, double work) {
+bool mtmd_split_cards::measure(const std::vector<double> & seconds, double work) {
     speeds.clear();
-    for (auto & c : cards) {
-        ggml_backend_dev_t dev = ggml_backend_get_device(c.backend);
+    if (seconds.size() != cards.size()) {
+        return false;
+    }
+    for (size_t j = 0; j < cards.size(); j++) {
+        ggml_backend_dev_t dev = ggml_backend_get_device(cards[j].backend);
         mtmd_plan_card s;
-        s.room = std::max(0.0, (double) llama_layer_pool_room_fork(dev) - work); // opens the pool of a card that no model has used, before the probe takes memory
-        std::vector<double> us(tokens.size(), 0.0);
-        if (!llama_gpu_probe_layer_fork(&dev, 1, type, n_embd, weights / n_layer, tokens.data(), (int) tokens.size(), us.data())) {
-            return false;
-        }
-        for (double t : us) {
-            s.compute += t * n_layer / 1e6;
-        }
-        s.link = llama_link_gbs_fork(dev) * 1e9; // shortcut: each card alone; measure them together when cards share a link (chipset slots)
+        s.compute = seconds[j];
+        s.room    = std::max(0.0, (double) llama_layer_pool_room_fork(dev) - work);
+        s.link    = llama_link_gbs_fork(dev) * 1e9; // shortcut: each card alone; measure them together when cards share a link (chipset slots)
         if (!(s.link > 0.0) || !(s.compute > 0.0)) {
+            speeds.clear();
             return false;
         }
         speeds.push_back(s);
@@ -107,11 +104,12 @@ bool mtmd_split_cards::ahead() {
 }
 
 double mtmd_split_cards::seconds(size_t n_passes) const {
-    std::vector<double> sent;
+    std::vector<double> sent, part;
     for (const auto & c : cards) {
         sent.push_back((double) (c.whole - c.here) * n_passes);
+        part.push_back(c.whole > 0 ? (double) (c.whole - c.here) / c.whole : 0.0);
     }
-    return mtmd_plan_split(speeds, shares, sent, sums, ahead());
+    return mtmd_plan_split(speeds, shares, sent, part, sums, ahead());
 }
 
 size_t mtmd_split_cards::sent() const {

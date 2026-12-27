@@ -139,7 +139,7 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
         return runs(l, [&](int a, int b, bool target) { return ggml_mul(ctx0, rows(x, a, b), target ? l.mod_target[i] : l.mod_prefix[i]); });
     };
 
-    for (int il = 0; il < model.hparams.n_layer; il++) {
+    for (int il = 0; il < layers_of(model.hparams.n_layer); il++) {
         const std::string name = "transformer_blocks." + std::to_string(il);
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int from, int to) {
