@@ -25,7 +25,7 @@
 #include <vector>
 
 // ggml_backend_cpu_set_n_threads(backend_cpu, n_threads);
-static void mtmd_backend_cpu_set_n_threads(ggml_backend_t backend_cpu, int n_threads) {
+void mtmd_backend_cpu_set_n_threads(ggml_backend_t backend_cpu, int n_threads) {
     ggml_backend_dev_t dev = ggml_backend_get_device(backend_cpu);
     ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
     if (reg) {

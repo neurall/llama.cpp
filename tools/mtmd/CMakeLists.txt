@@ -20,10 +20,13 @@ set(MTMD_CORE_SOURCES
     mtmd-internal.h
     mtmd-helper.cpp
     mtmd-helper-gen.cpp
+    mtmd-helper-gen-image.cpp
     mtmd-helper-common.h
     mtmd-helper.h
     mtmd-model.cpp
     mtmd-subcontext.cpp
+    mtmd-gen-image.cpp
+    mtmd-gen-image.h
     mtmd-graph.cpp
     mtmd-subcontext.h
     mtmd-impl.h
@@ -102,6 +105,7 @@ add_library(mtmd
             models/moshi.cpp
             models/soprano.cpp
             models/kokoro.cpp
+            models/qwen-image.cpp
             models/tiny-voca.cpp
             models/step3vl.cpp
             models/siglip.cpp
@@ -219,4 +223,9 @@ if (LLAMA_BUILD_TOOLS)
     set_target_properties(llama-mtmd-debug PROPERTIES OUTPUT_NAME llama-mtmd-debug)
     target_link_libraries(llama-mtmd-debug PRIVATE llama-common mtmd Threads::Threads)
     target_compile_features(llama-mtmd-debug PRIVATE cxx_std_17)
+
+    # picture generation by hand
+    add_executable(llama-mtmd-gen-image debug/mtmd-gen-image.cpp)
+    target_link_libraries(llama-mtmd-gen-image PRIVATE mtmd Threads::Threads)
+    target_compile_features(llama-mtmd-gen-image PRIVATE cxx_std_17)
 endif()

@@ -36,6 +36,7 @@
 #define KEY_HAS_AUDIO_ENC       "clip.has_audio_encoder"
 #define KEY_HAS_VISION_ENC      "clip.has_vision_encoder"
 #define KEY_HAS_GEN_AUDIO_ENC   "clip.has_gen_audio_encoder"
+#define KEY_HAS_GEN_IMAGE_ENC   "clip.has_gen_image_encoder"
 #define KEY_USE_GELU            "clip.use_gelu"
 #define KEY_USE_SILU            "clip.use_silu"
 
@@ -103,6 +104,8 @@
 #define KEY_A_ATTN_WINDOW_SIZE     "clip.audio.window_size"          // mimo-audio-tokenizer: sliding-window radius
 #define KEY_A_LOCAL_BLOCK_COUNT    "clip.audio.local_block_count"    // mimo-v2.5: input_local_transformer layer count
 #define KEY_A_LOCAL_GROUP_SIZE     "clip.audio.local_group_size"     // mimo-v2.5: input_local_transformer grouping size
+// picture generation (gen-image)-specific
+#define KEY_GEN_IMAGE_PROJ_TYPE    "clip.gen.image.projector_type" // for models with mixed modalities
 // audio generation (gen-audio)-specific
 #define KEY_GEN_AUDIO_PROJ_TYPE    "clip.gen.audio.projector_type" // for models with mixed modalities
 // name of the weight variant, for settings that are not in the checkpoint
@@ -647,6 +650,7 @@ enum projector_type {
     PROJECTOR_TYPE_CHATTERBOX,
     PROJECTOR_TYPE_CHATTERBOX_SPKENC,
     PROJECTOR_TYPE_INKLING2V,
+    PROJECTOR_TYPE_QWEN_IMAGE,
     PROJECTOR_TYPE_UNKNOWN,
 };
 
@@ -756,6 +760,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_CHATTERBOX,        "chatterbox"},
     { PROJECTOR_TYPE_CHATTERBOX_SPKENC, "chatterbox_spkenc"},
     { PROJECTOR_TYPE_INKLING2V,         "inkling2v"},
+    { PROJECTOR_TYPE_QWEN_IMAGE,        "qwen_image_2.1"},
 };
 
 static projector_type projector_type_from_string(const std::string & str) {

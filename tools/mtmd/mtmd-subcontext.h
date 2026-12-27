@@ -34,6 +34,8 @@ struct mtmd_subctx_params {
 // the device the weights and the graphs are placed on, nullptr means CPU
 ggml_backend_dev_t mtmd_select_device(bool use_gpu, ggml_backend_dev_t device);
 
+void mtmd_backend_cpu_set_n_threads(ggml_backend_t backend_cpu, int n_threads);
+
 // fork: an encode's graph in the expert pool of its card (llama_media_lend_fork). Lives over the encode: the pool gets the room back when it ends
 struct mtmd_pool_lease {
     ggml_backend_dev_t dev = nullptr;   // set: lent

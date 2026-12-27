@@ -16,6 +16,7 @@ enum mtmd_modality {
     MTMD_MODALITY_VISION,
     MTMD_MODALITY_AUDIO,
     MTMD_MODALITY_GEN_AUDIO,
+    MTMD_MODALITY_GEN_IMAGE,
 };
 
 // gen-side voice reference (chatterbox): speech tokens, mel-rate features and the speaker vector
@@ -1736,6 +1737,7 @@ struct mtmd_models {
     std::unique_ptr<mtmd_model> v;
     std::unique_ptr<mtmd_model> a;
     std::unique_ptr<mtmd_model> gen_a;
+    std::unique_ptr<mtmd_model> gen_i;
 };
 
 // the weights are allocated in buft, throws on error

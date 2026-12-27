@@ -478,6 +478,30 @@ MTMD_API int64_t mtmd_audio_stream_get_n_rows(const mtmd_audio_stream * stream);
 MTMD_API int64_t mtmd_audio_stream_get_n_rows_flushed(const mtmd_audio_stream * stream);
 
 /////////////////////////////////////////
+// EXPERIMENTAL API for picture generation, subjected to breaking changes
+
+struct mtmd_gen_image_params {
+    int32_t  width;     // in pixels, a multiple of 32
+    int32_t  height;
+    int32_t  n_steps;
+    float    cfg_scale; // classifier-free guidance scale, 1 = off
+    uint32_t seed;      // UINT32_MAX for random
+};
+
+MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
+
+MTMD_API struct mtmd_gen_image_params mtmd_gen_image_params_default(void);
+
+// makes a picture from the encoded prompt and negative prompt, see mtmd_helper_gen_image() for the encoding
+// text: n_text rows of the text model's last layer before its output norm; rgba: receives width * height * 4 bytes
+// returns 0 on success, 1 on invalid parameters, 2 when a graph fails
+MTMD_API int32_t mtmd_gen_image(mtmd_context * ctx, const struct mtmd_gen_image_params * params,
+                                const float * text, size_t n_text, const float * text_neg, size_t n_text_neg, unsigned char * rgba);
+
+// test function: encodes a picture to its latent and decodes it again
+MTMD_API int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, unsigned char * out);
+
+/////////////////////////////////////////
 // EXPERIMENTAL API for audio generation, subjected to breaking changes
 
 // represent the pipeline type

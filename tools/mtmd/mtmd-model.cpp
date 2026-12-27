@@ -40,6 +40,7 @@ struct mtmd_model_loader {
     bool has_vision    = false;
     bool has_audio     = false;
     bool has_gen_audio = false;
+    bool has_gen_image = false;
 
     mtmd_progress_callback progress_callback = nullptr;
     void * progress_callback_user_data = nullptr;
@@ -87,6 +88,7 @@ struct mtmd_model_loader {
             get_bool(KEY_HAS_VISION_ENC,    has_vision,    false);
             get_bool(KEY_HAS_AUDIO_ENC,     has_audio,     false);
             get_bool(KEY_HAS_GEN_AUDIO_ENC, has_gen_audio, false);
+            get_bool(KEY_HAS_GEN_IMAGE_ENC, has_gen_image, false);
 
             if (has_vision) {
                 LOG_INF("%s: has vision encoder\n", __func__);
@@ -96,6 +98,9 @@ struct mtmd_model_loader {
             }
             if (has_gen_audio) {
                 LOG_INF("%s: has audio generation (gen) encoder\n", __func__);
+            }
+            if (has_gen_image) {
+                LOG_INF("%s: has picture generation model\n", __func__);
             }
         }
 
@@ -125,6 +130,8 @@ struct mtmd_model_loader {
             GGML_ASSERT(has_audio);
         } else if (modality == MTMD_MODALITY_GEN_AUDIO) {
             GGML_ASSERT(has_gen_audio);
+        } else if (modality == MTMD_MODALITY_GEN_IMAGE) {
+            GGML_ASSERT(has_gen_image);
         }
         model.modality = modality;
 
@@ -143,6 +150,8 @@ struct mtmd_model_loader {
                     get_string(KEY_AUDIO_PROJ_TYPE, proj_type, false);
                 } else if (modality == MTMD_MODALITY_GEN_AUDIO) {
                     get_string(KEY_GEN_AUDIO_PROJ_TYPE, proj_type, false);
+                } else if (modality == MTMD_MODALITY_GEN_IMAGE) {
+                    get_string(KEY_GEN_IMAGE_PROJ_TYPE, proj_type, false);
                 } else {
                     GGML_ABORT("unknown modality");
                 }
@@ -165,10 +174,11 @@ struct mtmd_model_loader {
         const bool is_vision    = model.modality == MTMD_MODALITY_VISION;
         const bool is_audio     = model.modality == MTMD_MODALITY_AUDIO;
         const bool is_gen_audio = model.modality == MTMD_MODALITY_GEN_AUDIO;
+        const bool is_gen_image = model.modality == MTMD_MODALITY_GEN_IMAGE;
 
         // other hparams
         {
-            const char * prefix = is_vision ? "vision" : (is_audio ? "audio" : "gen.audio");
+            const char * prefix = is_vision ? "vision" : is_audio ? "audio" : is_gen_image ? "gen.image" : "gen.audio";
             get_u32(mtmd_format(KEY_N_EMBD,         prefix), hparams.n_embd);
             get_u32(mtmd_format(KEY_N_HEAD,         prefix), hparams.n_head);
             get_u32(mtmd_format(KEY_N_EMBD_HEAD,    prefix), hparams.n_embd_head, false);
@@ -215,6 +225,11 @@ struct mtmd_model_loader {
                 hparams.patch_size = 1;
                 get_string(KEY_GEN_AUDIO_VARIANT, hparams.gen_model_variant, false);
                 get_string(KEY_GEN_AUDIO_DEFAULT_VOICE, hparams.gen_default_voice, false);
+
+            } else if (is_gen_image) {
+                // these are unused, but still need to be set to avoid issues
+                hparams.image_size = 0;
+                hparams.patch_size = 1;
 
             } else {
                 GGML_ASSERT(false && "unknown modality");
@@ -1296,6 +1311,8 @@ struct mtmd_model_loader {
                         hparams.audio_sample_rate = 32000;
                         hparams.audio_hop_len     = 512;
                     } break;
+                case PROJECTOR_TYPE_QWEN_IMAGE:
+                    break;
                 case PROJECTOR_TYPE_KOKORO:
                 case PROJECTOR_TYPE_TINY_VOCA:
                     {
@@ -1603,6 +1620,7 @@ struct mtmd_model_loader {
         // TODO @ngxson : support both audio and video in the future
         const char * prefix = model.modality == MTMD_MODALITY_AUDIO ? "a"
                              : model.modality == MTMD_MODALITY_GEN_AUDIO ? "a.gen.code"
+                             : model.modality == MTMD_MODALITY_GEN_IMAGE ? "v.gen"
                              : "v";
 
         // get offsets
@@ -1769,6 +1787,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_POCKETTTS_GEN &&
             model.proj_type != PROJECTOR_TYPE_SOPRANO &&
             model.proj_type != PROJECTOR_TYPE_KOKORO &&
+            model.proj_type != PROJECTOR_TYPE_QWEN_IMAGE &&
             model.proj_type != PROJECTOR_TYPE_TINY_VOCA &&
             model.proj_type != PROJECTOR_TYPE_MUSE_SPARK_AUDIO &&
             model.proj_type != PROJECTOR_TYPE_VIBEVOICE_ASR &&
@@ -3967,6 +3986,16 @@ struct mtmd_model_loader {
                     }
                     LOG_INF("%s: %zu predefined voices\n", __func__, model.gen_voices.size());
                 } break;
+            case PROJECTOR_TYPE_QWEN_IMAGE:
+                {
+                    // the graphs look the tensors up by name, see models/qwen-image.cpp
+                    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta.get()); t; t = ggml_get_next_tensor(ctx_meta.get(), t)) {
+                        const std::string name = t->name;
+                        if (name.rfind("v.gen.", 0) == 0) {
+                            model.cbx_tensors[name] = get_tensor(name);
+                        }
+                    }
+                } break;
             case PROJECTOR_TYPE_TINY_VOCA:
                 {
                     using g = mtmd_graph_tiny_voca;
@@ -4977,6 +5006,10 @@ mtmd_models mtmd_model_load(const char * fname, const mtmd_model_params & params
         res.gen_a = load(MTMD_MODALITY_GEN_AUDIO);
     }
 
+    if (loader.has_gen_image) {
+        res.gen_i = load(MTMD_MODALITY_GEN_IMAGE);
+    }
+
     return res;
 }
 
@@ -5683,6 +5716,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_SOPRANO:
         case PROJECTOR_TYPE_KOKORO:
         case PROJECTOR_TYPE_TINY_VOCA:
+        case PROJECTOR_TYPE_QWEN_IMAGE:
             return hparams.projection_dim;
         case PROJECTOR_TYPE_PARAKEET:
             return mm_1_w->ne[1];
