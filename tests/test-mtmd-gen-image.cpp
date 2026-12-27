@@ -529,6 +529,24 @@ static void test_read_from_drive(testing & t) {
     for (const auto & [tensor, offset] : tensors) {
         t.assert_true("bytes from " + std::to_string(offset), std::memcmp(tensor->data, data.data() + offset, ggml_nbytes(tensor)) == 0);
     }
+    // each tensor on the grid of the file: whole sectors straight into place, the bytes around a tensor stay
+    std::vector<uint8_t> room(data.size() + 8192 * places.size(), 0xAA);
+    uint8_t * at = (uint8_t *) GGML_PAD((uintptr_t) room.data(), 4096);
+    ggml_backend_buffer_ptr whole(ggml_backend_cpu_buffer_from_ptr(at, room.data() + room.size() - at));
+    ggml_context_ptr ctx_grid(ggml_init({ ggml_tensor_overhead() * places.size(), nullptr, true }));
+    std::vector<std::pair<ggml_tensor *, size_t>> grid;
+    for (const auto & p : places) {
+        grid.emplace_back(ggml_new_tensor_1d(ctx_grid.get(), GGML_TYPE_I8, p.second), p.first);
+        grid.back().first->buffer = whole.get();
+        grid.back().first->data   = at + p.first % 4096;
+        at = (uint8_t *) GGML_PAD((uintptr_t) at + p.first % 4096 + p.second + 1, 4096);
+    }
+    mtmd_read_from_drive(path, grid, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+    for (const auto & [tensor, offset] : grid) {
+        const uint8_t * d = (const uint8_t *) tensor->data;
+        t.assert_true("in place, bytes from " + std::to_string(offset), std::memcmp(d, data.data() + offset, ggml_nbytes(tensor)) == 0 && d[ggml_nbytes(tensor)] == 0xAA &&
+            (offset % 4096 == 0 || d[-1] == 0xAA));
+    }
     std::remove(path.c_str());
     bool thrown = false;
     try {

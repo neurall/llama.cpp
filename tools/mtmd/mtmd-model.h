@@ -4,6 +4,7 @@
 #include "ggml-backend.h"
 #include "mtmd-impl.h"
 
+#include <future>
 #include <algorithm>
 #include <array>
 #include <map>
@@ -1305,6 +1306,8 @@ struct mtmd_model {
     std::shared_ptr<FILE> drive_file;
     std::map<std::string, size_t> drive_offsets;
     int drive_fd() const;
+    // the data of `buf` is on its way from the file: get() before the first use, it throws when a read failed. Behind `buf`: it ends first
+    std::shared_future<void> reading;
 
     // embeddings
     ggml_tensor * class_embedding = nullptr;

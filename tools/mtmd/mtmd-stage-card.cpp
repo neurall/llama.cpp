@@ -322,28 +322,47 @@ void mtmd_read_from_drive(const std::string & path, std::vector<std::pair<ggml_t
     char * base = (char *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(land.get()), align);
 
     std::sort(tensors.begin(), tensors.end(), [](const auto & a, const auto & b) { return a.second < b.second; });
-    size_t end_all = 0;
+    struct piece { ggml_tensor * t; size_t at, from, n; }; // at: in the file, from: in the tensor
+    std::vector<piece> pieces;
     for (const auto & [t, offset] : tensors) {
-        end_all = std::max(end_all, offset + ggml_nbytes(t));
+        // in RAM on the file's own grid (ggml_backend_set_alloc_phase_fn_fork): its whole sectors go straight into place, only the edges land first
+        size_t head = 0, body = 0;
+        if (fd_direct >= 0 && t->buffer && ggml_backend_buffer_is_host(t->buffer) && ((uintptr_t) t->data - offset) % align == 0) {
+            sr_inner_range(offset, ggml_nbytes(t), align, &head, &body);
+        }
+        if (body > 0 && !sr_read(fd_direct, (char *) t->data + head, offset + head, body, body)) {
+            throw std::runtime_error("failed to read " + path);
+        }
+        const size_t tail = body > 0 ? head + body : 0;
+        if (body > 0 && head > 0) {
+            pieces.push_back({ t, offset, 0, head });
+        }
+        if (tail < ggml_nbytes(t)) {
+            pieces.push_back({ t, offset + tail, tail, ggml_nbytes(t) - tail });
+        }
     }
-    size_t i = 0;       // the first tensor that is not complete
+    size_t i = 0;       // the first piece that is not complete
     size_t done = 0;    // of it
-    while (i < tensors.size()) {
-        const size_t begin = (tensors[i].second + done) / align * align;
-        const size_t end   = std::min(begin + n_land, end_all);
+    while (i < pieces.size()) {
+        const size_t begin = (pieces[i].at + done) / align * align;
+        size_t end = pieces[i].at + pieces[i].n;
+        for (size_t j = i + 1; j < pieces.size() && pieces[j].at <= end + align; j++) {
+            end = pieces[j].at + pieces[j].n; // what lies between was read already
+        }
+        end = std::min(begin + n_land, end);
         if (!sr_read(fd_direct >= 0 ? fd_direct : fd, base, begin, GGML_PAD(end - begin, align), end - begin)) {
             throw std::runtime_error("failed to read " + path);
         }
-        while (i < tensors.size()) {
-            ggml_tensor * t = tensors[i].first;
-            const size_t at = tensors[i].second + done;
+        while (i < pieces.size()) {
+            const piece & p = pieces[i];
+            const size_t at = p.at + done;
             if (at >= end) {
                 break;
             }
-            const size_t n = std::min(end - at, ggml_nbytes(t) - done);
-            ggml_backend_tensor_set(t, base + (at - begin), done, n);
+            const size_t n = std::min(end - at, p.n - done);
+            ggml_backend_tensor_set(p.t, base + (at - begin), p.from + done, n);
             done += n;
-            if (done < ggml_nbytes(t)) {
+            if (done < p.n) {
                 break;
             }
             done = 0;

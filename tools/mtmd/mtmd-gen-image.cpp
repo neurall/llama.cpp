@@ -552,6 +552,9 @@ std::vector<mtmd_gen_image_runner::choice> mtmd_gen_image_runner::network_choice
 bool mtmd_gen_image_runner::enter(running next) {
     compare_claim();
     leave();
+    if (model.reading.valid()) {
+        model.reading.get(); // the weights are in RAM
+    }
     stage = std::move(next);
     return enter_choice();
 }
