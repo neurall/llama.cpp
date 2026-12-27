@@ -59,6 +59,13 @@ static void test_layout(testing & t) {
     throws("slot of a wrong size",   { 1 },       { { 2, 4 }, { 2, 2 } });
 }
 
+static void test_fit_size(testing & t) {
+    using size = std::pair<int, int>;
+    t.assert_true("same picture",   mtmd_gen_image_fit_size(1024, 1024, 1024 * 1024) == size(1024, 1024));
+    t.assert_true("wide picture",   mtmd_gen_image_fit_size(1920, 1080, 1024 * 1024) == size(1376, 768));  // 1365.3 x 768
+    t.assert_true("narrow picture", mtmd_gen_image_fit_size(10, 160, 64 * 64) == size(32, 256));           // 16 x 256
+}
+
 static void test_philox(testing & t) {
     // the published first values of torch.randn on a CUDA card with seed 0; Philox4x32-10 computed in python gives the same
     const std::vector<float> want = { -0.924663f, -0.425344f, -2.643846f, 0.145184f, -0.120867f, -0.579726f, -0.622851f, -0.328387f, -1.074542f, -0.363144f, -1.671051f, 2.265505f };
@@ -81,6 +88,7 @@ int main(int argc, char ** argv) {
     }
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
+    t.test("size of an input picture", test_fit_size);
     t.test("noise", test_philox);
     t.test("latent packing", test_pack);
     return t.summary();

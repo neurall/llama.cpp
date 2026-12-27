@@ -10,7 +10,7 @@
 #include <vector>
 
 // INTERNAL TOOL FOR DEBUGGING PURPOSES ONLY
-// writes pictures as PAM (RGBA); -c runs the picture model on the CPU, -n takes the noise of the C++ library
+// writes pictures as PAM (RGBA); -c runs the picture model on the CPU, -n takes the noise of the C++ library, each -i gives a picture to edit
 
 static bool write_pam(const char * path, int w, int h, const std::vector<unsigned char> & rgba) {
     FILE * f = std::fopen(path, "wb");
@@ -25,17 +25,21 @@ static bool write_pam(const char * path, int w, int h, const std::vector<unsigne
 int main(int argc, char ** argv) {
     bool use_cpu   = false;
     bool std_noise = false;
+    std::vector<std::string> inputs;
     int  i_arg     = 1;
     for (; i_arg < argc && argv[i_arg][0] == '-'; i_arg++) {
         use_cpu   |= std::strcmp(argv[i_arg], "-c") == 0;
         std_noise |= std::strcmp(argv[i_arg], "-n") == 0;
+        if (std::strcmp(argv[i_arg], "-i") == 0 && i_arg + 1 < argc) {
+            inputs.push_back(argv[++i_arg]);
+        }
     }
     std::vector<std::string> args(argv + i_arg, argv + argc);
     const bool is_vae = args.size() == 4 && args[0] == "vae";
     const bool is_gen = args.size() == 9 && args[0] == "gen";
     if (!is_vae && !is_gen) {
         std::printf("usage: %s [-c] vae <mmproj> <picture> <out.pam>\n"
-                    "       %s [-c] [-n] gen <mmproj> <text model> <prompt> <width> <height> <steps> <seed> <out.pam>\n", argv[0], argv[0]);
+                    "       %s [-c] [-n] [-i <picture>]... gen <mmproj> <text model> <prompt> <width> <height> <steps> <seed> <out.pam>\n", argv[0], argv[0]);
         return 1;
     }
     ggml_backend_load_all();
@@ -46,7 +50,7 @@ int main(int argc, char ** argv) {
         llama_model_params mp = llama_model_default_params();
         model = llama_model_load_from_file(args[2].c_str(), mp);
         llama_context_params cp = llama_context_default_params();
-        cp.n_ctx = 2048;
+        cp.n_ctx = 2048 + 4096 * inputs.size(); // a picture takes one token per 32 x 32 pixels
         lctx = model ? llama_init_from_model(model, cp) : nullptr;
         if (!lctx) {
             return 1;
@@ -96,7 +100,17 @@ int main(int argc, char ** argv) {
             return 1;
         }
         std::vector<unsigned char> out((size_t) gp.width * gp.height * 4);
-        res = mtmd_helper_gen_image(ctx.get(), lctx, args[3].c_str(), "", &gp, out.data());
+        std::vector<mtmd::bitmap> pictures;
+        std::vector<const mtmd_bitmap *> picture_ptrs;
+        for (const auto & path : inputs) {
+            pictures.emplace_back(mtmd_helper_bitmap_init_from_file(ctx.get(), path.c_str(), false, mtmd_helper_init_opt_default()).bitmap);
+            if (!pictures.back().ptr) {
+                return 1;
+            }
+            picture_ptrs.push_back(pictures.back().ptr.get());
+        }
+        const mtmd_helper_gen_image_input inp = { args[3].c_str(), "", picture_ptrs.data(), picture_ptrs.size() };
+        res = mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data());
         if (res == 0) {
             res = write_pam(args[8].c_str(), gp.width, gp.height, out) ? 0 : 1;
         }

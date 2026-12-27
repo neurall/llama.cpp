@@ -300,10 +300,17 @@ DEPRECATED(MTMD_API bool mtmd_helper_support_video(const struct mtmd_context * c
 // (early-stage experimental, subjected to breaking changes)
 //
 
-// makes a picture with the text model of lctx as the encoder of the prompt: sequence 0 of the context is cleared before and after
-// rgba: receives params->width * params->height * 4 bytes; returns 0 on success
-MTMD_API int32_t mtmd_helper_gen_image(mtmd_context * ctx, struct llama_context * lctx, const char * prompt, const char * negative_prompt,
-                                       const struct mtmd_gen_image_params * params, unsigned char * rgba);
+struct mtmd_helper_gen_image_input {
+    const char * prompt;
+    const char * negative_prompt;       // can be NULL
+    const mtmd_bitmap * const * images; // pictures to edit, of any size; needs a vision encoder in the mmproj
+    size_t n_images;
+};
+
+// makes a picture with the text model of lctx as the encoder of the prompt: seq_id is cleared before and after
+// rgba: receives params->width * params->height * 4 bytes; returns 0 on success, else as mtmd_gen_image()
+MTMD_API int32_t mtmd_helper_gen_image(mtmd_context * ctx, struct llama_context * lctx, llama_seq_id seq_id,
+                                       const struct mtmd_helper_gen_image_input * input, const struct mtmd_gen_image_params * params, unsigned char * rgba);
 
 //
 // Audio generation helpers

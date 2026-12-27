@@ -3,7 +3,8 @@
 
 The image model comes from a GGUF without metadata (its tensors are copied as they are), the
 picture encoder and decoder (VAE) from the safetensors file with 2D convolutions.
-The text encoder, Qwen3-VL-8B, is a separate model for -m.
+The text encoder, Qwen3-VL-8B, is a separate model for -m. Its vision encoder (--vision, the mmproj
+file of that model) joins this file: editing a picture needs it.
 """
 from __future__ import annotations
 
@@ -64,6 +65,7 @@ def main() -> None:
     parser.add_argument("dit", type=Path, help="image model, GGUF")
     parser.add_argument("vae", type=Path, help="picture encoder and decoder, safetensors")
     parser.add_argument("outfile", type=Path, help="file to write")
+    parser.add_argument("--vision", type=Path, help="vision encoder of Qwen3-VL-8B, GGUF")
     args = parser.parse_args()
     if args.outfile.exists():
         sys.exit(f"{args.outfile} exists already")
@@ -84,6 +86,17 @@ def main() -> None:
     writer.add_uint32("clip.gen.image.attention.head_count", n_head)
     writer.add_uint32("clip.gen.image.projection_dim", int(dit["txt_in.in_layer.weight"].shape[0]))
     writer.add_float32("clip.gen.image.attention.layer_norm_epsilon", 1e-6)
+
+    if args.vision:
+        vision = gguf.GGUFReader(args.vision)
+        for key, field in vision.fields.items():
+            if key == "clip.projector_type":
+                key = "clip.vision.projector_type"  # each part of the file names its own
+            if key.startswith("clip."):
+                kind = field.types[0]
+                writer.add_key_value(key, field.contents(), kind, field.types[-1] if kind == gguf.GGUFValueType.ARRAY else None)
+        for t in vision.tensors:
+            writer.add_tensor(t.name, t.data, raw_shape=t.data.shape, raw_dtype=t.tensor_type)
 
     for name, t in dit.items():
         writer.add_tensor(PREFIX_DIT + name, t.data, raw_shape=t.data.shape, raw_dtype=t.tensor_type)

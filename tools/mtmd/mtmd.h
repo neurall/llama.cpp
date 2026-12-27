@@ -492,17 +492,37 @@ struct mtmd_gen_image_params {
     float    cfg_scale; // classifier-free guidance scale, 1 = off
     uint32_t seed;      // UINT32_MAX for random
     enum mtmd_gen_image_noise noise;
+
+    // called before each step, false ends the picture; can be NULL
+    bool (*step_callback)(int32_t step, int32_t n_steps, void * user_data);
+    void * step_callback_user_data;
+};
+
+// the encoded prompt, see mtmd_helper_gen_image() for the encoding
+struct mtmd_gen_image_input {
+    const float * text;     // n_text rows of the text model's last layer before its output norm
+    size_t        n_text;
+    const float * text_neg; // the same for the negative prompt, read when cfg_scale is not 1
+    size_t        n_text_neg;
+
+    // pictures to edit, both sides a multiple of 32
+    const mtmd_bitmap * const * images;
+    size_t                      n_images;
+    // for the first n_slots rows of both texts: 0 = text, i = a row of the i-th picture (from 1); the rows behind them are text
+    const int32_t * slots;
+    size_t          n_slots;
 };
 
 MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
 
 MTMD_API struct mtmd_gen_image_params mtmd_gen_image_params_default(void);
 
-// makes a picture from the encoded prompt and negative prompt, see mtmd_helper_gen_image() for the encoding
-// text: n_text rows of the text model's last layer before its output norm; rgba: receives width * height * 4 bytes
-// returns 0 on success, 1 on invalid parameters, 2 when a graph fails
-MTMD_API int32_t mtmd_gen_image(mtmd_context * ctx, const struct mtmd_gen_image_params * params,
-                                const float * text, size_t n_text, const float * text_neg, size_t n_text_neg, unsigned char * rgba);
+// scales a picture to about the area of width * height pixels, both sides become a multiple of 32; NULL when its sides differ too much
+MTMD_API mtmd_bitmap * mtmd_gen_image_fit(const mtmd_bitmap * image, int32_t width, int32_t height);
+
+// rgba: receives width * height * 4 bytes
+// returns 0 on success, 1 on invalid parameters, 2 when a graph fails, 3 when the callback ended it
+MTMD_API int32_t mtmd_gen_image(mtmd_context * ctx, const struct mtmd_gen_image_params * params, const struct mtmd_gen_image_input * input, unsigned char * rgba);
 
 // test function: encodes a picture to its latent and decodes it again
 MTMD_API int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, const unsigned char * rgba, unsigned char * out);

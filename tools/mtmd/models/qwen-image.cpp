@@ -11,7 +11,7 @@ static constexpr int QWEN_IMAGE_MAX_NODES = 8192;
 static constexpr int QWEN_IMAGE_DOWN_T[5] = { 1, 2, 2, 2, 1 };
 static constexpr int QWEN_IMAGE_UP_T[5]   = { 2, 2, 2, 1, 1 };
 
-mtmd_graph_qwen_image::mtmd_graph_qwen_image(const mtmd_model & model) : model(model) {
+mtmd_graph_qwen_image::mtmd_graph_qwen_image(const mtmd_model & model, const mtmd_gen_image_weights & weights) : model(model), weights(weights) {
     ggml_init_params params = {
         /*.mem_size   =*/ ggml_tensor_overhead() * QWEN_IMAGE_MAX_NODES + ggml_graph_overhead_custom(QWEN_IMAGE_MAX_NODES, false),
         /*.mem_buffer =*/ nullptr,
@@ -23,7 +23,7 @@ mtmd_graph_qwen_image::mtmd_graph_qwen_image(const mtmd_model & model) : model(m
 }
 
 ggml_tensor * mtmd_graph_qwen_image::weight(const std::string & name) const {
-    return model.cbx_tensors.at("v.gen." + name);
+    return weights.at("v.gen." + name);
 }
 
 ggml_tensor * mtmd_graph_qwen_image::input(ggml_type type, const char * name, int64_t ne0, int64_t ne1, int64_t ne2) const {
@@ -161,13 +161,16 @@ ggml_cgraph * mtmd_graph_qwen_image::build_decode(int width, int height) {
 // image model
 //
 
-ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const mtmd_gen_image_layout & layout, int n_text) {
+ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const mtmd_gen_image_layout & layout, int n_text, const mtmd_gen_image_prefix * prefix) {
     const int64_t n_embd = model.hparams.n_embd;
     const int64_t n_head = model.hparams.n_head;
     const int64_t d_head = n_embd / n_head;
     const float   eps    = model.hparams.eps;
     const int     n_all  = layout.n_tokens();
-    const int     n_pre  = layout.n_prefix;
+    const bool    reuse  = prefix && prefix->filled;
+    const int     first  = reuse ? layout.n_prefix : 0; // first token this pass runs
+    const int     n_run  = n_all - first;
+    const int     n_pre  = layout.n_prefix - first;     // tokens of this pass before the picture to make
 
     auto linear = [&](const std::string & name, ggml_tensor * x) {
         return ggml_mul_mat(ctx0, weight("dit." + name + ".weight"), x);
@@ -196,26 +199,33 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const mtmd_gen_image_layout 
         mod_prefix[i] = part(1);
     }
     auto modulate = [&](ggml_tensor * x, int i) {
-        return ggml_concat(ctx0,
-                ggml_mul(ctx0, rows(x, 0, n_pre), mod_prefix[i]),
-                ggml_mul(ctx0, rows(x, n_pre, n_all), mod_target[i]), 1);
+        ggml_tensor * target = ggml_mul(ctx0, rows(x, n_pre, n_run), mod_target[i]);
+        return n_pre == 0 ? target : ggml_concat(ctx0, ggml_mul(ctx0, rows(x, 0, n_pre), mod_prefix[i]), target, 1);
     };
 
-    // the weight of the text norm is stored around zero
-    ggml_tensor * text = ggml_rms_norm(ctx0, input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text), eps);
-    text = ggml_mul(ctx0, text, ggml_scale_bias(ctx0, ggml_cast(ctx0, weight("dit.txt_in.text_norm.weight"), GGML_TYPE_F32), 1.0f, 1.0f));
-    text = linear("txt_in.out_layer", ggml_gelu(ctx0, linear("txt_in.in_layer", text)));
+    ggml_tensor * text = nullptr;
+    if (!reuse) {
+        // the weight of the text norm is stored around zero
+        text = ggml_rms_norm(ctx0, input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text), eps);
+        text = ggml_mul(ctx0, text, ggml_scale_bias(ctx0, ggml_cast(ctx0, weight("dit.txt_in.text_norm.weight"), GGML_TYPE_F32), 1.0f, 1.0f));
+        text = linear("txt_in.out_layer", ggml_gelu(ctx0, linear("txt_in.in_layer", text)));
+    }
 
+    // the runs of tokens of this pass
+    std::vector<mtmd_gen_image_segment> segments;
     int n_latent = 0;
     for (const auto & s : layout.segments) {
-        n_latent += s.image >= 0 ? s.end - s.start : 0;
+        if (s.start >= first) {
+            segments.push_back(s);
+            n_latent += s.image >= 0 ? s.end - s.start : 0;
+        }
     }
     ggml_tensor * image = linear("img_in", input(GGML_TYPE_F32, "inp_latent", n_channels, n_latent));
 
     ggml_tensor * x = nullptr;
     std::vector<ggml_tensor *> masks;
     int i_latent = 0;
-    for (const auto & s : layout.segments) {
+    for (const auto & s : segments) {
         const int n = s.end - s.start;
         ggml_tensor * part;
         if (s.image >= 0) {
@@ -234,13 +244,13 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const mtmd_gen_image_layout 
     GGML_ASSERT(d_head == rope_dims[0] + rope_dims[1] + rope_dims[2]);
     ggml_tensor * pos[3];
     for (int i = 0; i < 3; i++) {
-        pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_all);
+        pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_run);
     }
     auto rope = [&](ggml_tensor * cur) {
         ggml_tensor * res = nullptr;
         size_t offset = 0;
         for (int i = 0; i < 3; i++) {
-            ggml_tensor * part = ggml_view_3d(ctx0, cur, rope_dims[i], n_head, n_all, cur->nb[1], cur->nb[2], offset);
+            ggml_tensor * part = ggml_view_3d(ctx0, cur, rope_dims[i], n_head, n_run, cur->nb[1], cur->nb[2], offset);
             part = ggml_rope_ext(ctx0, part, pos[i], nullptr, rope_dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
             res  = res ? ggml_concat(ctx0, res, part, 0) : part;
             offset += rope_dims[i] * sizeof(float);
@@ -253,21 +263,33 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const mtmd_gen_image_layout 
         ggml_tensor * h = modulate(ggml_norm(ctx0, x, eps), 0);
         {
             auto heads = [&](const char * proj) {
-                return ggml_reshape_3d(ctx0, linear(name + proj, h), d_head, n_head, n_all);
+                return ggml_reshape_3d(ctx0, linear(name + proj, h), d_head, n_head, n_run);
             };
             auto normed = [&](const char * proj, const char * norm) {
                 return rope(ggml_mul(ctx0, ggml_rms_norm(ctx0, heads(proj), eps), weight("dit." + name + norm)));
             };
             ggml_tensor * q = ggml_permute(ctx0, normed(".attn.to_q", ".attn.norm_q.weight"), 0, 2, 1, 3);
-            ggml_tensor * k = ggml_permute(ctx0, ggml_cast(ctx0, normed(".attn.to_k", ".attn.norm_k.weight"), GGML_TYPE_F16), 0, 2, 1, 3);
-            ggml_tensor * v = ggml_permute(ctx0, ggml_cast(ctx0, heads(".attn.to_v"), GGML_TYPE_F16), 0, 2, 1, 3);
-            auto range = [&](ggml_tensor * t, int first, int last) {
-                return ggml_view_3d(ctx0, t, d_head, last - first, n_head, t->nb[1], t->nb[2], first * t->nb[1]);
+            ggml_tensor * k = ggml_cast(ctx0, normed(".attn.to_k", ".attn.norm_k.weight"), GGML_TYPE_F16); // [head size, heads, tokens]
+            ggml_tensor * v = ggml_cast(ctx0, heads(".attn.to_v"), GGML_TYPE_F16);
+            if (reuse) {
+                k = ggml_concat(ctx0, prefix->k[il], k, 2);
+                v = ggml_concat(ctx0, prefix->v[il], v, 2);
+            } else if (prefix) {
+                auto keep = [&](ggml_tensor * cur, ggml_tensor * dst) {
+                    ggml_build_forward_expand(gf, ggml_cpy(ctx0, ggml_view_3d(ctx0, cur, d_head, n_head, n_pre, cur->nb[1], cur->nb[2], 0), dst));
+                };
+                keep(k, prefix->k[il]);
+                keep(v, prefix->v[il]);
+            }
+            k = ggml_permute(ctx0, k, 0, 2, 1, 3);
+            v = ggml_permute(ctx0, v, 0, 2, 1, 3);
+            auto range = [&](ggml_tensor * t, int from, int to) {
+                return ggml_view_3d(ctx0, t, d_head, to - from, n_head, t->nb[1], t->nb[2], from * t->nb[1]);
             };
             h = nullptr;
-            for (size_t i = 0; i < layout.segments.size(); i++) {
-                const auto & s = layout.segments[i];
-                ggml_tensor * out = ggml_flash_attn_ext(ctx0, range(q, s.start, s.end), range(k, 0, s.end), range(v, 0, s.end),
+            for (size_t i = 0; i < segments.size(); i++) {
+                const auto & s = segments[i];
+                ggml_tensor * out = ggml_flash_attn_ext(ctx0, range(q, s.start - first, s.end - first), range(k, 0, s.end), range(v, 0, s.end),
                         masks[i], 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
                 ggml_prec_set_acc(out, GGML_PREC_F32);
                 out = ggml_reshape_2d(ctx0, out, n_embd, s.end - s.start);
@@ -282,7 +304,7 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const mtmd_gen_image_layout 
         x = ggml_add(ctx0, x, modulate(h, 3));
     }
 
-    x = ggml_norm(ctx0, rows(x, n_pre, n_all), eps);
+    x = ggml_norm(ctx0, rows(x, n_pre, n_run), eps);
     x = ggml_mul(ctx0, x, ggml_scale_bias(ctx0, linear("norm_out.linear", rows(time, 0, 1)), 1.0f, 1.0f));
     return finish(linear("proj_out", x));
 }

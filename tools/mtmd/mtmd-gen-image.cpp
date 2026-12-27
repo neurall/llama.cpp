@@ -80,6 +80,15 @@ mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & s
     return res;
 }
 
+std::pair<int, int> mtmd_gen_image_fit_size(int width, int height, int64_t area) {
+    static constexpr int factor = 32; // pixels per row of the text encoder, which stands for two latent tokens in each direction
+    const double w = std::sqrt((double) area * width / height);
+    auto round = [](double side) {
+        return std::max(factor, (int) std::lround(side / factor) * factor);
+    };
+    return { round(w), round(w * height / width) };
+}
+
 std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n) {
     static constexpr float to_unit = 2.3283064e-10f; // 1 / 2^32
     static constexpr float two_pi  = 6.2831855f;
@@ -118,13 +127,18 @@ std::vector<float> mtmd_gen_image_pack(const std::vector<float> & planes, int n_
 // mtmd_gen_image_runner
 //
 
-bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out) {
+bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool * no_room) {
     ggml_backend_sched_t sched = backends.sched.get();
     ggml_backend_sched_reset(sched);
     mtmd_pool_lease lease;
     ggml_cgraph * gf = backends.alloc_graph(build, lease);
     if (!gf) {
         LOG_ERR("%s: failed to allocate compute graph\n", __func__);
+        return false;
+    }
+    if (no_room && held && held->hold.dev && !lease.dev) {
+        *no_room = true;
+        ggml_backend_sched_reset(sched); // the graph reads tensors that lose their place
         return false;
     }
     for (const auto & [name, data] : inp) {
@@ -159,7 +173,7 @@ bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, 
     }
     std::unique_ptr<mtmd_graph_qwen_image> g;
     return compute([&]() {
-        g = std::make_unique<mtmd_graph_qwen_image>(model);
+        g = std::make_unique<mtmd_graph_qwen_image>(model, model.cbx_tensors);
         return g->build_encode(width, height);
     }, { { "inp_pixels", bytes_of(pixels) } }, latent);
 }
@@ -168,7 +182,7 @@ bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width,
     std::unique_ptr<mtmd_graph_qwen_image> g;
     std::vector<float> pixels;
     if (!compute([&]() {
-            g = std::make_unique<mtmd_graph_qwen_image>(model);
+            g = std::make_unique<mtmd_graph_qwen_image>(model, model.cbx_tensors);
             return g->build_decode(width, height);
         }, { { "inp_latent", bytes_of(latent) } }, pixels)) {
         return false;
@@ -188,33 +202,121 @@ bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width,
     return true;
 }
 
-bool mtmd_gen_image_runner::velocity(const mtmd_gen_image_layout & layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out) {
-    const float times[2] = { time * 1000.0f, 0.0f }; // the prefix is always seen as free of noise
-    inputs inp = {
-        { "inp_latent", bytes_of(latent) },
-        { "inp_text",   { text, sizeof(float) * n_text * model.hparams.projection_dim } },
-        { "inp_time",   { times, sizeof(times) } },
-        { "inp_pos_0",  bytes_of(layout.pos[0]) },
-        { "inp_pos_1",  bytes_of(layout.pos[1]) },
-        { "inp_pos_2",  bytes_of(layout.pos[2]) },
-    };
-    std::vector<std::vector<ggml_fp16_t>> masks;
-    masks.reserve(layout.segments.size()); // the inputs keep pointers to them
-    const ggml_fp16_t hidden = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
-    for (const auto & s : layout.segments) {
-        if (s.image >= 0) {
-            continue;
+void mtmd_gen_image_runner::hold(hold_level wanted) {
+    held.reset(); // before the next one takes its place
+    ggml_backend_dev_t dev = ggml_backend_get_device(backends.backend);
+    const bool pooled = mtmd_pool_on(dev);
+    for (level = wanted; level > HOLD_NONE; level = (hold_level) (level - 1)) {
+        if (level == HOLD_WEIGHTS && !pooled) {
+            continue; // they are on the card already
         }
-        std::vector<ggml_fp16_t> mask((size_t) s.end * (s.end - s.start), ggml_fp32_to_fp16(0.0f));
-        for (int q = s.start; q < s.end; q++) {
-            std::fill(mask.begin() + (size_t) (q - s.start) * s.end + q + 1, mask.begin() + (size_t) (q - s.start + 1) * s.end, hidden);
+        held = std::make_unique<mtmd_gen_image_held>();
+        const int n_layer = model.hparams.n_layer;
+        ggml_init_params params = {
+            /*.mem_size   =*/ ggml_tensor_overhead() * (model.cbx_tensors.size() + 2 * n_layer * layouts.size()),
+            /*.mem_buffer =*/ nullptr,
+            /*.no_alloc   =*/ true,
+        };
+        held->ctx.reset(ggml_init(params));
+        ggml_context * ctx = held->ctx.get();
+        if (pooled) {
+            for (const auto & [name, t] : model.cbx_tensors) {
+                if (name.rfind("v.gen.dit.", 0) == 0) {
+                    held->weights[name] = ggml_dup_tensor(ctx, t);
+                    ggml_set_name(held->weights[name], name.c_str());
+                }
+            }
         }
-        masks.push_back(std::move(mask));
-        inp.push_back({ "inp_mask_" + std::to_string(s.start), bytes_of(masks.back()) });
+        if (level == HOLD_ALL) {
+            const int n_head = model.hparams.n_head;
+            for (const auto * layout : layouts) {
+                held->prefixes.emplace_back();
+                auto & p = held->prefixes.back();
+                for (int il = 0; il < n_layer; il++) {
+                    p.k.push_back(ggml_new_tensor_3d(ctx, GGML_TYPE_F16, model.hparams.n_embd / n_head, n_head, layout->n_prefix));
+                    p.v.push_back(ggml_new_tensor_3d(ctx, GGML_TYPE_F16, model.hparams.n_embd / n_head, n_head, layout->n_prefix));
+                }
+            }
+        }
+        if (pooled) {
+            if (!held->hold.take(dev, ctx)) {
+                held.reset();
+                continue;
+            }
+            const int64_t t_start = ggml_time_ms();
+            size_t n_bytes = 0;
+            for (const auto & [name, t] : held->weights) {
+                const ggml_tensor * src = model.cbx_tensors.at(name);
+                GGML_ASSERT(ggml_backend_buffer_is_host(src->buffer)); // with a pool the weights wait in pinned memory
+                ggml_backend_tensor_set(t, src->data, 0, ggml_nbytes(t));
+                n_bytes += ggml_nbytes(t);
+            }
+            LOG_INF("%s: %.1f MiB of weights in the pool for all steps, copied in %d ms, %s the keys and values of the prompt\n", __func__,
+                    n_bytes / 1048576.0, (int) (ggml_time_ms() - t_start), level == HOLD_ALL ? "with" : "without");
+        } else {
+            held->buf.reset(ggml_backend_alloc_ctx_tensors(ctx, backends.backend));
+            if (!held->buf) {
+                held.reset();
+                continue;
+            }
+        }
+        return;
     }
+    if (pooled) {
+        LOG_WRN("%s: SLOW: the pool has no room for the image model, its weights are copied for each step\n", __func__);
+    }
+}
+
+void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts) {
+    this->layouts = layouts;
+    hold(HOLD_ALL);
+}
+
+bool mtmd_gen_image_runner::velocity(size_t i_layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out) {
+    const mtmd_gen_image_layout & layout = *layouts[i_layout];
+    mtmd_gen_image_prefix * prefix = held && !held->prefixes.empty() ? &held->prefixes[i_layout] : nullptr;
+    const bool reuse = prefix && prefix->filled;
+    const int  first = reuse ? layout.n_prefix : 0;
+
+    const float times[2] = { time * 1000.0f, 0.0f }; // the prefix is always seen as free of noise
+    inputs inp = { { "inp_time", { times, sizeof(times) } } };
+    for (int i = 0; i < 3; i++) {
+        inp.push_back({ "inp_pos_" + std::to_string(i), { layout.pos[i].data() + first, sizeof(int32_t) * (layout.n_tokens() - first) } });
+    }
+    std::vector<std::vector<ggml_fp16_t>> masks;
+    if (reuse) {
+        const size_t n = (size_t) (layout.n_tokens() - first) * mtmd_graph_qwen_image::n_channels; // the noisy picture is the last one
+        inp.push_back({ "inp_latent", { latent.data() + latent.size() - n, sizeof(float) * n } });
+    } else {
+        inp.push_back({ "inp_latent", bytes_of(latent) });
+        inp.push_back({ "inp_text",   { text, sizeof(float) * n_text * model.hparams.projection_dim } });
+        masks.reserve(layout.segments.size()); // the inputs keep pointers to them
+        const ggml_fp16_t hidden = ggml_fp32_to_fp16(-std::numeric_limits<float>::infinity());
+        for (const auto & s : layout.segments) {
+            if (s.image >= 0) {
+                continue;
+            }
+            std::vector<ggml_fp16_t> mask((size_t) s.end * (s.end - s.start), ggml_fp32_to_fp16(0.0f));
+            for (int q = s.start; q < s.end; q++) {
+                std::fill(mask.begin() + (size_t) (q - s.start) * s.end + q + 1, mask.begin() + (size_t) (q - s.start + 1) * s.end, hidden);
+            }
+            masks.push_back(std::move(mask));
+            inp.push_back({ "inp_mask_" + std::to_string(s.start), bytes_of(masks.back()) });
+        }
+    }
+
+    bool no_room = false;
     std::unique_ptr<mtmd_graph_qwen_image> g;
-    return compute([&]() {
-        g = std::make_unique<mtmd_graph_qwen_image>(model);
-        return g->build_velocity(layout, n_text);
-    }, inp, out);
+    const bool ok = compute([&]() {
+        g = std::make_unique<mtmd_graph_qwen_image>(model, held && !held->weights.empty() ? held->weights : model.cbx_tensors);
+        return g->build_velocity(layout, n_text, prefix);
+    }, inp, out, &no_room);
+    if (no_room) {
+        hold((hold_level) (level - 1));
+        return velocity(i_layout, latent, text, n_text, time, out);
+    }
+    if (ok && prefix) {
+        prefix->filled = true;
+    }
+    return ok;
 }

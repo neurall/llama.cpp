@@ -1004,7 +1004,7 @@ struct mtmd_context {
         }
         if (models.gen_i) {
             // its graphs are planned when a picture is asked for, their size follows the picture
-            gen_image.reset(new mtmd_gen_image_runner{ *models.gen_i, *backends, ctx_params.n_threads });
+            gen_image.reset(new mtmd_gen_image_runner(*models.gen_i, *backends, ctx_params.n_threads));
         }
         if (models.gen_a && models.gen_a->proj_type == PROJECTOR_TYPE_YUE2_GEN && !no_alloc) {
             yue2_nar.reset(mtmd_yue2_nar_load(mmproj_fname, device, models.gen_a->hparams));
@@ -3081,34 +3081,84 @@ mtmd_gen_image_params mtmd_gen_image_params_default(void) {
     res.cfg_scale = 6.0f;
     res.seed      = UINT32_MAX;
     res.noise     = MTMD_GEN_IMAGE_NOISE_PHILOX;
+    res.step_callback           = nullptr;
+    res.step_callback_user_data = nullptr;
     return res;
 }
 
-int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
-                       const float * text, size_t n_text, const float * text_neg, size_t n_text_neg, unsigned char * rgba) {
+mtmd_bitmap * mtmd_gen_image_fit(const mtmd_bitmap * image, int32_t width, int32_t height) {
+    const int w = (int) mtmd_bitmap_get_nx(image), h = (int) mtmd_bitmap_get_ny(image);
+    if (mtmd_bitmap_is_audio(image) || w <= 0 || h <= 0 || std::max(w, h) > 16 * (int64_t) std::min(w, h)) {
+        return nullptr;
+    }
+    const auto size = mtmd_gen_image_fit_size(w, h, (int64_t) width * height);
+    mtmd_image_u8 src, dst;
+    src.set_size({ w, h }, false);
+    src.cpy_buf(std::vector<uint8_t>(mtmd_bitmap_get_data(image), mtmd_bitmap_get_data(image) + (size_t) w * h * 3));
+    mtmd_image_stretch(src, dst, { size.first, size.second });
+    return mtmd_bitmap_init(size.first, size.second, dst.get_ro_buf().data());
+}
+
+int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params, const mtmd_gen_image_input * input, unsigned char * rgba) {
     if (!ctx->gen_image) {
         LOG_ERR("%s: the mmproj has no picture generation model\n", __func__);
         return 1;
     }
     const int w = params->width, h = params->height;
-    if (w <= 0 || h <= 0 || w % 32 != 0 || h % 32 != 0 || params->n_steps < 1 || n_text == 0) {
+    if (w <= 0 || h <= 0 || w % 32 != 0 || h % 32 != 0 || params->n_steps < 1 || input->n_text == 0) {
         LOG_ERR("%s: %d x %d pixels in %d steps: both sides must be a multiple of 32, with at least one step and a prompt\n", __func__, w, h, params->n_steps);
         return 1;
     }
     const bool guided = params->cfg_scale != 1.0f;
-    if (guided && n_text_neg == 0) {
+    if (guided && input->n_text_neg == 0) {
         LOG_ERR("%s: guidance needs the encoded negative prompt\n", __func__);
         return 1;
     }
-    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
 
-    const std::pair<int, int> size(h / mtmd_graph_qwen_image::n_downscale, w / mtmd_graph_qwen_image::n_downscale);
-    const auto layout     = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text,     0), { size });
-    const auto layout_neg = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text_neg, 0), { size });
-    const auto sigmas     = mtmd_gen_image_sigmas(params->n_steps, size.first * size.second);
+    static constexpr int n_channels  = mtmd_graph_qwen_image::n_channels;
+    static constexpr int n_downscale = mtmd_graph_qwen_image::n_downscale;
+    std::vector<std::pair<int, int>> sizes;
+    for (size_t i = 0; i < input->n_images; i++) {
+        sizes.emplace_back(mtmd_bitmap_get_ny(input->images[i]) / n_downscale, mtmd_bitmap_get_nx(input->images[i]) / n_downscale);
+    }
+    sizes.emplace_back(h / n_downscale, w / n_downscale);
+    mtmd_gen_image_layout layout, layout_neg;
+    try {
+        auto build = [&](size_t n_rows) {
+            std::vector<int32_t> slots(n_rows, 0);
+            std::copy(input->slots, input->slots + std::min(input->n_slots, n_rows), slots.begin());
+            return mtmd_gen_image_layout_build(slots, sizes);
+        };
+        layout = build(input->n_text);
+        if (guided) {
+            layout_neg = build(input->n_text_neg);
+        }
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: %s\n", __func__, e.what());
+        return 1;
+    }
+
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    auto & runner = *ctx->gen_image;
+
+    // the input pictures come first and stay as they are, the steps change the last n_noise values
+    std::vector<float> latent;
+    for (size_t i = 0; i < input->n_images; i++) {
+        const mtmd_bitmap * bmp = input->images[i];
+        const size_t n = (size_t) mtmd_bitmap_get_nx(bmp) * mtmd_bitmap_get_ny(bmp);
+        std::vector<uint8_t> pixels(n * 4, 255); // shortcut: a bitmap has no alpha channel, input pictures are opaque
+        for (size_t j = 0; j < n; j++) {
+            std::memcpy(&pixels[j * 4], mtmd_bitmap_get_data(bmp) + j * 3, 3);
+        }
+        std::vector<float> part;
+        if (!runner.encode(pixels.data(), mtmd_bitmap_get_nx(bmp), mtmd_bitmap_get_ny(bmp), part)) {
+            return 2;
+        }
+        latent.insert(latent.end(), part.begin(), part.end());
+    }
 
     const uint32_t seed    = params->seed == UINT32_MAX ? std::random_device{}() : params->seed;
-    const size_t   n_noise = (size_t) size.first * size.second * mtmd_graph_qwen_image::n_channels;
+    const size_t   n_noise = (size_t) sizes.back().first * sizes.back().second * n_channels;
     std::vector<float> noise;
     if (params->noise == MTMD_GEN_IMAGE_NOISE_PHILOX) {
         noise = mtmd_gen_image_philox(seed, n_noise);
@@ -3120,26 +3170,45 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
             v = normal(rng);
         }
     }
-    std::vector<float> latent = mtmd_gen_image_pack(noise, mtmd_graph_qwen_image::n_channels);
+    noise = mtmd_gen_image_pack(noise, n_channels);
+    latent.insert(latent.end(), noise.begin(), noise.end());
 
+    const auto sigmas = mtmd_gen_image_sigmas(params->n_steps, (int) (n_noise / n_channels));
+    std::vector<const mtmd_gen_image_layout *> layouts = { &layout };
+    if (guided) {
+        layouts.push_back(&layout_neg);
+    }
+    int32_t res = 0;
+    runner.begin_steps(layouts);
     std::vector<float> v, v_neg;
     for (int i = 0; i < params->n_steps; i++) {
+        if (params->step_callback && !params->step_callback(i, params->n_steps, params->step_callback_user_data)) {
+            res = 3;
+            break;
+        }
         const int64_t t_start = ggml_time_ms();
-        if (!ctx->gen_image->velocity(layout, latent, text, (int) n_text, sigmas[i], v) ||
-            (guided && !ctx->gen_image->velocity(layout_neg, latent, text_neg, (int) n_text_neg, sigmas[i], v_neg))) {
-            return 2;
+        if (!runner.velocity(0, latent, input->text, (int) input->n_text, sigmas[i], v) ||
+            (guided && !runner.velocity(1, latent, input->text_neg, (int) input->n_text_neg, sigmas[i], v_neg))) {
+            res = 2;
+            break;
         }
         // euler
-        for (size_t j = 0; j < latent.size(); j++) {
+        float * x = latent.data() + latent.size() - n_noise;
+        for (size_t j = 0; j < n_noise; j++) {
             const float vj = guided ? v_neg[j] + params->cfg_scale * (v[j] - v_neg[j]) : v[j];
-            latent[j] += vj * (sigmas[i + 1] - sigmas[i]);
+            x[j] += vj * (sigmas[i + 1] - sigmas[i]);
         }
         LOG_INF("%s: step %d of %d, noise %.4f, %d ms\n", __func__, i + 1, params->n_steps, sigmas[i], (int) (ggml_time_ms() - t_start));
     }
+    runner.end_steps(); // the decoder takes the same place
+    if (res != 0) {
+        return res;
+    }
 
+    latent.erase(latent.begin(), latent.end() - n_noise);
     std::vector<uint8_t> pixels;
     const int64_t t_start = ggml_time_ms();
-    if (!ctx->gen_image->decode(latent, w, h, pixels)) {
+    if (!runner.decode(latent, w, h, pixels)) {
         return 2;
     }
     LOG_INF("%s: picture decoded in %d ms\n", __func__, (int) (ggml_time_ms() - t_start));

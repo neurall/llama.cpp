@@ -365,3 +365,6 @@ struct mtmd_image_preprocessor_inkling2v : mtmd_image_preprocessor {
     using mtmd_image_preprocessor::mtmd_image_preprocessor;
     mtmd_image_preproc_out preprocess(const mtmd_image_u8 & img) const override;
 };
+
+// stretches a picture to a size
+void mtmd_image_stretch(const mtmd_image_u8 & src, mtmd_image_u8 & dst, const mtmd_image_size & size);

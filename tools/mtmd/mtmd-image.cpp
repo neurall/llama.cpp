@@ -2430,4 +2430,6 @@ static void mtmd_image_convert_f32_to_u8(const mtmd_image_f32& src, mtmd_image_u
 }
 #endif
 
-
+void mtmd_image_stretch(const mtmd_image_u8 & src, mtmd_image_u8 & dst, const mtmd_image_size & size) {
+    img_tool::resize(src, dst, size, RESIZE_ALGO_BILINEAR, PAD_NONE);
+}

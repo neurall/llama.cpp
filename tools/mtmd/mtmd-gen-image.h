@@ -7,6 +7,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,11 +42,23 @@ struct mtmd_gen_image_layout {
 // throws when the slots do not match the pictures; four latent tokens take the place of one row
 mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes);
 
+// width and height of about `area` pixels with the proportions of a picture, both a multiple of 32
+std::pair<int, int> mtmd_gen_image_fit_size(int width, int height, int64_t area);
+
 // normal noise as torch draws it with a new generator on a CUDA card: Philox4x32-10 with a counter per value, so a seed gives the same noise on every system
 std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n);
 
 // [tokens] per channel to [channels] per token
 std::vector<float> mtmd_gen_image_pack(const std::vector<float> & planes, int n_channels);
+
+// keys and values of the tokens before the picture to make, F16 [head size, heads, tokens] for each layer: they do not change over the steps
+struct mtmd_gen_image_prefix {
+    std::vector<ggml_tensor *> k;
+    std::vector<ggml_tensor *> v;
+    bool filled = false; // a pass has written them
+};
+
+using mtmd_gen_image_weights = std::map<std::string, ggml_tensor *>;
 
 // builds the graphs, the weights are looked up by name
 struct mtmd_graph_qwen_image {
@@ -52,11 +66,12 @@ struct mtmd_graph_qwen_image {
     static constexpr int n_downscale = 16; // pixels per latent token in each direction
 
     const mtmd_model & model;
+    const mtmd_gen_image_weights & weights;
     ggml_context_ptr ctx0_ptr;
     ggml_context * ctx0;
     ggml_cgraph * gf;
 
-    explicit mtmd_graph_qwen_image(const mtmd_model & model);
+    mtmd_graph_qwen_image(const mtmd_model & model, const mtmd_gen_image_weights & weights);
 
     // "inp_pixels" [width, height, 4] in [-1, 1] to "out" [n_channels, tokens]
     ggml_cgraph * build_encode(int width, int height);
@@ -64,7 +79,8 @@ struct mtmd_graph_qwen_image {
     ggml_cgraph * build_decode(int width, int height);
     // one pass of the image model: "inp_latent" (the input pictures, then the noisy picture), "inp_text", "inp_time", "inp_pos_*" and "inp_mask_*"
     // to "out", the velocity of the noisy picture [n_channels, tokens]
-    ggml_cgraph * build_velocity(const mtmd_gen_image_layout & layout, int n_text);
+    // prefix: nullptr, or written by this pass; once it is filled the pass runs the noisy picture alone and has no input of the tokens before it
+    ggml_cgraph * build_velocity(const mtmd_gen_image_layout & layout, int n_text, const mtmd_gen_image_prefix * prefix);
 
 private:
     ggml_tensor * weight(const std::string & name) const;
@@ -79,20 +95,44 @@ private:
     ggml_tensor * dup_up(ggml_tensor * x, int64_t n_out, int factor_t) const;
 };
 
+// what stays on the card over the steps of a picture
+struct mtmd_gen_image_held {
+    ggml_context_ptr ctx;
+    ggml_backend_buffer_ptr buf;             // without a pool: the prefixes
+    mtmd_pool_hold hold;                     // with a pool: the prefixes and the weights of the image model
+    mtmd_gen_image_weights weights;          // empty: the ones of the model are read
+    std::vector<mtmd_gen_image_prefix> prefixes;
+};
+
 // runs the graphs on the shared backends, not thread-safe
 struct mtmd_gen_image_runner {
     const mtmd_model & model;
     mtmd_backends & backends;
     int n_threads;
 
+    mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads) : model(model), backends(backends), n_threads(n_threads) {}
+
     // rgba: width * height * 4 bytes, both sides a multiple of 16
     bool encode(const uint8_t * rgba, int width, int height, std::vector<float> & latent);
     bool decode(const std::vector<float> & latent, int width, int height, std::vector<uint8_t> & rgba);
 
-    // latent: the input pictures, then the noisy picture; time in [0, 1]
-    bool velocity(const mtmd_gen_image_layout & layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out);
+    // before the first step: brings to the card what all steps need. Each picture of `layouts` (with and without the prompt) has its own prefix
+    // with less room the prefixes are left out, then the weights, which are copied for each step then
+    void begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts);
+    void end_steps() { held.reset(); }
+
+    // latent: the input pictures, then the noisy picture; time in [0, 1]; i_layout: the index of the layout in begin_steps()
+    bool velocity(size_t i_layout, const std::vector<float> & latent, const float * text, int n_text, float time, std::vector<float> & out);
 
 private:
+    enum hold_level { HOLD_NONE, HOLD_WEIGHTS, HOLD_ALL };
+    hold_level level = HOLD_NONE;
+    std::vector<const mtmd_gen_image_layout *> layouts;
+    std::unique_ptr<mtmd_gen_image_held> held;
+
+    void hold(hold_level wanted);
+
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
-    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out);
+    // no_room: set when the pool holds the weights but has no room for the graph, which did not run then
+    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool * no_room = nullptr);
 };
