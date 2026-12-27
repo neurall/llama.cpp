@@ -120,7 +120,7 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
         }
 
-        if (il == n_layer - 1 && inp_out_ids) {
+        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -158,6 +158,14 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
     }
 
     cur = inpL;
+
+    // picture generation reads the states of all tokens before the output norm
+    if (cparams.embeddings_nextn) {
+        res->t_h_nextn = cur;
+    }
+    if (crop_after_nextn(inp_out_ids)) {
+        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
 
     cur = build_norm(cur,
             model.output_norm, NULL,
