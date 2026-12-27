@@ -13,6 +13,8 @@
 #include <cstdlib>
 #include <vector>
 
+bool ggml_cuda_hidden_copy_overlap_fork(const ggml_tensor * node, const ggml_tensor * t);   // fusion.cu: t's output on the q8_1 copy that node's launch writes or reads
+
 namespace {
 
 constexpr int CS_MAX_CONV = 8;
@@ -140,7 +142,7 @@ static bool cs_match_at(const ggml_cgraph * cgraph, int i, cs_match & m) {
     for (; k < n_between; ++k) {
         const ggml_tensor * t = cgraph->nodes[between[k]];
         const bool cpy_later = i_cpy > between[k];
-        bool ok = !cs_overlap(t, x) && !cs_overlap(t, w) && !cs_overlap(t, conv) && !(cpy_later && cs_overlap(t, cell));
+        bool ok = !cs_overlap(t, x) && !cs_overlap(t, w) && !cs_overlap(t, conv) && !(cpy_later && cs_overlap(t, cell)) && !ggml_cuda_hidden_copy_overlap_fork(t, conv);
         for (int s = 0; s < GGML_MAX_SRC && ok; ++s) {
             ok = !cs_overlap(t->src[s], conv) && !(cpy_later && cs_overlap(t->src[s], cell));
         }
@@ -226,7 +228,7 @@ int ggml_cuda_try_fuse_conv_step_fork(ggml_backend_cuda_context & ctx, const ggm
         bool epi_apart = true;   // nodes between run after the epilogue now: they must not touch its output
         for (int k = 0; k < m.n_between && epi_apart; ++k) {
             const ggml_tensor * t = cgraph->nodes[m.between[k]];
-            epi_apart = !cs_overlap(t, out);
+            epi_apart = !cs_overlap(t, out) && !ggml_cuda_hidden_copy_overlap_fork(t, out);
             for (int s = 0; s < GGML_MAX_SRC && epi_apart; ++s) { epi_apart = !cs_overlap(t->src[s], out); }
         }
         if (apart(x) && apart(cell) && apart(past) && (apart(nw) || nw_own) && epi_apart) {

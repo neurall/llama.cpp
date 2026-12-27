@@ -23,6 +23,85 @@ static bool overlap(const ggml_tensor * a, const ggml_tensor * b) {
     return a0 < b0 + ggml_nbytes(b) && b0 < a0 + ggml_nbytes(a);
 }
 
+// the same copy and a launch that runs later nodes ahead of their turn (multimove-fork.cu, 2026-12-27): a gather in front of the norm takes a later gather with it, whose output the
+// allocator put on the copy once its last matvec had run. The matvecs then read the gathered rows as their input: GLM 5.3 Flash with its draft gave NaN. The CPU is the reference
+static void moved_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
+    const int64_t n_embd = 4096, rows = 2, n_out = 1024, n_state = 4096;
+    const int n_layer = 4;
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+    std::vector<float> ref, x(n_embd * rows), wv(n_embd), sv(n_state * 8), mv(n_embd * n_out);
+    for (float & v : x)  { v = uni(rng); }
+    for (float & v : wv) { v = 1.0f + 0.5f * uni(rng); }
+    for (float & v : sv) { v = 100.0f * uni(rng); }
+    for (float & v : mv) { v = uni(rng) / std::sqrt((float) n_embd); }
+    const int32_t ids[2] = { 5, 2 };
+    for (ggml_backend_t dev : { cpu, gpu }) {
+        ggml_context * wctx = ggml_init({ 8 * ggml_tensor_overhead(), nullptr, true });
+        ggml_tensor * q = ggml_new_tensor_2d(wctx, GGML_TYPE_Q8_0, n_embd, n_out), * k = ggml_new_tensor_2d(wctx, GGML_TYPE_Q8_0, n_embd, n_out);
+        ggml_tensor * w = ggml_new_tensor_1d(wctx, GGML_TYPE_F32, n_embd), * state = ggml_new_tensor_2d(wctx, GGML_TYPE_F32, n_state, 8);
+        ggml_backend_buffer_t wbuf = ggml_backend_alloc_ctx_tensors(wctx, dev);
+        ggml_backend_buffer_set_usage(wbuf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        std::vector<uint8_t> qv(ggml_nbytes(q));
+        ggml_quantize_chunk(q->type, mv.data(), qv.data(), 0, n_out, n_embd, nullptr);
+        ggml_backend_tensor_set(q, qv.data(), 0, qv.size());
+        ggml_backend_tensor_set(k, qv.data(), 0, qv.size());
+        ggml_backend_tensor_set(w, wv.data(), 0, ggml_nbytes(w));
+        ggml_backend_tensor_set(state, sv.data(), 0, ggml_nbytes(state));
+
+        ggml_context * ctx = ggml_init({ 256 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true });
+        ggml_cgraph * gf = ggml_new_graph(ctx);
+        ggml_tensor * in = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, rows), * at = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, rows);
+        ggml_set_input(in);
+        ggml_set_input(at);
+        ggml_tensor * norm[n_layer], * late[n_layer], * sum = nullptr;
+        for (int il = 0; il < n_layer; ++il) {
+            ggml_tensor * early = ggml_get_rows(ctx, state, at);
+            ggml_build_forward_expand(gf, early);
+            norm[il] = ggml_mul(ctx, ggml_rms_norm(ctx, ggml_scale(ctx, in, 2.0f + il), 1e-6f), w);
+            ggml_tensor * a = ggml_mul_mat(ctx, q, norm[il]), * b = ggml_mul_mat(ctx, k, norm[il]);
+            ggml_build_forward_expand(gf, a);
+            ggml_build_forward_expand(gf, b);
+            ggml_tensor * r = ggml_mul(ctx, ggml_soft_max(ctx, a), ggml_soft_max(ctx, b));
+            for (int k2 = 0; k2 < 8; ++k2) { r = ggml_soft_max(ctx, r); }   // the copy stays allocated for the 8 nodes behind its last reader that depend on it
+            ggml_build_forward_expand(gf, r);
+            late[il] = ggml_get_rows(ctx, state, at);
+            ggml_build_forward_expand(gf, late[il]);
+            r   = ggml_add(ctx, a, ggml_add(ctx, r, ggml_view_2d(ctx, ggml_sub(ctx, late[il], early), n_out, rows, n_state * sizeof(float), 0)));
+            r   = ggml_add(ctx, r, ggml_view_2d(ctx, norm[il], n_out, rows, n_embd * sizeof(float), 0));   // the norm itself stays allocated: only its copy's memory is free for the gather
+            sum = sum ? ggml_add(ctx, sum, r) : r;
+            ggml_build_forward_expand(gf, sum);
+        }
+        ggml_set_output(sum);
+        ggml_backend_t backends[2] = { gpu, cpu };
+        ggml_backend_sched_t sched = ggml_backend_sched_new(dev == cpu ? &backends[1] : backends, nullptr, dev == cpu ? 1 : 2, 2048, false, true);
+        CHECK(ggml_backend_sched_alloc_graph(sched, gf));
+        ggml_backend_tensor_set(in, x.data(), 0, ggml_nbytes(in));
+        ggml_backend_tensor_set(at, ids, 0, sizeof(ids));
+        CHECK(ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS);
+        std::vector<float> out(ggml_nelements(sum));
+        ggml_backend_tensor_get(sum, out.data(), 0, ggml_nbytes(sum));
+        if (dev == cpu) {
+            ref = out;
+        } else {
+            int on_copy = 0;
+            for (int il = 0; il < n_layer; ++il) {
+                const ggml_tensor * copy = (const ggml_tensor *) norm[il]->extra;
+                on_copy += copy && copy->data && overlap(copy, late[il]);
+            }
+            double err = 0, nrm = 0;
+            for (size_t i = 0; i < out.size(); ++i) { err += (out[i] - ref[i]) * (double) (out[i] - ref[i]); nrm += ref[i] * (double) ref[i]; }
+            printf("moved ahead: %d of %d later gathers lie on their layer's q8_1 copy, nmse against the CPU %.2e\n", on_copy, n_layer, err / nrm);
+            CHECK(on_copy > 0);
+            CHECK(err / nrm < 1e-3);
+        }
+        ggml_backend_sched_free(sched);
+        ggml_free(ctx);
+        ggml_backend_buffer_free(wbuf);
+        ggml_free(wctx);
+    }
+}
+
 int main(int argc, char ** argv) {
     const int calls = argc > 1 ? atoi(argv[1]) : 200;
 #ifdef _WIN32
@@ -34,6 +113,8 @@ int main(int argc, char ** argv) {
     ggml_backend_t gpu = ggml_backend_init_by_name("CUDA0", nullptr);
     if (!gpu) { printf("no CUDA card: skipped\n"); return 0; }
     ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+
+    moved_ahead(gpu, cpu);
 
     const int64_t n_embd = 4096, n_ff = 8192, rows = 2;
     const int n_layer = 4;   // 4 x 12 nodes: a graph under 32 nodes gets no plan

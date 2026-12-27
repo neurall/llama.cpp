@@ -2713,6 +2713,13 @@ static int ggml_cuda_try_fuse_hc_weights(ggml_backend_cuda_context * cuda_ctx, g
     return idxs[3] - i;
 }
 
+// fork: whether t's output lies on the q8_1 copy that node's launch writes or reads ([TAG_CONVERT_SCRATCH]). The copy is no output and no source of any node, so a launch that runs t
+// ahead of node must ask for it: the allocator gives the copy's memory away behind its last reader
+bool ggml_cuda_hidden_copy_overlap_fork(const ggml_tensor * node, const ggml_tensor * t) {
+    const ggml_tensor * w = ggml_cuda_convert_scratch(node), * r = ggml_cuda_convert_read_fork(node);
+    return (w && w->data && ggml_cuda_tensors_overlap(w, t)) || (r && r->data && ggml_cuda_tensors_overlap(r, t));
+}
+
 // fork: GGML_CUDA_MMVQ_GROUPS (--moe matvec-groups): 0: each matvec in a launch of its own, 1: upstream's rule, all that read one input, 2: of those only the ones needed at the same time
 static int ggml_cuda_matvec_groups_fork() {
     static const int v = getenv("GGML_CUDA_MMVQ_GROUPS") ? atoi(getenv("GGML_CUDA_MMVQ_GROUPS")) : 2;
@@ -3022,7 +3029,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
 
             bool output_safe = true;
             for (int k = i + 1; k < j && output_safe; ++k) {
-                output_safe = !ggml_cuda_tensors_overlap(dst, cgraph->nodes[k]);
+                output_safe = !ggml_cuda_tensors_overlap(dst, cgraph->nodes[k]) && !ggml_cuda_hidden_copy_overlap_fork(cgraph->nodes[k], dst);
                 for (int s = 0; s < GGML_MAX_SRC && output_safe; ++s) {
                     const ggml_tensor * src = cgraph->nodes[k]->src[s];
                     output_safe = src == nullptr || !ggml_cuda_tensors_overlap(dst, src);
@@ -3281,7 +3288,7 @@ int ggml_cuda_try_fuse_fork(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * 
                             for (int k = end; k < bi && bdev; ++k) {
                                 const ggml_tensor * t = cgraph->nodes[k];
                                 if (k == ci || ggml_cuda_is_view_or_noop(t) || nodes_fused[k]) { continue; }
-                                bool hit = ggml_cuda_tensors_overlap(t, c) || ggml_cuda_tensors_overlap(t, b);
+                                bool hit = ggml_cuda_tensors_overlap(t, c) || ggml_cuda_tensors_overlap(t, b) || ggml_cuda_hidden_copy_overlap_fork(t, c) || ggml_cuda_hidden_copy_overlap_fork(t, b);
                                 for (int s2 = 0; s2 < GGML_MAX_SRC && !hit; ++s2) {
                                     hit = t->src[s2] && (ggml_cuda_tensors_overlap(t->src[s2], c) || ggml_cuda_tensors_overlap(t->src[s2], b));
                                 }

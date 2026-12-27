@@ -9,6 +9,8 @@
 #include <atomic>
 #include <vector>
 
+bool ggml_cuda_hidden_copy_overlap_fork(const ggml_tensor * node, const ggml_tensor * t);   // fusion.cu: t's output on the q8_1 copy that node's launch writes or reads
+
 constexpr int MMOVE_MAX = 16;
 
 struct mmove_op {
@@ -132,7 +134,7 @@ int ggml_cuda_try_fuse_multimove_fork(ggml_backend_cuda_context & ctx, const ggm
             for (int q = 1; q < a.n; ++q) { member |= idx[q] == k; }
             // a node marked fused already ran (an earlier group, a fusion that runs nodes ahead): its writes are done, it reads nothing later
             if (member || nodes_fused[k] || ggml_cuda_is_view_or_noop(b) || ggml_nelements(b) == 0) { continue; }
-            safe = !mmove_overlap(t, b) && !mmove_reads_overlap(t, b) && !mmove_reads_overlap(b, t);
+            safe = !mmove_overlap(t, b) && !mmove_reads_overlap(t, b) && !mmove_reads_overlap(b, t) && !ggml_cuda_hidden_copy_overlap_fork(b, t);
         }
         if (safe) { idx[a.n++] = j; }
     }
