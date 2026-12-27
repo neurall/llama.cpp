@@ -67,6 +67,8 @@ ggml_backend_dev_t mtmd_select_device(bool use_gpu, ggml_backend_dev_t device) {
     return dev ? dev : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU);
 }
 
+LLAMA_API void llama_media_ring_fork(ggml_backend_sched_t sched); // src/llama-context.cpp (no header edit)
+
 mtmd_backends::mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_nodes,
                              ggml_backend_sched_eval_callback cb_eval, void * cb_eval_user_data) {
     threadpool = mtmd_threadpool_init(n_threads);
@@ -112,6 +114,7 @@ mtmd_backends::mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_n
     if (cb_eval != nullptr) {
         ggml_backend_sched_set_eval_callback(sched.get(), cb_eval, cb_eval_user_data);
     }
+    llama_media_ring_fork(sched.get()); // the weights that wait in RAM go to the card one matrix ahead
 }
 
 // hash of the op, type and shape of every node and its sources
@@ -148,14 +151,14 @@ LLAMA_API bool llama_media_pool_fork(ggml_backend_dev_t dev);
 LLAMA_API bool llama_media_pool_due_fork(ggml_backend_dev_t dev);
 LLAMA_API bool llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was);
 LLAMA_API void llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
-LLAMA_API void llama_media_return_fork(ggml_backend_dev_t dev, size_t was);
+LLAMA_API void llama_media_return_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t was);
 LLAMA_API bool llama_media_hold_fork(ggml_backend_dev_t dev, size_t bytes, ggml_backend_buffer_t * buf, size_t * at, size_t was[2]);
 LLAMA_API void llama_media_drop_fork(ggml_backend_dev_t dev, const size_t was[2]);
 LLAMA_API void llama_fa_media_fork(int dk, int dv, int tk, int tv);
 
 bool mtmd_pool_on(ggml_backend_dev_t dev) { return llama_media_pool_due_fork(dev); }
 
-mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { llama_media_return_fork(dev, was); } }
+mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { llama_media_return_fork(sched, dev, was); } }
 
 mtmd_pool_hold::~mtmd_pool_hold() { if (dev) { llama_media_drop_fork(dev, was); } }
 
@@ -231,7 +234,8 @@ ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<gg
     ggml_backend_sched_reserve_size(sched, mtmd_mark_output(build()), sizes.data());
     const bool lent = llama_media_lend_fork(sched, backend, sizes[0], &lease.was);
     if (lent) {
-        lease.dev = dev;
+        lease.dev   = dev;
+        lease.sched = sched;
     } else if (sizes[0] > 0) {   // 0: no node of it runs on the card anyway (a speech model's small graph in front of its encoder)
         LOG_WRN("%s: SLOW: the pool on %s has no room for the encode's %.1f MiB, it runs on the CPU\n", __func__, ggml_backend_dev_name(dev), sizes[0] / 1048576.0);
     }

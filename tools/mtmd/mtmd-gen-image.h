@@ -263,7 +263,9 @@ private:
         std::vector<choice> choices; // the best one first
         std::function<void(ggml_context *)> make_kept;
         std::vector<std::function<ggml_cgraph * ()>> graphs; // the largest ones, to measure them
+        std::vector<std::pair<int, int>> tokens; // of each graph of the network: all, and those of them that a step need not compute again when they are kept
         size_t i_choice = 0;
+        bool   one_card = false; // the split was given up
         bool   alone    = false; // the weights of the other stages have to leave
     } stage;
 
@@ -276,8 +278,11 @@ private:
     ggml_backend_buffer_ptr buf_ram;
 
     int n_chunks = 1; // of the graphs of the network
+    ggml_type net_type = GGML_TYPE_COUNT; // of most of its weights
     std::unique_ptr<mtmd_split_cards> split; // the network runs on parts of its matrices, one on each card
     bool enter_split();
+    // seconds of one step on the first card, calculated; infinite: it has no way there
+    double step_on_one_card(mtmd_split_cards & s, double bytes);
     std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
 
     // kept by the stage

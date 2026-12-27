@@ -41,6 +41,8 @@ GGML_API void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backen
 // on: a weight in host memory that has no part on the cards (`part` gives null) waits there: each card gets its rows or columns of it right before the piece of
 // the graph that reads them, and their place on the card is free again behind their last reader. For a network larger than the cards together. From the next cut on
 GGML_API void   ggml_msplit_late(struct ggml_msplit * m, bool on);
+// on (the default): such parts go up on a queue of their own while the piece before theirs computes, where the cards have events. From the next cut on
+GGML_API void   ggml_msplit_late_ahead(struct ggml_msplit * m, bool on);
 // fills card j's part p of the whole tensor t in host memory, cut as st says; the card's queue does it
 GGML_API void   ggml_msplit_send_part(struct ggml_msplit * m, size_t card, const struct ggml_tensor * t, struct ggml_tensor * p, const ggml_msplit_state * st);
 GGML_API size_t ggml_msplit_late_bytes(const struct ggml_msplit * m, size_t card);   // sent to the card at each run of the graph cut last
@@ -56,6 +58,7 @@ GGML_API struct ggml_tensor * ggml_msplit_part_shape(struct ggml_context * ctx, 
 // what the run before took: pieces and sums of the graph, and per card the seconds it computed, waited for the other cards' part of a sum, and summed
 GGML_API int  ggml_msplit_n_pieces(const struct ggml_msplit * m);
 GGML_API int  ggml_msplit_n_sums(const struct ggml_msplit * m);
+GGML_API size_t ggml_msplit_sum_bytes(const struct ggml_msplit * m);   // of all sums of the graph cut last: what each card gives to the others
 
 #ifdef __cplusplus
 }

@@ -4656,15 +4656,26 @@ static size_t ggml_backend_sched_prefetch_bytes(ggml_backend_sched_t sched, cons
 static std::atomic<uint64_t> g_dense_pf_b { 0 }, g_dense_pf_n { 0 };
 extern "C" GGML_API void ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n);
 void ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n) { *bytes = g_dense_pf_b.exchange(0); *n = g_dense_pf_n.exchange(0); }
-extern "C" GGML_API size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
-size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev) {
+// *work: weight bytes x rows of all products that read them (a layer computed in parts reads one copy several times), what the ring's price is formed from
+extern "C" GGML_API size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, double * work);
+size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, double * work) {
     size_t sum = 0;
+    *work = 0.0;
     if (!sched->dense_pf) { return 0; }
+    std::unordered_set<const ggml_tensor *> staged;
     for (int i = 0; i < sched->n_splits; i++) {
         struct ggml_backend_sched_split * s = &sched->splits[i];
         ggml_tensor * in = NULL, * cpy = NULL;
         if (s->graph.n_nodes == 0 || s->head->op != GGML_OP_MUL_MAT || ggml_backend_get_device(sched->backends[s->backend_id]) != dev) { continue; }
-        if (ggml_backend_sched_prefetch_target(sched, s, &in, &cpy)) { sum += ggml_nbytes(in); }
+        if (ggml_backend_sched_prefetch_target(sched, s, &in, &cpy)) { sum += ggml_nbytes(in); staged.insert(cpy); }
+    }
+    for (int i = 0; i < sched->n_splits && !staged.empty(); i++) {
+        const struct ggml_backend_sched_split * s = &sched->splits[i];
+        if (ggml_backend_get_device(sched->backends[s->backend_id]) != dev) { continue; }
+        for (int k = 0; k < s->graph.n_nodes; k++) {
+            const ggml_tensor * n = s->graph.nodes[k];
+            if (n->op == GGML_OP_MUL_MAT && staged.count(n->src[0])) { *work += (double) ggml_nbytes(n->src[0]) * (double) ggml_nrows(n->src[1]); }
+        }
     }
     return sum;
 }

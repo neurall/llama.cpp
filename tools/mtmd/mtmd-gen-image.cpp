@@ -3,10 +3,14 @@
 
 #include "ggml-backend.h"
 #include "mtmd-impl.h"
+#include "llama.h"
+
+LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev); // src/llama-moecache-fork.cpp (no header edit)
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 float mtmd_gen_image_shift(int n_tokens) {
@@ -534,32 +538,100 @@ void mtmd_gen_image_runner::end() {
     card.close();
 }
 
-// the network on all cards at once. Forced so far: --moe media-split=1
+double mtmd_gen_image_runner::step_on_one_card(mtmd_split_cards & s, double bytes) {
+    const double room  = (double) llama_layer_pool_room_fork(ggml_backend_get_device(backends.backend));
+    const int    n_run = (int) stage.graphs.size();
+    double kept = 0.0;
+    std::vector<int> tokens;
+    for (const auto & t : stage.tokens) {
+        kept += 2.0 * model.hparams.n_layer * model.hparams.n_embd * t.second * ggml_type_size(GGML_TYPE_F16);
+        tokens.push_back(t.first);
+    }
+    for (int n : { 1, 4, 16 }) {
+        n_chunks = n;
+        const double work = (double) card.measure(stage.graphs);
+        if (work > room) {
+            continue;
+        }
+        if (!s.measure(net_type, model.hparams.n_embd, model.hparams.n_layer, bytes, tokens, work)) {
+            return 0.0; // unknown: it stays on one card
+        }
+        mtmd_plan_card c = s.speeds[0];
+        if (kept > 0.0 && kept + work <= room) { // these tokens are computed in the first step only
+            double all = 0.0, again = 0.0;
+            for (const auto & t : stage.tokens) {
+                all   += t.first;
+                again += t.first - t.second;
+            }
+            c.compute *= again / all;
+            c.room = std::max(0.0, c.room - kept);
+        }
+        c.link /= n_run; // sent for each graph of the step
+        size_t ring = 0; // three places, each for the largest matrix (ppx_ring_slots)
+        for (const auto & [name, t] : model.cbx_tensors) {
+            if (name.rfind(mtmd_gen_image_parts()[NETWORK].prefixes[0], 0) == 0) {
+                ring = std::max(ring, 3 * ggml_nbytes(t));
+            }
+        }
+        return mtmd_plan_one(c, bytes, mtmd_split_cards::ahead(), (double) ring);
+    }
+    s.measure(net_type, model.hparams.n_embd, model.hparams.n_layer, bytes, tokens, room); // for the shares
+    return std::numeric_limits<double>::infinity();
+}
+
+// the network on all cards at once, when that is calculated to be faster. --moe media-split=1: in any case, =0: never
 bool mtmd_gen_image_runner::enter_split() {
     const char * o = llama_moe_get_opt("media-split");
-    if (stage.part != NETWORK || !o || atoi(o) == 0) {
+    const bool forced = o && atoi(o) != 0;
+    if (stage.part != NETWORK || stage.one_card || (o && !forced) || !card.layered()) {
         return false;
     }
-    leave();
+    stage.one_card = true; // until it stands
+    const std::string & prefix = mtmd_gen_image_parts()[NETWORK].prefixes[0];
+    double bytes = 0.0;
+    std::map<ggml_type, double> of_type;
+    for (const auto & [name, t] : model.cbx_tensors) {
+        if (name.rfind(prefix, 0) == 0) {
+            if (!t->buffer || model.drive_offsets.count(name)) {
+                return false; // only the drive holds it
+            }
+            bytes += ggml_nbytes(t);
+            of_type[t->type] += ggml_nbytes(t);
+        }
+    }
     auto s = std::make_unique<mtmd_split_cards>(backends.backend, backends.backend_cpu);
     if (s->n_cards() < 2) {
         return false;
     }
+    leave();
     card.close(); // its room goes back to the pool of the card
+    weights  = model.cbx_tensors;
+    net_type = std::max_element(of_type.begin(), of_type.end(), [](const auto & a, const auto & b) { return a.second < b.second; })->first;
+    const double one = step_on_one_card(*s, bytes);
     for (; stage.i_choice < stage.choices.size() && !stage.choices[stage.i_choice].cpu; stage.i_choice++) {
         const choice & c = stage.choices[stage.i_choice];
         if (c.kept || !c.weights) {
             continue; // shortcut: the rows of the text are computed in each step, they are few; keep them when long texts come
         }
         n_chunks = c.n_chunks;
-        weights  = model.cbx_tensors;
         split    = std::move(s); // the graphs ask for it
-        if (split->prepare(weights, mtmd_gen_image_parts()[NETWORK].prefixes[0], model.hparams.n_embd / model.hparams.n_head, stage.graphs)) {
-            return true;
+        if (split->prepare(weights, prefix, model.hparams.n_embd / model.hparams.n_head, stage.graphs)) {
+            const bool   known = split->speeds.size() == split->n_cards();
+            const double all   = known ? split->seconds(stage.graphs.size()) : 0.0;
+            const bool   takes = forced || std::isinf(one) || (known && mtmd_plan_takes_split(one, all));
+            LOG_INF("%s: DECISION media_split: %s, a step is calculated to take %.0f ms on one card and %.0f ms on parts of the matrices on %zu cards%s\n", __func__,
+                    takes ? "all cards" : "one card", 1e3 * one, 1e3 * all, split->n_cards(), forced ? " (forced)" : "");
+            if (!takes) {
+                break;
+            }
+            if (split->place()) {
+                stage.one_card = false;
+                return true;
+            }
         }
         s = std::move(split);
     }
-    LOG_WRN("%s: the cards have no room for the matrix split of the network\n", __func__);
+    split.reset();
     stage.i_choice = 0;
     return false;
 }
@@ -724,6 +796,7 @@ void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_l
     next.choices = network_choices(/* with_kept */ true);
     for (size_t i = 0; i < layouts.size(); i++) {
         next.graphs.push_back([=]() { return build_network(i, n_text[i]); });
+        next.tokens.emplace_back(layouts[i]->n_tokens(), layouts[i]->n_prefix);
     }
     next.make_kept = [this](ggml_context * ctx) {
         const int n_head = model.hparams.n_head;
@@ -743,6 +816,7 @@ void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given) {
     next.part    = NETWORK;
     next.choices = network_choices(/* with_kept */ false);
     next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given); });
+    next.tokens.emplace_back(n_tokens, 0);
     enter(std::move(next));
 }
 

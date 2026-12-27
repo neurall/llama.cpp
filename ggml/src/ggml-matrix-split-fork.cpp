@@ -933,7 +933,11 @@ struct ggml_msplit {
     struct late_t { const ggml_tensor * whole; ggml_tensor * part; msplit_state st; };
     bool                                                      late_on = false;    // ggml_msplit_late
     std::vector<std::vector<late_t>>                          late;       // per card: its parts of weights that wait in host memory
-    std::vector<std::vector<std::vector<size_t>>>             late_at;    // per card, per piece: the ones sent before it
+    std::vector<std::vector<std::vector<size_t>>>             late_at;    // per card, per piece: the ones it is the first to read
+    bool                                                      ahead_on = true;    // ggml_msplit_late_ahead
+    bool                                                      ahead = false;      // of the graph cut last: they are sent while the piece before computes
+    struct side_t { ggml_backend_ptr queue; ggml_backend_event_ptr room, sent; }; // room: the piece before last has ended, its memory can be written
+    std::vector<side_t>                                       side;               // per card: what sends them
     std::vector<const ggml_tensor *>                          out;        // gathered to the host at the end of a run
     ggml_cgraph *                                             hgraph = nullptr;   // what the host makes
     ggml_cgraph *                                             after = nullptr;    // what the host makes of the results, once the cards have ended
@@ -1223,6 +1227,24 @@ void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backend_buffer_
 }
 
 void ggml_msplit_late(struct ggml_msplit * m, bool on) { m->late_on = on; }
+void ggml_msplit_late_ahead(struct ggml_msplit * m, bool on) { m->ahead_on = on; }
+
+// a second queue and two events for every card. A CPU computes at once and needs none: there only the places are those of sending ahead (the unit test)
+static bool msplit_side_ready(ggml_msplit & m) {
+    if (!m.side.empty()) { return true; }
+    std::vector<ggml_msplit::side_t> side(m.n);
+    for (size_t j = 0; j < m.n; j++) {
+        ggml_backend_dev_t dev = ggml_backend_get_device(m.cards[j]);
+        side[j].queue.reset(ggml_backend_dev_init(dev, nullptr));
+        if (!side[j].queue) { return false; }
+        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) { continue; }
+        side[j].room.reset(ggml_backend_event_new(dev));
+        side[j].sent.reset(ggml_backend_event_new(dev));
+        if (!side[j].room || !side[j].sent) { return false; }
+    }
+    m.side = std::move(side);
+    return true;
+}
 
 size_t ggml_msplit_late_bytes(const struct ggml_msplit * m, size_t card) {
     size_t sum = 0;
@@ -1231,13 +1253,13 @@ size_t ggml_msplit_late_bytes(const struct ggml_msplit * m, size_t card) {
 }
 
 // a card's part of a weight that waits in host memory goes up, in the order of the card's own work: behind the pieces launched before, ahead of the next one
-static void msplit_late_send(ggml_msplit & m, size_t j, const ggml_msplit::late_t & l) {
+static void msplit_late_send(ggml_msplit & m, size_t j, const ggml_msplit::late_t & l, ggml_backend_t queue) {
     const ggml_tensor * t = l.whole;
     const char * data = (const char *) t->data;
     const int d = l.st.axis;
     if (ggml_nelements(l.part) == 0) { return; }
     if (d < 0 || d >= GGML_MAX_DIMS) {   // the same on every card
-        ggml_backend_tensor_set_async(m.cards[j], l.part, data, 0, ggml_nbytes(t));
+        ggml_backend_tensor_set_async(queue, l.part, data, 0, ggml_nbytes(t));
         return;
     }
     const int64_t blck = d == 0 ? ggml_blck_size(t->type) : 1;
@@ -1251,8 +1273,8 @@ static void msplit_late_send(ggml_msplit & m, size_t j, const ggml_msplit::late_
                 GGML_ASSERT(l.st.ne[s*m.n + c] % blck == 0);
                 const size_t len = l.st.ne[s*m.n + c] / blck * t->nb[d];
                 if (c == j && len > 0) {
-                    if (rows == 1) { ggml_backend_tensor_set_async   (m.cards[j], l.part, data + from, to, len); }
-                    else           { ggml_backend_tensor_set_2d_async(m.cards[j], l.part, data + from, to, len, rows, row_p, row_t); }
+                    if (rows == 1) { ggml_backend_tensor_set_async   (queue, l.part, data + from, to, len); }
+                    else           { ggml_backend_tensor_set_2d_async(queue, l.part, data + from, to, len, rows, row_p, row_t); }
                     to += len;
                 }
                 from += len;
@@ -1262,7 +1284,7 @@ static void msplit_late_send(ggml_msplit & m, size_t j, const ggml_msplit::late_
 }
 
 void ggml_msplit_send_part(struct ggml_msplit * m, size_t card, const struct ggml_tensor * t, struct ggml_tensor * p, const ggml_msplit_state * st) {
-    msplit_late_send(*m, card, {t, p, *st});
+    msplit_late_send(*m, card, {t, p, *st}, m->cards[card]);
 }
 
 // the places msplit_sum copies the other cards' parts to, behind a card's nodes where the caller placed those
@@ -1290,6 +1312,11 @@ size_t ggml_msplit_scratch(const struct ggml_msplit * m, size_t card) {
 
 int ggml_msplit_n_pieces(const struct ggml_msplit * m) { return m->gf ? (int) m->last.size() + 1 : 0; }
 int ggml_msplit_n_sums(const struct ggml_msplit * m)   { return m->gf ? (int) m->last.size() : 0; }
+size_t ggml_msplit_sum_bytes(const struct ggml_msplit * m) {
+    size_t sum = 0;
+    for (int i : m->last) { sum += m->gf ? ggml_nbytes(m->gf->nodes[i]) : 0; }
+    return sum;
+}
 
 bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     ggml_msplit & m = *mp;
@@ -1745,12 +1772,17 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         const ggml_init_params ip = { mem + mem / 8 + 4096, nullptr, true };
         m.gctx.reset(ggml_init(ip));
     }
+    m.ahead = m.ahead_on && max_late > 0 && msplit_side_ready(m);
     for (size_t j = 0; j < m.n; j++) {
         ggml_cgraph * full = m.full[j] = ggml_new_graph_custom(m.gctx.get(), full_cap, false);
-        // a part from host memory takes its place where the piece begins that reads it first: it is sent before that piece, so nothing of the piece may lie there
+        // a part from host memory takes its place where the piece begins that reads it first, or the piece before it (m.ahead): it is sent before or beside that
+        // piece, so nothing of the piece may lie there
         std::map<const ggml_tensor *, size_t> waits;
         for (size_t k = 0; k < m.late[j].size(); k++) { waits[m.late[j][k].part] = k; }
         m.late_at[j].assign(n_pieces, {});
+        const auto place_late = [&](size_t p) {
+            for (const size_t k : m.late_at[j][p]) { full->nodes[full->n_nodes++] = m.late[j][k].part; }
+        };
         for (size_t p = 0, a = 0; p < n_pieces; p++) {
             const size_t b = p < n_sums ? m.last[p] + 1 : gf->n_nodes;
             for (size_t i = a; i < b && !waits.empty(); i++) {
@@ -1759,11 +1791,16 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
                     while (src != nullptr && src->view_src != nullptr) { src = src->view_src; }
                     if (const auto it = waits.find(src); it != waits.end()) {
                         m.late_at[j][p].push_back(it->second);
-                        full->nodes[full->n_nodes++] = m.late[j][it->second].part;
                         waits.erase(it);
                     }
                 }
             }
+            a = b;
+        }
+        for (size_t p = 0, a = 0; p < n_pieces; p++) {
+            const size_t b = p < n_sums ? m.last[p] + 1 : gf->n_nodes;
+            if (p == 0 || !m.ahead)              { place_late(p); }
+            if (m.ahead && p + 1 < n_pieces)     { place_late(p + 1); }
             for (size_t i = a; i < b; i++) {
                 if (nodes[j][i] != nullptr) {
                     full->nodes[full->n_nodes++] = nodes[j][i];
@@ -1774,7 +1811,14 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         for (ggml_tensor * t : m.leafs[j]) {
             full->leafs[full->n_leafs++] = t;
         }
-        if (!ggml_gallocr_alloc_graph(m.ga[j].get(), full) || (m.place[j].buf != nullptr && ggml_msplit_peak(&m, j) > m.place[j].cap)) {
+        const bool fits = ggml_gallocr_alloc_graph(m.ga[j].get(), full) && (m.place[j].buf == nullptr || ggml_msplit_peak(&m, j) <= m.place[j].cap);
+        if (!fits && m.ahead) {   // two pieces' parts at a time are too much: again with those of one
+            m.ahead_on = false;
+            const bool ok = ggml_msplit_cut(mp, gf);
+            m.ahead_on = true;
+            return ok;
+        }
+        if (!fits) {
             GGML_LOG_ERROR("%s: card %zu (%s) has no memory for its part of the graph\n", __func__, j, ggml_backend_name(m.cards[j]));
             return false;
         }
@@ -2056,7 +2100,21 @@ enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
     const bool all = again && m.comm_all != nullptr && !m.flat.empty() && m.comm_all(m.comm_ctx, m.flat.data(), n_pieces, m.uid);
     for (size_t p = 0; p < n_pieces && !all; p++) {
         for (size_t j = 0; j < m.n; j++) {
-            for (const size_t k : m.late_at[j][p]) { msplit_late_send(m, j, m.late[j][k]); }
+            const auto & now = m.late_at[j][p];
+            if (p == 0 || !m.ahead) {
+                for (const size_t k : now) { msplit_late_send(m, j, m.late[j][k], m.cards[j]); }
+            } else if (!now.empty() && m.side[j].sent) {
+                ggml_backend_event_wait(m.cards[j], m.side[j].sent.get());
+            }
+            if (m.ahead && p + 1 < n_pieces && !m.late_at[j][p + 1].empty()) {   // the next piece's parts, beside this piece
+                auto & s = m.side[j];
+                if (s.room) {
+                    ggml_backend_event_record(s.room.get(), m.cards[j]);
+                    ggml_backend_event_wait(s.queue.get(), s.room.get());
+                }
+                for (const size_t k : m.late_at[j][p + 1]) { msplit_late_send(m, j, m.late[j][k], s.queue.get()); }
+                if (s.sent) { ggml_backend_event_record(s.sent.get(), s.queue.get()); }
+            }
         }
         // a piece that rings is launched behind the other cards' pieces, and its bells are served before anything else is launched: the bell thread
         // serves one graph at a time, and the cards without the experts compute meanwhile

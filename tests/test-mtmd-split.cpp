@@ -3,6 +3,7 @@
 
 #include "mtmd-gen-image.h"
 #include "mtmd-split.h"
+#include "mtmd-split-plan.h"
 
 #include "../ggml/src/ggml-matrix-split-fork.h"
 
@@ -213,17 +214,21 @@ static void compare(testing & t, const std::string & what, const network & n, co
         size_t peak = ggml_msplit_peak(m, 0);
         cut.in_ram = true;
         ggml_msplit_late(m, true);
+        for (bool ahead : { false, true }) { // the parts of the next piece have their places beside the piece that computes
+        const std::string how = ahead ? ", layers in RAM, sent ahead" : ", layers in RAM";
+        ggml_msplit_late_ahead(m, ahead);
         gs = build(true, shares.size() == 3 ? 4 : 1);
         const bool ok_ram = ggml_msplit_cut(m, gs);
-        t.assert_true(name + ", layers in RAM: cut", ok_ram);
+        t.assert_true(name + how + ": cut", ok_ram);
         if (ok_ram) {
             for (int again = 0; again < 2; again++) {
                 set_inputs(gs);
-                t.assert_true(name + ", layers in RAM: runs", ggml_msplit_run(m) == GGML_STATUS_SUCCESS);
+                t.assert_true(name + how + ": runs", ggml_msplit_run(m) == GGML_STATUS_SUCCESS);
             }
-            t.assert_true(name + ", layers in RAM: equal to the whole", same((const float *) ggml_graph_get_tensor(gs, "out")->data));
+            t.assert_true(name + how + ": equal to the whole", same((const float *) ggml_graph_get_tensor(gs, "out")->data));
             const size_t sent = ggml_msplit_late_bytes(m, 0), more = ggml_msplit_peak(m, 0) - std::min(peak, ggml_msplit_peak(m, 0));
-            t.assert_true(name + ", layers in RAM: " + std::to_string(sent) + " bytes sent in " + std::to_string(more) + " more bytes of room", sent > 0 && more < sent * 3 / 4);
+            t.assert_true(name + how + ": " + std::to_string(sent) + " bytes sent in " + std::to_string(more) + " more bytes of room", sent > 0 && more < (ahead ? sent : sent * 3 / 4));
+        }
         }
         ggml_msplit_free(m);
     }
@@ -314,5 +319,39 @@ int main() {
             }
         }, cards);
     });
+    // GB and seconds; the first one is the 6 GB picture network on 2 GB cards as measured on 2026-12-27: 0.26 s a pass on a whole card, 1.3 GB of room
+    t.test("one card or all of them", [](testing & t) {
+        auto ends = [](const std::vector<mtmd_plan_card> & c, double w) {
+            const auto s = mtmd_plan_shares(c, w);
+            std::vector<double> sent;
+            for (size_t j = 0; j < c.size(); j++) { sent.push_back(std::max(0.0, s[j] * w - c[j].room)); }
+            return std::make_pair(s, sent);
+        };
+        const std::vector<mtmd_plan_card> small = { { 0.26, 26.7, 1.3 }, { 0.26, 26.7, 1.3 } };
+        auto [s, sent] = ends(small, 6.27);
+        t.assert_true("equal cards, equal parts", std::fabs(s[0] - 0.5f) < 1e-4f && std::fabs(s[1] - 0.5f) < 1e-4f);
+        t.assert_true("two small cards", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, false, 0), mtmd_plan_split(small, s, sent, 0.7, false)));
+
+        t.assert_true("two small cards, sending ahead", mtmd_plan_takes_split(mtmd_plan_one(small[0], 6.27, true, 0.23), mtmd_plan_split(small, s, sent, 0.1, true)));
+        t.assert_true("one card, sending ahead: the longer of both", std::fabs(mtmd_plan_one(small[0], 6.27, true, 0.23) - 0.26) < 1e-9);
+        t.assert_true("one card, a slow link: the places cost room", std::fabs(mtmd_plan_one({ 0.26, 6.5, 1.3 }, 6.27, true, 0.23) - (6.27 - 1.07) / 6.5) < 1e-9);
+        t.assert_true("one card that holds all: no places", std::fabs(mtmd_plan_one({ 0.26, 6.5, 6.3 }, 6.27, true, 0.23) - 0.26) < 1e-9);
+
+        // the same network with little to compute and many sums
+        t.assert_true("sums cost more than they give", !mtmd_plan_takes_split(0.05, mtmd_plan_split({ { 0.05, 26.7, 24 }, { 0.05, 26.7, 24 } }, s, { 0, 0 }, 0.7, true)));
+
+        // a card of a third of the speed computes less, both end together
+        const std::vector<mtmd_plan_card> unequal = { { 0.2, 26.0, 1.3 }, { 0.6, 6.0, 5.0 } };
+        auto [u, usent] = ends(unequal, 6.27);
+        t.assert_true("the slow card has the smaller part", u[1] < u[0] && u[1] > 0.0f && std::fabs(u[0] + u[1] - 1.0f) < 1e-4f);
+        const double a = std::max(u[0] * 0.2, usent[0] / 26.0), b = std::max(u[1] * 0.6, usent[1] / 6.0);
+        t.assert_true("both end together", std::fabs(a - b) < 1e-3 * a);
+        t.assert_true("faster than the fast card alone", a < mtmd_plan_one(unequal[0], 6.27, true, 0.23));
+
+        // no room at all beside the work
+        const auto none = mtmd_plan_shares({ { 0.2, 26.0, 0.0 }, { 0.2, 26.0, 0.0 } }, 6.27);
+        t.assert_true("without room", std::fabs(none[0] - 0.5f) < 1e-4f);
+    });
+
     return t.summary();
 }

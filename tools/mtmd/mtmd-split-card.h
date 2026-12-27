@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mtmd-model.h"
+#include "mtmd-split-plan.h"
 
 #include <functional>
 #include <map>
@@ -12,6 +13,7 @@
 // !!! Internal header, to be used by mtmd only !!!
 
 struct ggml_msplit;
+typedef struct ggml_backend_meta_split_state ggml_msplit_state;
 
 // a picture or video network on the parts of its matrices, one part on each card, by the matrix split of the text models. The parts that find no room in the
 // pools of the cards wait in RAM and go to their card right before the piece of the graph that reads them
@@ -23,8 +25,17 @@ struct mtmd_split_cards {
     ~mtmd_split_cards();
 
     size_t n_cards() const { return cards.size(); }
+    // what the plan calculates with, measured: a pass of n_layer layers of this type and size over each of these numbers of tokens, and the links.
+    // work: bytes beside the weights. false: a card could not run it
+    bool measure(ggml_type type, int64_t n_embd, int n_layer, double weights, const std::vector<int> & tokens, double work);
+    std::vector<mtmd_plan_card> speeds; // of each card, for all passes of `tokens` together
+
     // weights: those of the network in RAM, whole. builds: its largest graphs. false: a card has no room for its part of a graph
+    // nothing is sent before place()
     bool prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds);
+    static bool ahead(); // the next weights are sent while the card computes with these
+    double seconds(size_t n_passes) const; // calculated, of all graphs of prepare()
+    bool place();
     // cuts the graph over the cards, set writes its inputs, then it runs; its results lie in host memory after it
     ggml_cgraph * cut(const build_t & build);
     bool run();
@@ -37,12 +48,16 @@ private:
         ggml_context_ptr ctx;
         ggml_backend_buffer_ptr buf, scratch; // the parts that stay, and what the kernels take beside the graph
         std::map<const ggml_tensor *, ggml_tensor *> parts;
+        size_t here = 0, whole = 0; // bytes of its parts that stay, and of all of them
     };
     std::vector<card> cards;
     ggml_backend_t host;
     ggml_msplit * split = nullptr;
     std::vector<float> shares;
     int64_t d_head = 0, block = 1;
+    double sums = 0.0; // bytes, of all graphs
+
+    ggml_msplit_state cut_of(const ggml_tensor * t) const;
 
     void lend_scratch(card & c, bool on);
 };

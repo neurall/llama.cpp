@@ -38,7 +38,8 @@ void mtmd_backend_cpu_set_n_threads(ggml_backend_t backend_cpu, int n_threads);
 
 // fork: an encode's graph in the expert pool of its card (llama_media_lend_fork). Lives over the encode: the pool gets the room back when it ends
 struct mtmd_pool_lease {
-    ggml_backend_dev_t dev = nullptr;   // set: lent
+    ggml_backend_dev_t   dev   = nullptr;   // set: lent
+    ggml_backend_sched_t sched = nullptr;
     size_t was = 0;
     ~mtmd_pool_lease();
 };

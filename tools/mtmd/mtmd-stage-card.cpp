@@ -17,7 +17,7 @@ static void forget_places(ggml_context * ctx) {
 
 // src/llama-moecache-fork.cpp (no header edit)
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);
-LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph);
+LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph, size_t cap);
 LLAMA_API bool   llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
 LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 LLAMA_API void   llama_layer_pool_lift_fork(void);
@@ -204,11 +204,12 @@ size_t mtmd_stage_card::measure(const std::vector<std::function<ggml_cgraph * ()
     }
     ggml_backend_sched_t sched = backends.sched.get();
     std::vector<size_t> sizes(ggml_backend_sched_get_n_backends(sched), 0);
+    const size_t room = llama_layer_pool_room_fork(device()), kept = parts.count("kept") ? bytes("kept") : 0; // what the ring for the weights in RAM may take
     size_t res = 0;
     for (const auto & build : builds) {
         ggml_backend_sched_reset(sched);
         ggml_backend_sched_reserve_size(sched, build(), sizes.data());
-        res = std::max(res, llama_layer_pool_need_fork(sched, device(), sizes[0]));
+        res = std::max(res, llama_layer_pool_need_fork(sched, device(), sizes[0], room > kept ? room - kept : 0));
     }
     ggml_backend_sched_reset(sched);
     for (ggml_context * ctx : marked) {

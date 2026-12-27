@@ -168,7 +168,7 @@ static inline int ppx_ring_slots(int n, bool dense_pf) { return dense_pf ? std::
 // link is busy all the time with two waiting. The ring hides the shorter of a weight's upload and its compute, and its own bytes push as many bytes of weights off
 // the card, which are then sent too: none when that costs more than it hides. compute: weight bytes x tokens per second of the card, 0 unknown (then the ring
 // must be smaller than what it hides).
-static inline int ppx_dense_slots(size_t slot_b, size_t cap_b, size_t stage_off, double send_b, double link_bps, double compute, int n_tok) {
+static inline int ppx_dense_slots(size_t slot_b, size_t cap_b, size_t stage_off, double send_b, double link_bps, double compute, double n_tok) {
     const int n = 3;
     const double ring_b = (double) slot_b * n;
     if (slot_b == 0 || cap_b < stage_off || cap_b - stage_off < slot_b * n || send_b <= ring_b) { return 0; }
