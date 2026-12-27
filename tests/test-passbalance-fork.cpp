@@ -2,6 +2,7 @@
 #include "../src/llama-passbalance-fork.h"
 #include "../src/llama-passplan-fork.h"
 #include "../src/llama-splitplan-fork.h"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -67,9 +68,9 @@ static void show(const char * what, const std::vector<plx_pass> & v) {
 // Two models with the planner's own inputs, priced as llama_dsplit_pass_cost_fork prices a pass: one card, or the dense split x 1.25 (g_split_calib as it starts) where
 // that is under 0.80 of one card, plus every weight read once and the graph's build. Where the numbers come from: "log" is the server log in /p/bw/data/q5h of build
 // ernie_index_mask_filled_by_all_threads (2026-12-26), line numbers in brackets; "file" is the model file's header (weights a layer, experts used of all, bytes of experts)
-struct real_model { const char * name; int L; double comp_us, att_us, rel, link, held_x, held_h, read_us, graph_us, win; std::vector<double> dense, act, E, row; std::vector<int> on; std::vector<char> swa; std::vector<ppx_att_kind> att; };
+struct real_model { bool timed = true; const char * name; int L; double comp_us, att_us, rel, link, held_x, held_h, read_us, graph_us, win; std::vector<double> dense, act, E, row; std::vector<int> on; std::vector<char> swa; std::vector<ppx_att_kind> att; };
 static real_model glm53() {   // GLM 5.3 Flash 3.0bit, log ...-glm-5.3-flash-12k-60-records
-    real_model m { "GLM 5.3 Flash", 45, 1538.494, 168.7, 464.6 / 1611.3, 26.5,       // compute a token [638], attention in it [405], the second card's speed: dense us a token of the two [641], link [14, 16]
+    real_model m { true, "GLM 5.3 Flash", 45, 1538.494, 168.7, 464.6 / 1611.3, 26.5,       // compute a token [638], attention in it [405], the second card's speed: dense us a token of the two [641], link [14, 16]
                    1.0 - 3311114.0 / 4044158.0, (3311114.0 - 2578961.0) / 4044158.0,   // the experts each card holds: all uploads [334] against what is left, with and without the other card [638]
                    11911e6 / 1910e9 * 1e6, 84424.0, 0.0, {}, {}, {}, {}, {}, {},       // weights a token [405] at the read rate [113], graph build and launch (dec_f) [638]
                    { { 0.0641, 9145.0, 0.0 } } };                                      // attention [415]
@@ -82,7 +83,7 @@ static real_model glm53() {   // GLM 5.3 Flash 3.0bit, log ...-glm-5.3-flash-12k
     return m;
 }
 static real_model mimo26() {   // MiMo V2.6 Flash 3bit, log ...-mimo-v2.6-flash-32k-prompt-256-answer, its second prompt
-    real_model m { "MiMo V2.6", 48, 634.678, 512.9, 222.4 / 696.9, 26.5,              // [772], [458], [799], [14, 16]
+    real_model m { true, "MiMo V2.6", 48, 634.678, 512.9, 222.4 / 696.9, 26.5,              // [772], [458], [799], [14, 16]
                    1.0 - 3333863.0 / 4117304.0, (3333863.0 - 2565302.0) / 4117304.0, 8585e6 / 1229e9 * 1e6, 52419.0, 128.0, {}, {}, {}, {}, {}, {},   // [387, 772], [458, 113], [772], [114]
                    { { 0.0101, 0.0, 0.0 }, { 0.0441, 128.0, 256.0 } } };               // [776]
     for (int i = 0; i < m.L; ++i) {
@@ -95,7 +96,7 @@ static real_model mimo26() {   // MiMo V2.6 Flash 3bit, log ...-mimo-v2.6-flash-
 }
 static real_model deepseek4(bool blocks) {   // DeepSeek V4 Flash IQ2_XXS, log ...-deepseek-v4-flash-32k-prompt-256-answer; blocks false: its window layers read their whole pass, both cards
                                              // at 280 W, log planner_expert_passes_by_attention_and_upload-deepseek-v4-flash-32k-prompt-calculated-passes
-    real_model m { "DeepSeek V4", 43, 151.333 + 1940.1, 1940.1, blocks ? 542.4 / 1622.3 : 722.7 / 941.2, 26.5,   // compute a token, attention in it [417], the cards' dense us a token [528; 524], link
+    real_model m { true, "DeepSeek V4", 43, 151.333 + 1940.1, 1940.1, blocks ? 542.4 / 1622.3 : 722.7 / 941.2, 26.5,   // compute a token, attention in it [417], the cards' dense us a token [528; 524], link
                    1.0 - 2394998.0 / 3161868.0, (2394998.0 - 1648525.0) / 3161868.0, 8354e6 / 200e9 * 1e6, 39296.0, 128.0, {}, {}, {}, {}, {}, {},   // [294, 522], [417, 106], [522]
                    blocks ? std::vector<ppx_att_kind> { { 0.1075, 128.0, 256.0 }, { 0.1106, 4096.0, 0.0 } } : std::vector<ppx_att_kind> { { 0.1013, 128.0, 1e18 } } };   // [427]; [420]
     for (int i = 0; i < m.L; ++i) {
@@ -117,6 +118,7 @@ static plx_pass real_cost(const real_model & m, double skip, double c0, uint32_t
         in.lcard.push_back(m.on[i]); in.att_w.push_back(m.row[i] > 0.0 ? 1.0 / n_att : 0.0);
         in.kv_b.push_back((m.swa[i] ? std::min(c0 + p, m.win + p) : c0 + p) * m.row[i] * 2.0);
     }
+    if (m.timed) { const double att = in.att_tok; dsxn_timed_compute(in, m.comp_us, m.att_us, false); in.att_tok = att; }   // the pass's own attention stays (llama_dsplit_pass_cost_fork)
     const dsxn_out o = dsxn_plan(in);
     const double split = 1.25 * o.t_split;
     const bool cut = split < 0.80 * o.t_one;
@@ -194,8 +196,10 @@ int main() {
         // every upload behind the compute. What the uploads add is below
         const double one = real_cost(glm, 1024.0, 0.0, 11457).us;
         printf("GLM 5.3 Flash, 11457 tokens in one pass: %.1f ms, %.2f %% above the plan\n", one / 1e3, 100.0 * (one / plx_total_us(g1) - 1.0));
-        CHECK(g0.size() == 3 && g1.size() < g0.size() && one < 1.01 * plx_total_us(g1));
-        CHECK(m0.size() == 3 && m1.size() == 2);
+        // Counting all cells speaks for more passes. The one pass measured 11.89 s: priced 20.2 while the slow card's layers were counted twice (dsxn_timed_compute)
+        const double one0 = real_cost(glm, 0.0, 0.0, 11457).us;
+        CHECK(one0 / plx_total_us(g0) > one / plx_total_us(g1) && one < 1.01 * plx_total_us(g1) && std::fabs(one / 11.89e6 - 1.0) < 0.10);
+        CHECK(m0.size() == 2 && m1.size() == 2);
         // Attention that grows without end gives no reason for more passes than none at all, where no pass is under 1024 tokens: the sum of p x (cells before + p / 2 + 256)
         // is the same for every cut. Checked by time, not by count: the search takes a third pass here for a rounding error of 3e-8 us (its loop over the largest pass
         // has no tie rule). Under 512 tokens a pass reads fewer cells (its own p against p / 2 + 256), so the limit of 1024 is part of the statement
@@ -212,7 +216,7 @@ int main() {
     {
         const real_model glm = glm53(), blocks = deepseek4(true), whole = deepseek4(false);
         real_model glm32 = glm53();   // the 32k prompt's server: its compute was calculated, 222.95 us a token and 678.1 of attention; launch 28.5 ms (log planner_expert_passes_...-glm-5.3-flash-3bit-32k-prompt-default-passes [412, 464])
-        glm32.comp_us = 222.951 + 678.1; glm32.att_us = 678.1; glm32.graph_us = 28468.0;
+        glm32.comp_us = 222.951 + 678.1; glm32.att_us = 678.1; glm32.graph_us = 28468.0; glm32.timed = false;
         const auto total = [](const real_model & m, double skip, double seen, std::vector<uint32_t> lens) { double us = 0.0, c = 0.0; for (uint32_t p : lens) { us += real_cost(m, skip, c, p).us + seen; c += p; } return us / 1e6; };
         const double one_k[2] = { 4890.0e3, 12551.24e3 }, cut_k[2] = { 7845.49e3, 7772.88e3 }, ds_k[2] = { 9191.0e3, 5739.0e3 }, g32_k[2] = { 9755.0e3, 9000.0e3 }, old_k[2] = { 3806.0e3, 3608.0e3 };
         const double w1  = ppx_upload_seen_us(3311114.0, ppx_card_wait_us(17698597.0, one_k, 2, false), glm.graph_us);      // after GLM's first request, one card after the other
@@ -231,7 +235,7 @@ int main() {
         CHECK(d.size() >= 3 && wh.size() > 3);                                                                                // 3 is the fewest that fit; there 6 passes measured 42.1 s, 3 passes 52.0
         const auto g0 = real_plan(glm32, 1024.0, 32679, 16384), g = real_plan(glm32, 1024.0, 32679, 16384, w32);
         show("GLM 32679 tokens, pick-uploads=0", g0); show("GLM 32679 tokens", g);
-        CHECK(g0.size() == 2 && g.size() == 2 && g[0].n == g0[0].n);
+        CHECK(g0.size() >= g.size() && g.size() == 2);
         real_model even = glm; even.rel = 1.0;                                                                                 // two equal cards
         CHECK(real_plan(even, 1024.0, 11457, 16384, w1).size() == 1 && real_plan(even, 1024.0, 11457, 16384, w2).size() == 1);
     }

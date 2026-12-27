@@ -357,6 +357,24 @@ static void test_nc_plan() {
         }
         report("n equal cards, dense work only: 1/n of one card's time", ok, why);
     }
+    {   // an unsplit pass runs each layer on the card that holds it: half of them on a card of a third of the speed (NemoChonk Flash 12.7k at 280 + 100 W, 2026-12-27:
+        // planned at 5.1 s against the split's 6.2, measured 23.3 against 12.0). Timed, its compute per token holds the slow card's layers already
+        auto in = model_n(12707, 2);
+        in.rel = { 0.34, 1.0 };
+        for (int il = 0; il < in.L; il += 2) { in.lcard[il] = 0; }
+        const auto o = dsxn_plan(in);
+        const double one = in.c_base * (double) in.T, want = 0.5 * one + 0.5 * one / 0.34;
+        report("an unsplit pass: each layer at the speed of its own card", std::fabs(o.t_one / want - 1.0) < 1e-6 && o.t_split < o.t_one, fmt("one %.0f, wanted %.0f, split %.0f", o.t_one, want, o.t_split));
+        auto t = in;
+        dsxn_timed_compute(t, want / (double) in.T, 0.0, false);
+        const auto ot = dsxn_plan(t);
+        report("a timed unsplit pass gives the same plan", std::fabs(ot.t_one / o.t_one - 1.0) < 1e-6 && std::fabs(ot.t_split / o.t_split - 1.0) < 1e-6, fmt("one %.0f, split %.0f", ot.t_one, ot.t_split));
+        auto e = in;
+        e.rel = { 1.0, 1.0 };
+        const double c0 = e.c_base;
+        dsxn_timed_compute(e, c0, 0.0, true);
+        report("equal cards: the timed compute stays", std::fabs(e.c_base / c0 - 1.0) < 1e-9);
+    }
     {   // more equal cards never make the split slower
         bool mono = true; double prev = 1e300;
         for (int n = 2; n <= 6; ++n) { const auto o = dsxn_plan(model_n(8000, n)); mono &= o.t_split <= prev * (1.0 + 1e-9); prev = o.t_split; }

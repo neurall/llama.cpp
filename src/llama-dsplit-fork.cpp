@@ -1241,7 +1241,7 @@ static double dsplit_mm_rate(ggml_backend_dev_t d);   // below: the measured mat
 static dsxn_in g_sched_in;                                  // the last plan's inputs (under g_plan_mu)
 static std::vector<double> g_sched_swa;                     // per layer: its sliding window, 0 none
 static double g_sched_cells = 0.0, g_sched_one = 1.0, g_sched_split = 1.0;
-static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_us, llama_dsplit_plan_fork & out, std::vector<double> & f_help, std::vector<double> & s_cards) {
+static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_us, bool c_timed, llama_dsplit_plan_fork & out, std::vector<double> & f_help, std::vector<double> & s_cards) {
     out = llama_dsplit_plan_fork();
     f_help.clear();
     s_cards.clear();
@@ -1322,6 +1322,7 @@ static void dsplit_plan_compute(const llama_model & model, int64_t T, double c_u
     in.T = T; in.L = L; in.w = w; in.xf = xf; in.E = E; in.kv_b = kv_b; in.att_w = att_w; in.w_sum = w_sum; in.lcard = lcard; in.lB = lB;
     in.c_base = c_base; in.att_tok = att_tok; in.rel = rel; in.B = B; in.x = x;
     in.b_in = (double) model.hparams.n_embd * (hop_mode != 0 ? 2.0 : 4.0); in.b_out = (double) model.hparams.n_embd * (hop_mode == 1 ? 2.0 : 4.0);
+    if (c_timed) { dsxn_timed_compute(in, c_us, att_meas > 0.0 ? att_meas : g_att_calc_us, att_meas > 0.0); }
     in.xb_a = g_xb_a; in.xb_b = g_xb_b;
     in.c0 = std::max(0.0, cells - (double) T);   // the cells before the pass: each range's attention by its tokens' position (dsxn_att_pos)
     in.held.assign(n, std::vector<double>(L, 0.0));
@@ -2321,6 +2322,7 @@ llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int
         return llama_dsplit_plan_fork();
     }
     double c_us = llama_moe_cache_compute_us_fork();
+    const bool c_timed = c_us > 0.0;   // by an unsplit pass: each layer on the card that holds it
     std::lock_guard<llama_checked_mutex> lk(g_plan_mu);
     // Calculated, not measured, for the first prompt (user 2026-10-25: "calculated split first pass"): before any prompt pass is timed the compute per token
     // is the weight bytes a token reads (dense weights + its active experts, dsplit_link_model) over the expert card's matmul rate measured at start (probe:
@@ -2348,7 +2350,7 @@ llama_dsplit_plan_fork llama_dsplit_plan_get_fork(const llama_model & model, int
         pc.fill     = fill_now;
         pc.n_tokens = n_tokens;
         pc.c_us     = c_us;
-        dsplit_plan_compute(model, n_tokens, c_us, pc.plan, pc.f_help, pc.s_cards);
+        dsplit_plan_compute(model, n_tokens, c_us, c_timed, pc.plan, pc.f_help, pc.s_cards);
         dsplit_tune_load(b);   // a size settled by an earlier start (layer count, token share)
         static int logged = 0;
         if (pc.plan.valid && logged++ < 32) {

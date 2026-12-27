@@ -400,12 +400,29 @@ static inline double dsxn_layer_us(const dsxn_in & in, int il, const std::vector
     return blk ? front + X + up + serial : std::max(front + X, up);
 }
 
-// one card (everything on the expert card) and the split with the shares that make the cards take equally long
+// The compute per token a timed unsplit pass took holds the slower cards' own layers at their speed: back to the expert card's speed, which the plan divides by
+// `rel` again. c_us: the whole token, att_us: the attention in it, timed (att_timed) or calculated for the expert card. Needs w, w_sum, att_w, lcard, rel, x
+static inline void dsxn_timed_compute(dsxn_in & in, double c_us, double att_us, bool att_timed) {
+    double h = 0.0, ha = 0.0, na = 0.0;
+    for (int il = 0; il < in.L; ++il) {
+        const double r = std::max(1e-9, in.rel[in.lcard[il] >= 0 ? in.lcard[il] : in.x]);
+        h += in.w[il] / in.w_sum / r; ha += in.att_w[il] / r; na += in.att_w[il];
+    }
+    ha = na > 0.0 ? ha / na : 1.0;
+    const double att = std::min(c_us, att_timed ? att_us : att_us * ha);
+    in.att_tok = att / ha;
+    in.c_base  = (c_us - att) / h;
+}
+
+// one card at a time (an unsplit pass runs each layer on the card that holds it, a layer no card holds on the expert card) and the split with the shares that
+// make the cards take equally long. Every layer priced at the expert card's speed made an unsplit pass over a card at 100 W look like 5.1 s, it took 23.1
+// (NemoChonk Flash 12.7k beside a card at 280 W, 2026-12-27; the split, 6.2 s in the plan, was not taken)
 static inline dsxn_out dsxn_plan(const dsxn_in & in) {
     dsxn_out o;
     for (int il = 0; il < in.L; ++il) {
-        const double cl = (in.c_base * in.w[il] / in.w_sum + in.att_tok * in.att_w[il]) * (double) in.T;
-        const double up = in.E[il] * (1.0 - in.held[in.x][il]) / (in.B[in.x] * 1e3);
+        const int    i  = in.lcard[il] >= 0 ? in.lcard[il] : in.x;
+        const double cl = (in.c_base * in.w[il] / in.w_sum + in.att_tok * in.att_w[il]) * (double) in.T / std::max(1e-9, in.rel[i]);
+        const double up = in.E[il] * (1.0 - in.held[i][il]) / (in.B[i] * 1e3);
         o.t_one += std::max(cl, up);
     }
     o.s = dsb_target(dsxn_cards(in, std::vector<double>(in.rel.size(), 1.0)), (double) in.T, in.min_share, in.x);
