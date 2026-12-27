@@ -28,6 +28,8 @@ void * llama_moe_cache_tgt_state_new_fork();              // llama-moecache-fork
 void   llama_moe_cache_tgt_state_swap_fork(void * st);
 void   llama_moe_cache_tgt_state_free_fork(void * st);
 
+extern thread_local bool g_meta_equal_parts_fork;   // src/llama-model.cpp, no header edit
+
 namespace {
 
 struct placed {
@@ -487,7 +489,11 @@ ggml_context_ptr card_ctx(size_t n) { ggml_init_params ip = { n * ggml_tensor_ov
 
 // how a weight or a memory's tensor is cut over the cards
 ggml_msplit_state rule_of(state & s, const llama_model & model, const ggml_tensor * t) {
+    // equal parts: a unit is cut only when every card's part is as large as the others' (even). The split of the layers is no share of a matrix: 34 and 31 layers of a 27B
+    // on two 8 GB cards cut every matrix but the attention's 0.52 to 0.48, and 455 of 13638 MiB were cut (2026-12-27)
+    g_meta_equal_parts_fork = true;
     ggml_msplit_state st = llama_meta_device_get_split_state(t, &s.ud);
+    g_meta_equal_parts_fork = false;
     if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) { st.axis = GGML_BACKEND_SPLIT_AXIS_MIRRORED; }   // no rule: a copy on every card
     if (t == model.output && t != model.tok_embd && st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && t->ne[2] * t->ne[3] == 1) {
         // the embeddings used as the output matrix (Gemma): the rule goes by the name and copies them; as an output each card computes its share of the vocabulary

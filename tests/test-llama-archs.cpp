@@ -1148,7 +1148,7 @@ static llama_model_ptr get_model(
         struct gguf_context * gguf_ctx, FILE * file, const size_t seed, const float stdev,
         const std::vector<ggml_backend_dev_t> & devs,
         const llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER,
-        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false) {
+        const llama_model_tensor_buft_override * tensor_buft_overrides = nullptr, bool pos_invariant = false, const float * tensor_split = nullptr) {
     GGML_ASSERT((gguf_ctx == nullptr) != (file == nullptr));
     llama_model_params model_params = llama_model_default_params();
     model_params.progress_callback = silent_model_load_progress;
@@ -1157,6 +1157,7 @@ static llama_model_ptr get_model(
     model_params.devices = devs_copy.data();
     model_params.split_mode = split_mode;
     model_params.tensor_buft_overrides = tensor_buft_overrides;
+    model_params.tensor_split = tensor_split;
 
     tensor_data_params tensor_params = { seed, stdev, pos_invariant };
     llama_model_ptr model(gguf_ctx != nullptr ?
@@ -2685,6 +2686,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
 // "ggml op not implemented: MOE_BELL" with Qwen3.6 35B and Qwen4 35B, on two cards only (2026-12-26). An architecture the split leaves whole is listed, not failed.
 // Two GPUs or it tests nothing
 bool matrix_split_on_fork(const void * key);   // llama-matrix-split-fork.cpp
+static int g_ram_units_cut = 0;   // the attentions, feed-forwards and recurrent layers in RAM that the split says it cuts
 static int test_matrix_parts(const std::string & arch_filter, const size_t seed, const float stdev, const int verbosity, const bool ram) {
     std::vector<ggml_backend_dev_t> gpus;
     for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
@@ -2699,6 +2701,7 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
     llama_log_get(&ud.cb, &ud.ud);
     llama_log_set([](ggml_log_level level, const char * text, void * p) {
         user_data_t * u = (user_data_t *) p;
+        if (const char * n = strstr(text, " MiB of them ("); n && strstr(text, "matrix split:")) { g_ram_units_cut = std::max(g_ram_units_cut, atoi(n + 14)); }
         if (common_log_get_verbosity(level) <= u->verbosity) { u->cb(level, text, u->ud); }
     }, &ud);
     const uint32_t n_prompt = 40, n_answer = 24;
@@ -2707,6 +2710,10 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
     std::string whole;
     // ram: the cards hold layers 0 to 3 and 4 to 7; 0, 1, 4 and 5 are cut, 2 has no twin in RAM and goes whole to its card
     const llama_model_tensor_buft_override in_ram[2] = { { "^blk\\.(0|1|2|4|5)\\.", ggml_backend_dev_host_buffer_type(gpus[0]) }, { nullptr, nullptr } };
+    // the layers' split is no share of a matrix: 34 and 31 layers of a 27B on two cards cut 3 % of the weights in RAM (2026-12-27)
+    std::vector<float> uneven(llama_max_devices(), 0.0f);
+    uneven[0] = 0.4f; uneven[1] = 0.6f;
+    std::string uncut;
     llama_moe_set_opt("dense-ram", ram ? "cut" : "");
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
@@ -2716,6 +2723,7 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
             // named before it runs: an op a card does not have aborts
             fprintf(stderr, "%s: %-16s %-5s ", __func__, llama_arch_name(arch), moe ? "MoE" : "dense");
             std::vector<float> l[2];   // whole layers, the matrices' parts
+            g_ram_units_cut = 0;
             bool made = true, parts = false;
             llama_moe_set_opt("offload-dev", ggml_backend_dev_name(gpus[n_case++ % 2]));   // the context has this card first: either may have the faster link
             try {
@@ -2727,10 +2735,10 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
                 }
                 llama_model_ptr model;
                 try {
-                    model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus, LLAMA_SPLIT_MODE_LAYER, ram ? in_ram : nullptr);
+                    model = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus, LLAMA_SPLIT_MODE_LAYER, ram ? in_ram : nullptr, false, ram ? uneven.data() : nullptr);
                 } catch (const std::exception &) {
                     gguf_ctx = get_gguf_ctx(arch, moe);
-                    model    = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus, LLAMA_SPLIT_MODE_LAYER, ram ? in_ram : nullptr);
+                    model    = get_model(gguf_ctx.get(), nullptr, seed, stdev, gpus, LLAMA_SPLIT_MODE_LAYER, ram ? in_ram : nullptr, false, ram ? uneven.data() : nullptr);
                 }
                 const uint32_t n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
                 for (int k = 0; k < 2 && made; ++k) {
@@ -2761,12 +2769,14 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
             const bool ok = std::isfinite(e) && e <= 1e-4;
             (ok ? n_ok : n_fail)++;
             if (ok && !parts) { whole += std::string(" ") + llama_arch_name(arch) + (moe ? "(MoE)" : ""); }
+            if (ram && ok && parts && g_ram_units_cut == 0) { uncut += std::string(" ") + llama_arch_name(arch); }
             fprintf(stderr, "nmse %.2e, %s  %s\n", e, parts ? "on the parts" : "whole layers", ok ? "ok" : made ? "FAIL" : "FAIL: a call failed");
         }
     }
     llama_log_set(ud.cb, ud.ud);
     llama_moe_set_opt("dense-ram", "");
     fprintf(stderr, "%s: %d ok, %d failed; left whole:%s\n", __func__, n_ok, n_fail, whole.empty() ? " none" : whole.c_str());
+    if (ram) { fprintf(stderr, "%s: nothing in RAM was cut for:%s\n", __func__, uncut.empty() ? " none" : uncut.c_str()); }
     return n_fail == 0 ? 0 : 1;
 }
 
