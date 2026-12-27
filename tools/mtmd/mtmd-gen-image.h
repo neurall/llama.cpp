@@ -123,6 +123,7 @@ using mtmd_gen_image_weights = std::map<std::string, ggml_tensor *>;
 struct mtmd_gen_image_history {
     std::map<std::string, ggml_tensor *> frames; // F16 [width, height, channels, 2 or 1], zero before the first group
     ggml_context * ctx = nullptr;                // set: a graph that asks for a missing entry creates it here
+    bool in_ram = false;                         // the entries lie in RAM: each is read and written once per group of frames
 };
 
 // what the graphs share, the weights are looked up by name
@@ -280,6 +281,7 @@ private:
         int  n_chunks = 1;
         bool cpu = false; // no way on the card
         bool together = false; // one graph for all passes of a step
+        bool kept_ram = false; // what is kept lies in RAM
     };
     static std::vector<choice> network_choices(bool with_kept, bool with_together);
     // the stage that runs
@@ -303,6 +305,7 @@ private:
     mtmd_gen_image_weights weights;
     ggml_context_ptr        ctx_ram; // weights that the drive holds, for a stage that has no room for them on the card
     ggml_backend_buffer_ptr buf_ram;
+    ggml_backend_buffer_ptr buf_kept; // the kept state of a stage that has no room for it on the card
 
     int n_chunks = 1; // of the graphs of the network
     int n_layers = 0; // of them, 0: all

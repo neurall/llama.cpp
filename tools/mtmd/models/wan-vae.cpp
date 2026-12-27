@@ -157,7 +157,11 @@ ggml_tensor * mtmd_graph_wan_vae::conv_time(ggml_tensor * x, const std::string &
     }
     if (past) {
         const int64_t n_keep = first ? 1 : n_past;
-        ggml_build_forward_expand(gf, ggml_cpy(ctx0, frames_of(ctx0, inp, inp->ne[3] - n_keep, n_keep), frames_of(ctx0, past, n_past - n_keep, n_keep)));
+        ggml_tensor * last = frames_of(ctx0, inp, inp->ne[3] - n_keep, n_keep);
+        if (history->in_ram) {
+            last = ggml_cast(ctx0, last, GGML_TYPE_F16); // on the card: half as much goes over the link
+        }
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, last, frames_of(ctx0, past, n_past - n_keep, n_keep)));
     }
     if (first && stride_t > 1) {
         return x; // the first frame has nothing to join

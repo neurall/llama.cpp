@@ -441,7 +441,13 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     next.graphs.push_back([=]() { return build_vae(encode, width, height, groups[0], true); });
     if (groups.size() > 1) {
         // without room for the weights of the VAE beside the history they are copied for each group
-        next.choices   = { { true, true }, { false, true } };
+        // before the frames are cut into tiles the history goes to RAM: the overlap of the tiles costs more than one read and one write of it per group.
+        // --moe media-kept=ram|card: only there
+        next.choices   = { { true, true }, { false, true }, { true, true, 1, false, false, /* kept_ram */ true } };
+        if (const char * o = llama_moe_get_opt("media-kept")) {
+            const bool ram = std::string(o) == "ram";
+            next.choices.erase(std::remove_if(next.choices.begin(), next.choices.end(), [&](const choice & c) { return c.kept_ram != ram; }), next.choices.end());
+        }
         if (cpu) {
             next.choices = { { false, true, 1, true } };
         }
@@ -588,6 +594,7 @@ void mtmd_gen_image_runner::leave() {
     buf_ram.reset();
     ctx_ram.reset();
     card.parts.erase("kept");
+    buf_kept.reset();
 }
 
 void mtmd_gen_image_runner::end() {
@@ -937,6 +944,15 @@ bool mtmd_gen_image_runner::enter_choice() {
             auto & kept = card.parts["kept"];
             kept.ctx.reset(ggml_init(params));
             stage.make_kept(kept.ctx.get());
+            const size_t n_kept = card.bytes("kept");
+            history.in_ram = c.kept_ram;
+            if (c.kept_ram) {
+                buf_kept.reset(ggml_backend_alloc_ctx_tensors_from_buft(kept.ctx.get(), ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backends.backend))));
+                if (!buf_kept) {
+                    continue;
+                }
+                LOG_INF("%s: %s: %.1f MiB of state lie in RAM\n", __func__, part.name, n_kept / 1048576.0);
+            }
             s.kept = card.bytes("kept");
         }
         if (c.together && (!layered || !together_sends_less())) {

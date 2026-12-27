@@ -208,6 +208,10 @@ size_t mtmd_stage_card::bytes(const std::string & name) const {
     const size_t align = ggml_backend_buft_get_alignment(buft);
     size_t res = 0;
     ggml_context * ctx = parts.at(name).ctx.get();
+    const ggml_tensor * t0 = ggml_get_first_tensor(ctx);
+    if (name == "kept" && t0 && t0->buffer && ggml_backend_buffer_is_host(t0->buffer)) {
+        return 0; // the state lies in RAM
+    }
     for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
         res = GGML_PAD(res, align) + ggml_backend_buft_get_alloc_size(buft, t);
     }

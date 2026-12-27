@@ -399,7 +399,7 @@ struct small_vae {
     }
 
     // the clip goes through in these groups of frames (latent frames when it is decoded)
-    std::vector<float> run(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp) {
+    std::vector<float> run(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, bool in_ram = false) {
         ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend.get());
         auto build = [&](mtmd_graph_wan_vae & g, int n, bool first) {
@@ -408,7 +408,8 @@ struct small_vae {
         ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 256, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
         ggml_context_ptr ctx_history(ggml_init(params));
         mtmd_gen_image_history history;
-        history.ctx = ctx_history.get();
+        history.ctx    = ctx_history.get();
+        history.in_ram = in_ram;
         {
             mtmd_graph_wan_vae g(weights, &history);
             build(g, encode ? 4 : 1, false);
@@ -470,6 +471,8 @@ static void test_vae_groups(testing & t) {
     }
     t.assert_true("the frames are not empty", std::isfinite(largest) && largest > 1e-3f);
     t.assert_true("decoded in groups = decoded whole", max_diff(whole, groups, whole.size()) <= tolerance * largest);
+    // the graph for a history in RAM converts it before it is stored: the same bits
+    t.assert_true("history in RAM = history on the card", vae.run(false, w, h, { 1, 1, 1, 1 }, latent, /* in_ram */ true) == groups);
 
     // another last latent frame leaves the frames before it as they are and changes the ones it makes
     std::vector<float> other = latent;
