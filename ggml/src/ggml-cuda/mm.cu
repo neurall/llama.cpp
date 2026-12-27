@@ -348,13 +348,14 @@ static void ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
 
 static constexpr size_t ggml_cuda_cublas_max_src0_convert = 512ull * 1024 * 1024;   // fork: shared with its scratch mirror (ggml_cuda_cublas_scratch_fork)
 
-static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
-    const int cc = ggml_cuda_info().devices[ctx.device].cc;
+// fork: the type a cuBLAS matmul computes in; its scratch mirror (ggml_cuda_cublas_scratch_fork) asks the same function (a copy of these rules missed that FP8 weights are converted)
+static ggml_type ggml_cuda_cublas_compute_type_fork(const int device, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst) {
+    const int cc = ggml_cuda_info().devices[device].cc;
     const ggml_prec prec = ggml_prec_get_acc(dst);
     ggml_type compute_type = src0->type;
     if (ggml_is_quantized(compute_type) || ggml_needs_scale(compute_type)) {
         compute_type = fast_fp16_hardware_available(cc) ? GGML_TYPE_F16 : GGML_TYPE_F32;
-        if (ggml_cuda_info().devices[ctx.device].prefer_fp32_acc) {
+        if (ggml_cuda_info().devices[device].prefer_fp32_acc) {
             compute_type = GGML_TYPE_BF16;
         }
     } else if (compute_type == GGML_TYPE_F16 && !fast_fp16_hardware_available(cc)) {
@@ -390,6 +391,11 @@ static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml
             GGML_LOG_WARN("%s: unknown value for GGML_CUDA_CUBLAS_COMPUTE_TYPE: %s", __func__, env_cpp.c_str());
         }
     }
+    return compute_type;
+}
+
+static void ggml_cuda_mul_mat_cublas(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+    const ggml_type compute_type = ggml_cuda_cublas_compute_type_fork(ctx.device, src0, src1, dst);
 
     constexpr size_t max_src0_convert_size = ggml_cuda_cublas_max_src0_convert;
     const size_t src0_f32_size = ggml_nelements(src0) * sizeof(float);
@@ -967,7 +973,7 @@ static size_t ggml_cuda_cublas_impl_scratch_fork(int device, ggml_type compute_t
     if (compute_type == GGML_TYPE_F16) {
         prefer_f32_output = cc == GGML_CUDA_CC_VOLTA || GGML_CUDA_CC_IS_RDNA4(cc) || GGML_CUDA_CC_IS_CDNA(cc);
     } else if (compute_type == GGML_TYPE_BF16) {
-        prefer_f32_output = !GGML_CUDA_CC_IS_RDNA3(cc) && !GGML_CUDA_CC_IS_CDNA(cc);
+        prefer_f32_output = !GGML_CUDA_CC_IS_RDNA3(cc) && !GGML_CUDA_CC_IS_RDNA4_M(cc) && !GGML_CUDA_CC_IS_CDNA(cc);
     }
     if (!prefer_f32_output && compute_type != GGML_TYPE_F32) {
         ggml_cuda_take_fork(top, ggml_nelements(dst) * ts);   // dst_temp
@@ -983,39 +989,7 @@ static size_t ggml_cuda_cublas_impl_scratch_fork(int device, ggml_type compute_t
 
 // ggml_cuda_mul_mat_cublas: the compute type, then the chunks (they run one after another and free their buffers: the first, largest one is the need)
 static size_t ggml_cuda_cublas_scratch_fork(int device, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, size_t top) {
-    const int cc = ggml_cuda_info().devices[device].cc;
-    const ggml_prec prec = (ggml_prec) ggml_get_op_params_i32(dst, 0);
-    ggml_type compute_type = src0->type;
-    if (ggml_is_quantized(compute_type)) {
-        compute_type = fast_fp16_hardware_available(cc) ? GGML_TYPE_F16 : GGML_TYPE_F32;
-    } else if (compute_type == GGML_TYPE_F16 && !fast_fp16_hardware_available(cc)) {
-        compute_type = GGML_TYPE_F32;
-    } else if (compute_type == GGML_TYPE_BF16 && !fast_bf16_hardware_available(cc)) {
-        if (GGML_CUDA_CC_IS_AMD(cc) && src1->ne[1] > 32) {
-            compute_type = GGML_TYPE_F32;
-        }
-        if (GGML_CUDA_CC_IS_NVIDIA(cc) && src1->ne[1] > (cc >= GGML_CUDA_CC_VOLTA ? 8 : 128)) {
-            compute_type = GGML_TYPE_F32;
-        }
-    }
-    if (prec == GGML_PREC_BF16 && compute_type == GGML_TYPE_F16) {
-        compute_type = fast_bf16_hardware_available(cc) ? GGML_TYPE_BF16 : GGML_TYPE_F32;
-    } else if (prec == GGML_PREC_F32) {
-        compute_type = GGML_TYPE_F32;
-    }
-    static const ggml_type env_type = [] {   // GGML_CUDA_CUBLAS_COMPUTE_TYPE, read the same way (COUNT: not set or auto)
-        const char * env_c = getenv("GGML_CUDA_CUBLAS_COMPUTE_TYPE");
-        if (env_c == nullptr) { return GGML_TYPE_COUNT; }
-        std::string env_cpp = env_c;
-        for (char & c : env_cpp) { c = std::tolower(c); }
-        if (env_cpp == "f32" || env_cpp == "fp32") { return GGML_TYPE_F32; }
-        if (env_cpp == "f16" || env_cpp == "fp16") { return GGML_TYPE_F16; }
-        if (env_cpp == "bf16")                     { return GGML_TYPE_BF16; }
-        return GGML_TYPE_COUNT;
-    }();
-    if (env_type != GGML_TYPE_COUNT) {
-        compute_type = env_type;
-    }
+    const ggml_type compute_type = ggml_cuda_cublas_compute_type_fork(device, src0, src1, dst);
     const size_t src0_f32_size = ggml_nelements(src0) * sizeof(float);
     if (compute_type == GGML_TYPE_F32 && (src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) && src0_f32_size > ggml_cuda_cublas_max_src0_convert) {
         const size_t  f32_row_size   = src0_f32_size / src0->ne[1];
@@ -1070,7 +1044,16 @@ size_t ggml_cuda_mm_scratch_fork(int device, const ggml_tensor * src0, const ggm
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
         return ggml_cuda_mmq_scratch_fork(device, src0, src1, nullptr, dst, top);
     }
-    return ggml_cuda_cublas_scratch_fork(device, src0, src1, dst, top);
+    size_t need = ggml_cuda_cublas_scratch_fork(device, src0, src1, dst, top);
+    if (src0->type == GGML_TYPE_F8_E4M3 && ggml_prec_get_acc(dst) != GGML_PREC_F32 && fp8_mma_hardware_available(cc)) {
+        // ggml_cuda_mul_mat_fp8: src1 as FP8, its scale and maximum. The library may refuse the shape at run time, then cuBLAS runs after it freed these: the larger of the two
+        size_t fp8 = top;
+        ggml_cuda_take_fork(fp8, ggml_nelements(src1));
+        ggml_cuda_take_fork(fp8, sizeof(float));
+        ggml_cuda_take_fork(fp8, sizeof(float));
+        need = std::max(need, fp8);
+    }
+    return need;
 }
 
 // The sorting path's per-expert matmul runs once per expert with that expert's tokens, so its need depends on the routing, which is not known before the graph
@@ -1093,6 +1076,7 @@ static size_t ggml_cuda_mmid_sorted_inner_fork(int device, const ggml_tensor * d
     s1.nb[1]  = s1.ne[0] * s1.nb[0];
     ggml_tensor d;
     memset(&d, 0, sizeof(d));
+    d.op = dst->op;   // the slices are copies of dst: ggml_prec_get_acc reads the precision by the op
     memcpy(d.op_params, dst->op_params, sizeof(d.op_params));
     d.buffer = dst->buffer;
     d.type   = GGML_TYPE_F32;

@@ -247,7 +247,7 @@ int main(int argc, char ** argv) {
         for (int64_t t = 1; t <= 25; ++t) {
             size_t asked = 0, computed = 0;
             if (!run_op(be, (int) d, region, cap, [&](ggml_context * ctx, ggml_tensor **) {
-                    return ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F8_E4M3, 2048, 1024), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, t));
+                    return ggml_mul_mat_ext(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F8_E4M3, 2048, 1024), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, t), ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1), nullptr);
                 }, no_ids, asked, computed)) { n_skipped++; continue; }
             snprintf(what, sizeof(what), "MUL_MAT f8_e4m3 2048 x 1024, %lld columns", (long long) t);
             check(asked, computed, true);
