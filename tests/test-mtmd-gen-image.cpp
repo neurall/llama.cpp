@@ -284,6 +284,8 @@ static void test_vae_groups(testing & t) {
     t.assert_equal("pixels per cell", 16, sizes.n_downscale());
 
     std::vector<float> latent = mtmd_gen_image_philox(1, (size_t) (w / 16) * (h / 16) * small_vae::n_latent * n_latent_frames);
+    // the history is kept in half precision, with F32 the difference is 0
+    static constexpr float tolerance = 1e-3f;
     const auto whole  = vae.run(false, w, h, { 1, 3 }, latent);
     const auto groups = vae.run(false, w, h, { 1, 1, 1, 1 }, latent);
     t.assert_equal("decoded values", (size_t) w * h * 3 * n_frames, whole.size());
@@ -293,7 +295,7 @@ static void test_vae_groups(testing & t) {
         largest = std::max(largest, std::fabs(v));
     }
     t.assert_true("the frames are not empty", std::isfinite(largest) && largest > 1e-3f);
-    t.assert_true("decoded in groups = decoded whole", max_diff(whole, groups, whole.size()) <= 1e-5f * largest);
+    t.assert_true("decoded in groups = decoded whole", max_diff(whole, groups, whole.size()) <= tolerance * largest);
 
     // another last latent frame leaves the frames before it as they are and changes the ones it makes
     std::vector<float> other = latent;
@@ -324,7 +326,7 @@ static void test_vae_groups(testing & t) {
     for (float v : enc_whole) {
         largest = std::max(largest, std::fabs(v));
     }
-    t.assert_true("encoded in groups = encoded whole", std::isfinite(largest) && largest > 0.0f && max_diff(enc_whole, enc_groups, enc_whole.size()) <= 1e-5f * largest);
+    t.assert_true("encoded in groups = encoded whole", std::isfinite(largest) && largest > 0.0f && max_diff(enc_whole, enc_groups, enc_whole.size()) <= tolerance * largest);
 }
 
 int main(int argc, char ** argv) {
@@ -332,6 +334,7 @@ int main(int argc, char ** argv) {
     if (argc > 1) {
         t.set_filter(argv[1]);
     }
+    ggml_backend_load_all();
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
     t.test("size of an input picture", test_fit_size);

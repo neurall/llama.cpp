@@ -228,6 +228,6 @@ if (LLAMA_BUILD_TOOLS)
 
     # picture generation by hand
     add_executable(llama-mtmd-gen-image debug/mtmd-gen-image.cpp)
-    target_link_libraries(llama-mtmd-gen-image PRIVATE mtmd Threads::Threads)
+    target_link_libraries(llama-mtmd-gen-image PRIVATE mtmd vendor::sheredom Threads::Threads)
     target_compile_features(llama-mtmd-gen-image PRIVATE cxx_std_17)
 endif()
