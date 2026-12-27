@@ -135,6 +135,8 @@ public:
     virtual bool supports_cfg() const { return false; }
     // mtmd_helper_gen_audio_inp::flow_steps other than the default
     virtual bool supports_flow_steps() const { return false; }
+    // the MTMD_HELPER_GEN_AUDIO_SETTING_* that the model reads
+    virtual uint32_t settings() const = 0;
     virtual bool next_is_text() const { return false; }
 
     std::vector<llama_logit_bias> logit_bias; // see mtmd_helper_gen_audio_get_logit_bias()
@@ -199,6 +201,7 @@ protected:
 class qwen3tts_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_LANG | MTMD_HELPER_GEN_AUDIO_SETTING_SPEAKER_TEXT | MTMD_HELPER_GEN_AUDIO_SETTING_TEMP | MTMD_HELPER_GEN_AUDIO_SETTING_TOP_K | MTMD_HELPER_GEN_AUDIO_SETTING_TOP_P; }
 
     void reset() override {
         seq_id = 0;
@@ -713,6 +716,7 @@ std::vector<std::vector<llama_token>> mtmd_helper_pockettts_split_chunks(const l
 class pockettts_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
 
     void reset() override {
         seq_id = 0;
@@ -1163,6 +1167,7 @@ private:
 class kokoro_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return 0; }
 
     // the predicted durations are divided by the speed
     bool supports_speed() const override { return true; }
@@ -1403,6 +1408,7 @@ private:
 class tiny_voca_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return 0; }
 
     // the predicted durations are divided by the speed
     bool supports_speed() const override { return true; }
@@ -1760,6 +1766,7 @@ private:
 class soprano_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP | MTMD_HELPER_GEN_AUDIO_SETTING_TOP_K | MTMD_HELPER_GEN_AUDIO_SETTING_TOP_P; }
 
     void reset() override {
         prompt.clear();
@@ -1940,6 +1947,7 @@ private:
 class lfm3a_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
 
     void reset() override {
         seq_id = 0;
@@ -2377,6 +2385,8 @@ private:
 class chatterbox_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    // the language is a tag of the multilingual model
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP | MTMD_HELPER_GEN_AUDIO_SETTING_TOP_K | MTMD_HELPER_GEN_AUDIO_SETTING_TOP_P | (mtl ? MTMD_HELPER_GEN_AUDIO_SETTING_LANG : 0); }
 
     void reset() override {
         seq_id = 0;
@@ -2772,6 +2782,7 @@ private:
 class drama3_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_SPEAKER_TEXT; }
 
     void reset() override {
         seq_id = 0;
@@ -3433,6 +3444,7 @@ protected:
 class zonos3_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
 
     bool supports_delivery() const override { return true; }
 
@@ -3960,6 +3972,7 @@ private:
 class yue2_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
 
     bool supports_cfg() const override { return true; }
     bool supports_flow_steps() const override { return true; }
@@ -4609,6 +4622,7 @@ private:
 class music3_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
 
     bool supports_cfg() const override { return true; }
     bool supports_flow_steps() const override { return true; }
@@ -5069,6 +5083,7 @@ private:
 class voxcpm2_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP | MTMD_HELPER_GEN_AUDIO_SETTING_SPEAKER_TEXT; } // warns about the text itself
 
     // step_gen() stops at the limit of the reference, which depends on the text
     int32_t max_frames() const override { return 0; }
@@ -5498,6 +5513,7 @@ private:
 class moshi_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_TEMP; }
 
     // the acoustic codes lag the semantic one by this many frames, see "delays" of the checkpoint
     static constexpr int acoustic_delay = 2;
@@ -5634,6 +5650,7 @@ private:
 class reverb_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
 public:
     using mtmd_gen_audio_pipeline::mtmd_gen_audio_pipeline;
+    uint32_t settings() const override { return MTMD_HELPER_GEN_AUDIO_SETTING_LANG | MTMD_HELPER_GEN_AUDIO_SETTING_SPEAKER_TEXT; }
 
     // the length is estimated from the text
     int32_t max_frames() const override { return 0; }
@@ -6454,6 +6471,10 @@ int32_t mtmd_helper_gen_audio_set_input(mtmd_helper_gen_audio * ctx, const mtmd_
     }
     ctx->pipeline->logit_bias.clear();
     return ctx->pipeline->set_input(inp);
+}
+
+uint32_t mtmd_helper_gen_audio_get_settings(const mtmd_helper_gen_audio * ctx) {
+    return ctx->pipeline ? ctx->pipeline->settings() : 0;
 }
 
 int32_t mtmd_helper_gen_audio_step_prompt(mtmd_helper_gen_audio * ctx, int32_t n_batch) {

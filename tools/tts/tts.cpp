@@ -8,6 +8,7 @@
 #include "mtmd-helper.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -37,10 +38,42 @@ static void print_usage(int, char ** argv) {
     LOG("\nexample usage:\n");
     LOG("\n    %s -m backbone.gguf -mm mmproj.gguf -p \"text to speak\" -o output.wav", argv[0]);
     LOG("\n    %s -hf user/model -p \"text to speak\" -o output.wav\n", argv[0]);
+    LOG("\nsettings of some models, the others reject them:\n");
+    LOG("    --tts-speed F      speaking speed, 1 = the pace of the model\n");
+    LOG("    --cfg-scale F      guidance scale, 1 = off (default: from the model)\n");
+    LOG("    --steps N          steps of the flow decoder (default: from the model)\n");
     LOG("\nnote: --tts-lang, --tts-voice and --tts-speaker-file may not be supported in all models");
     LOG("\n      use -n to limit the output length");
     LOG("\n      see docs/multimodal/tts.md for per-model usage notes");
     LOG("\n\n");
+}
+
+// takes the settings of the speech models that the common parser does not know out of the arguments
+static bool take_model_settings(int & argc, char ** argv, mtmd_helper_gen_audio_inp & inp) {
+    int n = 1;
+    for (int i = 1; i < argc; i++) {
+        const std::string arg = argv[i];
+        if (arg != "--tts-speed" && arg != "--cfg-scale" && arg != "--steps") {
+            argv[n++] = argv[i];
+            continue;
+        }
+        const std::string value = i + 1 < argc ? argv[++i] : "";
+        char * end = nullptr;
+        const float number = std::strtof(value.c_str(), &end);
+        const bool is_steps = arg == "--steps";
+        if (value.empty() || *end != '\0' || !(number > 0.0f && number <= 1024.0f) || (is_steps && number != (int) number)) {
+            LOG_ERR("%s needs a %s from above 0 to 1024, got '%s'\n", arg.c_str(), is_steps ? "whole number" : "number", value.c_str());
+            return false;
+        }
+        if (is_steps) {
+            inp.flow_steps = (int) number;
+        } else {
+            (arg == "--cfg-scale" ? inp.cfg_scale : inp.speed) = number;
+        }
+    }
+    argc = n;
+    argv[n] = nullptr;
+    return true;
 }
 
 int main(int argc, char ** argv) {
@@ -48,6 +81,10 @@ int main(int argc, char ** argv) {
 
     common_init();
 
+    mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
+    if (!take_model_settings(argc, argv, inp)) {
+        return 1;
+    }
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_TTS, print_usage)) {
         return 1;
     }
@@ -137,11 +174,17 @@ int main(int argc, char ** argv) {
     // a model with a "tts" chat template (e.g. LFM3-Audio) speaks the prompt rendered from it
     auto tmpls = common_chat_templates_init(model, "");
     std::string prompt;
+    bool lang_in_prompt = false, voice_in_prompt = false;
     try {
-        prompt = common_chat_get_tts_prompt(tmpls.get(), params.prompt, params.tts_lang, params.tts_voice, [&](const std::string & word) {
-            char buf[512];
-            return mtmd_gen_audio_g2p(mctx.get(), word.c_str(), buf, sizeof(buf)) > 0 ? std::string(buf) : std::string();
-        });
+        auto render = [&](const std::string & lang, const std::string & voice) {
+            return common_chat_get_tts_prompt(tmpls.get(), params.prompt, lang, voice, [&](const std::string & word) {
+                char buf[512];
+                return mtmd_gen_audio_g2p(mctx.get(), word.c_str(), buf, sizeof(buf)) > 0 ? std::string(buf) : std::string();
+            });
+        };
+        prompt = render(params.tts_lang, params.tts_voice);
+        lang_in_prompt  = !params.tts_lang.empty()  && prompt != render("", params.tts_voice);
+        voice_in_prompt = !params.tts_voice.empty() && prompt != render(params.tts_lang, "");
     } catch (const std::exception & e) {
         LOG_ERR("failed to prepare the text to speak: %s\n", e.what());
         return 1;
@@ -156,7 +199,6 @@ int main(int argc, char ** argv) {
         LOG_ERR("the context cannot run the audio generation of this model\n");
         return 1;
     }
-    mtmd_helper_gen_audio_inp inp = mtmd_helper_gen_audio_inp_default();
     inp.seq_id      = 0;
     inp.prompt      = prompt.c_str();
     inp.prompt_len  = prompt.size();
@@ -178,6 +220,23 @@ int main(int argc, char ** argv) {
     if (gen.set_input(&inp) != 0) {
         LOG_ERR("set_input failed\n");
         return 1;
+    }
+
+    // what was given and has no effect on this model
+    {
+        const uint32_t settings = mtmd_helper_gen_audio_get_settings(gen.ctx.get());
+        auto given = [&](uint64_t flag) { return (params.sampling.user_sampling_config & flag) != 0; };
+        auto check = [&](const char * name, bool is_given, bool is_read) {
+            if (is_given && !is_read) {
+                LOG_WRN("%s has no effect: the model does not read it, or its default is the same\n", name);
+            }
+        };
+        check("--tts-lang",         !params.tts_lang.empty(), lang_in_prompt || (settings & MTMD_HELPER_GEN_AUDIO_SETTING_LANG));
+        check("--tts-voice",        !params.tts_voice.empty(), voice_in_prompt || mtmd_gen_audio_get_info(mctx.get()).n_voices > 0);
+        check("--tts-speaker-text", !params.tts_speaker_text.empty(), speaker_bitmap && (settings & MTMD_HELPER_GEN_AUDIO_SETTING_SPEAKER_TEXT));
+        check("--temp",  given(common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TEMP),  settings & MTMD_HELPER_GEN_AUDIO_SETTING_TEMP);
+        check("--top-k", given(common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_K), settings & MTMD_HELPER_GEN_AUDIO_SETTING_TOP_K);
+        check("--top-p", given(common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_P), settings & MTMD_HELPER_GEN_AUDIO_SETTING_TOP_P);
     }
 
     const int64_t t_prompt_start_us = ggml_time_us();

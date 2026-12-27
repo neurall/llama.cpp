@@ -335,6 +335,14 @@ enum mtmd_helper_gen_audio_out_mode {
     MTMD_HELPER_GEN_AUDIO_OUT_AUDIO,
     MTMD_HELPER_GEN_AUDIO_OUT_MIXED, // interleaved text and audio
 };
+// settings that only some models read, see mtmd_helper_gen_audio_get_settings()
+enum mtmd_helper_gen_audio_setting {
+    MTMD_HELPER_GEN_AUDIO_SETTING_LANG         = 1 << 0,
+    MTMD_HELPER_GEN_AUDIO_SETTING_SPEAKER_TEXT = 1 << 1,
+    MTMD_HELPER_GEN_AUDIO_SETTING_TEMP         = 1 << 2,
+    MTMD_HELPER_GEN_AUDIO_SETTING_TOP_K        = 1 << 3,
+    MTMD_HELPER_GEN_AUDIO_SETTING_TOP_P        = 1 << 4,
+};
 struct mtmd_helper_gen_audio_inp {
     bool stream; // if true, output() must be called after each step_gen()
     llama_seq_id seq_id;
@@ -389,6 +397,10 @@ MTMD_API int32_t mtmd_helper_gen_audio_max_frames(const mtmd_helper_gen_audio * 
 MTMD_API int32_t mtmd_helper_gen_audio_set_input(
                         mtmd_helper_gen_audio * ctx,
                         const struct mtmd_helper_gen_audio_inp * inp);
+
+// the settings that the model reads, call it after set_input(); the others have no effect, but for those that set_input() rejects
+// a "tts" chat template can read the language on top of this
+MTMD_API uint32_t mtmd_helper_gen_audio_get_settings(const mtmd_helper_gen_audio * ctx);
 
 // processes at most n_batch prompt tokens per call, n_batch must not exceed llama_n_batch() of the context
 // returns: >0 = number of prompt tokens remaining, 0 = done, <0 = error
