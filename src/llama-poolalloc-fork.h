@@ -761,7 +761,7 @@ template <class P> static size_t poolx_floor(const P & ap) {
 //   [floor_end, tail_end)   the ring reserve: the lend and the KV zone stop at floor_end; the stream writes a layer's chunk behind it (ring_n chunks a layer)
 //   [vol_lo, tail_real)     the tail area: cached experts only, no stream, lend or KV; CUDA's own memory takes [room_lo, tail_real) of it
 // tail_end == vol_lo (the ring ends where the tail area starts). One writer applies them (pool_map_set); everyone else reads.
-struct poolx_bounds { int32_t ring_n = 0; size_t floor_end = 0, tail_end = 0, vol_lo = 0, room_lo = 0, tail_real = 0; };
+struct poolx_bounds { int32_t ring_n = 0; size_t floor_end = 0, tail_end = 0, vol_lo = 0, room_lo = 0, tail_real = 0, room_max = 0; };   // room_max: the most CUDA can get, 0: as it was
 // the reason a bounds record cannot be applied, nullptr when it can. R: E, gn, B, gbase (a class under the ring); S: base, n, B (a home). ring_n 0: no ring
 // (staging), the floor is only checked for order and block edge. The KV zone is not checked against the floor: a call's chunk count lowers the floor before
 // the call's layout moves the zone in front of it (kv_layout places it in [lo, floor_end)), and until then the gate (poolx_gate_kind) refuses every expert

@@ -1733,6 +1733,7 @@ static void pool_map_write_locked(moe_cache * mc, moe_cache::alias_pool & ap, co
     ap.tail_end  = b.tail_end;
     ap.vol_lo    = b.vol_lo;
     ap.span_full = std::min(home_end, b.vol_lo);
+    if (b.room_max > 0) { ap.room_max = b.room_max; }
     if (ap.room_max > 0) { ap.room_max = std::min(ap.room_max, b.tail_real - b.vol_lo); }
     // the stream writes over the class's whole cache (ring_lo 0), not only behind the floor: the floor only keeps the lend and the KV out of its last entry's room.
     // cs_tail_lo: the class's first block behind the floor, the stream's upload area with --moe cs-tail (a class without a layer on the card has no grid base here: none)
@@ -15534,18 +15535,23 @@ static std::string open_pool_map(const std::vector<int32_t> & owner) {   // what
 static bool open_room_start(moe_cache * mc, moe_cache::alias_pool & ap, size_t area_b, size_t room_max, size_t gran, size_t vsz) {
     auto fn = (room_set_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_set_room_fork");
     if (!fn) { return false; }
-    ap.vol_lo   = ap.room_base = ap.tail_end = ap.tail_real - area_b;
+    const size_t end = ap.span, base = end - area_b, behind = vsz - end;   // behind: address space that has no block of the pool
+    // no ring: the graphs and the weights end where the room's area starts
+    const poolx_bounds b = { /*ring_n*/ 0, /*floor_end*/ base, /*tail_end*/ base, /*vol_lo*/ base, /*room_lo*/ end, /*the pool's end*/ end,
+                             /*room_max*/ std::min(area_b, room_max > behind ? room_max - behind : 0) };
+    if (!pool_map_set(mc, ap, b, "the early pool's build")) { return false; }
+    ap.room_base = base;
     ap.room_step = ap.B;
     ap.room_vsz  = vsz;
     ap.room_gran = gran;
-    ap.room_max  = std::min(area_b, room_max > vsz - ap.tail_real ? room_max - (vsz - ap.tail_real) : 0);
-    const size_t u = fn(ap.buf, (vsz - ap.tail_real) + ap.room_max);
-    const size_t lo = u == SIZE_MAX ? SIZE_MAX : poolx_room_start(vsz, u, ap.vol_lo, ap.tail_real, ap.room_base, ap.room_step);
+    const size_t u = fn(ap.buf, behind + ap.room_max);
+    const size_t lo = u == SIZE_MAX ? SIZE_MAX : poolx_room_start(vsz, u, base, end, base, ap.room_step);
     if (lo == SIZE_MAX) { return false; }
     ap.room_unmapped = u;
-    ap.room_lo = ap.room_lo_want = lo;
+    room_ask(ap, lo);
+    ap.room_lo = lo;
     size_t nt = 0, ng = 0, ne = 0;
-    kv_blocks_apply(mc, ap, lo, ap.tail_real, true, false, nt, ng, ne, POOLX_ROOM);
+    kv_blocks_apply(mc, ap, lo, end, true, false, nt, ng, ne, POOLX_ROOM);
     return true;
 }
 // `bytes` of the card's pool as a buffer: a run of free blocks, marked with the tag (-2 lent, -3 a KV, -4 the bytes of the weights' size classes)
