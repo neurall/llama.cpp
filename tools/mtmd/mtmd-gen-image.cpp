@@ -1,4 +1,5 @@
 #include "mtmd-gen-image.h"
+#include "llama-fork.h"
 
 #include "ggml-backend.h"
 #include "mtmd-impl.h"
@@ -248,6 +249,26 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
 
 bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room) {
     no_room = false;
+    if (split) {
+        ggml_cgraph * gf = split->cut(build);
+        if (!gf) {
+            no_room = true;
+            return false;
+        }
+        for (const auto & [name, data] : inp) {
+            ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
+            GGML_ASSERT(t != nullptr && ggml_nbytes(t) == data.second);
+            ggml_backend_tensor_set(t, data.first, 0, data.second);
+        }
+        if (!split->run()) {
+            LOG_ERR("%s: the matrix split failed\n", __func__);
+            return false;
+        }
+        ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
+        out.resize(ggml_nelements(t));
+        ggml_backend_tensor_get(t, out.data(), 0, ggml_nbytes(t));
+        return true;
+    }
     if (card.on_cpu && !sched_cpu) {
         sched_cpu.reset(ggml_backend_sched_new(&backends.backend_cpu, nullptr, 1, model.max_nodes, false, false));
     }
@@ -495,6 +516,7 @@ bool mtmd_gen_image_runner::enter_smaller() {
 }
 
 void mtmd_gen_image_runner::leave() {
+    split.reset();
     stages.leave();
     graph.reset();
     prefixes.clear();
@@ -512,7 +534,40 @@ void mtmd_gen_image_runner::end() {
     card.close();
 }
 
+// the network on all cards at once. Forced so far: --moe media-split=1
+bool mtmd_gen_image_runner::enter_split() {
+    const char * o = llama_moe_get_opt("media-split");
+    if (stage.part != NETWORK || !o || atoi(o) == 0) {
+        return false;
+    }
+    leave();
+    auto s = std::make_unique<mtmd_split_cards>(backends.backend, backends.backend_cpu);
+    if (s->n_cards() < 2) {
+        return false;
+    }
+    card.close(); // its room goes back to the pool of the card
+    for (; stage.i_choice < stage.choices.size() && !stage.choices[stage.i_choice].cpu; stage.i_choice++) {
+        const choice & c = stage.choices[stage.i_choice];
+        if (c.kept || !c.weights) {
+            continue; // shortcut: the rows of the text are computed in each step, they are few; keep them when long texts come
+        }
+        n_chunks = c.n_chunks;
+        weights  = model.cbx_tensors;
+        split    = std::move(s); // the graphs ask for it
+        if (split->prepare(weights, mtmd_gen_image_parts()[NETWORK].prefixes[0], model.hparams.n_embd / model.hparams.n_head, stage.graphs)) {
+            return true;
+        }
+        s = std::move(split);
+    }
+    LOG_WRN("%s: the cards have no room for the matrix split of the network\n", __func__);
+    stage.i_choice = 0;
+    return false;
+}
+
 bool mtmd_gen_image_runner::enter_choice() {
+    if (enter_split()) {
+        return true;
+    }
     const auto & part   = mtmd_gen_image_parts()[stage.part];
     for (; stage.i_choice < stage.choices.size(); stage.i_choice++) {
         const choice & c = stage.choices[stage.i_choice];
@@ -656,6 +711,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(size_t i_layout, int n_text) 
 ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_given) {
     auto g = std::make_unique<mtmd_graph_wan>(model, weights);
     g->n_chunks = n_chunks;
+    g->split    = split != nullptr;
     ggml_cgraph * gf = g->build_velocity(n_tokens, n_given);
     graph = std::move(g);
     return gf;

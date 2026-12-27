@@ -5,6 +5,7 @@
 #include "mtmd-model.h"
 #include "mtmd-stage.h"
 #include "mtmd-stage-card.h"
+#include "mtmd-split-card.h"
 #include "mtmd-subcontext.h"
 
 #include <cstdint>
@@ -275,6 +276,8 @@ private:
     ggml_backend_buffer_ptr buf_ram;
 
     int n_chunks = 1; // of the graphs of the network
+    std::unique_ptr<mtmd_split_cards> split; // the network runs on parts of its matrices, one on each card
+    bool enter_split();
     std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
 
     // kept by the stage

@@ -31,6 +31,8 @@ set(MTMD_CORE_SOURCES
     mtmd-stage.h
     mtmd-stage-card.cpp
     mtmd-stage-card.h
+    mtmd-split-card.cpp
+    mtmd-split-card.h
     mtmd-graph.cpp
     mtmd-subcontext.h
     mtmd-impl.h

@@ -1261,6 +1261,10 @@ static void msplit_late_send(ggml_msplit & m, size_t j, const ggml_msplit::late_
     }
 }
 
+void ggml_msplit_send_part(struct ggml_msplit * m, size_t card, const struct ggml_tensor * t, struct ggml_tensor * p, const ggml_msplit_state * st) {
+    msplit_late_send(*m, card, {t, p, *st});
+}
+
 // the places msplit_sum copies the other cards' parts to, behind a card's nodes where the caller placed those
 static size_t msplit_tmp_at(const ggml_msplit & m, size_t j, size_t i_step) {
     const size_t align = ggml_backend_get_alignment(m.cards[j]);

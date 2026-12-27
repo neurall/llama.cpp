@@ -135,6 +135,13 @@ static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
         { "-c", "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
         { "-p", "--pool",            "MODEL",   "text model of a chat whose memory pool on the card the picture model shares; the text encoder itself when it is the same file", [](options & o, const std::string & v) { o.pool = v; } },
+        { "",   "--moe",             "K=V,...", "options of the memory pool, as of the server",              [](options &, const std::string & v) {
+            for (const auto & kv : string_split<std::string>(v, ',')) {
+                const size_t eq = kv.find('=');
+                if (eq == std::string::npos) { throw std::invalid_argument("--moe takes KEY=VALUE,..."); }
+                llama_moe_set_opt(kv.substr(0, eq).c_str(), kv.substr(eq + 1).c_str());
+            }
+        } },
         { "-W", "--width",           "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.width = parse_int(v, 1, 16384); } },
         { "-H", "--height",          "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.height = parse_int(v, 1, 16384); } },
         { "-n", "--negative-prompt", "TEXT",    "what the result shall not show, read with a guidance scale that is not 1", [](options & o, const std::string & v) { o.negative_prompt = v; o.negative_given = true; } },
