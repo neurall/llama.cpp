@@ -116,6 +116,15 @@ static std::string all_names(const char * (*name)(int32_t)) {
     return res;
 }
 
+static std::string known_name(const std::string & value, const char * (*name)(int32_t)) {
+    for (int32_t i = 0; name(i); i++) {
+        if (value == name(i)) {
+            return value;
+        }
+    }
+    throw std::runtime_error("unknown name '" + value + "', known are: " + all_names(name));
+}
+
 static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
         { "-c", "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
@@ -124,8 +133,8 @@ static const std::vector<option> & all_options() {
         { "-n", "--negative-prompt", "TEXT",    "what the result shall not show, read with a guidance scale that is not 1", [](options & o, const std::string & v) { o.negative_prompt = v; o.negative_given = true; } },
         { "",   "--steps",           "N",       "default: from the model file",                              [](options & o, const std::string & v) { o.n_steps = parse_int(v, 1, 1000); } },
         { "-g", "--cfg-scale",       "F",       "guidance scale, 1 = off; default: from the model file",     [](options & o, const std::string & v) { o.cfg_scale = (float) parse_number(v, 0, 1000); } },
-        { "",   "--sampling-method", "NAME",    all_names(mtmd_gen_image_sampler_name) + "; default: euler", [](options & o, const std::string & v) { o.sampler = v; } },
-        { "",   "--scheduler",       "NAME",    all_names(mtmd_gen_image_schedule_name) + "; default: from the model file", [](options & o, const std::string & v) { o.schedule = v; } },
+        { "",   "--sampling-method", "NAME",    all_names(mtmd_gen_image_sampler_name) + "; default: euler", [](options & o, const std::string & v) { o.sampler = known_name(v, mtmd_gen_image_sampler_name); } },
+        { "",   "--scheduler",       "NAME",    all_names(mtmd_gen_image_schedule_name) + "; default: from the model file", [](options & o, const std::string & v) { o.schedule = known_name(v, mtmd_gen_image_schedule_name); } },
         { "",   "--sigmas",          "F,F,...", "own noise levels falling from at most 1, instead of --steps, --scheduler and --flow-shift", [](options & o, const std::string & v) {
             size_t start = 0;
             for (size_t end = 0; end != std::string::npos; start = end + 1) {
