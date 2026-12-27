@@ -15625,7 +15625,16 @@ void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
     if (g_open) { ggml_backend_pool_calls_fork(open_pool_take, open_pool_give, open_pool_left); }
 }
 
-static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
+// bufs: the cards' memory outlives this start (llama_layer_pool_lay_fork): a card that is in it gets no other, one that is not is added with all of its room. nullptr: the
+// cache owns the memory
+static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, std::map<ggml_backend_dev_t, ggml_backend_buffer_t> * bufs = nullptr) {
+    const bool entries = ll.ram_fixed || dense_entries_on();
+    for (const auto & e : ll.tensors) {   // no copy in RAM: read from its file when it goes to the card (tier_up) and when a graph reads it from there (the scheduler)
+        if (!ll.ram_fixed || e.fd < 0 || !e.t->data || !llama_loader_noaccess_fork(e.t->data)) { continue; }
+        auto it = mc->rd_fds.find(e.fd);
+        if (it == mc->rd_fds.end()) { it = mc->rd_fds.emplace(e.fd, open_direct_fd(e.fd)).first; }
+        mc->rd_src[e.t] = { it->second, e.off };
+    }
     const size_t B = (size_t) 2 << 20;   // a lend and the KV zone take whole blocks: 2 MiB is the driver's own page, less only makes the maps longer
     const std::string & section = ll.section;
     for (size_t i_dev = 0; i_dev < ll.devs.size(); ++i_dev) {
@@ -15657,20 +15666,21 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
         const auto gb = g_dense_graph_b_fork.find(dev);
         const size_t copies = i_dev < ll.beside.size() ? ll.beside[i_dev] : 0;
         const size_t want = dense_pool_cap(room, whole, kv_b, gb == g_dense_graph_b_fork.end() ? 0 : gb->second, cells, g_dense_pass_fork, g_dense_draft_b_fork[dev] + copies);
-        {
+        if (!bufs) {
             LLAMA_LOG_WARN("dense-pool: %s: the pool takes %.0f of %.0f MiB free: the KV of all %zu tokens in q8_0 is %.0f MiB, the largest pass (%zu tokens) %.0f MiB, a draft %.0f MiB, the two-card split's weight copies %.0f MiB; %s\n",
                     ggml_backend_dev_name(dev), want / 1048576.0, room / 1048576.0, cells, kv_b / 1048576.0, g_dense_pass_fork, ((gb == g_dense_graph_b_fork.end() ? 0 : gb->second) + cells * g_dense_pass_fork * 2) / 1048576.0, g_dense_draft_b_fork[dev] / 1048576.0, copies / 1048576.0,
                     want < room ? "the rest stays free" : whole ? "all of it: layers come and go" : "all of it: the model can use it");
         }
-        const int32_t n = (int32_t) ((want + (want < room ? B - 1 : 0)) / B);
-        ggml_backend_buffer_t buf = n >= 16 ? ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), (size_t) n * B + 4096) : nullptr;
+        ggml_backend_buffer_t kept = bufs && bufs->count(dev) ? bufs->at(dev) : nullptr;
+        const int32_t n = (int32_t) (kept ? ggml_backend_buffer_get_size(kept) / B : bufs ? room / B : (want + (want < room ? B - 1 : 0)) / B);
+        ggml_backend_buffer_t buf = kept ? kept : n >= 16 ? ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), (size_t) n * B + 4096) : nullptr;
         if (!buf) {
             LLAMA_LOG_WARN("dense-pool: %s: %.0f MiB free, %.0f MiB kept for CUDA: no pool on this card\n", ggml_backend_dev_name(dev), free / 1048576.0, margin / 1048576.0);
             continue;
         }
-        ggml_backend_buffer_clear(buf, 0);
+        if (!kept) { ggml_backend_buffer_clear(buf, 0); }
         ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-        mc->bufs.push_back(buf);
+        if (bufs) { (*bufs)[dev] = buf; } else { mc->bufs.push_back(buf); }
         // --moe dense-layers=entries: the weight tensors of this card's layers (elements of the RAM pool) are entries of the pool, each in the class of its size, one block a
         // tensor. The walk gives blocks to the last layers first, as the fit keeps the last layers on the card. In front of the classes stays a 2 MiB area for what the
         // fit kept free: the draft, the split's copies, the graph of a 512-token pass and the KV at the fit's context. The lend and the KV zone grow from the pool's start
@@ -15680,10 +15690,13 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
         std::vector<poolx_tclass> tcls;
         std::vector<int32_t> tcls_of;
         size_t t_res = 0, t_used = 0;
-        if (dense_entries_on()) {
+        if (entries) {
             ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+            for (const auto & e : ll.tensors) {
+                if (ll.ram_fixed && (e.il < 0 ? ll.devs[0] : ll.dev_of(e)) == dev && e.t->buffer && ggml_backend_buffer_is_host(e.t->buffer)) { tw.push_back({ e.t, e.il }); tw_b.push_back(ggml_backend_buft_get_alloc_size(buft, e.t)); }
+            }
             for (int il = (int) ll.layer_dev.size() - 1; il >= 0; --il) {
-                if (ll.layer_dev[(size_t) il] != dev) { continue; }
+                if (ll.ram_fixed || ll.layer_dev[(size_t) il] != dev) { continue; }
                 for (const auto & e : ll.tensors) {
                     ggml_tensor * t = e.t;
                     if (e.il != il || !t->buffer || t->view_src || t->extra || !ggml_backend_buffer_is_host(t->buffer) || !ggml_rampool_table_fork(t)) { continue; }   // a RAM pool element
@@ -15695,7 +15708,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
             const size_t front = ((kv_fit_b + (gb == g_dense_graph_b_fork.end() ? 0 : gb->second * std::min<size_t>(512, pass) / pass) + g_dense_draft_b_fork[dev] + copies) / B + 1) * B;
             t_used = poolx_tensor_classes(tw_b, ggml_backend_buft_get_alignment(buft), (size_t) n * B > front ? (size_t) n * B - front : 0, tcls, tcls_of, t_res);
         }
-        if (dense_entries_on() && tw.empty()) {
+        if (dense_entries_on() && tw.empty() && !ll.ram_fixed) {
             LLAMA_LOG_WARN("dense-pool: %s: --moe dense-layers=entries, but no weight of the card's layers is in the RAM pool (a mapped model, dense-rampool=0): no entries\n", ggml_backend_dev_name(dev));
         }
         const int32_t n_front = (int32_t) (((size_t) n * B - t_used) / B);   // without entries: the whole pool
@@ -15734,7 +15747,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
             ggml_rampool_on_card_freed_fork(true);   // counted from here: a block whose element no graph has read goes back at its tier_up, not at the clock steps below
             for (size_t i = 0; i < tw.size(); ++i) {
                 const size_t c = (size_t) tcls_of[i];
-                const size_t li = tensor_entry_add(mc, tctx, tw[i].t, tw[i].il, tpc[c], tcls[c].n, tcls[c].B, buf, base + tbase[c], false);
+                const size_t li = tensor_entry_add(mc, tctx, tw[i].t, tw[i].il, tpc[c], tcls[c].n, tcls[c].B, buf, base + tbase[c], ll.ram_fixed);
                 if (i >= t_res) { continue; }   // no block at the start: it stays in RAM
                 GGML_ASSERT(tier_up(mc, li) && "dense-pool: a weight tensor's class has no free block at the start");
                 up_b += ggml_nbytes(tw[i].t);
@@ -15744,7 +15757,7 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
             const uint64_t rp_back = ggml_rampool_on_card_freed_fork(true);
             // one tier at a time, read from the RAM pool's own records (2026-12-24: the count above was reset after the blocks had gone and said 0 of 321)
             size_t ram_left = 0;
-            for (size_t i = 0; i < t_res; ++i) { ram_left += ggml_rampool_state_fork(tw[i].t, 0) != 0; }
+            for (size_t i = 0; i < t_res && !ll.ram_fixed; ++i) { ram_left += ggml_rampool_state_fork(tw[i].t, 0) != 0; }
             if (ram_left > 0) { LLAMA_LOG_ERROR("dense-pool: %s: %zu of the %zu weight tensors sent to the card still hold a RAM pool block: two tiers at once\n", ggml_backend_dev_name(dev), ram_left, t_res); }
             std::string ct;
             for (const auto & sg2 : ap.segs) { if (sg2.pcls != ap.pcls) { ct += tr_fmt("%s%d x %.2f MiB", ct.empty() ? "" : ", ", (int) sg2.n, sg2.B / 1048576.0); } }
@@ -15769,6 +15782,61 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll) {
     if (g_moe_pool_ready_fork) { g_moe_pool_ready_fork(); }   // a draft takes its area
     g_init_done = true;
     llama_moe_decision_fork("stage", "pool without experts ready", "");
+    return true;
+}
+
+// ---- The pool of a network that is no text model (pictures, video, sound: tools/mtmd), in a process without a chat model on the card ----
+// The cards' memory is taken once and stays; what lies in it is laid out anew for every stage that needs another layout: `front` bytes at the start for the stage's graph and
+// its state, behind them the weights of the list in its order, as many as fit. The others stay where they are in RAM and the scheduler sends them when a graph reads them.
+// One list is laid out at a time; its tensors point into the pool until the next one is laid out or the pool closes, then at their own place again.
+// shortcut: a pool that a chat model made is refused here, the network takes places at its front then (llama_media_hold_fork). When the server gets this, the planner decides
+// from the sizes whether both stay and compute side by side or one makes room (the user, 2026-12-27)
+static std::map<ggml_backend_dev_t, ggml_backend_buffer_t> g_layer_bufs;
+static bool g_layer_pool = false;   // g_cache is this pool
+// what the pool of such a network has on a card, or would get there. 0: a chat model has the pool, or the card is full
+LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);
+LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev) {
+    if (g_cache && !g_layer_pool) { return 0; }
+    const auto it = g_layer_bufs.find(dev);
+    if (it != g_layer_bufs.end()) { return ggml_backend_buffer_get_size(it->second) & ~(((size_t) 2 << 20) - 1); }
+    size_t free = 0, total = 0;
+    ggml_backend_dev_memory(dev, &free, &total);
+    const size_t margin = vram_margin(dev, "", true, nullptr, nullptr) + 4096;
+    return free > margin ? (free - margin) & ~(((size_t) 2 << 20) - 1) : 0;
+}
+// the place a graph of `graph` bytes that sched has just measured takes there, with its CUDA scratch (known once the pool stands)
+LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph);
+LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph) {
+    return poolx_draft_need(0, graph, llama_moe_cache_graph_scratch_fork(sched, dev));
+}
+// every tensor points at its own place again, the memory stays
+LLAMA_API void llama_layer_pool_lift_fork(void);
+LLAMA_API void llama_layer_pool_lift_fork(void) {
+    if (g_layer_pool) { llama_moe_cache_free_fork(); }
+    g_layer_pool = false;
+}
+LLAMA_API void llama_layer_pool_close_fork(void);   // declared where it is called (tools/mtmd), no header edit
+LLAMA_API void llama_layer_pool_close_fork(void) {
+    llama_layer_pool_lift_fork();
+    for (const auto & b : g_layer_bufs) { ggml_backend_buffer_free(b.second); }
+    g_layer_bufs.clear();
+}
+// false: a chat model has the pool, or a card has no room for one
+LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
+LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front) {
+    GGML_ASSERT(ll.ram_fixed && "the weights must keep their place in RAM: they leave without a copy");
+    if (g_cache && !g_layer_pool) { return false; }
+    llama_layer_pool_lift_fork();
+    std::lock_guard<std::mutex> init_lock(g_init_mtx);
+    if (g_init_done) { return false; }
+    g_dense_pass_fork = 1;
+    g_dense_graph_b_fork.clear();
+    g_dense_draft_b_fork.clear();
+    for (ggml_backend_dev_t dev : ll.devs) { g_dense_graph_b_fork[dev] = front; }
+    auto * mc = new moe_cache();
+    g_layer_pool = dense_pool_start(mc, ll, &g_layer_bufs);
+    if (!g_layer_pool) { delete mc; return false; }
+    if (!mc->rd_src.empty()) { ggml_backend_set_moe_read_fn_fork(moe_read_fn, mc); }
     return true;
 }
 

@@ -27,6 +27,8 @@ struct llama_layer_list_fork {
     std::vector<size_t>                  beside;            // per card: bytes the pool keeps for something else of this network (the two-card split's copies). Empty: none
     std::vector<ggml_backend_dev_t>      layer_dev;         // per layer: the device that holds it, the draft's layers at the end included
     int                                  n_layer = 0;       // the layers without the draft's
+    bool                                 ram_fixed = false; // every tensor keeps its place in RAM (or in the file) while it is on the card: leaving copies nothing. The
+                                                            // tensors get their blocks in the order of the list then, the most wanted first; else the last layers come first
     std::vector<llama_layer_tensor_fork> tensors;           // in the order of the network's own table: which of them get a block depends on it
 
     // a tensor that two layers use is in the list once, with the layer it was added for first

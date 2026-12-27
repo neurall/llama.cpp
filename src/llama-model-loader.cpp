@@ -86,6 +86,9 @@ static ggml_backend_buffer_type_t noaccess_buft() {
     };
     return &t;
 }
+// for the weights of a network that is no text model and does not fit in RAM (tools/mtmd)
+LLAMA_API ggml_backend_buffer_type_t llama_noaccess_buft_fork(void);   // declared where it is called, no header edit
+LLAMA_API ggml_backend_buffer_type_t llama_noaccess_buft_fork(void) { return noaccess_buft(); }
 static bool g_pool_nomap = false;
 #include "llama-denseram-fork.h"
 #ifndef _WIN32
