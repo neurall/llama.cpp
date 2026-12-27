@@ -10,7 +10,7 @@
 #include <vector>
 
 // INTERNAL TOOL FOR DEBUGGING PURPOSES ONLY
-// writes pictures as PAM (RGBA); -c runs the picture model on the CPU
+// writes pictures as PAM (RGBA); -c runs the picture model on the CPU, -n takes the noise of the C++ library
 
 static bool write_pam(const char * path, int w, int h, const std::vector<unsigned char> & rgba) {
     FILE * f = std::fopen(path, "wb");
@@ -23,13 +23,19 @@ static bool write_pam(const char * path, int w, int h, const std::vector<unsigne
 }
 
 int main(int argc, char ** argv) {
-    const bool use_cpu = argc > 1 && std::strcmp(argv[1], "-c") == 0;
-    std::vector<std::string> args(argv + 1 + use_cpu, argv + argc);
+    bool use_cpu   = false;
+    bool std_noise = false;
+    int  i_arg     = 1;
+    for (; i_arg < argc && argv[i_arg][0] == '-'; i_arg++) {
+        use_cpu   |= std::strcmp(argv[i_arg], "-c") == 0;
+        std_noise |= std::strcmp(argv[i_arg], "-n") == 0;
+    }
+    std::vector<std::string> args(argv + i_arg, argv + argc);
     const bool is_vae = args.size() == 4 && args[0] == "vae";
     const bool is_gen = args.size() == 9 && args[0] == "gen";
     if (!is_vae && !is_gen) {
         std::printf("usage: %s [-c] vae <mmproj> <picture> <out.pam>\n"
-                    "       %s [-c] gen <mmproj> <text model> <prompt> <width> <height> <steps> <seed> <out.pam>\n", argv[0], argv[0]);
+                    "       %s [-c] [-n] gen <mmproj> <text model> <prompt> <width> <height> <steps> <seed> <out.pam>\n", argv[0], argv[0]);
         return 1;
     }
     ggml_backend_load_all();
@@ -83,6 +89,9 @@ int main(int argc, char ** argv) {
         gp.height  = std::atoi(args[5].c_str());
         gp.n_steps = std::atoi(args[6].c_str());
         gp.seed    = (uint32_t) std::strtoul(args[7].c_str(), nullptr, 10);
+        if (std_noise) {
+            gp.noise = MTMD_GEN_IMAGE_NOISE_STD;
+        }
         if (gp.width <= 0 || gp.height <= 0) {
             return 1;
         }

@@ -59,6 +59,16 @@ static void test_layout(testing & t) {
     throws("slot of a wrong size",   { 1 },       { { 2, 4 }, { 2, 2 } });
 }
 
+static void test_philox(testing & t) {
+    // the published first values of torch.randn on a CUDA card with seed 0; Philox4x32-10 computed in python gives the same
+    const std::vector<float> want = { -0.924663f, -0.425344f, -2.643846f, 0.145184f, -0.120867f, -0.579726f, -0.622851f, -0.328387f, -1.074542f, -0.363144f, -1.671051f, 2.265505f };
+    const auto got = mtmd_gen_image_philox(0, want.size());
+    for (size_t i = 0; i < want.size(); i++) {
+        t.assert_true("seed 0, value " + std::to_string(i), std::fabs(got[i] - want[i]) < 5e-6f);
+    }
+    t.assert_true("seed 42", std::fabs(mtmd_gen_image_philox(42, 2)[1] - 2.161374f) < 5e-6f);
+}
+
 static void test_pack(testing & t) {
     t.assert_true("channels of a token lie together",
             mtmd_gen_image_pack({ 1, 2, 3, 10, 20, 30 }, 2) == std::vector<float>({ 1, 10, 2, 20, 3, 30 }));
@@ -71,6 +81,7 @@ int main(int argc, char ** argv) {
     }
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
+    t.test("noise", test_philox);
     t.test("latent packing", test_pack);
     return t.summary();
 }

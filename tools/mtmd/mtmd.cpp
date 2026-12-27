@@ -3080,6 +3080,7 @@ mtmd_gen_image_params mtmd_gen_image_params_default(void) {
     res.n_steps   = 20;
     res.cfg_scale = 6.0f;
     res.seed      = UINT32_MAX;
+    res.noise     = MTMD_GEN_IMAGE_NOISE_PHILOX;
     return res;
 }
 
@@ -3106,11 +3107,18 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     const auto layout_neg = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text_neg, 0), { size });
     const auto sigmas     = mtmd_gen_image_sigmas(params->n_steps, size.first * size.second);
 
-    std::mt19937 rng(params->seed == UINT32_MAX ? std::random_device{}() : params->seed);
-    std::normal_distribution<float> normal;
-    std::vector<float> noise((size_t) size.first * size.second * mtmd_graph_qwen_image::n_channels);
-    for (float & v : noise) {
-        v = normal(rng);
+    const uint32_t seed    = params->seed == UINT32_MAX ? std::random_device{}() : params->seed;
+    const size_t   n_noise = (size_t) size.first * size.second * mtmd_graph_qwen_image::n_channels;
+    std::vector<float> noise;
+    if (params->noise == MTMD_GEN_IMAGE_NOISE_PHILOX) {
+        noise = mtmd_gen_image_philox(seed, n_noise);
+    } else {
+        std::mt19937 rng(seed);
+        std::normal_distribution<float> normal;
+        noise.resize(n_noise);
+        for (float & v : noise) {
+            v = normal(rng);
+        }
     }
     std::vector<float> latent = mtmd_gen_image_pack(noise, mtmd_graph_qwen_image::n_channels);
 

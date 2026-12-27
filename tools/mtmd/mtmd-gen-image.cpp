@@ -80,6 +80,29 @@ mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & s
     return res;
 }
 
+std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n) {
+    static constexpr float to_unit = 2.3283064e-10f; // 1 / 2^32
+    static constexpr float two_pi  = 6.2831855f;
+    std::vector<float> res(n);
+    for (size_t i = 0; i < n; i++) {
+        uint32_t c[4] = { 0, 0, (uint32_t) i, (uint32_t) ((uint64_t) i >> 32) };
+        uint32_t k[2] = { (uint32_t) seed, (uint32_t) (seed >> 32) };
+        for (int round = 0; round < 10; round++) {
+            const uint64_t a = (uint64_t) c[0] * 0xD2511F53u;
+            const uint64_t b = (uint64_t) c[2] * 0xCD9E8D57u;
+            const uint32_t next[4] = { (uint32_t) (b >> 32) ^ c[1] ^ k[0], (uint32_t) b, (uint32_t) (a >> 32) ^ c[3] ^ k[1], (uint32_t) a };
+            std::copy(next, next + 4, c);
+            k[0] += 0x9E3779B9u;
+            k[1] += 0xBB67AE85u;
+        }
+        // Box-Muller, only the sine half is used
+        const float u = (float) c[0] * to_unit + to_unit;
+        const float v = (float) c[1] * (to_unit * two_pi) + to_unit * two_pi;
+        res[i] = std::sqrt(-2.0f * std::log(u)) * std::sin(v);
+    }
+    return res;
+}
+
 std::vector<float> mtmd_gen_image_pack(const std::vector<float> & planes, int n_channels) {
     const size_t n_tokens = planes.size() / n_channels;
     std::vector<float> res(planes.size());

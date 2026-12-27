@@ -40,6 +40,9 @@ struct mtmd_gen_image_layout {
 // throws when the slots do not match the pictures; four latent tokens take the place of one row
 mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes);
 
+// normal noise as torch draws it with a new generator on a CUDA card: Philox4x32-10 with a counter per value, so a seed gives the same noise on every system
+std::vector<float> mtmd_gen_image_philox(uint64_t seed, size_t n);
+
 // [tokens] per channel to [channels] per token
 std::vector<float> mtmd_gen_image_pack(const std::vector<float> & planes, int n_channels);
 

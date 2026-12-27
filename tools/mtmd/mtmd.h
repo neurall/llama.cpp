@@ -480,12 +480,18 @@ MTMD_API int64_t mtmd_audio_stream_get_n_rows_flushed(const mtmd_audio_stream * 
 /////////////////////////////////////////
 // EXPERIMENTAL API for picture generation, subjected to breaking changes
 
+enum mtmd_gen_image_noise {
+    MTMD_GEN_IMAGE_NOISE_PHILOX, // the noise of torch on a CUDA card, the same on every system
+    MTMD_GEN_IMAGE_NOISE_STD,    // the normal distribution of the C++ library
+};
+
 struct mtmd_gen_image_params {
     int32_t  width;     // in pixels, a multiple of 32
     int32_t  height;
     int32_t  n_steps;
     float    cfg_scale; // classifier-free guidance scale, 1 = off
     uint32_t seed;      // UINT32_MAX for random
+    enum mtmd_gen_image_noise noise;
 };
 
 MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
