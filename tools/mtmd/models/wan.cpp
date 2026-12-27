@@ -15,19 +15,44 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         return ggml_add(ctx0, ggml_mul_mat(ctx0, weight("dit." + name + ".weight"), x), weight("dit." + name + ".bias"));
     };
 
-    ggml_tensor * x = linear("patch_embedding", input(GGML_TYPE_F32, "inp_latent", weight("dit.patch_embedding.weight")->ne[0], n_tokens));
-
-    ggml_tensor * text = linear("text_embedding.0", input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text));
-    text = linear("text_embedding.2", ggml_gelu(ctx0, text));
+    lane_rows = n_tokens;
+    struct lane_t {
+        int from, to;
+        ggml_tensor * x, * text, * time, * mod;
+        ggml_tensor * pos[3];
+        ggml_tensor * m, * h, * q, * k, * v; // of the layer that is built
+    };
+    std::vector<lane_t> ls(lanes_of(n_tokens).size());
 
     // the first row belongs to the clip, the second to a given first frame
     const int n_times = n_given > 0 ? 2 : 1;
-    ggml_tensor * time = ggml_timestep_embedding(ctx0, input(GGML_TYPE_F32, "inp_time", n_times), (int) weight("dit.time_embedding.0.weight")->ne[0], 10000);
-    time = linear("time_embedding.2", ggml_silu(ctx0, linear("time_embedding.0", time)));
-    ggml_tensor * mod = ggml_reshape_3d(ctx0, linear("time_projection.1", ggml_silu(ctx0, time)), n_embd, 6, n_times);
+    ggml_tensor * inp_latent = input(GGML_TYPE_F32, "inp_latent", weight("dit.patch_embedding.weight")->ne[0], n_tokens);
+    ggml_tensor * inp_text   = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text);
+    ggml_tensor * inp_time   = input(GGML_TYPE_F32, "inp_time", n_times);
+    ggml_tensor * inp_pos[3];
+    for (int i = 0; i < 3; i++) {
+        inp_pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_tokens);
+    }
+    for (size_t j = 0; j < ls.size(); j++) {
+        on_lane(j, [&](int from, int to) {
+            lane_t & l = ls[j];
+            const bool all = from == 0 && to == n_tokens;
+            l.from = from;
+            l.to   = to;
+            l.x    = linear("patch_embedding", all ? inp_latent : ggml_view_2d(ctx0, inp_latent, inp_latent->ne[0], to - from, inp_latent->nb[1], from * inp_latent->nb[1]));
+            l.text = linear("text_embedding.0", inp_text);
+            l.text = linear("text_embedding.2", ggml_gelu(ctx0, l.text));
+            l.time = ggml_timestep_embedding(ctx0, inp_time, (int) weight("dit.time_embedding.0.weight")->ne[0], 10000);
+            l.time = linear("time_embedding.2", ggml_silu(ctx0, linear("time_embedding.0", l.time)));
+            l.mod  = ggml_reshape_3d(ctx0, linear("time_projection.1", ggml_silu(ctx0, l.time)), n_embd, 6, n_times);
+            for (int i = 0; i < 3; i++) {
+                l.pos[i] = all ? inp_pos[i] : ggml_view_1d(ctx0, inp_pos[i], to - from, from * sizeof(int32_t));
+            }
+        });
+    }
 
     // m: [n_embd, parts, n_times]; x = x * (1 + part i_scale) + part i_shift, an index of -1 leaves its half out
-    auto modulate = [&](ggml_tensor * x, ggml_tensor * m, int i_scale, int i_shift) {
+    auto modulate = [&](const lane_t & l, ggml_tensor * x, ggml_tensor * m, int i_scale, int i_shift) {
         auto run = [&](int64_t from, int64_t to, int row) {
             auto part = [&](int i) {
                 return ggml_view_1d(ctx0, m, n_embd, row * m->nb[2] + i * m->nb[1]);
@@ -39,15 +64,13 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
             y = ggml_mul(ctx0, y, ggml_scale_bias(ctx0, part(i_scale), 1.0f, 1.0f));
             return ggml_add(ctx0, y, part(i_shift));
         };
-        ggml_tensor * clip = run(n_given, n_tokens, 0);
-        return n_given > 0 ? ggml_concat(ctx0, run(0, n_given, 1), clip, 1) : clip;
+        const int n = l.to - l.from, given = std::min(n, std::max(0, n_given - l.from)); // of its rows
+        ggml_tensor * clip = given < n ? run(given, n, 0) : nullptr;
+        ggml_tensor * first = given > 0 ? run(0, given, 1) : nullptr;
+        return first && clip ? ggml_concat(ctx0, first, clip, 1) : first ? first : clip;
     };
 
     const int rope_dims[3] = { (int) (d_head - 4 * (d_head / 6)), (int) (2 * (d_head / 6)), (int) (2 * (d_head / 6)) }; // of the time, the row and the column
-    ggml_tensor * pos[3];
-    for (int i = 0; i < 3; i++) {
-        pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_tokens);
-    }
 
     auto norm_heads = [&](ggml_tensor * t) {
         if (!split) {
@@ -58,20 +81,26 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         return ggml_div(ctx0, t, ggml_sqrt(ctx0, ggml_scale_bias(ctx0, size, 1.0f / n_embd, eps)));
     };
 
-    // q of x, k and v of y
-    auto attention = [&](const std::string & name, ggml_tensor * x, ggml_tensor * y, bool with_pos) {
+    // q of x, k and v of y: [head size, heads, tokens]
+    auto project = [&](lane_t & l, const std::string & name, ggml_tensor * x, ggml_tensor * y, bool with_pos) {
         auto heads = [&](ggml_tensor * t) {
             return ggml_reshape_3d(ctx0, t, d_head, n_head, t->ne[1]);
         };
         auto normed = [&](const char * proj, const char * norm, ggml_tensor * t) {
             t = heads(ggml_mul(ctx0, norm_heads(linear(name + proj, t)), weight("dit." + name + norm)));
-            return with_pos ? rope(t, pos, rope_dims) : t;
+            return with_pos ? rope(t, l.pos, rope_dims) : t;
         };
-        ggml_tensor * q = ggml_permute(ctx0, normed(".q", ".norm_q.weight", x), 0, 2, 1, 3);
-        ggml_tensor * k = ggml_permute(ctx0, ggml_cast(ctx0, normed(".k", ".norm_k.weight", y), GGML_TYPE_F16), 0, 2, 1, 3);
-        ggml_tensor * v = ggml_permute(ctx0, ggml_cast(ctx0, heads(linear(name + ".v", y)), GGML_TYPE_F16), 0, 2, 1, 3);
-        return in_chunks(n_tokens, [&](int64_t from, int64_t to) {
-            ggml_tensor * part = to - from == n_tokens ? q : ggml_view_3d(ctx0, q, d_head, to - from, n_head, q->nb[1], q->nb[2], from * q->nb[1]);
+        l.q = ggml_permute(ctx0, normed(".q", ".norm_q.weight", x), 0, 2, 1, 3);
+        l.k = ggml_cast(ctx0, normed(".k", ".norm_k.weight", y), GGML_TYPE_F16);
+        l.v = ggml_cast(ctx0, heads(linear(name + ".v", y)), GGML_TYPE_F16);
+    };
+    auto attend = [&](const lane_t & l, const std::string & name, ggml_tensor * k, ggml_tensor * v) {
+        const int n = l.to - l.from;
+        k = ggml_permute(ctx0, k, 0, 2, 1, 3);
+        v = ggml_permute(ctx0, v, 0, 2, 1, 3);
+        ggml_tensor * q = l.q;
+        return in_chunks(n, [&](int64_t from, int64_t to) {
+            ggml_tensor * part = to - from == n ? q : ggml_view_3d(ctx0, q, d_head, to - from, n_head, q->nb[1], q->nb[2], from * q->nb[1]);
             ggml_tensor * out = ggml_flash_attn_ext(ctx0, part, k, v, nullptr, 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
             ggml_prec_set_acc(out, GGML_PREC_F32);
             return linear(name + ".o", ggml_reshape_2d(ctx0, out, n_embd, to - from));
@@ -80,25 +109,71 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
 
     for (int il = 0; il < model.hparams.n_layer; il++) {
         const std::string name = "blocks." + std::to_string(il);
-        ggml_tensor * m = ggml_add(ctx0, mod, weight("dit." + name + ".modulation")); // shift, scale and gate of the attention, then of the MLP
+        for (size_t j = 0; j < ls.size(); j++) {
+            on_lane(j, [&](int, int) {
+                lane_t & l = ls[j];
+                l.m = ggml_add(ctx0, l.mod, weight("dit." + name + ".modulation")); // shift, scale and gate of the attention, then of the MLP
+                l.h = modulate(l, ggml_norm(ctx0, l.x, eps), l.m, 1, 0);
+                project(l, name + ".self_attn", l.h, l.h, true);
+                if (ls.size() > 1) { // all cards compute this part before one reads what the others made
+                    for (ggml_tensor * t : { l.q, l.k, l.v }) {
+                        ggml_build_forward_expand(gf, t);
+                    }
+                }
+            });
+        }
+        for (size_t j = 0; j < ls.size(); j++) {
+            on_lane(j, [&](int, int) {
+                lane_t & l = ls[j];
+                ggml_tensor * k = nullptr, * v = nullptr; // of all tokens
+                for (const auto & o : ls) {
+                    k = k ? ggml_concat(ctx0, k, o.k, 2) : o.k;
+                    v = v ? ggml_concat(ctx0, v, o.v, 2) : o.v;
+                }
+                l.x = ggml_add(ctx0, l.x, modulate(l, attend(l, name + ".self_attn", k, v), l.m, 2, -1));
+            });
+        }
+        for (size_t j = 0; j < ls.size(); j++) {
+            on_lane(j, [&](int from, int to) {
+                lane_t & l = ls[j];
+                const int n = to - from;
+                ggml_tensor * x = l.x;
+                ggml_tensor * h = ggml_mul(ctx0, ggml_norm(ctx0, x, eps), weight("dit." + name + ".norm3.weight"));
+                h = ggml_add(ctx0, h, weight("dit." + name + ".norm3.bias"));
+                lane_t cross = l;
+                project(cross, name + ".cross_attn", h, l.text, false);
+                x = ggml_add(ctx0, x, attend(cross, name + ".cross_attn", cross.k, cross.v));
 
-        ggml_tensor * h = modulate(ggml_norm(ctx0, x, eps), m, 1, 0);
-        x = ggml_add(ctx0, x, modulate(attention(name + ".self_attn", h, h, true), m, 2, -1));
-
-        h = ggml_mul(ctx0, ggml_norm(ctx0, x, eps), weight("dit." + name + ".norm3.weight"));
-        h = ggml_add(ctx0, h, weight("dit." + name + ".norm3.bias"));
-        x = ggml_add(ctx0, x, attention(name + ".cross_attn", h, text, false));
-
-        h = modulate(ggml_norm(ctx0, x, eps), m, 4, 3);
-        h = in_chunks(n_tokens, [&](int64_t from, int64_t to) {
-            ggml_tensor * part = to - from == n_tokens ? h : ggml_view_2d(ctx0, h, n_embd, to - from, h->nb[1], from * h->nb[1]);
-            return linear(name + ".ffn.2", ggml_gelu(ctx0, linear(name + ".ffn.0", part)));
-        });
-        x = ggml_add(ctx0, x, modulate(h, m, 5, -1));
+                h = modulate(l, ggml_norm(ctx0, x, eps), l.m, 4, 3);
+                h = in_chunks(n, [&](int64_t a, int64_t b) {
+                    ggml_tensor * part = b - a == n ? h : ggml_view_2d(ctx0, h, n_embd, b - a, h->nb[1], a * h->nb[1]);
+                    return linear(name + ".ffn.2", ggml_gelu(ctx0, linear(name + ".ffn.0", part)));
+                });
+                l.x = ggml_add(ctx0, x, modulate(l, h, l.m, 5, -1));
+                if (ls.size() > 1) {
+                    ggml_build_forward_expand(gf, l.x);
+                }
+            });
+        }
     }
 
-    // both rows of the head take the same time row
-    ggml_tensor * m = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, time, n_embd, 1, n_times), n_embd, 2, n_times, 1);
-    m = ggml_add(ctx0, m, weight("dit.head.modulation"));
-    return finish(linear("head.head", modulate(ggml_norm(ctx0, x, eps), m, 1, 0)));
+    for (size_t j = 0; j < ls.size(); j++) {
+        on_lane(j, [&](int, int) {
+            lane_t & l = ls[j];
+            // both rows of the head take the same time row
+            ggml_tensor * m = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, l.time, n_embd, 1, n_times), n_embd, 2, n_times, 1);
+            m = ggml_add(ctx0, m, weight("dit.head.modulation"));
+            l.x = linear("head.head", modulate(l, ggml_norm(ctx0, l.x, eps), m, 1, 0));
+            if (ls.size() > 1) {
+                ggml_build_forward_expand(gf, l.x);
+            }
+        });
+    }
+    ggml_tensor * out = ls[0].x;
+    on_lane(0, [&](int, int) {
+        for (size_t j = 1; j < ls.size(); j++) {
+            out = ggml_concat(ctx0, out, ls[j].x, 1);
+        }
+    });
+    return finish(out);
 }

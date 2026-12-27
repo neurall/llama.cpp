@@ -33,6 +33,14 @@ mtmd_split_cards::mtmd_split_cards(ggml_backend_t first, ggml_backend_t host) : 
     }
 }
 
+std::vector<ggml_backend_t> mtmd_split_cards::backends() const {
+    std::vector<ggml_backend_t> res;
+    for (const auto & c : cards) {
+        res.push_back(c.backend);
+    }
+    return res;
+}
+
 mtmd_split_cards::~mtmd_split_cards() {
     close();
 }

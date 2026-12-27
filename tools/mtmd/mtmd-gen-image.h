@@ -6,6 +6,7 @@
 #include "mtmd-stage.h"
 #include "mtmd-stage-card.h"
 #include "mtmd-split-card.h"
+#include "mtmd-lane-card.h"
 #include "mtmd-subcontext.h"
 
 #include <cstdint>
@@ -134,12 +135,24 @@ struct mtmd_gen_image_graph {
     // > 1: a network computes the tokens of each layer in so many runs, with the same result and less work memory
     int n_chunks = 1;
 
+    // the rows of tokens that a card computes: from the one before up to `to`, with its own tensors of the weights. Empty: one card computes all
+    struct lane { const mtmd_gen_image_weights * weights; int to; };
+    std::vector<lane> lanes;
+    std::function<void(size_t i_lane, ggml_tensor * op)> place; // set with the lanes: the operation runs on that card
+
     explicit mtmd_gen_image_graph(const mtmd_gen_image_weights & weights);
     virtual ~mtmd_gen_image_graph() = default;
 
 protected:
     // f(from, to) for the runs of n tokens, the results behind each other along dimension 1
     ggml_tensor * in_chunks(int64_t n, const std::function<ggml_tensor * (int64_t from, int64_t to)> & f) const;
+    // what f builds runs on the card of this lane and reads its weights; n: rows of all lanes
+    void on_lane(size_t i, const std::function<void(int from, int to)> & f);
+    std::vector<lane> lanes_of(int n) const { return lanes.empty() ? std::vector<lane>{ { &weights, n } } : lanes; }
+    const mtmd_gen_image_weights * lane_weights = nullptr; // of the lane that is built
+    int                            lane_rows    = 0;       // of all lanes
+    ggml_tensor *                  lane_last    = nullptr; // the last tensor that has its card
+
     ggml_tensor * weight(const std::string & name) const;
     bool          has(const std::string & name) const;
     ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
@@ -290,6 +303,11 @@ private:
     int n_chunks = 1; // of the graphs of the network
     ggml_type net_type = GGML_TYPE_COUNT; // of most of its weights
     std::unique_ptr<mtmd_split_cards> split; // the network runs on parts of its matrices, one on each card
+    std::unique_ptr<mtmd_split_cards> others; // the cards of `lanes`
+    std::unique_ptr<mtmd_lane_cards>  lanes; // each card computes a part of the rows of the tokens
+    // seconds of a step with the rows divided over the cards, calculated; infinite: no way. The borders with the lowest time stay in `lanes`
+    double step_on_rows(mtmd_split_cards & s);
+    template <typename T> void set_lanes(T & g) const;
     bool enter_split();
     // a step sends less when each matrix serves all its passes, although their graph takes more room (--moe media-passes=0: never)
     bool together_sends_less();

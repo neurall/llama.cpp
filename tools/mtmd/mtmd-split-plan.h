@@ -46,6 +46,55 @@ static inline double mtmd_plan_split(const std::vector<mtmd_plan_card> & cards, 
     return res;
 }
 
+// where the rows of the tokens are cut for cards of these speeds: the row behind the last one of each card. passes: rows of each pass of a step and how many of them
+// lie before the picture to make, those stay together. at_passes: at the nearest border between two passes, empty when that leaves a card without rows
+static inline std::vector<int> mtmd_plan_rows(const std::vector<mtmd_plan_card> & cards, const std::vector<std::pair<int, int>> & passes, bool at_passes) {
+    double speed = 0.0;
+    int    n     = 0;
+    for (const auto & c : cards) {
+        speed += 1.0 / c.compute;
+    }
+    for (const auto & p : passes) {
+        n += p.first;
+    }
+    std::vector<int> res;
+    double sum = 0.0;
+    for (size_t j = 0; j + 1 < cards.size(); j++) {
+        sum += 1.0 / cards[j].compute;
+        int to = (int) std::lround(n * sum / speed), base = 0, best = n;
+        for (const auto & p : passes) {
+            if (at_passes) {
+                best = std::abs(base - to) < std::abs(best - to) ? base : best;
+            } else if (to > base && to < base + p.second) {
+                to = to - base < base + p.second - to ? base : base + p.second;
+            }
+            base += p.first;
+        }
+        res.push_back(at_passes ? best : to);
+    }
+    res.push_back(n);
+    for (size_t j = 0; j < res.size(); j++) {
+        if (res[j] <= (j == 0 ? 0 : res[j - 1])) {
+            return {};
+        }
+    }
+    return res;
+}
+
+// rows of keys and values that go to another card in each layer
+static inline int mtmd_plan_rows_sent(const std::vector<int> & borders, const std::vector<std::pair<int, int>> & passes) {
+    int res = 0, base = 0;
+    for (const auto & p : passes) {
+        int n_cards = 0;
+        for (size_t j = 0; j < borders.size(); j++) {
+            n_cards += std::min(borders[j], base + p.first) > std::max(j == 0 ? 0 : borders[j - 1], base);
+        }
+        res += n_cards > 1 ? p.first * (n_cards - 1) / n_cards : 0; // what each of them misses
+        base += p.first;
+    }
+    return res;
+}
+
 // more cards have to be at least 3 % faster than one
 static inline bool mtmd_plan_takes_split(double one, double split) {
     return split < 0.97 * one;

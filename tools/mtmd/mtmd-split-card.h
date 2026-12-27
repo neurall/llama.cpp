@@ -25,6 +25,7 @@ struct mtmd_split_cards {
     ~mtmd_split_cards();
 
     size_t n_cards() const { return cards.size(); }
+    std::vector<ggml_backend_t> backends() const;
     // what the plan calculates with, measured: a pass of n_layer layers of this type and size over each of these numbers of tokens, and the links.
     // work: bytes beside the weights. false: a card could not run it
     bool measure(ggml_type type, int64_t n_embd, int n_layer, double weights, const std::vector<int> & tokens, double work);

@@ -5,7 +5,7 @@
 // The causal video VAE of the Wan 2.2 family. A single picture is a clip of one frame: Qwen-Image-2.1 uses the same graph
 // with files that lack the convolutions over time. Ported from stable-diffusion.cpp.
 
-static constexpr int GEN_IMAGE_MAX_NODES = 8192;
+static constexpr int GEN_IMAGE_MAX_NODES = 16384;
 
 //
 // mtmd_gen_image_graph
@@ -23,7 +23,27 @@ mtmd_gen_image_graph::mtmd_gen_image_graph(const mtmd_gen_image_weights & weight
 }
 
 ggml_tensor * mtmd_gen_image_graph::weight(const std::string & name) const {
-    return weights.at("v.gen." + name);
+    return (lane_weights ? *lane_weights : weights).at("v.gen." + name);
+}
+
+void mtmd_gen_image_graph::on_lane(size_t i, const std::function<void(int from, int to)> & f) {
+    auto next = [&](ggml_tensor * t) { return t ? ggml_get_next_tensor(ctx0, t) : ggml_get_first_tensor(ctx0); };
+    if (place) { // what was built between two lanes keeps the scheduler's choice
+        while (ggml_tensor * t = next(lane_last)) {
+            lane_last = t;
+        }
+    }
+    lane_weights = lanes.empty() ? nullptr : lanes[i].weights;
+    f(i == 0 || lanes.empty() ? 0 : lanes[i - 1].to, lanes.empty() ? lane_rows : lanes[i].to);
+    lane_weights = nullptr;
+    if (place) {
+        while (ggml_tensor * t = next(lane_last)) {
+            lane_last = t;
+            if (t->op != GGML_OP_NONE && !t->view_src) { // a view is where its source is
+                place(i, t);
+            }
+        }
+    }
 }
 
 bool mtmd_gen_image_graph::has(const std::string & name) const {

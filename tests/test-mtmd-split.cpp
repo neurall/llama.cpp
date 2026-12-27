@@ -144,7 +144,7 @@ struct cut_weights {
 };
 
 static void compare(testing & t, const std::string & what, const network & n, const std::function<ggml_cgraph * (bool split, int n_chunks)> & build, const std::function<void(ggml_cgraph *)> & set_inputs,
-        const std::vector<ggml_backend_t> & cards) {
+        const std::vector<ggml_backend_t> & cards, const std::vector<std::vector<int>> & rows_ways, const std::function<ggml_cgraph * (const std::vector<int> & rows)> & build_rows) {
     ggml_backend_t host = cards[0];
     size_t size = 0;
     auto run_whole = [&](int n_chunks) {
@@ -180,6 +180,17 @@ static void compare(testing & t, const std::string & what, const network & n, co
         const auto got = run_whole(n_chunks);
         t.assert_true(what + " in " + std::to_string(n_chunks) + " parts: equal to the whole", same(got.data()));
         t.assert_true(what + " in " + std::to_string(n_chunks) + " parts: less memory, " + std::to_string(size) + " of " + std::to_string(size_whole), size < size_whole);
+    }
+
+    // the rows of the tokens on several cards
+    for (const std::vector<int> & rows : rows_ways) {
+        ggml_cgraph * gf = build_rows(rows);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(host)));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        set_inputs(gf);
+        ggml_backend_graph_compute(host, gf);
+        t.assert_true(what + ": " + std::to_string(rows.size()) + " cards with rows up to " + std::to_string(rows[0]) + ": equal to the whole",
+                same((const float *) ggml_graph_get_tensor(gf, "out")->data));
     }
 
     for (const std::vector<float> & shares : { std::vector<float>{ 3, 1 }, std::vector<float>{ 1, 1 }, std::vector<float>{ 1, 1, 2 } }) {
@@ -285,7 +296,13 @@ int main() {
             for (int i = 0; i < 3; i++) {
                 set_input(gf, "inp_pos_" + std::to_string(i), pos[i].data(), pos[i].size() * sizeof(int32_t));
             }
-        }, cards);
+        }, cards, { { 384, n_tokens }, { 100, n_tokens }, { 192, 500, n_tokens } }, [&](const std::vector<int> & rows) { // inside, before and at the end of the given frame
+            graphs[0] = std::make_unique<mtmd_graph_wan>(model, n.weights);
+            for (int to : rows) {
+                graphs[0]->lanes.push_back({ &n.weights, to });
+            }
+            return graphs[0]->build_velocity(n_tokens, n_given);
+        });
     });
     t.test("picture network", [&](testing & t) {
         network n;
@@ -317,7 +334,13 @@ int main() {
             for (int i = 0; i < 3; i++) {
                 set_input(gf, "inp_pos_" + std::to_string(i), layout.pos[i].data(), layout.pos[i].size() * sizeof(int32_t));
             }
-        }, cards);
+        }, cards, { { 200, 392 }, { n_text, 392 }, { 100, 300, 392 } }, [&](const std::vector<int> & rows) {
+            graphs[0] = std::make_unique<mtmd_graph_qwen_image>(model, n.weights);
+            for (int to : rows) {
+                graphs[0]->lanes.push_back({ &n.weights, to });
+            }
+            return graphs[0]->build_velocity({ { &layout, n_text, nullptr } });
+        });
     });
     // the passes of a step in one graph: what each gives alone, first with its text, then from the kept keys and values
     t.test("picture network, two passes in one graph", [&](testing & t) {
@@ -415,6 +438,15 @@ int main() {
         const double a = std::max(u[0] * 0.2, usent[0] / 26.0), b = std::max(u[1] * 0.6, usent[1] / 6.0);
         t.assert_true("both end together", std::fabs(a - b) < 1e-3 * a);
         t.assert_true("faster than the fast card alone", a < mtmd_plan_one(unequal[0], 6.27, true));
+
+        // the rows of a step of two passes with 20 and 6 rows of text: at the border of the passes nothing is exchanged
+        const std::vector<std::pair<int, int>> passes = { { 1044, 20 }, { 1030, 6 } };
+        const auto at = mtmd_plan_rows(small, passes, true), in = mtmd_plan_rows(unequal, passes, false);
+        t.assert_true("a pass for each card", at == std::vector<int>({ 1044, 2074 }) && mtmd_plan_rows_sent(at, passes) == 0);
+        t.assert_true("rows by speed", in.size() == 2 && std::abs(in[0] - 1556) <= 1 && mtmd_plan_rows_sent(in, passes) == 515);
+        t.assert_true("one pass has no border inside", mtmd_plan_rows(small, { { 3510, 0 } }, true).empty() && mtmd_plan_rows(small, { { 3510, 0 } }, false)[0] == 1755);
+        t.assert_true("a text stays together", mtmd_plan_rows({ { 0.27, 26, 1 }, { 0.26, 26, 1 } }, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 981 &&
+                mtmd_plan_rows({ { 0.26, 26, 1 }, { 0.2626, 26, 1 } }, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 1000);
 
         // no room at all beside the work
         const auto none = mtmd_plan_shares({ { 0.2, 26.0, 0.0 }, { 0.2, 26.0, 0.0 } }, 6.27);

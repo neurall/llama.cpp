@@ -1,0 +1,173 @@
+#include "mtmd-lane-card.h"
+#include "mtmd-subcontext.h"
+
+#include "llama.h"
+
+#include "../../src/llama-layerlist-fork.h"
+
+// src/llama-context.cpp, src/llama-moecache-fork.cpp (no header edit)
+LLAMA_API void   llama_media_ring_fork(ggml_backend_sched_t sched);
+LLAMA_API bool   llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was);
+LLAMA_API void   llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
+LLAMA_API void   llama_media_return_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t was);
+LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);
+LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph, size_t cap);
+LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
+LLAMA_API bool   llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
+LLAMA_API void   llama_layer_pool_close_fork(void);
+
+mtmd_lane_cards::mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml_backend_t host, int max_nodes) : backends(cards) {
+    backends.push_back(host);
+    std::vector<ggml_backend_buffer_type_t> bufts;
+    for (ggml_backend_t b : backends) {
+        bufts.push_back(ggml_backend_get_default_buffer_type(b));
+    }
+    sched.reset(ggml_backend_sched_new(backends.data(), bufts.data(), (int) backends.size(), max_nodes, false, true));
+    llama_media_ring_fork(sched.get()); // a ring on each card
+    was.assign(n_cards(), 0);
+    lent.assign(n_cards(), false);
+}
+
+mtmd_lane_cards::~mtmd_lane_cards() {
+    done();
+    if (is_laid) {
+        llama_layer_pool_close_fork(); // the tensors are at their own places again before the ones of the other cards go
+    }
+}
+
+void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & all, const std::string & prefix) {
+    weights.assign(n_cards(), all);
+    order.clear();
+    for (const auto & [name, t] : all) {
+        if (name.rfind(prefix, 0) == 0) {
+            order.push_back(t);
+        }
+    }
+    std::stable_sort(order.begin(), order.end(), [](const ggml_tensor * a, const ggml_tensor * b) { return ggml_nbytes(a) < ggml_nbytes(b); });
+    for (size_t j = 1; j < n_cards(); j++) {
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * (order.size() + 1), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ctx.emplace_back(ggml_init(params));
+        for (ggml_tensor * t : order) {
+            ggml_tensor * d = ggml_dup_tensor(ctx.back().get(), t);
+            ggml_set_name(d, t->name);
+            d->buffer = t->buffer;
+            d->data   = t->data;
+            weights[j][t->name] = d;
+        }
+    }
+    bytes = 0.0;
+    for (const ggml_tensor * t : order) {
+        bytes += ggml_nbytes(t);
+    }
+}
+
+bool mtmd_lane_cards::measure(const build_t & build) {
+    room.clear();
+    for (size_t j = 0; j < n_cards(); j++) {
+        room.push_back(llama_layer_pool_room_fork(dev(j)));
+    }
+    std::vector<size_t> sizes(backends.size(), 0);
+    ggml_backend_sched_reset(sched.get());
+    ggml_backend_sched_reserve_size(sched.get(), build(), sizes.data());
+    need.clear();
+    bool fits = true;
+    for (size_t j = 0; j < n_cards(); j++) {
+        need.push_back(llama_layer_pool_need_fork(sched.get(), dev(j), sizes[j], room[j]));
+        fits = fits && need[j] <= room[j];
+    }
+    ggml_backend_sched_reset(sched.get());
+    return fits;
+}
+
+double mtmd_lane_cards::sent(size_t card) const {
+    return std::max(0.0, bytes - (double) (room[card] - need[card]));
+}
+
+bool mtmd_lane_cards::lay(const build_t & build) {
+    llama_layer_list_fork list;
+    list.owner     = this;
+    list.n_layer   = (int) n_cards();
+    list.ram_fixed = true;
+    for (size_t j = 0; j < n_cards(); j++) {
+        list.devs.push_back(dev(j));
+        list.layer_dev.push_back(dev(j)); // the network of a card is one layer of the list
+        for (ggml_tensor * t : order) {
+            list.add(weights[j].at(t->name), (int) j, -1, 0);
+        }
+    }
+    // the blocks of the pool and the scratch of the operations are known only when it stands: again with what was missing then
+    size_t front = *std::max_element(need.begin(), need.end());
+    for (int n = 0; n < 3; n++) {
+        for (size_t j = 0; j < n_cards(); j++) {
+            if (front > room[j]) {
+                return false;
+            }
+        }
+        if (!llama_layer_pool_lay_fork(list, front)) {
+            return false;
+        }
+        is_laid = true;
+        const std::vector<size_t> had = room;
+        const bool fits = measure(build);
+        room = had;
+        size_t more = 0;
+        for (size_t j = 0; j < n_cards(); j++) {
+            if (!fits || need[j] > llama_layer_pool_front_fork(dev(j))) {
+                more = std::max(more, need[j]);
+            }
+        }
+        if (more == 0) {
+            for (size_t j = 0; j < n_cards(); j++) {
+                size_t here = 0;
+                for (const ggml_tensor * t : order) {
+                    const ggml_tensor * d = weights[j].at(t->name);
+                    here += ggml_backend_buffer_is_host(d->buffer) ? 0 : ggml_nbytes(d);
+                }
+                LOG_INF("%s: token rows: %s computes the rows %d to %d: %.1f of the %.1f MiB of the network stay there, %.1f MiB of work\n", __func__, ggml_backend_dev_name(dev(j)),
+                        j == 0 ? 0 : borders[j - 1], borders[j], here / 1048576.0, bytes / 1048576.0, need[j] / 1048576.0);
+            }
+            return true;
+        }
+        front = std::max(more, front + 1);
+    }
+    return false;
+}
+
+ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build) {
+    done();
+    std::vector<size_t> sizes(backends.size(), 0);
+    ggml_backend_sched_reset(sched.get());
+    ggml_backend_sched_reserve_size(sched.get(), build(), sizes.data());
+    for (size_t j = 0; j < n_cards(); j++) {
+        lent[j] = llama_media_lend_fork(sched.get(), backends[j], sizes[j], &was[j]);
+        if (!lent[j]) {
+            done();
+            return nullptr;
+        }
+    }
+    // the reserve splits the graph in place, so it is built again after it
+    ggml_backend_sched_reset(sched.get());
+    if (!ggml_backend_sched_reserve(sched.get(), build())) {
+        done();
+        return nullptr;
+    }
+    ggml_backend_sched_reset(sched.get());
+    ggml_cgraph * gf = build();
+    if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
+        done();
+        return nullptr;
+    }
+    for (size_t j = 0; j < n_cards(); j++) {
+        llama_media_scratch_fork(sched.get(), dev(j));
+    }
+    return gf;
+}
+
+void mtmd_lane_cards::done() {
+    for (size_t j = 0; j < n_cards(); j++) {
+        if (lent[j]) {
+            llama_media_return_fork(sched.get(), dev(j), was[j]);
+            lent[j] = false;
+        }
+    }
+}
