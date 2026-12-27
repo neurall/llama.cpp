@@ -39,7 +39,8 @@ struct mtmd_split_cards {
     size_t sent() const; // bytes of the parts that wait in RAM
     bool place();
     // cuts the graph over the cards, set writes its inputs, then it runs; its results lie in host memory after it
-    ggml_cgraph * cut(const build_t & build);
+    // as: what the graph is, the same again keeps the cut (and the graph, which the caller holds), empty: always cut
+    ggml_cgraph * cut(const build_t & build, const std::string & as = "");
     bool run();
     void close();
 
@@ -56,6 +57,8 @@ private:
     ggml_backend_t host;
     ggml_msplit * split = nullptr;
     std::vector<float> shares;
+    std::string cut_as;            // the graph that is cut
+    ggml_cgraph * cut_gf = nullptr;
     int64_t d_head = 0, block = 1;
     double sums = 0.0; // bytes, of all graphs
 

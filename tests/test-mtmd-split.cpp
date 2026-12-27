@@ -10,8 +10,11 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include <sstream>
 
 static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 4 * n_embd, n_text_embd = 48, n_values = 16;
+
+static ggml_backend_buffer_type_t host_buft = nullptr; // set: the cards are real ones, what goes up to them lies in pinned memory
 
 struct network {
     ggml_context_ptr ctx;
@@ -35,7 +38,7 @@ struct network {
         }
     }
     void fill(ggml_backend_t host) {
-        buf.reset(ggml_backend_alloc_ctx_tensors(ctx.get(), host));
+        buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), host_buft ? host_buft : ggml_backend_get_default_buffer_type(host)));
         ggml_backend_buffer_set_usage(buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         for (auto & [name, t] : weights) {
             const bool norm = name.find("norm_q") != std::string::npos || name.find("norm_k") != std::string::npos || name.find("norm3.weight") != std::string::npos;
@@ -120,9 +123,10 @@ struct cut_weights {
                 const auto st = state(t);
                 ggml_tensor * p = part.at({ t, j });
                 if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {
-                    memcpy(p->data, t->data, ggml_nbytes(t));
+                    ggml_backend_tensor_set(p, t->data, 0, ggml_nbytes(t));
                     continue;
                 }
+                std::vector<float> own(ggml_nelements(p));
                 int64_t from = 0, to = 0; // along the axis, in the whole and in the part
                 for (size_t s = 0; s < st.n_segments; s++) {
                     for (size_t c = 0; c < shares.size(); c++) {
@@ -131,13 +135,14 @@ struct cut_weights {
                             for (int64_t r = 0; r < (st.axis == 0 ? t->ne[1] : t->ne[0]); r++) {
                                 const int64_t a = st.axis == 0 ? (from + i) + r * t->ne[0] : r + (from + i) * t->ne[0];
                                 const int64_t b = st.axis == 0 ? (to   + i) + r * p->ne[0] : r + (to   + i) * p->ne[0];
-                                ((float *) p->data)[b] = ((const float *) t->data)[a];
+                                own[b] = ((const float *) t->data)[a];
                             }
                         }
                         from += n_c;
                         to   += c == j ? n_c : 0;
                     }
                 }
+                ggml_backend_tensor_set(p, own.data(), 0, ggml_nbytes(p));
             }
         }
     }
@@ -146,6 +151,9 @@ struct cut_weights {
 static void compare(testing & t, const std::string & what, const network & n, const std::function<ggml_cgraph * (bool split, int n_chunks)> & build, const std::function<void(ggml_cgraph *)> & set_inputs,
         const std::vector<ggml_backend_t> & cards, const std::vector<std::vector<int>> & rows_ways, const std::function<ggml_cgraph * (const std::vector<int> & rows)> & build_rows) {
     ggml_backend_t host = cards[0];
+    const std::vector<ggml_backend_t> on(cards.begin() + (host_buft ? 1 : 0), cards.end());
+    const int   n_runs = host_buft ? 4 : 2;
+    const float step   = host_buft ? 1.0f / 256 : 1.0f / 1024; // cards round otherwise than the CPU that made the reference
     size_t size = 0;
     auto run_whole = [&](int n_chunks) {
         ggml_cgraph * gf = build(false, n_chunks);
@@ -170,7 +178,7 @@ static void compare(testing & t, const std::string & what, const network & n, co
     // one step of the half precision of keys and values; a value that is not a number counts as different
     auto same = [&](const float * got) {
         for (size_t i = 0; i < whole.size(); i++) {
-            if (!(std::fabs(whole[i] - got[i]) <= largest / 1024)) {
+            if (!(std::fabs(whole[i] - got[i]) <= largest * step)) {
                 return false;
             }
         }
@@ -194,7 +202,10 @@ static void compare(testing & t, const std::string & what, const network & n, co
     }
 
     for (const std::vector<float> & shares : { std::vector<float>{ 3, 1 }, std::vector<float>{ 1, 1 }, std::vector<float>{ 1, 1, 2 } }) {
-        cut_weights cut(n, shares, cards);
+        if (shares.size() > on.size()) {
+            continue;
+        }
+        cut_weights cut(n, shares, on);
         std::string name = what;
         for (float s : shares) {
             name += " " + std::to_string((int) s);
@@ -208,13 +219,13 @@ static void compare(testing & t, const std::string & what, const network & n, co
             const auto it = parts.find({ t, card });
             return it == parts.end() ? nullptr : it->second;
         };
-        std::vector<ggml_backend_t> used(cards.begin(), cards.begin() + shares.size());
+        std::vector<ggml_backend_t> used(on.begin(), on.begin() + shares.size());
         ggml_msplit * m = ggml_msplit_new(used.data(), used.size(), host, leaf, part, &cut);
         ggml_cgraph * gs = build(true, shares.size() == 3 ? 4 : 1);
         const bool ok = ggml_msplit_cut(m, gs);
         t.assert_true(name + ": cut", ok);
         if (ok) {
-            for (int again = 0; again < 2; again++) {
+            for (int again = 0; again < n_runs; again++) {
                 set_inputs(gs);
                 t.assert_true(name + ": runs", ggml_msplit_run(m) == GGML_STATUS_SUCCESS);
             }
@@ -232,7 +243,7 @@ static void compare(testing & t, const std::string & what, const network & n, co
         const bool ok_ram = ggml_msplit_cut(m, gs);
         t.assert_true(name + how + ": cut", ok_ram);
         if (ok_ram) {
-            for (int again = 0; again < 2; again++) {
+            for (int again = 0; again < n_runs; again++) {
                 set_inputs(gs);
                 t.assert_true(name + how + ": runs", ggml_msplit_run(m) == GGML_STATUS_SUCCESS);
             }
@@ -251,7 +262,8 @@ static void set_input(ggml_cgraph * gf, const std::string & name, const void * d
     ggml_backend_tensor_set(t, data, 0, size);
 }
 
-int main() {
+// CUDA0,CUDA1: the matrix split on these cards, from the third run on as a recording
+int main(int argc, char ** argv) {
     testing t(std::cout);
     ggml_backend_load_all();
     std::vector<ggml_backend_ptr> owned;
@@ -259,6 +271,17 @@ int main() {
     for (int i = 0; i < 3; i++) {
         owned.emplace_back(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         cards.push_back(owned.back().get());
+    }
+    if (argc > 1) {
+        cards.resize(1); // the host
+        std::stringstream names(argv[1]);
+        for (std::string name; std::getline(names, name, ','); ) {
+            owned.emplace_back(ggml_backend_init_by_name(name.c_str(), nullptr));
+            GGML_ASSERT(owned.back());
+            cards.push_back(owned.back().get());
+        }
+        host_buft = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(cards[1]));
+        GGML_ASSERT(host_buft);
     }
     mtmd_model model;
     model.hparams.n_embd  = n_embd;

@@ -52,6 +52,7 @@ void mtmd_split_cards::close() {
     }
     ggml_msplit_free(split);
     split = nullptr;
+    cut_as.clear();
     for (auto & c : cards) {
         c.parts.clear();
         c.buf.reset();
@@ -240,9 +241,17 @@ bool mtmd_split_cards::place() {
     return true;
 }
 
-ggml_cgraph * mtmd_split_cards::cut(const build_t & build) {
+ggml_cgraph * mtmd_split_cards::cut(const build_t & build, const std::string & as) {
+    if (!as.empty() && as == cut_as) {
+        return cut_gf;
+    }
+    cut_as.clear();
     ggml_cgraph * gf = build();
-    return ggml_msplit_cut(split, gf) ? gf : nullptr;
+    if (!ggml_msplit_cut(split, gf)) {
+        return nullptr;
+    }
+    cut_as = as;
+    return cut_gf = gf;
 }
 
 bool mtmd_split_cards::run() {

@@ -251,10 +251,11 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     }
 }
 
-bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room) {
+bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room,
+        const std::string & as) {
     no_room = false;
     if (split) {
-        ggml_cgraph * gf = split->cut(build);
+        ggml_cgraph * gf = split->cut(build, as);
         if (!gf) {
             no_room = true;
             return false;
@@ -1029,7 +1030,9 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
     }
 
     std::vector<float> all;
-    if (!compute([&]() { return build_network(from, to); }, inp, all, no_room)) {
+    // a pass that fills the kept rows and one that reads them are two graphs
+    const std::string as = "passes " + std::to_string(from) + " to " + std::to_string(to) + (reuse ? " kept" : "") + " in " + std::to_string(n_chunks);
+    if (!compute([&]() { return build_network(from, to); }, inp, all, no_room, as)) {
         return false;
     }
     size_t at = 0;
@@ -1073,9 +1076,10 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         { "inp_pos_2",  bytes_of(pos[2]) },
     };
     bool no_room = false;
-    bool ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room);
+    const auto as = [&]() { return "clip of " + std::to_string(n_tokens) + ", " + std::to_string(n_given) + " given, in " + std::to_string(n_chunks); };
+    bool ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room, as());
     while (no_room && enter_smaller()) {
-        ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room);
+        ok = compute([&]() { return build_network_video(n_tokens, n_given); }, inp, out, no_room, as());
     }
     return ok;
 }

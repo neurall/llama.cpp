@@ -346,5 +346,5 @@ private:
 
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
-    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room);
+    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room, const std::string & as = "");
 };

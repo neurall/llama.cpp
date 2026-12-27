@@ -6867,7 +6867,10 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
 // fork: records the pieces of a token (graphs: card j's piece i at [j * n_pieces + i]) with the merges between them, one capture a card, cut into chunks at piece ends. Every chunk
 // of both cards is instantiated here and none launched: a merge waits for the other card's, so a chunk that failed after its partner ran would leave that card waiting for ever.
 // false: these pieces cannot be recorded, or the card has no room for the graphs. Nothing ran.
-static bool ggml_cuda_comm_record_fork(ggml_backend_cuda_comm_context * c, ggml_cgraph ** graphs, size_t n_pieces) {
+// between (may be null): the caller queues copies of its own, on the cards' queues or on ones that wait for events of them. step 0: before piece i, 1: before piece i, the first of a
+// capture, which may wait for no event of the capture before, 2: behind piece i, the last of a capture: every other queue has to be waited for
+typedef void (*ggml_cuda_between_fork)(void * ud, size_t i, int step);
+static bool ggml_cuda_comm_record_fork(ggml_backend_cuda_comm_context * c, ggml_cgraph ** graphs, size_t n_pieces, ggml_cuda_between_fork between, void * ud) {
     const size_t n_dev = c->backends.size();
     const auto ctx_of   = [&](size_t j) { return static_cast<ggml_backend_cuda_context *>(c->backends[j]->context); };
     const auto piece_of = [&](size_t j, size_t i) { return graphs[j * n_pieces + i]; };
@@ -6936,6 +6939,7 @@ static bool ggml_cuda_comm_record_fork(ggml_backend_cuda_comm_context * c, ggml_
     try {
         for (size_t i = 0, k = 0; i < n_pieces && ok; ++i) {
             ggml_tensor * last[GGML_CUDA_MAX_DEVICES];
+            if (between) { between(ud, i, i == 0 || (k > 0 && (int) i == cuts[k - 1]) ? 1 : 0); }
             for (size_t j = 0; j < n_dev; ++j) {
                 ggml_cgraph * g = piece_of(j, i);
                 ggml_cuda_set_device(c->dev_ids[j]);
@@ -6945,6 +6949,7 @@ static bool ggml_cuda_comm_record_fork(ggml_backend_cuda_comm_context * c, ggml_
             }
             if (i + 1 < n_pieces) { ggml_cuda_ar_merge_recorded_fork(c->ar_pipeline, c->backends.data(), last); }
             if ((int) i + 1 == cuts[k]) {
+                if (between) { between(ud, i, 2); }
                 ++k;
                 ok = end(true);
                 if (ok && i + 1 < n_pieces) { begin(); }
@@ -6959,10 +6964,11 @@ static bool ggml_cuda_comm_record_fork(ggml_backend_cuda_comm_context * c, ggml_
 // fork: a token of the joint device (ggml-backend-meta.cpp), which cuts its graph at every merge of the two halves. Each piece and each merge was a call of its own: ~44 us a merge,
 // 121 merges a token on Gemma 4 31B (5.3 of 20 ms, 2026-12-25), about half of it the launches and the events around it. A graph that comes a second time unchanged (uid) is recorded
 // whole, merges included, and replayed from then on. graphs: card j's piece i at [j * n_pieces + i]. false: not for this path, nothing ran. GGML_CUDA_MERGE_GRAPH=0 (--moe merge-graph=0): off
-static bool ggml_backend_cuda_comm_graphs_fork(void * comm_ctx_v, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid) {
+static bool ggml_backend_cuda_comm_graphs_between_fork(void * comm_ctx_v, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid, ggml_cuda_between_fork between, void * ud) {
     static const bool on = [] { const char * e = getenv("GGML_CUDA_MERGE_GRAPH"); return e == nullptr || atoi(e) != 0; }();
     auto * c = static_cast<ggml_backend_cuda_comm_context *>(comm_ctx_v);
     if (!on || c->ar_pipeline == nullptr || uid == 0 || n_pieces < 2 || ggml_backend_dry_fork()) { return false; }
+    if (between && ggml_backend_dma_hook_fork()) { return false; }   // the ledger's callbacks around a copy run once
     const auto ctx_of = [&](size_t j) { return static_cast<ggml_backend_cuda_context *>(c->backends[j]->context); };
     ggml_cuda_comm_rec_fork & rec = c->rec;
     bool same = rec.uid == uid;
@@ -6978,7 +6984,7 @@ static bool ggml_backend_cuda_comm_graphs_fork(void * comm_ctx_v, ggml_cgraph **
             rec.scratch_cap[j] = now.cap;
         }
         const int64_t t0 = ggml_time_us();
-        const bool ok = ggml_cuda_comm_record_fork(c, graphs, n_pieces);
+        const bool ok = ggml_cuda_comm_record_fork(c, graphs, n_pieces, between, ud);
         if (!ok) { c->rec_drop(); }
         rec.uid = uid;   // a graph that could not be recorded is not tried again
         static std::atomic<int> said{0};
@@ -6996,6 +7002,9 @@ static bool ggml_backend_cuda_comm_graphs_fork(void * comm_ctx_v, ggml_cgraph **
         }
     }
     return true;
+}
+static bool ggml_backend_cuda_comm_graphs_fork(void * comm_ctx_v, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid) {
+    return ggml_backend_cuda_comm_graphs_between_fork(comm_ctx_v, graphs, n_pieces, uid, nullptr, nullptr);
 }
 #endif // USE_CUDA_GRAPH
 
@@ -8944,6 +8953,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
 #ifdef USE_CUDA_GRAPH
     if (strcmp(name, "ggml_backend_comm_graphs_fork") == 0) {
         return (void *)ggml_backend_cuda_comm_graphs_fork;
+    }
+    if (strcmp(name, "ggml_backend_comm_graphs_between_fork") == 0) {
+        return (void *)ggml_backend_cuda_comm_graphs_between_fork;
     }
 #endif
 #ifdef GGML_USE_NCCL

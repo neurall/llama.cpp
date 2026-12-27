@@ -911,6 +911,8 @@ struct ggml_msplit {
     ggml_backend_comm_free_t             comm_free = nullptr;
     // every piece of every card and the sums between them in one call, for a cut that runs again (CUDA: recorded once, replayed); false: nothing ran
     bool (*comm_all)(void * comm_ctx, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid) = nullptr;
+    // the same with what this split sends from host memory between the pieces (msplit_sends)
+    bool (*comm_all_sends)(void * comm_ctx, ggml_cgraph ** graphs, size_t n_pieces, uint64_t uid, void (*between)(void * ud, size_t i, int step), void * ud) = nullptr;
     std::vector<ggml_cgraph *> flat;         // card j's piece p at [j * n_pieces + p]; empty: a card has a piece without a node, piece by piece
     uint64_t                   uid = 0;      // of the cut
     bool                       ran = false;  // the cut ran once, piece by piece
@@ -1202,6 +1204,7 @@ struct ggml_msplit * ggml_msplit_new(ggml_backend_t * cards, size_t n_cards, ggm
             static const bool one_call = getenv("GGML_MSPLIT_ONE_CALL") == nullptr || atoi(getenv("GGML_MSPLIT_ONE_CALL")) != 0;   // =0: every run piece by piece
             if (one_call) {
                 m->comm_all = (decltype(m->comm_all)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_graphs_fork");
+                m->comm_all_sends = (decltype(m->comm_all_sends)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_comm_graphs_between_fork");
             }
         }
     }
@@ -1279,6 +1282,33 @@ static void msplit_late_send(ggml_msplit & m, size_t j, const ggml_msplit::late_
                 }
                 from += len;
             }
+        }
+    }
+}
+
+// what goes up from host memory around piece p. step 0: before it, its own parts and the next piece's beside it. 1: the same, the first piece of a recording: what the pieces before
+// sent has arrived. 2: behind piece p, the last one of a recording: what was sent for the next piece has to arrive in it
+static void msplit_sends(ggml_msplit & m, size_t p, int step) {
+    for (size_t j = 0; j < m.n; j++) {
+        const bool next = m.ahead && p + 1 < m.late_at[j].size() && !m.late_at[j][p + 1].empty();
+        if (step == 2) {
+            if (next && m.side[j].sent) { ggml_backend_event_wait(m.cards[j], m.side[j].sent.get()); }
+            continue;
+        }
+        const auto & now = m.late_at[j][p];
+        if (p == 0 || !m.ahead) {
+            for (const size_t k : now) { msplit_late_send(m, j, m.late[j][k], m.cards[j]); }
+        } else if (!now.empty() && m.side[j].sent && step == 0) {
+            ggml_backend_event_wait(m.cards[j], m.side[j].sent.get());
+        }
+        if (next) {
+            auto & s = m.side[j];
+            if (s.room) {
+                ggml_backend_event_record(s.room.get(), m.cards[j]);
+                ggml_backend_event_wait(s.queue.get(), s.room.get());
+            }
+            for (const size_t k : m.late_at[j][p + 1]) { msplit_late_send(m, j, m.late[j][k], s.queue.get()); }
+            if (s.sent) { ggml_backend_event_record(s.sent.get(), s.queue.get()); }
         }
     }
 }
@@ -1846,8 +1876,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
     }
     // each piece ends with the node that is summed: what the backend's one call expects
     m.flat.clear();
-    // shortcut: with parts from host memory every run goes piece by piece, the one call sends nothing between the pieces; record the sends when that costs
-    bool every = m.n > 1 && n_sums > 0 && max_late == 0;
+    bool every = m.n > 1 && n_sums > 0 && (max_late == 0 || m.comm_all_sends != nullptr);
     for (size_t j = 0; j < m.n; j++) {
         for (size_t p = 0; p < n_pieces; p++) {
             // shortcut: a cut with a bell runs piece by piece at every run, the one call records kernels only; record it when the bell's wait can be replayed
@@ -2097,25 +2126,11 @@ enum ggml_status ggml_msplit_run(struct ggml_msplit * mp) {
     std::vector<ggml_tensor *> parts(m.n);
     const bool again = m.ran;   // the first run of a cut goes piece by piece
     m.ran = true;
-    const bool all = again && m.comm_all != nullptr && !m.flat.empty() && m.comm_all(m.comm_ctx, m.flat.data(), n_pieces, m.uid);
+    const bool late = std::any_of(m.late.begin(), m.late.end(), [](const auto & l) { return !l.empty(); });
+    const bool all = again && !m.flat.empty() && (late ? m.comm_all_sends(m.comm_ctx, m.flat.data(), n_pieces, m.uid, [](void * ud, size_t p, int step) { msplit_sends(*(ggml_msplit *) ud, p, step); }, &m) :
+                                                         m.comm_all != nullptr && m.comm_all(m.comm_ctx, m.flat.data(), n_pieces, m.uid));
     for (size_t p = 0; p < n_pieces && !all; p++) {
-        for (size_t j = 0; j < m.n; j++) {
-            const auto & now = m.late_at[j][p];
-            if (p == 0 || !m.ahead) {
-                for (const size_t k : now) { msplit_late_send(m, j, m.late[j][k], m.cards[j]); }
-            } else if (!now.empty() && m.side[j].sent) {
-                ggml_backend_event_wait(m.cards[j], m.side[j].sent.get());
-            }
-            if (m.ahead && p + 1 < n_pieces && !m.late_at[j][p + 1].empty()) {   // the next piece's parts, beside this piece
-                auto & s = m.side[j];
-                if (s.room) {
-                    ggml_backend_event_record(s.room.get(), m.cards[j]);
-                    ggml_backend_event_wait(s.queue.get(), s.room.get());
-                }
-                for (const size_t k : m.late_at[j][p + 1]) { msplit_late_send(m, j, m.late[j][k], s.queue.get()); }
-                if (s.sent) { ggml_backend_event_record(s.sent.get(), s.queue.get()); }
-            }
-        }
+        msplit_sends(m, p, 0);
         // a piece that rings is launched behind the other cards' pieces, and its bells are served before anything else is launched: the bell thread
         // serves one graph at a time, and the cards without the experts compute meanwhile
         for (size_t k = 0; k < 2 * m.n; k++) {
