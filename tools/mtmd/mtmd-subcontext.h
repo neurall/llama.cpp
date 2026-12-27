@@ -43,6 +43,14 @@ struct mtmd_pool_lease {
     ~mtmd_pool_lease();
 };
 bool mtmd_pool_on(ggml_backend_dev_t dev);
+// fork: tensors that keep a place in the pool over several encodes (llama_media_hold_fork), the graphs' leases go behind them
+struct mtmd_pool_hold {
+    ggml_backend_dev_t dev = nullptr;   // set: held
+    size_t was[2] = { 0, 0 };
+    // places all tensors of ctx, their content is undefined; false when the pool has no room
+    bool take(ggml_backend_dev_t dev, ggml_context * ctx);
+    ~mtmd_pool_hold();
+};
 // builds the graph and places it: in the pool when the card has one (on the CPU when even the whole lend is too small), else nullptr is returned and *pooled is false
 ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease, bool * pooled);
 // plans a worst-case graph: measured only when the card has a pool, nothing is allocated then

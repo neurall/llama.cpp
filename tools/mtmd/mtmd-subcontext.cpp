@@ -149,11 +149,38 @@ LLAMA_API bool llama_media_pool_due_fork(ggml_backend_dev_t dev);
 LLAMA_API bool llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was);
 LLAMA_API void llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
 LLAMA_API void llama_media_return_fork(ggml_backend_dev_t dev, size_t was);
+LLAMA_API bool llama_media_hold_fork(ggml_backend_dev_t dev, size_t bytes, ggml_backend_buffer_t * buf, size_t * at, size_t was[2]);
+LLAMA_API void llama_media_drop_fork(ggml_backend_dev_t dev, const size_t was[2]);
 LLAMA_API void llama_fa_media_fork(int dk, int dv, int tk, int tv);
 
 bool mtmd_pool_on(ggml_backend_dev_t dev) { return llama_media_pool_due_fork(dev); }
 
 mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { llama_media_return_fork(dev, was); } }
+
+mtmd_pool_hold::~mtmd_pool_hold() { if (dev) { llama_media_drop_fork(dev, was); } }
+
+bool mtmd_pool_hold::take(ggml_backend_dev_t dev, ggml_context * ctx) {
+    GGML_ASSERT(!this->dev);
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+    size_t bytes = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+        bytes = GGML_PAD(bytes, align) + ggml_backend_buft_get_alloc_size(buft, t);
+    }
+    ggml_backend_buffer_t buf = nullptr;
+    size_t at = 0;
+    if (!llama_media_hold_fork(dev, bytes, &buf, &at, was)) {
+        return false;
+    }
+    this->dev = dev;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+        at = GGML_PAD(at, align);
+        const ggml_status status = ggml_backend_tensor_alloc(buf, t, (char *) ggml_backend_buffer_get_base(buf) + at);
+        GGML_ASSERT(status == GGML_STATUS_SUCCESS);
+        at += ggml_backend_buft_get_alloc_size(buft, t);
+    }
+    return true;
+}
 
 // the state a stream keeps between its steps. shortcut: with a pool it waits in pinned host memory (in-place slots are then written by the CPU), a place in the pool when a voice model needs the speed
 static ggml_backend_buffer_t mtmd_alloc_state(ggml_context * ctx, ggml_backend_t backend) {

@@ -2447,6 +2447,30 @@ LLAMA_API void llama_media_return_fork(ggml_backend_dev_t dev, size_t was) {
     llama_moe_cache_draft_scratch_done_fork(dev);
     llama_moe_cache_draft_area_set_fork(dev, was, nullptr);
 }
+// fork: weights that several encodes in a row read (the image model over the steps of a picture) take `bytes` at the front of the pool, from *at in *buf. The graphs lent above
+// go behind them, as behind a draft's weights, until llama_media_drop_fork gives the place back. was: the front and the area to give back to. false: no room
+LLAMA_API bool llama_media_hold_fork(ggml_backend_dev_t dev, size_t bytes, ggml_backend_buffer_t * buf, size_t * at, size_t was[2]) {
+    {
+        std::lock_guard<std::mutex> lk(g_live_ctx_mtx);
+        for (llama_context * o : g_live_ctx) { o->synchronize(); }   // their graphs are done with the blocks
+    }
+    was[0] = pool_front_fork(dev);
+    was[1] = llama_moe_cache_draft_area_fork(dev, 0, nullptr);
+    *at = GGML_PAD(was[0], (size_t) 4096);
+    const size_t need = *at + GGML_PAD(bytes, (size_t) 4096);
+    *buf = nullptr;
+    if (llama_moe_cache_media_area_fork(dev, need, buf) < need || !*buf) { return false; }
+    std::lock_guard<std::mutex> lk(g_draft_need_mtx);
+    g_pool_front[dev] = need;
+    return true;
+}
+LLAMA_API void llama_media_drop_fork(ggml_backend_dev_t dev, const size_t was[2]) {
+    {
+        std::lock_guard<std::mutex> lk(g_draft_need_mtx);
+        if (was[0] > 0) { g_pool_front[dev] = was[0]; } else { g_pool_front.erase(dev); }
+    }
+    llama_moe_cache_draft_area_set_fork(dev, was[1], nullptr);
+}
 
 // fork: the answer starts: the draft's area goes back to its decode calls on every card (the prompt catch-up's growth is given back to the experts)
 LLAMA_API void llama_draft_area_shrink_fork(llama_context * ctx) {
