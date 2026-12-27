@@ -38,6 +38,10 @@ GGML_API void                 ggml_msplit_free(struct ggml_msplit * m);
 GGML_API bool             ggml_msplit_cut(struct ggml_msplit * m, struct ggml_cgraph * gf);
 // where a card's nodes lie from the next cut on: in buf from off, at most cap bytes (the planner's pool). Null: memory of this object again
 GGML_API void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backend_buffer_t buf, size_t off, size_t cap);
+// on: a weight in host memory that has no part on the cards (`part` gives null) waits there: each card gets its rows or columns of it right before the piece of
+// the graph that reads them, and their place on the card is free again behind their last reader. For a network larger than the cards together. From the next cut on
+GGML_API void   ggml_msplit_late(struct ggml_msplit * m, bool on);
+GGML_API size_t ggml_msplit_late_bytes(const struct ggml_msplit * m, size_t card);   // sent to the card at each run of the graph cut last
 // of the graph cut last: the bytes a card's nodes and the sums take, from the place's start, and the bytes the card's kernels take beside them
 GGML_API size_t ggml_msplit_peak   (const struct ggml_msplit * m, size_t card);
 GGML_API size_t ggml_msplit_scratch(const struct ggml_msplit * m, size_t card);

@@ -100,6 +100,7 @@ struct cut_weights {
     std::vector<ggml_context_ptr> ctx;
     std::vector<ggml_backend_buffer_ptr> buf;
     std::map<std::pair<const ggml_tensor *, size_t>, ggml_tensor *> part;
+    bool in_ram = false; // the weights of the layers have no part on a card
 
     ggml_msplit_state state(const ggml_tensor * t) const {
         const auto rule = mtmd_split_rule_of(t->name, t->ne[0], d_head, 32);
@@ -189,6 +190,9 @@ static void compare(testing & t, const std::string & what, const network & n, co
         auto leaf = [](const ggml_tensor * t, void * ud) { return ((cut_weights *) ud)->state(t); };
         auto part = [](const ggml_tensor * t, size_t card, void * ud) -> ggml_tensor * {
             const auto & parts = ((cut_weights *) ud)->part;
+            if (((cut_weights *) ud)->in_ram && std::string(t->name).find("blocks.") != std::string::npos) {
+                return nullptr;
+            }
             const auto it = parts.find({ t, card });
             return it == parts.end() ? nullptr : it->second;
         };
@@ -204,6 +208,22 @@ static void compare(testing & t, const std::string & what, const network & n, co
             }
             t.assert_true(name + ": equal to the whole", same((const float *) ggml_graph_get_tensor(gs, "out")->data));
             t.assert_true(name + ": sums", ggml_msplit_n_sums(m) >= 2 * n_layer);
+        }
+        // the layers wait in RAM: the cards get their parts piece by piece, in less room than all of them take
+        size_t peak = ggml_msplit_peak(m, 0);
+        cut.in_ram = true;
+        ggml_msplit_late(m, true);
+        gs = build(true, shares.size() == 3 ? 4 : 1);
+        const bool ok_ram = ggml_msplit_cut(m, gs);
+        t.assert_true(name + ", layers in RAM: cut", ok_ram);
+        if (ok_ram) {
+            for (int again = 0; again < 2; again++) {
+                set_inputs(gs);
+                t.assert_true(name + ", layers in RAM: runs", ggml_msplit_run(m) == GGML_STATUS_SUCCESS);
+            }
+            t.assert_true(name + ", layers in RAM: equal to the whole", same((const float *) ggml_graph_get_tensor(gs, "out")->data));
+            const size_t sent = ggml_msplit_late_bytes(m, 0), more = ggml_msplit_peak(m, 0) - std::min(peak, ggml_msplit_peak(m, 0));
+            t.assert_true(name + ", layers in RAM: " + std::to_string(sent) + " bytes sent in " + std::to_string(more) + " more bytes of room", sent > 0 && more < sent * 3 / 4);
         }
         ggml_msplit_free(m);
     }
