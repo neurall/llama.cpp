@@ -10,7 +10,7 @@
 #include <cstring>
 #include <random>
 
-static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 192, n_text_embd = 48, n_values = 16;
+static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 4 * n_embd, n_text_embd = 48, n_values = 16;
 
 struct network {
     ggml_context_ptr ctx;
@@ -141,22 +141,44 @@ struct cut_weights {
     }
 };
 
-static void compare(testing & t, const std::string & what, const network & n, const std::function<ggml_cgraph * (bool split)> & build, const std::function<void(ggml_cgraph *)> & set_inputs,
+static void compare(testing & t, const std::string & what, const network & n, const std::function<ggml_cgraph * (bool split, int n_chunks)> & build, const std::function<void(ggml_cgraph *)> & set_inputs,
         const std::vector<ggml_backend_t> & cards) {
     ggml_backend_t host = cards[0];
-    ggml_cgraph * gf = build(false);
-    ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(host)));
-    ggml_gallocr_alloc_graph(alloc.get(), gf);
-    set_inputs(gf);
-    ggml_backend_graph_compute(host, gf);
-    ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
-    std::vector<float> whole(ggml_nelements(out));
-    ggml_backend_tensor_get(out, whole.data(), 0, ggml_nbytes(out));
+    size_t size = 0;
+    auto run_whole = [&](int n_chunks) {
+        ggml_cgraph * gf = build(false, n_chunks);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(host)));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        size = ggml_gallocr_get_buffer_size(alloc.get(), 0);
+        set_inputs(gf);
+        ggml_backend_graph_compute(host, gf);
+        ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+        std::vector<float> res(ggml_nelements(out));
+        ggml_backend_tensor_get(out, res.data(), 0, ggml_nbytes(out));
+        return res;
+    };
+    const std::vector<float> whole = run_whole(1);
+    const size_t size_whole = size;
     float largest = 0.0f;
     for (float v : whole) {
         largest = std::max(largest, std::fabs(v));
     }
     t.assert_true(what + ": the result is not empty", std::isfinite(largest) && largest > 1e-4f);
+
+    // one step of the half precision of keys and values; a value that is not a number counts as different
+    auto same = [&](const float * got) {
+        for (size_t i = 0; i < whole.size(); i++) {
+            if (!(std::fabs(whole[i] - got[i]) <= largest / 1024)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    for (int n_chunks : { 4, 16 }) {
+        const auto got = run_whole(n_chunks);
+        t.assert_true(what + " in " + std::to_string(n_chunks) + " parts: equal to the whole", same(got.data()));
+        t.assert_true(what + " in " + std::to_string(n_chunks) + " parts: less memory, " + std::to_string(size) + " of " + std::to_string(size_whole), size < size_whole);
+    }
 
     for (const std::vector<float> & shares : { std::vector<float>{ 3, 1 }, std::vector<float>{ 1, 1 }, std::vector<float>{ 1, 1, 2 } }) {
         cut_weights cut(n, shares, cards);
@@ -172,7 +194,7 @@ static void compare(testing & t, const std::string & what, const network & n, co
         };
         std::vector<ggml_backend_t> used(cards.begin(), cards.begin() + shares.size());
         ggml_msplit * m = ggml_msplit_new(used.data(), used.size(), host, leaf, part, &cut);
-        ggml_cgraph * gs = build(true);
+        ggml_cgraph * gs = build(true, shares.size() == 3 ? 4 : 1);
         const bool ok = ggml_msplit_cut(m, gs);
         t.assert_true(name + ": cut", ok);
         if (ok) {
@@ -180,16 +202,7 @@ static void compare(testing & t, const std::string & what, const network & n, co
                 set_inputs(gs);
                 t.assert_true(name + ": runs", ggml_msplit_run(m) == GGML_STATUS_SUCCESS);
             }
-            const float * got = (const float *) ggml_graph_get_tensor(gs, "out")->data;
-            float diff = 0.0f;
-            for (size_t i = 0; i < whole.size(); i++) {
-                diff = std::isfinite(got[i]) ? std::max(diff, std::fabs(whole[i] - got[i])) : INFINITY;
-                if (diff == INFINITY) {
-                    break;
-                }
-            }
-            // one step of the half precision of keys and values
-            t.assert_true(name + ": equal to the whole, difference " + std::to_string(diff / largest), diff <= largest / 1024);
+            t.assert_true(name + ": equal to the whole", same((const float *) ggml_graph_get_tensor(gs, "out")->data));
             t.assert_true(name + ": sums", ggml_msplit_n_sums(m) >= 2 * n_layer);
         }
         ggml_msplit_free(m);
@@ -229,14 +242,15 @@ int main() {
         network n;
         make_wan(n);
         n.fill(cards[0]);
-        static constexpr int n_tokens = 24, n_given = 6;
+        static constexpr int n_tokens = 768, n_given = 192;
         const auto latent = mtmd_gen_image_philox(1, n_tokens * n_values), text = mtmd_gen_image_philox(2, n_text_embd * mtmd_graph_wan::n_text);
         std::vector<int32_t> pos[3];
-        mtmd_gen_image_video_positions(2, 3, 4, pos);
+        mtmd_gen_image_video_positions(4, 12, 16, pos);
         const float times[2] = { 700.0f, 0.0f };
         std::unique_ptr<mtmd_graph_wan> graphs[2];
-        compare(t, "video", n, [&](bool split) {
+        compare(t, "video", n, [&](bool split, int n_chunks) {
             graphs[split] = std::make_unique<mtmd_graph_wan>(model, n.weights);
+            graphs[split]->n_chunks = n_chunks;
             graphs[split]->split = split;
             return graphs[split]->build_velocity(n_tokens, n_given);
         }, [&](ggml_cgraph * gf) {
@@ -253,12 +267,13 @@ int main() {
         make_qwen(n);
         n.fill(cards[0]);
         static constexpr int n_text = 8;
-        const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text, 0), { { 4, 6 } });
-        const auto latent = mtmd_gen_image_philox(1, 24 * n_values), text = mtmd_gen_image_philox(2, n_text_embd * n_text);
+        const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text, 0), { { 16, 24 } });
+        const auto latent = mtmd_gen_image_philox(1, 384 * n_values), text = mtmd_gen_image_philox(2, n_text_embd * n_text);
         const float times[2] = { 700.0f, 0.0f };
         std::unique_ptr<mtmd_graph_qwen_image> graphs[2];
-        compare(t, "picture", n, [&](bool split) {
+        compare(t, "picture", n, [&](bool split, int n_chunks) {
             graphs[split] = std::make_unique<mtmd_graph_qwen_image>(model, n.weights);
+            graphs[split]->n_chunks = n_chunks;
             return graphs[split]->build_velocity(layout, n_text, nullptr);
         }, [&](ggml_cgraph * gf) {
             set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));

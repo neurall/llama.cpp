@@ -70,9 +70,12 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         ggml_tensor * q = ggml_permute(ctx0, normed(".q", ".norm_q.weight", x), 0, 2, 1, 3);
         ggml_tensor * k = ggml_permute(ctx0, ggml_cast(ctx0, normed(".k", ".norm_k.weight", y), GGML_TYPE_F16), 0, 2, 1, 3);
         ggml_tensor * v = ggml_permute(ctx0, ggml_cast(ctx0, heads(linear(name + ".v", y)), GGML_TYPE_F16), 0, 2, 1, 3);
-        ggml_tensor * out = ggml_flash_attn_ext(ctx0, q, k, v, nullptr, 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
-        ggml_prec_set_acc(out, GGML_PREC_F32);
-        return linear(name + ".o", ggml_reshape_2d(ctx0, out, n_embd, n_tokens));
+        return in_chunks(n_tokens, [&](int64_t from, int64_t to) {
+            ggml_tensor * part = to - from == n_tokens ? q : ggml_view_3d(ctx0, q, d_head, to - from, n_head, q->nb[1], q->nb[2], from * q->nb[1]);
+            ggml_tensor * out = ggml_flash_attn_ext(ctx0, part, k, v, nullptr, 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
+            ggml_prec_set_acc(out, GGML_PREC_F32);
+            return linear(name + ".o", ggml_reshape_2d(ctx0, out, n_embd, to - from));
+        });
     };
 
     for (int il = 0; il < model.hparams.n_layer; il++) {
@@ -87,7 +90,10 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         x = ggml_add(ctx0, x, attention(name + ".cross_attn", h, text, false));
 
         h = modulate(ggml_norm(ctx0, x, eps), m, 4, 3);
-        h = linear(name + ".ffn.2", ggml_gelu(ctx0, linear(name + ".ffn.0", h)));
+        h = in_chunks(n_tokens, [&](int64_t from, int64_t to) {
+            ggml_tensor * part = to - from == n_tokens ? h : ggml_view_2d(ctx0, h, n_embd, to - from, h->nb[1], from * h->nb[1]);
+            return linear(name + ".ffn.2", ggml_gelu(ctx0, linear(name + ".ffn.0", part)));
+        });
         x = ggml_add(ctx0, x, modulate(h, m, 5, -1));
     }
 

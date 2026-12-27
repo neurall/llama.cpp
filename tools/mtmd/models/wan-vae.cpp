@@ -44,6 +44,16 @@ ggml_cgraph * mtmd_gen_image_graph::finish(ggml_tensor * out) const {
     return gf;
 }
 
+ggml_tensor * mtmd_gen_image_graph::in_chunks(int64_t n, const std::function<ggml_tensor * (int64_t from, int64_t to)> & f) const {
+    const int64_t size = std::max<int64_t>(1, (n + n_chunks - 1) / n_chunks);
+    ggml_tensor * res = nullptr;
+    for (int64_t from = 0; from < n; from += size) {
+        ggml_tensor * part = f(from, std::min(n, from + size));
+        res = res ? ggml_concat(ctx0, res, part, 1) : part;
+    }
+    return res;
+}
+
 ggml_tensor * mtmd_gen_image_graph::rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3]) const {
     ggml_tensor * res = nullptr;
     size_t offset = 0;

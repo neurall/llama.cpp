@@ -120,18 +120,24 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const mtmd_gen_image_layout 
             h = nullptr;
             for (size_t i = 0; i < segments.size(); i++) {
                 const auto & s = segments[i];
-                ggml_tensor * out = ggml_flash_attn_ext(ctx0, range(q, s.start - first, s.end - first), range(k, 0, s.end), range(v, 0, s.end),
-                        masks[i], 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
-                ggml_prec_set_acc(out, GGML_PREC_F32);
-                out = ggml_reshape_2d(ctx0, out, n_embd, s.end - s.start);
-                h   = h ? ggml_concat(ctx0, h, out, 1) : out;
+                auto attend = [&](int64_t from, int64_t to) {
+                    ggml_tensor * out = ggml_flash_attn_ext(ctx0, range(q, s.start - first + from, s.start - first + to), range(k, 0, s.end), range(v, 0, s.end),
+                            masks[i], 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
+                    ggml_prec_set_acc(out, GGML_PREC_F32);
+                    return ggml_reshape_2d(ctx0, out, n_embd, to - from);
+                };
+                // a text is short and has a mask with a row for each of its tokens
+                ggml_tensor * out = s.image >= 0 ? in_chunks(s.end - s.start, attend) : attend(0, s.end - s.start);
+                h = h ? ggml_concat(ctx0, h, out, 1) : out;
             }
             h = linear(name + ".attn.to_out.0", h);
             ggml_prec_set_acc(h, GGML_PREC_F32);
         }
         x = ggml_add(ctx0, x, modulate(h, 1));
         h = modulate(ggml_norm(ctx0, x, eps), 2);
-        h = linear(name + ".img_mlp.out", ggml_swiglu(ctx0, linear(name + ".img_mlp.gate_up", h)));
+        h = in_chunks(n_run, [&](int64_t from, int64_t to) {
+            return linear(name + ".img_mlp.out", ggml_swiglu(ctx0, linear(name + ".img_mlp.gate_up", to - from == n_run ? h : rows(h, from, to))));
+        });
         x = ggml_add(ctx0, x, modulate(h, 3));
     }
 

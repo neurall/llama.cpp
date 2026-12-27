@@ -342,7 +342,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
         // without room for the weights of the VAE beside the history they are copied for each group
         next.choices   = { { true, true }, { false, true } };
         if (cpu) {
-            next.choices = { { false, true, true } };
+            next.choices = { { false, true, 1, true } };
         }
         next.graphs.push_back([=]() { return build_vae(encode, width, height, groups.back(), false); });
         next.make_kept = [=](ggml_context * ctx) {
@@ -354,7 +354,7 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     } else {
         next.choices = { { true, false }, { false, false } };
         if (cpu) {
-            next.choices = { { false, false, true } };
+            next.choices = { { false, false, 1, true } };
         }
     }
 
@@ -423,6 +423,22 @@ bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width,
 // memory of the stages
 //
 
+// the fastest first: less work memory costs little, copies of the weights more, a prefix that is computed in each step the most of the ways on the card
+std::vector<mtmd_gen_image_runner::choice> mtmd_gen_image_runner::network_choices(bool with_kept) {
+    std::vector<choice> res;
+    for (bool kept : { true, false }) {
+        for (bool weights : { true, false }) {
+            for (int n : { 1, 4, 16 }) {
+                if (!kept || with_kept) {
+                    res.push_back({ weights, kept, n });
+                }
+            }
+        }
+    }
+    res.push_back({ false, false, 1, /* cpu */ true });
+    return res;
+}
+
 bool mtmd_gen_image_runner::enter(running next) {
     leave();
     stage = std::move(next);
@@ -464,9 +480,10 @@ bool mtmd_gen_image_runner::enter_choice() {
         card.on_cpu = c.cpu;
         const bool layered = card.layered();
         const bool pooled  = card.pooled() || layered;
-        if ((!pooled || layered) && !c.cpu && stage.i_choice > 0 && stage.choices[stage.i_choice - 1].kept == c.kept) {
-            continue; // where the weights are does not depend on the choice, so it is the same one again
+        if ((!pooled || layered) && !c.cpu && !c.weights) {
+            continue; // where the weights are does not depend on the choice, so it was tried already
         }
+        n_chunks = c.n_chunks;
         const bool with_weights = pooled && !layered && c.weights;
         if (c.cpu) {
             card.lift();
@@ -522,6 +539,9 @@ bool mtmd_gen_image_runner::enter_choice() {
             LOG_INF("%s: %s: %.1f MiB of weights, %.1f MiB of state, %.1f MiB of work%s, %d ms\n", __func__, part.name, s.weights / 1048576.0, s.kept / 1048576.0,
                     s.work / 1048576.0, !others ? "" : plan.mode == MTMD_STAGE_STAY && !stage.alone ? ", beside the stages before" : ", in the place of the stages before",
                     (int) (ggml_time_ms() - t_start));
+        }
+        if (n_chunks > 1) {
+            LOG_WRN("%s: SLOW: the card has no room for the work memory of the %s in one piece, its layers run in %d parts\n", __func__, part.name, n_chunks);
         }
         if (layered && !whole) {
             size_t here = 0, all = 0;
@@ -584,6 +604,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int heigh
 
 ggml_cgraph * mtmd_gen_image_runner::build_network(size_t i_layout, int n_text) {
     auto g = std::make_unique<mtmd_graph_qwen_image>(model, weights);
+    g->n_chunks = n_chunks;
     ggml_cgraph * gf = g->build_velocity(*layouts[i_layout], n_text, prefixes.empty() ? nullptr : &prefixes[i_layout]);
     graph = std::move(g);
     return gf;
@@ -591,6 +612,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(size_t i_layout, int n_text) 
 
 ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_given) {
     auto g = std::make_unique<mtmd_graph_wan>(model, weights);
+    g->n_chunks = n_chunks;
     ggml_cgraph * gf = g->build_velocity(n_tokens, n_given);
     graph = std::move(g);
     return gf;
@@ -600,7 +622,7 @@ void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_l
     this->layouts = layouts;
     running next;
     next.part    = NETWORK;
-    next.choices = { { true, true }, { true, false }, { false, false }, { false, false, true } };
+    next.choices = network_choices(/* with_kept */ true);
     for (size_t i = 0; i < layouts.size(); i++) {
         next.graphs.push_back([=]() { return build_network(i, n_text[i]); });
     }
@@ -620,7 +642,7 @@ void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_l
 void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given) {
     running next;
     next.part    = NETWORK;
-    next.choices = { { true, false }, { false, false }, { false, false, true } };
+    next.choices = network_choices(/* with_kept */ false);
     next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given); });
     enter(std::move(next));
 }

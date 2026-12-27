@@ -127,10 +127,15 @@ struct mtmd_gen_image_graph {
     ggml_context * ctx0;
     ggml_cgraph * gf;
 
+    // > 1: a network computes the tokens of each layer in so many runs, with the same result and less work memory
+    int n_chunks = 1;
+
     explicit mtmd_gen_image_graph(const mtmd_gen_image_weights & weights);
     virtual ~mtmd_gen_image_graph() = default;
 
 protected:
+    // f(from, to) for the runs of n tokens, the results behind each other along dimension 1
+    ggml_tensor * in_chunks(int64_t n, const std::function<ggml_tensor * (int64_t from, int64_t to)> & f) const;
     ggml_tensor * weight(const std::string & name) const;
     bool          has(const std::string & name) const;
     ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
@@ -244,8 +249,10 @@ private:
     struct choice {
         bool weights;
         bool kept;
+        int  n_chunks = 1;
         bool cpu = false; // no way on the card
     };
+    static std::vector<choice> network_choices(bool with_kept);
     // the stage that runs
     struct running {
         int part = 0;
@@ -263,6 +270,8 @@ private:
     mtmd_gen_image_weights weights;
     ggml_context_ptr        ctx_ram; // weights that the drive holds, for a stage that has no room for them on the card
     ggml_backend_buffer_ptr buf_ram;
+
+    int n_chunks = 1; // of the graphs of the network
 
     // kept by the stage
     std::vector<const mtmd_gen_image_layout *> layouts;
