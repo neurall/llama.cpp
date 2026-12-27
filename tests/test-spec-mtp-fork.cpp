@@ -26,6 +26,10 @@ int main() {
     assert(common_spec_draft_room_fork(8.8 * G, 7.0 * G, 12.2 * G, 46.6 * G, 0.1 * G, 0.35) == SPEC_DRAFT_CARD);    // NemoChonk Flash on two cards: wins
     assert(common_spec_draft_room_fork(8.8 * G, 7.0 * G, 12.2 * G, 23.3 * G, 0.1 * G, 0.35) == SPEC_DRAFT_DROP && common_spec_draft_room_fork(8.8 * G, 7.0 * G, 12.2 * G, 23.3 * G, 0.1 * G) == SPEC_DRAFT_CARD);
     assert(common_spec_draft_room_fork(3.3 * G, 1.0 * G, 5.8 * G, 6.9 * G, 0.1 * G) == SPEC_DRAFT_DROP);     // 2.3 GiB left on the card is still too much
+    // a refused draft leaves copying on (0 none, 1..7 drafts, 11 copies)
+    std::vector<int> both = { 5, 11 }, alone = { 5 };
+    assert( common_spec_drop_drafts_fork(both,  1, 7, 0) && both  == std::vector<int>{ 11 });
+    assert(!common_spec_drop_drafts_fork(alone, 1, 7, 0) && alone == std::vector<int>{ 0 });
     printf("test-spec-mtp-fork: ok\n");
     return 0;
 }

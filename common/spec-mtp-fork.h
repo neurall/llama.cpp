@@ -2,8 +2,10 @@
 // fork: an MTP draft asked of a model without MTP layers (no draft file) cannot run. It must leave the speculative types before the target context is made:
 // any type left there gives the target rollback snapshots (n_rs_seq) on every token. Inkling 2 Mini IQ3_S, no MTP layers, --spec-type draft-mtp: the draft
 // context failed and the server served without it, but the target kept the snapshots: 16.0 o/s against 17.9 without the type (PC1, 2026-12-19)
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 // fork: an architecture whose MTP graph the engine cannot build yet offers no MTP draft, whatever its file holds. hy_v4_flash: the loader skips the MTP block's
 // tensors and the graph builder refuses the MTP graph. Its file still listed MTP layers, so automatic mode asked for the MTP draft: the draft context was made
@@ -35,4 +37,13 @@ inline int common_spec_draft_room_fork(double draft_bytes, double draft_expert_b
     const double rest = draft_bytes - draft_expert_bytes;
     if (draft_expert_bytes > 0 && cache_need + rest + ring_min <= vram_free && rest <= room) { return SPEC_DRAFT_EXPS_RAM; }
     return SPEC_DRAFT_DROP;
+}
+
+// A draft file that is not loaded takes its own types with it (first..last: the draft models' range of common_speculative_type), copying stays: ERNIE 5.5 Flash, whose
+// 10.3 GiB draft was refused, also lost its copies (2026-12-27). true: some type is left, false: none, `none` stands there
+template <typename T> bool common_spec_drop_drafts_fork(std::vector<T> & types, T first, T last, T none) {
+    types.erase(std::remove_if(types.begin(), types.end(), [&](T t) { return (t >= first && t <= last) || t == none; }), types.end());
+    if (!types.empty()) { return true; }
+    types = { none };
+    return false;
 }

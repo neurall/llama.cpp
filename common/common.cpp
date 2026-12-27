@@ -1956,9 +1956,8 @@ void common_spec_auto(common_params & params) {
             } else {
                 LOG_WRN("%s: %s: serving without the draft (--moe draft-start-check=0 loads one that fits)\n", __func__, why.c_str());
                 if (!g_spec_auto_key.first.empty()) { g_spec_auto_key.second = "none." + common_spec_state_key(params).second.substr(6); }   // its answers are no record of the draft
-                params.speculative.types = { COMMON_SPECULATIVE_TYPE_NONE };
                 dft.mparams = {};
-                return;
+                if (!common_spec_drop_drafts_fork(params.speculative.types, COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE, COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR, COMMON_SPECULATIVE_TYPE_NONE)) { return; }
             }
         }
     }
