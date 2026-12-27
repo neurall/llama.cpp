@@ -399,7 +399,8 @@ void ggml_cuda_op_cumsum(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
 // fork: the scratch the expert-cache pool lends a graph is computed per node before the graph runs (ggml_backend_cuda_nodes_scratch_fork, ggml-cuda.cu). This
 // mirrors cumsum_cuda: rows contiguous along the scan and long (one row over 1024, or over 4096 per row) scan with CUB, one row after another, each row's
-// temporary storage freed before the next one's: one row's. tests/test-scratch-fork.cpp checks it.
+// temporary storage freed before the next one's: one row's. Without CUB (AMD) few long rows are cut into segments, over 8 of them with a sum each.
+// tests/test-scratch-fork.cpp checks it.
 size_t ggml_cuda_cumsum_scratch_fork(const ggml_tensor * dst, size_t top) {
 #ifdef GGML_CUDA_USE_CUB
     const ggml_tensor * src0 = dst->src[0];
@@ -417,7 +418,13 @@ size_t ggml_cuda_cumsum_scratch_fork(const ggml_tensor * dst, size_t top) {
         }
     }
 #else
-    GGML_UNUSED(dst);
+    const ggml_tensor * src0 = dst->src[0];
+    const int64_t nrows   = src0->ne[1] * src0->ne[2] * src0->ne[3];
+    const int64_t seg_len = 4 * CUDA_CUMSUM_BLOCK_SIZE;
+    const int64_t nseg    = (src0->ne[0] + seg_len - 1) / seg_len;
+    if (nseg > 8 && nrows < ggml_cuda_info().devices[ggml_cuda_get_device()].nsm && nrows <= 65535) {
+        top = GGML_PAD(top, 256) + (size_t) (nseg * nrows) * sizeof(float);
+    }
 #endif // GGML_CUDA_USE_CUB
     return top;
 }

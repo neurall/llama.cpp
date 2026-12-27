@@ -495,8 +495,8 @@ size_t ggml_cuda_argsort_cub_scratch_fork(const int ncols, const int nrows, cons
 }
 #endif  // GGML_CUDA_USE_CUB
 
-// ggml_cuda_op_argsort: the bitonic sort takes nothing; CUB sorts in chunks of rows, one after another (each frees its buffers): the larger of a full chunk and
-// the last, shorter one
+// ggml_cuda_op_argsort: the bitonic sort in shared memory takes nothing; CUB, or without it (AMD) the bitonic sort in device memory, sorts in chunks of rows, one
+// after another (each frees its buffers): the larger of a full chunk and the last, shorter one
 size_t ggml_cuda_argsort_scratch_fork(const ggml_tensor * dst, size_t top) {
 #ifdef GGML_CUDA_USE_CUB
     const ggml_tensor * src0 = dst->src[0];
@@ -515,7 +515,13 @@ size_t ggml_cuda_argsort_scratch_fork(const ggml_tensor * dst, size_t top) {
     }
     return need;
 #else
-    GGML_UNUSED(dst);
-    return top;
+    const ggml_tensor * src0 = dst->src[0];
+    const int64_t ncols_pad  = next_power_of_2(src0->ne[0]);
+    const size_t  shared_mem = ncols_pad * sizeof(int);
+    if (shared_mem <= ggml_cuda_info().devices[ggml_cuda_get_device()].smpb) {
+        return top;
+    }
+    const int64_t chunk_nrows = std::min(ggml_cuda_chunk_nrows(2 * shared_mem, ggml_nrows(src0)), 65535);
+    return GGML_PAD(top, 256) + (size_t) ncols_pad * chunk_nrows * sizeof(argsort_kv);
 #endif  // GGML_CUDA_USE_CUB
 }
