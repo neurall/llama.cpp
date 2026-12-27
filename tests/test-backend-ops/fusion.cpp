@@ -197,7 +197,7 @@ struct test_rope_set_rows : public test_case {
 // GGML_OP_RMS_NORM with optional GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW and GGML_OP_SET_ROWS
 // fork: the chains that picture and video networks repeat, one kernel each on CUDA (media-blocks-fork.cu, conv2d.cu)
 struct test_media_block : public test_case {
-    const std::string            kind; // norm, conv or rope
+    const std::string            kind; // norm, conv, rope, query or tail
     const std::array<int64_t, 4> ne;   // [width, height, channels, frames], rope: [head size, heads, tokens, 1]
     const int                    form; // how much of the chain is there
 
@@ -237,7 +237,24 @@ struct test_media_block : public test_case {
             out = ggml_scale(ctx, out, 3.0f);
             out = ggml_add(ctx, out, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, 1, ne[2]));
             out = ggml_add(ctx, out, x);
+        } else if (kind == "tail") { // behind a matmul, form: how many of its four steps
+            const auto row = [&]() { return ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0]); };
+            out = ggml_add(ctx, x, row());
+            out = ggml_gelu(ctx, out);
+            out = form > 0 ? ggml_mul(ctx, out, row()) : out;
+            out = form > 1 ? ggml_add(ctx, ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data()), out) : out;
         } else {
+            if (kind == "query") { // the bias, the norm and its weight before the rotation; form 2 and 3: without one
+                const auto row = [&]() { return ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0] * ne[1]); };
+                ggml_tensor * q = ggml_reshape_2d(ctx, x, ne[0] * ne[1], ne[2]);
+                q = ggml_mul(ctx, ggml_rms_norm(ctx, ggml_add(ctx, q, row()), 1e-6f), row());
+                if (form > 1) {
+                    out = form == 3 ? ggml_cast(ctx, ggml_reshape_3d(ctx, q, ne[0], ne[1], ne[2]), GGML_TYPE_F16) : q;
+                    ggml_set_name(out, "out");
+                    return out;
+                }
+                x = ggml_reshape_3d(ctx, q, ne[0], ne[1], ne[2]);
+            }
             const int64_t dims[3] = { ne[0] / 4, ne[0] / 2, ne[0] / 4 };
             size_t offset = 0;
             for (int i = 0; i < 3; i++) {
@@ -5540,6 +5557,13 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     }
     for (int form : { 0, 1 }) {
         test_cases.emplace_back(new test_media_block("rope", { 128, 6, 77, 1 }, form));
+    }
+    // these two only with GGML_CUDA_MEDIA_BLOCKS=2 as one kernel
+    for (int form : { 0, 1, 2, 3 }) {
+        test_cases.emplace_back(new test_media_block("query", { 128, 24, 77, 1 }, form));
+    }
+    for (int form : { 0, 1, 2 }) {
+        test_cases.emplace_back(new test_media_block("tail", { 3072, 77, 1, 1 }, form));
     }
 
     for (ggml_type set_rows_type : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0 }) {

@@ -3,14 +3,17 @@
 //     cont(permute) -> rms_norm -> mul(weight) -> cont(permute back) [-> silu] [-> scale]        7 passes over memory become 2 reads and 1 write
 //   rotation by the place in a clip or picture, before every attention:
 //     rope(view) -> rope(view) -> concat [-> rope(view) -> concat ...] [-> cast to f16]           one rope for each axis on its own part of a head
+//   queries and keys, on backends of picture and video networks only:
+//     add(bias) -> rms_norm -> mul(weight) [-> the rotation] [-> cast to f16]                      up to 9 passes over memory become 2 reads and 1 write
 //   what follows a matmul in a transformer, on backends of picture and video networks only (their graphs are not recorded):
 //     [add bias] [gelu or silu] [mul gate] [add residual] [cast to f16], two or more of them
 // What follows a convolution (sums, scale, bias) runs inside it: conv2d.cu. GGML_CUDA_MEDIA_BLOCKS=0 turns all of them off.
-// Only the rotation keeps its input until its end. The others write where the graph's last node lies, mostly exactly on their input, and a node whose
+// Only the blocks with a rotation keep their input until their end. The others write where the graph's last node lies, mostly exactly on their input, and a node whose
 // output lies half over an input runs as before: keeping the inputs would cost a decoder one more buffer at its peak.
 #include "common.cuh"
 #include "common-context.cuh"
 #include "common-math.cuh"
+#include "common-reduce.cuh"
 #include "convert.cuh"
 #include "unary.cuh"
 #include "../ggml-det-math.h"
@@ -234,6 +237,123 @@ bool overlap(const ggml_tensor * a, const ggml_tensor * b) {
 }
 
 //
+// queries and keys, x: [values, rows], no gaps
+//
+
+struct head_norm {
+    const ggml_tensor * x = nullptr, * bias = nullptr, * weight = nullptr;
+    float eps = 0.0f;
+    rope_axes rope; // rope.n 0: none
+    int last = -1;
+};
+
+bool match_head_norm(const ggml_cgraph * g, int i, head_norm & m) {
+    const ggml_tensor * add = g->nodes[i];
+    const int i_norm = add->op == GGML_OP_ADD && one_reader(g, i) ? next_node(g, i) : -1;
+    if (i_norm < 0 || g->nodes[i_norm]->op != GGML_OP_RMS_NORM || g->nodes[i_norm]->src[0] != add || !one_reader(g, i_norm)) {
+        return false;
+    }
+    const ggml_tensor * norm = g->nodes[i_norm];
+    const int i_mul = next_node(g, i_norm);
+    const ggml_tensor * mul = i_mul < 0 ? nullptr : g->nodes[i_mul];
+    if (!mul || mul->op != GGML_OP_MUL || mul->src[0] != norm || (mul->flags & GGML_TENSOR_FLAG_OUTPUT)) {
+        return false;
+    }
+    const auto row = [&](const ggml_tensor * t) {
+        return t->type == GGML_TYPE_F32 && t->ne[0] == add->ne[0] && ggml_nelements(t) == t->ne[0] && t->nb[0] == sizeof(float);
+    };
+    m.x      = add->src[0];
+    m.bias   = add->src[1];
+    m.weight = mul->src[1];
+    if (m.x->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32 || !ggml_are_same_shape(m.x, mul) || !ggml_is_contiguous(m.x) || !ggml_is_contiguous(mul) ||
+            !row(m.bias) || !row(m.weight) || mul->ne[0] % 2 != 0 || ggml_nrows(mul) > 65535) {
+        return false;
+    }
+    memcpy(&m.eps, norm->op_params, sizeof(float));
+    m.last = i_mul;
+    if (!one_reader(g, i_mul)) {
+        return true;
+    }
+    const int i_next = next_node(g, i_mul);
+    const ggml_tensor * t = i_next < 0 ? nullptr : g->nodes[i_next];
+    rope_axes r;
+    if (t && t->op == GGML_OP_ROPE && match_rope_axes(g, i_next, r) && root(r.x) == root(mul) && r.x->data == mul->data) {
+        // the heads of a row, all of them, and nobody else reads them
+        const ggml_tensor * heads = r.x->src[0];
+        int d = 0;
+        for (int k = 0; k < r.n; ++k) {
+            d += r.dims[k];
+        }
+        int i_heads = i_mul + 1;
+        while (i_heads < i_next && g->nodes[i_heads] != heads) {
+            ++i_heads;
+        }
+        if (i_heads < i_next && heads->op == GGML_OP_RESHAPE && heads->src[0] == mul && heads->ne[0] == d && heads->ne[0] * heads->ne[1] == mul->ne[0] &&
+                r.x->ne[1] == heads->ne[1] && r.x->ne[2] == heads->ne[2] && r.x->nb[1] == heads->nb[1] && r.x->nb[2] == heads->nb[2] &&
+                ggml_node_get_use_count(g, i_heads) == r.n) {
+            m.rope = r;
+            m.last = r.last;
+        }
+    } else if (t && t->op == GGML_OP_CPY && t->type == GGML_TYPE_F16 && ggml_is_contiguous(t) && t->src[0]->op == GGML_OP_RESHAPE && t->src[0]->src[0] == mul &&
+            ggml_nelements(t) == ggml_nelements(mul)) {
+        for (int j = i_mul + 1; j < i_next; ++j) {
+            if (g->nodes[j] == t->src[0] && one_reader(g, j)) {
+                m.last = i_next;
+            }
+        }
+    }
+    return true;
+}
+
+// a block for each row
+template <bool rotate, typename D>
+static __global__ void head_norm_kernel(const float * x, const float * bias, const float * weight, D * out, const int n_value, const float eps, const rope_axes_args A, const int n_dim) {
+    __shared__ float s_sum[16];
+    const int64_t row = blockIdx.x;
+    x   += row * n_value;
+    out += row * n_value;
+    float sum = 0.0f;
+    for (int k = threadIdx.x; k < n_value; k += blockDim.x) {
+        const float v = x[k] + bias[k];
+        sum += v * v;
+    }
+    sum = block_reduce<block_reduce_method::SUM>(sum, s_sum);
+    const float scale = rsqrtf(sum / n_value + eps);
+    if constexpr (rotate) {
+        for (int e = threadIdx.x; e < n_value / 2; e += blockDim.x) {
+            const int k = 2 * e, i0 = k % n_dim;
+            int axis = 0;
+            while (i0 >= A.end[axis]) {
+                ++axis;
+            }
+            const int   iw    = i0 - (axis ? A.end[axis - 1] : 0);
+            const float theta = A.pos[axis][row] * ggml_det_powf(A.theta[axis], iw / 2.0f);
+            float s, c;
+            ggml_det_sincosf(theta, &s, &c);
+            const float x0 = (x[k + 0] + bias[k + 0]) * scale * weight[k + 0];
+            const float x1 = (x[k + 1] + bias[k + 1]) * scale * weight[k + 1];
+            out[k + 0] = ggml_cuda_cast<D>(x0 * c - x1 * s);
+            out[k + 1] = ggml_cuda_cast<D>(x0 * s + x1 * c);
+        }
+    } else {
+        for (int k = threadIdx.x; k < n_value; k += blockDim.x) {
+            out[k] = ggml_cuda_cast<D>((x[k] + bias[k]) * scale * weight[k]);
+        }
+    }
+}
+
+rope_axes_args rope_args(const rope_axes & m, int & d) {
+    rope_axes_args A = {};
+    d = 0;
+    for (int k = 0; k < m.n; ++k) {
+        A.pos[k]   = (const int32_t *) m.pos[k]->data;
+        A.end[k]   = d += m.dims[k];
+        A.theta[k] = powf(m.base[k], -2.0f / m.dims[k]);
+    }
+    return A;
+}
+
+//
 // row tail, x: [values, rows], no gaps
 //
 
@@ -335,6 +455,14 @@ static __global__ void row_tail_kernel(const float * x, const float * bias, cons
 
 int ggml_cuda_media_block_keep_fork(const ggml_cgraph * cgraph, int i, const ggml_tensor ** keep, int & n_keep) {
     n_keep = 0;
+    head_norm h;
+    if (ggml_cuda_media_blocks_on_fork() && cgraph->nodes[i]->op == GGML_OP_ADD && match_head_norm(cgraph, i, h) && h.rope.n > 0) {
+        keep[n_keep++] = h.x;
+        for (int k = 0; k < h.rope.n; ++k) {
+            keep[n_keep++] = h.rope.pos[k];
+        }
+        return h.last;
+    }
     rope_axes m;
     if (!ggml_cuda_media_blocks_on_fork() || cgraph->nodes[i]->op != GGML_OP_ROPE || !match_rope_axes(cgraph, i, m)) {
         return -1;
@@ -353,6 +481,29 @@ int ggml_cuda_try_fuse_media_block_fork(ggml_backend_cuda_context & ctx, const g
     const ggml_op op = cgraph->nodes[i]->op;
     if (op == GGML_OP_CONV_2D) {
         return ggml_cuda_try_fuse_conv2d_tail_fork(ctx, cgraph, i);
+    }
+    static const bool every = getenv("GGML_CUDA_MEDIA_BLOCKS") && atoi(getenv("GGML_CUDA_MEDIA_BLOCKS")) == 2; // for the operation tests, which run no such network
+    media = media || every;
+    head_norm h;
+    if (media && op == GGML_OP_ADD && match_head_norm(cgraph, i, h)) {
+        const ggml_tensor * out = cgraph->nodes[h.last];
+        bool free = !overlap(h.bias, out) && !overlap(h.weight, out) && (!overlap(h.x, out) || (h.rope.n == 0 && h.x->data == out->data && out->type == GGML_TYPE_F32));
+        for (int k = 0; k < h.rope.n; ++k) {
+            free = free && !overlap(h.rope.pos[k], out);
+        }
+        if (free) {
+            int d = 0;
+            const rope_axes_args A = rope_args(h.rope, d);
+            const auto run = [&](auto kernel, auto * data) {
+                kernel<<<(unsigned) ggml_nrows(h.x), 256, 0, ctx.stream()>>>((const float *) h.x->data, (const float *) h.bias->data, (const float *) h.weight->data, data, (int) h.x->ne[0], h.eps, A, d);
+            };
+            if (out->type == GGML_TYPE_F16) {
+                h.rope.n ? run(head_norm_kernel<true, half>, (half *) out->data) : run(head_norm_kernel<false, half>, (half *) out->data);
+            } else {
+                h.rope.n ? run(head_norm_kernel<true, float>, (float *) out->data) : run(head_norm_kernel<false, float>, (float *) out->data);
+            }
+            return h.last - i;
+        }
     }
     if (media && (op == GGML_OP_ADD || op == GGML_OP_MUL)) {
         row_tail m;
@@ -407,12 +558,9 @@ int ggml_cuda_try_fuse_media_block_fork(ggml_backend_cuda_context & ctx, const g
             return 0;
         }
         const ggml_tensor * out = cgraph->nodes[m.last];
-        rope_axes_args A = {};
         int d = 0;
+        const rope_axes_args A = rope_args(m, d);
         for (int k = 0; k < m.n; ++k) {
-            A.pos[k]   = (const int32_t *) m.pos[k]->data;
-            A.end[k]   = d += m.dims[k];
-            A.theta[k] = powf(m.base[k], -2.0f / m.dims[k]);
             if (overlap(m.pos[k], out)) {
                 return 0;
             }
