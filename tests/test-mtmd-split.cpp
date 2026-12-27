@@ -1,0 +1,283 @@
+// the picture and video networks cut over several cards by the matrix split of the text models, against the same network run whole. The cards are CPU backends
+#include "testing.h"
+
+#include "mtmd-gen-image.h"
+#include "mtmd-split.h"
+
+#include "../ggml/src/ggml-matrix-split-fork.h"
+
+#include <cmath>
+#include <cstring>
+#include <random>
+
+static constexpr int d_head = 128, n_head = 4, n_embd = d_head * n_head, n_layer = 2, n_ff = 192, n_text_embd = 48, n_values = 16;
+
+struct network {
+    ggml_context_ptr ctx;
+    ggml_backend_buffer_ptr buf;
+    mtmd_gen_image_weights weights;
+    std::mt19937 rng { 1 };
+
+    network() {
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 256, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ctx.reset(ggml_init(params));
+    }
+    void add(const std::string & name, int64_t n0, int64_t n1 = 1) {
+        ggml_tensor * t = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, n0, n1);
+        ggml_set_name(t, ("v.gen.dit." + name).c_str());
+        weights["v.gen.dit." + name] = t;
+    }
+    void linear(const std::string & name, int64_t n_in, int64_t n_out, bool bias) {
+        add(name + ".weight", n_in, n_out);
+        if (bias) {
+            add(name + ".bias", n_out);
+        }
+    }
+    void fill(ggml_backend_t host) {
+        buf.reset(ggml_backend_alloc_ctx_tensors(ctx.get(), host));
+        ggml_backend_buffer_set_usage(buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        for (auto & [name, t] : weights) {
+            const bool norm = name.find("norm_q") != std::string::npos || name.find("norm_k") != std::string::npos || name.find("norm3.weight") != std::string::npos;
+            std::normal_distribution<float> d(norm ? 1.0f : 0.0f, norm ? 0.1f : 1.0f / std::sqrt((float) t->ne[0]));
+            for (int64_t i = 0; i < ggml_nelements(t); i++) {
+                ((float *) t->data)[i] = d(rng);
+            }
+        }
+    }
+};
+
+static void make_wan(network & n) {
+    n.linear("patch_embedding", n_values, n_embd, true);
+    n.linear("text_embedding.0", n_text_embd, n_embd, true);
+    n.linear("text_embedding.2", n_embd, n_embd, true);
+    n.linear("time_embedding.0", 256, n_embd, true);
+    n.linear("time_embedding.2", n_embd, n_embd, true);
+    n.linear("time_projection.1", n_embd, 6 * n_embd, true);
+    n.linear("head.head", n_embd, n_values, true);
+    n.add("head.modulation", n_embd, 2);
+    for (int il = 0; il < n_layer; il++) {
+        const std::string b = "blocks." + std::to_string(il);
+        n.add(b + ".modulation", n_embd, 6);
+        n.add(b + ".norm3.weight", n_embd);
+        n.add(b + ".norm3.bias", n_embd);
+        for (const char * a : { ".self_attn", ".cross_attn" }) {
+            for (const char * m : { ".q", ".k", ".v", ".o" }) {
+                n.linear(b + a + m, n_embd, n_embd, true);
+            }
+            n.add(b + a + ".norm_q.weight", n_embd);
+            n.add(b + a + ".norm_k.weight", n_embd);
+        }
+        n.linear(b + ".ffn.0", n_embd, n_ff, true);
+        n.linear(b + ".ffn.2", n_ff, n_embd, true);
+    }
+}
+
+static void make_qwen(network & n) {
+    n.linear("time_text_embed.timestep_embedder.linear_1", 256, n_embd, false);
+    n.linear("time_text_embed.timestep_embedder.linear_2", n_embd, n_embd, false);
+    n.linear("modulation.1", n_embd, 4 * n_embd, false);
+    n.add("txt_in.text_norm.weight", n_text_embd);
+    n.linear("txt_in.in_layer", n_text_embd, n_embd, false);
+    n.linear("txt_in.out_layer", n_embd, n_embd, false);
+    n.linear("img_in", n_values, n_embd, false);
+    n.linear("norm_out.linear", n_embd, n_embd, false);
+    n.linear("proj_out", n_embd, n_values, false);
+    for (int il = 0; il < n_layer; il++) {
+        const std::string b = "transformer_blocks." + std::to_string(il);
+        for (const char * m : { ".attn.to_q", ".attn.to_k", ".attn.to_v", ".attn.to_out.0" }) {
+            n.linear(b + m, n_embd, n_embd, false);
+        }
+        n.add(b + ".attn.norm_q.weight", d_head);
+        n.add(b + ".attn.norm_k.weight", d_head);
+        n.linear(b + ".img_mlp.gate_up", n_embd, 2 * n_ff, false);
+        n.linear(b + ".img_mlp.out", n_ff, n_embd, false);
+    }
+}
+
+// the parts of the weights on the cards
+struct cut_weights {
+    std::vector<float> shares;
+    std::vector<ggml_context_ptr> ctx;
+    std::vector<ggml_backend_buffer_ptr> buf;
+    std::map<std::pair<const ggml_tensor *, size_t>, ggml_tensor *> part;
+
+    ggml_msplit_state state(const ggml_tensor * t) const {
+        const auto rule = mtmd_split_rule_of(t->name, t->ne[0], d_head, 32);
+        return mtmd_split_state(rule, rule.axis < 0 ? 0 : t->ne[rule.axis], shares);
+    }
+    cut_weights(const network & n, const std::vector<float> & shares, const std::vector<ggml_backend_t> & cards) : shares(shares) {
+        for (size_t j = 0; j < shares.size(); j++) {
+            ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 512, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+            ctx.emplace_back(ggml_init(params));
+            for (const auto & [name, t] : n.weights) {
+                const auto st = state(t);
+                part[{ t, j }] = ggml_msplit_part_shape(ctx[j].get(), t, &st, shares.size(), j);
+            }
+            buf.emplace_back(ggml_backend_alloc_ctx_tensors(ctx[j].get(), cards[j]));
+            for (const auto & [name, t] : n.weights) {
+                const auto st = state(t);
+                ggml_tensor * p = part.at({ t, j });
+                if (st.axis == GGML_BACKEND_SPLIT_AXIS_UNKNOWN) {
+                    memcpy(p->data, t->data, ggml_nbytes(t));
+                    continue;
+                }
+                int64_t from = 0, to = 0; // along the axis, in the whole and in the part
+                for (size_t s = 0; s < st.n_segments; s++) {
+                    for (size_t c = 0; c < shares.size(); c++) {
+                        const int64_t n_c = st.ne[s * shares.size() + c];
+                        for (int64_t i = 0; c == j && i < n_c; i++) {
+                            for (int64_t r = 0; r < (st.axis == 0 ? t->ne[1] : t->ne[0]); r++) {
+                                const int64_t a = st.axis == 0 ? (from + i) + r * t->ne[0] : r + (from + i) * t->ne[0];
+                                const int64_t b = st.axis == 0 ? (to   + i) + r * p->ne[0] : r + (to   + i) * p->ne[0];
+                                ((float *) p->data)[b] = ((const float *) t->data)[a];
+                            }
+                        }
+                        from += n_c;
+                        to   += c == j ? n_c : 0;
+                    }
+                }
+            }
+        }
+    }
+};
+
+static void compare(testing & t, const std::string & what, const network & n, const std::function<ggml_cgraph * (bool split)> & build, const std::function<void(ggml_cgraph *)> & set_inputs,
+        const std::vector<ggml_backend_t> & cards) {
+    ggml_backend_t host = cards[0];
+    ggml_cgraph * gf = build(false);
+    ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(host)));
+    ggml_gallocr_alloc_graph(alloc.get(), gf);
+    set_inputs(gf);
+    ggml_backend_graph_compute(host, gf);
+    ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+    std::vector<float> whole(ggml_nelements(out));
+    ggml_backend_tensor_get(out, whole.data(), 0, ggml_nbytes(out));
+    float largest = 0.0f;
+    for (float v : whole) {
+        largest = std::max(largest, std::fabs(v));
+    }
+    t.assert_true(what + ": the result is not empty", std::isfinite(largest) && largest > 1e-4f);
+
+    for (const std::vector<float> & shares : { std::vector<float>{ 3, 1 }, std::vector<float>{ 1, 1 }, std::vector<float>{ 1, 1, 2 } }) {
+        cut_weights cut(n, shares, cards);
+        std::string name = what;
+        for (float s : shares) {
+            name += " " + std::to_string((int) s);
+        }
+        auto leaf = [](const ggml_tensor * t, void * ud) { return ((cut_weights *) ud)->state(t); };
+        auto part = [](const ggml_tensor * t, size_t card, void * ud) -> ggml_tensor * {
+            const auto & parts = ((cut_weights *) ud)->part;
+            const auto it = parts.find({ t, card });
+            return it == parts.end() ? nullptr : it->second;
+        };
+        std::vector<ggml_backend_t> used(cards.begin(), cards.begin() + shares.size());
+        ggml_msplit * m = ggml_msplit_new(used.data(), used.size(), host, leaf, part, &cut);
+        ggml_cgraph * gs = build(true);
+        const bool ok = ggml_msplit_cut(m, gs);
+        t.assert_true(name + ": cut", ok);
+        if (ok) {
+            for (int again = 0; again < 2; again++) {
+                set_inputs(gs);
+                t.assert_true(name + ": runs", ggml_msplit_run(m) == GGML_STATUS_SUCCESS);
+            }
+            const float * got = (const float *) ggml_graph_get_tensor(gs, "out")->data;
+            float diff = 0.0f;
+            for (size_t i = 0; i < whole.size(); i++) {
+                diff = std::isfinite(got[i]) ? std::max(diff, std::fabs(whole[i] - got[i])) : INFINITY;
+                if (diff == INFINITY) {
+                    break;
+                }
+            }
+            // one step of the half precision of keys and values
+            t.assert_true(name + ": equal to the whole, difference " + std::to_string(diff / largest), diff <= largest / 1024);
+            t.assert_true(name + ": sums", ggml_msplit_n_sums(m) >= 2 * n_layer);
+        }
+        ggml_msplit_free(m);
+    }
+}
+
+static void set_input(ggml_cgraph * gf, const std::string & name, const void * data, size_t size) {
+    ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
+    GGML_ASSERT(t && ggml_nbytes(t) == size);
+    ggml_backend_tensor_set(t, data, 0, size);
+}
+
+int main() {
+    testing t(std::cout);
+    ggml_backend_load_all();
+    std::vector<ggml_backend_ptr> owned;
+    std::vector<ggml_backend_t> cards;
+    for (int i = 0; i < 3; i++) {
+        owned.emplace_back(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        cards.push_back(owned.back().get());
+    }
+    mtmd_model model;
+    model.hparams.n_embd  = n_embd;
+    model.hparams.n_head  = n_head;
+    model.hparams.n_layer = n_layer;
+    model.hparams.eps     = 1e-6f;
+    model.hparams.projection_dim = n_text_embd;
+
+    t.test("shares", [](testing & t) {
+        using counts = std::vector<int64_t>;
+        t.assert_true("equal",            mtmd_split_counts(512, 128, { 1, 1 }) == counts({ 256, 256 }));
+        t.assert_true("whole units",      mtmd_split_counts(384, 128, { 1, 1 }) == counts({ 256, 128 }));
+        t.assert_true("the rest",         mtmd_split_counts(200, 64,  { 1, 1 }) == counts({ 128, 72 }));
+        t.assert_true("a card with none", mtmd_split_counts(200, 64,  { 1, 0 }) == counts({ 200, 0 }));
+    });
+    t.test("video network", [&](testing & t) {
+        network n;
+        make_wan(n);
+        n.fill(cards[0]);
+        static constexpr int n_tokens = 24, n_given = 6;
+        const auto latent = mtmd_gen_image_philox(1, n_tokens * n_values), text = mtmd_gen_image_philox(2, n_text_embd * mtmd_graph_wan::n_text);
+        std::vector<int32_t> pos[3];
+        mtmd_gen_image_video_positions(2, 3, 4, pos);
+        const float times[2] = { 700.0f, 0.0f };
+        std::unique_ptr<mtmd_graph_wan> graphs[2];
+        compare(t, "video", n, [&](bool split) {
+            graphs[split] = std::make_unique<mtmd_graph_wan>(model, n.weights);
+            graphs[split]->split = split;
+            return graphs[split]->build_velocity(n_tokens, n_given);
+        }, [&](ggml_cgraph * gf) {
+            set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));
+            set_input(gf, "inp_text", text.data(), text.size() * sizeof(float));
+            set_input(gf, "inp_time", times, sizeof(times));
+            for (int i = 0; i < 3; i++) {
+                set_input(gf, "inp_pos_" + std::to_string(i), pos[i].data(), pos[i].size() * sizeof(int32_t));
+            }
+        }, cards);
+    });
+    t.test("picture network", [&](testing & t) {
+        network n;
+        make_qwen(n);
+        n.fill(cards[0]);
+        static constexpr int n_text = 8;
+        const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text, 0), { { 4, 6 } });
+        const auto latent = mtmd_gen_image_philox(1, 24 * n_values), text = mtmd_gen_image_philox(2, n_text_embd * n_text);
+        const float times[2] = { 700.0f, 0.0f };
+        std::unique_ptr<mtmd_graph_qwen_image> graphs[2];
+        compare(t, "picture", n, [&](bool split) {
+            graphs[split] = std::make_unique<mtmd_graph_qwen_image>(model, n.weights);
+            return graphs[split]->build_velocity(layout, n_text, nullptr);
+        }, [&](ggml_cgraph * gf) {
+            set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));
+            set_input(gf, "inp_text", text.data(), text.size() * sizeof(float));
+            set_input(gf, "inp_time", times, sizeof(times));
+            for (const auto & s : layout.segments) {
+                if (s.image >= 0) {
+                    continue;
+                }
+                std::vector<ggml_fp16_t> mask((size_t) s.end * (s.end - s.start), ggml_fp32_to_fp16(0.0f));
+                for (int q = s.start; q < s.end; q++) {
+                    std::fill(mask.begin() + (size_t) (q - s.start) * s.end + q + 1, mask.begin() + (size_t) (q - s.start + 1) * s.end, ggml_fp32_to_fp16(-INFINITY));
+                }
+                set_input(gf, "inp_mask_" + std::to_string(s.start), mask.data(), mask.size() * sizeof(ggml_fp16_t));
+            }
+            for (int i = 0; i < 3; i++) {
+                set_input(gf, "inp_pos_" + std::to_string(i), layout.pos[i].data(), layout.pos[i].size() * sizeof(int32_t));
+            }
+        }, cards);
+    });
+    return t.summary();
+}

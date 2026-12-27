@@ -49,13 +49,22 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_tokens);
     }
 
+    auto norm_heads = [&](ggml_tensor * t) {
+        if (!split) {
+            return ggml_rms_norm(ctx0, t, eps);
+        }
+        ggml_tensor * row  = ggml_reshape_3d(ctx0, t, n_embd, 1, t->ne[1]);
+        ggml_tensor * size = ggml_reshape_2d(ctx0, ggml_mul_mat(ctx0, row, row), 1, t->ne[1]);
+        return ggml_div(ctx0, t, ggml_sqrt(ctx0, ggml_scale_bias(ctx0, size, 1.0f / n_embd, eps)));
+    };
+
     // q of x, k and v of y
     auto attention = [&](const std::string & name, ggml_tensor * x, ggml_tensor * y, bool with_pos) {
         auto heads = [&](ggml_tensor * t) {
             return ggml_reshape_3d(ctx0, t, d_head, n_head, t->ne[1]);
         };
         auto normed = [&](const char * proj, const char * norm, ggml_tensor * t) {
-            t = heads(ggml_mul(ctx0, ggml_rms_norm(ctx0, linear(name + proj, t), eps), weight("dit." + name + norm)));
+            t = heads(ggml_mul(ctx0, norm_heads(linear(name + proj, t)), weight("dit." + name + norm)));
             return with_pos ? rope(t, pos, rope_dims) : t;
         };
         ggml_tensor * q = ggml_permute(ctx0, normed(".q", ".norm_q.weight", x), 0, 2, 1, 3);

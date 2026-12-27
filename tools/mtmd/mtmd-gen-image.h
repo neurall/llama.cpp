@@ -185,6 +185,8 @@ struct mtmd_graph_wan : mtmd_gen_image_graph {
 
     mtmd_graph_wan(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
 
+    bool split = false; // the heads lie on several cards: the norm over all of them is computed from the sum of their squares
+
     // one pass of the video model: "inp_latent" [values, tokens], "inp_text" [text width, n_text], "inp_time" (of the clip, of the given frame) and "inp_pos_*"
     // to "out", the velocity of all tokens
     // n_given: tokens of a given first frame, which are free of noise
