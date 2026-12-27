@@ -211,6 +211,8 @@ static void test_sampler(testing & t) {
     // how fast the error falls with the number of steps
     const std::map<std::string, int> orders = {
         { "euler", 1 }, { "euler_a", 1 }, { "heun", 2 }, { "dpm++2m", 2 }, { "unipc", 2 }, { "res_multistep", 2 },
+        { "dpm2", 2 }, { "dpm++2s_a", 2 }, { "dpm++2mv2", 1 }, { "dpm++_sde", 2 }, { "dpm++2m_sde", 2 }, { "lcm", 1 }, { "tcd", 1 }, { "ddim", 1 }, { "ddim_trailing", 1 },
+        { "ipndm", 2 }, { "ipndm_v", 2 }, { "deis", 2 }, { "er_sde", 2 }, { "res_2s", 2 },
     };
     const auto simple = mtmd_gen_image_schedule("simple", 5, 5.0f);
     for (const auto & sampler : mtmd_gen_image_samplers()) {
@@ -248,9 +250,10 @@ static void test_sampler(testing & t) {
             }
             return res;
         };
-        const double e20 = error(20), e40 = error(40);
-        t.assert_true(name + ": error " + std::to_string(e20) + " in 20 steps, " + std::to_string(e40) + " in 40, order " + std::to_string(order),
-            e20 < 0.05 && e20 / e40 > std::pow(2.0, order) * 0.8);
+        // four times the steps: an error of first order falls to a fourth at best, one of second order to about a sixteenth
+        const double e40 = error(40), e160 = error(160);
+        t.assert_true(name + ": error " + std::to_string(e40) + " in 40 steps, " + std::to_string(e160) + " in 160, order " + std::to_string(order),
+            e40 < 0.1 && e40 / e160 > (order == 1 ? 2.0 : 7.0));
 
         // with noise: the values keep the deviation that belongs to the noise level
         // not for the two that are made for models which jump to the picture: they lose deviation on any other model

@@ -336,6 +336,300 @@ static bool sample_res_multistep(vec & x, const mtmd_gen_image_run & run) {
     return true;
 }
 
+// the velocity at the middle of the step, on the logarithm of the noise level
+static bool sample_dpm2(vec & x, const mtmd_gen_image_run & run) {
+    vec v;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i], next = run.sigmas[i + 1], middle = std::sqrt(s * next);
+        if (!run.predict(x, run.sigmas[i], (int) i, v)) {
+            return false;
+        }
+        if (next > 0.0) {
+            vec x2 = x;
+            mix(x2, 1.0, middle - s, v);
+            if (!run.predict(x2, (float) middle, (int) i, v)) {
+                return false;
+            }
+        }
+        mix(x, 1.0, next - s, v);
+    }
+    return true;
+}
+
+// noise in units of the picture; infinite for s = 1
+static double noise_ratio(double s) { return s / (1.0 - s); }
+
+// the picture at the middle of the step, on the logarithm of the noise ratio
+static bool sample_dpmpp_2s_a(vec & x, const mtmd_gen_image_run & run) {
+    vec picture;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i];
+        const auto   a = ancestral(s, run.sigmas[i + 1], run.eta);
+        if (!predict_picture(run, x, s, (int) i, picture)) {
+            return false;
+        }
+        if (a.down > 0.0 && s < 1.0) { // the middle of a step from pure noise is pure noise too
+            const double ratio  = std::sqrt(noise_ratio(s) * noise_ratio(a.down));
+            const double middle = ratio / (1.0 + ratio);
+            vec x2 = x;
+            mix(x2, middle / s, 1.0 - middle / s, picture);
+            if (!predict_picture(run, x2, middle, (int) i, picture)) {
+                return false;
+            }
+        }
+        mix(x, a.down / s, 1.0 - a.down / s, picture);
+        add_noise(x, run, a.scale, a.up);
+    }
+    return true;
+}
+
+// dpm++2m with means of the last two steps for uneven steps
+// the weights do not add up to 1 when two steps differ, so the order is 1 there; kept as users know it
+static bool sample_dpmpp_2m_v2(vec & x, const mtmd_gen_image_run & run) {
+    vec picture, last;
+    double h_last = 0.0;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i], next = run.sigmas[i + 1];
+        if (!predict_picture(run, x, s, (int) i, picture)) {
+            return false;
+        }
+        const double h = std::log(s / next); // infinite for the last step
+        if (i == 0 || next <= 0.0) {
+            mix(x, next / s, 1.0 - next / s, picture);
+        } else {
+            const double r = std::max(h, h_last) / std::min(h, h_last);
+            vec used = picture;
+            mix(used, 1.0 + 1.0 / (2.0 * r), -1.0 / (2.0 * r), last);
+            mix(x, next / s, -std::expm1(-(h + h_last) / 2), used);
+        }
+        last.swap(picture);
+        h_last = h;
+    }
+    return true;
+}
+
+// dpm++2s with a share of the noise replaced in both halves of the step
+static bool sample_dpmpp_sde(vec & x, const mtmd_gen_image_run & run) {
+    vec picture, noise, noise_half;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i], next = run.sigmas[i + 1];
+        // from s to a lower level with what the model saw, `up` new noise in units of the picture
+        auto step = [&](const vec & from, double to, const vec & fresh) {
+            const double r = noise_ratio(to), old = r / noise_ratio(s);
+            const double up   = std::min(r, run.eta * r * std::sqrt(1.0 - old * old));
+            const double down = std::sqrt(r * r - up * up);
+            vec res = from;
+            mix(res, (1.0 - to) * down / s, (1.0 - to) * (1.0 - down / noise_ratio(s)), picture);
+            if (up > 0.0) {
+                mix(res, 1.0, (1.0 - to) * up, fresh);
+            }
+            return res;
+        };
+        if (!predict_picture(run, x, s, (int) i, picture)) {
+            return false;
+        }
+        if (next <= 0.0) {
+            x = picture;
+            continue;
+        }
+        if (run.eta > 0.0f) {
+            noise.resize(x.size());
+            run.noise(noise);
+        }
+        if (s < 1.0) { // the middle of a step from pure noise is pure noise too
+            const double ratio  = std::sqrt(noise_ratio(s) * noise_ratio(next));
+            const double middle = ratio / (1.0 + ratio);
+            if (run.eta > 0.0f) {
+                noise_half.resize(x.size());
+                run.noise(noise_half);
+            }
+            if (!predict_picture(run, step(x, middle, noise_half), middle, (int) i, picture)) {
+                return false;
+            }
+            if (run.eta > 0.0f) {
+                // one path of noise: that of the whole step contains that of its first half
+                const double share = (s - middle) / (s - next);
+                mix(noise, std::sqrt(1.0 - share), std::sqrt(share), noise_half);
+            }
+        }
+        x = step(x, next, noise);
+    }
+    return true;
+}
+
+// dpm++2m with a share of the noise replaced in each step, on the logarithm of the noise ratio
+// the picture weighs 1 - next - a * (1 - s) here: with 1 - a, the weight for models without a falling share of the picture, flow models lose brightness
+static bool sample_dpmpp_2m_sde(vec & x, const mtmd_gen_image_run & run) {
+    vec picture, last;
+    double h_last = 0.0;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i], next = run.sigmas[i + 1];
+        if (!predict_picture(run, x, s, (int) i, picture)) {
+            return false;
+        }
+        const double h = std::log(noise_ratio(s) / noise_ratio(next)); // infinite for a step from pure noise and for the last one
+        const double kept = run.eta > 0.0f ? std::exp(-run.eta * h) : 1.0;
+        const double a = next / s * kept, b = 1.0 - next - a * (1.0 - s);
+        const double w = i > 0 && next > 0.0 ? b * h / h_last / 2 : 0.0;
+        mix(x, a, b + w, picture);
+        if (w != 0.0) {
+            mix(x, 1.0, -w, last);
+        }
+        add_noise(x, run, 1.0, next * std::sqrt(1.0 - kept * kept));
+        last.swap(picture);
+        h_last = h;
+    }
+    return true;
+}
+
+// "Trajectory Consistency Distillation": to the level (1 - eta) * next without noise, then up to next with new noise
+// eta = 1 is the sampler of the latent consistency models: to the picture and back. For models that were made for few steps
+static bool sample_tcd(vec & x, const mtmd_gen_image_run & run) {
+    vec v;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i], next = run.sigmas[i + 1];
+        const double down  = next * std::max(1.0 - run.eta, 0.0);
+        const double scale = (1.0 - next) / (1.0 - down);
+        if (!run.predict(x, run.sigmas[i], (int) i, v)) {
+            return false;
+        }
+        mix(x, 1.0, down - s, v);
+        add_noise(x, run, scale, std::sqrt(std::max(next * next - scale * scale * down * down, 0.0)));
+    }
+    return true;
+}
+
+// a polynomial through the last velocities (Adams-Bashforth)
+// even: with the weights for even steps, whatever the steps are
+static bool sample_adams(vec & x, const mtmd_gen_image_run & run, size_t max_order, bool even) {
+    static constexpr double even_weights[4][4] = {
+        { 1.0 },
+        { 3.0 / 2, -1.0 / 2 },
+        { 23.0 / 12, -16.0 / 12, 5.0 / 12 },
+        { 55.0 / 24, -59.0 / 24, 37.0 / 24, -9.0 / 24 },
+    };
+    std::vector<vec> v; // the newest first
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i], next = run.sigmas[i + 1];
+        v.insert(v.begin(), vec());
+        if (!run.predict(x, run.sigmas[i], (int) i, v[0])) {
+            return false;
+        }
+        v.resize(std::min(v.size(), max_order));
+        const size_t order = !even && next <= 0.0 ? 1 : v.size(); // a polynomial reaches too far in a long last step
+        for (size_t k = 0; k < order; k++) {
+            double w = even_weights[order - 1][k];
+            if (!even) {
+                // mean over the step of the polynomial that is 1 at the k-th velocity and 0 at the others: two points of Gauss are exact up to order 4
+                w = 0.0;
+                for (double side : { -0.5, 0.5 }) {
+                    const double at = (s + next) / 2 + side * (next - s) / std::sqrt(3.0);
+                    double l = 1.0;
+                    for (size_t j = 0; j < order; j++) {
+                        l *= j == k ? 1.0 : (at - run.sigmas[i - j]) / ((double) run.sigmas[i - k] - run.sigmas[i - j]);
+                    }
+                    w += l / 2;
+                }
+            }
+            mix(x, 1.0, w * (next - s), v[k]);
+        }
+    }
+    return true;
+}
+
+// "PNDM" with a start of lower order
+static bool sample_ipndm(vec & x, const mtmd_gen_image_run & run) {
+    return sample_adams(x, run, 4, true);
+}
+
+// the same with the weights for the real steps
+static bool sample_ipndm_v(vec & x, const mtmd_gen_image_run & run) {
+    return sample_adams(x, run, 4, false);
+}
+
+// "DEIS" with polynomials over the time: for a flow model the time is the noise level and nothing else is left to integrate
+static bool sample_deis(vec & x, const mtmd_gen_image_run & run) {
+    return sample_adams(x, run, 3, false);
+}
+
+// "Refined Exponential Solver" with a second prediction at the middle of the step
+static bool sample_res_2s(vec & x, const mtmd_gen_image_run & run) {
+    vec picture, picture2;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i];
+        const auto   a = ancestral(s, run.sigmas[i + 1], run.eta);
+        if (!predict_picture(run, x, s, (int) i, picture)) {
+            return false;
+        }
+        double w = 0.0; // of the second prediction
+        if (a.down > 0.0) {
+            const double h = std::log(s / a.down), middle = std::sqrt(s * a.down);
+            vec x2 = x;
+            mix(x2, middle / s, 1.0 - middle / s, picture);
+            if (!predict_picture(run, x2, middle, (int) i, picture2)) {
+                return false;
+            }
+            w = 2.0 * h * phi2(h);
+        }
+        mix(x, a.down / s, 1.0 - a.down / s - w, picture);
+        if (w != 0.0) {
+            mix(x, 1.0, w, picture2);
+        }
+        add_noise(x, run, a.scale, a.up);
+    }
+    return true;
+}
+
+// "ER-SDE-Solver", third stage. With r = noise ratio, the amount of noise that is replaced follows from a function phi(r) = r * g(r)
+// the paper has g(r) = exp(r^0.3) + 10; here it is g(r)^eta, so 0 gives the way without noise and any eta keeps the right amount of noise
+static bool sample_er_sde(vec & x, const mtmd_gen_image_run & run) {
+    auto log_g = [&](double r) { return run.eta * std::log(std::exp(std::min(std::pow(r, 0.3), 700.0)) + 10.0); };
+    vec picture, last, slope, slope_last;
+    for (size_t i = 0; i + 1 < run.sigmas.size(); i++) {
+        const double s = run.sigmas[i], next = run.sigmas[i + 1];
+        if (!predict_picture(run, x, s, (int) i, picture)) {
+            return false;
+        }
+        if (next <= 0.0) {
+            x = picture;
+            continue;
+        }
+        const double rs = noise_ratio(s), rt = noise_ratio(next); // rs is infinite at the start: nothing is left of x then, but for eta = 0
+        const double kept = std::exp(log_g(rt) - log_g(rs));
+        mix(x, next / s * kept, (1.0 - next) * (1.0 - rt / rs * kept), picture);
+
+        if (i > 0) {
+            // change of the picture over r, and the change of that
+            const double r1 = noise_ratio(run.sigmas[i - 1]);
+            slope = picture;
+            mix(slope, 1.0 / (rs - r1), -1.0 / (rs - r1), last);
+
+            // integrals of 1 / phi and (r - rs) / phi from rt to rs, on the logarithm of r
+            double sum = 0.0, sum_r = 0.0;
+            const int    n    = 200;
+            const double width = std::log(rs / rt) / n;
+            for (int p = 0; p < n; p++) {
+                const double r = rt * std::exp((p + 0.5) * width);
+                const double w = std::exp(log_g(rt) - log_g(r)) * width;
+                sum   += w;
+                sum_r += w * (r - rs);
+            }
+            const double dr = rt - rs;
+            mix(x, 1.0, (1.0 - next) * (dr + rt * sum), slope);
+            if (i > 1) {
+                const double r2   = noise_ratio(run.sigmas[i - 2]);
+                const double w    = (1.0 - next) * (dr * dr / 2 + rt * sum_r) / ((rs - r2) / 2);
+                mix(x, 1.0, w, slope);
+                mix(x, 1.0, -w, slope_last);
+            }
+            slope_last = slope;
+        }
+        add_noise(x, run, 1.0, next * std::sqrt(std::max(1.0 - kept * kept, 0.0)));
+        last = picture;
+    }
+    return true;
+}
+
 const std::vector<mtmd_gen_image_sampler> & mtmd_gen_image_samplers() {
     static const std::vector<mtmd_gen_image_sampler> samplers = {
         // name, function, model calls per step, adds noise, eta
@@ -345,6 +639,20 @@ const std::vector<mtmd_gen_image_sampler> & mtmd_gen_image_samplers() {
         { "dpm++2m",       sample_dpmpp_2m,      1, false, 0.0f },
         { "unipc",         sample_unipc,         1, false, 0.0f },
         { "res_multistep", sample_res_multistep, 1, true,  0.0f },
+        { "dpm2",          sample_dpm2,          2, false, 0.0f },
+        { "dpm++2s_a",     sample_dpmpp_2s_a,    2, true,  1.0f },
+        { "dpm++2mv2",     sample_dpmpp_2m_v2,   1, false, 0.0f },
+        { "dpm++_sde",     sample_dpmpp_sde,     2, true,  1.0f },
+        { "dpm++2m_sde",   sample_dpmpp_2m_sde,  1, true,  1.0f },
+        { "lcm",           sample_tcd,           1, true,  1.0f },
+        { "tcd",           sample_tcd,           1, true,  0.3f },
+        { "ddim",          sample_euler,         1, true,  0.0f },
+        { "ddim_trailing", sample_euler,         1, true,  0.0f },
+        { "ipndm",         sample_ipndm,         1, false, 0.0f },
+        { "ipndm_v",       sample_ipndm_v,       1, false, 0.0f },
+        { "deis",          sample_deis,          1, false, 0.0f },
+        { "er_sde",        sample_er_sde,        1, true,  1.0f },
+        { "res_2s",        sample_res_2s,        2, true,  0.0f },
     };
     return samplers;
 }
