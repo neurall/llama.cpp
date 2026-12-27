@@ -1367,6 +1367,11 @@ bool common_params_parse(int argc, char ** argv, common_params & params, llama_e
     return true;
 }
 
+// upstream's expert cache never serves a graph here: its options are checked and then only reported, so that no VRAM is set aside for it
+static void upstream_moe_cache_option_unused(const char * name) {
+    LOG_WRN("%s has no effect: the expert cache is on by default and sizes itself (--moe-expert-cache)\n", name);
+}
+
 static std::string list_builtin_chat_templates() {
     std::vector<const char *> supported_tmpl;
     int32_t res = llama_chat_builtin_templates(nullptr, 0);
@@ -3033,31 +3038,30 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_N_CPU_MOE"));
     add_opt(common_arg(
         {"--moe-cache-mib"}, "N",
-        "GPU cache size in MiB for the MoE experts kept in the CPU. with multiple GPUs, it is split among them like the layers (--tensor-split) (default: 0, disabled)",
-        [](common_params & params, int value) {
+        "accepted without effect: the expert cache is on by default and sizes itself, see --moe-expert-cache",
+        [](common_params & /*params*/, int value) {
             if (value < 0) {
                 throw std::invalid_argument("invalid value");
             }
-            params.moe_cache_size = (size_t) value*1024*1024;
+            upstream_moe_cache_option_unused("--moe-cache-mib");
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_MIB"));
     add_opt(common_arg(
         {"--moe-cache-cpu-share"}, "F",
-        string_format("share of the MoE cache misses that the CPU computes from the host experts instead of uploading them to the GPU once the cache is full, from 0 to 1 (default: %.2f)", (double) params.moe_cache_cpu_share),
-        [](common_params & params, const std::string & value) {
+        "accepted without effect: the expert cache is on by default and sizes itself, see --moe-expert-cache",
+        [](common_params & /*params*/, const std::string & value) {
             const float share = std::stof(value);
             if (share < 0.0f || share > 1.0f) {
                 throw std::invalid_argument("invalid value");
             }
-            params.moe_cache_cpu_share = share;
-            params.moe_cache_fit_keep.cpu_share = true;
+            upstream_moe_cache_option_unused("--moe-cache-cpu-share");
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_CPU_SHARE"));
     add_opt(common_arg(
         {"--moe-cache-fit"},
-        "pick the MoE cache arguments that are not given from the free memory and the CPUs: the experts kept in the CPU, --moe-cache-mib, --load-mode, --threads, --threads-batch, --ubatch-size and --batch-size",
-        [](common_params & params) {
-            params.moe_cache_fit = true;
+        "accepted without effect: the expert cache is on by default and sizes itself, see --moe-expert-cache",
+        [](common_params & /*params*/) {
+            upstream_moe_cache_option_unused("--moe-cache-fit");
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_FIT"));
     add_opt(common_arg(

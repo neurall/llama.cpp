@@ -17,7 +17,7 @@ a commit elsewhere or a fresh checkout's file times change nothing. --reuse DIR 
 (dev and release builds share their kernels).
 """
 import argparse, glob, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 WIN = os.name == "nt"
 
@@ -278,11 +278,12 @@ def gpu_kernels(build, out, kind, archs, jobs, reuse_dirs=()):
 
     bad = []
     with ThreadPoolExecutor(jobs) as p:
-        for k, err in enumerate(p.map(run, jobs_list)):
+        for k, f in enumerate(as_completed([p.submit(run, j) for j in jobs_list])):   # in the order they end: in list order one slow file holds the count and the keys of all finished ones back
+            err = f.result()
             if err:
                 bad.append(err)
                 print("FAILED", err, flush=True)
-            if (k + 1) % 50 == 0:
+            if (k + 1) % 10 == 0:
                 print(f"{kind}: {k + 1}/{len(jobs_list)}", flush=True)
                 write_keys(top, dict(keys), dict(deps))   # a run stopped later keeps these files (2026-12-22: a stopped sm70 run recorded none, every next one compiled all 289 again)
     write_keys(top, keys, deps)

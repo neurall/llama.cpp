@@ -438,23 +438,26 @@ static void test(void) {
     assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), params, LLAMA_EXAMPLE_COMMON));
     assert(params.load_mode == LLAMA_LOAD_MODE_DIRECT_IO);
 
-    // --moe-cache-fit keeps the arguments that are given
+    // the options of upstream's expert cache are accepted and set nothing (they would only waste VRAM); given arguments are still marked
     {
         common_params fit_params;
         argv = {"binary_name", "-m", "model_file.gguf", "--moe-cache-fit", "-t", "4", "-ub", "256"};
         assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), fit_params, LLAMA_EXAMPLE_COMMON));
-        assert(fit_params.moe_cache_fit);
+        assert(!fit_params.moe_cache_fit);
         assert(fit_params.moe_cache_fit_keep.threads && fit_params.moe_cache_fit_keep.n_ubatch);
         assert(!fit_params.moe_cache_fit_keep.threads_batch && !fit_params.moe_cache_fit_keep.load_mode && !fit_params.moe_cache_fit_keep.cpu_share);
         assert(!fit_params.moe_cache_fit_keep.n_batch);
 
         common_params lm_params;
-        argv = {"binary_name", "-m", "model_file.gguf", "-tb", "4", "-lm", "dio", "--moe-cache-cpu-share", "0.5", "-b", "1024"};
+        argv = {"binary_name", "-m", "model_file.gguf", "-tb", "4", "-lm", "dio", "--moe-cache-cpu-share", "0.5", "--moe-cache-mib", "4096", "-b", "1024"};
         assert(true == common_params_parse(argv.size(), list_str_to_char(argv).data(), lm_params, LLAMA_EXAMPLE_COMMON));
-        assert(!lm_params.moe_cache_fit);
-        assert(lm_params.moe_cache_fit_keep.threads_batch && lm_params.moe_cache_fit_keep.load_mode && lm_params.moe_cache_fit_keep.cpu_share);
+        assert(!lm_params.moe_cache_fit && lm_params.moe_cache_size == 0 && lm_params.moe_cache_cpu_share == 0.0f);
+        assert(lm_params.moe_cache_fit_keep.threads_batch && lm_params.moe_cache_fit_keep.load_mode && !lm_params.moe_cache_fit_keep.cpu_share);
         assert(lm_params.moe_cache_fit_keep.n_batch);
         assert(!lm_params.moe_cache_fit_keep.threads && !lm_params.moe_cache_fit_keep.n_ubatch);
+
+        argv = {"binary_name", "-m", "model_file.gguf", "--moe-cache-cpu-share", "1.5"};
+        assert(false == common_params_parse(argv.size(), list_str_to_char(argv).data(), lm_params, LLAMA_EXAMPLE_COMMON));
     }
 
     // multi-value args (CSV)
