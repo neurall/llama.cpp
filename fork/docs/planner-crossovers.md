@@ -1,4 +1,4 @@
-# Planner crossovers: triggers from the logs, the grid, the design, the campaign, work packages (2026-11-07, tree 0678d96b44 + Opus edits in wt-up9)
+# Planner crossovers: triggers from the logs, the grid, the design, the campaign, work packages (2026-11-07, tree 0678d96b44 + edits in wt-up9)
 
 Read first: fork/docs/rampool.md "Robust planner design", fork/docs/planner-rules.md (C1-C22, resolutions, invariants I1-I12), /p/bw/data/planner_dataset.md.
 Lines are of wt-up9 at 0678d96b44 (MC = src/llama-moecache-fork.cpp, DS = src/llama-dsplit-fork.cpp, CTX = src/llama-context.cpp). Numbers in sections 1-3
@@ -127,7 +127,7 @@ found, only mis-picked), one card vs split on ds and mimo cold. So the generic-t
 confirms the rule set of section 0: measured means (R3) with persistence (R4: c+ is the only variant positive cold, +25%), stream as the cold
 start (R1), and the remaining per-model crossovers (DS's chain, the k arms, mix) found by the sweep of section 5 and the VOI trial, not by a constant.
 
-## 0. The final rule set (spec for Opus; scored on 917 logged prompt calls of 384 q5h stats.logs, section 1)
+## 0. The final rule set (scored on 917 logged prompt calls of 384 q5h stats.logs, section 1)
 
 Scoring (section 1): every candidate rule replayed in log order with a fresh memory per process; outcome of a pick = the measured median of that arm
 at (model, size class, cold/warm); gain = time saved against always-stream, loss = time lost against the measured best, cold and warm apart.
@@ -150,7 +150,7 @@ release's 8% margin and 15% "sure" rule (R7/R10) go: they lost GLM 3.5 warm 10k 
 497) and score -15% warm overall.
 
 R3 with samples at comparable features (`rls_known`): the lowest measured mean among the arms known here, the split's fill added when owed; an arm not
-known here is a trial only by value of information (EI x calls-of-this-size-so-far > EL, Opus's `rls_voi_pick`); the trial alternates with the
+known here is a trial only by value of information (EI x calls-of-this-size-so-far > EL, `rls_voi_pick`); the trial alternates with the
 incumbent (A B A B) and stops at the sign of the paired differences (section 4.3). Evidence: rule c +557 s warm (+26%), with the paired trial (d)
 +538 s overall but +35 s more on one/split and +94 vs +13 on k (thin cells); worst single loss 14 s (68%) in both, one call.
 
@@ -183,7 +183,7 @@ constant.
 Dropped from the earlier revision of this file: the computed per-tier stream anchor as a DECISION (it stays as the stream's prior U feature; as a
 tie-breaker it scored no better than the means), the saturation trigger (no utilization field separates the logged crossovers; the per-card GB/s
 exists in 192 rows), the "close is enough -> stream" tie rule (it never changed a scored pick), the compute/upload ratio for the chains (rejected
-above). Kept from Opus's planner-simple (e42a95af09, 374c6ac772, a448602c58): deterministic means, VOI trials, the stake instead of a 5% cap.
+above). Kept from planner-simple (e42a95af09, 374c6ac772, a448602c58): deterministic means, VOI trials, the stake instead of a 5% cap.
 To change there (message sent to the agent): restore the chains' eligibility above the MEASURED `g_mb_auto` crossover as "trial only, never a cold
 pick" (a448602c58 removed `dec_max` gating as a ballpark: the measurement is not a ballpark, the faulty calculated crossover was); replace the split's
 prior ratio RLS_SPLIT_ONE_RATIO 0.96 by R2's learned r on T_one/Ts (prior 1.83); make the state file carry the arms' RLS across processes (R4) and
@@ -330,7 +330,7 @@ Total 103 cells x about 6 min (one strategy, two runs, the load; ds 10, mimo 60k
 only); PC2: the CPU us per token-expert per model (`-ng 0`, R1's measured crossover input) 1 h. Order by value: ds (the one chain exception and
 the largest losses: 328 s decode-chain calls) -> glm35 (rp1 question, non-fitting) -> glm30 -> mimo -> qni4 -> qwen36.
 
-Commands (Sonnet, one list per model): `run.py jobs xo-ds -b <build> -nm -pl 220/280 -r 2 -cs` and so on; the build is rel_b14244 for the pure
+Commands (one list per model): `run.py jobs xo-ds -b <build> -nm -pl 220/280 -r 2 -cs` and so on; the build is rel_b14244 for the pure
 strategies (the forced paths do not depend on the planner) and the merged planner build for the auto rows of section 6's P8.
 
 ### Analysis recipe (how a rule is read off the sweep)
@@ -349,7 +349,7 @@ is amended only where a rule's net falls below the measured-means rule.
 
 ### Briefs for the sweep
 
-Sonnet (medium), run the forced-pure sweep: PC1, user o, run.py only. Write fork/runs/xo-<model>.csv from section 5's table (columns
+Run the forced-pure sweep: PC1, user o, run.py only. Write fork/runs/xo-<model>.csv from section 5's table (columns
 `name,model,n,test,tokens,args,extra`; one row per strategy x size, n=2, tokens 64; args = the strategy switches of section 5; ds rows extra `-lm mmap`;
 qwen36 miss-path rows extra `--hog-gpu 4.5`; glm35 rp1 rows args `--moe rampool=1,<strategy>`; MiMo context variants via `-ps`). Start from
 /tmp/xo_inv/missing_5models.csv and keep only the rows named in section 5. Run `run.py jobs xo-ds -b rel_b14244 -nm -pl 220/280 -r 2 -cs`, then
@@ -359,7 +359,7 @@ speed (nonsense = ok 0). Stop at the first failing cell (server death, GUARD in 
 path; do not continue past it. Return per model a table `strategy | size | rowids | judge | cold took s | warm took s | cold pp | warm pp | stats.log
 stem` and the list of cells skipped as already measured. Hand back when all lists are done or at the first failure.
 
-Opus (high), turn the tables into rules: inputs = /tmp/xo_score (events.csv, truth.txt, score.py, matrix.py), /tmp/xo_inv, the new sweep's stats.logs
+Turn the tables into rules: inputs = /tmp/xo_score (events.csv, truth.txt, score.py, matrix.py), /tmp/xo_inv, the new sweep's stats.logs
 in /p/bw/data/q5h, fork/planner_events.py, tests/test-planner-replay-fork.cpp. (1) Extend planner_events.py to every model and the fields of the
 analysis recipe (section 5) and rerun score.py's rules a-g and matrix.py on old + new events; (2) per adjacent pair apply the recipe's steps 1-5
 and report the qualifying ratio or "means + trial" per pair, cold and warm apart, with the fit; (3) encode the result as section 0's R1-R7 in the
@@ -432,7 +432,7 @@ regimes, ~35 min) + the pf512 band (4 arms, 12 min) + the auto acceptance runs (
 
 ### 3. Briefs
 
-Sonnet (medium), oracle runs: PC1, user o, run.py only, one queue. Write fork/runs/oracle-glm35.csv with the 10 sequences of step 1 (name
+Oracle runs: PC1, user o, run.py only, one queue. Write fork/runs/oracle-glm35.csv with the 10 sequences of step 1 (name
 `or-glm35-<p1>-<p2>`, model glm35, n=2, test pf12k4k, tokens 4096, args `--moe pp-path=<p1>` or `pp-k=2`, extra empty), run
 `run.py jobs oracle-glm35 -b rel_b14244 -nm -pl 220/280 -r 2 -cs -ds one` and again with `-ds on`, then the same list with `-a moe:rampool=1`
 (rp1). Interleave by running the list twice (A B A B over the sequences). Read every answer in fork/outputs/<rowid>.txt before its speed (ok 0 = out).
@@ -441,29 +441,29 @@ regime a table `sequence | rowids | cold: pass1 s, pass2 s, fill s, total s | wa
 cold and the best warm sequence and whether they are stable (step 2); add the pf512 band (4 arms: stream, chain, dec, k2) as rows. Hand back when
 the list is done or at the first failure. Then the same for oracle-mimo (greedy, step 1), oracle-ds, oracle-qni4, oracle-qwen36 when asked.
 
-Opus (high), rule extraction: inputs = the oracle tables and the archived best runs' stats.logs (q5h), fork/planner_events.py, /tmp/xo_score.
+Rule extraction: inputs = the oracle tables and the archived best runs' stats.logs (q5h), fork/planner_events.py, /tmp/xo_score.
 (1) Extract the step-4 features at every pass boundary of every sequence of the first model, cold and warm; (2) for each crossover the best run
 visited, find the quantity and threshold that separate the losing sequences from the winner across the repeats, with the paired noise as its
 uncertainty; where none separates, record "means + trial"; (3) encode: the thresholds as PRIORS of the learned scalars (section 0's R2 form), the
 means into the state file (R4), the chains' eligibility (R1), the VOI trial (R3); (4) replay gate from fresh and carried state on the oracle's calls:
-the auto pick must equal the oracle's sequence cold and warm within the noise; (5) build, Sonnet runs the acceptance of step 5 on the same model,
+the auto pick must equal the oracle's sequence cold and warm within the noise; (5) build, then the acceptance of step 5 on the same model,
 then the next model without any change; (6) commit on branch plan-oracle, push, report per model the oracle sequence, the auto sequence, the loss in
 seconds of each disagreement and the rule each pass boundary was decided by. Nothing hand-tuned; every threshold carries its noise.
 
-## 6. Work packages (P0 first; P1-P5 disjoint, parallel; Sonnet runs cells)
+## 6. Work packages (P0 first; P1-P5 disjoint, parallel)
 
-| pkg | owner | effort | what | owns (disjoint) | depends | acceptance |
-|---|---|---|---|---|---|---|
-| P0 framework | opus | high | `src/llama-plan-fork.h`: `plan_arm {id, name, phi[4], mu, var, draw, n, nis, feas, why_not, sw (dsf_rls*), sw_est, sw_mu, sw_var, sw_draw, in_place}`; `plan_decide(arms, n, stay, seed, calls_left)` -> {pick, mode stay/switch/trial/tie, G, V} (4.1 pick, switch vs gain, tie -> lower variance, 4.3 trigger + budget); `plan_trial` + `plan_trial_pair(dA, dB)` -> verdict (4.3 sequential test); `plan_res` (ceilings max/p90 per `@hw`, stored, rechecked; RES line); `plan_pln/don/try/inv`; `plan_request_seed()` (replaces g_pp_seed, g_dsf_seed); `plan_state_put/get` (moves `rls_str`/`rls_parse` DS:805-840); `enum dsf_choice {ONE, DENSE, DENSE_EXPERT, EXPERT}`, `struct dsf_pick {choice, plan_arm arms[4], exp_share}`; `llama_moe_plan_force_fork(x, arm)` + `/moe/plan` endpoint (T7). Rewire MC:12262-12270 and DS:2676-2720 with no behaviour change (only the split arm has a switch RLS = `g_rls_fill`; trials off until arms carry one) | the header, the two call sites, the endpoint | - | builds; GLM 3.0 pf12k warm 2 runs: picks and PLN/DON content unchanged; rls self-check extended with a paired-trial replay (synthetic d_i: stops at the sign, never at a fixed N) |
-| P1 CPU misses | opus | medium | PP_DEC: computed U_DEC (tokens per missed expert x cpu us + chunks + SSD + pool wait CTX:2657), `cpu_known` from the first decode call or PC2's stored rate, every pass a sample (res. 7), switch = the queued uploads a decode-chain pass drops (MC:12151), RES for CPU/DDR/link-in/SSD | MC:12251-12255, 978, 12210-12230, 12151, the PP_DEC branch of 11960-12009 | P0 | xo cells X1: auto within 5% of best of {dec, chain, stream} at GLM3.0 128/512, GLM3.5 2k rp1, DS 512/1k/2k, Qwen3.6 64; `stay` with no trial above the band |
-| P2 chain and k | opus | medium | PP_CHAIN, PP_K+i: computed U_CHAIN (serial misses), `U_staged_i` logged against the measured staged bytes (I6), C7 sample fix (11942), `g_pp_chain_refused` as `feas:`, switch = the slots a K pass evicts (counter at the prompt `pick_slot`), RES link utilization + overlap | MC:12250, 12256-12260, 11486-11489, 11942, 9421, the evict counter | P0 | X2 cells: auto within 5% of best of {chain, k=0, k=4} at every point (GLM3.0 256/512/1k/4k, MiMo, Qwen3.8 512/1k/16k, Qwen3.6 sim); at most one trial per size band per process |
-| P3 full stream and mix | opus | medium | PP_RING, PP_MIX: the per-layer computed anchor U_RING/U_MIX with the SSD term from the pool tier (`ggml_rampool_get_fork`) and the ring's stall, the tie rule (lower variance wins), `pp_mix_opt` as `feas:` with the SSD-ceiling rule, the stream sample's SSD share (11966), runs.db `rp_hit/rp_ssd/rp_refused` per decode call (RP:607), RES SSD/ring/links | MC:12248-12249, ~12172, 11966, pp_mix_*, rampool read side, the stats line | P0 | X3 cells: GLM3.5 rp0/rp1 2k/4k/10k and DS 4k/16k: auto within 5% of best of {stream, mix, chain, k=4}; a stream DON shows ssd GB/rate; the replay test's section 1 rows 1-2 fit >= the logged 13/15 and 9/10 |
-| P4 dense split | opus | high | `dsf_plan` ONE/DENSE through `plan_decide` with the fill as DENSE's switch RLS (res. 1: prior t_raw_ms, no refill; I2 once per request), res. 2 regret over both levels (`llama_dsplit_split_pred_us_fork`), res. 3 `g_rls_one`, res. 7; trials across consecutive requests with copies in place; BAL line for both arms; `dsf_pick.arms[4]` with two empty slots | DS:2639-2800, 1077-1092, `g_rls_split/fill/one`, the split balance writer | P0 | X4 cells: GLM3.0 1k/2k, GLM3.5 4k/12k, MiMo 6k/8k x context + 60k, DS 1k/2k/8k, Qwen3.8 2k/4k/6k, Qwen3.6 4k/6k: auto within 5% of best of {one, on} from request 2; p_split >= 0.9 at 12k GLM; INV overrule 0; DS's split at 1k and one card at 2k found by trial or sure |
-| P5 expert share | opus | high | arms DENSE_EXPERT, EXPERT at the card level (features T, T a c, slice upload us at share F, x4 wait from BAL), the probe MC:10159-10190 as their prior only, `exp_share` per request from the pick, modes DS:3329-3337 from `dsf_choice`, switch = the measured re-plan wall + first slices; expect `stay: no gain` on most models | MC:9570, 10159-10190; DS:3288-3340; `g_rls_xs[2]`, `g_rls_xs_sw[2]`; the re-plan timer | P0; P4 merged | X5 confirmations: GLM3.0 10k, Qwen3.6 8k, Qwen3.8 10k, MiMo/GLM3.5 16k: auto within 5% of best of {0, 0.25, 1, expert-only}, never slower than `-ds on prefill-split=0`; where it never pays, no trial starts and the PLN shows G < 0 |
-| P6 run.py | opus | medium | T1-T7 incl. the replay test | fork/run.py, fork/judge_w10.py read side | P0 | `crossover list` emits section 5; `report` on today's rel_b14244 rows; `replay` prints section 1's fit; PLN without DON refused; ABAB cell = four runs on one server |
-| P7 forced bursts | sonnet | medium | section 5's pairs on rel_b14244 and rampool9, PC1 + W10 (`seq` until T7) | fork/runs/xo-*.csv | hand csv until P6 | tables with paired differences and the measured crossover per model |
-| P8 auto rounds | sonnet | medium | after each merge: the same cells with the auto rotation; 5% rule, never-slower rules, no INV, I13 | - | P7 + package | table; stop at first failure |
-| P9 PC2 | sonnet | low | CPU us per token-expert and host read ceiling per model (`-ng 0`), builds of plan-pN | - | P1 branch | rows in runs.db; builds in devbuilds |
+| pkg | what | owns (disjoint) | depends | acceptance |
+|---|---|---|---|---|
+| P0 framework | `src/llama-plan-fork.h`: `plan_arm {id, name, phi[4], mu, var, draw, n, nis, feas, why_not, sw (dsf_rls*), sw_est, sw_mu, sw_var, sw_draw, in_place}`; `plan_decide(arms, n, stay, seed, calls_left)` -> {pick, mode stay/switch/trial/tie, G, V} (4.1 pick, switch vs gain, tie -> lower variance, 4.3 trigger + budget); `plan_trial` + `plan_trial_pair(dA, dB)` -> verdict (4.3 sequential test); `plan_res` (ceilings max/p90 per `@hw`, stored, rechecked; RES line); `plan_pln/don/try/inv`; `plan_request_seed()` (replaces g_pp_seed, g_dsf_seed); `plan_state_put/get` (moves `rls_str`/`rls_parse` DS:805-840); `enum dsf_choice {ONE, DENSE, DENSE_EXPERT, EXPERT}`, `struct dsf_pick {choice, plan_arm arms[4], exp_share}`; `llama_moe_plan_force_fork(x, arm)` + `/moe/plan` endpoint (T7). Rewire MC:12262-12270 and DS:2676-2720 with no behaviour change (only the split arm has a switch RLS = `g_rls_fill`; trials off until arms carry one) | the header, the two call sites, the endpoint | - | builds; GLM 3.0 pf12k warm 2 runs: picks and PLN/DON content unchanged; rls self-check extended with a paired-trial replay (synthetic d_i: stops at the sign, never at a fixed N) |
+| P1 CPU misses | PP_DEC: computed U_DEC (tokens per missed expert x cpu us + chunks + SSD + pool wait CTX:2657), `cpu_known` from the first decode call or PC2's stored rate, every pass a sample (res. 7), switch = the queued uploads a decode-chain pass drops (MC:12151), RES for CPU/DDR/link-in/SSD | MC:12251-12255, 978, 12210-12230, 12151, the PP_DEC branch of 11960-12009 | P0 | xo cells X1: auto within 5% of best of {dec, chain, stream} at GLM3.0 128/512, GLM3.5 2k rp1, DS 512/1k/2k, Qwen3.6 64; `stay` with no trial above the band |
+| P2 chain and k | PP_CHAIN, PP_K+i: computed U_CHAIN (serial misses), `U_staged_i` logged against the measured staged bytes (I6), C7 sample fix (11942), `g_pp_chain_refused` as `feas:`, switch = the slots a K pass evicts (counter at the prompt `pick_slot`), RES link utilization + overlap | MC:12250, 12256-12260, 11486-11489, 11942, 9421, the evict counter | P0 | X2 cells: auto within 5% of best of {chain, k=0, k=4} at every point (GLM3.0 256/512/1k/4k, MiMo, Qwen3.8 512/1k/16k, Qwen3.6 sim); at most one trial per size band per process |
+| P3 full stream and mix | PP_RING, PP_MIX: the per-layer computed anchor U_RING/U_MIX with the SSD term from the pool tier (`ggml_rampool_get_fork`) and the ring's stall, the tie rule (lower variance wins), `pp_mix_opt` as `feas:` with the SSD-ceiling rule, the stream sample's SSD share (11966), runs.db `rp_hit/rp_ssd/rp_refused` per decode call (RP:607), RES SSD/ring/links | MC:12248-12249, ~12172, 11966, pp_mix_*, rampool read side, the stats line | P0 | X3 cells: GLM3.5 rp0/rp1 2k/4k/10k and DS 4k/16k: auto within 5% of best of {stream, mix, chain, k=4}; a stream DON shows ssd GB/rate; the replay test's section 1 rows 1-2 fit >= the logged 13/15 and 9/10 |
+| P4 dense split | `dsf_plan` ONE/DENSE through `plan_decide` with the fill as DENSE's switch RLS (res. 1: prior t_raw_ms, no refill; I2 once per request), res. 2 regret over both levels (`llama_dsplit_split_pred_us_fork`), res. 3 `g_rls_one`, res. 7; trials across consecutive requests with copies in place; BAL line for both arms; `dsf_pick.arms[4]` with two empty slots | DS:2639-2800, 1077-1092, `g_rls_split/fill/one`, the split balance writer | P0 | X4 cells: GLM3.0 1k/2k, GLM3.5 4k/12k, MiMo 6k/8k x context + 60k, DS 1k/2k/8k, Qwen3.8 2k/4k/6k, Qwen3.6 4k/6k: auto within 5% of best of {one, on} from request 2; p_split >= 0.9 at 12k GLM; INV overrule 0; DS's split at 1k and one card at 2k found by trial or sure |
+| P5 expert share | arms DENSE_EXPERT, EXPERT at the card level (features T, T a c, slice upload us at share F, x4 wait from BAL), the probe MC:10159-10190 as their prior only, `exp_share` per request from the pick, modes DS:3329-3337 from `dsf_choice`, switch = the measured re-plan wall + first slices; expect `stay: no gain` on most models | MC:9570, 10159-10190; DS:3288-3340; `g_rls_xs[2]`, `g_rls_xs_sw[2]`; the re-plan timer | P0; P4 merged | X5 confirmations: GLM3.0 10k, Qwen3.6 8k, Qwen3.8 10k, MiMo/GLM3.5 16k: auto within 5% of best of {0, 0.25, 1, expert-only}, never slower than `-ds on prefill-split=0`; where it never pays, no trial starts and the PLN shows G < 0 |
+| P6 run.py | T1-T7 incl. the replay test | fork/run.py, fork/judge_w10.py read side | P0 | `crossover list` emits section 5; `report` on today's rel_b14244 rows; `replay` prints section 1's fit; PLN without DON refused; ABAB cell = four runs on one server |
+| P7 forced bursts | section 5's pairs on rel_b14244 and rampool9, PC1 + W10 (`seq` until T7) | fork/runs/xo-*.csv | hand csv until P6 | tables with paired differences and the measured crossover per model |
+| P8 auto rounds | after each merge: the same cells with the auto rotation; 5% rule, never-slower rules, no INV, I13 | - | P7 + package | table; stop at first failure |
+| P9 PC2 | CPU us per token-expert and host read ceiling per model (`-ng 0`), builds of plan-pN | - | P1 branch | rows in runs.db; builds in devbuilds |
 
 Within 5% in P8 = the warm pair's auto time against the best forced arm's warm time of the same burst. A failing cell stops the package
 (feedback_stop_fix_repeat); the owning package fixes, rebuilds, P8 repeats that transition's cells.
@@ -472,17 +472,17 @@ Within 5% in P8 = the warm pair's auto time against the best forced arm's warm t
 
 | when | PC1 | PC2 | W10 | agents |
 |---|---|---|---|---|
-| day 1 h0-2 | P7 GLM 3.0 pairs on rel_b14244 (`seq`) | P9 CPU rates (olmoe, qwen36, glm) | P7 OLMoE 4 cells | P0 (opus high) |
-| day 1 h2-10 | P7 GLM 3.5 rp0/rp1, MiMo, Qwen3.8, Qwen3.6 | builds of plan-p1..p5 as they commit | judge rows (T6) | P1-P5 (5 x opus), P6 (opus) |
+| day 1 h0-2 | P7 GLM 3.0 pairs on rel_b14244 (`seq`) | P9 CPU rates (olmoe, qwen36, glm) | P7 OLMoE 4 cells | P0 |
+| day 1 h2-10 | P7 GLM 3.5 rp0/rp1, MiMo, Qwen3.8, Qwen3.6 | builds of plan-p1..p5 as they commit | judge rows (T6) | P1-P5, P6 |
 | day 1 night | P7 DS (2 h); P8 round 1 on the first merged build (P4, P2, P1) with the auto rotation | | | |
-| day 2 | P8 round 1 continues (12 h); fixes | regression builds | P8 OLMoE auto | opus fixes |
+| day 2 | P8 round 1 continues (12 h); fixes | regression builds | P8 OLMoE auto | fixes |
 | day 3 | P8 round 2 on the final build (P3, P5) + the gate vs rel_b14244 and the previous best | | | |
 
-Total about 8 h forced + 2 x 12 h auto + the gate = 2.5 days wall clock, PC1 never idle; Opus work fits day 1 (P0 3 h, P1-P5 4-8 h in parallel, P6 5 h).
+Total about 8 h forced + 2 x 12 h auto + the gate = 2.5 days wall clock, PC1 never idle; the code work fits day 1 (P0 3 h, P1-P5 4-8 h in parallel, P6 5 h).
 
-## Agent briefs (Opus; paste one per package)
+## Briefs (one per package)
 
-P0 (opus, high): In /p/bw/wt-up9 (branch prerelease) add src/llama-plan-fork.h with exactly the API of fork/docs/planner-crossovers.md section 6 row P0 and
+P0: In /p/bw/wt-up9 (branch prerelease) add src/llama-plan-fork.h with exactly the API of fork/docs/planner-crossovers.md section 6 row P0 and
 the rules of section 4 (4.1 pick with the switch cost against the gain over the calls left and the tie rule to the lower-variance arm; 4.3 trial trigger,
 sequential paired test with z from the stake, budget, revert; 4.2 RES ceilings max/p90 per `@hw` key stored and rechecked; 4.4 line formats). Move
 `rls_str`/`rls_parse` from src/llama-dsplit-fork.cpp:805-840 into it. Rewire src/llama-moecache-fork.cpp:12262-12270 and src/llama-dsplit-fork.cpp:2676-2720
@@ -492,49 +492,49 @@ llama-rls-fork.h self-check with a paired-trial replay on synthetic d_i (must st
 Build with the release recipe, run GLM 3.0 pf12k warm 2 runs through run.py, diff PLN/DON content against the tree before. Branch plan-p0, push the fork,
 report the API and the two call-site diffs. Do not touch the arms' feature code or dsf_plan's arms beyond the rewiring.
 
-P1 (opus, medium): After plan-p0 merges, own only PP_DEC: src/llama-moecache-fork.cpp 12251-12255 (computed U_DEC = tokens per missed expert x CPU us per
+P1: After plan-p0 merges, own only PP_DEC: src/llama-moecache-fork.cpp 12251-12255 (computed U_DEC = tokens per missed expert x CPU us per
 token-expert + chunk reads + SSD term + the pool wait read at src/llama-context.cpp:2657, each logged apart), 978 `cpu_gbs_now`, 12210-12230 (`v[]`, `chunk_at`),
 12151 (count the bytes of the queued uploads a decode-chain pass drops: its switch-cost sample), the PP_DEC branch of 11960-12009 (every pass a sample,
 planner-rules res. 7). `cpu_known` also from the stored PC2 rate (`@hw#build`) before the first decode call. RES: CPU GB/s, DDR, link-in, SSD utilizations.
-No token threshold (project_no_cpu_experts_in_prefill: the two rates decide). Acceptance: section 6 row P1; cells by Sonnet. Branch plan-p1, push, report
+No token threshold (project_no_cpu_experts_in_prefill: the two rates decide). Acceptance: section 6 row P1; cells follow. Branch plan-p1, push, report
 U_DEC's terms and the PLN/TRY/DON of a GLM 3.0 512-token call.
 
-P2 (opus, medium): After plan-p0 merges, own PP_CHAIN and PP_K+i only: src/llama-moecache-fork.cpp 12250 (computed U_CHAIN = the misses' serial upload),
+P2: After plan-p0 merges, own PP_CHAIN and PP_K+i only: src/llama-moecache-fork.cpp 12250 (computed U_CHAIN = the misses' serial upload),
 12256-12260 (`U_staged_i`, logged next to the measured staged bytes of a K pass, I6), 11486-11489, 11942 (C7), 9421, `g_pp_chain_refused` as `feas:`, and a
 counter at the prompt `pick_slot` for the slots a K pass evicts (switch-cost sample). RES: link utilization and overlap = 1 - up-wait / upload. At most one
 trial per size band per process, from the posterior and the budget (I8: no counter). Acceptance: section 6 row P2. Branch plan-p2, push, report the arms'
 features and one PLN with the K arms and the switch column.
 
-P3 (opus, medium): After plan-p0 merges, own PP_RING and PP_MIX only: src/llama-moecache-fork.cpp 12248-12249 and the Ts computation (~12172) made per layer:
+P3: After plan-p0 merges, own PP_RING and PP_MIX only: src/llama-moecache-fork.cpp 12248-12249 and the Ts computation (~12172) made per layer:
 U_RING = sum max(bytes not resident / link, compute_layer) with the SSD term for mapped or pool-missing experts (`ggml_rampool_get_fork` read side) and the
 ring's stall; U_MIX with the x4 share; `pp_mix_opt` as `feas:` with the SSD-ceiling rule (section 1 row 2); the tie rule (lower variance wins); the stream
 sample's SSD share (11966); runs.db `rp_hit/rp_ssd/rp_refused` per decode call from ggml-rampool-fork.cpp:607 through the stats line. Pins and the pool fill
 never in a sample (I2). RES: SSD, ring, links. Regimes: `-nm 0` (DS), `--moe rampool=1` (GLM 3.5, MiMo), `-sim 4.5g` (Qwen). Acceptance: section 6 row P3.
 Branch plan-p3, push, report U_RING's terms per layer and a DON + RES of a stream pass.
 
-P4 (opus, high): After plan-p0 merges, own src/llama-dsplit-fork.cpp 2639-2800 (`dsf_plan`, the learned branch of `dsplit_pass_end_locked`), 1077-1092,
+P4: After plan-p0 merges, own src/llama-dsplit-fork.cpp 2639-2800 (`dsf_plan`, the learned branch of `dsplit_pass_end_locked`), 1077-1092,
 `g_rls_split/fill/one`, and the `split balance` writer (BAL line in stats.log for both arms). Apply planner-rules.md resolutions 1 (prior t_raw_ms, no refill,
 the fill as DENSE's switch RLS charged once per request with the I2 counter), 2 (regret once per pass over both levels: export `llama_dsplit_split_pred_us_fork`),
 3 (`g_rls_one` for every managed model), 7. Trials across consecutive requests with the copies kept in place (4.3). Build `dsf_pick.arms[4]` with ONE and DENSE,
 two slots empty for P5. Keep DS:2718-2733 hygiene. Acceptance: section 6 row P4. Branch plan-p4, push, report the arm array layout and the PLN/TRY/DON of
 GLM 3.0 12k requests 1-3.
 
-P5 (opus, high): After plan-p0 and plan-p4 merge, own src/llama-moecache-fork.cpp 9570 and 10159-10190 (the probe becomes the two new arms' prior;
+P5: After plan-p0 and plan-p4 merge, own src/llama-moecache-fork.cpp 9570 and 10159-10190 (the probe becomes the two new arms' prior;
 `--moe prefill-split=F` stays the forced switch), src/llama-dsplit-fork.cpp 3288-3340 (modes and `exp_share` from `dsf_choice`), new `g_rls_xs[2]` +
 `g_rls_xs_sw[2]` into P4's `arms[2..3]`, the BAL reader for their features, and a timer on the forced re-plan (project_alloc_forced_replan) as the switch
 sample. F per arm = the measured link share and the probe's pick. Section 1 says no trigger exists and the gain is 5-12% on two models only: expect
 `stay: no gain` elsewhere with G < 0 in the PLN and no trial (the budget rule). Acceptance: section 6 row P5; never slower than `-ds on prefill-split=0`.
 Branch plan-p5, push, report the arms' features and the PLN of a 10k call on GLM 3.0 and Qwen3.8.
 
-P6 (opus, medium): In /p/bw/wt-up9 fork/run.py do T1-T7 of section 5 (tests pf64-pf512; `crossover list` from section 5's table with the skip rule; `state_snap`
+P6: In /p/bw/wt-up9 fork/run.py do T1-T7 of section 5 (tests pf64-pf512; `crossover list` from section 5's table with the skip rule; `state_snap`
 and `decisions` tables; `crossover report` with the measured crossover vs auto's switch size; `crossover replay` of the dataset through the predictors printing
 section 1's fit per transition; the line formats of 4.4 and the PLN-without-DON refusal; judge before report; the `arms` rotation on one server via `/moe/plan`).
 Read `decisions()` at run.py:1609 and the stats blob writer near 925 first; keep existing columns. No cell may be running while run.py is edited.
 Branch plan-p6, push, report the subcommands and one `crossover report` on today's rel_b14244 rows.
 
-## Sonnet test briefs
+## Test briefs
 
-P7 forced bursts (sonnet, medium): PC1, user o, run.py only. Lists fork/runs/xo-<model>.csv from section 5 (hand-written until P6: `name,model,n,test,tokens,args,extra`,
+P7 forced bursts: PC1, user o, run.py only. Lists fork/runs/xo-<model>.csv from section 5 (hand-written until P6: `name,model,n,test,tokens,args,extra`,
 one row per arm, paired names: `glm-x4-2k-one,glm,2,pf2k1k,1024,,` with `-ds one` and `glm-x4-2k-on,...` with `-ds on`; `glm-x2-512-chain,glm,2,pf512,64,--moe pp-path=chain,`
 / `glm-x2-512-stream,glm,2,pf512,64,--moe pp-path=stream,` / `glm-x2-512-k4,glm,2,pf512,64,--moe pp-k=4,`; `q36-x1-64-dec,qwen36,2,pf64,64,--moe pp-path=dec,--hog-gpu 4.5`;
 DS rows extra `-nm 0`; GLM 3.5 rp1 rows args `--moe rampool=1`; MiMo context variants through `-ps`). Commands: `run.py jobs xo-glm -b rel_b14244 -nm -pl 220/280 -r 2 -cs`
@@ -545,14 +545,14 @@ pass, ok 0): hand back the cause, rowid, log path; do not continue past it. Retu
 | judge | cold pp A/B | warm pp A/B | paired diff % | vs rel_b14244 (same arm) | vs previous best (runs.db)` and per model the measured crossover size (where
 the paired difference changes sign). Hand back when every pair has both arms or a named failure.
 
-P8 auto rounds (sonnet, medium): after Opus reports "plan-pN merged, built as <build>": `run.py jobs xo-<model> -b <build> -nm -pl 220/280 -r 6 -cs` with the
+P8 auto rounds: after the report "plan-pN merged, built as <build>": `run.py jobs xo-<model> -b <build> -nm -pl 220/280 -r 6 -cs` with the
 `arms` column `A|B|auto` (T7; before T7: `-r 2 -onl auto`), same session power as P7. Then `run.py crossover report --build <build>` (after P6) or by hand: per
 point the best forced arm's warm time, auto's warm time, loss %. Fail: loss > 5% from request 2; auto slower than rel_b14244 or the previous best on the same
 cell; any INV line; a PLN without DON; a switch with neither a TRY verdict nor `G > 2 sd` (I13). Stop at the first failure; hand back rowids, the PLN/TRY/DON
 of the failing call and both arms' numbers; do not re-run or change switches. Return `model | size | best arm | best warm pp | auto pick | auto warm pp | loss %
 | mode (stay/switch/trial/tie) | TRY pairs | INV | ok` and auto's switch size next to P7's measured crossover. Hand back when all pass or at the first failure.
 
-P9 PC2 (sonnet, low): `run.py jobs xo-cpu -b <plan-p1 build> -pc pc2 -ng 0 -r 2` with fork/runs/xo-cpu.csv rows `cpu-<model>,<model>,2,pf512,64,,` for olmoe,
+P9 PC2: `run.py jobs xo-cpu -b <plan-p1 build> -pc pc2 -ng 0 -r 2` with fork/runs/xo-cpu.csv rows `cpu-<model>,<model>,2,pf512,64,,` for olmoe,
 qwen36, glm (models present on PC2 only; no downloads). Return per model the CPU us per token-expert and host read GB/s lines with the rowids; hand back
-when the three rows exist or a model is missing (say which; do not fetch it). Builds: when Opus asks, build plan-pN on PC2 with the release recipe
+when the three rows exist or a model is missing (say which; do not fetch it). Builds: when asked, build plan-pN on PC2 with the release recipe
 (memory project_build_recipe_clang_cuda134) into devbuilds/<name> and report the path.

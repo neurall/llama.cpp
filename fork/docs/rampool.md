@@ -121,7 +121,7 @@ through the driver's pageable bounce; with rp=0 the same pointer is the tensor-o
 Fix in the tree (commit after 72f9a91a07): both sites take `ggml_rampool_use_fork(srcs[k], id)` first (the pinned block, stamped so it
 stays until the graph after next, counted in the RPL `prompt copies from RAM` share) and fall back to the mapping only when the
 pool does not hold the slice (rampool=1: refused slices, ~4% of asks). Expected: the first call back near 17 s (pp cold ~330), warm
-pp near 560; decode unchanged or better (fewer faults). Next for Opus: build rampool6, run the acceptance cells below.
+pp near 560; decode unchanged or better (fewer faults). Next: build rampool6, run the acceptance cells below.
 
 Still open after it (in this order; each one measured on GLM 3.5 12k cold/warm before the next):
 1. Refused slices (rampool=1 refuses everything out of the fill set: `read into the pool 0, refused 15605` per request) still go
@@ -205,7 +205,7 @@ Acceptance cells (one power session, answers read first): GLM 3.5 12k `-nm -pl 2
 pass = warm pp >= 583 (rp=1 and rp=0), cold pp >= rp=0's, decode within noise; the server log of each warm request shows `measured: faster at
 this size` -> split at 10496 and `copy fill` <= 2000 ms; then the 3k cell and `-simram 32g` for rp=0.
 
-## Robust planner design (2026-11-07, design only; Opus implements)
+## Robust planner design (2026-11-07, design only)
 
 Logs read (copies in the job tmp dir): q5h/{up9_merged2,rampool1,2,3,5,6,7,8}-glm35-12k-rp{0,1}.server.log, rampool8 rp0 repeat (rows 23752 cold pp 341,
 23753 warm pp 481) included. GLM 3.5 12k, -pl 220/280, x16 (CUDA1, experts) + x4 (CUDA0). Each request is two prompt calls: rp=0 2034 + 10400 tokens, rp=1

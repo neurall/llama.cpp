@@ -4,7 +4,7 @@ Scope: the prompt-pass planner (MC = src/llama-moecache-fork.cpp), the dense-spl
 thread tuners (CTX = src/llama-context.cpp), the RAM pool's placement (RP = ggml/src/ggml-rampool-fork.cpp, MC rp_heat). Line numbers are of the
 working tree at 1de0303b9e (the learned planner, `--moe split-model=1` default, with the old cascade kept under `split-model=0`). Evidence is from
 fork/runs.db (`runs` rowids, `prompt_passes` rowids as "pp#") and the logs cited in fork/docs/rampool.md. Read rampool.md "Robust planner design"
-and "Planner rules inventory" first; this file lists what in there and in the new code still contradicts itself, and what Opus applies in order.
+and "Planner rules inventory" first; this file lists what in there and in the new code still contradicts itself, and what to apply in order.
 
 Severity: the loss of the chosen path against the measured faster one, as a share of the call ("call") and of the whole request where the request
 is known ("req"). Every number is a measured row; none is a model's.
@@ -43,7 +43,7 @@ Not contradictions, kept as facts (feasibility): MC:12098 early return (no cache
 with a forced path; MC:12153 `busy` (uploads under way: no chain); MC:12109 `cpu_known`; MC:11995-11997 `g_pp_chain_refused`; DS:3001 `g_veto_tokens`;
 DS:2870 `managed`; CTX:4260-4276 the OOM ceiling; CTX:4317-4357 the RAM cut of the pass (a slower prompt rather than none); DS:2881-2886 forced modes.
 
-## 2. Resolutions, in the order Opus applies them
+## 2. Resolutions, in the order to apply them
 
 Each item names the code it touches and what replaces it. "delete" = the rule and its state go (under `split-model=0` only where the inventory says
 "old"); "predictor" = it becomes a feature or a sample of the one RLS per path; "feasibility" = it stays as a hard constraint with no number in it.
@@ -160,7 +160,7 @@ prompt_passes rowids: 1847/1859/1953/2024/2048/2069/2083 (cold 2k decode chain 1
 2032 vs 2035 (C8), 2090/2093 (C6), 2099/2103 (release pass 10336). stats rowids 229-240 hold the server logs of rampool6-8 (the PLN/DON lines of the
 learned planner do not exist yet: no run of 1de0303b9e is in the db).
 
-## 6. The five prompt-pass decisions under the one pick (2026-11-07, Opus; code at the rampool9 rebuild)
+## 6. The five prompt-pass decisions under the one pick (2026-11-07; code at the rampool9 rebuild)
 
 One machinery for all: an RLS per arm (llama-rls-fork.h, relative errors), a Thompson draw per arm with a seed per request, the lowest draw wins;
 hard rules only as eligibility (feasibility). Each decision's arms, learned features, feasibility, self-checks and log line, and whether the code does it:

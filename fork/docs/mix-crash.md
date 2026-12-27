@@ -82,7 +82,7 @@ Both buffers come from the pool, the memset adds no allocation, so `ggml_cuda_mm
 as they are. The fused MMQ+GLU path (`ggml-cuda.cu:6038,6623`) goes through the same function. Then `pp_mix_opt()`
 (`src/llama-moecache-fork.cpp:9320`, off since `75eaa6761b`) can go back to on by default.
 
-## Reproducer (Sonnet, PC1 when the gate cells are done)
+## Reproducer (PC1 when the gate cells are done)
 
 The dense split must lose, so force one card; the mix must be picked, so force the path and the switch:
 
