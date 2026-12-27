@@ -8818,7 +8818,7 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     if (strcmp(name, "ggml_backend_cuda_fa_lists_fork") == 0) {   // fork: void (unsigned long long [2]) the cells and count of the 8-query sparse lists (fattn.cu)
         return (void *) ggml_backend_cuda_fa_lists_fork;
     }
-    if (strcmp(name, "ggml_backend_fork_offload_min_fork") == 0) {   // fork: void (int) from how many rows on a product with a weight in RAM is computed on a card
+    if (strcmp(name, "ggml_backend_cuda_offload_min_fork") == 0) {   // fork, asked as ggml_backend_fork_offload_min_fork: void (int) from how many rows on a product with a weight in RAM is computed on a card
         return (void *) ggml_backend_cuda_offload_min_fork;
     }
     if (strcmp(name, "ggml_backend_cuda_h2d_bytes") == 0) {
