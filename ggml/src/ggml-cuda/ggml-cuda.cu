@@ -759,6 +759,7 @@ static thread_local int g_cuda_chunks_run = 0;   // CUDA graph chunks of the gra
 static thread_local const ggml_tensor * g_cuda_oom_node = nullptr;   // the node being computed (or captured) now
 static thread_local int g_cuda_in_compute = 0;   // inside ggml_backend_cuda_graph_compute: a failure there is caught (ggml_cuda_oom)
 static std::atomic<bool> g_cuda_room_on_fork[GGML_CUDA_MAX_DEVICES] = {};      // the card's pool has a room for CUDA at its tail (ggml_backend_cuda_set_room_fork)
+static std::atomic<bool> g_cuda_trim_on_fork[GGML_CUDA_MAX_DEVICES] = {};      // a pool without such a room fills the card: recorded graphs are trimmed too (ggml_backend_cuda_graphs_trim_on_fork)
 static std::atomic<int>  g_cuda_load_trips_fork[GGML_CUDA_MAX_DEVICES] = {};   // guard trips in a row without room (ggml_cuda_kernel_load_guard_fork)
 #include "load-guard-fork.h"
 // fork: graphs and CUDA's room, counted per card since the start for the cache (llama_moe_cache_vram_watch_fork holds the room's give-back for the first,
@@ -2427,6 +2428,10 @@ static size_t ggml_backend_cuda_kernels_bytes_set_fork(int device, const char * 
     }
     const int q = ggml_cuda_get_physical_device(device);
     return ok[q] ? fa_kernels_bytes_fork(all, g_fa_all_fork[q], set_b[q]) : all;
+}
+
+static void ggml_backend_cuda_graphs_trim_on_fork(ggml_backend_buffer_t buf) {
+    g_cuda_trim_on_fork[((ggml_backend_cuda_buffer_context *) buf->context)->device] = true;
 }
 
 #if defined(GGML_USE_VMM) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
@@ -6603,11 +6608,16 @@ static bool ggml_cuda_graphs_trim_fork(ggml_backend_cuda_context * cuda_ctx, con
     static constexpr size_t want = 4 * GGML_CUDA_LOAD_ROOM_FORK;
     const int64_t now = ggml_time_us();
     const int device = cuda_ctx->device;
-    if (!g_cuda_room_on_fork[device].load(std::memory_order_relaxed)) { return true; }
+    if (!g_cuda_room_on_fork[device].load(std::memory_order_relaxed) && !g_cuda_trim_on_fork[device].load(std::memory_order_relaxed)) { return true; }
     size_t f = 0, t = 0;
     auto free_now = [&]() {   // --moe sim-vram: the simulated card's
         static const bool sim = getenv("GGML_SIM_VRAM_MB") != nullptr;
-        if (sim) { ggml_backend_dev_memory(ggml_backend_reg_dev_get(ggml_backend_cuda_reg(), device), &f, &t); return true; }
+        if (sim) {
+            ggml_backend_dev_t dev = ggml_backend_reg_dev_get(ggml_backend_cuda_reg(), device);
+            ggml_backend_dev_memory(dev, &f, &t);
+            f -= std::min(f, ggml_backend_pool_left_fork(dev));   // the pool's free blocks are not CUDA's
+            return true;
+        }
         if (cudaMemGetInfo(&f, &t) == cudaSuccess) { return true; }
         (void) cudaGetLastError();
         return false;
@@ -8832,6 +8842,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
         return (void *)ggml_backend_cuda_pins_pending_fork;
     }
 #endif
+    if (strcmp(name, "ggml_backend_cuda_graphs_trim_on_fork") == 0) {
+        return (void *)ggml_backend_cuda_graphs_trim_on_fork;
+    }
     if (strcmp(name, "ggml_backend_cuda_set_room_fork") == 0) {
         return (void *)ggml_backend_cuda_set_room_fork;
     }

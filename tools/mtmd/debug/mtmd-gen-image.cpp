@@ -2,6 +2,7 @@
 #include "common.h"
 #include "log.h"
 #include "llama.h"
+#include "llama-fork.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
 
@@ -19,6 +20,8 @@
 // INTERNAL TOOL FOR DEBUGGING PURPOSES ONLY
 // writes pictures as PAM (RGBA); a video model writes <out>.0001.pam and so on, and <out> with ffmpeg when that is installed
 // vae with --video-frames moves the picture a little from frame to frame
+
+void common_fit_apply(common_params & params, llama_model_params & mparams, llama_context_params & cparams); // common.cpp
 
 static bool write_pam(const char * path, int w, int h, const unsigned char * rgba) {
     FILE * f = std::fopen(path, "wb");
@@ -226,6 +229,12 @@ int main(int argc, char ** argv) {
         return 1;
     }
     ggml_backend_load_all();
+    // all of the card is one pool, made before anything loads: the text encoder, the network and the decoder take their places in it in turn
+    for (const char * key : { "pool-first", "pool-tail" }) {
+        if (!llama_moe_get_opt(key)) {
+            llama_moe_set_opt(key, "1");
+        }
+    }
 
     // as in the server: the first pass of a chat model makes the pool, the picture model is loaded after it
     // without a chat model the text encoder is loaded in the same way, as much of it on the card as fits, and leaves when it has read the prompt
@@ -249,6 +258,17 @@ int main(int argc, char ** argv) {
             cp.n_ctx = cp.n_batch = cp.n_ubatch = 512;
             cp.embedding    = true;
             cp.pooling_type = LLAMA_POOLING_TYPE_NONE;
+        }
+        if (vocab && cp.n_gpu_layers != 0) {
+            // a card too small for one layer of the encoder beside its graph: the fit says so before anything is loaded
+            common_params fit = cp;
+            auto mparams = common_model_params_to_llama(fit);
+            auto cparams = common_context_params_to_llama(fit);
+            common_fit_apply(fit, mparams, cparams);
+            if (mparams.n_gpu_layers == 0) {
+                LOG_WRN("%s: SLOW: the card has no room for a layer of the text encoder, its weights stay in RAM\n", __func__);
+                cp.n_gpu_layers = 0;
+            }
         }
         chat = common_init_from_params(cp);
         if (!chat || !chat->context()) {

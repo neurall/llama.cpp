@@ -19,6 +19,7 @@ static void forget_places(ggml_context * ctx) {
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);
 LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph);
 LLAMA_API bool   llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
+LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 LLAMA_API void   llama_layer_pool_lift_fork(void);
 LLAMA_API void   llama_layer_pool_close_fork(void);
 
@@ -126,7 +127,7 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
         }
         is_laid = has_pool = true;
         laid_for = i;
-        front    = l.front;
+        front    = llama_layer_pool_front_fork(device()); // what the weights leave free, at least l.front
         look();
         if (!small_here) {
             break;

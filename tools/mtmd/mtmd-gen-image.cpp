@@ -163,6 +163,39 @@ std::vector<int> mtmd_gen_image_tiles(int n, int tile, int overlap) {
     return res;
 }
 
+std::vector<mtmd_gen_image_tile> mtmd_gen_image_tile_ways(int w, int h) {
+    // 8 cells: below that a tile is mostly border
+    auto sizes = [](int n) {
+        std::vector<int> res = { n };
+        for (int parts = 2; ; parts++) {
+            int tile = (n + parts - 1) / parts;
+            while (parts * tile - (parts - 1) * (tile / 4) < n) {
+                tile++;
+            }
+            if (tile < 8 || tile >= n) {
+                return res;
+            }
+            res.push_back(tile);
+        }
+    };
+    auto cells = [&](const mtmd_gen_image_tile & t) {
+        return mtmd_gen_image_tiles(w, t.w, t.w / 4).size() * t.w * mtmd_gen_image_tiles(h, t.h, t.h / 4).size() * t.h;
+    };
+    std::vector<mtmd_gen_image_tile> res;
+    for (int tw : sizes(w)) {
+        for (int th : sizes(h)) {
+            if (tw < w || th < h) {
+                res.push_back({ tw, th });
+            }
+        }
+    }
+    std::stable_sort(res.begin(), res.end(), [&](const auto & a, const auto & b) {
+        const size_t ca = cells(a), cb = cells(b);
+        return ca != cb ? ca < cb : a.w * a.h > b.w * b.h;
+    });
+    return res;
+}
+
 float mtmd_gen_image_tile_share(int n, int tile, int overlap, int start, int i) {
     const float left  = start == 0        ? 1.0f : (i + 1.0f)         / (overlap + 1.0f);
     const float right = start + tile >= n ? 1.0f : (float) (tile - i) / (overlap + 1.0f);
@@ -244,6 +277,11 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     }
     mtmd_backend_cpu_set_n_threads(backends.backend_cpu, n_threads);
     const auto status = ggml_backend_sched_graph_compute(sched, gf);
+    if (status == GGML_STATUS_ALLOC_FAILED && card.layered() && !card.on_cpu) {
+        LOG_WRN("%s: an operation found no scratch memory on the card, a smaller way is tried\n", __func__);
+        no_room = true;
+        return false;
+    }
     if (status != GGML_STATUS_SUCCESS) {
         LOG_ERR("%s: ggml_backend_sched_graph_compute failed with error %d\n", __func__, status);
         return false;
@@ -291,15 +329,17 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
     };
     const size_t n_cell_in  = encode ? (size_t) k * k * n_pixel * n_pixel_frames : (size_t) n_channels * n_latent_frames; // values of all frames per latent cell
     const size_t n_cell_out = encode ? (size_t) n_channels * n_latent_frames : (size_t) k * k * n_pixel * n_pixel_frames;
-    const int side = std::max(lw, lh), so = encode ? 1 : k;
-    // 8 latent cells: below that a tile is mostly border
-    for (int n = 2; no_room && (side + n - 1) / n >= 8; n++) {
-        const int tile = (side + n - 1) / n, tw = std::min(tile, lw), th = std::min(tile, lh), ov = tile / 4;
+    const int so = encode ? 1 : k;
+    for (const auto & [tw, th] : mtmd_gen_image_tile_ways(lw, lh)) {
+        if (!no_room) {
+            break;
+        }
+        const int ox = tw / 4, oy = th / 4;
         std::vector<float> part_in(n_cell_in * tw * th), part_out, sum, share;
         ok      = true;
         no_room = false;
-        for (int y0 : mtmd_gen_image_tiles(lh, th, ov)) {
-            for (int x0 : mtmd_gen_image_tiles(lw, tw, ov)) {
+        for (int y0 : mtmd_gen_image_tiles(lh, th, oy)) {
+            for (int x0 : mtmd_gen_image_tiles(lw, tw, ox)) {
                 if (!ok) {
                     break;
                 }
@@ -309,7 +349,7 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
                     sum.resize(n_cell_out * lw * lh, 0.0f);
                     share.resize(sum.size(), 0.0f);
                     each(!encode, tw, th, x0, y0, [&](size_t big, size_t small, int x, int y) {
-                        const float s = mtmd_gen_image_tile_share(lw * so, tw * so, ov * so, x0 * so, x) * mtmd_gen_image_tile_share(lh * so, th * so, ov * so, y0 * so, y);
+                        const float s = mtmd_gen_image_tile_share(lw * so, tw * so, ox * so, x0 * so, x) * mtmd_gen_image_tile_share(lh * so, th * so, oy * so, y0 * so, y);
                         sum[big]   += s * part_out[small];
                         share[big] += s;
                     });
@@ -551,8 +591,11 @@ bool mtmd_gen_image_runner::enter_choice() {
                     here += ggml_backend_buffer_is_host(t->buffer) ? 0 : ggml_nbytes(t);
                 }
             }
-            LOG_WRN("%s: SLOW: %.1f of the %.1f MiB of weights of the %s stay on the card, %.1f MiB are sent for each of its graphs\n", __func__,
-                    here / 1048576.0, all / 1048576.0, part.name, (all - here) / 1048576.0);
+            if (said != std::make_pair(std::string(part.name), here)) { // a stage may come once for each group of frames and each tile
+                said = { part.name, here };
+                LOG_WRN("%s: SLOW: %.1f of the %.1f MiB of weights of the %s stay on the card, %.1f MiB are sent for each of its graphs\n", __func__,
+                        here / 1048576.0, all / 1048576.0, part.name, (all - here) / 1048576.0);
+            }
         }
         if (pooled && !layered && !with_weights) {
             LOG_WRN("%s: SLOW: the pool has no room for the weights of the %s, they are copied for each of its graphs\n", __func__, part.name);

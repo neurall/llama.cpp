@@ -128,6 +128,13 @@ static void test_tiles(testing & t) {
         }
     }
     // at the middle of the border both neighbours count the same
+    // 832 x 480 pixels: two halves compute 1.13 times the picture, squares of side / 2 computed 2.6 times
+    const auto ways = mtmd_gen_image_tile_ways(52, 30);
+    t.assert_true("two tiles first", ways[0].w == 52 && ways[0].h == 17);
+    for (const auto & way : ways) {
+        t.assert_true("not the whole, not under 8 cells", (way.w < 52 || way.h < 30) && way.w >= 8 && way.h >= 8);
+    }
+    t.assert_true("too small to cut", mtmd_gen_image_tile_ways(8, 8).empty());
     t.assert_equal("left of two",  0.5f, mtmd_gen_image_tile_share(13, 8, 3, 0, 6));
     t.assert_equal("right of two", 0.5f, mtmd_gen_image_tile_share(13, 8, 3, 5, 1));
 }

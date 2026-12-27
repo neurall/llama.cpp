@@ -9841,6 +9841,18 @@ static bool room_capable(ggml_backend_buffer_type_t buft, size_t free_b) {   // 
     if (rb) { (void) rb(buft, 0, &rm, &g, nullptr); }
     return g > 0;
 }
+// the tail area's size: what the kernels this run can call (fa_spec) take on the card, 0 when the backend cannot say. free: read again after the measure, which takes seconds
+// (the loader pinned on meanwhile, and every pin takes page tables on every card: cuda_room_tail asked for 19153 MiB that were no longer there). pins: the page tables still to come
+static size_t room_area_need(ggml_backend_dev_t dev, const char * fa_spec, size_t & free, size_t & pins) {
+    auto kb = (size_t (*)(int, const char *)) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_set_fork");
+    const size_t area = kb ? kb(llama_fork_dev_index(dev), fa_spec) : 0;
+    if (area == 0) { return 0; }
+    size_t total = 0;
+    ggml_backend_dev_memory(dev, &free, &total);
+    auto pend = (size_t (*)(void)) llama_fork_proc_dev(dev, "ggml_backend_fork_pins_pending_fork");
+    pins = poolx_pins_vram(pend ? pend() : 0, 0);
+    return area;
+}
 static size_t room_edge_down(const moe_cache::alias_pool & ap, size_t at) {   // the block edge at or below `at`, inside the tail area
     return poolx_room_edge_down(at, ap.vol_lo, ap.tail_real, ap.room_base, ap.room_step);
 }
@@ -15470,10 +15482,29 @@ static std::string open_pool_map(const std::vector<int32_t> & owner) {   // what
     std::string s;
     for (size_t b = 0, e = 0; b < owner.size(); b = e) {
         for (e = b; e < owner.size() && owner[e] == owner[b]; ++e) {}
-        const char * what = owner[b] == -1 ? "free" : owner[b] == -2 ? "graphs" : owner[b] == -3 ? "KV" : "weights";
+        const char * what = owner[b] == -1 ? "free" : owner[b] == -2 ? "graphs" : owner[b] == -3 ? "KV" : owner[b] == POOLX_ROOM ? "CUDA's room" : "weights";
         s += tr_fmt("%s%s %.0f", s.empty() ? "" : " | ", what, (e - b) * 2.0);
     }
     return s + " MiB";
+}
+// the tail area of a pool made before the load (one class of 2 MiB blocks): the last area_b bytes are CUDA's room from the start, as in the expert pools. false: the driver
+// could not back the pool below the area
+static bool open_room_start(moe_cache * mc, moe_cache::alias_pool & ap, size_t area_b, size_t room_max, size_t gran, size_t vsz) {
+    auto fn = (room_set_t) llama_fork_proc_dev(ap.dev, "ggml_backend_fork_set_room_fork");
+    if (!fn) { return false; }
+    ap.vol_lo   = ap.room_base = ap.tail_end = ap.tail_real - area_b;
+    ap.room_step = ap.B;
+    ap.room_vsz  = vsz;
+    ap.room_gran = gran;
+    ap.room_max  = std::min(area_b, room_max > vsz - ap.tail_real ? room_max - (vsz - ap.tail_real) : 0);
+    const size_t u = fn(ap.buf, (vsz - ap.tail_real) + ap.room_max);
+    const size_t lo = u == SIZE_MAX ? SIZE_MAX : poolx_room_start(vsz, u, ap.vol_lo, ap.tail_real, ap.room_base, ap.room_step);
+    if (lo == SIZE_MAX) { return false; }
+    ap.room_unmapped = u;
+    ap.room_lo = ap.room_lo_want = lo;
+    size_t nt = 0, ng = 0, ne = 0;
+    kv_blocks_apply(mc, ap, lo, ap.tail_real, true, false, nt, ng, ne, POOLX_ROOM);
+    return true;
 }
 // `bytes` of the card's pool as a buffer: a run of free blocks, marked with the tag (-2 lent, -3 a KV, -4 the bytes of the weights' size classes)
 static ggml_backend_buffer_t open_run_take(moe_cache * mc, const moe_cache::alias_pool & ap, size_t bytes, int32_t tag, const char * who) {
@@ -15598,10 +15629,26 @@ void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
         if (g_open && std::any_of(g_open->alias.begin(), g_open->alias.end(), [&](const auto & ap) { return ap.dev == dev; })) { continue; }   // a draft, a next model
         size_t free = 0, total = 0;
         ggml_backend_dev_memory(dev, &free, &total);
-        const size_t margin = vram_margin(dev, "", false, nullptr, nullptr);
+        ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+        // --moe pool-tail=1: CUDA's own memory has its room at the pool's tail and nothing stays free beside the pool.
+        // shortcut: only the picture and video path sets it; matrix split keeps the margin until its speed and answers are measured with the tail
+        const char * ot = moe_opt("pool-tail");
+        size_t pins = 0, room_max = 0, gran = 0, vsz = 0;
+        const size_t need = ot && atoi(ot) != 0 && room_capable(buft, free) ? room_area_need(dev, (kvx_fa_spec({}, {}, {}) + g_fa_media).c_str(), free, pins) : 0;
+        const size_t margin = need > 0 ? 0 : vram_margin(dev, "", false, nullptr, nullptr);
         const int32_t n = free > margin ? (int32_t) ((free - margin) / B) : 0;
+        const size_t area_b = poolx_tail_area_bytes(need + pins, B, (size_t) std::max(0, n));
         const char * no = !open_wait_of(dev) ? "its backend cannot say when the card has ended its work" : n < 16 ? "too little VRAM is free" : nullptr;
-        ggml_backend_buffer_t buf = no ? nullptr : ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), (size_t) n * B);
+        ggml_backend_buffer_t buf = nullptr;
+        if (!no && need > 0) {
+            typedef ggml_backend_buffer_t (*room_buf_t)(ggml_backend_buffer_type_t, size_t, size_t *, size_t *, size_t *);
+            auto rb = (room_buf_t) llama_fork_proc_dev(dev, "ggml_backend_fork_room_buffer_fork");
+            room_max = area_b + ((size_t) 4 << 20);
+            buf = rb ? rb(buft, (size_t) n * B, &room_max, &gran, &vsz) : nullptr;
+            if (!buf) { no = "the driver did not give the memory with CUDA's room in it"; }
+        } else if (!no) {
+            buf = ggml_backend_buft_alloc_buffer(buft, (size_t) n * B);
+        }
         if (buf) {
             ggml_backend_buffer_t probe = ggml_backend_buffer_part_fork(buf, 0, B);
             if (!probe) { no = "its backend's buffers cannot be handed out in parts"; ggml_backend_buffer_free(buf); buf = nullptr; } else { ggml_backend_buffer_free(probe); }
@@ -15613,18 +15660,25 @@ void llama_pool_open_fork(const std::vector<ggml_backend_dev_t> & cards) {
         }
         ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         if (!g_open) { g_open = new moe_cache(); }
-        std::lock_guard<llama_checked_mutex> lk(g_open->mtx);
-        g_open->bufs.push_back(buf);
         moe_cache::alias_pool ap;
         ap.buf = buf; ap.dev = dev;
         alias_class_add(g_open, ap, B, n);
+        if (need > 0 && !open_room_start(g_open, ap, area_b, room_max, gran, vsz)) {
+            LLAMA_LOG_ERROR("pool: %s: no pool before the load: CUDA's room at its tail failed\n", ggml_backend_dev_name(dev));
+            ggml_backend_buffer_free(buf);
+            continue;
+        }
+        std::lock_guard<llama_checked_mutex> lk(g_open->mtx);
+        g_open->bufs.push_back(buf);
         g_open->alias.push_back(std::move(ap));
-        LLAMA_LOG_WARN("pool: %s: made before the load: %d blocks of 2 MiB (%.0f of %.0f MiB free, %.0f MiB kept for the driver)\n", ggml_backend_dev_name(dev), n,
-                n * 2.0, free / 1048576.0, margin / 1048576.0);
+        LLAMA_LOG_WARN("pool: %s: made before the load: %d blocks of 2 MiB (%.0f of %.0f MiB free, %.0f MiB kept for the driver, CUDA's room at its tail %.0f MiB)\n", ggml_backend_dev_name(dev), n,
+                n * 2.0, free / 1048576.0, margin / 1048576.0, need > 0 ? area_b / 1048576.0 : 0.0);
     }
     if (g_open) { ggml_backend_pool_calls_fork(open_pool_take, open_pool_give, open_pool_left); }
 }
 
+// the card's pool was made before the load with CUDA's room at its tail: what is made now is a run of it and keeps nothing free beside it
+static bool open_pool_tail(ggml_backend_dev_t dev) { return g_open && room_ap(g_open, dev) != nullptr; }
 // bufs: the cards' memory outlives this start (llama_layer_pool_lay_fork): a card that is in it gets no other, one that is not is added with all of its room. nullptr: the
 // cache owns the memory
 static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, std::map<ggml_backend_dev_t, ggml_backend_buffer_t> * bufs = nullptr) {
@@ -15645,7 +15699,9 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
         int64_t stored = -1;
         bool from_cold = false;
         // shortcut: what CUDA takes later stays free beside the pool (vram_margin); the tail area of the expert pools (room_apply) hands it over block by block
-        const size_t margin = vram_margin(dev, section, true, &stored, &from_cold) + 4096;
+        // a pool made before the load has CUDA's room already (open_pool_tail)
+        const size_t margin = (open_pool_tail(dev) ? 0 : vram_margin(dev, section, true, &stored, &from_cold)) + 4096;
+        if (open_pool_tail(dev)) { free = open_pool_left(dev); }
         const size_t room = free > margin ? free - margin : 0;
         size_t kv_b = 0, cells = 0, kv_fit_b = 0;
         {
@@ -15673,6 +15729,8 @@ static bool dense_pool_start(moe_cache * mc, const llama_layer_list_fork & ll, s
         }
         ggml_backend_buffer_t kept = bufs && bufs->count(dev) ? bufs->at(dev) : nullptr;
         const int32_t n = (int32_t) (kept ? ggml_backend_buffer_get_size(kept) / B : bufs ? room / B : (want + (want < room ? B - 1 : 0)) / B);
+        struct who_t { ~who_t() { llama_pool_who_fork(POOL_RUN, "a graph"); } } who;
+        llama_pool_who_fork(POOL_KV, bufs ? "a network's layers and graphs" : "a model's KV and graphs");
         ggml_backend_buffer_t buf = kept ? kept : n >= 16 ? ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), (size_t) n * B + 4096) : nullptr;
         if (!buf) {
             LLAMA_LOG_WARN("dense-pool: %s: %.0f MiB free, %.0f MiB kept for CUDA: no pool on this card\n", ggml_backend_dev_name(dev), free / 1048576.0, margin / 1048576.0);
@@ -15799,15 +15857,26 @@ LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev) {
     if (g_cache && !g_layer_pool) { return 0; }
     const auto it = g_layer_bufs.find(dev);
     if (it != g_layer_bufs.end()) { return ggml_backend_buffer_get_size(it->second) & ~(((size_t) 2 << 20) - 1); }
+    llama_pool_open_fork({ dev });   // the first one on the card without a text model before it; nothing without --moe pool-first=1
     size_t free = 0, total = 0;
     ggml_backend_dev_memory(dev, &free, &total);
-    const size_t margin = vram_margin(dev, "", true, nullptr, nullptr) + 4096;
+    if (open_pool_tail(dev)) { free = open_pool_left(dev); }
+    const size_t margin = (open_pool_tail(dev) ? 0 : vram_margin(dev, "", true, nullptr, nullptr)) + 4096;
     return free > margin ? (free - margin) & ~(((size_t) 2 << 20) - 1) : 0;
 }
 // the place a graph of `graph` bytes that sched has just measured takes there, with its CUDA scratch (known once the pool stands)
 LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph);
 LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph) {
     return poolx_draft_need(0, graph, llama_moe_cache_graph_scratch_fork(sched, dev));
+}
+// what the weights leave free at the front of the pool: at least what the start asked for
+LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
+LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev) {
+    if (!g_cache || !g_layer_pool) { return 0; }
+    for (const auto & ap : g_cache->alias) {
+        if (ap.dev == dev) { return (size_t) ap.n * ap.B; }
+    }
+    return 0;
 }
 // every tensor points at its own place again, the memory stays
 LLAMA_API void llama_layer_pool_lift_fork(void);
@@ -15837,6 +15906,9 @@ LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_
     g_layer_pool = dense_pool_start(mc, ll, &g_layer_bufs);
     if (!g_layer_pool) { delete mc; return false; }
     if (!mc->rd_src.empty()) { ggml_backend_set_moe_read_fn_fork(moe_read_fn, mc); }
+    for (const auto & [dev, buf] : g_layer_bufs) {   // with CUDA's room at the tail the backend trims by itself; else the pool leaves CUDA vram_margin: each new graph of a stage was recorded until it was used up (350 MiB in one decode)
+        if (auto fn = (void (*)(ggml_backend_buffer_t)) llama_fork_proc_dev(dev, "ggml_backend_fork_graphs_trim_on_fork")) { fn(buf); }
+    }
     return true;
 }
 
@@ -16136,17 +16208,7 @@ void llama_moe_cache_init_fork(const llama_model & model, int32_t n_slots, int32
                     const char * lst = moe_opt("kv-fallback");
                     return kvx_fa_spec(dims, types, kvx_drop_unbuilt(kvx_allowed(lst ? lst : KVX_DEFAULT), llama_fork_fa_quants())) + g_fa_media;   // no kernel load for a pair the build lacks
                 }();
-                typedef size_t (*kbytes_t)(int, const char *);
-                auto kb = (kbytes_t) llama_fork_proc_dev(dev, "ggml_backend_fork_kernels_bytes_set_fork");
-                area = kb ? kb(llama_fork_dev_index(dev), fa_spec.c_str()) : 0;
-                if (area > 0) {
-                    // free VRAM as of now: the loader pinned on while the probe ran, and every pin takes page tables on every card (cuda_room_tail read it 12.7 s
-                    // early and asked for 19153 MiB that were no longer there: "cache disabled"). The pins still to come stay free beside the pool, computed
-                    ggml_backend_dev_memory(dev, &free, &total);
-                    typedef size_t (*pending_t)(void);
-                    auto pend = (pending_t) llama_fork_proc_dev(dev, "ggml_backend_fork_pins_pending_fork");
-                    pins = poolx_pins_vram(pend ? pend() : 0, 0);
-                }
+                area = room_area_need(dev, fa_spec.c_str(), free, pins);
             }
             free -= std::min(free, mc->rp_vram_reserve);   // the RAM pool's pin after the fill (rp_prepin): as if done, so the VRAM watch does not count it outside the pool either
             // what CUDA takes after the pool (vram_margin: set by the user, else measured by an earlier session, else 384 MiB)

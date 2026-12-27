@@ -71,6 +71,9 @@ std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, 
 
 // where the tiles of a row of n cells begin: each has `tile` cells, neighbours share at least `overlap`, the last one ends at n
 std::vector<int> mtmd_gen_image_tiles(int n, int tile, int overlap);
+struct mtmd_gen_image_tile { int w, h; };
+// the tile sizes for w x h cells with an overlap of a quarter tile, the least work first: all tiles together compute the fewest cells
+std::vector<mtmd_gen_image_tile> mtmd_gen_image_tile_ways(int w, int h);
 // share of cell i of a tile that begins at `start`: falls to a side where a neighbour takes over. The shares of a cell do not add up to 1, the sum divides them
 float mtmd_gen_image_tile_share(int n, int tile, int overlap, int start, int i);
 
@@ -272,6 +275,7 @@ private:
     ggml_backend_buffer_ptr buf_ram;
 
     int n_chunks = 1; // of the graphs of the network
+    std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
 
     // kept by the stage
     std::vector<const mtmd_gen_image_layout *> layouts;
@@ -293,7 +297,7 @@ private:
     ggml_cgraph * build_network_video(int n_tokens, int n_given);
     ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
 
-    // runs a clip through the VAE: in one piece, else in the largest tiles that have room, else on the CPU
+    // runs a clip through the VAE: in one piece, else in the tiles with the least work that have room, else on the CPU
     bool run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out);
     // runs its groups one after the other, `inp` and `out` hold all frames; the history stays on the card
     // no_room: the card has none for this size
