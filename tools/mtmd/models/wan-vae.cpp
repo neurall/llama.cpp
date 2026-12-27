@@ -252,23 +252,35 @@ ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_fram
 
     x = conv_time(conv(x, "vae.post_quant_conv", 1, 0), "vae.decoder.conv_in", first);
     x = middle(x, "vae.decoder.mid_block", first);
-    for (int i = 0; i <= n_up; i++) {
+    auto level = [&](ggml_tensor * x, int i) {
         const std::string name = "vae.decoder.up_blocks." + std::to_string(i);
         ggml_tensor * y = x;
         for (int j = 0; j < 3; j++) {
             y = resnet(y, name + ".resnets." + std::to_string(j), first);
         }
-        if (i < n_up) {
-            // the last level that doubles the picture keeps the frames, the others split each one in two
-            const int factor_t = i == n_up - 1 ? 1 : 2;
-            if (factor_t > 1 && !first) {
-                y = conv_time(y, name + ".upsampler.time_conv", false, 0); // twice the channels: the two frames
-                y = ggml_reshape_4d(ctx0, y, y->ne[0], y->ne[1], y->ne[2] / 2, y->ne[3] * 2);
-            }
-            y = conv(ggml_upscale(ctx0, y, 2, GGML_SCALE_MODE_NEAREST), name + ".upsampler.resample.1");
-            y = ggml_add(ctx0, y, dup_up(x, y->ne[2], factor_t, first));
+        if (i == n_up) {
+            return y;
         }
-        x = y;
+        // the last level that doubles the picture keeps the frames, the others split each one in two
+        const int factor_t = i == n_up - 1 ? 1 : 2;
+        if (factor_t > 1 && !first) {
+            y = conv_time(y, name + ".upsampler.time_conv", false, 0); // twice the channels: the two frames
+            y = ggml_reshape_4d(ctx0, y, y->ne[0], y->ne[1], y->ne[2] / 2, y->ne[3] * 2);
+        }
+        y = conv(ggml_upscale(ctx0, y, 2, GGML_SCALE_MODE_NEAREST), name + ".upsampler.resample.1");
+        return ggml_add(ctx0, y, dup_up(x, y->ne[2], factor_t, first));
+    };
+    for (int i = 0; i < n_up - 1; i++) {
+        x = level(x, i);
     }
-    return finish(conv_time(ggml_silu(ctx0, norm(x, "vae.decoder.norm_out")), "vae.decoder.conv_out", first));
+    // all frames exist now. The large levels run them one after the other, which takes a quarter of the memory:
+    // each frame is in the graph as a whole before the next one, which reads the history that it leaves
+    ggml_tensor * out = nullptr;
+    for (int64_t t = 0; t < x->ne[3]; t++) {
+        ggml_tensor * y = level(level(frames_of(ctx0, x, t, 1), n_up - 1), n_up);
+        y = conv_time(ggml_silu(ctx0, norm(y, "vae.decoder.norm_out")), "vae.decoder.conv_out", first);
+        ggml_build_forward_expand(gf, y);
+        out = out ? ggml_concat(ctx0, out, y, 3) : y;
+    }
+    return finish(out);
 }
