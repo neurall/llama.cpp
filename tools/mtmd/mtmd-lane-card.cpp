@@ -90,11 +90,12 @@ mtmd_lane_cards::~mtmd_lane_cards() {
     }
 }
 
-void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & all, const std::string & prefix) {
+void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & all, const std::vector<std::string> & prefixes) {
     weights.assign(n_cards(), all);
     order.clear();
     for (const auto & [name, t] : all) {
-        if (name.rfind(prefix, 0) == 0 && std::find(order.begin(), order.end(), t) == order.end()) { // one tensor may serve many names (one_layer_of)
+        const bool own = std::any_of(prefixes.begin(), prefixes.end(), [&](const std::string & p) { return name.rfind(p, 0) == 0; });
+        if (own && std::find(order.begin(), order.end(), t) == order.end()) { // one tensor may serve many names (one_layer_of)
             order.push_back(t);
         }
     }
@@ -136,6 +137,18 @@ bool mtmd_lane_cards::measure(const build_t & build) {
 
 double mtmd_lane_cards::sent(size_t card) const {
     return std::max(0.0, bytes - (double) (room[card] - need[card]));
+}
+
+bool mtmd_lane_cards::stands() const {
+    bool res = is_laid;
+    for (size_t j = 0; res && j < n_cards(); j++) {
+        res = need[j] <= llama_layer_pool_front_fork(dev(j)) && std::none_of(order.begin(), order.end(), [&](const ggml_tensor * t) { return ggml_backend_buffer_is_host(weights[j].at(t->name)->buffer); });
+    }
+    return res;
+}
+
+size_t mtmd_lane_cards::front() const {
+    return llama_layer_pool_front_fork(dev(0));
 }
 
 bool mtmd_lane_cards::lay(const build_t & build) {

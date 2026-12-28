@@ -29,7 +29,8 @@ struct mtmd_lane_cards {
     size_t n_cards() const { return backends.size() - 1; }
 
     // the network's weights in RAM, whole: each other card reads them through tensors of its own
-    void set_weights(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix);
+    // prefixes: of the names of those that take a place on the cards
+    void set_weights(const std::map<std::string, ggml_tensor *> & weights, const std::vector<std::string> & prefixes);
     const std::map<std::string, ggml_tensor *> & weights_of(size_t card) const { return weights[card]; }
     // for the graphs: the operation t runs on this card
     void place(size_t card, ggml_tensor * t) const { ggml_backend_sched_set_tensor_backend(sched.get(), t, backends[card]); }
@@ -41,6 +42,11 @@ struct mtmd_lane_cards {
     double whole() const { return bytes; }
     // the weights take their places. false: no room
     bool lay(const build_t & build);
+
+    // all weights lie on their cards, and the graph measured last has room in front of them
+    bool stands() const;
+    // what they leave free at the front of the first card's pool
+    size_t front() const;
 
     // the graph in the pools of the cards; nullptr: no room. It stays there until done() or a graph of another name; one of the same name (not empty) is not built again: a new graph for
     // each step was recorded anew by CUDA each time, until the card had no memory left for the decoder (2026-12-27)

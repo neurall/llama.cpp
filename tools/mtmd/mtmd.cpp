@@ -3272,15 +3272,19 @@ int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx) {
     return ctx->gen_image ? ctx->gen_image->model.n_mmproj_embd() : 0;
 }
 
+// the start of a program knows no prompt: a short one, of which the times and places depend little
+static constexpr int gen_image_start_text = 64;
+
+static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
+    const int multiple = runner.size_multiple();
+    return params->width > 0 && params->height > 0 && params->width % multiple == 0 && params->height % multiple == 0 && params->n_frames > 0; // else the request says what is wrong
+}
+
 void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
-    if (!ctx->gen_image) {
+    if (!ctx->gen_image || !gen_image_size_ok(*ctx->gen_image, params)) {
         return;
     }
     auto & runner = *ctx->gen_image;
-    const int multiple = runner.size_multiple();
-    if (params->width <= 0 || params->height <= 0 || params->width % multiple != 0 || params->height % multiple != 0 || params->n_frames < 1) {
-        return; // the request says what is wrong
-    }
     const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     const gen_image_end end { runner };
@@ -3288,12 +3292,50 @@ void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * pa
         runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch), 0);
         return;
     }
-    const int n_text = 64; // a short prompt; the times are scaled to the real one
-    const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text, 0), { { lh, lw } });
+    const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(gen_image_start_text, 0), { { lh, lw } });
     const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
-    runner.time_cards(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, n_text));
+    runner.time_cards(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, gen_image_start_text));
 } catch (const std::exception & e) {
     LOG_WRN("%s: the cards are timed by the first request: %s\n", __func__, e.what());
+}
+
+bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
+    if (!ctx->gen_image || !gen_image_size_ok(*ctx->gen_image, params)) {
+        return false;
+    }
+    auto & runner = *ctx->gen_image;
+    const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    runner.n_steps = gen_image_make_plan(ctx, params, lw * lh * lt, false).n_steps;
+    const std::vector<float> text((size_t) gen_image_start_text * runner.model.hparams.projection_dim, 0.0f);
+    return runner.settle([&]() {
+        if (runner.is_video()) {
+            std::vector<int32_t> pos[3];
+            mtmd_gen_image_video_positions(lt, lh / runner.n_patch, lw / runner.n_patch, pos);
+            const std::vector<float> x(pos[0].size() * runner.n_channels * runner.n_patch * runner.n_patch, 0.0f);
+            std::vector<float> v;
+            runner.begin_steps_video((int) pos[0].size(), 0);
+            if (!runner.velocity_video(x, 0, pos, text.data(), gen_image_start_text, 0.5f, v)) {
+                return false;
+            }
+        } else {
+            const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(gen_image_start_text, 0), { { lh, lw } });
+            const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
+            std::vector<std::vector<float>> v;
+            runner.begin_steps(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, gen_image_start_text));
+            if (!runner.velocity(std::vector<float>((size_t) lw * lh * runner.n_channels, 0.0f), std::vector<const float *>(n_passes, text.data()), 0.5f, v)) {
+                return false;
+            }
+        }
+        // the first frame of a clip and the groups behind it are two graphs, all later groups are alike
+        const int n_frames = std::min(params->n_frames, 9);
+        std::vector<uint8_t> rgba((size_t) params->width * params->height * 4 * n_frames);
+        return runner.decode(std::vector<float>((size_t) lw * lh * runner.n_channels * (1 + (n_frames - 1) / 4), 0.0f), params->width, params->height, n_frames, rgba.data());
+    });
+} catch (const std::exception & e) {
+    LOG_WRN("%s: each request brings the weights: %s\n", __func__, e.what());
+    ctx->gen_image->drop();
+    return false;
 }
 
 int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params, const mtmd_gen_image_input * input, unsigned char * rgba) try {

@@ -104,6 +104,12 @@ size_t mtmd_stage_card::sent(const mtmd_model & model, const std::vector<std::ve
     return l.whole || weights <= left ? 0 : weights - left;
 }
 
+bool mtmd_stage_card::stands(const mtmd_model & model, const std::vector<std::string> & prefixes, const std::vector<std::function<ggml_cgraph * ()>> & builds) {
+    const auto own = weights_of(model, prefixes);
+    return is_laid && std::none_of(own.begin(), own.end(), [](const ggml_tensor * t) { return ggml_backend_buffer_is_host(t->buffer); }) &&
+        (builds.empty() || (parts.count("kept") ? bytes("kept") : 0) + measure(builds) <= front);
+}
+
 bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i,
         const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole) {
     const auto own = weights_of(model, prefixes[i]);

@@ -285,8 +285,14 @@ struct mtmd_gen_image_runner {
     void time_cards(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
     void time_cards_video(int n_tokens, int n_given);
 
-    // nothing more is to come: gives the memory of all stages back, to be called after an error too
+    // nothing more is to come: gives the memory of all stages back, to be called after an error too. After settle() the weights keep their places
     void end();
+    void drop() { stays = false; end(); } // the weights leave the cards too
+    ~mtmd_gen_image_runner() { drop(); }
+
+    // once, before the first request, `warm` runs one step and the decoder: the weights of all stages take their places on the cards beside what is there (the text
+    // encoder) and keep them, no request moves one. false: they have no room together, each request brings them stage by stage
+    bool settle(const std::function<bool()> & warm);
 
     // latent: the input pictures, then the noisy picture; time in [0, 1]; texts: rows for each layout of begin_steps(); out: a velocity for each
     bool velocity(const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out);
@@ -340,6 +346,17 @@ private:
     bool enter_split();
     // the decoder of a clip on all cards: they take turns with the frames of its large levels
     bool enter_frames();
+    bool stays   = false; // the weights keep their places between two requests
+    bool settled = false; // they have them, and where the network runs is decided
+    std::unique_ptr<mtmd_split_cards> home_cards; // of `home`
+    std::unique_ptr<mtmd_lane_cards>  home;       // `lanes` with the weights of all stages, while no graph runs on them
+    bool from_home = false;                       // `lanes` goes back there
+    std::vector<std::pair<int, int>> home_tokens; // the borders of the rows were calculated for them
+    std::vector<int> home_borders;
+    int home_chunks = 1;
+    bool enter_home_rows();
+    void drop_home(); // the weights are in RAM again
+    static std::vector<std::string> all_prefixes();
     std::vector<double> card_seconds; // of a step of the network on each card, empty: not timed
     // a step sends less when each matrix serves all its passes, although their graph takes more room (--moe media-passes=0: never)
     bool together_sends_less();

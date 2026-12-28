@@ -38,6 +38,10 @@ struct mtmd_stage_card : mtmd_stage_memory {
     bool lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole);
     // bytes of the stage's weights that such a layout leaves in RAM: each graph reads them from there. SIZE_MAX: no room for it in this size
     size_t sent(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds);
+    // all weights of these names lie on the card, and the stage has room in front of them: lay() has nothing to do
+    bool stands(const mtmd_model & model, const std::vector<std::string> & prefixes, const std::vector<std::function<ggml_cgraph * ()>> & builds);
+    // the same card laid out by mtmd_lane_cards, which leaves `bytes` free at the front of its pool; 0: no longer. Its owner closes it
+    void share(size_t bytes) { is_laid = bytes > 0; has_pool = false; front = bytes; }
     // the weights are at their own places again; the memory of the pool stays
     void lift();
     // the same, and the memory of the pool goes back to the card

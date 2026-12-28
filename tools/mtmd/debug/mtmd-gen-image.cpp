@@ -267,6 +267,7 @@ int main(int argc, char ** argv) {
     // without a chat model the text encoder is loaded in the same way, as much of it on the card as fits, and leaves when it has read the prompt
     common_init_result_ptr chat;
     common_params cp;
+    bool settled = false; // everything keeps its place on the cards over the requests
     llama_model_ptr vocab; // of the text encoder, the mmproj reads it
     mtmd::context_ptr ctx;
     auto load_mmproj = [&](const llama_model * text_model) {
@@ -376,9 +377,16 @@ int main(int argc, char ** argv) {
             // shortcut: the encoder's graph is taken for smaller than its weights; with less room the fit measures it (0.5 s)
             cp.fit_params = false;
         }
+        if (vocab && !o.use_cpu && !llama_moe_get_opt("dense-pool") && room > llama_model_size(vocab.get()) + std::filesystem::file_size(args[1])) {
+            llama_moe_set_opt("dense-pool", "0"); // its context takes a fixed part of the card's pool and leaves the rest to the picture model: both stay
+        }
         chat = common_init_from_params(cp);
         if (!chat || !chat->context()) {
             return 1;
+        }
+        if (vocab && !o.use_cpu) {
+            const mtmd_gen_image_params gp = make_params();
+            settled = mtmd_gen_image_settle(ctx.get(), &gp);
         }
     }
     const bool shared = chat && (o.pool.empty() || o.pool == args[2]); // one model for both
@@ -456,7 +464,7 @@ int main(int argc, char ** argv) {
         }
         void (*leave)(void *) = [](void * data) { ((common_init_result_ptr *) data)->reset(); };
         const mtmd_helper_gen_image_input inp = {
-            args[3].c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() ? leave : nullptr, &chat,
+            args[3].c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() && !settled ? leave : nullptr, &chat,
         };
         std::string times;
         const size_t n_result = (size_t) gp.width * gp.height * 4 * gp.n_frames;
