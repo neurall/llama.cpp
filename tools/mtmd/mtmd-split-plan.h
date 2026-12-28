@@ -23,10 +23,10 @@ static inline double mtmd_plan_end(double compute, double send, bool ahead, doub
     return ahead ? compute * (1.0 - part) + std::max(compute * part, send) : compute + send;
 }
 
-// whether it pays to time the other cards before a picture whose steps all fit on the first one: at best n equal cards leave 1/n of its time, and that has to be more
-// than timing them as long as the first one took and bringing the weights to them
-static inline bool mtmd_plan_worth_timing(int n_steps, double step, int n_cards, double timing, double loading) {
-    return n_steps * step * (1.0 - 1.0 / n_cards) > (n_cards - 1) * timing + loading;
+// whether it pays to time the other cards: at best n equal cards leave 1/n of a step's time and nothing to send, and that has to be more than timing them as long as
+// the first one took and bringing the weights to them. sending: seconds a step of the first card alone takes longer because it has no room for all
+static inline bool mtmd_plan_worth_timing(int n_steps, double step, double sending, int n_cards, double timing, double loading) {
+    return n_steps * (step * (1.0 - 1.0 / n_cards) + sending) > (n_cards - 1) * timing + loading;
 }
 
 // seconds of one pass on one card: what has no room is sent in each pass

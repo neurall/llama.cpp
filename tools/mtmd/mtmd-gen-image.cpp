@@ -708,8 +708,10 @@ std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & 
         ggml_backend_dev_t dev = ggml_backend_get_device(b);
         const double timing = (ggml_time_us() - t0) / 1e6, link = llama_link_gbs_fork(dev) * 1e9;
         const char * o = llama_moe_get_opt("media-split");
-        if (res.size() == 1 && !o && link > 0.0 && bytes <= (double) llama_layer_pool_room_fork(dev) &&
-            !mtmd_plan_worth_timing(n_steps, res[0], (int) s.n_cards(), timing, bytes / link)) {
+        const double here = std::min(bytes, (double) llama_layer_pool_room_fork(dev));
+        const double one  = mtmd_plan_one({ res[0], link / stage.graphs.size(), here }, bytes, mtmd_split_cards::ahead()); // what has no room is sent for each graph
+        if (res.size() == 1 && !o && link > 0.0 &&
+            !mtmd_plan_worth_timing(n_steps, res[0], one - res[0], (int) s.n_cards(), timing, here / link)) {
             LOG_INF("%s: DECISION media_split: one card; its %d steps of %.0f ms are over before the other cards are timed and loaded\n", __func__, n_steps, 1e3 * res[0]);
             return {};
         }
