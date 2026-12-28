@@ -6276,6 +6276,10 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             }
 
             std::vector<bool> nodes_fused(cgraph->n_nodes, false);
+            // fork, --moe fuse-off=GLU+MUL: the fusions that start at these ops stay apart, to name the one a bug needs or to time it (GGML_CUDA_DISABLE_FUSION parts all of them
+            // and changes the allocation too). Read for each graph: the first one is computed before the options are read
+            const char * fuse_off_env = getenv("GGML_CUDA_FUSE_OFF");
+            const std::string fuse_off = fuse_off_env ? "+" + std::string(fuse_off_env) + "+" : std::string();
 #ifdef USE_CUDA_GRAPH
             if (rec_on && use_cuda_graph && cuda_graph_update_required && stream_ctx.concurrent_events.empty() && cgraph->n_nodes >= 32) {
                 // a decode graph: a prompt pass's kernels fill the card one at a time, nothing to gain beside them. A node that writes into another tensor
@@ -6413,7 +6417,8 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 bool fused_was[16];
                 for (int k = 0; k < 16; ++k) { fused_was[k] = i + k < cgraph->n_nodes && nodes_fused[i + k]; }
                 sp_before(i);
-                int nodes_to_skip = ggml_cuda_fusion_disabled() ? 0 : ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i, nodes_fused);
+                const bool fuse_no = ggml_cuda_fusion_disabled() || (!fuse_off.empty() && fuse_off.find("+" + std::string(ggml_op_name(node->op)) + "+") != std::string::npos);
+                int nodes_to_skip = fuse_no ? 0 : ggml_cuda_try_fuse_fork(cuda_ctx, cgraph, i, nodes_fused);
 
                 if (nodes_fused[i]) {
                     // the node was handled by a fusion together with a future consumer
