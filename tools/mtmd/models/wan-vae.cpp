@@ -329,30 +329,70 @@ ggml_tensor * mtmd_graph_wan_vae::dup_up(ggml_tensor * x, int64_t n_out, int fac
 
 ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_frames, bool first) {
     const int p = n_patch(), n_down = n_levels("vae.encoder.down_blocks") - 1;
+    // The lanes divide the longer side as in build_decode: each card also computes the cells beyond its border that its later convolutions read.
+    // The attention behind the levels reads all cells: the first card joins the parts and computes the rest, which has the size of the latent
+    static constexpr int n_conv = 4; // of a level
     const bool shortcuts = has_shortcuts();
-    ggml_tensor * x = conv_time(input(GGML_TYPE_F32, "inp_pixels", width / p, height / p, n_colors() * p * p, n_frames), "vae.encoder.conv_in", first);
-    for (int i = 0; i <= n_down; i++) {
-        const std::string name = "vae.encoder.down_blocks." + std::to_string(i);
-        ggml_tensor * h = resnet(resnet(x, name + ".resnets.0", first), name + ".resnets.1", first);
-        if (i < n_down) {
-            // the first level keeps the frames, the others join two
-            const int factor_t = i == 0 ? 1 : 2;
-            h = conv(ggml_pad(ctx0, h, 1, 1, 0, 0), name + ".downsampler.resample.1", 2, 0);
-            if (factor_t > 1 && (history || !first)) {
-                h = conv_time(h, name + ".downsampler.time_conv", first, 0, factor_t);
-            }
-            x = shortcuts ? avg_down(x, h->ne[2], factor_t) : x;
-        }
-        x = shortcuts ? ggml_add(ctx0, h, x) : h;
-    }
-    x = middle(x, "vae.encoder.mid_block", first);
-    x = conv_time(ggml_silu(ctx0, norm(x, "vae.encoder.norm_out")), "vae.encoder.conv_out", first);
-    x = conv(x, "vae.quant_conv", 1, 0);
+    const int side = width < height ? 1 : 0;
+    lane_rows = (side == 0 ? width : height) / n_downscale();
 
-    // the first half of the channels is the mean of the latent, the second half its variance
-    const int64_t n = x->ne[0] * x->ne[1];
-    x = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_view_3d(ctx0, x, n, n_channels(), x->ne[3], x->nb[2], x->nb[3], 0)));
-    return finish(ggml_div(ctx0, ggml_sub(ctx0, x, weight("vae.latent_mean")), weight("vae.latent_std")));
+    ggml_tensor * pixels = input(GGML_TYPE_F32, "inp_pixels", width / p, height / p, n_colors() * p * p, n_frames);
+    std::vector<ggml_tensor *> parts;
+    for (size_t j = 0; j < lanes_of(lane_rows).size(); j++) {
+        on_lane(j, [&](int from, int to) {
+            struct range { int begin, end; };
+            auto wider = [&](range r, int more, int i) { return range{ std::max(0, r.begin - more), std::min(lane_rows << (n_down - i), r.end + more) }; };
+            std::vector<range> in(n_down + 1), out(n_down + 1); // cells of each level that go in, and that the next one reads
+            out[n_down] = { from, to };
+            for (int i = n_down; i >= 0; i--) {
+                in[i] = wider(out[i], n_conv, i);
+                if (i > 0) { // cell c of the smaller level reads 2c, 2c + 1 and 2c + 2
+                    out[i - 1] = { 2 * in[i].begin, std::min(2 * in[i].end + 1, lane_rows << (n_down - i + 1)) };
+                }
+            }
+            auto narrow = [&](ggml_tensor * x, range has, range r) { return cells_of(ctx0, x, side, r.begin - has.begin, r.end - r.begin); };
+
+            const range first_in = wider(in[0], 1, 0);
+            ggml_tensor * x = conv_time(narrow(pixels, { 0, lane_rows << n_down }, first_in), "vae.encoder.conv_in", first);
+            x = narrow(x, first_in, in[0]);
+            for (int i = 0; i <= n_down; i++) {
+                const std::string name = "vae.encoder.down_blocks." + std::to_string(i);
+                ggml_tensor * h = resnet(resnet(x, name + ".resnets.0", first), name + ".resnets.1", first);
+                if (i < n_down) {
+                    // the first level keeps the frames, the others join two
+                    const int factor_t = i == 0 ? 1 : 2;
+                    const range next = { 2 * in[i + 1].begin, 2 * in[i + 1].end };
+                    const int at_end = next.end + 1 - out[i].end; // 1: the picture ends here, else the cell behind the part is there
+                    h = ggml_pad(ctx0, narrow(h, in[i], out[i]), side == 0 ? at_end : 1, side == 1 ? at_end : 1, 0, 0);
+                    h = conv(h, name + ".downsampler.resample.1", 2, 0);
+                    if (factor_t > 1 && (history || !first)) {
+                        h = conv_time(h, name + ".downsampler.time_conv", first, 0, factor_t);
+                    }
+                    x = shortcuts ? avg_down(narrow(x, in[i], next), h->ne[2], factor_t) : x;
+                }
+                x = shortcuts ? ggml_add(ctx0, h, x) : h;
+            }
+            x = narrow(x, in[n_down], out[n_down]);
+            ggml_build_forward_expand(gf, x);
+            parts.push_back(x);
+        });
+    }
+    ggml_tensor * res = nullptr;
+    on_lane(0, [&](int, int) {
+        ggml_tensor * x = parts[0];
+        for (size_t j = 1; j < parts.size(); j++) {
+            x = ggml_concat(ctx0, x, parts[j], side);
+        }
+        x = middle(x, "vae.encoder.mid_block", first);
+        x = conv_time(ggml_silu(ctx0, norm(x, "vae.encoder.norm_out")), "vae.encoder.conv_out", first);
+        x = conv(x, "vae.quant_conv", 1, 0);
+
+        // the first half of the channels is the mean of the latent, the second half its variance
+        const int64_t n = x->ne[0] * x->ne[1];
+        x = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_view_3d(ctx0, x, n, n_channels(), x->ne[3], x->nb[2], x->nb[3], 0)));
+        res = ggml_div(ctx0, ggml_sub(ctx0, x, weight("vae.latent_mean")), weight("vae.latent_std"));
+    });
+    return finish(res);
 }
 
 ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_frames, bool first) {

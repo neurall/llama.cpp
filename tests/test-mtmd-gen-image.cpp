@@ -546,28 +546,34 @@ static void test_vae_groups(testing & t, bool older) {
     t.assert_true("encoded in groups = encoded whole", std::isfinite(largest) && largest > 0.0f && max_diff(enc_whole, enc_groups, enc_whole.size()) <= tolerance * largest);
 }
 
-// each GPU decodes its part of every frame along the longer side: the values of the whole frame, for any number of GPUs
+// each GPU decodes or encodes its part of every frame along the longer side: the values of the whole frame, for any number of GPUs
 static void test_vae_parts(testing & t, bool older) {
     static constexpr int n_cells = 40, n_latent_frames = 3;
     small_vae vae(older);
     const int cell = older ? 8 : 16;
     const std::vector<float> all = mtmd_gen_image_philox(1, (size_t) 2 * n_cells * small_vae::n_latent * n_latent_frames);
-    for (bool wide : { true, false }) {
+    const std::vector<float> all_pixels = mtmd_gen_image_philox(2, (size_t) 2 * n_cells * cell * cell * 3 * 9);
+    for (bool encode : { false, true }) for (bool wide : { true, false }) {
         const int w = cell * (wide ? n_cells : 2), h = cell * (wide ? 2 : n_cells);
-        for (const std::vector<int> & groups : { std::vector<int>{ 1 }, { 1, 1, 1 }, { 1, 2 } }) {
+        for (const std::vector<int> & latents : { std::vector<int>{ 1 }, { 1, 1, 1 }, { 1, 2 } }) {
+            std::vector<int> groups = latents;
+            for (size_t i = 1; encode && i < groups.size(); i++) {
+                groups[i] *= 4; // frames of a latent one
+            }
             const float tolerance = groups.size() == 1 ? 1e-5f : 1e-3f; // what a group reads from the one before it is kept in half precision
-            const std::vector<float> latent(all.begin(), groups.size() == 1 ? all.begin() + all.size() / n_latent_frames : all.end());
-            const auto whole = vae.run(false, w, h, groups, latent);
+            const std::vector<float> & from = encode ? all_pixels : all;
+            const std::vector<float> inp(from.begin(), groups.size() == 1 ? from.begin() + from.size() / (encode ? 9 : n_latent_frames) : from.end());
+            const auto whole = vae.run(encode, w, h, groups, inp);
             float largest = 0.0f;
             for (float v : whole) {
                 largest = std::max(largest, std::fabs(v));
             }
             for (const std::vector<int> & to : { std::vector<int>{ 20, 40 }, { 9, 40 }, { 13, 26, 40 }, { 1, 38, 40 }, { 8, 16, 24, 32, 40 } }) {
                 for (bool in_ram : { false, true }) {
-                    const auto parts = vae.run(false, w, h, groups, latent, in_ram, to);
+                    const auto parts = vae.run(encode, w, h, groups, inp, in_ram, to);
                     const float d = parts.size() == whole.size() ? max_diff(whole, parts, whole.size()) / largest : INFINITY;
                     std::ostringstream what;
-                    what << (wide ? "wide, " : "tall, ") << groups.size() << " groups, " << to.size() << " GPUs, the first one to cell " << to[0] << (in_ram ? ", history in RAM" : "") << ": differs by " << d;
+                    what << (encode ? "encoder, " : "decoder, ") << (wide ? "wide, " : "tall, ") << groups.size() << " groups, " << to.size() << " GPUs, the first one to cell " << to[0] << (in_ram ? ", history in RAM" : "") << ": differs by " << d;
                     t.assert_true(what.str(), d <= tolerance);
                 }
             }

@@ -3424,6 +3424,10 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
         // the first frame of a clip and the groups behind it are two graphs, all later groups are alike
         const int n_frames = std::min(params->n_frames, 9);
         std::vector<uint8_t> rgba((size_t) params->width * params->height * 4 * n_frames);
+        std::vector<float> latent;
+        if (runner.n_seen > 0 && !runner.encode(rgba.data(), params->width, params->height, n_frames, latent)) { // each request has a start picture
+            return false;
+        }
         return runner.decode(std::vector<float>((size_t) lw * lh * runner.n_channels * (1 + (n_frames - 1) / 4), 0.0f), params->width, params->height, n_frames, rgba.data());
     });
 } catch (const std::exception & e) {

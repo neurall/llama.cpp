@@ -370,14 +370,15 @@ private:
     bool enter_plan(int n_before = 0); // false: the first GPU runs the stage alone
     std::vector<gpu_now> gpus_now() const;
     gpu_job network_job(const std::vector<gpu_now> & now);
-    gpu_job decoder_job(const std::vector<gpu_now> & now);
+    bool    by_cells() const { return stage.part == ENCODER || stage.part == DECODER; } // several GPUs share the cells of the frames, not the rows of a pass
+    gpu_job cells_job(const std::vector<gpu_now> & now);
     // what a stage asks of the GPUs
     std::vector<double> time_network(const std::vector<size_t> & gpus); // seconds of a step on each with all weights there, from a network of one and of two layers; 0: it cannot run them
     gpu_share network_on_one(double seconds, double bytes, const gpu_now & gpu);
     std::vector<gpu_share> network_on_rows(const std::vector<double> & seconds, const std::vector<int> & to);
     std::vector<gpu_share> network_on_matrices(const std::vector<double> & seconds, const std::vector<int> & to);
-    std::vector<gpu_share> decoder_on_cells(const std::vector<double> & seconds, const std::vector<int> & to, double beyond);
-    double                 decoder_beyond(); // cells that a GPU computes at a border to another one, beside its own
+    std::vector<gpu_share> stage_on_cells(const std::vector<double> & seconds, const std::vector<int> & to, double beyond);
+    double                 cells_beyond(); // cells that a GPU computes at a border to another one, beside its own
     // Sets n_chunks: the fewest pieces of `rows` rows that have room on every GPU beside the places of the weights that go ahead, else without those (ppx_passes, as the passes of a
     // text's prompt). least: fewer were refused. measure(places): bytes of the graph on each GPU. false: none has room
     bool fit_pieces(int rows, int least, const std::vector<double> & room, const std::function<std::vector<double>(bool places)> & measure);

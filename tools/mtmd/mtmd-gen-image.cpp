@@ -658,7 +658,7 @@ void mtmd_gen_image_runner::compare_claim() {
 bool mtmd_gen_image_runner::enter_smaller() {
     claim = 0.0; // it was for another way
     if (split || lanes) {
-        LOG_WRN("%s: SLOW: the cards have no room for %s, one card goes on alone\n", __func__, stage.part == DECODER ? "their parts of the frames" : lanes ? "their token rows" : "the parts of the matrices");
+        LOG_WRN("%s: SLOW: the cards have no room for %s, one card goes on alone\n", __func__, by_cells() ? "their parts of the frames" : lanes ? "their token rows" : "the parts of the matrices");
     }
     if (lanes) {
         stage.i_choice = 0; // one card, all its ways
@@ -1045,7 +1045,7 @@ template <typename T> void mtmd_gen_image_runner::set_lanes(T & g) const {
 
 // those that hold the weights since the start, else new ones
 void mtmd_gen_image_runner::open_lanes() {
-    const bool decoder = stage.part == DECODER;
+    const bool cells = by_cells();
     split.reset();
     if (!lanes && home) {
         lanes     = std::move(home);
@@ -1054,8 +1054,8 @@ void mtmd_gen_image_runner::open_lanes() {
         lanes = std::make_unique<mtmd_lane_cards>(cards->all, backends.backend_cpu);
         lanes->set_weights(weights, stays ? all_prefixes() : mtmd_gen_image_parts()[stage.part].prefixes, card.ahead);
     }
-    lanes->what  = decoder ? "parts of the frames" : "token rows";
-    lanes->apart = decoder;
+    lanes->what  = cells ? "parts of the frames" : "token rows";
+    lanes->apart = cells;
     lanes->kept.assign(lanes->n_cards(), 0);
 }
 
@@ -1139,7 +1139,7 @@ std::vector<gpu_share> mtmd_gen_image_runner::network_on_matrices(const std::vec
     return res;
 }
 
-double mtmd_gen_image_runner::decoder_beyond() {
+double mtmd_gen_image_runner::cells_beyond() {
     const size_t n = cards->all.size();
     auto effort = [&](const std::vector<int> & to) {
         fit_cells(to); // the graph reads the frames that are kept
@@ -1188,7 +1188,7 @@ bool mtmd_gen_image_runner::fit_cells(const std::vector<int> & to) {
     return false;
 }
 
-std::vector<gpu_share> mtmd_gen_image_runner::decoder_on_cells(const std::vector<double> & seconds, const std::vector<int> & to, double beyond) {
+std::vector<gpu_share> mtmd_gen_image_runner::stage_on_cells(const std::vector<double> & seconds, const std::vector<int> & to, double beyond) {
     fit_cells(to);
     auto res = lanes->report();
     const auto used = lanes->active();
@@ -1204,11 +1204,11 @@ std::vector<gpu_share> mtmd_gen_image_runner::decoder_on_cells(const std::vector
 }
 
 bool mtmd_gen_image_runner::take_lanes(const std::vector<int> & to) {
-    const bool decoder = stage.part == DECODER;
-    if (!(decoder ? fit_cells(to) : fit_rows(to))) {
+    const bool cells = by_cells();
+    if (!(cells ? fit_cells(to) : fit_rows(to))) {
         return false;
     }
-    const auto & build = decoder ? stage.graphs.back() : whole_step();
+    const auto & build = cells ? stage.graphs.back() : whole_step();
     if (from_home ? !lanes->stands() : !lanes->lay(build)) {
         return false;
     }
@@ -1322,10 +1322,10 @@ gpu_job mtmd_gen_image_runner::network_job(const std::vector<gpu_now> & now) {
     return job;
 }
 
-// the ways to share the decoder
-gpu_job mtmd_gen_image_runner::decoder_job(const std::vector<gpu_now> & now) {
+// the ways to share the encoder or the decoder
+gpu_job mtmd_gen_image_runner::cells_job(const std::vector<gpu_now> & now) {
     gpu_job job;
-    job.name   = "the decoder of the " + std::string(is_video() ? "clip" : "picture") + " network with " + std::to_string(model.hparams.n_layer) + " layers";
+    job.name   = std::string(stage.part == ENCODER ? "the encoder" : "the decoder") + " of the " + std::string(is_video() ? "clip" : "picture") + " network with " + std::to_string(model.hparams.n_layer) + " layers";
     job.key    = (from_home || home ? "in its places, " : "") + stage.shape;
     job.pieces = stage.cells;
     job.share  = true;
@@ -1335,14 +1335,14 @@ gpu_job mtmd_gen_image_runner::decoder_job(const std::vector<gpu_now> & now) {
         w.name   = one ? "one GPU" : "a part of every frame on each GPU";
         w.costs  = [this, now, one, beyond](std::vector<double> seconds) {
             if (*beyond < 0.0) {
-                *beyond = decoder_beyond();
+                *beyond = cells_beyond();
             }
             for (size_t j = 0; from_home && j < seconds.size(); j++) {
                 seconds[j] = lanes->has_weights(j) ? seconds[j] : 0.0;
             }
             return one ? mtmd_costs_one(seconds) : mtmd_costs_cells(seconds, stage.cells, *beyond);
         };
-        w.report = [this, beyond](const std::vector<double> & seconds, std::vector<int> & to) { return decoder_on_cells(seconds, to, *beyond); };
+        w.report = [this, beyond](const std::vector<double> & seconds, std::vector<int> & to) { return stage_on_cells(seconds, to, *beyond); };
         if (!one) {
             w.split = [this](const std::vector<int> & to) { return take_lanes(to); };
         }
@@ -1386,16 +1386,16 @@ void mtmd_gen_image_runner::time_cards(running next) {
     llama_layer_pool_room_fork(ggml_backend_get_device(backends.backend)); // opens the pool again: the first request finds it
 }
 
-// --moe media-split=0 (steps), media-frames=0 (decoder): one GPU; =1 matrices, =2 token rows, media-frames=1 parts of the frames: in any case
+// --moe media-split=0 (steps), media-frames=0 (encoder and decoder): one GPU; =1 matrices, =2 token rows, media-frames=1 parts of the frames: in any case
 bool mtmd_gen_image_runner::enter_plan(int n_before) {
-    const bool   decoder = stage.part == DECODER;
-    const char * o       = llama_moe_get_opt(decoder ? "media-frames" : "media-split");
+    const bool   cells   = by_cells();
+    const char * o       = llama_moe_get_opt(cells ? "media-frames" : "media-split");
     const int    hand    = o ? atoi(o) : -1;
-    if (stage.part == ENCODER || one_wins || stage.one_card || hand == 0 || !card.layered() || (decoder && stage.choices[0].cpu) || bytes_in_ram(stage.part) == 0.0) {
+    if (one_wins || stage.one_card || hand == 0 || !card.layered() || (cells && stage.choices[0].cpu) || bytes_in_ram(stage.part) == 0.0) {
         return false;
     }
-    if (!home && (settled || (stays && decoder))) {
-        return false; // shortcut: the start placed the network on one GPU, then the decoder is only there too; plan both jobs together when links are too slow for the network alone
+    if (!home && (settled || (stays && cells))) {
+        return false; // shortcut: the start placed the network on one GPU, then encoder and decoder are only there too; plan both jobs together when links are too slow for the network alone
     }
     stage.one_card = true; // asked once
     leave();
@@ -1411,16 +1411,16 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
     weights = model.cbx_tensors;
     const bool at_home = (bool) home;
     const auto now     = gpus_now();
-    auto       job     = decoder ? decoder_job(now) : network_job(now);
+    auto       job     = cells ? cells_job(now) : network_job(now);
     if (hand > 0) {
-        const bool matrices = !decoder && hand == 1;
+        const bool matrices = !cells && hand == 1;
         job.ways.erase(std::remove_if(job.ways.begin(), job.ways.end(), [&](const job_way & w) { return !w.split || (w.name == "matrices") != matrices; }), job.ways.end());
         job.key += ", way " + std::to_string(hand);
     }
     if (!job.ways.empty()) {
         const job_plan & plan = llama_gpu_planner_fork().plan(job, now, mtmd_split_cards::ahead(), /* waits */ false);
         if (plan.used == 1) {
-            LOG_INF("%s: DECISION %s: %s%s\n", __func__, decoder ? "media_frames" : "media_split", job_say(job, plan, now).c_str(), hand > 0 ? " (set by hand)" : "");
+            LOG_INF("%s: DECISION %s: %s%s\n", __func__, cells ? "media_frames" : "media_split", job_say(job, plan, now).c_str(), hand > 0 ? " (set by hand)" : "");
         }
         if (!plan.ways.empty() && !std::isinf(plan.taken().seconds)) {
             if (!job.ways[plan.way].split) {
@@ -1432,8 +1432,8 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
                     stage.one_card = false;
                     return enter_plan(n_before + 1);
                 }
-                claim = decoder || (all_steps && plan.used > 1) ? 0.0 : plan.taken().seconds; // the start checks it once: the second network is as large as the first one
-                alone = decoder || !plan.timed ? alone : plan.seconds[0];
+                claim = cells || (all_steps && plan.used > 1) ? 0.0 : plan.taken().seconds; // the start checks it once: the second network is as large as the first one
+                alone = cells || !plan.timed ? alone : plan.seconds[0];
                 return true;
             }
             LOG_WRN("%s: SLOW: the GPUs have no room for %s after all\n", __func__, job.name.c_str());
@@ -1444,7 +1444,7 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
     stage.least    = 1;
     stage.one_card = true;
     n_chunks       = 1;
-    if (at_home && !decoder && n_before < 2) {
+    if (at_home && !cells && n_before < 2) {
         LOG_WRN("%s: SLOW: this request needs more room than the start kept, the weights are laid out again\n", __func__);
         leave();
         drop_home();
