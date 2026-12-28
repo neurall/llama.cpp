@@ -1,0 +1,64 @@
+// What the server reads from a chat request for a picture, and the PNG it writes. No GPU, no model.
+
+#include "server-picture-request-fork.h"
+
+#undef NDEBUG
+#include <cassert>
+#include <fstream>
+#include <iterator>
+
+static bool refused(const std::string & body) {
+    try {
+        const json j = json::parse(body);
+        picture_prompt_of(j);
+        picture_options_of(j, {});
+    } catch (const std::exception &) {
+        return true;
+    }
+    return false;
+}
+
+int main() {
+    // the newest message of the user counts: a chat program sends the whole chat again
+    const json chat = json::parse(R"({"messages":[{"role":"system","content":"s"},{"role":"user","content":"a dog"},{"role":"assistant","content":"picture-1.png"},
+        {"role":"user","content":[{"type":"text","text":"a red "},{"type":"text","text":"fox"}]}],"size":"640x368","steps":4,"seed":7,"negative_prompt":""})");
+    assert(picture_prompt_of(chat) == "a red fox");
+    const auto o = picture_options_of(chat, {});
+    assert(o.width == 640 && o.height == 368 && o.n_steps == 4 && o.seed == 7);
+    assert(o.negative_given && o.negative_prompt.empty()); // an empty one is not the model's own
+
+    const gen_image_options own;
+    const auto same = picture_options_of(json::parse(R"({"messages":[]})"), own);
+    assert(same.width == own.width && same.n_steps == own.n_steps && same.n_frames == own.n_frames && !same.negative_given);
+
+    const std::string ask = R"({"messages":[{"role":"user","content":"x"}])";
+    assert(!refused(ask + "}"));
+    for (const char * bad : { R"("width":0)", R"("width":-8)", R"("height":100000)", R"("steps":0)", R"("video_frames":99999)", R"("size":"big")", R"("size":"0x8")", R"("fps":0)" }) {
+        assert(refused(ask + "," + bad + "}"));
+    }
+    assert(refused(R"({"messages":[]})"));
+    assert(refused(R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]})"));
+
+    // the bytes zlib and Pillow read as 2x1, red and half transparent blue
+    const unsigned char rgba[] = { 255, 0, 0, 255, 0, 0, 255, 128 };
+    const std::string path = "test-server-pictures-fork.png";
+    assert(write_png(path, 2, 1, rgba));
+    std::string file;
+    {
+        std::ifstream f(path, std::ios::binary);
+        file.assign(std::istreambuf_iterator<char>(f), {});
+    }
+    std::remove(path.c_str());
+    std::string hex;
+    for (const char c : file) {
+        char b[3];
+        std::snprintf(b, sizeof(b), "%02x", (unsigned char) c);
+        hex += b;
+    }
+    if (hex != "89504e470d0a1a0a0000000d4948445200000002000000010806000000f4227f8a00000014494441547801010900f6ff00ff0000ff0000ff800f7a037e4a6e700c0000000049454e44ae426082") {
+        std::printf("%s\n", hex.c_str());
+        return 1;
+    }
+    std::printf("ok\n");
+    return 0;
+}

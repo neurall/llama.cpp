@@ -60,6 +60,9 @@ add_library(${TARGET}
     server-models.h
     server-models-sched.cpp
     server-models-sched.h
+    server-pictures-fork.cpp
+    server-pictures-fork.h
+    server-picture-request-fork.h
     server-service.cpp
     server-service.h
 )

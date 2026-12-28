@@ -1,3 +1,4 @@
+#include "server-pictures-fork.h"
 #include "server-connect.h"
 #include "llama-fork.h"   // fork API
 #include "server-context.h"
@@ -1030,6 +1031,15 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
     }
 
     const server_role_type role_type = server_role_detect(params, role);
+
+    if (role_type == SERVER_ROLE_INSTANCE && server_makes_pictures_fork(params)) {
+        server_signal_handlers handlers;
+        return server_run_pictures_fork(params, role, shutdown_handler, [&]() {
+            if (opts.install_signal_handlers) {
+                handlers.install();
+            }
+        }, ex_wrapper);
+    }
 
     // only an instance loads a model; the others must not touch the GPU, so skip the
     // device enumeration for them and the CUDA primary context stays uncreated
