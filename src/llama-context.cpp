@@ -6119,6 +6119,12 @@ static bool draft_weights_out_fork(llama_context * tgt) {
     }
     return true;
 }
+// the longest pass a start may time. A table of learned positions ends at n_ctx_train: 1024 tokens read behind the 512 rows of Kokoro's (2026-12-28)
+static uint32_t start_pass_most_fork(const llama_context * ctx) {
+    const uint32_t n = std::min({ llama_n_ubatch(ctx), llama_n_batch(ctx), llama_n_ctx_seq(ctx) }), t = ctx->get_model().hparams.n_ctx_train;
+    return t > 0 ? std::min(n, t) : n;
+}
+
 // One pass of the whole graph timed at the start replaces the probe layer's line (common_warmup_decode_fork runs the passes): the probe layer holds norms and matrices only, so what a
 // pass costs whatever its length (attention, recurrent states, the input copies) was missing and the calculated passes came out too small (Qwen3.8 27B on two RTX 3090: 612 tokens
 // calculated 147 ms a card, measured 213; 304 tokens 90 against 136; 2394 i/s against stock's 2520, 2026-12-25). A single pass visits the cards one after the other: its time is the
@@ -6134,7 +6140,7 @@ LLAMA_API int llama_split_ratio_pass_fork(llama_context * ctx, bool first, bool 
         const auto & cp = ctx->get_cparams();
         if ((e && atoi(e) == 0) || (o && (strcmp(o, "0") == 0 || strcmp(o, "one") == 0)) || cp.pipeline_parallel || cp.ctx_other || !llama_dsplit_ready_fork(ctx->get_model())) { return 0; }
     }
-    return (int) llama_dsplit_ratio_next_fork(first, std::min({ llama_n_ubatch(ctx), llama_n_batch(ctx), llama_n_ctx_seq(ctx) }), m ? atoll(m) : 512, failed);
+    return (int) llama_dsplit_ratio_next_fork(first, start_pass_most_fork(ctx), m ? atoll(m) : 512, failed);
 }
 LLAMA_API bool llama_split_time_fork(llama_context * ctx, bool parts, double us) {
     const bool can = split_by_pass_on() && !ctx->get_cparams().ctx_other;
@@ -6201,7 +6207,7 @@ LLAMA_API int llama_pipe_probe_begin_fork(const llama_context * ctx, int * lens,
     const auto & cp = ctx->get_cparams();
     const char * e = llama_moe_get_opt("pipe-measure");
     if ((e && atoi(e) == 0) || !cp.pipeline_parallel || !cp.moe_cache || !pipe_plan_model(ctx->get_model()) || llama_moe_get_opt("pipe-dense-pass")) { return 0; }
-    const uint32_t c = pipe_pass_cap_fork(ctx, llama_n_ubatch(ctx)), fit = std::min({ c > 0 ? c : UINT32_MAX, llama_n_ubatch(ctx), llama_n_batch(ctx) });
+    const uint32_t c = pipe_pass_cap_fork(ctx, llama_n_ubatch(ctx)), fit = std::min(c > 0 ? c : UINT32_MAX, start_pass_most_fork(ctx));
     int n = 0;
     // one step first: the shortest pass the pick may take is measured, never the line of the longer ones drawn on below them (Gemma 4 31B: 195 ms at 256 tokens and 1073 at 1408 left a
     // pass no fixed cost, so 128 tokens were picked: 1696-1721 i/s against 1752-1765 with 581; 2026-12-25). The other two far enough apart for the slope

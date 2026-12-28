@@ -72,5 +72,13 @@ int main(int argc, char ** argv) {
     const size_t ring = pool.find("static dense_ring_fork dense_ring_of("), end = ring == std::string::npos ? ring : pool.find("\n}", ring);
     const std::string body = end == std::string::npos ? "" : pool.substr(ring, end - ring);
     report("the dense buffer is planned with a link speed that is always measured", body.find("early_link_gbs(dev)") != std::string::npos && body.find("llama_moe_cache_link_gbs_fork") == std::string::npos, "");
+
+    // a start times no pass longer than the model has positions: Kokoro's table ends at 512, the pipeline's probe read row 1023 (2026-12-28)
+    std::string ctx;
+    if (FILE * fp = fopen((path.substr(0, path.find("ggml/src/")) + "src/llama-context.cpp").c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { ctx.append(buf, n); } fclose(fp); }
+    for (const std::string fn : { "LLAMA_API int llama_pipe_probe_begin_fork(", "LLAMA_API int llama_split_ratio_pass_fork(" }) {
+        const size_t at = ctx.find(fn), to = at == std::string::npos ? at : ctx.find("\n}", at);
+        report("the passes of a start end where the model's positions end", to != std::string::npos && ctx.substr(at, to - at).find("start_pass_most_fork(ctx)") != std::string::npos, fn);
+    }
     return g_fail == 0 ? 0 : 1;
 }
