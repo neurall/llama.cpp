@@ -316,6 +316,9 @@ int main(int argc, char ** argv) {
             if (mparams.n_gpu_layers == 0) {
                 LOG_WRN("%s: SLOW: the card has no room for a layer of the text encoder, its weights stay in RAM\n", __func__);
                 cp.n_gpu_layers = 0;
+            } else if (mparams.n_gpu_layers > 0 && llama_model_has_encoder(vocab.get())) {
+                cp.n_gpu_layers = mparams.n_gpu_layers; // an encoder has no layers that come and go: the start would only fit it again (2.7 s of a clip's 27 s on a 4 GB card)
+                cp.fit_params   = false;
             }
         }
         if (o.pool.empty() && vocab && room / 2 >= llama_model_size(vocab.get())) {
