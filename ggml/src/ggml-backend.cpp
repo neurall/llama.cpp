@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cmath>
 #include <map>
 #include <set>
 #include <mutex>
@@ -5182,15 +5183,17 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
         ggml_backend_tensor_get(x, buf.data(), 0, nb);
         return true;
     };
+    // GGML_SCHED_NAN_CHECK_INF=1: infinite values count too (off: a mask holds them by design). A NaN in one node is often an infinity of a node before it
+    static const bool inf_too = getenv("GGML_SCHED_NAN_CHECK_INF") && atoi(getenv("GGML_SCHED_NAN_CHECK_INF")) != 0;
     const auto count_bad = [&](const struct ggml_tensor * x, int64_t * first) -> int64_t {
         const size_t nb = ggml_nbytes(x);
         int64_t bad = 0; *first = -1;
         if (x->type == GGML_TYPE_F32) {
             const uint32_t * v = (const uint32_t *) buf.data();
-            for (size_t i = 0; i < nb / 4; i++) { if ((v[i] & 0x7f800000u) == 0x7f800000u && (v[i] & 0x007fffffu) != 0) { if (bad++ == 0) { *first = (int64_t) i; } } }
+            for (size_t i = 0; i < nb / 4; i++) { if ((v[i] & 0x7f800000u) == 0x7f800000u && (inf_too || (v[i] & 0x007fffffu) != 0)) { if (bad++ == 0) { *first = (int64_t) i; } } }
         } else {
             const uint16_t * v = (const uint16_t *) buf.data();
-            for (size_t i = 0; i < nb / 2; i++) { if ((v[i] & 0x7c00u) == 0x7c00u && (v[i] & 0x03ffu) != 0) { if (bad++ == 0) { *first = (int64_t) i; } } }
+            for (size_t i = 0; i < nb / 2; i++) { if ((v[i] & 0x7c00u) == 0x7c00u && (inf_too || (v[i] & 0x03ffu) != 0)) { if (bad++ == 0) { *first = (int64_t) i; } } }
         }
         return bad;
     };
@@ -5252,7 +5255,13 @@ static bool ggml_backend_sched_nan_check_node(ggml_backend_sched_t sched, int sp
         if (src == NULL) { continue; }
         char what[160] = "not read (quantized, not contiguous or too big)";
         if (src->type == GGML_TYPE_F32 || src->type == GGML_TYPE_F16) {
-            if (read(src)) { int64_t f2 = -1; const int64_t b2 = count_bad(src, &f2); snprintf(what, sizeof what, "%lld bad values (first at element %lld)", (long long) b2, (long long) f2); }
+            if (read(src)) { int64_t f2 = -1; const int64_t b2 = count_bad(src, &f2); 
+                double most = 0.0; int64_t i_most = -1, n_inf = 0;
+                for (int64_t i = 0; i < ggml_nelements(src); i++) {
+                    const double v = std::fabs(src->type == GGML_TYPE_F32 ? ((const float *) buf.data())[i] : ggml_fp16_to_fp32(((const ggml_fp16_t *) buf.data())[i]));
+                    if (std::isinf(v)) { n_inf++; } else if (v > most) { most = v; i_most = i; }
+                }
+                snprintf(what, sizeof what, "%lld bad values (first at element %lld), %lld infinite, the largest other one %g at element %lld", (long long) b2, (long long) f2, (long long) n_inf, most, (long long) i_most); }
         } else if (src->type == GGML_TYPE_I32) {
             if (read(src)) {
                 const int32_t * v = (const int32_t *) buf.data(); const size_t n = ggml_nbytes(src) / 4;
