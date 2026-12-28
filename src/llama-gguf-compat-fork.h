@@ -5,10 +5,88 @@
 // (-2 there, 0 here) and the VHA head mix kept as its two factors U, V (ours: the product I + V U^T; src/models/ernie5-5.cpp runs the factors as they are).
 #include "gguf.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
+
+std::string gguf_compat_qwen2_merges(); // llama-qwen2-merges-fork.cpp
+
+// Qwen3-VL as the picture models publish it: weights alone, by the names of Hugging Face, often without the last layers and the output norm (MiniMax H3)
+static constexpr const char * GGUF_COMPAT_QWEN3VL = "Qwen3-VL, weights alone";
+
+// a file without settings: which model it is by its tensors, "" when unknown
+static inline std::string gguf_compat_bare_fork(const gguf_context * g) {
+    const bool bare = gguf_find_key(g, "general.architecture") < 0 && gguf_find_tensor(g, "model.layers.0.self_attn.q_norm.weight") >= 0 && gguf_find_tensor(g, "visual.pos_embed.weight") >= 0;
+    return bare ? GGUF_COMPAT_QWEN3VL : "";
+}
+
+// the settings and the tokenizer of such a file: sizes from its tensors, the rest is the same in all sizes of the model. size_of(name, dim): of a tensor
+template <typename F> static inline void gguf_compat_bare_kv_fork(gguf_context * g, F && size_of) {
+    uint32_t n_layer = 0;
+    while (gguf_find_tensor(g, ("model.layers." + std::to_string(n_layer) + ".input_layernorm.weight").c_str()) >= 0) { n_layer++; }
+    const std::string l = "model.layers.0.", o = "qwen3vl.";
+    const uint32_t head = (uint32_t) size_of(l + "self_attn.q_norm.weight", 0);
+    auto set = [&](const char * key, int64_t v) { gguf_set_val_u32(g, (o + key).c_str(), (uint32_t) v); };
+    gguf_set_val_str(g, "general.architecture", "qwen3vl");
+    gguf_set_val_bool(g, "qwen3vl.cut", gguf_find_tensor(g, "model.norm.weight") < 0);
+    set("block_count",             n_layer);
+    set("context_length",          262144);
+    set("embedding_length",        size_of(l + "input_layernorm.weight", 0));
+    set("feed_forward_length",     size_of(l + "mlp.gate_proj.weight", 1));
+    set("attention.head_count",    size_of(l + "self_attn.q_proj.weight", 1) / head);
+    set("attention.head_count_kv", size_of(l + "self_attn.k_proj.weight", 1) / head);
+    set("attention.key_length",    head);
+    set("attention.value_length",  head);
+    gguf_set_val_f32(g, (o + "rope.freq_base").c_str(), 5000000.0f);
+    gguf_set_val_f32(g, (o + "attention.layer_norm_rms_epsilon").c_str(), 1e-6f);
+    const int32_t sections[4] = { 24, 20, 20, 0 }; // time, row, column of the 64 pairs of a head
+    gguf_set_arr_data(g, (o + "rope.dimension_sections").c_str(), GGUF_TYPE_INT32, sections, 4);
+
+    // the bytes, printable ones first, then a token for each merge, then the special ones
+    std::vector<std::string> tokens, merges;
+    auto utf8 = [](int c) { return c < 128 ? std::string(1, (char) c) : std::string{ (char) (0xC0 | c >> 6), (char) (0x80 | (c & 63)) }; };
+    auto printable = [](int b) { return (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || b >= 174; };
+    for (int b = 0; b < 256; b++) { if (printable(b)) { tokens.push_back(utf8(b)); } }
+    for (int b = 0, n = 256; b < 256; b++) { if (!printable(b)) { tokens.push_back(utf8(n++)); } }
+    const std::string all = gguf_compat_qwen2_merges();
+    for (size_t at = 0; at < all.size();) {
+        const size_t end = all.find('\n', at);
+        merges.push_back(all.substr(at, end - at));
+        std::string t = merges.back();
+        t.erase(t.find(' '), 1);
+        tokens.push_back(t);
+        at = end + 1;
+    }
+    std::vector<int32_t> types(tokens.size(), 1);
+    const uint32_t first = (uint32_t) tokens.size();
+    for (const char * t : { "<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|object_ref_start|>", "<|object_ref_end|>", "<|box_start|>", "<|box_end|>", "<|quad_start|>", "<|quad_end|>",
+            "<|vision_start|>", "<|vision_end|>", "<|vision_pad|>", "<|image_pad|>", "<|video_pad|>", "<tool_call>", "</tool_call>", "<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>",
+            "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>", "<tool_response>", "</tool_response>", "<think>", "</think>" }) {
+        tokens.push_back(t);
+        types.push_back(t[1] == '|' ? 3 : 4); // control, user defined
+    }
+    const size_t n_vocab = std::max(tokens.size(), (size_t) size_of("model.embed_tokens.weight", 1));
+    while (tokens.size() < n_vocab) {
+        tokens.push_back("[PAD" + std::to_string(tokens.size()) + "]");
+        types.push_back(5); // unused
+    }
+    auto set_list = [&](const char * key, const std::vector<std::string> & v) {
+        std::vector<const char *> p;
+        for (const auto & s : v) { p.push_back(s.c_str()); }
+        gguf_set_arr_str(g, key, p.data(), p.size());
+    };
+    gguf_set_val_str(g, "tokenizer.ggml.model", "gpt2");
+    gguf_set_val_str(g, "tokenizer.ggml.pre", "qwen2");
+    set_list("tokenizer.ggml.tokens", tokens);
+    set_list("tokenizer.ggml.merges", merges);
+    gguf_set_arr_data(g, "tokenizer.ggml.token_type", GGUF_TYPE_INT32, types.data(), types.size());
+    gguf_set_val_u32 (g, "tokenizer.ggml.bos_token_id", first);
+    gguf_set_val_u32 (g, "tokenizer.ggml.padding_token_id", first);
+    gguf_set_val_u32 (g, "tokenizer.ggml.eos_token_id", first + 2);
+    gguf_set_val_bool(g, "tokenizer.ggml.add_bos_token", false);
+}
 
 // our name of a file's architecture, nullptr when the file uses ours
 static inline const char * gguf_compat_arch_fork(const std::string & arch) {
@@ -17,6 +95,21 @@ static inline const char * gguf_compat_arch_fork(const std::string & arch) {
 
 // our name of one of its tensors
 static inline std::string gguf_compat_tensor_fork(const std::string & arch, const std::string & name) {
+    if (arch == GGUF_COMPAT_QWEN3VL) {
+        static const struct { const char * from, * to; } whole[] = { { "model.embed_tokens.weight", "token_embd.weight" }, { "model.norm.weight", "output_norm.weight" }, { "lm_head.weight", "output.weight" } };
+        for (const auto & r : whole) { if (name == r.from) { return r.to; } }
+        static const struct { const char * from, * to; } of_layer[] = {
+            { "input_layernorm", "attn_norm" }, { "post_attention_layernorm", "ffn_norm" }, { "self_attn.q_proj", "attn_q" }, { "self_attn.k_proj", "attn_k" }, { "self_attn.v_proj", "attn_v" },
+            { "self_attn.o_proj", "attn_output" }, { "self_attn.q_norm", "attn_q_norm" }, { "self_attn.k_norm", "attn_k_norm" },
+            { "mlp.gate_proj", "ffn_gate" }, { "mlp.up_proj", "ffn_up" }, { "mlp.down_proj", "ffn_down" },
+        };
+        const std::string begin = "model.layers.";
+        const size_t dot = name.find('.', begin.size());
+        if (name.compare(0, begin.size(), begin) == 0 && dot != std::string::npos) {
+            for (const auto & r : of_layer) { if (name.substr(dot + 1) == std::string(r.from) + ".weight") { return "blk." + name.substr(begin.size(), dot - begin.size()) + "." + r.to + ".weight"; } }
+        }
+        return name;
+    }
     if (arch != "ernie55") { return name; }
     static const struct { const char * from, * to; } ren[] = {
         { ".ffn_exp_scale.weight",   ".exp_scale.weight"       },
@@ -112,7 +205,7 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
 
 // tensors of such a file that hold metadata, not weights (read into keys by fork/ernie55_sidecar.py): left out of the model's tensors
 static inline bool gguf_compat_skip_tensor_fork(const std::string & arch, const std::string & name) {
-    return arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0;
+    return (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0); // shortcut: a bare file reads no pictures
 }
 
 // a file without a tokenizer: the keys of tokenizer.gguf beside it (fork/ernie55_sidecar.py makes it from the release's tokenizer.json) added to its keys

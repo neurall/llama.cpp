@@ -724,6 +724,16 @@ llama_model_loader::llama_model_loader(
             gguf_compat_kv_fork(metadata_ptr.get(), arch_name, ours);
             arch_name = ours;
         }
+        if (const std::string bare = gguf_compat_bare_fork(metadata_ptr.get()); !bare.empty()) {   // fork: weights alone: settings and tokenizer from their sizes and from what we know of the model
+            compat_arch = bare;
+            gguf_compat_bare_kv_fork(metadata_ptr.get(), [&](const std::string & name, int dim) {
+                const ggml_tensor * t = ggml_get_tensor(ctx, name.c_str());
+                if (!t) { throw std::runtime_error(format("%s: a file without settings lacks the tensor %s", fname.c_str(), name.c_str())); }
+                return t->ne[dim];
+            });
+            get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name);
+            LLAMA_LOG_INFO("%s: %s: settings and tokenizer are the ones built in\n", __func__, bare.c_str());
+        }
         if (gguf_compat_sidecar_fork(metadata_ptr.get(), fname)) {   // fork: no tokenizer in the file: tokenizer.gguf beside it
             LLAMA_LOG_WARN("%s: tokenizer and chat template read from tokenizer.gguf beside the model\n", __func__);
         } else if (const char * target = llama_moe_get_opt("target-file"); target && fname != target && gguf_compat_target_vocab_fork(metadata_ptr.get(), target)) {

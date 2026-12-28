@@ -665,6 +665,7 @@ enum projector_type {
     PROJECTOR_TYPE_FLUX2,
     PROJECTOR_TYPE_KREA2,
     PROJECTOR_TYPE_LTX,
+    PROJECTOR_TYPE_MINIMAX_H3,
     PROJECTOR_TYPE_STABLE_DIFFUSION,
     PROJECTOR_TYPE_UNKNOWN,
 };
@@ -780,6 +781,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_FLUX2,             "flux2"},
     { PROJECTOR_TYPE_KREA2,             "krea2"},
     { PROJECTOR_TYPE_LTX,               "ltx"},
+    { PROJECTOR_TYPE_MINIMAX_H3,        "minimax_h3"},
     { PROJECTOR_TYPE_STABLE_DIFFUSION,  "stable_diffusion"},
 };
 

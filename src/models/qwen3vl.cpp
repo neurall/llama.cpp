@@ -31,10 +31,12 @@ void llama_model_qwen3vl::load_arch_tensors(llama_model_loader & ml) {
     tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
 
     // output
-    output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
+    bool cut = false; // fork: a model without its last layers only hands out its states (llama-gguf-compat-fork.h)
+    ml.get_key("qwen3vl.cut", cut, false);
+    output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, cut ? TENSOR_NOT_REQUIRED : 0);
     output      = create_tensor(tn(LLM_TENSOR_OUTPUT,      "weight"), {n_embd, n_vocab_out}, TENSOR_NOT_REQUIRED);
     // if output is NULL, init from the input tok embed
-    if (output == NULL) {
+    if (output == NULL && output_norm != NULL) {
         output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
     }
 
@@ -84,6 +86,8 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
 
     ggml_tensor * inp_out_ids = build_inp_out_ids();
 
+    const bool all_rows = cparams.embeddings_layer_inp[n_layer]; // fork: what comes out of the last layer, of every token
+
     for (int il = 0; il < n_layer; ++il) {
         res->t_layer_inp[il] = inpL;
 
@@ -120,7 +124,7 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
         }
 
-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (il == n_layer - 1 && !all_rows && crop_before_nextn(inp_out_ids)) {
             cur   = ggml_get_rows(ctx0,   cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -163,8 +167,17 @@ llama_model_qwen3vl::graph::graph(const llm_graph_params & params) : llm_graph_c
     if (cparams.embeddings_nextn) {
         res->t_h_nextn = cur;
     }
-    if (crop_after_nextn(inp_out_ids)) {
+    if (all_rows) {
+        res->t_layer_inp[n_layer] = cur;
+    }
+    if (all_rows ? inp_out_ids != nullptr : crop_after_nextn(inp_out_ids)) {
         cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+    }
+    if (!model.output_norm) { // fork: a cut model: no words, only states
+        cb(cur, "result_norm", -1);
+        res->t_embd = cur;
+        ggml_build_forward_expand(gf, cur);
+        return;
     }
 
     cur = build_norm(cur,

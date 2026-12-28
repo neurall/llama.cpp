@@ -12,6 +12,7 @@
 
 #include "sheredom/subprocess.h"
 
+#include <fstream>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -41,7 +42,8 @@ static bool write_pam(const char * path, int w, int h, const unsigned char * rgb
     return std::fclose(f) == 0 && ok;
 }
 
-static bool write_result(const std::string & path, int w, int h, int n_frames, int fps, const unsigned char * rgba) {
+static bool write_result(const std::string & path, int w, int h, int n_frames, int fps, const unsigned char * rgba,
+        const float * sound = nullptr, size_t n_samples = 0, int sample_rate = 0) {
     const std::string rate = std::to_string(fps > 0 ? fps : 24);
     if (n_frames == 1) {
         return write_pam(path.c_str(), w, h, rgba);
@@ -54,10 +56,20 @@ static bool write_result(const std::string & path, int w, int h, int n_frames, i
         }
     }
     const std::string frames = path + ".%04d.pam";
-    const char * cmd[] = { "ffmpeg", "-y", "-loglevel", "error", "-framerate", rate.c_str(), "-i", frames.c_str(), "-pix_fmt", "yuv420p", "-crf", "16", path.c_str(), nullptr };
+    const std::string samples = path + ".f32", sampled = std::to_string(sample_rate); // pairs of a left and a right value
+    std::vector<const char *> cmd = { "ffmpeg", "-y", "-loglevel", "error", "-framerate", rate.c_str(), "-i", frames.c_str() };
+    if (sound) {
+        std::ofstream f(samples, std::ios::binary);
+        if (!f.write((const char *) sound, (std::streamsize) (2 * n_samples * sizeof(float)))) {
+            std::printf("failed to write %s\n", samples.c_str());
+            return false;
+        }
+        cmd.insert(cmd.end(), { "-f", "f32le", "-ar", sampled.c_str(), "-ac", "2", "-i", samples.c_str(), "-c:a", "aac", "-b:a", "192k" });
+    }
+    cmd.insert(cmd.end(), { "-pix_fmt", "yuv420p", "-crf", "16", path.c_str(), nullptr });
     subprocess_s proc;
     int code = 1;
-    if (subprocess_create(cmd, subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr, &proc) != 0) {
+    if (subprocess_create(cmd.data(), subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr, &proc) != 0) {
         std::printf("ffmpeg is not installed, the frames are in %s\n", frames.c_str());
         return true;
     }
@@ -67,7 +79,10 @@ static bool write_result(const std::string & path, int w, int h, int n_frames, i
     }
     subprocess_join(&proc, &code);
     subprocess_destroy(&proc);
-    std::printf("%s: %d frames, %s per second%s\n", path.c_str(), n_frames, rate.c_str(), code == 0 ? "" : ", ffmpeg FAILED");
+    if (sound && code == 0) {
+        std::remove(samples.c_str());
+    }
+    std::printf("%s: %d frames, %s per second%s%s\n", path.c_str(), n_frames, rate.c_str(), sound ? ", with sound" : "", code == 0 ? "" : ", ffmpeg FAILED");
     return code == 0;
 }
 
@@ -178,7 +193,7 @@ static const std::vector<option> & all_options() {
         { "-i", "--init-img",        "FILE",    "picture to start from, for a video its first frame",        [](options & o, const std::string & v) { o.init_img = v; } },
         { "",   "--strength",        "F",       "how far the picture to start from is changed, 0 to 1; default: 0.75", [](options & o, const std::string & v) { o.strength = (float) parse_number(v, 0, 1); } },
         { "-r", "--ref-image",       "FILE",    "picture to edit, can be given several times",               [](options & o, const std::string & v) { o.ref_images.push_back(v); } },
-        { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video, LTX 8 * n + 1",                 [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
+        { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video, LTX 8 * n + 1, MiniMax H3 17 * n + 5",                 [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
         { "",   "--fps",             "N",       "frames per second of a video; default: 24",                 [](options & o, const std::string & v) { o.fps = parse_int(v, 1, 1000); } },
         { "",   "--requests",        "N",       "the whole request so many times in one start, each timed: what a server's later requests take", [](options & o, const std::string & v) { o.n_requests = parse_int(v, 1, 100); } },
         { "-b", "--batch-count",     "N",       "results to make, each with the next seed",                  [](options & o, const std::string & v) { o.n_batch = parse_int(v, 1, 1000); } },
@@ -513,7 +528,10 @@ int main(int argc, char ** argv) {
             out.assign(n_result * gp.n_batch, 0);
             res = mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data());
             for (int k = 0; res == 0 && k < gp.n_batch; k++) {
-                res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps, out.data() + k * n_result) ? 0 : 1;
+                size_t n_samples = 0;
+                int32_t sample_rate = 0;
+                const float * sound = mtmd_gen_image_sound(ctx.get(), k, &n_samples, &sample_rate);
+                res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps, out.data() + k * n_result, sound, n_samples, sample_rate) ? 0 : 1;
             }
             char buf[32];
             snprintf(buf, sizeof(buf), " %.2f", std::chrono::duration<double>(std::chrono::steady_clock::now() - t_request).count());

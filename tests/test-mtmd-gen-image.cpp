@@ -17,11 +17,20 @@
 #include <sstream>
 #include <stdexcept>
 #include <set>
+#include <numeric>
 #include <string>
 #include <vector>
 
 // the expected noise levels are the formulas of the reference (stable-diffusion.cpp, FluxScheduler with the values of Qwen-Image-2.1),
 // computed in double precision with python: see the comment of each case
+
+template <typename T> static void alike(testing & t, const std::string & what, const std::vector<T> & want, const std::vector<T> & got) { // a vector has no printer
+    std::string text;
+    for (const auto & v : got) {
+        text += " " + std::to_string(v);
+    }
+    t.assert_true(what + ":" + text, want == got);
+}
 
 static void test_sigmas(testing & t) {
     auto near = [&](const std::string & name, const std::vector<float> & got, const std::vector<double> & want) {
@@ -141,6 +150,68 @@ static void test_ltx(testing & t) {
     t.assert_true("the first values are not turned", f.size() == 3 * 2048 && std::all_of(f.begin(), f.begin() + 6, [](float v) { return v == 0.0f; }));
     t.assert_true("the slowest speeds", std::fabs(f[2 * 3 + 0] - half_pi) < 1e-5 && std::fabs(f[3 * 3 + 1] - half_pi) < 1e-5 && std::fabs(f[4 * 3 + 2] - half_pi) < 1e-5 && f[2 * 3 + 1] == 0.0f);
     t.assert_true("the fastest speed", std::fabs(f[2047 * 3 + 2] - 1e4 * half_pi) < 0.1);
+}
+
+static void test_h3(testing & t) {
+    alike(t, "latent frames of 5, 22 and 56 frames", std::vector<int>({ 2, 7, 17 }), { mtmd_gen_image_h3_latent_frames(5), mtmd_gen_image_h3_latent_frames(22), mtmd_gen_image_h3_latent_frames(56) });
+    t.assert_equal("steps of the sound of 56 frames", 93, mtmd_gen_image_h3_sound_steps(56));
+    auto near = [&](const std::string & what, double want, double got) { t.assert_true(what + ": " + std::to_string(got) + ", not " + std::to_string(want), std::fabs(want - got) < 1e-5); };
+    // u of the schedule gives 12 u / (1 + 11 u) for the clip and 3 u / (1 + 2 u) for the sound
+    for (const double u : { 1.0, 0.5, 0.01, 0.0 }) {
+        near("noise of the sound at " + std::to_string(u), 3 * u / (1 + 2 * u), mtmd_gen_image_h3_sound_level((float) (12 * u / (1 + 11 * u))));
+    }
+    // 3 rows of text, a given frame, 2 steps of sound in 2 channels, 3 latent frames of 1 x 4 tokens
+    const auto at = mtmd_gen_image_h3_places(3, true, 2, 3, 1, 4);
+    const size_t n = 3 + 4 + 4 + 12;
+    t.assert_equal("values", 3 * n, at.size());
+    auto row = [&](const std::string & what, size_t i, double time, double y, double x) {
+        near(what + ", time", time, at[i]); near(what + ", row", y, at[n + i]); near(what + ", column", x, at[2 * n + i]);
+    };
+    row("text", 2, 2, 0, 0);
+    row("given frame", 3 + 1, 3, 8, 0);           // side 2: columns -16, 0, 16, 32, and the one row at (0 + 0.25) * 32
+    row("sound, left", 7 + 1, 4, 0, -16);
+    row("sound, right", 7 + 2, 3, 0, 32);
+    row("first frame", 11 + 3, 3, 8, 32);
+    row("second frame", 11 + 4, 3 + 5.0 / 3, 8, -16);
+    row("third frame", 11 + 8, 3 + 25.0 / 3, 8, -16);
+    // a sound s and noise n: the network sees (1 - a) s + a n and answers n - s, the sampler goes straight from n to 4 s
+    const float sound = 0.7f, noise = -1.3f;
+    for (const float sigma : { 1.0f, 0.6f, 0.1f }) {
+        const float a = mtmd_gen_image_h3_sound_level(sigma);
+        std::vector<float> x = { 4 * sound + sigma * (noise - 4 * sound), 9.0f }, v = { noise - sound, 9.0f };
+        mtmd_gen_image_h3_sound_in(x, 1, sigma);
+        near("the sound that the network sees", (1 - a) * sound + a * noise, x[0]);
+        mtmd_gen_image_h3_sound_out(v, x, 1, sigma);
+        near("the way of the sampler", noise - 4 * sound, v[0]);
+        t.assert_true("the clip stays", x[1] == 9.0f && v[1] == 9.0f);
+    }
+    for (int i = 0; i < 64; i++) {
+        near("two tiles share a pixel", 1, mtmd_gen_image_h3_share(256 - 64 + i, 256, 0, 64) + mtmd_gen_image_h3_share(i, 256, 64, 0));
+    }
+    // doubled values: against the transposed convolution with a stride of 2 that the model was made with, 5 more values at each side and 15 cut off, times the stride
+    std::vector<float> filter(12), values(9), full(2 * (9 + 10 - 1) + 12, 0.0f);
+    for (int i = 0; i < 12; i++) { filter[i] = std::sin(1.0f + i); }
+    for (int i = 0; i < 9; i++) { values[i] = std::cos(0.8f * i); }
+    auto value = [&](int i) { return values[std::min(std::max(i, 0), 8)]; };
+    for (int i = 0; i < 19; i++) {
+        for (int k = 0; k < 12; k++) { full[2 * i + k] += 2.0f * value(i - 5) * filter[k]; }
+    }
+    const auto up = mtmd_gen_image_h3_up(filter);
+    for (int i = 0; i < 18; i++) {
+        float sum = 0.0f;
+        for (int j = 0; j < 7; j++) { sum += up[i % 2 * 7 + j] * value(i / 2 + j - 3); }
+        near("doubled value " + std::to_string(i), full[i + 15], sum);
+    }
+    const auto flat = mtmd_gen_image_h3_up({ 0.002f, 0.009f, -0.025f, -0.058f, 0.129f, 0.443f, 0.443f, 0.129f, -0.058f, -0.025f, 0.009f, 0.002f });
+    near("a flat sound keeps its height", 1.0f, std::accumulate(flat.begin(), flat.begin() + 7, 0.0f));
+    const auto angles = mtmd_gen_image_h3_angles(16, 16, 7);
+    t.assert_equal("angles of the decoder", (size_t) 24 * (16 * 16 * 7 + 5), angles.size());
+    near("first cell, time", (1.0 / 7 - 1) * 6.283185307, angles[0]);
+    near("second cell, column, second speed", (3.0 / 16 - 1) * 6.283185307 * std::pow(100.0, -0.125), angles[24 + 17]);
+    near("rows that are no cells", 0, angles.back());
+    alike(t, "tiles of 864 pixels", std::vector<int>({ 0, 12, 25, 38 }), mtmd_gen_image_h3_tiles(54, 16));
+    alike(t, "tiles of 480 pixels", std::vector<int>({ 0, 14 }), mtmd_gen_image_h3_tiles(30, 16));
+    alike(t, "one tile", std::vector<int>({ 0 }), mtmd_gen_image_h3_tiles(16, 16));
 }
 
 static void test_tiles(testing & t) {
@@ -894,7 +965,7 @@ struct small_network {
         } else for (int64_t i = 0; i < ggml_nelements(t); i++) {
             ((float *) t->data)[i] = 0.2f * std::sin(0.7f * i + 1.3f * weights.size());
         }
-        weights["v.gen.dit." + name] = t;
+        weights[(name.rfind("token_refiner.", 0) == 0 || name.rfind("condition_proj.", 0) == 0 ? "v.gen.text." : "v.gen.dit.") + name] = t;
     }
     static size_t work_bytes(ggml_cgraph * gf) {
         ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
@@ -931,7 +1002,7 @@ struct small_network {
         }
         ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
         ggml_gallocr_alloc_graph(alloc.get(), gf);
-        for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
+        for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_time_next", "inp_pos", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
             ggml_tensor * t = ggml_graph_get_tensor(gf, name);
             if (!t) { // Krea 2 has two axes
                 continue;
@@ -1157,6 +1228,151 @@ struct small_krea : small_network {
         return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
     }
 };
+
+// MiniMax H3: 96 values of a token, of the sound 32. The first layer has whole matrices, the others the product of two narrow ones
+struct small_h3 : small_network {
+    int n_text, n_given, n_sound, n_clip;
+
+    small_h3(int n_embd, int n_head, int n_ff, int n_layer, int n_text, int n_given, int n_sound, int n_clip, bool no_alloc) :
+            small_network(n_embd, n_head, n_layer, no_alloc), n_text(n_text), n_given(n_given), n_sound(n_sound), n_clip(n_clip) {
+        const int wide = 128 * n_head;
+        auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
+        auto product = [&](const std::string & name, int n_in, int n_out, bool narrow) {
+            if (narrow) { add(name + ".down.weight", n_in, 24); add(name + ".up.weight", 24, n_out); } else { add(name + ".weight", n_in, n_out); }
+        };
+        linear("video_patch_proj", 96, n_embd);
+        linear("audio_patch_proj", 32, n_embd);
+        linear("condition_proj", 40, n_embd);
+        for (const char * name : { "time_embedder", "endpoint_time_embedder" }) {
+            linear(std::string(name) + ".proj_in", 256, n_embd);
+            linear(std::string(name) + ".proj_out", n_embd, 16);
+        }
+        add("hyperflow_gate", 1);
+        add("rope.inv_freq", 16);
+        auto layer = [&](const std::string & name, bool narrow) {
+            if (narrow) {
+                for (const char * x : { "q", "k", "v" }) { product(name + ".attn." + x + "_proj", n_embd, wide, true); }
+            } else {
+                add(name + ".attn.qkv_proj.weight", n_embd, 3 * wide);
+            }
+            product(name + ".attn.out_proj", wide, n_embd, narrow);
+            product(name + ".mlp.fc1", n_embd, 2 * n_ff, narrow);
+            product(name + ".mlp.fc2", n_ff, n_embd, narrow);
+            add(name + ".attn.q_norm.weight", 128); add(name + ".attn.k_norm.weight", 128);
+            add(name + ".norm1.weight", n_embd); add(name + ".norm2.weight", n_embd);
+        };
+        layer("token_refiner.blocks.0", false);
+        layer("token_refiner.blocks.1", false);
+        add("token_refiner.final_norm.weight", n_embd);
+        for (int il = 0; il < n_layer; il++) {
+            layer("blocks." + std::to_string(il), il > 0);
+            linear("blocks." + std::to_string(il) + ".adaln_proj.linear", 16, 18 * n_embd);
+        }
+        add("final_layer.norm.weight", n_embd);
+        linear("final_layer.adaln_proj.linear", 16, 2 * n_embd);
+        linear("final_layer.video_out", n_embd, 96);
+        linear("final_layer.audio_out", n_embd, 32);
+    }
+    std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
+        mtmd_graph_h3 g(model, weights);
+        g.n_chunks = n_chunks;
+        return compute(g, [&] { return g.build_velocity(n_text, n_given, n_sound, n_clip, to - from); }, from, to, borders);
+    }
+};
+
+// its sound decoder with few channels
+static void test_h3_sound(testing & t) {
+    small_network w(128, 1, 0, false);
+    auto add = [&](const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) {
+        w.add("sound", ne0, ne1 * ne2);
+        ggml_tensor * x = w.weights["v.gen.dit.sound"];
+        w.weights.erase("v.gen.dit.sound");
+        w.weights["v.gen.sound." + name] = ggml_reshape_3d(w.ctx.get(), x, ne0, ne1, ne2);
+        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = 0.3f * std::sin(0.7f * i + 0.1f * w.weights.size()) / std::sqrt((float) ne1); }
+    };
+    auto conv = [&](const std::string & name, int k, int n_in, int n_out) { add(name + ".weight", k, n_in, n_out); add(name + ".bias", n_out); };
+    auto wave = [&](const std::string & name, int n) { add(name + ".act.alpha", n); add(name + ".act.beta", n); };
+    add("latents_mean", 32); add("latents_std", 32); add("up", 7, 2); add("down", 12);
+    conv("dec_in_proj", 1, 32, 64);
+    conv("decoder.conv_pre", 7, 64, 256);
+    for (int i = 0, n = 128; i < 7; i++, n /= 2) {
+        const std::string up = "decoder.ups." + std::to_string(i) + ".0";
+        add(up + ".weight", i < 2 ? 9 : 4, n, 2 * n); add(up + ".bias", n);
+        for (int j = 0; j < 3; j++) {
+            const std::string name = "decoder.resblocks." + std::to_string(3 * i + j);
+            for (int l = 0; l < 3; l++) {
+                conv(name + ".convs1." + std::to_string(l), 3 + 4 * j, n, n); conv(name + ".convs2." + std::to_string(l), 3 + 4 * j, n, n);
+                wave(name + ".activations." + std::to_string(2 * l), n); wave(name + ".activations." + std::to_string(2 * l + 1), n);
+            }
+        }
+    }
+    wave("decoder.activation_post", 2);
+    add("decoder.conv_post.weight", 7, 2, 1);
+    mtmd_graph_h3_sound g(w.weights);
+    const auto sound = w.compute(g, [&] { return g.build(6); }, 0, 1, {});
+    t.assert_equal("values", (size_t) 800 * 6, sound.size());
+    t.assert_true("they are numbers", std::all_of(sound.begin(), sound.end(), [](float v) { return std::isfinite(v) && std::fabs(v) <= 1.0f; }));
+}
+
+// its picture decoder: the pixels of a cell lie where the cell lies
+static void test_h3_pictures(testing & t) {
+    small_network w(128, 2, 0, false);
+    auto add = [&](const std::string & name, int64_t ne0, int64_t ne1 = 1, float scale = 1.0f) {
+        w.add("vae", ne0, ne1);
+        ggml_tensor * x = w.weights["v.gen.dit.vae"];
+        w.weights.erase("v.gen.dit.vae");
+        w.weights["v.gen.vae." + name] = x;
+        for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] *= scale; }
+    };
+    auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
+    add("latent_mean", 24); add("latent_std", 24);
+    linear("post_quant_conv", 24, 24);
+    linear("decoder.x_embedder", 24, 128);
+    add("decoder.register_tokens", 128, 4);
+    for (int i = 0; i < 2; i++) {
+        const std::string name = "decoder.transformer_blocks." + std::to_string(i);
+        linear(name + ".attn.to_qkv", 128, 384); linear(name + ".attn.to_out", 128, 128); linear(name + ".ff.w1", 128, 512); linear(name + ".ff.w2", 256, 128);
+        add(name + ".norm1.weight", 128); add(name + ".norm2.weight", 128); add(name + ".scale1", 128, 1, 0.0f); add(name + ".scale2", 128, 1, 0.0f); // no cell sees another one
+    }
+    add("decoder.norm_out.weight", 128); add("decoder.norm_out.bias", 128);
+    linear("decoder.proj_out", 128, 3 * 4 * 256);
+    // the values of a cell come from the same bias alone: colors behind each other, 4 frames of each, 16 rows of 16 pixels
+    ggml_tensor * m = w.weights["v.gen.vae.decoder.proj_out.weight"], * b = w.weights["v.gen.vae.decoder.proj_out.bias"];
+    std::fill_n((float *) m->data, ggml_nelements(m), 0.0f);
+    for (int i = 0; i < 3 * 4 * 256; i++) { ((float *) b->data)[i] = (i % 256) / 256.0f - 0.5f + 0.1f * (i / 256 % 4) + 0.2f * (i / 1024); }
+    mtmd_graph_h3_vae g(w.weights);
+    const auto out = w.compute(g, [&] { return g.build_decode(48, 32, 7, true); }, 0, 1, {});
+    t.assert_equal("values", (size_t) 48 * 32 * 3 * 28, out.size());
+    const float mean[3] = { 0.485f, 0.456f, 0.406f }, dev[3] = { 0.229f, 0.224f, 0.225f };
+    int n_wrong = 0;
+    for (int f = 0; f < 28; f++) { for (int c = 0; c < 3; c++) { for (int y = 0; y < 32; y++) { for (int x = 0; x < 48; x++) {
+        const float v = ((y % 16) * 16 + x % 16) / 256.0f - 0.5f + 0.1f * (f % 4) + 0.2f * c, want = 2 * std::min(std::max(v * dev[c] + mean[c], 0.0f), 1.0f) - 1;
+        n_wrong += !(std::fabs(out[((f * 3 + c) * 32 + y) * 48 + x] - want) < 1e-4f);
+    } } } }
+    t.assert_equal("pixels in a wrong place", 0, n_wrong);
+}
+
+static void test_h3_network_in_pieces(testing & t) {
+    small_h3 w(192, 2, 96, 3, 7, 4, 6, 12, false); // 29 rows
+    const auto first = w.run(1);
+    t.assert_equal("values: all rows behind the text", (size_t) 96 * (4 + 6 + 12), first.size());
+    t.assert_true("they are numbers", std::all_of(first.begin(), first.end(), [](float v) { return std::isfinite(v); }));
+    bool still = true, alive = false;
+    for (int i = 0; i < 6; i++) {
+        for (int k = 0; k < 96; k++) { (k < 32 ? alive : still) = k < 32 ? alive || first[(4 + i) * 96 + k] != 0.0f : still && first[(4 + i) * 96 + k] == 0.0f; }
+    }
+    t.assert_true("a row of sound has 32 values and zeros behind them", alive && still);
+    for (int n : { 2, 4, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    for (const auto & borders : std::vector<std::vector<int>>{ { 15, 29 }, { 5, 29 }, { 9, 29 }, { 13, 29 }, { 24, 29 }, { 6, 14, 29 } }) {
+        for (int n : { 1, 3 }) {
+            w.same(t, std::to_string(borders.size()) + " GPUs, the first one up to row " + std::to_string(borders[0]) + ", " + std::to_string(n) + " pieces", first, w.run(n, 0, 1, borders));
+        }
+    }
+    mtmd_graph_h3 text(w.model, w.weights);
+    t.assert_equal("values of the text part", (size_t) 192 * 5, w.compute(text, [&] { return text.build_text(5); }, 0, 1, {}).size());
+}
 
 static void test_krea_network_in_pieces(testing & t) {
     small_krea w(512, 1, 96, 3, 12, 20, false);
@@ -1503,14 +1719,6 @@ static void test_sd_levels(testing & t) {
     }
 }
 
-template <typename T> static void alike(testing & t, const std::string & what, const std::vector<T> & want, const std::vector<T> & got) { // a vector has no printer
-    std::string text;
-    for (const auto & v : got) {
-        text += " " + std::to_string(v);
-    }
-    t.assert_true(what + ":" + text, want == got);
-}
-
 static void test_clip_tokens(testing & t) {
     using ids = std::vector<int32_t>;
     alike(t, "a prompt", ids({ 320, 1125, 539, 320, 2368 }), mtmd_gen_image_clip_tokens("a photo of a cat"));
@@ -1633,6 +1841,47 @@ static void test_separate_files_ltx(testing & t) {
     }
 }
 
+// MiniMax H3 as it is published: its network, the decoders of the pictures and of the sound
+static void test_separate_files_h3(testing & t) {
+    const std::string net = "test-mtmd-parts-h3.gguf", vae = "test-mtmd-parts-h3-vae.safetensors", sound = "test-mtmd-parts-h3-sound.safetensors";
+    const std::vector<small_tensor> tensors = {
+        { "video_patch_proj.weight", { 96, 64 } }, { "condition_proj.weight", { 40, 64 } }, { "hyperflow_sigmas", { 7 } }, { "token_refiner.final_norm.weight", { 64 } },
+        { "token_refiner.blocks.0.mlp.fc2.weight", { 32, 64 } }, { "token_refiner.blocks.0.attn.out_proj.weight", { 32, 64 } }, { "token_refiner.blocks.0.attn.q_norm.weight", { 16 } },
+        { "blocks.0.mlp.fc2.weight", { 32, 64 } }, { "blocks.1.mlp.fc2.down.weight", { 32, 8 } },
+    };
+    std::vector<float> values(64);
+    for (size_t i = 0; i < values.size(); i++) { values[i] = (float) i; }
+    t.assert_true("files written", write_long_names(net, tensors) && write_safetensors(vae,
+        R"({"decoder.x_embedder.weight":{"dtype":"F32","shape":[4,2],"data_offsets":[0,32]},"post_quant_conv.weight":{"dtype":"F32","shape":[2,2,1,1,1],"data_offsets":[32,48]},)"
+        R"("latents_mean":{"dtype":"F32","shape":[2],"data_offsets":[48,56]},"latents_std":{"dtype":"F32","shape":[2],"data_offsets":[56,64]},)"
+        R"("encoder.conv_in.weight":{"dtype":"F32","shape":[2],"data_offsets":[64,72]}})", values) && write_safetensors(sound,
+        R"({"decoder.conv_pre.weight":{"dtype":"F32","shape":[2,3,4],"data_offsets":[0,96]},"decoder.activation_post.act.alpha":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},)"
+        R"("decoder.activation_post.act.beta":{"dtype":"F32","shape":[2],"data_offsets":[0,8]},"decoder.activation_post.upsample.filter":{"dtype":"F32","shape":[1,1,12],"data_offsets":[96,144]},)"
+        R"("encoder.block.0.weight":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}})", values));
+    t.assert_true("none of them is a text model", mtmd_models_sort(sound + "," + vae + "," + net).text.empty());
+    const auto parts = mtmd_parts_open(net + "," + vae + "," + sound);
+    gguf_context * g = parts.gguf.get();
+    auto number = [&](const char * key) { return (int) gguf_get_val_u32(g, gguf_find_key(g, (std::string("clip.gen.image.") + key).c_str())); };
+    t.assert_equal("kind", std::string("minimax_h3"), std::string(gguf_get_val_str(g, gguf_find_key(g, "clip.gen.image.projector_type"))));
+    alike(t, "width, blocks, heads, steps, width of the text", std::vector<int>({ 64, 2, 2, 6, 40 }),
+        { number("embedding_length"), number("block_count"), number("attention.head_count"), number("sampling.steps"), number("projection_dim") });
+    t.assert_true("what prepares the prompt is a part of its own", parts.offsets.count("v.gen.text.condition_proj.weight") && parts.offsets.count("v.gen.text.token_refiner.final_norm.weight") &&
+        parts.offsets.count("v.gen.dit.blocks.1.mlp.fc2.down.weight"));
+    for (const auto & [name, offset] : parts.offsets) {
+        t.assert_true("no encoder: " + name, name.find("encoder") == std::string::npos);
+    }
+    alike(t, "statistics of the latent", std::vector<float>({ 12, 13 }), values_of(parts, "v.gen.vae.latent_mean"));
+    alike(t, "shape of a kernel of the sound", std::vector<int64_t>({ 4, 3, 2 }), { ggml_get_tensor(parts.meta.get(), "v.gen.sound.decoder.conv_pre.weight")->ne[0],
+        ggml_get_tensor(parts.meta.get(), "v.gen.sound.decoder.conv_pre.weight")->ne[1], ggml_get_tensor(parts.meta.get(), "v.gen.sound.decoder.conv_pre.weight")->ne[2] });
+    alike(t, "alpha", std::vector<float>({ 1.0f, std::exp(1.0f) }), values_of(parts, "v.gen.sound.decoder.activation_post.act.alpha"));
+    alike(t, "1 / beta", std::vector<float>({ 1.0f, 1.0f / std::exp(1.0f) }), values_of(parts, "v.gen.sound.decoder.activation_post.act.beta"));
+    alike(t, "the filter for doubling", std::vector<float>({ 70, 66, 62, 58, 54, 50, 0, 0, 68, 64, 60, 56, 52, 48 }), values_of(parts, "v.gen.sound.up"));
+    t.assert_true("without the sound", !parts_refused(net + "," + vae));
+    for (const auto & path : { net, vae, sound }) {
+        std::remove(path.c_str());
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -1642,6 +1891,7 @@ int main(int argc, char ** argv) {
     t.test("separate files", test_separate_files);
     t.test("separate files of FLUX.2", test_separate_files_flux);
     t.test("separate files of LTX", test_separate_files_ltx);
+    t.test("separate files of MiniMax H3", test_separate_files_h3);
     t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
@@ -1669,6 +1919,10 @@ int main(int argc, char ** argv) {
     t.test("the network of Stable Diffusion", test_sd_network);
     t.test("the attention of Stable Diffusion", test_sd_attention);
     t.test("the groups and the places of LTX", test_ltx);
+    t.test("the frames, sound and places of MiniMax H3", test_h3);
+    t.test("the MiniMax H3 network in pieces", test_h3_network_in_pieces);
+    t.test("the sound decoder of MiniMax H3", test_h3_sound);
+    t.test("the picture decoder of MiniMax H3", test_h3_pictures);
     t.test("the noise of Stable Diffusion", test_sd_levels);
     t.test("the tokens of CLIP", test_clip_tokens);
     t.test("one file of Stable Diffusion", test_one_file_sd);

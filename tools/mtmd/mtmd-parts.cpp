@@ -1,4 +1,5 @@
 #include "mtmd-parts.h"
+#include "mtmd-gen-image.h"
 
 #include "mtmd-impl.h"
 #include "mtmd-stage-card.h"
@@ -215,7 +216,7 @@ struct safetensors {
 
 static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
 
-enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS };
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_SOUND };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
@@ -234,7 +235,8 @@ static part_kind kind_of(const std::string & path) {
     }
     if (std::memcmp(magic, "GGUF", 4) != 0) {
         f.close();
-        return safetensors(path).tensors.contains(LTX_TO_ROWS) ? PART_TO_ROWS : PART_VAE;
+        const safetensors file(path);
+        return file.tensors.contains(LTX_TO_ROWS) ? PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
     }
     f.close();
     gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
@@ -243,7 +245,7 @@ static part_kind kind_of(const std::string & path) {
     }
     for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
         const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight" || name == "patchify_proj.weight" || name == SD_FIRST) {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == SD_FIRST) {
             return PART_NETWORK;
         }
     }
@@ -412,6 +414,14 @@ struct network {
         }
         return it->second->ne[dim];
     }
+    std::vector<float> values_of(const std::string & name) const { // an F32 tensor
+        std::vector<float> res(size_of(name, 0));
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        if (tensors.at(name)->type != GGML_TYPE_F32 || !f.seekg((std::streamoff) offsets.at(name)) || !f.read((char *) res.data(), (std::streamsize) (res.size() * sizeof(float)))) {
+            throw std::runtime_error("failed to read " + name + " of " + path);
+        }
+        return res;
+    }
     int blocks(const std::string & prefix) const {
         int res = 0;
         for (const auto & [name, t] : tensors) {
@@ -564,7 +574,7 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
 
 mtmd_parts mtmd_parts_open(const std::string & list) {
     mtmd_parts res;
-    std::vector<std::string> networks, vaes, packed, to_rows;
+    std::vector<std::string> networks, vaes, packed, to_rows, sounds;
     const auto paths = split_list(list);
     if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {
         const network net(paths[0]);
@@ -574,7 +584,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     }
     for (const auto & path : paths) {
         const part_kind kind = paths.size() == 1 ? PART_PACKED : kind_of(path);
-        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : kind == PART_TO_ROWS ? to_rows : packed).push_back(path);
+        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : kind == PART_TO_ROWS ? to_rows : kind == PART_SOUND ? sounds : packed).push_back(path);
     }
     if (packed.size() == 1 && paths.size() == 1) {
         open_gguf(packed[0], res.gguf, res.meta);
@@ -594,6 +604,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     const bool is_flux = net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
     const bool is_krea = net.tensors.count("txtfusion.projector.weight") > 0;
     const bool is_ltx  = net.tensors.count("patchify_proj.weight") > 0;
+    const bool is_h3   = net.tensors.count("video_patch_proj.weight") > 0;
     if (is_ltx != (to_rows.size() == 1)) {
         throw std::runtime_error("LTX is three files: its network, its VAE and its embeddings connectors (safetensors): " + list);
     }
@@ -602,17 +613,21 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         throw std::runtime_error(net.path + ": of the Flux models only FLUX.2 klein is supported");
     }
 
+    if (is_h3 && (net.tensors.count("hyperflow_sigmas") == 0 || net.tensors.count("token_refiner.final_norm.weight") == 0)) {
+        throw std::runtime_error(net.path + ": of the MiniMax H3 models only the distilled HyperFlow Flash is supported");
+    }
+
     // the settings that a packed file has
     res.gguf.reset(gguf_init_empty());
     gguf_context * g = res.gguf.get();
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ltx ? "LTX 2.3" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ltx ? "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
-    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea ? 1e-5f : 1e-6f);
-    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ltx ? "ltx" : "qwen_image_2.1");
-    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : "img_in.weight", 1);
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea || is_h3 ? 1e-5f : 1e-6f);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
+    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : is_h3 ? net.size_of("video_patch_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : "img_in.weight", 1);
     set("clip.gen.image.embedding_length", n_embd);
     if (is_wan) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 5.0f);
@@ -637,6 +652,15 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         set("clip.gen.image.block_count",          net.blocks("transformer_blocks."));
         set("clip.gen.image.attention.head_count", net.size_of("transformer_blocks.0.attn1.to_gate_logits.weight", 1));
         set("clip.gen.image.projection_dim",       safetensors(to_rows[0]).at(LTX_TO_ROWS).shape.at(1));
+    } else if (is_h3) { // the distilled model has its noise levels in its file, with the 0 at the end
+        const auto levels = net.values_of("hyperflow_sigmas");
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+        gguf_set_arr_data(g, KEY_GEN_IMAGE_SIGMAS, GGUF_TYPE_FLOAT32, levels.data(), levels.size() - 1);
+        set("clip.gen.image.sampling.steps",       levels.size() - 1);
+        set("clip.gen.image.feed_forward_length",  net.size_of("token_refiner.blocks.0.mlp.fc2.weight", 0));
+        set("clip.gen.image.block_count",          net.blocks("blocks."));
+        set("clip.gen.image.attention.head_count", net.size_of("token_refiner.blocks.0.attn.out_proj.weight", 0) / net.size_of("token_refiner.blocks.0.attn.q_norm.weight", 0));
+        set("clip.gen.image.projection_dim",       net.size_of("condition_proj.weight", 0));
     } else if (is_krea) {
         // "Raw" and "Turbo" have the same tensors, only the name of the file tells them apart
         std::string name = net.path.substr(net.path.find_last_of("/\\") + 1);
@@ -671,6 +695,9 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     for (const auto & [name, info] : vae.tensors.items()) {
         n_tensors += info.at("shape").size() != 5 ? 1 : info.at("shape")[2].get<size_t>();
     }
+    for (const auto & path : sounds) {
+        n_tensors += safetensors(path).tensors.size();
+    }
     res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
     auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
         ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
@@ -698,7 +725,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
                 continue;
             }
             const std::string name   = is_ltx ? ltx_name(key) : key;
-            const std::string prefix = name.rfind("connector.", 0) == 0 ? "v.gen.text." : i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
+            const std::string prefix = name.rfind("connector.", 0) == 0 || (is_h3 && (name.rfind("token_refiner.", 0) == 0 || name.rfind("condition_proj.", 0) == 0)) ? "v.gen.text." : i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
             const size_t from = nets[i].offsets.at(key);
             const std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
             auto ends = [&](const std::string & end) { return name.size() >= end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0; };
@@ -711,7 +738,8 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
                 m.shape = { t->ne[3], t->ne[2], t->ne[1], t->ne[0] };
                 convert(prefix + name, { t->ne[0] * t->ne[1] * t->ne[2], t->ne[3] }, std::move(m));
             } else if ((is_wan && t->type != GGML_TYPE_F32 && (ends(".bias") || ends("modulation") || name.find("norm") != std::string::npos)) ||
-                       (is_krea && t->type != GGML_TYPE_F32 && (ends(".bias") || ends(".scale") || ends(".lin") || ends("projector.weight")))) {
+                       (is_krea && t->type != GGML_TYPE_F32 && (ends(".bias") || ends(".scale") || ends(".lin") || ends("projector.weight"))) ||
+                       (is_h3 && t->type != GGML_TYPE_F32 && ggml_n_dims(t) == 1)) {
                 m.shape = { ggml_nelements(t) };
                 convert(prefix + name, ne, std::move(m));
             } else if (t->type == GGML_TYPE_BF16) {
@@ -740,10 +768,13 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         if (is_flux && key == "bn.num_batches_tracked") {
             continue;
         }
+        if (is_h3 && (key == "decoder.mask_token" || key.rfind("encoder.", 0) == 0 || key.rfind("quant_conv.", 0) == 0)) {
+            continue; // shortcut: clips from text alone, its encoder is for given frames
+        }
         if (!is_wan_vae && key.find(".time_conv.") != std::string::npos) {
             continue; // time_conv joins the frames of a video, a single picture never runs it
         }
-        const std::string name = is_wan_vae ? wan_vae_name(key) : is_ltx ? ltx_name(key) : key;
+        const std::string name = is_wan_vae ? wan_vae_name(key) : is_ltx ? ltx_name(key) : key == "latents_mean" ? "latent_mean" : key == "latents_std" ? "latent_std" : key;
         mtmd_parts::made m = vae.at(key);
         int64_t n = 1;
         for (int64_t d : m.shape) {
@@ -766,6 +797,12 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         }
         if (name == "post_quant_conv.weight") {
             n_channels = s[0];
+        }
+        if (is_h3 && s.size() > 1) { // its decoder has matrices, the one of the cells as a kernel of one cell
+            m.to = name == "decoder.register_tokens" ? GGML_TYPE_F32 : GGML_TYPE_F16;
+            const std::vector<int64_t> ne = s.size() == 5 ? std::vector<int64_t>{ s[1], s[0] } : std::vector<int64_t>{ s[s.size() - 1], s[s.size() - 2] };
+            convert("v.gen.vae." + name, ne, std::move(m));
+            continue;
         }
         if (s.size() < 4 || name.size() < 7 || name.compare(name.size() - 7, 7, ".weight") != 0) {
             convert("v.gen.vae." + name, { n }, std::move(m));
@@ -797,7 +834,58 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         known("latent_std", std_flux);
         return res;
     }
-    if (is_ltx) { // its file has them too
+    if (is_ltx || is_h3) { // its file has them too
+        if (sounds.size() > (is_h3 ? 1 : 0)) {
+            throw std::runtime_error("this model has no use for " + sounds.back());
+        }
+        for (const auto & path : sounds) {
+            const safetensors file(path);
+            auto values = [&](const std::string & key) {
+                auto m = file.at(key);
+                m.to = GGML_TYPE_F32;
+                const auto bytes = m.bytes();
+                std::vector<float> v(bytes.size() / sizeof(float));
+                std::memcpy(v.data(), bytes.data(), bytes.size());
+                return v;
+            };
+            auto add = [&](const std::string & name, const std::vector<int64_t> & ne, std::vector<float> v) {
+                mtmd_parts::made m;
+                m.values = std::move(v);
+                convert("v.gen.sound." + name, ne, std::move(m));
+            };
+            std::vector<float> filter;
+            for (const auto & [key, info] : file.tensors.items()) {
+                if (key.rfind("decoder.", 0) != 0 && key.rfind("dec_in_proj.", 0) != 0 && key.rfind("latents_", 0) != 0) {
+                    continue; // its encoder is for a given sound
+                }
+                auto ends = [&](const std::string & end) { return key.size() > end.size() && key.compare(key.size() - end.size(), end.size(), end) == 0; };
+                if (ends(".filter")) { // one for all, the same up and down
+                    const auto v = values(key);
+                    if (v.size() != 12 || (!filter.empty() && v != filter)) {
+                        throw std::runtime_error(path + ": a sound decoder with more than one filter is not supported");
+                    }
+                    filter = v;
+                    continue;
+                }
+                auto m = file.at(key);
+                std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+                if (ends(".act.alpha") || ends(".act.beta")) {
+                    auto v = values(key);
+                    for (float & x : v) {
+                        x = ends(".alpha") ? std::exp(x) : 1.0f / (std::exp(x) + 1e-9f);
+                    }
+                    add(key, ne, std::move(v));
+                    continue;
+                }
+                m.to = GGML_TYPE_F32;
+                convert("v.gen.sound." + key, ne, std::move(m));
+            }
+            if (filter.empty()) {
+                throw std::runtime_error(path + " is no sound decoder that this program knows");
+            }
+            add("up",   { 7, 2 }, mtmd_gen_image_h3_up(filter));
+            add("down", { 12, 1 }, filter);
+        }
         return res;
     }
     known("latent_mean", !is_wan_vae ? QWEN_IMAGE_MEAN : n_channels == 16 ? WAN_21_MEAN : WAN_MEAN);

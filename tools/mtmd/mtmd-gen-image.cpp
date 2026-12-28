@@ -312,6 +312,122 @@ std::vector<float> mtmd_gen_image_ltx_freqs(int n_dims, int width) {
     return res;
 }
 
+int mtmd_gen_image_h3_latent_frames(int n_frames) {
+    return (n_frames - 5) / 17 * 5 + 2;
+}
+
+int mtmd_gen_image_h3_sound_steps(int n_frames) {
+    return std::max(1, (int) std::lround(n_frames * 40.0 / 24.0));
+}
+
+float mtmd_gen_image_h3_sound_level(float sigma) {
+    const float base = sigma / (12.0f + sigma * (1.0f - 12.0f));
+    return 3.0f * base / (1.0f + 2.0f * base);
+}
+
+std::vector<float> mtmd_gen_image_h3_places(int n_text, bool given, int n_sound_steps, int n_latent_frames, int rows, int cols) {
+    std::vector<float> at[3];
+    auto add = [&](float time, float row, float col) {
+        at[0].push_back(time);
+        at[1].push_back(row);
+        at[2].push_back(col);
+    };
+    // the middle of a picture is 16 at each size, and its area is the same
+    const float side = std::sqrt((float) rows * cols);
+    auto place = [&](int i, int n) { return (i / side + (1.0f - n / side) * 0.5f) * 32.0f; };
+    auto frame = [&](float time) {
+        for (int y = 0; y < rows; y++) {
+            for (int x = 0; x < cols; x++) {
+                add(time, place(y, rows), place(x, cols));
+            }
+        }
+    };
+    for (int i = 0; i < n_text; i++) {
+        add((float) i, 0.0f, 0.0f);
+    }
+    if (given) {
+        frame((float) n_text);
+    }
+    for (int channel = 0; channel < 2; channel++) { // at the left and the right side of the picture
+        for (int i = 0; i < n_sound_steps; i++) {
+            add((float) (n_text + i), 0.0f, place(channel == 0 ? 0 : cols - 1, cols));
+        }
+    }
+    float time = (float) n_text;
+    for (int t = 0; t < n_latent_frames; t++) {
+        frame(time);
+        time += (t % 5 == 0 ? 1 : 4) * 5.0f / 3.0f; // frames of this latent one, in steps of the sound
+    }
+    std::vector<float> res = std::move(at[0]);
+    res.insert(res.end(), at[1].begin(), at[1].end());
+    res.insert(res.end(), at[2].begin(), at[2].end());
+    return res;
+}
+
+void mtmd_gen_image_h3_sound_in(std::vector<float> & x, size_t n, float sigma) {
+    for (size_t i = 0; i < n; i++) {
+        x[i] /= 4.0f - 3.0f * sigma; // level of the clip / level of the sound
+    }
+}
+
+void mtmd_gen_image_h3_sound_out(std::vector<float> & v, const std::vector<float> & x, size_t n, float sigma) {
+    const float a = 1.0f + 3.0f * mtmd_gen_image_h3_sound_level(sigma);
+    for (size_t i = 0; i < n; i++) {
+        v[i] = a * v[i] - 3.0f * x[i];
+    }
+}
+
+std::vector<float> mtmd_gen_image_h3_up(const std::vector<float> & filter) {
+    std::vector<float> res(14, 0.0f);
+    for (int j = 0; j < 7; j++) {
+        for (int p = 0; p < 2; p++) {
+            const int k = 11 + p - 2 * j; // the new value 2 * t + p reads the old one t + j - 3
+            res[p * 7 + j] = k >= 0 && k < 12 ? 2.0f * filter[k] : 0.0f; // twice: every other value it goes over is a zero
+        }
+    }
+    return res;
+}
+
+std::vector<float> mtmd_gen_image_h3_angles(int w, int h, int n_frames) {
+    constexpr int n = 8;
+    std::vector<float> res((size_t) 3 * n * (w * h * n_frames + 5), 0.0f), speeds(n);
+    for (int i = 0; i < n; i++) {
+        speeds[i] = std::pow(100.0f, -2.0f * i / (2 * n));
+    }
+    size_t at = 0;
+    for (int i = 0; i < w * h * n_frames; i++) {
+        const int   of[3] = { i / (w * h), i / w % h, i % w }, all[3] = { n_frames, h, w };
+        for (int k = 0; k < 3; k++) {
+            const float place = (2.0f * (of[k] + 0.5f) / all[k] - 1.0f) * 6.28318530717958647692f;
+            for (int j = 0; j < n; j++) {
+                res[at++] = place * speeds[j];
+            }
+        }
+    }
+    return res;
+}
+
+float mtmd_gen_image_h3_share(int i, int n, int before, int after) {
+    auto rise = [](float t) { return t * t * t * (t * (6.0f * t - 15.0f) + 10.0f); };
+    return (i < before ? rise((float) i / before) : 1.0f) * (n - i < after ? rise((float) (n - i) / after) : 1.0f);
+}
+
+std::vector<int> mtmd_gen_image_h3_tiles(int n, int tile) {
+    if (n <= tile) {
+        return { 0 };
+    }
+    const int    more   = n - tile, least = 1 + (more - 1) / (tile - 1), most = std::max(1, 2 * more / tile);
+    const double wanted = more / (0.75 * tile);
+    auto miss = [&](int k) { return std::fabs(1.0 / k - 1.0 / wanted); };
+    const int low = std::min(std::max((int) std::floor(wanted), least), most), high = std::min(std::max((int) std::ceil(wanted), least), most);
+    const int k = miss(high) < miss(low) ? high : low;
+    std::vector<int> res;
+    for (int i = 0; i <= k; i++) {
+        res.push_back(i * more / k);
+    }
+    return res;
+}
+
 void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vector<int32_t> pos[3]) {
     for (int t = 0; t < n_frames; t++) {
         for (int y = 0; y < rows; y++) {
@@ -342,6 +458,7 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "network",     2, { "v.gen.dit." } },
         { "VAE decoder", 1, { "v.gen.vae.decoder.", "v.gen.vae.post_quant_conv.", "v.gen.vae.latent_" } },
         { "text encoder", 1, { "v.gen.text." } }, // only some models have it
+        { "sound decoder", 1, { "v.gen.sound." } }, // only some models have it
     };
     return parts;
 }
@@ -368,6 +485,8 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     n_seen      = 0;
     if (is_ltx()) {
         // a token is a latent cell
+    } else if (is_h3()) {
+        n_patch = 2;
     } else if (is_video()) {
         n_patch = (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.head.head.weight")->ne[1] / (double) n_channels));
         n_seen  = (int) model.cbx_tensors.at("v.gen.dit.patch_embedding.weight")->ne[0] / (n_patch * n_patch) - n_channels;
@@ -575,7 +694,8 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
     return no_room ? run_groups(encode, width, height, groups, inp, out, /* cpu */ true, no_room) : ok;
 }
 
-bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room) {
+bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room,
+        const std::function<void(size_t i_group, const std::vector<float> & part)> & each) {
     int n_frames = 0;
     for (int n : groups) {
         n_frames += n;
@@ -590,7 +710,8 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     next.cells = std::max(width, height) / n_downscale;
     next.shape = std::to_string(width) + " x " + std::to_string(height) + ", " + std::to_string(groups.back()) + (groups.size() > 1 ? " in each group" : " alone");
     next.graphs.push_back(group(0));
-    if (groups.size() > 1) {
+    const auto angles = is_h3() ? mtmd_gen_image_h3_angles(width / n_downscale, height / n_downscale, groups[0]) : std::vector<float>();
+    if (groups.size() > 1 && !is_h3()) { // its groups know nothing of each other
         // without room for the weights of the VAE beside the history they are copied for each group
         // before the frames are cut into tiles the history goes to RAM: the overlap of the tiles costs more than one read and one write of it per group.
         // --moe media-kept=ram|card: only there
@@ -628,14 +749,23 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
         bool ok = true;
         for (size_t i = 0; ok && i < groups.size(); i++) {
             std::vector<float> part;
-            ok = compute(group(i),
-                { { encode ? "inp_pixels" : "inp_latent", { inp.data() + i_frame * n_frame, (groups[i] + ahead(i)) * n_frame * sizeof(float) } } }, part, no_room,
+            inputs of = { { encode ? "inp_pixels" : "inp_latent", { inp.data() + i_frame * n_frame, (groups[i] + ahead(i)) * n_frame * sizeof(float) } } };
+            if (is_h3()) {
+                of.push_back({ "inp_angle", bytes_of(angles) });
+            }
+            ok = compute(group(i), of, part, no_room,
                 i == 0 || groups[i] != groups[1] || ahead(i) != ahead(1) ? "" : "a group of frames"); // the later ones are alike: one graph for them
+            i_frame += groups[i];
+            if (each) {
+                if (ok) {
+                    each(i, part);
+                }
+                continue;
+            }
             if (i == 1) {
                 out.reserve(out.size() + (groups.size() - 1) * part.size()); // all later groups are of this size
             }
             out.insert(out.end(), part.begin(), part.end());
-            i_frame += groups[i];
         }
         if (!no_room) {
             leave();
@@ -689,6 +819,15 @@ bool mtmd_gen_image_runner::encode_states(const float * states, int n_tokens, in
     }
     const auto freqs = mtmd_gen_image_ltx_freqs(1, model.hparams.n_embd);
     const int  n     = model.hparams.projection_dim;
+    if (is_h3()) {
+        return run_text(std::to_string(n_tokens) + " rows", [&]() {
+            auto g = std::make_unique<mtmd_graph_h3>(model, weights);
+            set_lanes(*g);
+            ggml_cgraph * gf = g->build_text(n_tokens);
+            graph = std::move(g);
+            return gf;
+        }, { { "inp_text", { states, sizeof(float) * n * n_tokens } } }, rows);
+    }
     return run_text(std::to_string(n_tokens) + " rows", [&]() {
         auto g = std::make_unique<mtmd_graph_ltx>(model, weights);
         set_lanes(*g);
@@ -699,9 +838,39 @@ bool mtmd_gen_image_runner::encode_states(const float * states, int n_tokens, in
 }
 
 bool mtmd_gen_image_runner::run_text(const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & rows) {
+    return run_part(TEXT, shape, build, inp, rows);
+}
+
+bool mtmd_gen_image_runner::decode_sound(const std::vector<float> & x, std::vector<float> & out) {
+    static constexpr size_t n = mtmd_gen_image_h3_sound_values;
+    const size_t n_steps = h3.n_sound_steps, n_row = x.size() / (2 * n_steps);
+    out.clear();
+    for (size_t channel = 0; channel < 2; channel++) {
+        std::vector<float> latent(n * n_steps), part;
+        for (size_t i = 0; i < latent.size(); i++) {
+            latent[i] = x[(channel * n_steps + i / n) * n_row + i % n] / 4.0f; // the sampler carries 4 times the sound
+        }
+        if (!run_part(SOUND, std::to_string(n_steps) + " steps of sound", [&]() {
+            auto g = std::make_unique<mtmd_graph_h3_sound>(weights);
+            set_lanes(*g);
+            ggml_cgraph * gf = g->build((int) n_steps);
+            graph = std::move(g);
+            return gf;
+        }, { { "inp_latent", bytes_of(latent) } }, part)) {
+            return false;
+        }
+        out.resize(2 * part.size());
+        for (size_t i = 0; i < part.size(); i++) {
+            out[2 * i + channel] = part[i];
+        }
+    }
+    return true;
+}
+
+bool mtmd_gen_image_runner::run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & rows) {
     for (bool cpu : { false, true }) {
         running next;
-        next.part    = TEXT;
+        next.part    = part;
         next.shape   = shape;
         next.choices = { { true, false }, { false, false } };
         if (cpu) {
@@ -738,9 +907,61 @@ bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, 
     return run_vae(true, width, height, mtmd_gen_image_frame_groups(n_frames), pixels, latent);
 }
 
+bool mtmd_gen_image_runner::decode_h3(const std::vector<float> & latent, int width, int height, int n_frames, std::vector<float> & pixels) {
+    static constexpr int tile = 16, n_latent = 7, n_step = 5, n_used = 17, n_over = 5, n_skip = 3; // latent frames of a run and to the next run; frames that it gives, that go over, that are left out before both
+    const int w = width / n_downscale, h = height / n_downscale, lt = latent_frames(n_frames), n_runs = std::max(1, (lt - 2) / n_step);
+    const int tw = std::min(w, tile), th = std::min(h, tile), pw = tw * n_downscale, ph = th * n_downscale;
+    struct part_t { int run, x, y, before[2], after[2]; }; // cells, and pixels that a neighbour has too
+    std::vector<part_t> parts;
+    std::vector<float>  inp;
+    const auto xs = mtmd_gen_image_h3_tiles(w, tile), ys = mtmd_gen_image_h3_tiles(h, tile);
+    auto shared = [&](const std::vector<int> & at, size_t i) { return i > 0 && i < at.size() ? (at[i - 1] + tile - at[i]) * n_downscale : 0; };
+    for (int run = 0; run < n_runs; run++) {
+        for (size_t iy = 0; iy < ys.size(); iy++) {
+            for (size_t ix = 0; ix < xs.size(); ix++) {
+                parts.push_back({ run, xs[ix], ys[iy], { shared(xs, ix), shared(ys, iy) }, { shared(xs, ix + 1), shared(ys, iy + 1) } });
+                for (int t = 0; t < n_latent; t++) {
+                    const size_t frame = (size_t) std::min(run * n_step + t, lt - 1) * w * h; // behind the end the last one again
+                    for (int y = 0; y < th; y++) {
+                        const auto row = latent.begin() + (frame + (size_t) (ys[iy] + y) * w + xs[ix]) * n_channels;
+                        inp.insert(inp.end(), row, row + tw * n_channels);
+                    }
+                }
+            }
+        }
+    }
+    const size_t n_plane = (size_t) width * height;
+    auto each = [&](size_t i, const std::vector<float> & part) {
+        const part_t & p = parts[i];
+        if (i == 0) {
+            pixels.assign(n_plane * n_colors * n_frames, 0.0f);
+        }
+        for (int t = 0; t < n_used + n_over && p.run * n_used + t < n_frames; t++) {
+            // the frames that go over: this run fades in over those of the one before, whose last ones fade out
+            const float now = t < n_over && p.run > 0 ? (float) t / n_over : t >= n_used && p.run + 1 < n_runs ? 1.0f - (float) (t - n_used) / n_over : 1.0f;
+            const int   from = t + n_skip + (t >= n_used ? n_skip : 0);
+            for (int c = 0; c < n_colors; c++) {
+                for (int y = 0; y < ph; y++) {
+                    const float   s   = now * mtmd_gen_image_h3_share(y, ph, p.before[1], p.after[1]);
+                    const float * src = part.data() + ((size_t) (from * n_colors + c) * ph + y) * pw;
+                    float *       dst = pixels.data() + ((size_t) (p.run * n_used + t) * n_colors + c) * n_plane + (size_t) (p.y * n_downscale + y) * width + p.x * n_downscale;
+                    for (int x = 0; x < pw; x++) {
+                        dst[x] += s * mtmd_gen_image_h3_share(x, pw, p.before[0], p.after[0]) * src[x];
+                    }
+                }
+            }
+        }
+    };
+    const std::vector<int> groups(parts.size(), n_latent);
+    std::vector<float> none;
+    bool no_room = false;
+    const bool ok = run_groups(false, pw, ph, groups, inp, none, /* cpu */ false, no_room, each);
+    return no_room ? run_groups(false, pw, ph, groups, inp, none, /* cpu */ true, no_room, each) : ok;
+}
+
 bool mtmd_gen_image_runner::decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba) {
     std::vector<float> pixels;
-    if (!run_vae(false, width, height, mtmd_gen_image_latent_groups(latent_frames(n_frames), n_group, n_group_ahead), latent, pixels)) {
+    if (is_h3() ? !decode_h3(latent, width, height, n_frames, pixels) : !run_vae(false, width, height, mtmd_gen_image_latent_groups(latent_frames(n_frames), n_group, n_group_ahead), latent, pixels)) {
         return false;
     }
     if (!mtmd_gen_image_to_rgba(pixels, width, height, n_frames, n_vae_patch, n_colors, rgba)) {
@@ -1803,6 +2024,9 @@ std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_i
     if (is_ltx()) {
         return std::make_unique<mtmd_graph_ltx_vae>(weights, history);
     }
+    if (is_h3()) {
+        return std::make_unique<mtmd_graph_h3_vae>(weights);
+    }
     return std::make_unique<mtmd_graph_wan_vae>(weights, history);
 }
 
@@ -1901,6 +2125,17 @@ ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_giv
     if (is_ltx()) {
         return of_clip(std::make_unique<mtmd_graph_ltx>(model, weights));
     }
+    if (is_h3()) {
+        auto g = std::make_unique<mtmd_graph_h3>(model, weights);
+        g->n_chunks = n_chunks;
+        g->n_layers = n_layers;
+        g->mid = mid;
+        set_lanes(*g);
+        ggml_cgraph * gf = inputs_on_card(g->build_velocity(h3.n_text, n_given, 2 * h3.n_sound_steps, n_tokens - n_given - 2 * h3.n_sound_steps, n_passes));
+        count_ops(gf);
+        graph = std::move(g);
+        return gf;
+    }
     auto g = std::make_unique<mtmd_graph_wan>(model, weights);
     g->split = split != nullptr;
     g->net   = stage.part == NETWORK_HIGH ? "dit_high" : "dit";
@@ -1949,7 +2184,7 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_token
     next.choices = network_choices(/* with_kept */ false, /* with_together */ false); // on one GPU the passes run one after the other: together they take twice the room
     for (int i = 0; i < n_passes; i++) {
         next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given, 1); });
-        next.tokens.emplace_back(n_tokens, 0);
+        next.tokens.emplace_back(n_tokens + (is_h3() ? h3.n_text : 0), 0);
     }
     next.copies = [=](int n) { return build_network_video(n_tokens, n_given, n); };
     if (n_passes > 1) {
@@ -2200,9 +2435,18 @@ bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const st
 bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, int n_given, const std::vector<int32_t> pos[3], const std::vector<std::pair<const float *, int>> & texts, float time,
         std::vector<std::vector<float>> & out) {
     const int    n_tokens = (int) pos[0].size();
-    const size_t n_text   = (size_t) text_width() * text_most(); // values
+    const size_t n_text   = (size_t) text_width() * (is_h3() ? h3.n_text : text_most()); // values
+    const size_t n_sound  = is_h3() ? (size_t) 2 * h3.n_sound_steps * n_channels * n_patch * n_patch : 0;
     const auto   freqs    = is_ltx() ? mtmd_gen_image_ltx_freqs(3, model.hparams.n_embd) : std::vector<float>();
     const float  times[2] = { time * 1000.0f, 0.0f };
+    float there[2][4]; // MiniMax H3, at the start and the end of the step: of the clip, the sound, given frames and a given sound
+    for (int i = 0; i < 2 && is_h3(); i++) {
+        const float s = std::max(i == 0 ? time : h3.next, 1e-6f);
+        there[i][0] = 1.0f - s;
+        there[i][1] = 1.0f - mtmd_gen_image_h3_sound_level(s);
+        there[i][2] = std::max(1.0f - std::max(time, 1e-6f), 0.999f);
+        there[i][3] = 1.0f;
+    }
     out.resize(texts.size());
     return step(texts.size(), [&](size_t from, size_t to, bool & no_room) {
         std::vector<float> latents, rows(n_text * (to - from), 0.0f), all;
@@ -2217,15 +2461,20 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         inputs inp = {
             { "inp_latent", bytes_of(latents) },
             { "inp_text",   bytes_of(rows) },
-            { "inp_time",   { times, sizeof(float) * (n_given > 0 ? 2 : 1) } },
+            { "inp_time",   { is_h3() ? there[0] : times, sizeof(float) * (is_h3() ? 4 : n_given > 0 ? 2 : 1) } },
         };
-        const auto places = is_ltx() ? mtmd_gen_image_ltx_places(at) : std::vector<float>();
+        const auto places = is_ltx() ? mtmd_gen_image_ltx_places(at) : is_h3() ? mtmd_gen_image_h3_places(h3.n_text, false, h3.n_sound_steps, h3.n_latent, h3.rows, h3.cols) : std::vector<float>();
         if (is_ltx()) {
             inp.push_back({ "inp_freq", bytes_of(freqs) });
             inp.push_back({ "inp_pos",  bytes_of(places) });
         }
-        for (int i = 0; i < 3 && !is_ltx(); i++) {
+        for (int i = 0; i < 3 && !is_ltx() && !is_h3(); i++) {
             inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(at[i]) });
+        }
+        if (is_h3()) {
+            mtmd_gen_image_h3_sound_in(latents, n_sound, time);
+            inp.push_back({ "inp_time_next", { there[1], sizeof(there[1]) } });
+            inp.push_back({ "inp_pos",       bytes_of(places) });
         }
         const int n = (int) (to - from);
         const std::string as = std::to_string(n) + " passes of a clip of " + std::to_string(n_tokens) + ", " + std::to_string(n_given) + " given, in " + std::to_string(n_chunks) + ", " +
@@ -2235,6 +2484,9 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         }
         for (size_t p = from; p < to; p++) {
             out[p].assign(all.begin() + (p - from) * (all.size() / n), all.begin() + (p - from + 1) * (all.size() / n));
+        }
+        if (is_h3()) {
+            mtmd_gen_image_h3_sound_out(out[from], latents, n_sound, time);
         }
         return true;
     });

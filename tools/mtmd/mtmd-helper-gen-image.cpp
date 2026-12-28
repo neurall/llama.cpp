@@ -172,7 +172,8 @@ const layers_recipe & recipe_of(int n_layers) {
         std::iota(res.layers.begin(), res.layers.end(), 0); // the last one is what comes out of the text model
         return res;
     }();
-    for (const auto * r : { &flux, &krea, &ltx }) {
+    static const layers_recipe h3 = { "", "", true, false, 0, { 50 }, "MiniMax H3 reads what comes out of the first 50 layers of Qwen3-VL 32B" };
+    for (const auto * r : { &flux, &krea, &ltx, &h3 }) {
         if (n_layers == (int) r->layers.size()) {
             return *r;
         }
@@ -184,7 +185,7 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
     const llama_model * model  = llama_get_model(lctx);
     const llama_vocab * vocab  = llama_model_get_vocab(model);
     const size_t        n_embd = llama_model_n_embd(model), n_layers = recipe.layers.size();
-    if (llama_model_n_layer(model) < recipe.layers.back() + (recipe.with_start ? 0 : 1)) {
+    if (llama_model_n_layer(model) < recipe.layers.back() + (recipe.with_start || recipe.layers.size() == 1 ? 0 : 1)) { // those two models may read what comes out of the last one
         LOG_ERR("%s: the text model has %d layers, %s\n", __func__, llama_model_n_layer(model), recipe.needs);
         return false;
     }

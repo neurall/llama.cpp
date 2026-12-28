@@ -546,6 +546,10 @@ MTMD_API mtmd_bitmap * mtmd_gen_image_fit(const mtmd_bitmap * image, int32_t wid
 // returns 0 on success, 1 on invalid parameters, 2 when a graph fails, 3 when the callback ended it
 MTMD_API int32_t mtmd_gen_image(mtmd_context * ctx, const struct mtmd_gen_image_params * params, const struct mtmd_gen_image_input * input, unsigned char * rgba);
 
+// the sound that belongs to a clip of the last request, MiniMax H3 with its sound decoder's file: n_samples pairs of a left and a right value in [-1, 1], valid until the next request.
+// nullptr: the clip has none
+MTMD_API const float * mtmd_gen_image_sound(const mtmd_context * ctx, int32_t i_batch, size_t * n_samples, int32_t * sample_rate);
+
 // optional, once at the start and before the text encoder is loaded: the one-time work for results of this size (kernels, memory pools, how fast each card is),
 // which the first request would do else. The mmproj may be loaded with a vocabulary-only text model for it
 MTMD_API void mtmd_gen_image_prepare(mtmd_context * ctx, const struct mtmd_gen_image_params * params);

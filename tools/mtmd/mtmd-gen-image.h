@@ -11,6 +11,7 @@
 #include "mtmd-subcontext.h"
 
 #include <cstdint>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -104,6 +105,27 @@ std::vector<int> mtmd_gen_image_latent_groups(int n_frames, int n_group, int n_a
 // LTX turns its heads by the time in seconds and the pixels: [3, tokens] and, for the values of a row, [3, width / 2]
 std::vector<float> mtmd_gen_image_ltx_places(const std::vector<int32_t> pos[3]);
 std::vector<float> mtmd_gen_image_ltx_freqs(int n_dims, int width);
+
+// MiniMax H3. Its clips have 17 * n + 5 frames, 5 latent frames for each 17 of them and 2 for the rest
+int mtmd_gen_image_h3_latent_frames(int n_frames);
+int mtmd_gen_image_h3_sound_steps(int n_frames); // latent sound: 40 a second at 24 frames, two channels of them are rows of the network
+// the sound follows its own noise levels, both come from one schedule with a shift of 12 for the clip and 3 for the sound
+float mtmd_gen_image_h3_sound_level(float sigma);
+// time, row and column of all rows, each direction behind the other: the prompt, a given first frame if there is one, the sound of both channels, the clip of rows x cols tokens
+std::vector<float> mtmd_gen_image_h3_places(int n_text, bool given, int n_sound_steps, int n_latent_frames, int rows, int cols);
+static constexpr size_t mtmd_gen_image_h3_sound_values = 32; // of a row of sound
+// the sampler carries the sound on the levels of the clip, where its way is straight too. In front of the network the first n values of x change to the level of the sound, behind it the velocity
+// of the sound, from the same values, to that of what the sampler carries. The last one of these is 4 times the sound
+void mtmd_gen_image_h3_sound_in(std::vector<float> & x, size_t n, float sigma);
+void mtmd_gen_image_h3_sound_out(std::vector<float> & v, const std::vector<float> & x, size_t n, float sigma);
+// its sound decoder doubles the values of a channel before each wave function: from the 12 values of the filter to a matrix of 7 values around a place, for the first and the second new one
+std::vector<float> mtmd_gen_image_h3_up(const std::vector<float> & filter);
+// what the heads of its decoder turn by, for w x h cells of n_frames and 5 more rows: [3 directions x 8 speeds, rows]
+std::vector<float> mtmd_gen_image_h3_angles(int w, int h, int n_frames);
+// share of pixel i of a tile of n pixels, of which `before` and `after` lie on its neighbours: those of two neighbours add up to 1
+float mtmd_gen_image_h3_share(int i, int n, int before, int after);
+// where the tiles of its decoder begin on a side of n cells, as stable-diffusion.cpp places them: near a quarter of overlap, never three on one cell
+std::vector<int> mtmd_gen_image_h3_tiles(int n, int tile);
 
 // rope positions of the tokens of a clip: time, row, column
 void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vector<int32_t> pos[3]);
@@ -444,6 +466,56 @@ struct mtmd_graph_wan : mtmd_gen_image_graph {
     ggml_cgraph * build_velocity(int n_tokens, int n_given, int n_passes = 1);
 };
 
+// the video model MiniMax H3
+struct mtmd_graph_h3 : mtmd_graph_rows {
+    using mtmd_graph_rows::mtmd_graph_rows;
+
+    // once for each prompt: "inp_text" [text width, n_tokens] to "out" [width, n_tokens]
+    ggml_cgraph * build_text(int n_tokens);
+    // passes at one noise level, each of n_text rows of build_text(), then in "inp_latent" the rows of given frames (free of noise), of the sound (its values first, zeros behind them) and of
+    // the clip. "inp_time" and "inp_time_next": how much of the clip, the sound, the given frames and a given sound is there (0 to 1) at the start and the end of the step. "inp_pos" [rows, 3]:
+    // time, row and column. "out": the velocity of all rows behind the text, of which the given ones mean nothing
+    ggml_cgraph * build_velocity(int n_text, int n_given, int n_sound, int n_clip, int n_passes = 1);
+
+private:
+    struct turn_t { ggml_tensor * cos, * sin; }; // [half of what turns, 1, rows]
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
+    std::array<ggml_tensor *, 3> heads(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * turned(ggml_tensor * x, const turn_t & t, int64_t from) const;
+};
+
+// the picture decoder of MiniMax H3. 7 latent frames give 28 frames, of which 17 are used and 5 more go over into those of the next ones
+// shortcut: one GPU; give each GPU some of the tiles when it takes long
+struct mtmd_graph_h3_vae : mtmd_graph_vae {
+    static constexpr int d_head = 64, n_angles = 24;
+    using mtmd_graph_vae::mtmd_graph_vae;
+
+    int  n_channels()  const override;
+    int  n_colors()    const override { return 3; }
+    int  n_patch()     const override { return 1; }
+    int  n_downscale() const override { return 16; }
+    bool by_cells()    const override { return false; }
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
+    // "inp_latent" and "inp_angle" of mtmd_gen_image_h3_angles() to 4 frames for each latent one
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
+};
+
+// the sound decoder of MiniMax H3 (BigVGAN): 800 values at 32000 a second for each latent step of a channel
+struct mtmd_graph_h3_sound : mtmd_gen_image_graph {
+    static constexpr int rate = 32000;
+    using mtmd_gen_image_graph::mtmd_gen_image_graph;
+
+    // "inp_latent" [32, n_steps] to "out" [800 * n_steps] in [-1, 1]
+    ggml_cgraph * build(int n_steps);
+
+private:
+    ggml_tensor * conv1d(ggml_tensor * x, const std::string & name, int dilation = 1) const; // x: [steps, channels], as many steps come out
+    ggml_tensor * held(ggml_tensor * x, int n_before, int n_after) const;                     // the first and the last value again
+    ggml_tensor * wave(ggml_tensor * x, const std::string & name) const;                      // at twice the rate, so that it makes no false tones
+};
+
 // the video model of LTX 2.3
 struct mtmd_graph_ltx : mtmd_graph_rows {
     static constexpr int n_text = 1024; // rows of the prompt the network reads
@@ -498,10 +570,12 @@ struct mtmd_gen_image_runner {
     mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads);
 
     bool is_ltx()   const { return model.proj_type == PROJECTOR_TYPE_LTX; }
-    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx(); }
-    int  latent_frames(int n_frames) const { return 1 + (n_frames - 1) / n_time; }
+    bool is_h3()    const { return model.proj_type == PROJECTOR_TYPE_MINIMAX_H3; }
+    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx() || is_h3(); }
+    int  latent_frames(int n_frames) const { return is_h3() ? mtmd_gen_image_h3_latent_frames(n_frames) : 1 + (n_frames - 1) / n_time; }
+    bool frames_ok(int n_frames) const { return is_h3() ? n_frames % 17 == 5 : n_frames % n_time == 1; }
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
-    int  text_width() const { return is_ltx() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
+    int  text_width() const { return is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
@@ -515,6 +589,16 @@ struct mtmd_gen_image_runner {
     // rgba: n_frames pictures of width * height * 4 bytes, both sides a multiple of n_downscale; latent: [n_channels, cells of all latent frames]
     // n_grey: of the frames, the last ones, which are not in rgba
     bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey = 0);
+    // MiniMax H3: what a step of a clip knows beside its rows. Its x is the sound, one row of a token for each step of a channel, then the clip
+    struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; }; // next: the noise at the end of the step
+    h3_clip h3;
+    bool has_sound() const { return model.cbx_tensors.count("v.gen.sound.dec_in_proj.weight") > 0; }
+    std::vector<std::vector<float>> sounds; // of the last request, for each time: a value of the left and one of the right channel, and so on
+    // x: the rows of the sound behind the last step
+    bool decode_sound(const std::vector<float> & x, std::vector<float> & out);
+    int h3_sound_rows() const { return is_h3() ? 2 * h3.n_sound_steps : 0; }
+    void h3_begin(int n_text, int n_frames, int rows, int cols) { h3 = { n_text, mtmd_gen_image_h3_sound_steps(n_frames), latent_frames(n_frames), rows, cols, 0.0f }; }
+
     // Stable Diffusion has its text encoder in its file. rows: what the network reads for this prompt and size
     bool encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows);
     // LTX: the states of the text model for a prompt to the rows that its network reads
@@ -550,7 +634,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT, SOUND }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -716,9 +800,12 @@ private:
     // runs its groups one after the other, `inp` and `out` hold all frames; the history stays on the card. The decoder reads n_group_ahead latent frames of the next group too
     int n_group = 1, n_group_ahead = 0;
     // no_room: the card has none for this size
-    bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room);
+    bool decode_h3(const std::vector<float> & latent, int width, int height, int n_frames, std::vector<float> & pixels);
+    // each: takes the result of a group instead of `out`; the first group may come again
+    bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room, const std::function<void(size_t i_group, const std::vector<float> & part)> & each = nullptr);
 
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
+    bool run_part(int part, const std::string & shape, const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out);
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     // more: other results of the graph, by name and with their size
     bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room, const std::string & as = "",

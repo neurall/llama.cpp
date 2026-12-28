@@ -121,6 +121,7 @@ add_library(mtmd
             models/krea.cpp
             models/ltx.cpp
             models/ltx-vae.cpp
+            models/minimax-h3.cpp
             models/stable-diffusion.cpp
             models/clip-text.cpp
             models/wan-vae.cpp
