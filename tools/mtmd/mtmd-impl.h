@@ -661,6 +661,7 @@ enum projector_type {
     PROJECTOR_TYPE_QWEN_IMAGE,
     PROJECTOR_TYPE_WAN,
     PROJECTOR_TYPE_FLUX2,
+    PROJECTOR_TYPE_KREA2,
     PROJECTOR_TYPE_UNKNOWN,
 };
 
@@ -773,6 +774,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_QWEN_IMAGE,        "qwen_image_2.1"},
     { PROJECTOR_TYPE_WAN,               "wan"},
     { PROJECTOR_TYPE_FLUX2,             "flux2"},
+    { PROJECTOR_TYPE_KREA2,             "krea2"},
 };
 
 static projector_type projector_type_from_string(const std::string & str) {

@@ -20,7 +20,7 @@
 
 // !!! Internal header, to be used by mtmd only !!!
 
-// Picture generation with Qwen-Image-2.1 and FLUX.2 klein, video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
+// Picture generation with Qwen-Image-2.1, FLUX.2 klein and Krea 2, video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
 
 // the shift of the noise levels for a picture of n_tokens latent tokens, it grows with the picture
 float mtmd_gen_image_shift(int n_tokens);
@@ -32,6 +32,9 @@ std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift 
 
 // the shift of FLUX.2, which also grows with fewer steps
 float mtmd_gen_image_shift_flux(int n_tokens, int n_steps);
+
+// the shift of Krea 2 before its distillation
+float mtmd_gen_image_shift_krea(int n_tokens);
 
 // a run of tokens in the sequence of the image model that sees everything before it: a text is causal, a picture sees all of itself
 struct mtmd_gen_image_segment {
@@ -280,15 +283,55 @@ struct mtmd_graph_qwen_image : mtmd_gen_image_graph {
     ggml_cgraph * build_velocity(const std::vector<mtmd_gen_image_pass> & passes);
 };
 
-struct mtmd_graph_flux : mtmd_gen_image_graph {
-    static constexpr int n_text_least = 512; // rows of text: a shorter prompt is filled up with padding, which the model reads
-
+// A network over passes of a prompt and a picture whose rows attend to each other. Each GPU has a range of the rows and computes it in pieces, which add their results where the rows lie
+struct mtmd_graph_rows : mtmd_gen_image_graph {
     const mtmd_model & model;
 
-    mtmd_graph_flux(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+    mtmd_graph_rows(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
+protected:
+    struct piece_t { // rows of one pass, counted from the first one of the lane
+        int pass, from, to;
+        bool image; // of the picture, else of the text. Not set where both are treated alike
+        ggml_tensor * x = nullptr;                   // these rows as the last addition left them
+        ggml_tensor * q = nullptr, * mlp = nullptr;  // of the layer that is built. mlp: what else it needs behind the attention
+    };
+    struct lane_t {
+        int from = 0, to = 0;
+        ggml_tensor * pos[3] = {};
+        std::vector<piece_t> pieces;
+        ggml_tensor * k = nullptr, * v = nullptr; // of the layer that is built, [head size, heads, rows]
+    };
+    int n_text = 0, n_tokens = 0; // of a pass
+    std::vector<lane_t> ls;
+
+    void rows_begin(int n_text, int n_image, int n_passes);
+    ggml_tensor * rows(ggml_tensor * x, int64_t from, int64_t to) const;
+    std::vector<piece_t> cut(const lane_t & l, int size, bool apart) const;
+    void in_new_pieces(lane_t & l, bool apart) const;                                  // x of all pieces of a lane, cut anew
+    void lane_begins(lane_t & l, int from, int to, ggml_tensor * const inp_pos[3]) const; // in pieces of text or picture
+    int  row_of(const lane_t & l, const piece_t & c) const;                            // the first one, in the input of its kind
+    ggml_tensor * turned(const lane_t & l, const piece_t & c, ggml_tensor * x, const int dims[3], float base) const;
+    void keep(lane_t & l, piece_t & c, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const; // of a piece, for the attention of all lanes. q: nullptr where nobody reads the result
+    void attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then) const;
+    void add(piece_t & c, ggml_tensor * more) const;
+    void middle(size_t i_lane, int il, int last);
+    ggml_cgraph * finish_lanes(const std::function<ggml_tensor * (size_t i_lane, ggml_tensor * x)> & head); // of the picture's rows
+};
+
+struct mtmd_graph_flux : mtmd_graph_rows {
+    using mtmd_graph_rows::mtmd_graph_rows;
+    static constexpr int n_text_least = 512; // rows of text: a shorter prompt is filled up with padding, which the model reads
 
     // passes at one noise level, each of n_text rows of the prompt and n_image tokens: "inp_text", "inp_latent", "inp_time" and "inp_pos_*" (mtmd_gen_image_layout_flux) to
     // "out", the velocity of the picture. Inputs and output of the passes follow each other
+    ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
+};
+
+struct mtmd_graph_krea : mtmd_graph_rows {
+    using mtmd_graph_rows::mtmd_graph_rows;
+    // as mtmd_graph_flux: passes of n_text rows of the prompt and n_image tokens. "inp_latent": the 2 x 2 cells of a token behind each other, each with all its values, as "out" gives them
+    // back. "inp_text": the inputs of the layers of the text model behind each other in each row. "inp_pos_0" and "inp_pos_1": row and column
     ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
 };
 
@@ -336,11 +379,13 @@ struct mtmd_gen_image_runner {
 
     bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN; }
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
+    bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
+    bool text_changes() const { return is_flux() || is_krea(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build
     mtmd_gen_image_layout layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const;
     int start_text() const { return is_flux() ? mtmd_graph_flux::n_text_least : 64; } // rows, for a start that knows no prompt: times and places depend little on them
     // both sides of a picture are a multiple of it
-    int  size_multiple() const { return is_video() || is_flux() ? n_downscale * n_patch : 32; }
+    int  size_multiple() const { return is_video() || text_changes() ? n_downscale * n_patch : 32; }
 
     // rgba: n_frames pictures of width * height * 4 bytes, both sides a multiple of n_downscale; latent: [n_channels, cells of all latent frames]
     // n_grey: of the frames, the last ones, which are not in rgba

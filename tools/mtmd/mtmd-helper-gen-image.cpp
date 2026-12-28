@@ -151,24 +151,29 @@ bool encode_video_prompt(llama_context * lctx, const char * prompt, std::vector<
     return true;
 }
 
-// the prompt of FLUX.2: the inputs of three layers of the text model behind each other in each row, at least 512 rows. The rows behind the prompt are padding that sees the prompt
-constexpr int flux_layers[3] = { 9, 18, 27 };
+// A prompt whose rows hold the inputs of several layers of the text model behind each other
+struct layers_recipe {
+    std::string      head, tail; // around the prompt
+    bool             with_head;  // its rows belong to the result
+    size_t           n_least;    // rows: those behind the prompt are padding that sees the prompt, which the model reads
+    std::vector<int> layers;
+    const char *     needs;
+};
 
-void flux_layers_on(llama_context * lctx) { // they stay on: each change reserves the work memory anew
-    for (int il : flux_layers) {
-        if (!llama_embeddings_layer_inp_fork(lctx, il)) {
-            llama_set_embeddings_layer_inp(lctx, il, true);
-        }
-    }
+const layers_recipe & recipe_of(int n_layers) {
+    static const layers_recipe flux = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true, 512, { 9, 18, 27 }, "FLUX.2 klein 4B reads Qwen3 4B" };
+    static const layers_recipe krea = {
+        "<|im_start|>system\nDescribe the image by detailing the color, shape, size, texture, quantity, text, spatial relationships of the objects and background:<|im_end|>\n<|im_start|>user\n",
+        "<|im_end|>\n<|im_start|>assistant\n", false, 0, { 2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35 }, "Krea 2 reads Qwen3-VL 4B" };
+    return n_layers == (int) flux.layers.size() ? flux : krea;
 }
 
-bool encode_flux_prompt(llama_context * lctx, llama_seq_id seq_id, const char * prompt, std::vector<float> & rows) {
-    static constexpr size_t n_least = 512;
+bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layers_recipe & recipe, const char * prompt, std::vector<float> & rows) {
     const llama_model * model  = llama_get_model(lctx);
     const llama_vocab * vocab  = llama_model_get_vocab(model);
-    const int           n_embd = llama_model_n_embd(model);
-    if (llama_model_n_layer(model) <= flux_layers[2]) {
-        LOG_ERR("%s: the text model has %d layers, FLUX.2 reads layer %d\n", __func__, llama_model_n_layer(model), flux_layers[2]);
+    const size_t        n_embd = llama_model_n_embd(model), n_layers = recipe.layers.size();
+    if (llama_model_n_layer(model) <= recipe.layers.back()) {
+        LOG_ERR("%s: the text model has %d layers, %s\n", __func__, llama_model_n_layer(model), recipe.needs);
         return false;
     }
     auto tokenize = [&](const std::string & text, bool special) {
@@ -176,25 +181,30 @@ bool encode_flux_prompt(llama_context * lctx, llama_seq_id seq_id, const char * 
         res.resize(std::max(0, llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), res.data(), (int32_t) res.size(), /* add_special */ false, special)));
         return res;
     };
-    std::vector<llama_token> tokens = tokenize("<|im_start|>user\n" + std::string(prompt ? prompt : "") + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true);
+    std::vector<llama_token> tokens = tokenize(recipe.head + (prompt ? prompt : "") + recipe.tail, true);
     const auto pad = tokenize("<|endoftext|>", true);
     if (tokens.empty() || pad.size() != 1) {
-        LOG_ERR("%s: failed to tokenize the prompt, the text encoder of FLUX.2 klein 4B is Qwen3 4B\n", __func__);
+        LOG_ERR("%s: failed to tokenize the prompt, %s\n", __func__, recipe.needs);
         return false;
     }
     const size_t n_prompt = tokens.size();
-    tokens.resize(std::max(n_prompt, n_least), pad[0]);
+    tokens.resize(std::max(n_prompt, recipe.n_least), pad[0]);
+    const size_t n_skip = recipe.with_head ? 0 : tokenize(recipe.head, true).size();
     if (tokens.size() > llama_n_ctx_seq(lctx)) {
         LOG_ERR("%s: the prompt has %zu tokens with its padding, the context holds %u\n", __func__, tokens.size(), llama_n_ctx_seq(lctx));
         return false;
     }
-    flux_layers_on(lctx);
+    for (int il : recipe.layers) { // they stay on: each change reserves the work memory anew
+        if (!llama_embeddings_layer_inp_fork(lctx, il)) {
+            llama_set_embeddings_layer_inp(lctx, il, true);
+        }
+    }
     llama_memory_t mem = llama_get_memory(lctx);
     llama_memory_seq_rm(mem, seq_id, -1, -1);
     llama_kv_hide_from_fork(mem, (llama_pos) n_prompt);
     bool ok = true;
     llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
-    rows.resize(tokens.size() * n_embd * 3);
+    rows.resize(tokens.size() * n_embd * n_layers);
     for (size_t i = 0; ok && i < tokens.size();) {
         const size_t n = std::min<size_t>(tokens.size() - i, llama_n_batch(lctx));
         llama_batch_ext_clear(batch.get());
@@ -203,14 +213,15 @@ bool encode_flux_prompt(llama_context * lctx, llama_seq_id seq_id, const char * 
             llama_batch_ext_set_pos(batch.get(), llama_batch_ext_add_token(batch.get(), seq_id, tokens[k]), &pos);
         }
         ok = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
-        for (size_t l = 0; ok && l < 3; l++) {
-            const float * from = llama_get_embeddings_layer_inp(lctx, flux_layers[l]);
+        for (size_t l = 0; ok && l < n_layers; l++) {
+            const float * from = llama_get_embeddings_layer_inp(lctx, recipe.layers[l]);
             for (size_t k = 0; k < n; k++) {
-                std::copy_n(from + k * n_embd, n_embd, rows.begin() + ((i + k) * 3 + l) * n_embd);
+                std::copy_n(from + k * n_embd, n_embd, rows.begin() + ((i + k) * n_layers + l) * n_embd);
             }
         }
         i += n;
     }
+    rows.erase(rows.begin(), rows.begin() + n_skip * n_embd * n_layers);
     llama_kv_hide_from_fork(mem, -1);
     llama_memory_seq_rm(mem, seq_id, -1, -1);
     if (!ok) {
@@ -228,9 +239,9 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
     if (mtmd_support_gen_video(ctx)) {
         std::vector<float> rows;
         ok = encode_video_prompt(lctx, "a", rows);
-    } else if (mtmd_gen_image_reads_layers(ctx)) {
+    } else if (const int n_layers = mtmd_gen_image_reads_layers(ctx)) {
         std::vector<float> rows;
-        ok = encode_flux_prompt(lctx, seq_id, "a", rows);
+        ok = encode_prompt_layers(lctx, seq_id, recipe_of(n_layers), "a", rows);
     } else {
         llama_set_embeddings_nextn(lctx, true, false);
         const mtmd_input_text word = { "a", 1, /* add_special */ false, /* parse_special */ true };
@@ -243,14 +254,15 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
 
 int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id,
                               const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, unsigned char * rgba) {
-    const bool is_video = mtmd_support_gen_video(ctx), is_flux = mtmd_gen_image_reads_layers(ctx);
-    if (const int n = llama_model_n_embd(llama_get_model(lctx)) * (is_flux ? 3 : 1); n != mtmd_gen_image_n_embd(ctx)) {
+    const bool is_video = mtmd_support_gen_video(ctx);
+    const int  n_layers = mtmd_gen_image_reads_layers(ctx);
+    if (const int n = llama_model_n_embd(llama_get_model(lctx)) * std::max(n_layers, 1); n != mtmd_gen_image_n_embd(ctx)) {
         LOG_ERR("%s: the text encoder gives rows of %d values, the picture model reads %d: a wrong mmproj\n", __func__, n, mtmd_gen_image_n_embd(ctx));
         return 1;
     }
-    if (input->n_images > 0 && (is_video || is_flux || !mtmd_support_vision(ctx))) {
+    if (input->n_images > 0 && (is_video || n_layers > 0 || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
-                                       is_flux  ? "editing pictures with FLUX.2 is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
+                                       n_layers > 0 ? "editing pictures with FLUX.2 and Krea 2 is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;
@@ -277,9 +289,10 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     if (!guided && input->negative_prompt && input->negative_prompt[0]) {
         LOG_WRN("%s: the negative prompt has no effect with a guidance scale of 1\n", __func__);
     }
-    if (is_flux) {
+    if (n_layers > 0) {
+        const auto & recipe = recipe_of(n_layers);
         std::vector<float> text, text_neg;
-        if (!encode_flux_prompt(lctx, seq_id, input->prompt, text) || (guided && !encode_flux_prompt(lctx, seq_id, input->negative_prompt, text_neg))) {
+        if (!encode_prompt_layers(lctx, seq_id, recipe, input->prompt, text) || (guided && !encode_prompt_layers(lctx, seq_id, recipe, input->negative_prompt, text_neg))) {
             return 2;
         }
         const size_t n = mtmd_gen_image_n_embd(ctx);

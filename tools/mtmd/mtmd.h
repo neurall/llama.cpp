@@ -554,8 +554,8 @@ MTMD_API size_t mtmd_gen_image_bytes(const mtmd_context * ctx);
 // optional, once at the start and behind the text encoder: one step and the decoder run, and the weights of all stages keep their places on the cards beside the text encoder,
 // so no request moves one. false: no room for all of them, the text encoder should leave the card when it has read a prompt
 MTMD_API bool mtmd_gen_image_settle(mtmd_context * ctx, const struct mtmd_gen_image_params * params);
-// the rows of the encoded prompt are the inputs of three layers of the text model behind each other (FLUX.2), else its last hidden state
-MTMD_API bool mtmd_gen_image_reads_layers(const mtmd_context * ctx);
+// > 0: the rows of the encoded prompt are the inputs of so many layers of the text model behind each other (FLUX.2: 3, Krea 2: 12), else its last hidden state
+MTMD_API int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx);
 // width of the rows of the encoded prompt, 0 without a picture generation model
 MTMD_API int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx);
 

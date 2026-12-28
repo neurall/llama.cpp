@@ -172,7 +172,7 @@ static part_kind kind_of(const std::string & path) {
     }
     for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
         const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
-        if (name == "patch_embedding.weight" || name == "img_in.weight") {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight") {
             return PART_NETWORK;
         }
     }
@@ -409,6 +409,8 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     const network & net = nets[0];
     const bool is_wan  = net.tensors.count("patch_embedding.weight") > 0;
     const bool is_flux = net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
+    const bool is_krea = net.tensors.count("txtfusion.projector.weight") > 0;
+    const bool is_wan_vae = is_wan || is_krea; // Krea 2 makes its pictures in the latent of Wan 2.1
     if (is_flux && (net.tensors.count("double_stream_modulation_img.lin.weight") == 0 || net.tensors.count("guidance_in.in_layer.weight") > 0)) {
         throw std::runtime_error(net.path + ": of the Flux models only FLUX.2 klein is supported");
     }
@@ -419,11 +421,11 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
-    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
-    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : "qwen_image_2.1");
-    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : net.size_of("img_in.weight", 1);
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea ? 1e-5f : 1e-6f);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : "qwen_image_2.1");
+    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : net.size_of(is_krea ? "first.weight" : "img_in.weight", 1);
     set("clip.gen.image.embedding_length", n_embd);
     if (is_wan) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 5.0f);
@@ -439,6 +441,20 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         set("clip.gen.image.block_count",          net.blocks("double_blocks.") + net.blocks("single_blocks."));
         set("clip.gen.image.attention.head_count", n_embd / net.size_of("double_blocks.0.img_attn.norm.key_norm.scale", 0));
         set("clip.gen.image.projection_dim",       net.size_of("txt_in.weight", 0));
+    } else if (is_krea) {
+        // "Raw" and "Turbo" have the same tensors, only the name of the file tells them apart
+        std::string name = net.path.substr(net.path.find_last_of("/\\") + 1);
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+        const bool raw = name.find("raw") != std::string::npos || name.find("base") != std::string::npos;
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", raw ? 5.5f : 1.0f);
+        set("clip.gen.image.sampling.steps",       raw ? 28 : 8);
+        if (!raw) {
+            gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", std::exp(1.15f)); // the distilled model learned one shift for all sizes
+        }
+        set("clip.gen.image.feed_forward_length",  net.size_of("blocks.0.mlp.up.weight", 1));
+        set("clip.gen.image.block_count",          net.blocks("blocks."));
+        set("clip.gen.image.attention.head_count", n_embd / net.size_of("blocks.0.attn.qknorm.qnorm.scale", 0));
+        set("clip.gen.image.projection_dim",       net.size_of("txtfusion.projector.weight", 0) * net.size_of("txtmlp.0.scale", 0));
     } else {
         set("clip.gen.image.feed_forward_length",  net.size_of("transformer_blocks.0.img_mlp.out.weight", 0));
         set("clip.gen.image.block_count",          net.blocks("transformer_blocks."));
@@ -505,7 +521,8 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
                 m.how   = mtmd_parts::made::PATCHES;
                 m.shape = { t->ne[3], t->ne[2], t->ne[1], t->ne[0] };
                 convert(prefix + name, { t->ne[0] * t->ne[1] * t->ne[2], t->ne[3] }, std::move(m));
-            } else if (is_wan && t->type != GGML_TYPE_F32 && (ends(".bias") || ends("modulation") || name.find("norm") != std::string::npos)) {
+            } else if ((is_wan && t->type != GGML_TYPE_F32 && (ends(".bias") || ends("modulation") || name.find("norm") != std::string::npos)) ||
+                       (is_krea && t->type != GGML_TYPE_F32 && (ends(".bias") || ends(".scale") || ends(".lin") || ends("projector.weight")))) {
                 m.shape = { ggml_nelements(t) };
                 convert(prefix + name, ne, std::move(m));
             } else if (t->type == GGML_TYPE_BF16) {
@@ -525,10 +542,10 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         if (is_flux && key == "bn.num_batches_tracked") {
             continue;
         }
-        if (key == "__metadata__" || (!is_wan && key.find(".time_conv.") != std::string::npos)) {
+        if (key == "__metadata__" || (!is_wan_vae && key.find(".time_conv.") != std::string::npos)) {
             continue; // time_conv joins the frames of a video, a single picture never runs it
         }
-        const std::string name = is_wan ? wan_vae_name(key) : key, dtype = info.at("dtype");
+        const std::string name = is_wan_vae ? wan_vae_name(key) : key, dtype = info.at("dtype");
         mtmd_parts::made m;
         m.path  = vaes[0];
         m.from  = 8 + n_header + info.at("data_offsets")[0].get<size_t>();
@@ -592,7 +609,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         known("latent_std", std_flux);
         return res;
     }
-    known("latent_mean", !is_wan ? QWEN_IMAGE_MEAN : n_channels == 16 ? WAN_21_MEAN : WAN_MEAN);
-    known("latent_std",  !is_wan ? QWEN_IMAGE_STD  : n_channels == 16 ? WAN_21_STD  : WAN_STD);
+    known("latent_mean", !is_wan_vae ? QWEN_IMAGE_MEAN : n_channels == 16 ? WAN_21_MEAN : WAN_MEAN);
+    known("latent_std",  !is_wan_vae ? QWEN_IMAGE_STD  : n_channels == 16 ? WAN_21_STD  : WAN_STD);
     return res;
 }

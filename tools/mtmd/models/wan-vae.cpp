@@ -138,7 +138,7 @@ ggml_tensor * mtmd_gen_image_graph::in_chunks(int64_t n, const std::function<ggm
 
 ggml_tensor * mtmd_gen_image_graph::rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3], float base, int n_still) const {
     // each part is turned at its place in the rows: cut out and put together again they are copied three times
-    for (int i = 0, at = n_still; i < 3; at += dims[i++]) {
+    for (int i = 0, at = n_still; i < 3 && dims[i] > 0; at += dims[i++]) {
         x = ggml_rope_ext(ctx0, x, pos[i], nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, base, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         ggml_rope_set_offset(x, at);
     }

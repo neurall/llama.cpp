@@ -6,59 +6,187 @@
 // FLUX.2 klein: a transformer over the prompt and the picture. In its first layers both have their own matrices and share the attention, in the later ones they share all.
 // The VAE behind it is the picture autoencoder of FLUX.2. Ported from stable-diffusion.cpp.
 
+//
+// rows of text and picture, shared with Krea 2
+//
+
+void mtmd_graph_rows::rows_begin(int n_text, int n_image, int n_passes) {
+    this->n_text = n_text;
+    n_tokens  = n_text + n_image;
+    lane_rows = n_passes * n_tokens;
+    make_room(lanes_of(lane_rows).size(), n_chunks);
+    ls.assign(lanes_of(lane_rows).size(), {});
+}
+
+ggml_tensor * mtmd_graph_rows::rows(ggml_tensor * x, int64_t from, int64_t to) const {
+    return to - from == x->ne[1] ? x : ggml_view_2d(ctx0, x, x->ne[0], to - from, x->nb[1], from * x->nb[1]);
+}
+
+std::vector<mtmd_graph_rows::piece_t> mtmd_graph_rows::cut(const lane_t & l, int size, bool apart) const {
+    std::vector<piece_t> res;
+    for (int a = l.from; a < l.to;) {
+        const int  pass = a / n_tokens;
+        const bool image = a - pass * n_tokens >= n_text;
+        const int  b = std::min({ l.to, pass * n_tokens + (apart && !image ? n_text : n_tokens), a + size });
+        piece_t c = {};
+        c.pass = pass; c.from = a - l.from; c.to = b - l.from; c.image = image;
+        res.push_back(c);
+        a = b;
+    }
+    return res;
+}
+
+void mtmd_graph_rows::in_new_pieces(lane_t & l, bool apart) const {
+    ggml_tensor * x = nullptr;
+    for (const auto & c : l.pieces) {
+        x = x ? ggml_concat(ctx0, x, c.x, 1) : c.x;
+    }
+    l.pieces = cut(l, std::max(1, (l.to - l.from + n_chunks - 1) / n_chunks), apart);
+    for (auto & c : l.pieces) {
+        c.x = rows(x, c.from, c.to);
+    }
+}
+
+void mtmd_graph_rows::lane_begins(lane_t & l, int from, int to, ggml_tensor * const inp_pos[3]) const {
+    l.from = from;
+    l.to   = to;
+    for (int i = 0; i < 3; i++) {
+        l.pos[i] = !inp_pos[i] || to - from == lane_rows ? inp_pos[i] : ggml_view_1d(ctx0, inp_pos[i], to - from, from * sizeof(int32_t));
+    }
+    l.pieces = cut(l, n_tokens, true);
+}
+
+int mtmd_graph_rows::row_of(const lane_t & l, const piece_t & c) const {
+    return l.from + c.from - c.pass * n_tokens - (c.image ? n_text : 0) + c.pass * (c.image ? n_tokens - n_text : n_text);
+}
+
+ggml_tensor * mtmd_graph_rows::turned(const lane_t & l, const piece_t & c, ggml_tensor * x, const int dims[3], float base) const {
+    ggml_tensor * pos[3];
+    for (int i = 0; i < 3; i++) {
+        pos[i] = !l.pos[i] || c.to - c.from == l.to - l.from ? l.pos[i] : ggml_view_1d(ctx0, l.pos[i], c.to - c.from, c.from * sizeof(int32_t));
+    }
+    return rope(x, pos, dims, base, (int) x->ne[0] - dims[0] - dims[1] - dims[2]); // before them the picture's index, which is 0
+}
+
+void mtmd_graph_rows::keep(lane_t & l, piece_t & c, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const {
+    c.q = q ? ggml_permute(ctx0, q, 0, 2, 1, 3) : nullptr;
+    k   = ggml_cast(ctx0, k, GGML_TYPE_F16);
+    v   = ggml_cast(ctx0, v, GGML_TYPE_F16);
+    l.k = l.k ? ggml_concat(ctx0, l.k, k, 2) : k;
+    l.v = l.v ? ggml_concat(ctx0, l.v, v, 2) : v;
+    for (ggml_tensor * t : { c.q, l.k, l.v }) {
+        if (t) {
+            ggml_build_forward_expand(gf, t);
+        }
+    }
+}
+
+void mtmd_graph_rows::attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then) const {
+    // the keys or values of all rows of a pass, from each lane that has some
+    auto of_pass = [&](int p, ggml_tensor * lane_t::* which) {
+        ggml_tensor * res = nullptr;
+        for (const auto & o : ls) {
+            const int a = std::max(o.from, p * n_tokens), b = std::min(o.to, (p + 1) * n_tokens);
+            if (a < b) {
+                ggml_tensor * t = o.*which;
+                t   = b - a == t->ne[2] ? t : ggml_view_3d(ctx0, t, t->ne[0], t->ne[1], b - a, t->nb[1], t->nb[2], (a - o.from) * t->nb[2]);
+                res = res ? ggml_concat(ctx0, res, t, 2) : t;
+            }
+        }
+        return ggml_permute(ctx0, res, 0, 2, 1, 3);
+    };
+    ggml_tensor * k = nullptr, * v = nullptr;
+    int pass = -1; // theirs
+    for (auto & c : l.pieces) {
+        if (!c.q) {
+            continue;
+        }
+        if (!k || c.pass != pass) {
+            k = of_pass(c.pass, &lane_t::k);
+            v = of_pass(c.pass, &lane_t::v);
+            pass = c.pass;
+        }
+        ggml_tensor * out = ggml_flash_attn_ext(ctx0, c.q, k, v, nullptr, 1.0f / std::sqrt((float) c.q->ne[0]), 0.0f, 0.0f);
+        ggml_prec_set_acc(out, GGML_PREC_F32);
+        then(c, ggml_reshape_2d(ctx0, out, out->ne[0] * out->ne[1], c.to - c.from));
+    }
+}
+
+// each piece adds its result to its own rows where they lie: whatever reads the rows of the other pieces, q, k and v, is computed before
+void mtmd_graph_rows::add(piece_t & c, ggml_tensor * more) const {
+    c.x = ggml_add_inplace(ctx0, c.x, more);
+    ggml_build_forward_expand(gf, c.x);
+}
+
+void mtmd_graph_rows::middle(size_t i_lane, int il, int last) {
+    if (!mid || (il != 0 && il != last - 1)) {
+        return;
+    }
+    lane_t & l = ls[i_lane];
+    std::vector<ggml_tensor *> xs;
+    for (const auto & c : l.pieces) {
+        xs.push_back(c.x);
+    }
+    if (il > 0) {
+        middle_ends(i_lane, xs);
+    } else {
+        xs = middle_begins(i_lane, xs);
+    }
+    for (size_t i = 0; i < xs.size(); i++) {
+        l.pieces[i].x = xs[i];
+    }
+}
+
+ggml_cgraph * mtmd_graph_rows::finish_lanes(const std::function<ggml_tensor * (size_t i_lane, ggml_tensor * x)> & head) {
+    std::vector<ggml_tensor *> outs;
+    for (size_t j = 0; j < ls.size(); j++) {
+        on_lane(j, [&](int, int) {
+            ggml_tensor * out = nullptr;
+            for (const auto & c : ls[j].pieces) {
+                if (c.image) {
+                    ggml_tensor * h = head(j, c.x);
+                    out = out ? ggml_concat(ctx0, out, h, 1) : h;
+                }
+            }
+            if (out) {
+                ggml_build_forward_expand(gf, out);
+                outs.push_back(out);
+            }
+        });
+    }
+    ggml_tensor * out = outs[0];
+    on_lane(0, [&](int, int) {
+        for (size_t i = 1; i < outs.size(); i++) {
+            out = ggml_concat(ctx0, out, outs[i], 1);
+        }
+    });
+    return finish(out);
+}
+
 ggml_cgraph * mtmd_graph_flux::build_velocity(int n_text, int n_image, int n_passes) {
     const int64_t n_embd = model.hparams.n_embd;
     const int64_t n_head = model.hparams.n_head;
     const int64_t d_head = n_embd / n_head;
     const float   eps    = model.hparams.eps;
-    const int     n_tokens = n_text + n_image, n_rows = n_passes * n_tokens;
 
-    make_room(lanes_of(n_rows).size(), n_chunks);
+    rows_begin(n_text, n_image, n_passes);
 
     auto linear = [&](const std::string & name, ggml_tensor * x) {
         return product(weight("dit." + name + ".weight"), x);
     };
-    auto rows = [&](ggml_tensor * x, int64_t from, int64_t to) {
-        return to - from == x->ne[1] ? x : ggml_view_2d(ctx0, x, x->ne[0], to - from, x->nb[1], from * x->nb[1]);
-    };
-
-    lane_rows = n_rows;
-    struct piece_t { // rows of one pass, counted from the first one of the lane
-        int pass, from, to;
-        bool image; // of the picture, else of the text. Not set where both are treated alike
-        ggml_tensor * x;             // these rows as the last addition left them
-        ggml_tensor * q, * mlp;      // of the layer that is built
-    };
     using vectors = std::array<ggml_tensor *, 6>; // shift, scale + 1 and gate of the attention, then of the MLP
-    struct lane_t {
-        int from, to;
+    struct mods_t {
         ggml_tensor * time;
-        vectors mod_text, mod_image, mod_both;
-        ggml_tensor * pos[3];
-        std::vector<piece_t> pieces;
-        ggml_tensor * k, * v; // of the layer that is built, [head size, heads, rows]
+        vectors text, image, both;
     };
-    std::vector<lane_t> ls(lanes_of(n_rows).size());
-
-    auto cut = [&](const lane_t & l, int size, bool apart) {
-        std::vector<piece_t> res;
-        for (int a = l.from; a < l.to;) {
-            const int  pass = a / n_tokens;
-            const bool image = a - pass * n_tokens >= n_text;
-            const int  b = std::min({ l.to, pass * n_tokens + (apart && !image ? n_text : n_tokens), a + size });
-            res.push_back({ pass, a - l.from, b - l.from, image, nullptr, nullptr, nullptr });
-            a = b;
-        }
-        return res;
-    };
-    auto size_of = [&](const lane_t & l) { return std::max(1, (l.to - l.from + n_chunks - 1) / n_chunks); };
+    std::vector<mods_t> ms(ls.size());
 
     ggml_tensor * inp_x    = input(GGML_TYPE_F32, "inp_latent", weight("dit.img_in.weight")->ne[0], n_passes * n_image);
     ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_passes * n_text);
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", 2); // the second one is of models that see their prompt as free of noise
     ggml_tensor * inp_pos[3];
     for (int i = 0; i < 3; i++) {
-        inp_pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), n_rows);
+        inp_pos[i] = input(GGML_TYPE_I32, ("inp_pos_" + std::to_string(i)).c_str(), lane_rows);
     }
 
     auto part = [&](ggml_tensor * m, int i, bool plus_one) {
@@ -68,49 +196,32 @@ ggml_cgraph * mtmd_graph_flux::build_velocity(int n_text, int n_image, int n_pas
     auto modulate = [&](ggml_tensor * x, ggml_tensor * shift, ggml_tensor * scale) {
         return ggml_add(ctx0, ggml_mul(ctx0, ggml_norm(ctx0, x, eps), scale), shift);
     };
-    // x of all pieces of a lane in new pieces
-    auto in_new_pieces = [&](lane_t & l, bool apart) {
-        ggml_tensor * x = nullptr;
-        for (const auto & c : l.pieces) {
-            x = x ? ggml_concat(ctx0, x, c.x, 1) : c.x;
-        }
-        l.pieces = cut(l, size_of(l), apart);
-        for (auto & c : l.pieces) {
-            c.x = rows(x, c.from, c.to);
-        }
-    };
-
     for (size_t j = 0; j < ls.size(); j++) {
         on_lane(j, [&](int from, int to) {
             lane_t & l = ls[j];
-            l.from = from;
-            l.to   = to;
-            l.time = ggml_timestep_embedding(ctx0, ggml_view_1d(ctx0, inp_time, 1, 0), (int) weight("dit.time_in.in_layer.weight")->ne[0], 10000);
-            l.time = ggml_silu(ctx0, linear("time_in.out_layer", ggml_silu(ctx0, linear("time_in.in_layer", l.time))));
+            mods_t & m = ms[j];
+            m.time = ggml_timestep_embedding(ctx0, ggml_view_1d(ctx0, inp_time, 1, 0), (int) weight("dit.time_in.in_layer.weight")->ne[0], 10000);
+            m.time = ggml_silu(ctx0, linear("time_in.out_layer", ggml_silu(ctx0, linear("time_in.in_layer", m.time))));
             auto vectors_of = [&](const char * name, int n) {
-                ggml_tensor * m = linear(name, l.time);
+                ggml_tensor * y = linear(name, m.time);
                 vectors res = {};
                 for (int i = 0; i < n; i++) {
-                    res[i] = part(m, i, i % 3 == 1);
+                    res[i] = part(y, i, i % 3 == 1);
                 }
                 return res;
             };
-            l.mod_text  = vectors_of("double_stream_modulation_txt.lin", 6);
-            l.mod_image = vectors_of("double_stream_modulation_img.lin", 6);
-            l.mod_both  = vectors_of("single_stream_modulation.lin", 3);
-            for (int i = 0; i < 3; i++) {
-                l.pos[i] = to - from == n_rows ? inp_pos[i] : ggml_view_1d(ctx0, inp_pos[i], to - from, from * sizeof(int32_t));
-            }
-            l.pieces = cut(l, n_tokens, true);
+            m.text  = vectors_of("double_stream_modulation_txt.lin", 6);
+            m.image = vectors_of("double_stream_modulation_img.lin", 6);
+            m.both  = vectors_of("single_stream_modulation.lin", 3);
+            lane_begins(l, from, to, inp_pos);
             for (auto & c : l.pieces) {
-                const int at = from + c.from - c.pass * n_tokens - (c.image ? n_text : 0) + c.pass * (c.image ? n_image : n_text); // in its input
-                c.x = linear(c.image ? "img_in" : "txt_in", rows(c.image ? inp_x : inp_text, at, at + c.to - c.from));
+                c.x = linear(c.image ? "img_in" : "txt_in", rows(c.image ? inp_x : inp_text, row_of(l, c), row_of(l, c) + c.to - c.from));
             }
             in_new_pieces(l, true);
         });
     }
 
-    static constexpr int rope_dims[3] = { 32, 32, 32 }; // of the row, the column and the place in the text. Before them 32 of the picture's index, which is 0
+    static constexpr int rope_dims[3] = { 32, 32, 32 }; // of the row, the column and the place in the text
     GGML_ASSERT(d_head == 4 * 32);
 
     // q, k and v lie behind each other in the rows of y
@@ -118,57 +229,11 @@ ggml_cgraph * mtmd_graph_flux::build_velocity(int n_text, int n_image, int n_pas
         auto heads = [&](int i) {
             return ggml_view_3d(ctx0, y, d_head, n_head, y->ne[1], d_head * sizeof(float), y->nb[1], i * n_embd * sizeof(float));
         };
-        ggml_tensor * pos[3];
-        for (int i = 0; i < 3; i++) {
-            pos[i] = c.to - c.from == l.to - l.from ? l.pos[i] : ggml_view_1d(ctx0, l.pos[i], c.to - c.from, c.from * sizeof(int32_t));
-        }
         auto normed = [&](int i, const char * name) {
-            return rope(ggml_mul(ctx0, ggml_rms_norm(ctx0, heads(i), eps), weight("dit." + norm + name)), pos, rope_dims, 2000.0f, 32);
+            return turned(l, c, ggml_mul(ctx0, ggml_rms_norm(ctx0, heads(i), eps), weight("dit." + norm + name)), rope_dims, 2000.0f);
         };
-        c.q = with_q ? ggml_permute(ctx0, normed(0, "query_norm.scale"), 0, 2, 1, 3) : nullptr;
-        ggml_tensor * k = ggml_cast(ctx0, normed(1, "key_norm.scale"), GGML_TYPE_F16), * v = ggml_cast(ctx0, heads(2), GGML_TYPE_F16);
-        l.k = l.k ? ggml_concat(ctx0, l.k, k, 2) : k;
-        l.v = l.v ? ggml_concat(ctx0, l.v, v, 2) : v;
-        for (ggml_tensor * t : { c.q, l.k, l.v }) {
-            if (t) {
-                ggml_build_forward_expand(gf, t);
-            }
-        }
-    };
-    // the keys or values of all rows of a pass, from each lane that has some
-    auto of_pass = [&](int p, ggml_tensor * lane_t::* which) {
-        ggml_tensor * res = nullptr;
-        for (const auto & o : ls) {
-            const int a = std::max(o.from, p * n_tokens), b = std::min(o.to, (p + 1) * n_tokens);
-            if (a < b) {
-                ggml_tensor * t = o.*which;
-                t   = b - a == t->ne[2] ? t : ggml_view_3d(ctx0, t, d_head, n_head, b - a, t->nb[1], t->nb[2], (a - o.from) * t->nb[2]);
-                res = res ? ggml_concat(ctx0, res, t, 2) : t;
-            }
-        }
-        return ggml_permute(ctx0, res, 0, 2, 1, 3);
-    };
-    auto attend = [&](std::vector<piece_t> & pieces, const std::function<void(piece_t & c, ggml_tensor * out)> & then) {
-        ggml_tensor * k = nullptr, * v = nullptr;
-        int pass = -1; // theirs
-        for (auto & c : pieces) {
-            if (!c.q) {
-                continue;
-            }
-            if (!k || c.pass != pass) {
-                k = of_pass(c.pass, &lane_t::k);
-                v = of_pass(c.pass, &lane_t::v);
-                pass = c.pass;
-            }
-            ggml_tensor * out = ggml_flash_attn_ext(ctx0, c.q, k, v, nullptr, 1.0f / std::sqrt((float) d_head), 0.0f, 0.0f);
-            ggml_prec_set_acc(out, GGML_PREC_F32);
-            then(c, ggml_reshape_2d(ctx0, out, n_embd, c.to - c.from));
-        }
-    };
-    // each piece adds its result to its own rows where they lie: whatever reads the rows of the other pieces, q, k and v, is computed before
-    auto add = [&](piece_t & c, ggml_tensor * more, ggml_tensor * gate) {
-        c.x = ggml_add_inplace(ctx0, c.x, ggml_mul(ctx0, more, gate));
-        ggml_build_forward_expand(gf, c.x);
+        ggml_tensor * q = with_q ? normed(0, "query_norm.scale") : nullptr;
+        keep(l, c, q, normed(1, "key_norm.scale"), heads(2));
     };
 
     int n_double = 0; // layers with matrices of their own for text and picture
@@ -194,7 +259,7 @@ ggml_cgraph * mtmd_graph_flux::build_velocity(int n_text, int n_image, int n_pas
                 l.k = l.v = nullptr;
                 for (auto & c : l.pieces) {
                     const bool is_read = il < last || c.image;
-                    const vectors & m = !twofold ? l.mod_both : c.image ? l.mod_image : l.mod_text;
+                    const vectors & m = !twofold ? ms[j].both : c.image ? ms[j].image : ms[j].text;
                     ggml_tensor * h = modulate(c.x, m[0], m[1]);
                     if (twofold) {
                         make_qkv(l, c, linear(of(c, "attn.qkv"), h), of(c, "attn.norm."), is_read);
@@ -214,62 +279,35 @@ ggml_cgraph * mtmd_graph_flux::build_velocity(int n_text, int n_image, int n_pas
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int, int) {
                 lane_t & l = ls[j];
-                attend(l.pieces, [&](piece_t & c, ggml_tensor * out) {
+                attend(l, [&](piece_t & c, ggml_tensor * out) {
                     if (twofold) {
-                        add(c, linear(of(c, "attn.proj"), out), (c.image ? l.mod_image : l.mod_text)[2]);
+                        add(c, ggml_mul(ctx0, linear(of(c, "attn.proj"), out), (c.image ? ms[j].image : ms[j].text)[2]));
                     } else {
-                        add(c, linear(name + ".linear2", ggml_concat(ctx0, out, c.mlp, 0)), l.mod_both[2]);
+                        add(c, ggml_mul(ctx0, linear(name + ".linear2", ggml_concat(ctx0, out, c.mlp, 0)), ms[j].both[2]));
                     }
                 });
                 for (auto & c : l.pieces) {
                     if (twofold && c.q) {
-                        const vectors & m = c.image ? l.mod_image : l.mod_text;
-                        add(c, linear(of(c, "mlp.2"), ggml_swiglu(ctx0, linear(of(c, "mlp.0"), modulate(c.x, m[3], m[4])))), m[5]);
+                        const vectors & m = c.image ? ms[j].image : ms[j].text;
+                        add(c, ggml_mul(ctx0, linear(of(c, "mlp.2"), ggml_swiglu(ctx0, linear(of(c, "mlp.0"), modulate(c.x, m[3], m[4])))), m[5]));
                     }
                 }
-                if (mid && (il == 0 || il == last - 1)) {
-                    std::vector<ggml_tensor *> xs;
-                    for (const auto & c : l.pieces) {
-                        xs.push_back(c.x);
-                    }
-                    if (il > 0) {
-                        middle_ends(j, xs);
-                    } else {
-                        xs = middle_begins(j, xs);
-                    }
-                    for (size_t i = 0; i < xs.size(); i++) {
-                        l.pieces[i].x = xs[i];
-                    }
-                }
+                middle(j, il, last);
             });
         }
     }
 
-    std::vector<ggml_tensor *> outs;
-    for (size_t j = 0; j < ls.size(); j++) {
-        on_lane(j, [&](int, int) {
-            lane_t & l = ls[j];
-            ggml_tensor * m = linear("final_layer.adaLN_modulation.1", l.time);
-            ggml_tensor * shift = part(m, 0, false), * scale = part(m, 1, true), * out = nullptr;
-            for (const auto & c : l.pieces) {
-                if (c.image) {
-                    ggml_tensor * h = linear("final_layer.linear", modulate(c.x, shift, scale));
-                    out = out ? ggml_concat(ctx0, out, h, 1) : h;
-                }
-            }
-            if (out) {
-                ggml_build_forward_expand(gf, out);
-                outs.push_back(out);
-            }
-        });
-    }
-    ggml_tensor * out = outs[0];
-    on_lane(0, [&](int, int) {
-        for (size_t i = 1; i < outs.size(); i++) {
-            out = ggml_concat(ctx0, out, outs[i], 1);
+    ggml_tensor * shift = nullptr, * scale = nullptr;
+    size_t of_lane = SIZE_MAX;
+    return finish_lanes([&](size_t j, ggml_tensor * x) {
+        if (of_lane != j) {
+            ggml_tensor * m = linear("final_layer.adaLN_modulation.1", ms[j].time);
+            shift = part(m, 0, false);
+            scale = part(m, 1, true);
+            of_lane = j;
         }
+        return linear("final_layer.linear", modulate(x, shift, scale));
     });
-    return finish(out);
 }
 
 //

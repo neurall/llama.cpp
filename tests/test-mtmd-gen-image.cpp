@@ -38,6 +38,8 @@ static void test_sigmas(testing & t) {
     // FLUX.2, 1024 x 1024 pixels in 4 steps: shift = exp(m + (m - n) / 190 * (4 - 200)), m = 4096 * 0.00016927 + 0.45666666, n = 4096 * 8.73809524e-5 + 1.89833333; not stretched
     near("FLUX.2, 1024 x 1024 pixels", mtmd_gen_image_sigmas(4, 4096, mtmd_gen_image_shift_flux(4096, 4), 0.0f), { 1.0000000, 0.9673840, 0.9081439, 0.7672000, 0.0 });
     // 1360 x 1360: above 4300 tokens the number of steps has no say, shift = exp(7225 * 0.00016927 + 0.45666666)
+    // Krea 2: the published settings, exp(1.15) at 1280 x 1280 pixels and for the distilled model at every size
+    t.assert_true("Krea 2, shift at 6400 tokens", std::fabs(mtmd_gen_image_shift_krea(6400) - std::exp(1.15f)) < 1e-5f && std::fabs(mtmd_gen_image_shift_krea(256) - std::exp(0.5f)) < 1e-5f);
     near("FLUX.2, 1360 x 1360 pixels", mtmd_gen_image_sigmas(4, 7225, mtmd_gen_image_shift_flux(7225, 4), 0.0f), { 1.0000000, 0.9414894, 0.8428572, 0.6413044, 0.0 });
 }
 
@@ -885,6 +887,9 @@ struct small_network {
         ggml_gallocr_alloc_graph(alloc.get(), gf);
         for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
             ggml_tensor * t = ggml_graph_get_tensor(gf, name);
+            if (!t) { // Krea 2 has two axes
+                continue;
+            }
             const int64_t first = std::string(name) == "inp_time" ? 0 : ggml_nelements(t) / (to - from) * from; // each pass has its own numbers
             for (int64_t i = 0; i < ggml_nelements(t); i++) {
                 if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (name[8] - '0' + 1) % 7); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
@@ -1057,6 +1062,115 @@ static void test_flux_network_in_pieces(testing & t) {
     t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 0.6 * mib[0] && mib[2] <= mib[1]);
 }
 
+// the network of Krea 2: a small transformer joins the layers of the text model, the layers behind it have fewer heads for keys and values than for queries
+struct small_krea : small_network {
+    static constexpr int n_layers_text = 3;
+    int n_text, n_image;
+
+    small_krea(int n_embd, int n_head_kv, int n_ff, int n_layer, int n_text, int n_image, bool no_alloc) :
+            small_network(n_embd, n_embd / 128, n_layer, no_alloc), n_text(n_text), n_image(n_image) {
+        model.hparams.projection_dim = n_layers_text * 256;
+        auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
+        linear("first", 16, n_embd);
+        linear("tmlp.0", 256, n_embd);
+        linear("tmlp.2", n_embd, n_embd);
+        linear("tproj.1", n_embd, 6 * n_embd);
+        linear("txtmlp.1", 256, n_embd);
+        linear("txtmlp.3", n_embd, n_embd);
+        linear("last.linear", n_embd, 16);
+        add("last.norm.scale", n_embd);
+        add("last.modulation.lin", n_embd, 2);
+        add("txtmlp.0.scale", 256);
+        add("txtfusion.projector.weight", n_layers_text);
+        auto layer = [&](const std::string & name, int width, int width_kv, int ff) {
+            add(name + ".attn.wq.weight", width, width);
+            add(name + ".attn.wk.weight", width, width_kv);
+            add(name + ".attn.wv.weight", width, width_kv);
+            add(name + ".attn.wo.weight", width, width);
+            add(name + ".attn.gate.weight", width, width);
+            add(name + ".attn.qknorm.qnorm.scale", 128);
+            add(name + ".attn.qknorm.knorm.scale", 128);
+            add(name + ".mlp.gate.weight", width, ff);
+            add(name + ".mlp.up.weight", width, ff);
+            add(name + ".mlp.down.weight", ff, width);
+            add(name + ".prenorm.scale", width);
+            add(name + ".postnorm.scale", width);
+        };
+        for (int i = 0; i < 2; i++) {
+            layer("txtfusion.layerwise_blocks." + std::to_string(i), 256, 256, 96);
+            layer("txtfusion.refiner_blocks." + std::to_string(i), 256, 256, 96);
+        }
+        for (int il = 0; il < n_layer; il++) {
+            layer("blocks." + std::to_string(il), n_embd, 128 * n_head_kv, n_ff);
+            add("blocks." + std::to_string(il) + ".mod.lin", 6 * n_embd);
+        }
+    }
+    std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
+        mtmd_graph_krea g(model, weights);
+        g.n_chunks = n_chunks;
+        return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
+    }
+};
+
+static void test_krea_network_in_pieces(testing & t) {
+    small_krea w(512, 1, 96, 3, 12, 20, false);
+    const auto first = w.run(1), second = w.run(1, 1, 2);
+    t.assert_equal("values: the picture alone", (size_t) 16 * 20, first.size());
+    t.assert_true("the passes differ", first != second);
+    for (int n : { 2, 4, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    auto both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 7, 64 }, { 20, 64 }, { 45, 64 }, { 5, 37, 64 }, { 9, 12, 40, 64 } }) {
+        for (int n : { 1, 3 }) {
+            std::string on;
+            for (int b : borders) {
+                on += " " + std::to_string(b);
+            }
+            w.same(t, "two passes, GPUs up to row" + (on.empty() ? " 64" : on) + ", " + std::to_string(n) + " pieces", both, w.run(n, 0, 2, borders));
+        }
+    }
+    for (const auto & borders : std::vector<std::vector<int>>{ { 16, 32 }, { 22, 32 }, { 3, 12, 32 } }) {
+        w.same(t, "one pass, " + std::to_string(borders.size()) + " GPUs, the first one up to row " + std::to_string(borders[0]), first, w.run(1, 0, 1, borders));
+    }
+    // Krea 2, 1024 x 1024 pixels
+    small_krea big(6144, 12, 16384, 28, 100, 4096, true);
+    double mib[3];
+    for (int i = 0; i < 3; i++) {
+        mtmd_graph_krea g(big.model, big.weights);
+        g.n_chunks = 1 << 2 * i;
+        mib[i] = small_network::work_bytes(g.build_velocity(100, 4096)) / 1048576.0;
+    }
+    t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 0.8 * mib[0] && mib[2] <= mib[1]);
+}
+
+// Krea 2 as it is published: its network with vectors in half precision, and the VAE of Wan 2.1
+static void test_separate_files_krea(testing & t) {
+    const std::string vae = "test-mtmd-parts-krea.safetensors";
+    const std::vector<small_tensor> tensors = {
+        { "first.weight", { 64, 256 } }, { "txtfusion.projector.weight", { 12 } }, { "txtmlp.0.scale", { 8 } }, { "blocks.0.mlp.up.weight", { 256, 96 } },
+        { "blocks.0.attn.qknorm.qnorm.scale", { 128 } }, { "blocks.1.mlp.up.weight", { 256, 96 } }, { "last.modulation.lin", { 256, 2 }, GGML_TYPE_F16 },
+    };
+    for (const bool raw : { false, true }) {
+        const std::string net = raw ? "test-mtmd-parts-Krea-2-Raw.gguf" : "test-mtmd-parts-Krea-2-Turbo.gguf";
+        t.assert_true("files written", write_gguf(net, "krea2", tensors, 0.0f) && write_safetensors(vae,
+            R"({"conv2.weight":{"dtype":"F32","shape":[16,1,1,1,1],"data_offsets":[0,64]}})", std::vector<float>(16, 1.0f)));
+        const auto parts = mtmd_parts_open(net + "," + vae);
+        gguf_context * g = parts.gguf.get();
+        auto setting = [&](const char * key) { return gguf_get_val_u32(g, gguf_find_key(g, key)); };
+        t.assert_equal("kind", std::string("krea2"), std::string(gguf_get_val_str(g, gguf_find_key(g, "clip.gen.image.projector_type"))));
+        t.assert_equal("layers", 2u, setting("clip.gen.image.block_count"));
+        t.assert_equal("heads", 2u, setting("clip.gen.image.attention.head_count"));
+        t.assert_equal("width of the prompt's rows: 12 layers", 96u, setting("clip.gen.image.projection_dim"));
+        t.assert_equal(raw ? "steps of Raw" : "steps of Turbo", raw ? 28u : 8u, setting("clip.gen.image.sampling.steps"));
+        t.assert_equal("only Turbo has a fixed shift", !raw, gguf_find_key(g, "clip.gen.image.sampling.flow_shift") >= 0);
+        t.assert_true("vectors arrive in F32", ggml_get_tensor(parts.meta.get(), "v.gen.dit.last.modulation.lin")->type == GGML_TYPE_F32);
+        std::remove(net.c_str());
+    }
+    std::remove(vae.c_str());
+}
+
 // the VAE of FLUX.2 with two sizes. Its kernels copy their own cell, its residual blocks and its attention add nothing: what a cell changes most lies where the cell lies
 struct small_flux_vae : small_network {
     static constexpr int n_ch = 32, n_latent = 4; // values of a cell; a token has 2 x 2 of them
@@ -1192,6 +1306,8 @@ int main(int argc, char ** argv) {
     t.test("a video network in pieces", test_video_network_in_pieces);
     t.test("the FLUX.2 network in pieces", test_flux_network_in_pieces);
     t.test("the FLUX.2 VAE", test_flux_vae);
+    t.test("separate files of Krea 2", test_separate_files_krea);
+    t.test("the Krea 2 network in pieces", test_krea_network_in_pieces);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

@@ -27,13 +27,15 @@ extern "C" GGML_API bool ggml_backend_sched_dense_known_fork(ggml_backend_sched_
 
 double llama_link_gbs_fork(ggml_backend_dev_t dev); // src/llama-gpu-probe-fork.cpp
 
-float mtmd_gen_image_shift(int n_tokens) {
-    // on a line through these two points
-    const float base_shift = 0.5f, max_shift = 0.9f;
-    const float base_tokens = 256.0f, max_tokens = 8192.0f;
+// on a line through 0.5 at 256 tokens and this point
+static float shift_on_line(int n_tokens, float max_tokens, float max_shift) {
+    const float base_shift = 0.5f, base_tokens = 256.0f;
     const float slope = (max_shift - base_shift) / (max_tokens - base_tokens);
     return std::exp((float) n_tokens * slope + base_shift - slope * base_tokens);
 }
+
+float mtmd_gen_image_shift(int n_tokens)      { return shift_on_line(n_tokens, 8192.0f, 0.9f); }
+float mtmd_gen_image_shift_krea(int n_tokens) { return shift_on_line(n_tokens, 6400.0f, 1.15f); }
 
 float mtmd_gen_image_shift_flux(int n_tokens, int n_steps) {
     // a line over the tokens for 10 and one for 200 steps, between them by the number of steps; large pictures take the second one alone
@@ -331,6 +333,8 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     if (is_video()) {
         n_patch = (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.head.head.weight")->ne[1] / (double) n_channels));
         n_seen  = (int) model.cbx_tensors.at("v.gen.dit.patch_embedding.weight")->ne[0] / (n_patch * n_patch) - n_channels;
+    } else if (is_krea()) {
+        n_patch = (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.first.weight")->ne[0] / (double) n_channels));
     }
     two_networks = model.cbx_tensors.count("v.gen.dit_high.patch_embedding.weight") > 0;
 }
@@ -1681,11 +1685,11 @@ std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_i
 }
 
 mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const {
-    if (!is_flux()) {
+    if (!text_changes()) {
         return mtmd_gen_image_layout_build(slots, sizes);
     }
     if (sizes.size() > 1) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.2 yet"); // shortcut: the model can; give each its index as first position when it is asked for
+        throw std::runtime_error("pictures to edit are not supported with FLUX.2 and Krea 2 yet"); // shortcut: the model can; give each its index as first position when it is asked for
     }
     return mtmd_gen_image_layout_flux((int) slots.size(), sizes[0].first, sizes[0].second);
 }
@@ -1718,9 +1722,8 @@ ggml_cgraph * mtmd_gen_image_runner::inputs_on_card(ggml_cgraph * gf) {
 }
 
 ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & which) {
-    if (is_flux()) {
+    auto of_text_and_image = [&](auto g) {
         const auto & layout = *layouts[which[0]];
-        auto g = std::make_unique<mtmd_graph_flux>(model, weights);
         g->n_chunks = n_chunks;
         g->n_layers = n_layers;
         g->mid = mid;
@@ -1729,6 +1732,12 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
         count_ops(gf);
         graph = std::move(g);
         return gf;
+    };
+    if (is_flux()) {
+        return of_text_and_image(std::make_unique<mtmd_graph_flux>(model, weights));
+    }
+    if (is_krea()) {
+        return of_text_and_image(std::make_unique<mtmd_graph_krea>(model, weights));
     }
     auto g = std::make_unique<mtmd_graph_qwen_image>(model, weights);
     g->n_chunks = n_chunks;
@@ -1764,13 +1773,13 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of(const std::vector
     this->n_text  = n_text;
     running next;
     next.part    = NETWORK;
-    // the text of FLUX.2 sees the noise level, nothing of it is alike in two steps. Its passes run together only with prompts of one length
-    const bool alike = !is_flux() || std::all_of(layouts.begin(), layouts.end(), [&](const auto * l) { return l->n_tokens() == layouts[0]->n_tokens(); });
-    next.choices = network_choices(/* with_kept */ !is_flux(), /* with_together */ layouts.size() > 1 && alike);
+    // where the text changes with the noise level passes run together only with prompts of one length
+    const bool alike = !text_changes() || std::all_of(layouts.begin(), layouts.end(), [&](const auto * l) { return l->n_tokens() == layouts[0]->n_tokens(); });
+    next.choices = network_choices(/* with_kept */ !text_changes(), /* with_together */ layouts.size() > 1 && alike);
     std::vector<size_t> both;
     for (size_t i = 0; i < layouts.size(); i++) {
         next.graphs.push_back([=]() { return build_network({ i }); });
-        next.tokens.emplace_back(layouts[i]->n_tokens(), is_flux() ? 0 : layouts[i]->n_prefix);
+        next.tokens.emplace_back(layouts[i]->n_tokens(), text_changes() ? 0 : layouts[i]->n_prefix);
         both.push_back(i);
     }
     if (layouts.size() > 1 && alike) {
@@ -1950,7 +1959,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         for (int i = 0; i < 3; i++) {
             pos[i].insert(pos[i].end(), layout.pos[i].begin() + first, layout.pos[i].end());
         }
-        n_out.push_back((size_t) (layout.n_tokens() - layout.n_prefix) * n_channels);
+        n_out.push_back((size_t) (layout.n_tokens() - layout.n_prefix) * n_channels * n_patch * n_patch);
         latents.insert(latents.end(), reuse ? latent.end() - n_out.back() : latent.begin(), latent.end()); // the noisy picture is the last one
         for (const auto & s : layout.segments) {
             if (reuse || s.image >= 0) {
@@ -1970,7 +1979,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         base += layout.n_tokens() - first;
     }
     inputs inp = { { "inp_latent", bytes_of(latents) }, { "inp_time", { times, sizeof(times) } } };
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < (is_krea() ? 2 : 3); i++) { // its text has no places
         inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(pos[i]) });
     }
     if (!reuse) {

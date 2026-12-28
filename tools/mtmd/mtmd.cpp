@@ -3298,11 +3298,11 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
             if (shift <= 0.0f && is_video) {
                 shift = 1.0f;
             } else if (shift <= 0.0f) {
-                shift = runner.is_flux() ? mtmd_gen_image_shift_flux(n_tokens, plan.n_steps) : mtmd_gen_image_shift(n_tokens);
+                shift = runner.is_flux() ? mtmd_gen_image_shift_flux(n_tokens, plan.n_steps) : runner.is_krea() ? mtmd_gen_image_shift_krea(n_tokens) : mtmd_gen_image_shift(n_tokens);
                 shift_origin = "computed from the size";
             }
             if (name.empty() && !is_video) {
-                plan.sigmas = runner.is_flux() ? mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift, 0.0f) : mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift);
+                plan.sigmas = runner.text_changes() ? mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift, 0.0f) : mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift);
                 say("scheduler", "of the model family", "default");
             } else {
                 const char * name_origin = origin(params->schedule != nullptr, !name.empty());
@@ -3361,8 +3361,8 @@ int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx) {
     return ctx->gen_image ? ctx->gen_image->model.n_mmproj_embd() : 0;
 }
 
-bool mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
-    return ctx->gen_image && ctx->gen_image->is_flux();
+int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
+    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : 0;
 }
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
@@ -3383,7 +3383,7 @@ void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * pa
         runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch), 0, (int) n_passes);
         return;
     }
-    const auto layout = runner.layout_of(std::vector<int32_t>(runner.start_text(), 0), { { lh, lw } });
+    const auto layout = runner.layout_of(std::vector<int32_t>(runner.start_text(), 0), { { lh / runner.n_patch, lw / runner.n_patch } });
     runner.time_cards(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, runner.start_text()));
 } catch (const std::exception & e) {
     LOG_WRN("%s: the cards are timed by the first request: %s\n", __func__, e.what());
@@ -3400,7 +3400,7 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
     auto & runner = *ctx->gen_image;
     const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
-    runner.n_steps = gen_image_make_plan(ctx, params, lw * lh * lt, false).n_steps;
+    runner.n_steps = gen_image_make_plan(ctx, params, lw * lh * lt / (runner.n_patch * runner.n_patch), false).n_steps;
     const std::vector<float> text((size_t) runner.start_text() * runner.model.hparams.projection_dim, 0.0f);
     const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     return runner.settle([&]() {
@@ -3416,7 +3416,7 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
                 }
             }
         } else {
-            const auto layout = runner.layout_of(std::vector<int32_t>(runner.start_text(), 0), { { lh, lw } });
+            const auto layout = runner.layout_of(std::vector<int32_t>(runner.start_text(), 0), { { lh / runner.n_patch, lw / runner.n_patch } });
             runner.begin_steps(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, runner.start_text()));
             if (!runner.velocity(std::vector<float>((size_t) lw * lh * runner.n_channels, 0.0f), std::vector<const float *>(n_passes, text.data()), 0.5f, v)) {
                 return false;
@@ -3485,7 +3485,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
 
     gen_image_plan plan;
     try {
-        plan = gen_image_make_plan(ctx, params, lw * lh * lt, input->init_image != nullptr);
+        plan = gen_image_make_plan(ctx, params, lw * lh * lt / (runner.n_patch * runner.n_patch), input->init_image != nullptr);
     } catch (const std::exception & e) {
         LOG_ERR("%s: %s\n", __func__, e.what());
         return 1;
@@ -3501,7 +3501,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         for (size_t i = 0; i < input->n_images; i++) {
             sizes.emplace_back(mtmd_bitmap_get_ny(input->images[i]) / n_downscale, mtmd_bitmap_get_nx(input->images[i]) / n_downscale);
         }
-        sizes.emplace_back(lh, lw);
+        sizes.emplace_back(lh / runner.n_patch, lw / runner.n_patch);
         try {
             auto build = [&](size_t n_rows) {
                 std::vector<int32_t> slots(n_rows, 0);
@@ -3551,8 +3551,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         std::fill_n(mask.begin(), (size_t) lw * lh * n_mask, 1.0f);
         seen = mtmd_gen_image_patchify(mtmd_gen_image_join(mask, n_mask, init, n_channels), runner.n_seen, lw, lh, runner.n_patch);
         init.clear();
-    } else if (is_video) {
-        // its tokens are the first ones of the clip
+    } else if (runner.n_patch > 1) {
+        // of a clip its tokens are the first ones
         init = mtmd_gen_image_patchify(init, n_channels, lw, lh, runner.n_patch);
     }
     const size_t n_fixed = is_video ? init.size() : 0; // known values at the start of x: the steps leave them as they are
@@ -3643,7 +3643,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
                 }
             }
             noise = mtmd_gen_image_pack(noise, n_channels);
-            if (is_video) {
+            if (runner.n_patch > 1) {
                 noise = mtmd_gen_image_patchify(noise, n_channels, lw, lh, runner.n_patch);
             }
         };
@@ -3670,7 +3670,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         std::copy(init.begin(), init.begin() + n_fixed, x.begin());
         LOG_INF("%s: seed %u: %d steps with %d model calls in %d ms\n", __func__, seed, n_steps, n_calls, (int) (ggml_time_ms() - t_steps));
 
-        if (is_video) {
+        if (runner.n_patch > 1) {
             x = mtmd_gen_image_unpatchify(x, n_channels, lw, lh, runner.n_patch);
         }
         const int64_t t_start = ggml_time_ms();
