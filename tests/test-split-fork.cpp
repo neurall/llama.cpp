@@ -1050,6 +1050,10 @@ static void test_gpu_planner() {
         auto j = job_of(20, 0.49, 0, 0);
         j.ways[1] = pieces_of(6.27, 0, 0.1, 1, 0.24 * 26.7);
         report("a way that is 1 % faster is not worth it", p.plan(j, two, true, true).way == 0);
+        j.share = true; j.key = "any gain counts";
+        report("... unless any gain counts", p.plan(j, two, true, false).way == 1);
+        j.ways[1] = pieces_of(6.27, 0, 0.1, 1, 0.26 * 26.7); j.key = "slow link";
+        report("... and a loss of 3 % is none", p.plan(j, two, true, false).way == 0);
         report("the log names every GPU", job_say(j, p.plan(j, two, true, true), { { "A", 26.7, 24 }, { "B", 26.7, 24 } }).find("B with") != std::string::npos);
     }
     {

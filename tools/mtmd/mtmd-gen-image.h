@@ -384,6 +384,9 @@ private:
     double bytes_in_ram(int part) const; // of the weights that are its own, 0: only the drive holds some of them
     // the planner's word for a step in seconds, 0: none, and what the steps took
     double claim = 0.0;
+    double alone = 0.0;       // the same step on the first GPU, as it was timed
+    bool   one_wins = false;  // several GPUs were measured slower than that: not asked again
+    bool   all_steps = false; // nothing is reused, the start measures
     std::vector<double> took;
     void compare_claim();
     std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
@@ -453,6 +456,10 @@ private:
     };
     std::vector<std::pair<const void *, std::unique_ptr<kept_middle>>> middles; // in the order of their places
     bool no_middles = false; // the cards have no room for them
+  public:
+    // for the start: are the steps shared, so that some more of them have to show what that brings?
+    bool shared() const { return lanes || split; }
+  private:
     kept_middle * middle_of(const void * key, int n_rows); // nullptr: no room
     void drop_middles() { while (!middles.empty()) { middles.pop_back(); } }
 };

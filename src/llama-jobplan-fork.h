@@ -67,6 +67,7 @@ struct gpu_job {
     int  runs   = 1;   // in a request
     std::function<double(size_t gpu)> time; // seconds of a run with all pieces on this GPU, 0: it cannot. Not set: the GPUs are as fast against each other as in a job that was timed
     std::vector<job_way> ways;              // the first one asks the least of the PC: another one has to be 3 % faster
+    bool share = false;                     // several GPUs as soon as they are faster at all (user 2026-12-28, for all that is not text), not from 3 % on
 };
 
 struct job_division {
@@ -166,6 +167,10 @@ class gpu_planner {
                 claims.push_back(job.runs * p.ways.back().seconds + w.once);
             }
             p.way = (size_t) way_pick(claims);
+            if (job.share && claims.size() > 1 && !job.ways[0].split) {
+                const auto best = std::min_element(claims.begin() + 1, claims.end());
+                p.way = *best < claims[0] ? (size_t) (best - claims.begin()) : 0;
+            }
         }
         return p;
     }

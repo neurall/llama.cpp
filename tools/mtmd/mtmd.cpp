@@ -3315,16 +3315,20 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
             const std::vector<float> x(pos[0].size() * runner.n_channels * runner.n_patch * runner.n_patch, 0.0f);
             std::vector<float> v;
             runner.begin_steps_video((int) pos[0].size(), 0);
-            if (!runner.velocity_video(x, 0, pos, text.data(), gen_image_start_text, 0.5f, v)) {
-                return false;
+            for (int i = 0; i < 1 || (i < 3 && runner.shared()); i++) {
+                if (!runner.velocity_video(x, 0, pos, text.data(), gen_image_start_text, 0.5f, v)) {
+                    return false;
+                }
             }
         } else {
             const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(gen_image_start_text, 0), { { lh, lw } });
             const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
             std::vector<std::vector<float>> v;
             runner.begin_steps(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, gen_image_start_text));
-            if (!runner.velocity(std::vector<float>((size_t) lw * lh * runner.n_channels, 0.0f), std::vector<const float *>(n_passes, text.data()), 0.5f, v)) {
-                return false;
+            for (int i = 0; i < 1 || (i < 3 && runner.shared()); i++) {
+                if (!runner.velocity(std::vector<float>((size_t) lw * lh * runner.n_channels, 0.0f), std::vector<const float *>(n_passes, text.data()), 0.5f, v)) {
+                    return false;
+                }
             }
         }
         // the first frame of a clip and the groups behind it are two graphs, all later groups are alike
