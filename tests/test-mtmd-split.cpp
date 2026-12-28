@@ -661,7 +661,7 @@ int main(int argc, char ** argv) {
         };
         auto matrices = [](const std::vector<gpu_now> & gpus, size_t n_passes, double crosses) {
             job_way w;
-            w.costs  = [=](const std::vector<double> & s) { return mtmd_costs_matrices(s, gpus, weights, 0.0, n_passes); };
+            w.costs  = [=](const std::vector<double> & s) { return mtmd_costs_matrices(s, gpus, weights, weights, crosses / 2.0, 0.0, n_passes); };
             w.report = [=](const std::vector<double> & s, std::vector<int> & to) {
                 std::vector<gpu_share> res(s.size());
                 for (size_t j = 0; j < s.size(); j++) {
@@ -686,6 +686,10 @@ int main(int argc, char ** argv) {
         t.assert_true("... faster than the fast one alone", uneven.seconds < one(0.2, slow_beside_fast[0]));
         const std::vector<gpu_now> none(2, { "", 26.0, 0.0 });
         t.assert_true("... without room beside the work: equal parts, all sent", job_divide(matrices(none, 1, 0.0), 2000, { 0.2, 0.2 }, none, true).pieces(0) == 1000);
+
+        const auto some = mtmd_costs_matrices({ 0.2, 0.2 }, large, 4.0, 3.0, 2.67, 1.0, 1)[0];
+        t.assert_true("... a quarter of the weights is not cut: all of its time stays, and the sums cross there and back", std::fabs(some.a - 0.15) < 1e-9 && std::fabs(some.k - 0.05 - 0.2) < 1e-9);
+        t.assert_true("... and its bytes take room", std::fabs(mtmd_costs_matrices({ 0.2, 0.2 }, { { "", 26.7, 3.5 } , { "", 26.7, 3.5 } }, 4.0, 3.0, 0.0, 1.0, 1)[0].cap - 0.5) < 1e-9);
 
         // the rows of a step of two passes with 20 and 6 rows of text
         using borders = std::vector<int>;

@@ -1,5 +1,6 @@
 #include "mtmd-gen-image.h"
 #include "mtmd-parts.h"
+#include "mtmd-split.h"
 #include "mtmd-split-card.h"
 #include "llama-fork.h"
 #include "../../src/llama-layerlist-fork.h"
@@ -1334,15 +1335,27 @@ gpu_job mtmd_gen_image_runner::network_job(const std::vector<gpu_now> & now) {
         w.split  = [this](const std::vector<int> & to) { return take_lanes(to); };
         job.ways.push_back(w);
     }
-    if (!home) { // the last one: its graphs hold memory until it is taken or left
+    const int64_t d_head = model.hparams.n_embd / model.hparams.n_head;
+    double cut = 0.0, sums = 0.0; // bytes of the matrices that can be cut, and of the partial sums behind them in a step
+    for (const auto & [name, t] : weights) {
+        if (name.rfind(mtmd_gen_image_parts()[stage.part].prefixes[0], 0) == 0) {
+            const int axis = mtmd_split_rule_of(t->name, t->ne[0], d_head, ggml_blck_size(t->type)).axis;
+            cut  += axis < 0 ? 0.0 : (double) ggml_nbytes(t);
+            sums += axis == 0 && ggml_n_dims(t) == 2 ? (double) t->ne[1] * sizeof(float) * job.pieces : 0.0;
+        }
+    }
+    if (!home && cut == 0.0) {
+        LOG_WRN("%s: no matrix of this network is known to mtmd_split_rule_of: they are not cut over the GPUs\n", __func__);
+    }
+    if (!home && cut > 0.0) { // the last one: its graphs hold memory until it is taken or left
         job_way w;
         w.name   = "matrices";
         w.once   = load;
-        w.costs  = [this, now, bytes](const std::vector<double> & seconds) {
+        w.costs  = [this, now, bytes, cut, sums](const std::vector<double> & seconds) {
             lanes.reset();
             split.reset();
             const double work = network_on_one(1.0, bytes, now[0]).work;
-            return mtmd_costs_matrices(seconds, now, bytes, work, stage.graphs.size());
+            return mtmd_costs_matrices(seconds, now, bytes, cut, sums, work, stage.graphs.size());
         };
         w.report = [this](const std::vector<double> & seconds, std::vector<int> & to) { return network_on_matrices(seconds, to); };
         w.split  = [this](const std::vector<int> & to) {

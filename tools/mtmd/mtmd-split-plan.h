@@ -45,11 +45,13 @@ static inline std::vector<dsb_card> mtmd_costs_one(const std::vector<double> & s
     return res;
 }
 
-// each GPU computes a part of every matrix and holds only that. What has no room beside `work` bytes is sent in each pass
-static inline std::vector<dsb_card> mtmd_costs_matrices(const std::vector<double> & seconds, const std::vector<gpu_now> & gpus, double weights, double work, size_t n_passes) {
+// each GPU computes a part of the matrices that can be cut (`cut` of the bytes of the weights) and holds only that; the others it computes and holds whole. sums: bytes of the partial sums
+// behind the cut ones in a run, each GPU sends its own and gets the others'. What has no room beside `work` bytes is sent in each pass
+static inline std::vector<dsb_card> mtmd_costs_matrices(const std::vector<double> & seconds, const std::vector<gpu_now> & gpus, double weights, double cut, double sums, double work, size_t n_passes) {
     std::vector<dsb_card> res;
     for (size_t j = 0; j < seconds.size(); j++) {
-        res.push_back({ seconds[j], 0.0, std::min(1.0, std::max(0.0, gpus[j].room - work) / weights), n_passes * weights / gpus[j].link });
+        res.push_back({ seconds[j] * cut / weights, seconds[j] * (1.0 - cut / weights) + 2.0 * sums / gpus[j].link,
+                        std::min(1.0, std::max(0.0, gpus[j].room - work - (weights - cut)) / cut), n_passes * cut / gpus[j].link });
     }
     return res;
 }
