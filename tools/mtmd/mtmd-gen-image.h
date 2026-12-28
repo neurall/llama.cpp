@@ -442,7 +442,7 @@ struct mtmd_graph_sd : mtmd_gen_image_graph {
     ggml_tensor * attention(ggml_tensor * x, ggml_tensor * from, const std::string & name, int n_head) const;
 
 private:
-    ggml_tensor * velocity(int n_text, int width, int height, int n_passes);
+    ggml_tensor * velocity(ggml_tensor * inp_latent, ggml_tensor * inp_text, ggml_tensor * inp_time, int n_text, int width, int height, int n_passes);
     ggml_tensor * norm(ggml_tensor * x, const std::string & name, float eps) const;
     ggml_tensor * layer_norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * linear(ggml_tensor * x, const std::string & name) const;

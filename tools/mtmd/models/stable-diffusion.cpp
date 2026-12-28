@@ -66,17 +66,37 @@ ggml_tensor * mtmd_graph_sd::transformer(ggml_tensor * x, ggml_tensor * text, co
 }
 
 ggml_cgraph * mtmd_graph_sd::build_velocity(int n_text, int width, int height, int n_passes) {
-    GGML_ASSERT(lanes.size() <= 1); // shortcut: a pass runs on one GPU; share the cells of a pass when large pictures come
-    ggml_tensor * out = nullptr;
-    on_lane(0, [&](int, int) { out = velocity(n_text, width, height, n_passes); });
+    // shortcut: a pass runs on one GPU; share the cells of a pass when large pictures come
+    const int rows = n_text + width * height; // of a pass
+    lane_rows = n_passes * rows;
+    const size_t n_lanes = lanes_of(lane_rows).size();
+    make_room(n_lanes);
+    ggml_tensor * inp_latent = input(GGML_TYPE_F32, "inp_latent", weight("dit.input_blocks.0.0.weight")->ne[2], (int64_t) width * height * n_passes);
+    ggml_tensor * inp_text   = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, (int64_t) n_text * n_passes);
+    ggml_tensor * inp_time   = input(GGML_TYPE_F32, "inp_time", 1);
+    std::vector<ggml_tensor *> outs;
+    for (size_t j = 0; j < n_lanes; j++) {
+        on_lane(j, [&](int from, int to) {
+            GGML_ASSERT(n_lanes == 1 || (from % rows == 0 && to % rows == 0));
+            const int first = from / rows, n = n_lanes == 1 ? n_passes : to / rows - first;
+            if (n > 0) {
+                auto part = [&](ggml_tensor * x, int64_t of_pass) { return n == n_passes ? x : ggml_view_2d(ctx0, x, x->ne[0], n * of_pass, x->nb[1], first * of_pass * x->nb[1]); };
+                outs.push_back(velocity(part(inp_latent, (int64_t) width * height), part(inp_text, n_text), inp_time, n_text, width, height, n));
+                ggml_build_forward_expand(gf, outs.back());
+            }
+        });
+    }
+    ggml_tensor * out = outs[0];
+    on_lane(0, [&](int, int) {
+        for (size_t i = 1; i < outs.size(); i++) {
+            out = ggml_concat(ctx0, out, outs[i], 1);
+        }
+    });
     return finish(out);
 }
 
-ggml_tensor * mtmd_graph_sd::velocity(int n_text, int width, int height, int n_passes) {
+ggml_tensor * mtmd_graph_sd::velocity(ggml_tensor * inp_latent, ggml_tensor * inp_text, ggml_tensor * inp_time, int n_text, int width, int height, int n_passes) {
     const int64_t n_embd_text = model.hparams.projection_dim;
-    ggml_tensor * inp_latent = input(GGML_TYPE_F32, "inp_latent", weight("dit.input_blocks.0.0.weight")->ne[2], (int64_t) width * height * n_passes);
-    ggml_tensor * inp_text   = input(GGML_TYPE_F32, "inp_text", n_embd_text, (int64_t) n_text * n_passes);
-    ggml_tensor * inp_time   = input(GGML_TYPE_F32, "inp_time", 1);
 
     auto embedded = [&](ggml_tensor * x, const std::string & name) {
         return linear(ggml_silu(ctx0, linear(x, name + ".0")), name + ".2");

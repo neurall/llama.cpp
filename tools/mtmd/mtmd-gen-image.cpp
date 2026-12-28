@@ -1659,8 +1659,7 @@ gpu_job mtmd_gen_image_runner::network_job(const std::vector<gpu_now> & now) {
         job.ways.push_back(w);
     }
     for (bool at_passes : { true, false }) {
-        // shortcut: the graph of Stable Diffusion has no part for a second GPU; each pass on its own GPU when XL shall be faster
-        if (is_sd() || (at_passes && stage.tokens.size() < 2)) {
+        if ((is_sd() && !at_passes) || (at_passes && stage.tokens.size() < 2)) {
             continue;
         }
         const double keys = at_passes ? 0.0 : 2.0 * sizeof(ggml_fp16_t) * model.hparams.n_embd * model.hparams.n_layer * job.pieces;

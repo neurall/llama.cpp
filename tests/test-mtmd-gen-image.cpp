@@ -1701,6 +1701,9 @@ static void test_sd_network(testing & t) {
     both.insert(both.end(), second.begin(), second.end());
     net.same(t, "two passes in one graph", both, net.run(0, 2));
     net.same(t, "as the planner times it, with one GPU as a lane", both, net.run(0, 2, { small_sd::w * small_sd::h }));
+    const int rows = small_sd::n_text + small_sd::w * small_sd::h;
+    net.same(t, "each pass on its own GPU", both, net.run(0, 2, { rows, 2 * rows }));
+    net.same(t, "a GPU without a pass", both, net.run(0, 2, { 0, 2 * rows }));
     // each part has its say: the prompt, the vector, the connections across the U
     for (const char * name : { "input_blocks.1.1.t.0.attn2.to_v.weight", "label_emb.0.0.weight", "output_blocks.3.0.skip_connection.weight", "output_blocks.1.2.conv.weight" }) {
         ggml_tensor * w = net.weights.at(std::string("v.gen.dit.") + name);
