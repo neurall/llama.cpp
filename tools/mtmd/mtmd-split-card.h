@@ -18,27 +18,29 @@ typedef struct ggml_backend_meta_split_state ggml_msplit_state;
 // the graphs of a picture or video network are not recorded: a recording saves nothing there and takes the memory that CUDA keeps for its kernels
 void mtmd_no_recording(ggml_backend_t backend);
 
+// the GPUs that a picture or video model can use: the one it was loaded for, then the others of its make that no chat model has
+struct mtmd_cards {
+    explicit mtmd_cards(ggml_backend_t first);
+    std::vector<ggml_backend_t> all;
+
+private:
+    std::vector<ggml_backend_ptr> owned;
+};
+
 // a picture or video network on the parts of its matrices, one part on each card, by the matrix split of the text models. The parts that find no room in the
 // pools of the cards wait in RAM and go to their card right before the piece of the graph that reads them
 struct mtmd_split_cards {
     using build_t = std::function<ggml_cgraph * ()>;
 
-    // first: the backend of the first card; its other cards of the same make join it. host: the backend of the CPU
-    mtmd_split_cards(ggml_backend_t first, ggml_backend_t host);
+    // shares: of every matrix, one for each of these cards. host: the backend of the CPU
+    mtmd_split_cards(const std::vector<ggml_backend_t> & cards, const std::vector<float> & shares, ggml_backend_t host);
     ~mtmd_split_cards();
-
-    size_t n_cards() const { return cards.size(); }
-    std::vector<ggml_backend_t> backends() const;
-    // what the plan calculates with. seconds: of a step on each card with all weights there; the links are measured. work: bytes beside the weights.
-    // false: a card's speed is unknown
-    bool measure(const std::vector<double> & seconds, double work);
-    std::vector<mtmd_plan_card> speeds; // of each card, for all passes of a step together
 
     // weights: those of the network in RAM, whole. builds: its largest graphs. false: a card has no room for its part of a graph
     // nothing is sent before place()
     bool prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds);
     static bool ahead(); // the next weights are sent while the card computes with these
-    double seconds(size_t n_passes) const; // calculated, of all graphs of prepare()
+    gpu_share report(size_t card) const; // for the planner: what the graphs of prepare() ask of this card, without its seconds
     size_t sent() const; // bytes of the parts that wait in RAM
     bool place();
     // cuts the graph over the cards, set writes its inputs, then it runs; its results lie in host memory after it
@@ -50,11 +52,11 @@ struct mtmd_split_cards {
 private:
     struct card {
         ggml_backend_t backend = nullptr;
-        ggml_backend_ptr owned;
         ggml_context_ptr ctx;
         ggml_backend_buffer_ptr buf, scratch, work; // the parts that stay, what the kernels take beside the graph, and the graph's own place
         std::map<const ggml_tensor *, ggml_tensor *> parts;
         size_t here = 0, whole = 0; // bytes of its parts that stay, and of all of them
+        size_t taken = 0;           // bytes of the graphs of prepare()
     };
     std::vector<card> cards;
     ggml_backend_t host;

@@ -172,17 +172,43 @@ bool mtmd_pool_fits(ggml_backend_dev_t dev, size_t bytes) {
     return true;
 }
 
+size_t mtmd_pool_hold::bytes(ggml_backend_dev_t dev, ggml_context * ctx) {
+    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+    size_t res = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+        res = GGML_PAD(res, align) + ggml_backend_buft_get_alloc_size(buft, t);
+    }
+    return GGML_PAD(res, (size_t) 4096); // as the pool rounds it
+}
+
+mtmd_no_place::mtmd_no_place(ggml_backend_buffer_type_t buft, ggml_context * ctx) {
+    ggml_tensor * first = ggml_get_first_tensor(ctx);
+    if (!first || first->buffer) {
+        return;
+    }
+    this->ctx = ctx;
+    nowhere.reset(ggml_backend_buft_alloc_buffer(buft, 0));
+    for (ggml_tensor * t = first; t; t = ggml_get_next_tensor(ctx, t)) {
+        t->buffer = nowhere.get();
+        t->data   = (void *) (uintptr_t) 4096;
+    }
+}
+
+mtmd_no_place::~mtmd_no_place() {
+    for (ggml_tensor * t = ctx ? ggml_get_first_tensor(ctx) : nullptr; t; t = ggml_get_next_tensor(ctx, t)) {
+        t->buffer = nullptr;
+        t->data   = nullptr;
+    }
+}
+
 bool mtmd_pool_hold::take(ggml_backend_dev_t dev, ggml_context * ctx) {
     GGML_ASSERT(!this->dev);
     ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
     const size_t align = ggml_backend_buft_get_alignment(buft);
-    size_t bytes = 0;
-    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
-        bytes = GGML_PAD(bytes, align) + ggml_backend_buft_get_alloc_size(buft, t);
-    }
     ggml_backend_buffer_t buf = nullptr;
     size_t at = 0;
-    if (!llama_media_hold_fork(dev, bytes, &buf, &at, was)) {
+    if (!llama_media_hold_fork(dev, bytes(dev, ctx), &buf, &at, was)) {
         return false;
     }
     this->dev = dev;

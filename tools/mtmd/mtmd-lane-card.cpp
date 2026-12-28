@@ -62,24 +62,63 @@ void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> &
     }
 }
 
+int mtmd_lane_cards::card_of(ggml_tensor * t) const {
+    const auto it = std::find(backends.begin(), backends.end() - 1, ggml_backend_sched_get_tensor_backend(sched.get(), t));
+    return it == backends.end() - 1 ? -1 : (int) (it - backends.begin());
+}
+
+std::vector<size_t> mtmd_lane_cards::active() const {
+    std::vector<size_t> res;
+    for (size_t j = 0; j < borders.size(); j++) {
+        if (borders[j] > (j == 0 ? 0 : borders[j - 1])) {
+            res.push_back(j);
+        }
+    }
+    return res;
+}
+
+bool mtmd_lane_cards::has_weights(size_t j) const {
+    return is_laid && std::none_of(order.begin(), order.end(), [&](const ggml_tensor * t) { return ggml_backend_buffer_is_host(weights[j].at(t->name)->buffer); });
+}
+
+bool mtmd_lane_cards::all_there() const {
+    const auto used = active();
+    return std::all_of(used.begin(), used.end(), [this](size_t j) { return has_weights(j); });
+}
+
 ggml_cgraph * mtmd_lane_cards::built(const build_t & build) const {
     ggml_cgraph * gf = build();
-    mtmd_lane_order(gf, [this](ggml_tensor * t) {
-        const auto it = std::find(backends.begin(), backends.end() - 1, ggml_backend_sched_get_tensor_backend(sched.get(), t));
-        return it == backends.end() - 1 ? -1 : (int) (it - backends.begin());
-    });
+    if (!apart || !all_there()) { // else each card gets its part in one piece, and all pieces run at once
+        mtmd_lane_order(gf, [this](ggml_tensor * t) { return card_of(t); });
+    }
     return gf;
 }
 
-mtmd_lane_cards::mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml_backend_t host, int max_nodes) : backends(cards) {
+std::vector<double> mtmd_lane_cards::effort(const build_t & build) const {
+    std::vector<double> res(n_cards(), 0.0);
+    ggml_backend_sched_reset(sched.get());
+    ggml_cgraph * gf = build();
+    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+        ggml_tensor * t = ggml_graph_node(gf, i);
+        const int j = card_of(t);
+        if (j >= 0 && (t->op == GGML_OP_CONV_2D || t->op == GGML_OP_MUL_MAT)) {
+            res[j] += (double) ggml_nelements(t) * t->src[0]->ne[0] * (t->op == GGML_OP_CONV_2D ? t->src[0]->ne[1] * t->src[0]->ne[2] : 1);
+        }
+    }
+    ggml_backend_sched_reset(sched.get());
+    return res;
+}
+
+mtmd_lane_cards::mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml_backend_t host) : backends(cards) {
     backends.push_back(host);
     std::vector<ggml_backend_buffer_type_t> bufts;
     for (ggml_backend_t b : backends) {
         bufts.push_back(ggml_backend_get_default_buffer_type(b));
     }
-    sched.reset(ggml_backend_sched_new(backends.data(), bufts.data(), (int) backends.size(), max_nodes, false, true));
+    sched.reset(ggml_backend_sched_new(backends.data(), bufts.data(), (int) backends.size(), 32768 * cards.size(), false, true));
     llama_media_ring_fork(sched.get()); // a ring on each card
     was.assign(n_cards(), 0);
+    kept.assign(n_cards(), 0);
     lent.assign(n_cards(), false);
 }
 
@@ -117,7 +156,7 @@ void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & a
     }
 }
 
-bool mtmd_lane_cards::measure(const build_t & build) {
+bool mtmd_lane_cards::measure(const build_t & build, bool whole) {
     room.clear();
     for (size_t j = 0; j < n_cards(); j++) {
         room.push_back(llama_layer_pool_room_fork(dev(j)));
@@ -126,13 +165,38 @@ bool mtmd_lane_cards::measure(const build_t & build) {
     ggml_backend_sched_reset(sched.get());
     ggml_backend_sched_reserve_size_placed_fork(sched.get(), built(build), sizes.data());
     need.clear();
-    bool fits = true;
     for (size_t j = 0; j < n_cards(); j++) {
-        need.push_back(llama_layer_pool_need_fork(sched.get(), dev(j), sizes[j], room[j]));
-        fits = fits && need[j] <= room[j];
+        need.push_back(kept[j] + llama_layer_pool_need_fork(sched.get(), dev(j), sizes[j], room[j] > kept[j] ? room[j] - kept[j] : 0));
     }
     ggml_backend_sched_reset(sched.get());
-    return fits;
+    return has_room(whole);
+}
+
+size_t mtmd_lane_cards::there(size_t card) const {
+    size_t res = 0;
+    for (const ggml_tensor * t : order) {
+        const ggml_tensor * d = weights[card].at(t->name);
+        res += ggml_backend_buffer_is_host(d->buffer) ? 0 : ggml_nbytes(d);
+    }
+    return res;
+}
+
+bool mtmd_lane_cards::has_room(bool whole) const {
+    const auto used = active();
+    return std::all_of(used.begin(), used.end(), [&](size_t j) {
+        return need[j] + (whole ? (size_t) bytes - there(j) : 0) <= (is_laid ? llama_layer_pool_front_fork(dev(j)) : room[j]);
+    });
+}
+
+std::vector<gpu_share> mtmd_lane_cards::report() const {
+    std::vector<gpu_share> res(n_cards());
+    for (size_t j : active()) {
+        res[j].weights = bytes;
+        res[j].there   = (double) there(j);
+        res[j].state   = (double) kept[j];
+        res[j].work    = (double) (need[j] - kept[j]);
+    }
+    return res;
 }
 
 double mtmd_lane_cards::sent(size_t card) const {
@@ -140,11 +204,7 @@ double mtmd_lane_cards::sent(size_t card) const {
 }
 
 bool mtmd_lane_cards::stands() const {
-    bool res = is_laid;
-    for (size_t j = 0; res && j < n_cards(); j++) {
-        res = need[j] <= llama_layer_pool_front_fork(dev(j)) && std::none_of(order.begin(), order.end(), [&](const ggml_tensor * t) { return ggml_backend_buffer_is_host(weights[j].at(t->name)->buffer); });
-    }
-    return res;
+    return all_there() && has_room(/* whole */ true);
 }
 
 size_t mtmd_lane_cards::front() const {
@@ -152,21 +212,23 @@ size_t mtmd_lane_cards::front() const {
 }
 
 bool mtmd_lane_cards::lay(const build_t & build) {
+    const auto used = active();
     llama_layer_list_fork list;
     list.owner     = this;
-    list.n_layer   = (int) n_cards();
+    list.n_layer   = (int) used.size();
     list.ram_fixed = true;
-    for (size_t j = 0; j < n_cards(); j++) {
-        list.devs.push_back(dev(j));
-        list.layer_dev.push_back(dev(j)); // the network of a card is one layer of the list
+    size_t front = 0;
+    for (size_t i = 0; i < used.size(); i++) {
+        list.devs.push_back(dev(used[i]));
+        list.layer_dev.push_back(dev(used[i])); // the network of a card is one layer of the list
         for (ggml_tensor * t : order) {
-            list.add(weights[j].at(t->name), (int) j, -1, 0);
+            list.add(weights[used[i]].at(t->name), (int) i, -1, 0);
         }
+        front = std::max(front, need[used[i]]);
     }
     // the blocks of the pool and the scratch of the operations are known only when it stands: again with what was missing then
-    size_t front = *std::max_element(need.begin(), need.end());
     for (int n = 0; n < 3; n++) {
-        for (size_t j = 0; j < n_cards(); j++) {
+        for (size_t j : used) {
             if (front > room[j]) {
                 return false;
             }
@@ -176,23 +238,18 @@ bool mtmd_lane_cards::lay(const build_t & build) {
         }
         is_laid = true;
         const std::vector<size_t> had = room;
-        const bool fits = measure(build);
+        measure(build);
         room = had;
         size_t more = 0;
-        for (size_t j = 0; j < n_cards(); j++) {
-            if (!fits || need[j] > llama_layer_pool_front_fork(dev(j))) {
+        for (size_t j : used) {
+            if (need[j] > llama_layer_pool_front_fork(dev(j))) {
                 more = std::max(more, need[j]);
             }
         }
         if (more == 0) {
-            for (size_t j = 0; j < n_cards(); j++) {
-                size_t here = 0;
-                for (const ggml_tensor * t : order) {
-                    const ggml_tensor * d = weights[j].at(t->name);
-                    here += ggml_backend_buffer_is_host(d->buffer) ? 0 : ggml_nbytes(d);
-                }
+            for (size_t j : used) {
                 LOG_INF("%s: %s: %s computes %d to %d: %.1f of the %.1f MiB of the network stay there, %.1f MiB of work\n", __func__, what, ggml_backend_dev_name(dev(j)),
-                        j == 0 ? 0 : borders[j - 1], borders[j], here / 1048576.0, bytes / 1048576.0, need[j] / 1048576.0);
+                        j == 0 ? 0 : borders[j - 1], borders[j], there(j) / 1048576.0, bytes / 1048576.0, need[j] / 1048576.0);
             }
             return true;
         }

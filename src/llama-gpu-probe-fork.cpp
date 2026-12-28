@@ -33,6 +33,7 @@
 // Test knob: GGML_CUDA_H2D_CAP=<device>:<GB/s> (ggml-cuda.cu) caps one card's upload rate, the probe sees the cap like a real narrow link.
 
 #include "llama-gpu-probe-fork.h"
+#include "llama-jobplan-fork.h"
 #include "llama-moestate-fork.h"
 #include "llama-pipe-fork.h"
 #include "llama.h"
@@ -443,6 +444,12 @@ double llama_link_gbs_fork(ggml_backend_dev_t dev) {
     const double gbs = c.alloc(dev) ? bulk_gbs(t, h.ptr, 4) : 0.0;
     done[dev] = gbs;
     return gbs;
+}
+
+gpu_planner & llama_gpu_planner_fork() {
+    static gpu_planner p;
+    if (!p.clock) { p.clock = [] { return ggml_time_us() / 1e6; }; }
+    return p;
 }
 
 struct early_rate { double compute = 0.0, sust = 0.0, res_us = 0.0; };

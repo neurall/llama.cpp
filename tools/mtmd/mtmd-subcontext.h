@@ -53,6 +53,17 @@ struct mtmd_pool_hold {
     // places all tensors of ctx, their content is undefined; false when the pool has no room
     bool take(ggml_backend_dev_t dev, ggml_context * ctx);
     ~mtmd_pool_hold();
+    // what they take there
+    static size_t bytes(ggml_backend_dev_t dev, ggml_context * ctx);
+};
+// tensors of ctx without a place would count as a part of each graph that is measured: as long as this lives they have an address of that memory that nobody reads
+struct mtmd_no_place {
+    mtmd_no_place(ggml_backend_buffer_type_t buft, ggml_context * ctx);
+    mtmd_no_place(const mtmd_no_place &) = delete;
+    ~mtmd_no_place();
+private:
+    ggml_context * ctx = nullptr; // nullptr: they have a place
+    ggml_backend_buffer_ptr nowhere;
 };
 // builds the graph and places it: in the pool when the card has one (on the CPU when even the whole lend is too small), else nullptr is returned and *pooled is false
 ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease, bool * pooled);

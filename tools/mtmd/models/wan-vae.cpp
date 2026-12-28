@@ -11,15 +11,18 @@ static constexpr int GEN_IMAGE_MAX_NODES = 16384;
 // mtmd_gen_image_graph
 //
 
-mtmd_gen_image_graph::mtmd_gen_image_graph(const mtmd_gen_image_weights & weights) : weights(weights) {
+mtmd_gen_image_graph::mtmd_gen_image_graph(const mtmd_gen_image_weights & weights) : weights(weights) { make_room(1); }
+
+void mtmd_gen_image_graph::make_room(size_t n_lanes) {
+    const size_t n = GEN_IMAGE_MAX_NODES * n_lanes;
     ggml_init_params params = {
-        /*.mem_size   =*/ ggml_tensor_overhead() * GEN_IMAGE_MAX_NODES + ggml_graph_overhead_custom(GEN_IMAGE_MAX_NODES, false),
+        /*.mem_size   =*/ ggml_tensor_overhead() * n + ggml_graph_overhead_custom(n, false),
         /*.mem_buffer =*/ nullptr,
         /*.no_alloc   =*/ true,
     };
     ctx0_ptr.reset(ggml_init(params));
     ctx0 = ctx0_ptr.get();
-    gf   = ggml_new_graph_custom(ctx0, GEN_IMAGE_MAX_NODES, false);
+    gf   = ggml_new_graph_custom(ctx0, n, false);
 }
 
 ggml_tensor * mtmd_gen_image_graph::weight(const std::string & name) const {
@@ -34,6 +37,7 @@ void mtmd_gen_image_graph::on_lane(size_t i, const std::function<void(int from, 
         }
     }
     lane_weights = lanes.empty() ? nullptr : lanes[i].weights;
+    lane_now     = i;
     f(i == 0 || lanes.empty() ? 0 : lanes[i - 1].to, lanes.empty() ? lane_rows : lanes[i].to);
     lane_weights = nullptr;
     if (place) {
@@ -147,6 +151,14 @@ static ggml_tensor * frames_of(ggml_context * ctx, ggml_tensor * x, int64_t firs
     return step == 1 ? x : ggml_cont(ctx, x);
 }
 
+// n columns (side 0) or rows (side 1) of x from `first` on
+static ggml_tensor * cells_of(ggml_context * ctx, ggml_tensor * x, int side, int64_t first, int64_t n) {
+    if (n == x->ne[side]) {
+        return x;
+    }
+    return ggml_cont(ctx, ggml_view_4d(ctx, x, side == 0 ? n : x->ne[0], side == 1 ? n : x->ne[1], x->ne[2], x->ne[3], x->nb[1], x->nb[2], x->nb[3], first * x->nb[side]));
+}
+
 // the convolutions read their input in F16, whose range the large activations of this model exceed
 static constexpr float conv_range = 128.0f;
 
@@ -156,11 +168,10 @@ ggml_tensor * mtmd_graph_wan_vae::conv(ggml_tensor * x, const std::string & name
     return ggml_add(ctx0, ggml_scale(ctx0, x, conv_range), ggml_reshape_3d(ctx0, b, 1, 1, b->ne[0]));
 }
 
-ggml_tensor * mtmd_graph_wan_vae::kept(const std::string & name, bool written, const ggml_tensor * like, int64_t n_past) const {
-    ggml_tensor *& t = history->of(name, written);
+ggml_tensor * mtmd_graph_wan_vae::kept(const std::string & name, const ggml_tensor * like, int64_t n_past) const {
+    ggml_tensor *& t = history->frames[{ lane_now, name }];
     if (!t) {
-        GGML_ASSERT(history->ctx);
-        t = ggml_new_tensor_4d(history->ctx, GGML_TYPE_F16, like->ne[0], like->ne[1], like->ne[2], n_past);
+        t = ggml_new_tensor_4d(history->ctx.at(lane_now), GGML_TYPE_F16, like->ne[0], like->ne[1], like->ne[2], n_past);
     }
     return t;
 }
@@ -174,30 +185,20 @@ ggml_tensor * mtmd_graph_wan_vae::conv_time(ggml_tensor * x, const std::string &
     const int64_t n_past = stride_t == 1 ? n_kernel - 1 : 1; // a group shrinks from an even number of frames and the one before them
     GGML_ASSERT(!first || x->ne[3] == 1);
 
-    ggml_tensor * past = history ? kept(name, false, x, n_past) : nullptr;
-    ggml_tensor * next = history ? kept(name, true,  x, n_past) : nullptr; // the same one unless the entries take turns
+    ggml_tensor * past = history ? kept(name, x, n_past) : nullptr;
     GGML_ASSERT(first || past);
 
     ggml_tensor * inp = ggml_scale(ctx0, x, 1.0f / conv_range);
-    if (by_frame) {
-        auto & r = recent[name];
-        if (r.empty()) {
-            r = { frames_of(ctx0, past, 0, 1), frames_of(ctx0, past, 1, 1) };
-        }
-        ggml_tensor * now = ggml_cast(ctx0, inp, GGML_TYPE_F16);
-        ggml_tensor * two = ggml_concat(ctx0, ggml_cast(ctx0, r[r.size() - 2], GGML_TYPE_F32), ggml_cast(ctx0, r.back(), GGML_TYPE_F32), 3);
-        inp = ggml_concat(ctx0, two, inp, 3);
-        r.push_back(now);
-    } else if (!first) {
+    if (!first) {
         inp = ggml_concat(ctx0, ggml_cast(ctx0, past, GGML_TYPE_F32), inp, 3);
     }
-    if (past && !by_frame) {
+    if (past) {
         const int64_t n_keep = first ? 1 : n_past;
         ggml_tensor * last = frames_of(ctx0, inp, inp->ne[3] - n_keep, n_keep);
         if (history->in_ram) {
             last = ggml_cast(ctx0, last, GGML_TYPE_F16); // on the card: half as much goes over the link
         }
-        ggml_build_forward_expand(gf, ggml_cpy(ctx0, last, frames_of(ctx0, next, n_past - n_keep, n_keep)));
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, last, frames_of(ctx0, past, n_past - n_keep, n_keep)));
     }
     if (first && stride_t > 1) {
         return x; // the first frame has nothing to join
@@ -316,60 +317,81 @@ ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_fram
 
 ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_frames, bool first) {
     const int w = width / n_downscale(), h = height / n_downscale(), c = n_channels(), n_up = n_levels("vae.decoder.up_blocks") - 1;
-    const size_t n_cards = std::max<size_t>(1, lanes.size());
-    ggml_tensor * x = nullptr;
-    auto level = [&](ggml_tensor * x, int i) {
-        const std::string name = "vae.decoder.up_blocks." + std::to_string(i);
-        ggml_tensor * y = x;
-        for (int j = 0; j < 3; j++) {
-            y = resnet(y, name + ".resnets." + std::to_string(j), first);
-        }
-        if (i == n_up) {
-            return y;
-        }
-        // the last level that doubles the picture keeps the frames, the others split each one in two
-        const int factor_t = i == n_up - 1 ? 1 : 2;
-        if (factor_t > 1 && !first) {
-            y = conv_time(y, name + ".upsampler.time_conv", false, 0); // twice the channels: the two frames
-            y = ggml_reshape_4d(ctx0, y, y->ne[0], y->ne[1], y->ne[2] / 2, y->ne[3] * 2);
-        }
-        y = conv(ggml_upscale(ctx0, y, 2, GGML_SCALE_MODE_NEAREST), name + ".upsampler.resample.1");
-        return ggml_add(ctx0, y, dup_up(x, y->ne[2], factor_t, first));
-    };
-    on_lane(0, [&](int, int) {
-    x = input(GGML_TYPE_F32, "inp_latent", c, w * h, n_frames);
-    x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("vae.latent_std")), weight("vae.latent_mean"));
-    x = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)), w, h, c, n_frames);
-
-    x = conv_time(conv(x, "vae.post_quant_conv", 1, 0), "vae.decoder.conv_in", first);
-    x = middle(x, "vae.decoder.mid_block", first);
-    for (int i = 0; i < n_up - 1; i++) {
-        x = level(x, i);
+    // The lanes divide the longer side. A card also computes what the convolutions behind it read beyond its border: each of the six of a level reads one cell more on
+    // both sides, as the last one and the one behind each doubling do. So its part has the values of the whole picture and no card waits for another. Only the
+    // attention in front of the levels reads all cells: each card computes those few whole
+    static constexpr int n_conv = 6;
+    const int side = w < h ? 1 : 0;
+    lane_rows = side == 0 ? w : h;
+    std::vector<int> beyond(n_up + 1, n_conv + 1); // cells of each level beyond the border
+    for (int i = n_up - 1; i >= 0; i--) {
+        beyond[i] = n_conv + (beyond[i + 1] + 2) / 2;
     }
-    });
-    // all frames exist now. The large levels run them one after the other, which takes a quarter of the memory:
-    // each frame is in the graph as a whole before the next one, which reads the history that it leaves
-    by_frame = history && history->turn >= 0 && x->ne[3] > 1;
-    std::vector<ggml_tensor *> done;
-    for (int64_t t = 0; t < x->ne[3]; t++) {
-        on_lane(t % n_cards, [&](int, int) {
-            ggml_tensor * y = level(level(frames_of(ctx0, x, t, 1), n_up - 1), n_up);
-            done.push_back(conv_time(ggml_silu(ctx0, norm(y, "vae.decoder.norm_out")), "vae.decoder.conv_out", first));
-            ggml_build_forward_expand(gf, done.back());
+
+    ggml_tensor * latent = input(GGML_TYPE_F32, "inp_latent", c, w * h, n_frames);
+    std::vector<ggml_tensor *> parts;
+    for (size_t j = 0; j < lanes_of(lane_rows).size(); j++) {
+        on_lane(j, [&](int from, int to) {
+            int begin = 0; // the first cell of what the card has, of its level
+            auto narrow = [&](ggml_tensor * x, int i, int more) { // to its own cells of level i and so many beyond them
+                const int a = std::max(0, (from << i) - more), b = std::min(lane_rows << i, (to << i) + more);
+                x = cells_of(ctx0, x, side, a - begin, b - a);
+                begin = a;
+                return x;
+            };
+            auto level = [&](ggml_tensor * x, int i) {
+                const std::string name = "vae.decoder.up_blocks." + std::to_string(i);
+                ggml_tensor * y = x;
+                for (int k = 0; k < n_conv / 2; k++) {
+                    y = resnet(y, name + ".resnets." + std::to_string(k), first);
+                }
+                if (i == n_up) {
+                    return y;
+                }
+                begin *= 2;
+                // the last level that doubles the picture keeps the frames, the others split each one in two
+                const int factor_t = i == n_up - 1 ? 1 : 2;
+                if (factor_t > 1 && !first) {
+                    y = conv_time(y, name + ".upsampler.time_conv", false, 0); // twice the channels: the two frames
+                    y = ggml_reshape_4d(ctx0, y, y->ne[0], y->ne[1], y->ne[2] / 2, y->ne[3] * 2);
+                }
+                y = conv(ggml_upscale(ctx0, y, 2, GGML_SCALE_MODE_NEAREST), name + ".upsampler.resample.1");
+                return ggml_add(ctx0, y, dup_up(x, y->ne[2], factor_t, first));
+            };
+
+            ggml_tensor * x = ggml_add(ctx0, ggml_mul(ctx0, latent, weight("vae.latent_std")), weight("vae.latent_mean"));
+            x = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)), w, h, c, n_frames);
+            x = conv_time(conv(x, "vae.post_quant_conv", 1, 0), "vae.decoder.conv_in", first);
+            x = middle(x, "vae.decoder.mid_block", first);
+            for (int i = 0; i < n_up - 1; i++) {
+                x = level(narrow(x, i, beyond[i]), i);
+            }
+            x = narrow(x, n_up - 1, beyond[n_up - 1]);
+            // all frames exist now. The large levels run them one after the other, which takes a quarter of the memory:
+            // each frame is in the graph as a whole before the next one, which reads the history that it leaves
+            const int begin_all = begin;
+            std::vector<ggml_tensor *> done;
+            for (int64_t t = 0; t < x->ne[3]; t++) {
+                begin = begin_all;
+                ggml_tensor * y = level(frames_of(ctx0, x, t, 1), n_up - 1);
+                y = level(narrow(y, n_up, beyond[n_up]), n_up);
+                y = conv_time(ggml_silu(ctx0, norm(y, "vae.decoder.norm_out")), "vae.decoder.conv_out", first);
+                done.push_back(narrow(y, n_up, 0));
+                ggml_build_forward_expand(gf, done.back());
+            }
+            ggml_tensor * part = done[0];
+            for (size_t t = 1; t < done.size(); t++) {
+                part = ggml_concat(ctx0, part, done[t], 3);
+            }
+            ggml_build_forward_expand(gf, part);
+            parts.push_back(part);
         });
     }
-    ggml_tensor * out = done[0];
+    ggml_tensor * out = parts[0];
     on_lane(0, [&](int, int) {
-        for (size_t t = 1; t < done.size(); t++) {
-            out = ggml_concat(ctx0, out, done[t], 3);
+        for (size_t j = 1; j < parts.size(); j++) {
+            out = ggml_concat(ctx0, out, parts[j], side);
         }
     });
-    if (by_frame) {
-        for (const auto & [name, r] : recent) {
-            for (int i : { 0, 1 }) {
-                ggml_build_forward_expand(gf, ggml_cpy(ctx0, r[r.size() - 2 + i], frames_of(ctx0, history->of(name, true), i, 1)));
-            }
-        }
-    }
     return finish(out);
 }

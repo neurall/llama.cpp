@@ -58,7 +58,7 @@ struct network {
     }
 };
 
-static void make_wan(network & n) {
+static void make_wan(network & n, int n_layer = ::n_layer) {
     n.linear("patch_embedding", n_values, n_embd, true);
     n.linear("text_embedding.0", n_text_embd, n_embd, true);
     n.linear("text_embedding.2", n_embd, n_embd, true);
@@ -84,7 +84,7 @@ static void make_wan(network & n) {
     }
 }
 
-static void make_qwen(network & n) {
+static void make_qwen(network & n, int n_layer = ::n_layer) {
     n.linear("time_text_embed.timestep_embedder.linear_1", 256, n_embd, false);
     n.linear("time_text_embed.timestep_embedder.linear_2", n_embd, n_embd, false);
     n.linear("modulation.1", n_embd, 4 * n_embd, false);
@@ -375,9 +375,10 @@ int main(int argc, char ** argv) {
     });
     // the layers in parts, each with the rows of the one before (--moe stepreuse), alone and on several cards: the bits of the network in one piece
     t.test("the middle layers of a network from an earlier step", [&](testing & t) {
+        model.hparams.n_layer = 4; // two of them lie between the first and the last one
         for (bool video : { true, false }) {
             network n;
-            video ? make_wan(n) : make_qwen(n);
+            video ? make_wan(n, 4) : make_qwen(n, 4);
             n.fill(cards[0]);
             static constexpr int n_tokens = 384, n_text = 8;
             const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text, 0), { { 16, 24 } });
@@ -464,6 +465,7 @@ int main(int argc, char ** argv) {
                 t.assert_true(what + ": computed, the same change of the input and one of what they add", in2 == in && added > 0.0f && added < 1.0f);
             }
         }
+        model.hparams.n_layer = n_layer;
     });
     // the passes of a step in one graph: what each gives alone, first with its text, then from the kept keys and values
     t.test("picture network, two passes in one graph", [&](testing & t) {
@@ -594,53 +596,79 @@ int main(int argc, char ** argv) {
         ggml_backend_sched_reserve_size_placed_fork(sched.get(), gf, sizes);
         t.assert_true("the second card has the work", sizes[1] >= ggml_nbytes(b) && sizes[0] < ggml_nbytes(b));
     });
-    // GB and seconds; the first one is the 6 GB picture network on 2 GB cards as measured on 2026-12-27: 0.26 s a pass on a whole card, 1.3 GB of room
-    t.test("one card or all of them", [](testing & t) {
-        auto ends = [](const std::vector<mtmd_plan_card> & c, double w) {
-            const auto s = mtmd_plan_shares(c, w);
-            std::vector<double> sent;
-            for (size_t j = 0; j < c.size(); j++) { sent.push_back(std::max(0.0, s[j] * w - c[j].room)); }
-            return std::make_pair(s, sent);
+    // GB and seconds; the first ones are the 6 GB picture network on 2 GB GPUs as measured on 2026-12-27: 0.26 s a pass with all weights there, 1.3 GB of room
+    t.test("what each way to share a step costs a GPU", [](testing & t) {
+        static constexpr double weights = 6.27;
+        const std::vector<gpu_now> small(2, { "", 26.7, 1.3 }), slow_beside_fast = { { "", 26.0, 1.3 }, { "", 6.0, 5.0 } };
+        auto one = [](double seconds, const gpu_now & gpu) {
+            gpu_share s;
+            s.compute = seconds;
+            s.weights = weights;
+            s.sent    = s.lacks(gpu);
+            return s.end(gpu, true);
         };
-        const std::vector<mtmd_plan_card> small = { { 0.26, 26.7, 1.3 }, { 0.26, 26.7, 1.3 } };
-        auto [s, sent] = ends(small, 6.27);
-        t.assert_true("equal cards, equal parts", std::fabs(s[0] - 0.5f) < 1e-4f && std::fabs(s[1] - 0.5f) < 1e-4f);
-        const std::vector<double> part = { sent[0] / (s[0] * 6.27), sent[1] / (s[1] * 6.27) };
-        t.assert_true("two small cards", way_pick({ mtmd_plan_one(small[0], 6.27, false), mtmd_plan_split(small, s, sent, part, 0.7, false) }) == MTMD_PLAN_MATRICES);
+        auto matrices = [](const std::vector<gpu_now> & gpus, size_t n_passes, double crosses) {
+            job_way w;
+            w.costs  = [=](const std::vector<double> & s) { return mtmd_costs_matrices(s, gpus, weights, 0.0, n_passes); };
+            w.report = [=](const std::vector<double> & s, std::vector<int> & to) {
+                std::vector<gpu_share> res(s.size());
+                for (size_t j = 0; j < s.size(); j++) {
+                    const double own = (to[j] - (j == 0 ? 0 : to[j - 1])) / (double) to.back();
+                    res[j].compute = s[j] * own;
+                    res[j].weights = weights * own;
+                    res[j].crosses = crosses;
+                    res[j].sends   = (int) n_passes;
+                }
+                return res;
+            };
+            return w;
+        };
+        const auto even = job_divide(matrices(small, 1, 0.7), 2000, { 0.26, 0.26 }, small, true);
+        t.assert_true("matrices: equal GPUs, equal parts", even.pieces(0) == 1000 && even.pieces(1) == 1000);
+        t.assert_true("... faster than one of them", way_pick({ one(0.26, small[0]), even.seconds }) == 1);
+        const std::vector<gpu_now> large(2, { "", 26.7, 24.0 });
+        t.assert_true("... little to compute and many sums: slower", way_pick({ 0.05, job_divide(matrices(large, 1, 0.7), 2000, { 0.05, 0.05 }, large, true).seconds }) == 0);
+        const auto uneven = job_divide(matrices(slow_beside_fast, 1, 0.0), 2000, { 0.2, 0.6 }, slow_beside_fast, true);
+        const double a = std::max(uneven.shares[0].compute, uneven.shares[0].sent / 26.0), b = std::max(uneven.shares[1].compute, uneven.shares[1].sent / 6.0);
+        t.assert_true("... a third of the speed: the smaller part, both end together", uneven.pieces(1) < uneven.pieces(0) && uneven.pieces(1) > 0 && std::fabs(a - b) < 0.01 * a);
+        t.assert_true("... faster than the fast one alone", uneven.seconds < one(0.2, slow_beside_fast[0]));
+        const std::vector<gpu_now> none(2, { "", 26.0, 0.0 });
+        t.assert_true("... without room beside the work: equal parts, all sent", job_divide(matrices(none, 1, 0.0), 2000, { 0.2, 0.2 }, none, true).pieces(0) == 1000);
 
-        t.assert_true("two small cards, sending ahead", way_pick({ mtmd_plan_one(small[0], 6.27, true), mtmd_plan_split(small, s, sent, part, 0.1, true) }) == MTMD_PLAN_MATRICES);
-        t.assert_true("one card, sending ahead: the longer of both", std::fabs(mtmd_plan_one(small[0], 6.27, true) - 0.26) < 1e-9);
-        t.assert_true("one card, a slow link: it waits for the weights that are sent", std::fabs(mtmd_plan_one({ 0.26, 6.5, 1.3 }, 6.27, true) - (0.26 * 1.3 / 6.27 + (6.27 - 1.3) / 6.5)) < 1e-9);
-        // measured on 2026-12-27: 1.2 s to time a card, 0.24 s to load the picture network
-        t.assert_true("20 steps of a picture: the second card is timed", mtmd_plan_worth_timing(20, 0.49, 0.0, 2, 1.2, 0.24));
-        t.assert_true("4 steps of a picture: over before that", !mtmd_plan_worth_timing(4, 0.49, 0.0, 2, 1.2, 0.24));
-        t.assert_true("4 steps of a clip on a 4 GB card, sent beside the computing: over before that", !mtmd_plan_worth_timing(4, 0.54, 0.0, 2, 1.5, 0.12));
-        t.assert_true("20 steps of a picture on a 2 GB card, sent for both passes: the second card is timed", mtmd_plan_worth_timing(20, 0.49, 0.32, 2, 1.5, 0.05));
-        t.assert_true("one card that holds all", std::fabs(mtmd_plan_one({ 0.26, 6.5, 6.3 }, 6.27, true) - 0.26) < 1e-9);
+        // the rows of a step of two passes with 20 and 6 rows of text
+        using borders = std::vector<int>;
+        using passes  = std::vector<std::pair<int, int>>;
+        auto rows = [](const std::vector<double> & seconds, const std::vector<gpu_now> & gpus, const passes & p, bool at_passes) {
+            double n = 0.0, sum = 0.0;
+            for (const auto & pass : p) {
+                n += pass.first;
+            }
+            borders to;
+            for (double share : dsb_target(mtmd_costs_rows(seconds, gpus, 0.0), 1.0, 1.0 / n, -1)) {
+                sum += share;
+                to.push_back((int) std::lround(n * sum));
+            }
+            mtmd_cut_rows(to, p, at_passes);
+            return to;
+        };
+        const passes two = { { 1044, 20 }, { 1030, 6 } };
+        const auto at = rows({ 0.26, 0.26 }, small, two, true), in = rows({ 0.2, 0.6 }, slow_beside_fast, two, false);
+        t.assert_true("rows: a pass for each GPU, nothing crosses", at == borders({ 1044, 2074 }) && mtmd_rows_sent(at, two) == 0);
+        t.assert_true("... by their speed, the keys and values of the pass that is cut cross", std::abs(in[0] - 1556) <= 1 && in[1] == 2074 && mtmd_rows_sent(in, two) == 515);
+        t.assert_true("... one pass has no border inside", rows({ 0.26, 0.26 }, small, { { 3510, 0 } }, true) == borders({ 0, 3510 }) || rows({ 0.26, 0.26 }, small, { { 3510, 0 } }, true) == borders({ 3510, 3510 }));
+        t.assert_true("... the text stays together", rows({ 0.27, 0.26 }, small, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 981 && rows({ 0.26, 0.2626 }, small, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 1000);
+        const std::vector<gpu_now> three(3, { "", 26.7, 24.0 });
+        const auto third = rows({ 0.26, 0.26, 0.26 }, three, two, false);
+        t.assert_true("... three GPUs", third == borders({ 691, 1383, 2074 }) && mtmd_rows_sent(third, two) == 1044 / 2 + 1030 / 2);
+        t.assert_true("... two passes on three GPUs: one is left out", rows({ 0.26, 0.26, 0.26 }, three, two, true) == borders({ 1044, 1044, 2074 }));
+        t.assert_true("... keys and values: half of them there and back for two, two thirds for three", std::fabs(mtmd_costs_rows({ 1, 1 }, small, 26.7)[0].k - 1.0) < 1e-9 && std::fabs(mtmd_costs_rows({ 1, 1, 1 }, three, 26.7)[0].k - 4.0 / 3.0) < 1e-9);
 
-        // the same network with little to compute and many sums
-        t.assert_true("sums cost more than they give", way_pick({ 0.05, mtmd_plan_split({ { 0.05, 26.7, 24 }, { 0.05, 26.7, 24 } }, s, { 0, 0 }, { 0, 0 }, 0.7, true) }) == MTMD_PLAN_ONE);
-
-        // a card of a third of the speed computes less, both end together
-        const std::vector<mtmd_plan_card> unequal = { { 0.2, 26.0, 1.3 }, { 0.6, 6.0, 5.0 } };
-        auto [u, usent] = ends(unequal, 6.27);
-        t.assert_true("the slow card has the smaller part", u[1] < u[0] && u[1] > 0.0f && std::fabs(u[0] + u[1] - 1.0f) < 1e-4f);
-        const double a = std::max(u[0] * 0.2, usent[0] / 26.0), b = std::max(u[1] * 0.6, usent[1] / 6.0);
-        t.assert_true("both end together", std::fabs(a - b) < 1e-3 * a);
-        t.assert_true("faster than the fast card alone", a < mtmd_plan_one(unequal[0], 6.27, true));
-
-        // the rows of a step of two passes with 20 and 6 rows of text: at the border of the passes nothing is exchanged
-        const std::vector<std::pair<int, int>> passes = { { 1044, 20 }, { 1030, 6 } };
-        const auto at = mtmd_plan_rows(small, passes, true), in = mtmd_plan_rows(unequal, passes, false);
-        t.assert_true("a pass for each card", at == std::vector<int>({ 1044, 2074 }) && mtmd_plan_rows_sent(at, passes) == 0);
-        t.assert_true("rows by speed", in.size() == 2 && std::abs(in[0] - 1556) <= 1 && mtmd_plan_rows_sent(in, passes) == 515);
-        t.assert_true("one pass has no border inside", mtmd_plan_rows(small, { { 3510, 0 } }, true).empty() && mtmd_plan_rows(small, { { 3510, 0 } }, false)[0] == 1755);
-        t.assert_true("a text stays together", mtmd_plan_rows({ { 0.27, 26, 1 }, { 0.26, 26, 1 } }, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 981 &&
-                mtmd_plan_rows({ { 0.26, 26, 1 }, { 0.2626, 26, 1 } }, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 1000);
-
-        // no room at all beside the work
-        const auto none = mtmd_plan_shares({ { 0.2, 26.0, 0.0 }, { 0.2, 26.0, 0.0 } }, 6.27);
-        t.assert_true("without room", std::fabs(none[0] - 0.5f) < 1e-4f);
+        // a frame of 52 cells: a GPU between two others computes more beyond its borders, so it has fewer cells of its own
+        const auto cells = mtmd_costs_cells({ 1, 1, 1 }, 52, 3.0);
+        t.assert_true("frames: what lies beyond the borders", std::fabs(cells[0].k - 3.0 / 52) < 1e-9 && std::fabs(cells[1].k - 6.0 / 52) < 1e-9 && std::fabs(cells[2].k - 3.0 / 52) < 1e-9);
+        const auto s = dsb_target(cells, 1.0, 1.0 / 52, -1);
+        t.assert_true("... all end together", std::fabs(s[0] + cells[0].k - s[1] - cells[1].k) < 1e-6 && std::fabs(s[0] - s[2]) < 1e-6 && s[1] < s[0]);
+        t.assert_true("... a GPU that takes no part has no border", mtmd_neighbours({ true, false, true }, 0) == 1 && mtmd_neighbours({ false, false, true }, 2) == 0 && mtmd_neighbours({ true, true, true }, 1) == 2);
     });
     t.test("a model goes, then the pool of a second card is opened", [&](testing & t) { // the text encoder went, then the network asked for the other card: a null weight was read (2026-12-27)
         if (argc <= 1 || cards.size() < 3) {

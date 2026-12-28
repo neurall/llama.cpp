@@ -10,7 +10,6 @@
 
 GGML_FORK_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev); // ggml-backend.cpp
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);      // src/llama-moecache-fork.cpp (no header edit)
-double llama_link_gbs_fork(ggml_backend_dev_t dev);                       // src/llama-gpu-probe-fork.cpp
 
 static constexpr double MIB = 1024.0 * 1024.0;
 
@@ -23,31 +22,26 @@ void mtmd_no_recording(ggml_backend_t backend) {
     }
 }
 
-mtmd_split_cards::mtmd_split_cards(ggml_backend_t first, ggml_backend_t host) : host(host) {
+mtmd_cards::mtmd_cards(ggml_backend_t first) : all({ first }) {
     ggml_backend_dev_t dev = ggml_backend_get_device(first);
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-    cards.emplace_back();
-    cards.back().backend = first;
     for (size_t i = 0; ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU && i < ggml_backend_reg_dev_count(reg); i++) {
         ggml_backend_dev_t other = ggml_backend_reg_dev_get(reg, i);
         if (other != dev && ggml_backend_dev_type(other) == GGML_BACKEND_DEVICE_TYPE_GPU && !mtmd_pool_on(other)) { // a chat model has the pool of that card
-            card c;
-            c.owned.reset(ggml_backend_dev_init(other, nullptr));
-            c.backend = c.owned.get();
-            if (c.backend) {
-                mtmd_no_recording(c.backend);
-                cards.push_back(std::move(c));
+            if (ggml_backend_t b = ggml_backend_dev_init(other, nullptr)) {
+                mtmd_no_recording(b);
+                owned.emplace_back(b);
+                all.push_back(b);
             }
         }
     }
 }
 
-std::vector<ggml_backend_t> mtmd_split_cards::backends() const {
-    std::vector<ggml_backend_t> res;
-    for (const auto & c : cards) {
-        res.push_back(c.backend);
+mtmd_split_cards::mtmd_split_cards(const std::vector<ggml_backend_t> & backends, const std::vector<float> & shares, ggml_backend_t host) : host(host), shares(shares) {
+    for (ggml_backend_t b : backends) {
+        cards.emplace_back();
+        cards.back().backend = b;
     }
-    return res;
 }
 
 mtmd_split_cards::~mtmd_split_cards() {
@@ -89,38 +83,18 @@ void mtmd_split_cards::lend_scratch(card & c, bool on) {
     }
 }
 
-bool mtmd_split_cards::measure(const std::vector<double> & seconds, double work) {
-    speeds.clear();
-    if (seconds.size() != cards.size()) {
-        return false;
-    }
-    for (size_t j = 0; j < cards.size(); j++) {
-        ggml_backend_dev_t dev = ggml_backend_get_device(cards[j].backend);
-        mtmd_plan_card s;
-        s.compute = seconds[j];
-        s.room    = std::max(0.0, (double) llama_layer_pool_room_fork(dev) - work);
-        s.link    = llama_link_gbs_fork(dev) * 1e9; // shortcut: each card alone; measure them together when cards share a link (chipset slots)
-        if (!(s.link > 0.0) || !(s.compute > 0.0)) {
-            speeds.clear();
-            return false;
-        }
-        speeds.push_back(s);
-    }
-    return true;
-}
-
 bool mtmd_split_cards::ahead() {
     const char * o = llama_moe_get_opt("dense-prefetch"); // the switch of the text models
     return !o || atoi(o) != 0;
 }
 
-double mtmd_split_cards::seconds(size_t n_passes) const {
-    std::vector<double> sent, part;
-    for (const auto & c : cards) {
-        sent.push_back((double) (c.whole - c.here) * n_passes);
-        part.push_back(c.whole > 0 ? (double) (c.whole - c.here) / c.whole : 0.0);
-    }
-    return mtmd_plan_split(speeds, shares, sent, part, sums, goes_ahead);
+gpu_share mtmd_split_cards::report(size_t j) const {
+    gpu_share res;
+    res.crosses = 2.0 * sums;
+    res.weights = (double) cards[j].whole;
+    res.work    = (double) cards[j].taken;
+    res.sends   = (int) graphs.size();
+    return res;
 }
 
 size_t mtmd_split_cards::sent() const {
@@ -151,21 +125,10 @@ bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weig
     }
     // small ones first: sending them costs a copy each and hardly any room
     std::stable_sort(all.begin(), all.end(), [](const ggml_tensor * a, const ggml_tensor * b) { return ggml_nbytes(a) < ggml_nbytes(b); });
-    shares.assign(cards.size(), 1.0f);
-    if (speeds.size() == cards.size()) {
-        double bytes = 0.0;
-        for (const ggml_tensor * t : all) {
-            bytes += ggml_nbytes(t);
-        }
-        std::vector<mtmd_plan_card> per_pass = speeds;
-        for (auto & s : per_pass) {
-            s.compute /= builds.size();
-        }
-        shares = mtmd_plan_shares(per_pass, bytes);
-    }
 
     for (auto & c : cards) {
         llama_layer_pool_room_fork(ggml_backend_get_device(c.backend)); // opens the pool of a card that no model has used
+        c.taken = ggml_backend_pool_left_fork(ggml_backend_get_device(c.backend));
     }
     goes_ahead = ahead();
     open();
@@ -196,7 +159,9 @@ bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weig
             }
         }
         lend_scratch(c, true);
-        keep(j, ggml_backend_pool_left_fork(dev));
+        const size_t left = ggml_backend_pool_left_fork(dev);
+        c.taken -= std::min(c.taken, left);
+        keep(j, left);
     }
     return true;
 }

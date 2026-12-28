@@ -4,6 +4,7 @@
 //
 // build: cmake --build <dir> --target test-split-fork;  run: ctest -R test-split-fork   or   test-split-fork [iterations] [seed]
 #include "../src/llama-splitplan-fork.h"
+#include "../src/llama-jobplan-fork.h"
 #include "llama-fork.h"   // fork API
 #include "../src/llama-rls-fork.h"
 
@@ -887,6 +888,179 @@ static void test_first_pick() {
     }
 }
 
+// ---- the planner for every job that GPUs can share (src/llama-jobplan-fork.h), in GB and seconds ---------------------------------------------------------------
+
+static job_way one_gpu(double weights, double work) {
+    job_way w;
+    w.name   = "one GPU";
+    w.costs  = [](const std::vector<double> & t) { std::vector<dsb_card> c(t.size()); c[0].a = t[0]; return c; };
+    w.report = [=](const std::vector<double> & t, std::vector<int> &) {
+        std::vector<gpu_share> s(t.size());
+        s[0].compute = t[0];
+        s[0].weights = weights;
+        s[0].work    = work;
+        return s;
+    };
+    return w;
+}
+// each GPU has all weights and does some of the pieces; state, work: of all pieces
+static job_way pieces_of(double weights, double state, double work, int sends = 1, double crosses = 0.0) {
+    job_way w;
+    w.name   = "pieces";
+    w.costs  = [](const std::vector<double> & t) { std::vector<dsb_card> c(t.size()); for (size_t j = 0; j < t.size(); j++) { c[j].a = t[j]; } return c; };
+    w.report = [=](const std::vector<double> & t, std::vector<int> & to) {
+        std::vector<gpu_share> s(t.size());
+        for (size_t j = 0; j < t.size(); j++) {
+            const double own = (to[j] - (j == 0 ? 0 : to[j - 1])) / (double) to.back();
+            if (own > 0.0) {
+                s[j].compute = t[j] * own;
+                s[j].weights = weights;
+                s[j].state   = state * own;
+                s[j].work    = work * own;
+                s[j].sends   = sends;
+                s[j].crosses = crosses;
+            }
+        }
+        return s;
+    };
+    w.split = [](const std::vector<int> &) { return true; };
+    return w;
+}
+static std::string pieces_say(const job_division & d) {
+    std::string s = fmt("%.4f s:", d.seconds);
+    for (size_t j = 0; j < d.to.size(); j++) { s += fmt(" %d", d.pieces(j)); }
+    return s;
+}
+
+static void test_job_divide() {
+    printf("the planner divides a job over any number of GPUs\n");
+    {
+        bool ok = true;
+        for (int n = 1; n <= 8; n++) {
+            const auto d = job_divide(pieces_of(6, 1, 1), 840, std::vector<double>(n, 2.0), std::vector<gpu_now>(n, { "", 26, 24 }), true);
+            for (int j = 0; j < n; j++) { ok = ok && d.pieces(j) == 840 / n; }
+            ok = ok && std::fabs(d.seconds - 2.0 / n) < 1e-9;
+        }
+        report("1 to 8 equal GPUs: each the same, 1/n of the time", ok);
+    }
+    const std::vector<gpu_now> three(3, { "", 26, 24 });
+    {
+        const auto a = job_divide(pieces_of(6, 1, 1), 100, { 1, 100, 1 }, three, true), b = job_divide(pieces_of(6, 1, 1), 100, { 200, 1, 1 }, three, true);
+        report("a GPU 100 times slower gets nothing, the way itself stays", a.pieces(0) == 50 && a.pieces(1) == 0 && a.pieces(2) == 50, pieces_say(a));
+        report("... also when it is the first one", b.pieces(0) == 0 && b.pieces(1) == 50 && b.pieces(2) == 50, pieces_say(b));
+        const auto c = job_divide(pieces_of(6, 1, 1), 100, { 1, 0, 3 }, three, true);
+        report("a GPU that cannot run it gets nothing", c.pieces(0) == 75 && c.pieces(1) == 0 && c.pieces(2) == 25, pieces_say(c));
+    }
+    {
+        // 12 GB for all pieces beside no weights: a third is 4 GB
+        const auto a = job_divide(pieces_of(0, 6, 6), 120, { 1, 1, 1 }, { { "", 26, 24 }, { "", 26, 24 }, { "", 26, 2 } }, true);
+        report("a GPU with 2 of 24 GB left gets what it has room for, the others share the rest", a.pieces(2) == 20 && a.pieces(0) == 50 && a.pieces(1) == 50, pieces_say(a));
+        const auto b = job_divide(pieces_of(0, 6, 6), 120, { 1, 1, 1 }, { { "", 26, 24 }, { "", 26, 24 }, { "", 26, 0.05 } }, true);
+        report("a full GPU gets nothing", b.pieces(2) == 0 && b.pieces(0) == 60, pieces_say(b));
+        const auto c = job_divide(pieces_of(0, 6, 6), 120, { 1, 1, 1 }, { { "", 26, 3 }, { "", 26, 3 }, { "", 26, 2 } }, true);
+        report("no room for all pieces on all GPUs together: no way", std::isinf(c.seconds));
+    }
+    {
+        const auto a = job_divide(one_gpu(6.27, 0), 1, { 0.26 }, { { "", 26.7, 1.3 } }, true), b = job_divide(one_gpu(6.27, 0), 1, { 0.26 }, { { "", 6.5, 1.3 } }, true);
+        report("weights without room are sent while the GPU computes: the longer of both", std::fabs(a.seconds - 0.26) < 1e-9, fmt("%.4f", a.seconds));
+        report("... a slow link: it waits for them", std::fabs(b.seconds - (0.26 * 1.3 / 6.27 + (6.27 - 1.3) / 6.5)) < 1e-9, fmt("%.4f", b.seconds));
+        const auto c = job_divide(one_gpu(6.27, 0), 1, { 0.26 }, { { "", 6.5, 1.3 } }, false);
+        report("... nothing sent ahead: one after the other", std::fabs(c.seconds - (0.26 + (6.27 - 1.3) / 6.5)) < 1e-9, fmt("%.4f", c.seconds));
+        const auto d = job_divide(pieces_of(6.27, 0, 1, /* sends */ 0), 10, { 1, 1 }, { { "", 26, 24 }, { "", 26, 3 } }, true);
+        report("a job that cannot send its weights: only GPUs that hold them", d.pieces(0) == 10 && d.pieces(1) == 0, pieces_say(d));
+    }
+    {
+        auto turns = pieces_of(0, 0, 0);
+        const auto inner = turns.report;
+        turns.report = [inner](const std::vector<double> & t, std::vector<int> & to) { auto s = inner(t, to); for (size_t j = 1; j < s.size(); j++) { s[j].waits = s[j - 1].waits + s[j - 1].compute; } return s; };
+        const auto d = job_divide(turns, 30, { 1, 1, 1 }, three, true);
+        report("GPUs that work one after the other: no time won", std::fabs(d.seconds - 1.0) < 1e-9, pieces_say(d));
+        const auto e = job_divide(pieces_of(0, 0, 0, 1, 2.6), 2, { 1, 1 }, { { "", 26, 24 }, { "", 26, 24 } }, true);
+        report("what crosses the links costs its time", std::fabs(e.seconds - 0.6) < 1e-9, pieces_say(e));
+    }
+    {
+        // random GPUs: all pieces are given, each part has room, and no GPU that takes part ends long after another one that could take more
+        std::mt19937 rng(g_seed);
+        std::uniform_real_distribution<double> u(0.0, 1.0);
+        long bad = 0; std::string first;
+        for (long it = 0; it < g_iters; it++) {
+            const int n = 1 + (int) (rng() % 8);
+            std::vector<double> t; std::vector<gpu_now> g;
+            for (int j = 0; j < n; j++) { t.push_back(u(rng) < 0.1 ? 0.0 : 0.1 + 3.0 * u(rng)); g.push_back({ "", 1.0 + 30.0 * u(rng), 24.0 * u(rng) }); }
+            const double weights = 8.0 * u(rng), state = 4.0 * u(rng), work = 0.1 + 4.0 * u(rng);
+            const int sends = (int) (rng() % 3);
+            const auto d = job_divide(pieces_of(weights, state, work, sends), 500, t, g, true);
+            if (std::isinf(d.seconds)) { continue; }
+            int sum = 0; bool ok = true; double last = 0.0;
+            for (int j = 0; j < n; j++) {
+                const int own = d.pieces(j);
+                sum += own;
+                ok = ok && own >= 0 && (own == 0 || (t[j] > 0.0 && d.shares[j].fits(g[j])));
+                last = own > 0 ? std::max(last, d.shares[j].end(g[j], true)) : last;
+            }
+            if (!ok || sum != 500 || std::fabs(last - d.seconds) > 1e-12) { bad++; if (first.empty()) { first = fmt("%d GPUs, ", n) + pieces_say(d); } }
+        }
+        report("random GPUs: all pieces given, every part has room", bad == 0, first);
+    }
+}
+
+static void test_gpu_planner() {
+    printf("the planner times the GPUs, picks a way and keeps its plan\n");
+    double now = 0.0;
+    auto planner = [&now]() { gpu_planner p; p.clock = [&now]() { return now; }; return p; };
+    std::vector<int> asked;
+    auto job_of = [&](int runs, double seconds, double took, double load) {
+        gpu_job j;
+        j.name = "a step"; j.key = fmt("%d runs", runs); j.size = j.pieces = 1000; j.runs = runs;
+        j.time = [&, seconds, took](size_t gpu) { asked.push_back((int) gpu); now += took; return seconds; };
+        j.ways = { one_gpu(6.27, 0.1), pieces_of(6.27, 0, 0.1) };
+        j.ways[1].once = load;
+        return j;
+    };
+    const std::vector<gpu_now> two(2, { "", 26.7, 24 });
+    // measured on 2026-12-27: 1.2 s to time a GPU, 0.24 s to load the picture network
+    auto timed = [&](int runs, double seconds, double took, double load, bool waits, std::vector<gpu_now> gpus) { auto p = planner(); asked.clear(); p.plan(job_of(runs, seconds, took, load), gpus, true, waits); return asked.size(); };
+    report("20 steps of a picture: the second GPU is timed", timed(20, 0.49, 1.2, 0.24, true, two) == 2);
+    report("4 steps: over before that", timed(4, 0.49, 1.2, 0.24, true, two) == 1);
+    report("... at the start no request waits: timed", timed(4, 0.49, 1.2, 0.24, false, two) == 2);
+    report("4 steps on slow links, the weights sent in each: timed", timed(4, 0.49, 1.2, 0.05, true, std::vector<gpu_now>(2, { "", 4, 1.8 })) == 2);
+    report("eight GPUs: seven to time are worth 100 steps", timed(100, 0.49, 1.2, 0.24, true, std::vector<gpu_now>(8, { "", 26.7, 24 })) == 8);
+    {
+        auto p = planner(); asked.clear();
+        const auto & a = p.plan(job_of(20, 0.49, 1.2, 0.24), two, true, true);
+        report("the pieces win: half each", a.way == 1 && a.taken().pieces(0) == 500 && std::fabs(a.taken().seconds - 0.245) < 1e-9 && a.used == 1, pieces_say(a.taken()));
+        const auto & b = p.plan(job_of(20, 0.49, 1.2, 0.24), two, true, true);
+        report("the same request again: the same plan, nothing is timed", &a == &b && b.used == 2 && asked.size() == 2);
+        std::vector<gpu_now> less = two;
+        less[1].room = 0.0;
+        const auto & c = p.plan(job_of(20, 0.49, 1.2, 0.24), less, true, true);
+        report("another model took the second GPU's memory: planned again from what is left", c.way == 0 && c.used == 1 && asked.size() == 2, fmt("way %zu", c.way));
+        auto big = job_of(20, 0.49, 1.2, 0.24);
+        big.key = "larger"; big.size = 2000;
+        report("a larger request: from the same times", std::fabs(p.plan(big, two, true, true).taken().seconds - 0.49) < 1e-9 && asked.size() == 2);
+        gpu_job other;
+        other.name = "a decoder"; other.pieces = 52; other.ways = { one_gpu(1, 1), pieces_of(1, 1, 1, 0) };
+        const auto & d = p.plan(other, two, true, true);
+        report("a job without a clock: the GPUs are as fast against each other as in the one that was timed", !d.timed && d.way == 1 && d.taken().pieces(0) == 26, pieces_say(d.taken()));
+        p.forget("a step");
+        report("forgotten: planned again, the times stay", p.plan(job_of(20, 0.49, 1.2, 0.24), two, true, true).used == 1 && asked.size() == 2);
+    }
+    {
+        auto p = planner();
+        auto j = job_of(20, 0.49, 0, 0);
+        j.ways[1] = pieces_of(6.27, 0, 0.1, 1, 0.24 * 26.7);
+        report("a way that is 1 % faster is not worth it", p.plan(j, two, true, true).way == 0);
+        report("the log names every GPU", job_say(j, p.plan(j, two, true, true), { { "A", 26.7, 24 }, { "B", 26.7, 24 } }).find("B with") != std::string::npos);
+    }
+    {
+        auto p = planner();
+        auto j = job_of(20, 0.49, 0, 0);
+        j.time = [](size_t gpu) { return gpu == 0 ? 0.5 : gpu == 1 ? 0.0 : 0.25; };
+        const auto & a = p.plan(j, { { "", 26, 24 }, { "", 26, 24 }, { "", 26, 24 } }, true, false);
+        report("three GPUs, one cannot run it, one is twice as fast: 1/3, 0, 2/3", a.way == 1 && a.taken().pieces(0) == 333 && a.taken().pieces(1) == 0 && a.taken().pieces(2) == 667, pieces_say(a.taken()));
+    }
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -908,6 +1082,8 @@ int main(int argc, char ** argv) {
     test_xstage_no_free_in_pass();
     test_card_key_backend();
     test_first_pick();
+    test_job_divide();
+    test_gpu_planner();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);
         return 1;

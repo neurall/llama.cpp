@@ -211,34 +211,18 @@ void mtmd_stage_card::add_weights(const std::string & name, const mtmd_model & m
 }
 
 size_t mtmd_stage_card::bytes(const std::string & name) const {
-    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(device());
-    const size_t align = ggml_backend_buft_get_alignment(buft);
-    size_t res = 0;
     ggml_context * ctx = parts.at(name).ctx.get();
     const ggml_tensor * t0 = ggml_get_first_tensor(ctx);
     if (name == "kept" && t0 && t0->buffer && ggml_backend_buffer_is_host(t0->buffer)) {
         return 0; // the state lies in RAM
     }
-    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
-        res = GGML_PAD(res, align) + ggml_backend_buft_get_alloc_size(buft, t);
-    }
-    return GGML_PAD(res, (size_t) 4096); // as the pool rounds it
+    return mtmd_pool_hold::bytes(device(), ctx);
 }
 
 size_t mtmd_stage_card::measure(const std::vector<std::function<ggml_cgraph * ()>> & builds) {
-    // tensors without a place would count as part of the graph: they get an address that nobody reads
-    ggml_backend_buffer_ptr nowhere(ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(device()), 0));
-    std::vector<ggml_context *> marked;
+    std::vector<std::unique_ptr<mtmd_no_place>> no_places;
     for (auto & [name, part] : parts) {
-        ggml_tensor * first = ggml_get_first_tensor(part.ctx.get());
-        if (!first || first->buffer) {
-            continue;
-        }
-        marked.push_back(part.ctx.get());
-        for (ggml_tensor * t = first; t; t = ggml_get_next_tensor(part.ctx.get(), t)) {
-            t->buffer = nowhere.get();
-            t->data   = (void *) (uintptr_t) 4096;
-        }
+        no_places.push_back(std::make_unique<mtmd_no_place>(ggml_backend_dev_buffer_type(device()), part.ctx.get()));
     }
     ggml_backend_sched_t sched = backends.sched.get();
     std::vector<size_t> sizes(ggml_backend_sched_get_n_backends(sched), 0);
@@ -250,9 +234,6 @@ size_t mtmd_stage_card::measure(const std::vector<std::function<ggml_cgraph * ()
         res = std::max(res, llama_layer_pool_need_fork(sched, device(), sizes[0], room > kept ? room - kept : 0));
     }
     ggml_backend_sched_reset(sched);
-    for (ggml_context * ctx : marked) {
-        forget_places(ctx);
-    }
     return res;
 }
 

@@ -23,10 +23,11 @@ struct mtmd_lane_cards {
     using build_t = std::function<ggml_cgraph * ()>;
 
     // cards: the first one and the others of its make (mtmd_split_cards)
-    mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml_backend_t host, int max_nodes);
+    mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml_backend_t host);
     ~mtmd_lane_cards();
 
     size_t n_cards() const { return backends.size() - 1; }
+    std::vector<size_t> active() const; // the cards that have rows
 
     // the network's weights in RAM, whole: each other card reads them through tensors of its own
     // prefixes: of the names of those that take a place on the cards
@@ -35,14 +36,20 @@ struct mtmd_lane_cards {
     // for the graphs: the operation t runs on this card
     void place(size_t card, ggml_tensor * t) const { ggml_backend_sched_set_tensor_backend(sched.get(), t, backends[card]); }
 
-    // bytes at the front of each card's pool for this graph, its scratch and the places of the weights that go ahead. false: a card has no room for it
-    bool measure(const build_t & build);
+    // bytes at the front of each card's pool for this graph, its scratch, the places of the weights that go ahead and what is kept there. false: an active card has no room for it,
+    // whole: beside all its weights
+    bool measure(const build_t & build, bool whole = false);
+    // the same for the planner: what the last measure() found on each card, without its seconds
+    std::vector<gpu_share> report() const;
+    // multiplications of each card in this graph
+    std::vector<double> effort(const build_t & build) const;
     // bytes of the weights of this card that find no room beside them
     double sent(size_t card) const;
     double whole() const { return bytes; }
     // the weights take their places. false: no room
     bool lay(const build_t & build);
 
+    bool has_weights(size_t card) const; // all of them lie there
     // all weights lie on their cards, and the graph measured last has room in front of them
     bool stands() const;
     // what they leave free at the front of the first card's pool
@@ -56,6 +63,8 @@ struct mtmd_lane_cards {
 
     std::vector<int> borders; // the row behind the last one of each card
     const char * what = "token rows";
+    std::vector<size_t> kept; // bytes in front of the graph on each card, for tensors that several graphs read and write
+    bool apart = false;       // no card reads what another one computes: they need no turns
 
 private:
     std::vector<ggml_backend_t> backends; // the cards, then the CPU
@@ -64,10 +73,14 @@ private:
     std::vector<ggml_tensor *> order;                          // the first card's, the small ones first
     std::vector<ggml_context_ptr> ctx;
     std::vector<size_t> need, room, was;
+    size_t there(size_t card) const; // bytes of its weights that lie on it
+    bool   has_room(bool whole) const;
     std::vector<bool> lent;
     double bytes = 0.0;
     bool is_laid = false;
     ggml_cgraph * built(const build_t & build) const; // in the order of mtmd_lane_order
+    int card_of(ggml_tensor * t) const;               // -1: none
+    bool all_there() const;                           // no weight of an active card waits in RAM
     std::string   placed_as; // the graph that lies in the pools
     ggml_cgraph * placed_gf = nullptr;
 

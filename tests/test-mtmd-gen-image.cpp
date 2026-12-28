@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -422,26 +423,34 @@ struct small_vae {
         }
     }
 
-    // the clip goes through in these groups of frames (latent frames when it is decoded)
-    std::vector<float> run(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, bool in_ram = false, int turn = -1) {
+    // the clip goes through in these groups of frames (latent frames when it is decoded). to: the cell of the longer side behind the last one of each GPU, empty: one GPU
+    std::vector<float> run(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, bool in_ram = false, const std::vector<int> & to = {}) {
         ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(backend.get());
         auto build = [&](mtmd_graph_wan_vae & g, int n, bool first) {
+            g.make_room(std::max<size_t>(1, to.size()));
+            for (int end : to) {
+                g.lanes.push_back({ &weights, end });
+            }
             return encode ? g.build_encode(width, height, n, first) : g.build_decode(width, height, n, first);
         };
-        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 256, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
-        ggml_context_ptr ctx_history(ggml_init(params));
+        std::vector<ggml_context_ptr> ctx_history;
         mtmd_gen_image_history history;
-        history.ctx    = ctx_history.get();
+        for (size_t j = 0; j < std::max<size_t>(1, to.size()); j++) {
+            ctx_history.emplace_back(ggml_init({ ggml_tensor_overhead() * 256, nullptr, true }));
+            history.ctx.push_back(ctx_history.back().get());
+        }
         history.in_ram = in_ram;
-        history.turn   = turn;
         {
             mtmd_graph_wan_vae g(weights, &history);
             build(g, encode ? 4 : 1, false);
         }
-        history.ctx = nullptr;
-        ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx_history.get(), buft));
-        ggml_backend_buffer_clear(buf.get(), 0);
+        history.ctx.clear();
+        std::vector<ggml_backend_buffer_ptr> bufs;
+        for (const auto & c : ctx_history) {
+            bufs.emplace_back(ggml_backend_alloc_ctx_tensors_from_buft(c.get(), buft));
+            ggml_backend_buffer_clear(bufs.back().get(), 0);
+        }
 
         size_t n_all = 0;
         for (int n : groups) {
@@ -462,7 +471,6 @@ struct small_vae {
             ggml_backend_tensor_get(t, part.data(), 0, ggml_nbytes(t));
             res.insert(res.end(), part.begin(), part.end());
             i_frame += groups[i];
-            history.turn = history.turn < 0 ? -1 : 1 - history.turn;
         }
         return res;
     }
@@ -499,8 +507,6 @@ static void test_vae_groups(testing & t) {
     t.assert_true("decoded in groups = decoded whole", max_diff(whole, groups, whole.size()) <= tolerance * largest);
     // the graph for a history in RAM converts it before it is stored: the same bits
     t.assert_true("history in RAM = history on the card", vae.run(false, w, h, { 1, 1, 1, 1 }, latent, /* in_ram */ true) == groups);
-    // the graph for cards that take turns with the frames
-    t.assert_true("frames from hand to hand = frames through the history", vae.run(false, w, h, { 1, 1, 1, 1 }, latent, /* in_ram */ true, /* turn */ 0) == groups);
 
     // another last latent frame leaves the frames before it as they are and changes the ones it makes
     std::vector<float> other = latent;
@@ -532,6 +538,34 @@ static void test_vae_groups(testing & t) {
         largest = std::max(largest, std::fabs(v));
     }
     t.assert_true("encoded in groups = encoded whole", std::isfinite(largest) && largest > 0.0f && max_diff(enc_whole, enc_groups, enc_whole.size()) <= tolerance * largest);
+}
+
+// each GPU decodes its part of every frame along the longer side: the values of the whole frame, for any number of GPUs
+static void test_vae_parts(testing & t) {
+    static constexpr int n_cells = 40, n_latent_frames = 3;
+    small_vae vae;
+    const std::vector<float> all = mtmd_gen_image_philox(1, (size_t) 2 * n_cells * small_vae::n_latent * n_latent_frames);
+    for (bool wide : { true, false }) {
+        const int w = 16 * (wide ? n_cells : 2), h = 16 * (wide ? 2 : n_cells);
+        for (const std::vector<int> & groups : { std::vector<int>{ 1 }, { 1, 1, 1 }, { 1, 2 } }) {
+            const float tolerance = groups.size() == 1 ? 1e-5f : 1e-3f; // what a group reads from the one before it is kept in half precision
+            const std::vector<float> latent(all.begin(), groups.size() == 1 ? all.begin() + all.size() / n_latent_frames : all.end());
+            const auto whole = vae.run(false, w, h, groups, latent);
+            float largest = 0.0f;
+            for (float v : whole) {
+                largest = std::max(largest, std::fabs(v));
+            }
+            for (const std::vector<int> & to : { std::vector<int>{ 20, 40 }, { 9, 40 }, { 13, 26, 40 }, { 1, 38, 40 }, { 8, 16, 24, 32, 40 } }) {
+                for (bool in_ram : { false, true }) {
+                    const auto parts = vae.run(false, w, h, groups, latent, in_ram, to);
+                    const float d = parts.size() == whole.size() ? max_diff(whole, parts, whole.size()) / largest : INFINITY;
+                    std::ostringstream what;
+                    what << (wide ? "wide, " : "tall, ") << groups.size() << " groups, " << to.size() << " GPUs, the first one to cell " << to[0] << (in_ram ? ", history in RAM" : "") << ": differs by " << d;
+                    t.assert_true(what.str(), d <= tolerance);
+                }
+            }
+        }
+    }
 }
 
 // tensors with holes between them, one larger than what is read at once, one across its border
@@ -640,6 +674,7 @@ int main(int argc, char ** argv) {
     t.test("samplers", test_sampler);
     t.test("parts of a step used again", test_step_reuse);
     t.test("VAE in groups of frames", test_vae_groups);
+    t.test("VAE on several GPUs", test_vae_parts);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

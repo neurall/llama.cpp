@@ -125,12 +125,9 @@ using mtmd_gen_image_weights = std::map<std::string, ggml_tensor *>;
 
 // the last input frames of each convolution over time: a clip that goes through the VAE in groups gives the same frames as in one piece
 struct mtmd_gen_image_history {
-    std::map<std::string, ggml_tensor *> frames; // F16 [width, height, channels, 2 or 1], zero before the first group
-    ggml_context * ctx = nullptr;                // set: a graph that asks for a missing entry creates it here
-    bool in_ram = false;                         // the entries lie in RAM: each is read and written once per group of frames
-    int  turn   = -1;                            // 0 or 1: each entry exists twice, a group reads this one and writes the other. Cards that take turns with the frames
-                                                 // would else read an entry while another card writes it. The caller turns it after each group
-    ggml_tensor *& of(const std::string & name, bool written) { return frames[turn < 0 ? name : name + (written == (turn == 0) ? ".1" : ".0")]; }
+    std::map<std::pair<size_t, std::string>, ggml_tensor *> frames; // of each lane: F16 [width, height, channels, 2 or 1], zero before the first group
+    std::vector<ggml_context *> ctx;                                // of each lane, set: a graph that asks for a missing entry creates it there
+    bool in_ram = false;                                            // the entries lie in RAM: each is read and written once per group of frames
 };
 
 // what the graphs share, the weights are looked up by name
@@ -161,6 +158,7 @@ struct mtmd_gen_image_graph {
     std::function<void(size_t i_lane, ggml_tensor * op)> place; // set with the lanes: the operation runs on that card
 
     explicit mtmd_gen_image_graph(const mtmd_gen_image_weights & weights);
+    void make_room(size_t n_lanes); // for the operations of so many lanes, before anything is built
     virtual ~mtmd_gen_image_graph() = default;
 
 protected:
@@ -170,6 +168,7 @@ protected:
     void on_lane(size_t i, const std::function<void(int from, int to)> & f);
     std::vector<lane> lanes_of(int n) const { return lanes.empty() ? std::vector<lane>{ { &weights, n } } : lanes; }
     const mtmd_gen_image_weights * lane_weights = nullptr; // of the lane that is built
+    size_t                         lane_now     = 0;       // that one
     int                            lane_rows    = 0;       // of all lanes
     ggml_tensor *                  lane_last    = nullptr; // the last tensor that has its card
 
@@ -199,16 +198,12 @@ struct mtmd_graph_wan_vae : mtmd_gen_image_graph {
     // "inp_pixels" [width / n_patch, height / n_patch, n_colors * n_patch * n_patch, frames] in [-1, 1] to "out" [n_channels, cells, latent frames]
     // first: the group holds the first frame alone, else a multiple of 4 frames, and one latent frame for each 4 of them
     ggml_cgraph * build_encode(int width, int height, int n_frames, bool first);
-    // the other way, n_frames: latent frames
+    // the other way, n_frames: latent frames. The lanes divide the cells of the longer side, no card reads what another one computes
     ggml_cgraph * build_decode(int width, int height, int n_frames, bool first);
 
 private:
-    // the frames of the large levels take turns on the cards: what each convolution over time got from the frames before, in half precision as in the history
-    mutable std::map<std::string, std::vector<ggml_tensor *>> recent;
-    bool by_frame = false;
-
     int n_levels(const std::string & name) const;
-    ggml_tensor * kept(const std::string & name, bool written, const ggml_tensor * like, int64_t n_past) const;
+    ggml_tensor * kept(const std::string & name, const ggml_tensor * like, int64_t n_past) const;
     ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
     ggml_tensor * conv_time(ggml_tensor * x, const std::string & name, bool first, int pad = 1, int stride_t = 1) const;
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
@@ -329,6 +324,8 @@ private:
         std::vector<std::function<ggml_cgraph * ()>> together; // one graph instead of them
         const std::vector<std::function<ggml_cgraph * ()>> & graphs_of(const choice & c) const { return c.together ? together : graphs; }
         std::vector<std::pair<int, int>> tokens; // of each graph of the network: all, and those of them that a step need not compute again when they are kept
+        int cells = 0;     // latent cells of the longer side of the picture, for the decoder
+        std::string shape; // of the picture, for the plan
         size_t i_choice = 0;
         bool   one_card = false; // the split was given up
         bool   alone    = false; // the weights of the other stages have to leave
@@ -345,53 +342,70 @@ private:
 
     int n_chunks = 1; // of the graphs of the network
     int n_layers = 0; // of them, 0: all
-    std::unique_ptr<mtmd_split_cards> split; // the network runs on parts of its matrices, one on each card
-    std::unique_ptr<mtmd_split_cards> others; // the cards of `lanes`
-    std::unique_ptr<mtmd_lane_cards>  lanes; // each card computes a part of the rows of the tokens
-    // seconds of a step with the rows divided over the cards, calculated; infinite: no way. The borders with the lowest time stay in `lanes`
-    double step_on_rows(mtmd_split_cards & s);
+
+    // The stage on several GPUs. This code only says what each way asks of a GPU and carries out a division; the planner (src/llama-jobplan-fork.h) times the GPUs, divides and picks
+    std::unique_ptr<mtmd_cards>       cards; // the GPUs, while a stage may run on them
+    std::unique_ptr<mtmd_split_cards> split; // the network runs on parts of its matrices, one on each GPU
+    std::vector<int>                  split_to;     // its division
+    size_t                            split_choice = 0;
+    std::unique_ptr<mtmd_lane_cards>  lanes; // each GPU computes a part of the rows of the tokens, or of every frame
     template <typename T> void set_lanes(T & g) const;
-    bool enter_split();
-    // the decoder of a clip on all cards: they take turns with the frames of its large levels
-    bool enter_frames();
+    bool enter_plan(int n_before = 0); // false: the first GPU runs the stage alone
+    std::vector<gpu_now> gpus_now() const;
+    gpu_job network_job(const std::vector<gpu_now> & now);
+    gpu_job decoder_job(const std::vector<gpu_now> & now);
+    // what a stage asks of the GPUs
+    double    time_network(size_t gpu); // seconds of a step with all weights there, measured on some of its layers; 0: it cannot run them
+    gpu_share network_on_one(double seconds, double bytes, const gpu_now & gpu);
+    std::vector<gpu_share> network_on_rows(const std::vector<double> & seconds, const std::vector<int> & to);
+    std::vector<gpu_share> network_on_matrices(const std::vector<double> & seconds, const std::vector<int> & to);
+    std::vector<gpu_share> decoder_on_cells(const std::vector<double> & seconds, const std::vector<int> & to, double beyond);
+    double                 decoder_beyond(); // cells that a GPU computes at a border to another one, beside its own
+    // a division takes its places, with the fewest pieces of the graph that have room
+    void open_lanes();
+    bool fit_rows(const std::vector<int> & to);
+    bool fit_cells(const std::vector<int> & to);
+    bool fit_matrices(const std::vector<int> & to);
+    bool take_lanes(const std::vector<int> & to);
+    const std::function<ggml_cgraph * ()> & whole_step() const { return stage.together.empty() ? stage.graphs[0] : stage.together[0]; }
+
     bool stays   = false; // the weights keep their places between two requests
     bool settled = false; // they have them, and where the network runs is decided
-    std::unique_ptr<mtmd_split_cards> home_cards; // of `home`
-    std::unique_ptr<mtmd_lane_cards>  home;       // `lanes` with the weights of all stages, while no graph runs on them
-    bool from_home = false;                       // `lanes` goes back there
-    std::vector<std::pair<int, int>> home_tokens; // the borders of the rows were calculated for them
-    std::vector<int> home_borders;
-    int home_chunks = 1;
-    bool enter_home_rows();
+    std::unique_ptr<mtmd_lane_cards> home; // `lanes` with the weights of all stages, while no graph runs on them
+    bool from_home = false;                // `lanes` goes back there
     void drop_home(); // the weights are in RAM again
     static std::vector<std::string> all_prefixes();
-    std::vector<double> card_seconds; // of a step of the network on each card, empty: not timed
     // a step sends less when each matrix serves all its passes, although their graph takes more room (--moe media-passes=0: never)
     bool together_sends_less();
-    // seconds of one step on the first card, calculated; infinite: it has no way there
-    double step_on_one_card(mtmd_split_cards & s, double bytes, const std::vector<double> & seconds);
-    // of the network on each card, measured with all its weights there; empty: a card cannot run it
-    // at_start: all cards in any case, no request waits
-    std::vector<double> seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix, double bytes, bool at_start); // bytes: of its weights
-    // what time_cards measured, by the rows of the pictures to make in a step
-    struct timed_step { int rows; std::vector<double> seconds; };
-    std::map<int, timed_step> timed;
     std::pair<int, int> rows_of_a_step() const; // of the pictures to make, of all tokens
     void time_cards(running next);
     running steps_of(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
     running steps_of_video(int n_tokens, int n_given);
-    double network_in_ram() const; // bytes of its weights, 0: only the drive holds some of them
+    double bytes_in_ram(int part) const; // of the weights that are its own, 0: only the drive holds some of them
     // the planner's word for a step in seconds, 0: none, and what the steps took
     double claim = 0.0;
     std::vector<double> took;
     void compare_claim();
     std::pair<std::string, size_t> said; // the stage and the bytes of its weights on the card that were warned about
 
+    // tensors that several graphs read and write, on each card in front of its graphs or in RAM
+    struct kept_tensors {
+        std::vector<ggml_context_ptr> ctx; // of each card
+        std::vector<std::unique_ptr<mtmd_no_place>>  no_places; // until they take one
+        std::vector<std::unique_ptr<mtmd_pool_hold>> holds;
+        std::vector<ggml_backend_buffer_ptr> bufs;
+        ggml_context * add(size_t n_tensors);
+        bool take(const std::vector<ggml_backend_t> & cards, bool in_ram); // false: no room
+        ~kept_tensors() { while (!holds.empty()) { holds.pop_back(); } } // the last one first
+    };
+    std::vector<ggml_backend_t> cards_now() const; // that compute a part of the stage
+
     // kept by the stage
     std::vector<const mtmd_gen_image_layout *> layouts;
     std::vector<int> n_text; // rows of each
     std::vector<mtmd_gen_image_prefix> prefixes;
     mtmd_gen_image_history history;
+    std::unique_ptr<kept_tensors> kept_parts; // the history of the decoder on several cards
     std::unique_ptr<mtmd_gen_image_graph> graph; // the one that runs
     const mtmd_gen_image_graph::middle * mid = nullptr; // of the graph that is built
     ggml_backend_sched_ptr sched_cpu; // for a stage that has no way on the card
@@ -435,9 +449,7 @@ private:
     struct kept_middle {
         mtmd_middle_gauge gauge;
         mtmd_gen_image_graph::middle of;
-        std::vector<ggml_context_ptr> ctx;                  // of each card
-        std::vector<std::unique_ptr<mtmd_pool_hold>> holds; // their places
-        ~kept_middle() { while (!holds.empty()) { holds.pop_back(); } } // the last one first
+        kept_tensors tensors;
     };
     std::vector<std::pair<const void *, std::unique_ptr<kept_middle>>> middles; // in the order of their places
     bool no_middles = false; // the cards have no room for them
