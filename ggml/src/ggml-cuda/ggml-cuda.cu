@@ -4666,7 +4666,8 @@ static void ggml_backend_cuda_get_tensor_2d_async(ggml_backend_t backend, const 
 //                                          needed; it waits on the device for the read's event)
 // Each card is busy only for its own half at its own link rate, and neither stream ever waits for the other card except the destination for data it needs anyway.
 // Host blocks: a ring per (source, destination) pair, any number of cards. A block is reused only after the write that read it (its event; the next read into the
-// block waits for it on the device). Small tensors (ids, router weights, up to 1 MiB) rotate through 16 blocks, large ones (a hidden state) through 4 that grow to
+// block waits for it on the device). Small tensors (ids, router weights, up to 1 MiB) rotate through 16 blocks, large ones (a hidden state) through 4 (8 once
+// that many are on their way at a time, ggml_backend_cuda_xcopy_ahead) that grow to
 // the largest tensor seen, so in steady state the awaited write is several layers old and the wait is free. Memory: 16 MiB + 4 x the largest tensor per pair that
 // is used. GGML_CUDA_XCOPY=peer restores the single peer copy (and the scheduler's wait for the destination's tail).
 struct ggml_cuda_xstage_block {
@@ -4682,12 +4683,13 @@ struct ggml_cuda_xstage_block {
     const void * landed  = nullptr;        // and where its write half is queued to already
 };
 static const int    GGML_CUDA_XSTAGE_N_SMALL = 16;
-static const int    GGML_CUDA_XSTAGE_N_BIG   = 4;   // large tensors crossing a pair of cards per layer and direction (hidden states, partial sums): four blocks keep the awaited write a layer old
+static const int    GGML_CUDA_XSTAGE_N_BIG   = 8;   // large tensors crossing a pair of cards per layer and direction (hidden states, partial sums): four blocks (n_big) keep the awaited write a layer old
 static const size_t GGML_CUDA_XSTAGE_SMALL   = 1u << 20;
 struct ggml_cuda_xstage_ring {
     ggml_cuda_xstage_block small[GGML_CUDA_XSTAGE_N_SMALL];
     ggml_cuda_xstage_block big[GGML_CUDA_XSTAGE_N_BIG];
     unsigned cur_small = 0, cur_big = 0;
+    int      n_big = 4;   // blocks of `big` in turn. All of them when half are held by tensors sent ahead: a card that is a layer ahead of the other has two layers of keys and values on their way
     std::vector<ggml_cuda_xstage_block> retired;   // blocks a bigger one replaced inside a pass: freed by ggml_cuda_xstage_reap (a card's synchronize), never in the copy
 };
 static std::mutex            g_xstage_mu;
@@ -4823,9 +4825,9 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
     ggml_cuda_xstage_ring & R = g_xstage[ctx_src->device][ctx_dst->device];
     const bool small = n <= GGML_CUDA_XSTAGE_SMALL;
     if (!small) {
-        for (int k = 0; k < GGML_CUDA_XSTAGE_N_BIG && R.big[R.cur_big % GGML_CUDA_XSTAGE_N_BIG].early; ++k) { R.cur_big++; }   // a block that holds a sent tensor is not free
+        for (int k = 0; k < R.n_big && R.big[R.cur_big % R.n_big].early; ++k) { R.cur_big++; }   // a block that holds a sent tensor is not free
     }
-    const unsigned slot = small ? R.cur_small++ % GGML_CUDA_XSTAGE_N_SMALL : R.cur_big++ % GGML_CUDA_XSTAGE_N_BIG;
+    const unsigned slot = small ? R.cur_small++ % GGML_CUDA_XSTAGE_N_SMALL : R.cur_big++ % R.n_big;
     ggml_cuda_xstage_block & e = small ? R.small[slot] : R.big[slot];
     if (!small && e.cap < n) {
         // fork: a new big block is pinned host memory taken in the middle of a request, beside ~100 GiB of pinned weights, and that pin can stall in kernel
@@ -4833,8 +4835,8 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         // The ring pointer runs on between requests, so request 2 reached slots request 1 never filled. A slot too small for this tensor first takes the
         // oldest block that is big enough and already written out: no new pin and no wait. A new block is pinned only when no such block exists.
         ggml_cuda_set_device(ctx_dst->device);
-        for (unsigned k = 1; k < GGML_CUDA_XSTAGE_N_BIG; ++k) {
-            ggml_cuda_xstage_block & o = R.big[(slot + k) % GGML_CUDA_XSTAGE_N_BIG];
+        for (int k = 1; k < R.n_big; ++k) {
+            ggml_cuda_xstage_block & o = R.big[(slot + k) % R.n_big];
             if (o.cap < n || o.early) { continue; }
             const cudaError_t q = o.used ? cudaEventQuery(o.h2d_done) : cudaSuccess;
             if (q == cudaErrorNotReady) { (void) cudaGetLastError(); continue; }
@@ -4940,14 +4942,17 @@ static bool ggml_cuda_xstage_copy(ggml_backend_cuda_context * ctx_src, ggml_back
     }
     size_t piece = n;
     if (n > GGML_CUDA_XSTAGE_SMALL) {
+        int    n_big = 0;
         size_t ring_min = SIZE_MAX;   // what every slot holds: the ring turns slots and a busy block cannot be borrowed, so a piece past it may pin
         {
             std::lock_guard<std::mutex> lk(g_xstage_mu);
-            for (const auto & b : g_xstage[ctx_src->device][ctx_dst->device].big) { ring_min = std::min(ring_min, b.cap); }
+            const ggml_cuda_xstage_ring & R = g_xstage[ctx_src->device][ctx_dst->device];
+            n_big = R.n_big;
+            for (int k = 0; k < n_big; ++k) { ring_min = std::min(ring_min, R.big[k].cap); }
         }
         if (n > ring_min) {   // a piece past what every slot holds: what the RAM allows now (a meminfo read, tens of us against a copy of milliseconds)
             const size_t unit = ggml_rampool_block_max_fork();
-            piece = std::max(xstage_piece(n, ring_min, unit, unit ? ggml_backend_host_over_floor_fork() : 0, 2 * GGML_CUDA_XSTAGE_N_BIG), GGML_CUDA_XSTAGE_SMALL + 1);
+            piece = std::max(xstage_piece(n, ring_min, unit, unit ? ggml_backend_host_over_floor_fork() : 0, 2 * n_big), GGML_CUDA_XSTAGE_SMALL + 1);
             if (piece < n && piece > ring_min) {   // the decision's line, only when a new block is pinned for it (once per slot and size, not per copy)
                 GGML_LOG_WARN("%s: %.0f MiB CUDA%d -> CUDA%d crosses in pieces of %.0f MiB (RAM pool block %.1f MiB, smallest staging block %.0f MiB)\n", __func__,
                               n / 1048576.0, ctx_src->device, ctx_dst->device, piece / 1048576.0, unit / 1048576.0, ring_min / 1048576.0);
@@ -5174,9 +5179,12 @@ static bool ggml_backend_cuda_xcopy_ahead(ggml_backend_t src, ggml_backend_t dst
     }
     int held = 0;
     for (const auto & b : R.big) { held += b.early != nullptr; if (b.early == t) { return false; } }
-    if (held >= GGML_CUDA_XSTAGE_N_BIG / 2) { return false; }
-    for (int k = 0; k < GGML_CUDA_XSTAGE_N_BIG; ++k) {   // the oldest free block first
-        ggml_cuda_xstage_block & b = R.big[(R.cur_big + k) % GGML_CUDA_XSTAGE_N_BIG];
+    if (held >= R.n_big / 2) {
+        if (R.n_big == GGML_CUDA_XSTAGE_N_BIG) { return false; }
+        R.n_big = GGML_CUDA_XSTAGE_N_BIG;
+    }
+    for (int k = 0; k < R.n_big; ++k) {   // the oldest free block first
+        ggml_cuda_xstage_block & b = R.big[(R.cur_big + k) % R.n_big];
         if (b.early || b.cap < n || !b.d2h_done) { continue; }
         ggml_cuda_stream_behind(s, out);
         ggml_cuda_xstage_send(s, b, t->data, n, out);
