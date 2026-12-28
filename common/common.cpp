@@ -5575,7 +5575,8 @@ common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {
     int ret;
     // fork: a decoder that reads an encoder's output needs one encode before its first call. The warm-up made it, and it does not run with kv-tail:
     // cohere-transcribe aborted at load ("llama_encode must be called first", 2026-12-27)
-    if (llama_model_has_encoder(llama_get_model(ctx)) && llama_model_has_decoder(llama_get_model(ctx))) {
+    // Not a draft whose encoder reads layers of its target (DFlash, DSpark, Eagle3): it takes no tokens, and the server crashed at load (GLM-5.4, 2026-12-28)
+    if (llama_model_has_encoder(llama_get_model(ctx)) && llama_model_has_decoder(llama_get_model(ctx)) && llama_model_target_layer_ids_n(llama_get_model(ctx)) == 0) {
         common_batch batch = common_batch_get_one(ctx, tmp);
         llama_process(ctx, LLAMA_PROCESS_TYPE_ENCODE, batch.get());
     }
