@@ -402,13 +402,17 @@ static constexpr __device__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ,
 // ------------------------------------------------------------------------------------------------------------------
 
 static __host__ int ggml_cuda_fattn_mma_get_nstages(const int DKQ, const int DV, const int ncols1, const int ncols2, const int cc) {
-    return cp_async_available(cc) && ncols2 >= 2 ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2, cc) : 0;
+    const int nstages_target = cp_async_available(cc) ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2, cc) : 0;
+    return ncols2 >= 2 || nstages_target > 1 ? nstages_target : 0;   // fork: heads with K/V of their own read ahead too (oob_check in flash_attn_ext_f16_iter)
 }
 
 static constexpr __device__ int ggml_cuda_fattn_mma_get_nstages(
         const int DKQ, const int DV, const int ncols1, const int ncols2, const bool use_sparse) {
 #ifdef CP_ASYNC_AVAILABLE
-    const int nstages_target = ncols2 >= 2 ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2) : 0;
+    const int nstages_target = ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2);
+    if (ncols2 == 1 && (use_sparse || nstages_target < 2)) {
+        return 0;
+    }
     // sparse gather is not implemented for multi-stage loading
     return use_sparse && nstages_target > 1 ? 1 : nstages_target;
 #else
@@ -530,6 +534,32 @@ static __device__ __forceinline__ void flash_attn_ext_f16_load_mask(
     }
 }
 
+// fork: multi-stage loading of a block's mask and of its K or V rows. With oob_check (heads with K/V of their own) the rows may end inside the block, and nobody padded the
+// mask's rows to the 16 bytes an asynchronous copy moves: such a block is loaded the plain way, with the end checked.
+template<int ncols1, int nwarps, int nbatch_fa, bool oob_check>
+static __device__ __forceinline__ void flash_attn_ext_f16_load_mask_ahead(
+        const half * const __restrict__ mask_h, half * const __restrict__ tile_mask, const int64_t stride_mask, const int k_VKQ_0, const int i_sup, const int j0, const uint3 ne01) {
+    if (!oob_check || (i_sup >= nbatch_fa && (int(stride_mask) % 8 == 0) && (uintptr_t(mask_h) % 16 == 0))) {
+        flash_attn_ext_f16_load_mask<ncols1, nwarps, nbatch_fa, true, false, false>(mask_h, tile_mask, stride_mask, k_VKQ_0, nbatch_fa, j0, ne01, nullptr);
+    } else {
+        flash_attn_ext_f16_load_mask<ncols1, nwarps, nbatch_fa, false, true, false>(mask_h, tile_mask, stride_mask, k_VKQ_0, i_sup, j0, ne01, nullptr);
+    }
+}
+
+template<int nwarps, int nbatch_fa, int nbatch_2, int stride_tile, bool oob_check, bool use_sparse, bool KV_indirection, bool swz, typename T_KV>
+static __device__ __forceinline__ void flash_attn_ext_f16_load_ahead(
+        const T_KV * const __restrict__ KV, half2 * const __restrict__ tile_KV, const int D2, const int stride_KV, const int k_VKQ_0, const int i_sup,
+        const int32_t * const __restrict__ indices) {
+    constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+    if (!oob_check || i_sup >= nbatch_fa) {
+        flash_attn_load_tile<warp_size, nwarps, nbatch_fa, 2*nbatch_2, stride_tile, true, false, use_sparse, KV_indirection, swz, T_KV, half2>
+            (KV, tile_KV, nbatch_2 < D2 ? nbatch_2 : D2, stride_KV, k_VKQ_0, nbatch_fa, indices);
+    } else {
+        flash_attn_load_tile<warp_size, nwarps, nbatch_fa, 2*nbatch_2, stride_tile, false, true, use_sparse, KV_indirection, swz, T_KV, half2>
+            (KV, tile_KV, nbatch_2 < D2 ? nbatch_2 : D2, stride_KV, k_VKQ_0, i_sup, indices);
+    }
+}
+
 #ifndef FATTN_KQ_ROWSCALE_FORK
 #define FATTN_KQ_ROWSCALE_FORK 0   // fork: 1 = int8 Q·K with one scale per row (speed ceiling build, see the int8 Q·K tile)
 #endif
@@ -631,7 +661,8 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         const int zt_gqa,
         const int kb0,
         const int kb0_next,
-        const int k_VKQ_sup) {
+        const int k_VKQ_sup,
+        const int k_VKQ_sup_next = ggml_cuda_fattn_mma_get_nbatch_fa(DKQ, DV, ncols1*ncols2)) {   // fork: rows of block kb0_next, multi-stage loading only
 #if defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
     constexpr int  warp_size       = ggml_cuda_get_physical_warp_size();
     constexpr int  ncols           = ncols1 * ncols2;
@@ -642,7 +673,10 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
     constexpr int  nbatch_K2       = ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols);
     constexpr int  nbatch_V2       = ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols);
     constexpr bool Q_in_reg        = ggml_cuda_fattn_mma_get_Q_in_reg (DKQ, DV, ncols);
-    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages  (DKQ, DV, ncols1, ncols2, use_sparse);
+    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages  (DKQ, DV, ncols1, ncols2, use_sparse || (ncols2 == 1 && bias_indexed));
+    // fork: K/V rows that are not padded to whole blocks (ncols2 == 1). Read ahead, the one block they end in is loaded the plain way, which zeroes the missing rows, and
+    // the scores of those rows are taken out in one place. Without reading ahead every score is checked.
+    constexpr bool check_each = oob_check && nstages <= 1;
 
     // FIXME this is causing performance regressions on AMD/V100.
 #ifdef TURING_MMA_AVAILABLE
@@ -668,14 +702,12 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #endif // defined(TURING_MMA_AVAILABLE)
 
     if constexpr (nstages > 1) {
-        static_assert(!oob_check, "OOB check incompatible with multi-stage pipeline");
         static_assert(!V_is_K_view, "K data reuse not implemented multi-stage loading");
         static_assert(nbatch_K2 == DKQp/2, "batching not implemented for multi stage loading");
-        constexpr bool use_cp_async = true;
         cp_async_wait_all();
         __syncthreads();
-        flash_attn_load_tile<warp_size, nwarps, nbatch_fa, 2*nbatch_V2, stride_tile_V, use_cp_async, oob_check, use_sparse, KV_indirection, swz, T_V, half2>
-            (V_h2, tile_V, nbatch_V2 < DV/2 ? nbatch_V2 : DV/2, stride_V, k_VKQ_0, k_VKQ_sup, indices);
+        flash_attn_ext_f16_load_ahead<nwarps, nbatch_fa, nbatch_V2, stride_tile_V, oob_check, use_sparse, KV_indirection, swz>
+            (V_h2, tile_V, DV/2, stride_V, k_VKQ_0, k_VKQ_sup, indices);
     } else {
         // the sparse mask values are gathered per element, always load them synchronously
         constexpr bool use_cp_async = nstages == 1 && !use_sparse;
@@ -893,6 +925,21 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         }
     }
 
+    if constexpr (oob_check && !check_each) {
+        if (k_VKQ_sup < nbatch_fa) {
+            constexpr int stride = cols_per_warp == 8 ? T_C_KQ::I : T_C_KQ::J;
+#pragma unroll
+            for (int i = 0; i < nbatch_fa/(np*stride); ++i) {
+#pragma unroll
+                for (int l = 0; l < T_C_KQ::ne; ++l) {
+                    if ((i*np + threadIdx.y % np)*stride + (cols_per_warp == 8 ? T_C_KQ::get_i(l) : T_C_KQ::get_j(l)) >= k_VKQ_sup) {
+                        KQ_C[i].x[l] = -INFINITY;
+                    }
+                }
+            }
+        }
+    }
+
     float KQ_max_new[cols_per_thread];
 #pragma unroll
     for (int col = 0; col < cols_per_thread; ++col) {
@@ -927,7 +974,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         for (int k0 = 0; k0 < nbatch_fa; k0 += np*T_C_KQ::I) {
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
-                if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::I + T_C_KQ::get_i(l) < k_VKQ_sup) {
+                if (!check_each || k0 + (threadIdx.y % np)*T_C_KQ::I + T_C_KQ::get_i(l) < k_VKQ_sup) {
 #if defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
                     constexpr int KQ_idx = 0;
 #else
@@ -953,7 +1000,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         for (int k0 = 0; k0 < nbatch_fa; k0 += np*T_C_KQ::I) {
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
-                if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::I + T_C_KQ::get_i(l) < k_VKQ_sup) {
+                if (!check_each || k0 + (threadIdx.y % np)*T_C_KQ::I + T_C_KQ::get_i(l) < k_VKQ_sup) {
 #if defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
                     constexpr int KQ_idx = 0;
 #else
@@ -1014,7 +1061,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         for (int k0 = 0; k0 < nbatch_fa; k0 += np*T_C_KQ::J) {
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
-                if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::J + T_C_KQ::get_j(l) < k_VKQ_sup) {
+                if (!check_each || k0 + (threadIdx.y % np)*T_C_KQ::J + T_C_KQ::get_j(l) < k_VKQ_sup) {
 #if defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
                     constexpr int KQ_idx = 0;
 #else
@@ -1056,7 +1103,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         for (int k0 = 0; k0 < nbatch_fa; k0 += np*T_C_KQ::J) {
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
-                if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::J + T_C_KQ::get_j(l) < k_VKQ_sup) {
+                if (!check_each || k0 + (threadIdx.y % np)*T_C_KQ::J + T_C_KQ::get_j(l) < k_VKQ_sup) {
 #if defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
                     constexpr int KQ_idx = 0;
 #else
@@ -1160,19 +1207,18 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
         static_assert(!use_sparse, "sparse gather not implemented for multi-stage loading");
         static_assert(!V_is_K_view, "K data reuse not implemented multi-stage loading");
         // Preload K tile for next iteration:
-        constexpr bool use_cp_async = true;
         cp_async_wait_all();
         __syncthreads();
         if (!last_iter) {
             if (ncols2 > 1 || mask_h) {
-                flash_attn_ext_f16_load_mask<ncols1, nwarps, nbatch_fa, use_cp_async, oob_check, use_sparse>
-                    (mask_h, tile_mask, stride_mask, kb0_next*nbatch_fa, k_VKQ_sup, jt*ncols1, ne01, nullptr);
+                flash_attn_ext_f16_load_mask_ahead<ncols1, nwarps, nbatch_fa, oob_check>
+                    (mask_h, tile_mask, stride_mask, kb0_next*nbatch_fa, k_VKQ_sup_next, jt*ncols1, ne01);
             }
             if constexpr (bias_indexed) {
                 flash_attn_ext_f16_load_bias_bins<ncols1, nwarps, nbatch_fa>(bias, tile_mask, kb0_next*nbatch_fa, jt*ncols1, ne01);
             }
-            flash_attn_load_tile<warp_size, nwarps, nbatch_fa, 2*nbatch_K2, stride_tile_K, use_cp_async, oob_check, use_sparse, KV_indirection, swz, T_K, half2>
-                (K_h2, tile_K, nbatch_K2 < DKQ/2 ? nbatch_K2 : DKQ/2, stride_K, kb0_next*nbatch_fa, k_VKQ_sup, indices);
+            flash_attn_ext_f16_load_ahead<nwarps, nbatch_fa, nbatch_K2, stride_tile_K, oob_check, use_sparse, KV_indirection, swz>
+                (K_h2, tile_K, DKQ/2, stride_K, kb0_next*nbatch_fa, k_VKQ_sup_next, indices);
         }
     }
 
@@ -1448,7 +1494,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
     constexpr int  nbatch_V2       = ggml_cuda_fattn_mma_get_nbatch_V2     (DKQ, DV, ncols);
     constexpr int  nbatch_combine  = ggml_cuda_fattn_mma_get_nbatch_combine(DKQ, DV, ncols);
     constexpr bool Q_in_reg        = ggml_cuda_fattn_mma_get_Q_in_reg      (DKQ, DV, ncols);
-    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, use_sparse);
+    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, use_sparse || (ncols2 == 1 && bias_indexed));
 
     // FIXME this is causing performance regressions on AMD/V100.
 #ifdef TURING_MMA_AVAILABLE
@@ -1705,37 +1751,37 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
     if constexpr (nstages > 1) {
         static_assert(!use_sparse, "sparse gather not implemented for multi-stage loading");
         static_assert(nbatch_K2 == DKQp/2, "batching not implemented for multi-stage pipeline");
-        constexpr bool use_cp_async = true;
-        constexpr bool oob_check    = false;
-        constexpr int  k_VKQ_sup    = nbatch_fa;
+        constexpr bool oob_check = ncols2 == 1;
+        const     int  k_VKQ_sup = oob_check ? min(nbatch_fa, ne11 - kb0*nbatch_fa) : nbatch_fa;
         if (ncols2 > 1 || mask_h) {
-            flash_attn_ext_f16_load_mask<ncols1, nwarps, nbatch_fa, use_cp_async, oob_check, use_sparse>
-                (mask_h, tile_mask, stride_mask, kb0*nbatch_fa, k_VKQ_sup, jt*ncols1, ne01, nullptr);
+            flash_attn_ext_f16_load_mask_ahead<ncols1, nwarps, nbatch_fa, oob_check>
+                (mask_h, tile_mask, stride_mask, kb0*nbatch_fa, k_VKQ_sup, jt*ncols1, ne01);
         }
         if constexpr (bias_indexed) {
             flash_attn_ext_f16_load_bias_bins<ncols1, nwarps, nbatch_fa>(bias, tile_mask, kb0*nbatch_fa, jt*ncols1, ne01);
         }
-        flash_attn_load_tile<warp_size, nwarps, nbatch_fa, 2*nbatch_K2, stride_tile_K, use_cp_async, oob_check, use_sparse, KV_indirection, swz, T_K, half2>
-            (K_h2, tile_K, nbatch_K2 < DKQ/2 ? nbatch_K2 : DKQ/2, stride_K, kb0*nbatch_fa, k_VKQ_sup, indices);
+        flash_attn_ext_f16_load_ahead<nwarps, nbatch_fa, nbatch_K2, stride_tile_K, oob_check, use_sparse, KV_indirection, swz>
+            (K_h2, tile_K, DKQ/2, stride_K, kb0*nbatch_fa, k_VKQ_sup, indices);
     }
 
     // kb0_start is always < kb0_stop so the last iter can be executed unconditionally.
     if constexpr (nstages > 1) {
-        constexpr bool oob_check = false;
+        constexpr bool oob_check = ncols2 == 1;
         for (int ikb = 1; ikb < nkb; ++ikb) {
             const int kb0_next = kb0 + 1 == kb0_max ? 0 : kb0 + 1;
             constexpr bool last_iter = false;
-            constexpr int  k_VKQ_sup = nbatch_fa;
+            const     int  k_VKQ_sup      = oob_check ? min(nbatch_fa, ne11 - kb0     *nbatch_fa) : nbatch_fa;
+            const     int  k_VKQ_sup_next = oob_check ? min(nbatch_fa, ne11 - kb0_next*nbatch_fa) : nbatch_fa;
             flash_attn_ext_f16_iter
                 <DKQ, DV, ncols1, ncols2, nwarps, use_logit_softcap, bias_indexed, V_is_K_view, use_sparse, needs_fixup, is_fixup, last_iter, oob_check,
                  T_A_KQ, T_B_KQ, T_C_KQ, T_A_VKQ, T_B_VKQ, T_C_VKQ, T_K, T_V>
                 (Q_f2, K_h2, V_h2, mask_h, indices, dstk, dstk_fixup, scale, slope, logit_softcap,
                  ne01, ne02, stride_K, stride_V, stride_mask, tile_Q, tile_K, tile_V, tile_mask, Q_B, Qi8, VKQ_C,
-                 KQ_max, KQ_rowsum, bias, jt, zt_gqa, kb0, kb0_next, k_VKQ_sup);
+                 KQ_max, KQ_rowsum, bias, jt, zt_gqa, kb0, kb0_next, k_VKQ_sup, k_VKQ_sup_next);
             kb0 = kb0_next;
         }
         constexpr bool last_iter = true;
-        constexpr int  k_VKQ_sup = nbatch_fa;
+        const     int  k_VKQ_sup = oob_check ? min(nbatch_fa, ne11 - kb0*nbatch_fa) : nbatch_fa;
         flash_attn_ext_f16_iter
             <DKQ, DV, ncols1, ncols2, nwarps, use_logit_softcap, bias_indexed, V_is_K_view, use_sparse, needs_fixup, is_fixup, last_iter, oob_check,
              T_A_KQ, T_B_KQ, T_C_KQ, T_A_VKQ, T_B_VKQ, T_C_VKQ, T_K, T_V>
@@ -2351,7 +2397,7 @@ static __global__ void flash_attn_ext_f16(
 
     // Rotate the K/V block order: kbc uses K/V block (kbc - kbc_tile) % iter_k instead of kbc % iter_k, kbc_tile is the start of the CUDA block that started the tile.
     // Then concurrent CUDA blocks use the same K/V blocks and can share them in L2. Only with multi-stage loading, else they all wait for the same K/V data.
-    constexpr bool rotate = ggml_cuda_fattn_mma_get_nstages(DKQ, DV, ncols1, ncols2, use_sparse) > 1;
+    constexpr bool rotate = ggml_cuda_fattn_mma_get_nstages(DKQ, DV, ncols1, ncols2, use_sparse || (ncols2 == 1 && bias_indexed)) > 1;
     const int kbc0     = kbc;
     int       kbc_tile = kbc;
     if (rotate && kb0_start != 0) {
@@ -2540,7 +2586,7 @@ void ggml_cuda_flash_attn_ext_mma_f16_case_impl(ggml_backend_cuda_context & ctx,
     const int  nbatch_V2      = ggml_cuda_fattn_mma_get_nbatch_V2     (DKQ, DV, ncols, cc);
     const int  nbatch_combine = ggml_cuda_fattn_mma_get_nbatch_combine(DKQ, DV, ncols, cc);
     const bool Q_in_reg       = ggml_cuda_fattn_mma_get_Q_in_reg      (DKQ, DV, ncols, cc);
-    const int  nstages        = ggml_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, cc);
+    const int  nstages        = ncols2 == 1 && bias_indexed ? 0 : ggml_cuda_fattn_mma_get_nstages(DKQ, DV, ncols1, ncols2, cc);
 
     const int cols_per_warp = std::min(ncols, get_cols_per_warp(cc));
     const int warp_size_host = ggml_cuda_info().devices[ctx.device].warp_size;
