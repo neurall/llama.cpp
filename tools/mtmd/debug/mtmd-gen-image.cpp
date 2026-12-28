@@ -298,7 +298,9 @@ int main(int argc, char ** argv) {
             size_t total = 0;
             ggml_backend_dev_memory(cp.devices[0], &room, &total);
             if (const size_t left = ggml_backend_pool_left_fork(cp.devices[0]); left > 0) {
-                cp.fit_params_target[0] = room - left; // the fit leaves CUDA its part and no more
+                if (vocab && !llama_model_has_encoder(vocab.get())) {
+                    cp.fit_params_target[0] = room - left; // the fit leaves CUDA its part and no more. An encoder needs its graph for 512 tokens whole: the usual margin
+                }
                 room = left;
             }
         }
@@ -306,6 +308,12 @@ int main(int argc, char ** argv) {
             cp.n_ctx = cp.n_batch = cp.n_ubatch = 512;
             cp.embedding    = true;
             cp.pooling_type = LLAMA_POOLING_TYPE_NONE;
+        }
+        if (vocab && llama_model_has_encoder(vocab.get()) && room < llama_model_size(vocab.get())) {
+            // it computes once, and the card does that with the weights in RAM too: 1.3 s for all of them, 1.1 s with those that fit on the card, and to find those
+            // took 2.7 s (UMT5 XXL, 2 and 4 GB cards, 2026-12-28)
+            LOG_INF("%s: the text encoder is larger than the card's pool: its weights stay in RAM\n", __func__);
+            cp.n_gpu_layers = 0;
         }
         if (vocab && cp.n_gpu_layers != 0 && room < llama_model_size(vocab.get())) {
             // a card too small for one layer of the encoder beside its graph: the fit says so before anything is loaded
@@ -316,9 +324,6 @@ int main(int argc, char ** argv) {
             if (mparams.n_gpu_layers == 0) {
                 LOG_WRN("%s: SLOW: the card has no room for a layer of the text encoder, its weights stay in RAM\n", __func__);
                 cp.n_gpu_layers = 0;
-            } else if (mparams.n_gpu_layers > 0 && llama_model_has_encoder(vocab.get())) {
-                cp.n_gpu_layers = mparams.n_gpu_layers; // an encoder has no layers that come and go: the start would only fit it again (2.7 s of a clip's 27 s on a 4 GB card)
-                cp.fit_params   = false;
             }
         }
         if (o.pool.empty() && vocab && room / 2 >= llama_model_size(vocab.get())) {
