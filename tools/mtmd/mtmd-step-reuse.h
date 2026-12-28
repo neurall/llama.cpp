@@ -83,4 +83,4 @@ struct mtmd_middle_gauge {
     }
 };
 
-double mtmd_step_reuse_allowed(); // --moe stepreuse as a fraction, 0: off
+double mtmd_step_reuse_allowed(int n_steps); // --moe stepreuse as a fraction, 0: off, always for fewer than 10 steps

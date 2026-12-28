@@ -4537,7 +4537,7 @@ static int32_t mtmd_gen_flow_yue2(mtmd_context * ctx, mtmd_gen_state * state, co
     std::vector<float> embd, hidden, vel;
     // the layers run in a context of their own, so a step is reused whole here
     mtmd_step_reuse reuse;
-    const double reuse_allowed = mtmd_step_reuse_allowed();
+    const double reuse_allowed = mtmd_step_reuse_allowed(inp->n_steps > 0 ? inp->n_steps : g::ode_steps);
     reuse.adds = false;
     auto velocity = [&](const std::vector<float> & x, double t, std::vector<float> & v) -> bool {
         reuse.n_steps++;
@@ -5156,7 +5156,7 @@ static int32_t mtmd_gen_wav_music3(mtmd_context * ctx, mtmd_gen_state * state, c
 
     std::vector<float> vel;
     mtmd_step_reuse reuse; // of a whole step
-    const double reuse_allowed = mtmd_step_reuse_allowed();
+    const double reuse_allowed = mtmd_step_reuse_allowed(n_steps);
     reuse.adds = false;
     for (int i = 0; i < n_steps; i++) {
         const float t = ts[i];

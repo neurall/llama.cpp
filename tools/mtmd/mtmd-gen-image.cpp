@@ -409,7 +409,10 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     return true;
 }
 
-double mtmd_step_reuse_allowed() {
+double mtmd_step_reuse_allowed(int n_steps) {
+    if (n_steps < 10) {
+        return 0.0; // too few to find two that are alike (user 2026-12-28): a clip of 4 steps reused nothing
+    }
     const char * o = llama_moe_get_opt("stepreuse");
     return o ? std::max(0.0, atof(o) / 100.0) : 0.10; // Qwen-Image-2.1, 20 steps: 10 % is a good picture (28 dB from every step computed), 20 % a broken one
 }
@@ -1571,7 +1574,7 @@ mtmd_gen_image_runner::kept_middle * mtmd_gen_image_runner::middle_of(const void
 
 bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * ()> & build, const inputs & inp, const void * key, int n_rows, bool again,
         std::vector<float> & out, bool & no_room, const std::string & as) {
-    const double allowed = mtmd_step_reuse_allowed();
+    const double allowed = mtmd_step_reuse_allowed(n_steps);
     // shortcut: not with the matrices divided over cards; add their parts of the rows when that way is picked
     const bool may = allowed > 0.0 && again && !no_middles && !all_steps && model.hparams.n_layer > 2 && !split && !card.on_cpu && (lanes || card.pooled());
     kept_middle * m = may ? middle_of(key, n_rows) : nullptr;
