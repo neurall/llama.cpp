@@ -613,6 +613,9 @@ void ggml_cuda_cpy(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, gg
         if (contiguous_srcs) {
             ggml_cpy_scalar_contiguous_cuda<float, half>
                 (src0_ddc, src1_ddc, ne, main_stream);
+        } else if (nb00 == sizeof(float) && nb01 == ne00*nb00 && ggml_is_contiguous(src1) && ggml_are_same_shape(src0, src1)) {
+            // fork: whole rows with gaps between them (the values of all heads inside rows that hold more), a third of the time of the kernel that divides for each value
+            ggml_get_to_fp16_nc_cuda(GGML_TYPE_F32)(src0_ddc, (half *) src1_ddc, ne00*ne01, ne02, src0->ne[3], 1, nb02/nb00, nb03/nb00, nb03/nb00, main_stream);
         } else {
             ggml_cpy_scalar_cuda<float, half>
                 (src0_ddc, src1_ddc, ne, ne00, ne01, ne02, nb00, nb01, nb02, nb03, ne10, ne11, ne12, nb10, nb11, nb12, nb13, main_stream);

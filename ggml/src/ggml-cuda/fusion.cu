@@ -890,7 +890,9 @@ static bool ggml_cuda_should_fuse_rope_cpy(const ggml_tensor * rope, const ggml_
         return false;
     }
 
-    if (rope->src[0]->type != GGML_TYPE_BF16 || rope->type != GGML_TYPE_BF16 || cpy->type != GGML_TYPE_F32) {
+    // fork: f32 to f16 too, the keys of a picture network
+    const bool to_half = rope->src[0]->type == GGML_TYPE_F32 && rope->type == GGML_TYPE_F32 && cpy->type == GGML_TYPE_F16;
+    if (!to_half && (rope->src[0]->type != GGML_TYPE_BF16 || rope->type != GGML_TYPE_BF16 || cpy->type != GGML_TYPE_F32)) {
         return false;
     }
 

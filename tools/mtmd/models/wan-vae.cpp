@@ -137,15 +137,12 @@ ggml_tensor * mtmd_gen_image_graph::in_chunks(int64_t n, const std::function<ggm
 }
 
 ggml_tensor * mtmd_gen_image_graph::rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3], float base, int n_still) const {
-    ggml_tensor * res = n_still > 0 ? ggml_view_3d(ctx0, x, n_still, x->ne[1], x->ne[2], x->nb[1], x->nb[2], 0) : nullptr;
-    size_t offset = n_still * sizeof(float);
-    for (int i = 0; i < 3; i++) {
-        ggml_tensor * part = ggml_view_3d(ctx0, x, dims[i], x->ne[1], x->ne[2], x->nb[1], x->nb[2], offset);
-        part = ggml_rope_ext(ctx0, part, pos[i], nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, base, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
-        res  = res ? ggml_concat(ctx0, res, part, 0) : part;
-        offset += dims[i] * sizeof(float);
+    // each part is turned at its place in the rows: cut out and put together again they are copied three times
+    for (int i = 0, at = n_still; i < 3; at += dims[i++]) {
+        x = ggml_rope_ext(ctx0, x, pos[i], nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, base, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+        ggml_rope_set_offset(x, at);
     }
-    return res;
+    return x;
 }
 
 //
