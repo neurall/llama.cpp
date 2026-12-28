@@ -23,6 +23,30 @@ static __device__ __forceinline__ const block_t * ggml_cuda_mmq_x_row(
     }
 }
 
+// The last tile of a row can reach past the end of the row. src1 holds zeros there, but the scales behind the last row of src0 are whatever the memory
+// holds, and zero times a value that is not a number is not a number: zero for them. blocks_left: blocks of the row from the first one of the tile on.
+template <ggml_type type, int J, bool fallback, ggml_prec prec_src1>
+static __device__ __forceinline__ void ggml_cuda_mmq_clear_behind_row(int * __restrict__ x_tile, const int blocks_left) {
+    constexpr ggml_cuda_mmq_sram_layout layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1);
+    constexpr int  nwarps      = ggml_cuda_mmq_get_nthreads(type, J, fallback, prec_src1) / ggml_cuda_get_physical_warp_size();
+    constexpr int  I           = ggml_cuda_mmq_get_I(type, J, fallback, prec_src1);
+    constexpr int  sram_stride = ggml_cuda_mmq_get_sram_stride(type, J, fallback, prec_src1);
+    constexpr bool staggered   = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, prec_src1);
+    constexpr bool packed      = layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_0 || layout == GGML_CUDA_MMQ_SRAM_LAYOUT_Q4_1;
+    constexpr int  nscales     = layout == GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4 ? MMQ_TILE_NE_K/2 : MMQ_TILE_NE_K/4; // per tile row, 4 bytes each
+    constexpr int  ne_scale    = ggml_cuda_mmq_get_K_vram(type, J, fallback, prec_src1) / nscales;               // values that share one
+
+    __syncthreads(); // other threads have loaded these scales
+
+    const int ne_left = blocks_left*ggml_cuda_type_traits<type>::qk - int(threadIdx.x)*ne_scale;
+    if (threadIdx.x < nscales && ne_left < ne_scale) {
+        for (int i = threadIdx.y; i < I; i += nwarps) {
+            int * scale = x_tile + i*sram_stride + (packed ? 1 : 2)*MMQ_TILE_NE_K + threadIdx.x + (staggered ? (i/8)%4 : 0);
+            *scale = ne_left <= 0 ? 0 : *scale & 0xFF; // MXFP4 of the FP4 layout: two blocks share an int, the first one is in the row
+        }
+    }
+}
+
 template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q1_0(
         const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
     GGML_UNUSED(x_gate);

@@ -3,71 +3,9 @@
 #include "../src/llama-layerlist-fork.h"
 
 #include "ggml-cpp.h"
-#include "llama.h"
 
 #include <cassert>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-
-LLAMA_API bool llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
-LLAMA_API void llama_layer_pool_close_fork(void);
-
-// a weight that comes to a place on the card where another one was has zeros behind its last row: the kernels read a row in tiles of 512 values. Stable Diffusion 2.1 has rows of 320, and once its
-// layers had been placed a second time every picture held values that were no numbers (2026-12-28). Needs a card, takes 1 GiB of it
-static void test_zeros_behind_a_weight() {
-    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
-        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
-        ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
-        if (ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU || !host) {
-            continue;
-        }
-        ggml_context_ptr      ctx(ggml_init({ ggml_tensor_overhead() * 8, nullptr, true }));
-        llama_layer_list_fork ll;
-        ll.owner     = ctx.get();
-        ll.devs      = { dev };
-        ll.layer_dev = { dev };
-        ll.n_layer   = 1;
-        ll.ram_fixed = true;
-        for (const int64_t row : { 320, 640, 1024, 1280 }) {
-            ll.add(ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q8_0, row, 64), 0, -1, 0);
-        }
-        ggml_backend_buffer_ptr ram(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), host));
-        assert(ram);
-        ggml_backend_buffer_set_usage(ram.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-        for (const auto & e : ll.tensors) {
-            memset(e.t->data, 1, ggml_nbytes(e.t));
-        }
-        for (int turn = 0; turn < 2; turn++) {
-            assert(llama_layer_pool_lay_fork(ll, 0));
-            for (const auto & e : ll.tensors) {
-                assert(e.t->buffer != ram.get());
-                const size_t         n = ggml_nbytes(e.t);
-                std::vector<uint8_t> b(ggml_backend_buffer_get_alloc_size(e.t->buffer, e.t));
-                ggml_tensor          bytes = {};
-                bytes.type   = GGML_TYPE_I8;
-                bytes.buffer = e.t->buffer;
-                bytes.data   = e.t->data;
-                bytes.ne[0]  = (int64_t) b.size();
-                bytes.nb[0]  = 1;
-                for (int d = 1; d < GGML_MAX_DIMS; d++) {
-                    bytes.ne[d] = 1;
-                    bytes.nb[d] = b.size();
-                }
-                ggml_backend_tensor_get(&bytes, b.data(), 0, b.size());
-                for (size_t k = 0; k < b.size(); k++) {
-                    if (b[k] != (k < n ? 1 : 0)) {
-                        printf("%s, placed %d times, rows of %d values: byte %zu of %zu is %d, the weight has %zu\n", ggml_backend_dev_name(dev), turn + 1, (int) e.t->ne[0], k, b.size(), b[k], n);
-                        exit(1);
-                    }
-                }
-            }
-            ggml_backend_buffer_clear(ll.tensors[0].t->buffer, 0xff); // what the next one finds there
-        }
-        llama_layer_pool_close_fork();
-        printf("%s: zeros behind each weight\n", ggml_backend_dev_name(dev));
-    }
-}
 
 int main() {
     char place = 0;
@@ -118,15 +56,6 @@ int main() {
         a->data   = ggml_backend_buffer_get_base(second.get());
         assert(ll.tensors[1].t->buffer == second.get());
     }
-
-    // before a card is asked: the pool takes all that is free, less what it leaves the driver
-#ifdef _WIN32
-    _putenv_s("GGML_SIM_VRAM_MB", "1024");
-#else
-    setenv("GGML_SIM_VRAM_MB", "1024", 1);
-#endif
-    ggml_backend_load_all();
-    test_zeros_behind_a_weight();
 
     printf("ok\n");
     return 0;

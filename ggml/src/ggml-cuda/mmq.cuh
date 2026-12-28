@@ -266,8 +266,15 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
 
     constexpr int sz = sizeof(block_q8_1_mmq) / sizeof(int);
 
-    for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
+    // fork: the end of a row that is no multiple of a tile is a loop of its own, a test in the loop of the whole tiles costs 4 % of the time
+    const int kb0_whole = kb0_stop & ~(blocks_per_iter - 1);
+#pragma unroll
+    for (int row_end = 0; row_end < (blocks_per_iter > 1 ? 2 : 1); ++row_end)
+    for (int kb0 = row_end ? kb0_whole : kb0_start; kb0 < (row_end ? kb0_stop : kb0_whole); kb0 += blocks_per_iter) {
         load_tiles(x, x_gate, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
+        if (row_end) {
+            ggml_cuda_mmq_clear_behind_row<type, J, fallback, prec_src1>(tile_x, kb0_stop - kb0);
+        }
         {
             const int * by0 = y + ncols_y * (kb0 * qk / ne_block) * sz;
 #pragma unroll
@@ -283,6 +290,10 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
         vec_dot(tile_x, tile_y, sum, 0);
 
         __syncthreads();
+
+        if (row_end && (kb0_stop - kb0)*qk <= ITER_K/2) {
+            break; // the second half of the tile lies behind the row
+        }
 
         {
             const int * by0 = y + ncols_y * ((kb0 * qk / ne_block) * sz + sz);
