@@ -1214,6 +1214,22 @@ static void test_pass_uploads() {
     report("another size, another place or no room: the estimate decides", ppx_prompt_run_faster(ran, 32679, 0, 3, 16384).empty() && ppx_prompt_run_faster(ran, 11457, 20000, 3, 16384).empty() && ppx_prompt_run_faster(ran, 11457, 0, 3, 8192).empty());
 }
 
+// A graph built before a weight or the KV moved never runs. Glimmer 30B on two 8 GB cards, 2026-12-28: a weight left its block at each of five builds, the fifth graph ran
+// all the same and read the old block: NaN from the first matmul of the second card on
+static void test_graph_next() {
+    const size_t n_weights = 728;
+    for (int k = 0; k <= (int) n_weights; ++k) {   // k builds with a move each, then one without
+        int attempt = 0;
+        while (graph_next_fork(attempt, attempt < k, false, n_weights) == GRAPH_AGAIN) { attempt++; }
+        assert(attempt == k && graph_next_fork(attempt, false, false, n_weights) == GRAPH_RUN);
+    }
+    for (int attempt = 0; attempt < 2000; ++attempt) {
+        assert(graph_next_fork(attempt, true, false, n_weights) != GRAPH_RUN);
+        assert(graph_next_fork(attempt, true, true,  n_weights) != GRAPH_RUN);
+    }
+    assert(graph_next_fork(2000, true, false, n_weights) == GRAPH_REFUSE);   // it ends
+    assert(graph_next_fork(3, false, true, n_weights) == GRAPH_AGAIN && graph_next_fork(4, false, true, n_weights) == GRAPH_RUN);   // a wish alone never refuses
+}
 int main(int argc, char ** argv) {
     if (argc > 1) { g_iters = atol(argv[1]); }
     if (argc > 2) { g_seed  = (unsigned long) atol(argv[2]); }
@@ -1247,6 +1263,7 @@ int main(int argc, char ** argv) {
     test_ssd_rate();
     test_first_wait_copies();
     test_run_miss();
+    test_graph_next();
     test_att_rows();
     test_pass_pick();
     test_pass_pick_models();

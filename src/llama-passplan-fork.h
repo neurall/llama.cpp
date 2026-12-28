@@ -18,6 +18,13 @@
 // A graph's own bytes, as every pass fit takes them: what it borrows from the start of the pool (stage_off) less what lies in front of it (base_off: the dense
 // split's copies when the graph splits). The fits charge those copies once, as mirror_b; a point with them inside counted them twice (2026-12-15, Qwen3.6 squeezed
 // pf60k: the cap fell to 64 tokens, 531 passes, 337 s against 17.8 s).
+// What follows when the room lent to a graph moved something. moved: the KV or a weight has another address than the one the graph was built with, so it must never run. Each
+// round moves one of them at least, so it settles within that many rounds, else the pass is refused. wish: the graph would run, another one would be better
+enum graph_next { GRAPH_RUN, GRAPH_AGAIN, GRAPH_REFUSE };
+static inline graph_next graph_next_fork(int attempt, bool moved, bool wish, size_t n_weights) {
+    if (moved) { return (size_t) attempt < 4 + n_weights ? GRAPH_AGAIN : GRAPH_REFUSE; }
+    return wish && attempt < 4 ? GRAPH_AGAIN : GRAPH_RUN;
+}
 static inline size_t ppx_own_bytes(size_t stage_off, size_t base_off) { return stage_off - (base_off < stage_off ? base_off : stage_off); }
 
 static inline bool ppx_lend_line(const std::vector<std::pair<int32_t, size_t>> & pts, double & a, double & b) {

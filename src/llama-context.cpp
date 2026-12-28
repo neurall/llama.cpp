@@ -7325,8 +7325,8 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                     return nullptr;
                 }
                 if (!lend()) { break; }
-                if (attempt == 4) {
-                    LLAMA_LOG_ERROR("%s: matrix split: the KV moved behind each of %d graphs of %u tokens\n", __func__, attempt + 1, ubatch.n_tokens);
+                if (graph_next_fork(attempt, true, false, llama_internal_get_tensor_map(&model).size()) == GRAPH_REFUSE) {
+                    LLAMA_LOG_ERROR("%s: matrix split: the KV or a weight moved behind each of %d graphs of %u tokens\n", __func__, attempt + 1, ubatch.n_tokens);
                     ret = GGML_STATUS_FAILED;
                     return nullptr;
                 }
@@ -7501,11 +7501,18 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                     }
                     LLAMA_LOG_WARN("%s: attempt %d allocated, alias_fork %s; nodes reading out_ids %d (with a buffer %d)\n", __func__, attempt, moved ? "moved the zone: build again" : "no move", n_use, n_buf);
                 }
-                moved = (!moe_alias_bufs.empty() && llama_moe_cache_pp_short_fork()) || moved;   // the lend left a layer of the prompt chain too few blocks: the prompt path instead
-                if (moved && attempt < 4) {
+                const bool short_of = !moe_alias_bufs.empty() && llama_moe_cache_pp_short_fork();   // the lend left a layer of the prompt chain too few blocks: the prompt path instead
+                const graph_next next = graph_next_fork(attempt, moved, short_of, llama_internal_get_tensor_map(&model).size());
+                if (next == GRAPH_AGAIN) {
                     res->reset();
                     continue;
                 }
+                if (next == GRAPH_REFUSE) {
+                    LLAMA_LOG_ERROR("%s: the KV or a weight moved behind each of %d graphs of %u tokens\n", __func__, attempt + 1, ubatch.n_tokens);
+                    ret = GGML_STATUS_FAILED;
+                    return nullptr;
+                }
+                if (attempt > 4) { LLAMA_LOG_WARN("%s: the graph of %u tokens was built %d times until no weight left its place\n", __func__, ubatch.n_tokens, attempt + 1); }
                 break;
             }
             // fork: a draft graph bigger than its area (a prompt catch-up of a long batch): the area grows to exactly its size, placed again. Measured on a graph
