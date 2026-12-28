@@ -3122,6 +3122,17 @@ static void pool_memset(ggml_tensor * t, uint8_t v, size_t off, size_t n) {
     pool_fence_wait(nullptr, (const char *) t->data + off, n);
     ggml_backend_tensor_memset(t, v, off, n);
 }
+// zeros behind a weight that was written into the pool: a matmul reads a row in tiles of 512 values, the last row past the tensor's end, and what the block held before can be no number there
+// (Stable Diffusion 2.1, rows of 320, 2026-12-28: every picture whose layers had been placed a second time). The scheduler's copies have the same: ggml_backend_tensor_zero_tail_fork
+static void pool_tail_zero(const ggml_tensor * w) {
+    const size_t nb = ggml_nbytes(w), full = ggml_backend_buffer_get_alloc_size(w->buffer, w);
+    if (full <= nb) { return; }
+    ggml_tensor t = {};
+    t.type  = GGML_TYPE_I8; t.buffer = w->buffer; t.data = (char *) w->data + nb;
+    t.ne[0] = (int64_t) (full - nb); t.ne[1] = t.ne[2] = t.ne[3] = 1;
+    t.nb[0] = 1; t.nb[1] = t.nb[2] = t.nb[3] = full - nb;
+    pool_memset(&t, 0, 0, full - nb);
+}
 static void evict_drain() {
     std::lock_guard<std::mutex> lk(g_ev_mtx);
     for (const auto & f : g_fences) { fence_retire_locked(f); }
@@ -14936,6 +14947,7 @@ static bool tier_up(moe_cache * mc, size_t li, size_t floor = 0) {
     }
     ls.w->data   = (char *) ls.w_c.data + slot_off(&ls.w_c, ls, b);
     ls.w->buffer = ls.w_c.buffer;
+    pool_tail_zero(ls.w);
     g_res_epoch.fetch_add(1); g_tensor_moves.fetch_add(1);
     return true;
 }
@@ -15109,6 +15121,7 @@ static bool dense_layers_set(moe_cache * mc, moe_cache::alias_pool & ap, dense_c
             for (auto & p : dc.l[j].parts) {
                 p.t->data = base + end + p.off; p.t->buffer = ap.buf;
                 ggml_backend_tensor_set(p.t, p.ram, 0, ggml_nbytes(p.t));
+                pool_tail_zero(p.t);
             }
         }
         dc.in = k;
