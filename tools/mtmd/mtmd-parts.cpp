@@ -145,6 +145,8 @@ static std::string wan_vae_name(std::string name) {
 // what a file is
 //
 
+static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
+
 enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
@@ -172,7 +174,7 @@ static part_kind kind_of(const std::string & path) {
     }
     for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
         const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight") {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight" || name == SD_FIRST) {
             return PART_NETWORK;
         }
     }
@@ -228,7 +230,7 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
         for (int64_t d : shape) {
             n *= d;
         }
-        std::vector<uint8_t> raw(n * ggml_type_size(type));
+        std::vector<uint8_t> raw(ggml_row_size(type, n));
         std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
         if (!f.seekg(from) || !f.read((char *) raw.data(), raw.size())) {
             throw std::runtime_error("failed to read " + path);
@@ -245,6 +247,7 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
             case GGML_TYPE_F32:  std::memcpy(data.data(), raw.data(), n * sizeof(float)); break;
             case GGML_TYPE_F16:  ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), data.data(), n); break;
             case GGML_TYPE_BF16: ggml_bf16_to_fp32_row((const ggml_bf16_t *) raw.data(), data.data(), n); break;
+            case GGML_TYPE_Q8_0: ggml_get_type_traits(type)->to_float(raw.data(), data.data(), n); break;
             default: throw std::runtime_error(path + ": a tensor of type " + ggml_type_name(type) + " cannot be converted");
         }
     }
@@ -385,10 +388,117 @@ static std::vector<network> open_networks(std::vector<std::string> paths) {
     return res;
 }
 
+// Stable Diffusion comes as one file with its network, its VAE and its text encoders. It has no settings, its weights show which model it is
+static mtmd_parts open_stable_diffusion(const std::string & path) {
+    const network net(path);
+    mtmd_parts res;
+    res.size  = file_size(path);
+    res.files = { { path, 0, res.size } };
+    res.size  = GGML_PAD(res.size, GRID);
+    const int64_t n_embd_text = net.size_of("input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight", 0); // 768, 1024 or, for XL, 2048
+    std::string name_of = path.substr(path.find_last_of("/\\") + 1);
+    std::transform(name_of.begin(), name_of.end(), name_of.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+    auto named = [&](const char * word) { return name_of.find(word) != std::string::npos; };
+    const bool turbo = named("turbo");
+    if (net.size_of(SD_FIRST, 2) != 4 || (n_embd_text != 768 && n_embd_text != 1024 && n_embd_text != 2048)) {
+        throw std::runtime_error(path + ": of the Stable Diffusion models 1.5, 2.1 and XL are supported, without a picture as input");
+    }
+
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", n_embd_text == 768 ? "Stable Diffusion 1.5" : n_embd_text == 1024 ? "Stable Diffusion 2.1" : "Stable Diffusion XL");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", "stable_diffusion");
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-5f);
+    gguf_set_val_u32 (g, "clip.gen.image.embedding_length",     (uint32_t) net.size_of(SD_FIRST, 3));
+    gguf_set_val_u32 (g, "clip.gen.image.feed_forward_length",  (uint32_t) (4 * net.size_of(SD_FIRST, 3)));
+    gguf_set_val_u32 (g, "clip.gen.image.block_count",          (uint32_t) net.blocks("input_blocks."));
+    gguf_set_val_u32 (g, "clip.gen.image.attention.head_count", 8);
+    gguf_set_val_u32 (g, "clip.gen.image.projection_dim",       (uint32_t) n_embd_text);
+    gguf_set_val_f32 (g, "clip.gen.image.sampling.cfg_scale",   turbo ? 1.0f : 7.0f);
+    gguf_set_val_u32 (g, "clip.gen.image.sampling.steps",       turbo ? 4 : 20);
+    // only the name tells: the 2.1 for 768 pixels gives a velocity, "base" is the one for 512 pixels, and both have the same tensors
+    const bool velocity = n_embd_text == 1024 && !named("base") && !turbo;
+    gguf_set_val_u32 (g, "clip.gen.image.sampling.size",         n_embd_text == 2048 && !turbo ? 1024 : velocity ? 768 : 512);
+    gguf_set_val_bool(g, "clip.gen.image.sampling.v_prediction", velocity);
+
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * (net.tensors.size() + 2), nullptr, true }));
+    auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
+        if (name.size() >= GGML_MAX_NAME) {
+            throw std::runtime_error("the name of a tensor is too long: " + name);
+        }
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = offset;
+        return ggml_nbytes(t);
+    };
+    auto convert = [&](const std::string & name, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        const size_t n = add(name, m.to, ne, res.size);
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + n, 64);
+    };
+    auto replaced = [](std::string s, const std::string & from, const std::string & to) {
+        const size_t at = s.find(from);
+        return at == std::string::npos ? s : s.replace(at, from.size(), to);
+    };
+    const std::vector<std::pair<std::string, std::string>> groups = {
+        { "first_stage_model.post_quant_conv.", "v.gen.vae.decoder.post_quant_conv." }, { "first_stage_model.quant_conv.", "v.gen.vae.encoder.quant_conv." }, { "first_stage_model.", "v.gen.vae." },
+        { "cond_stage_model.1.", "v.gen.text.1." }, { "cond_stage_model.", "v.gen.text.0." }, { "", "v.gen.dit." },
+    };
+    for (const auto & [key, t] : net.tensors) {
+        if (key == "alphas_cumprod" || key.find("position_ids") != std::string::npos) {
+            continue; // both are the same in all models
+        }
+        std::string name;
+        for (const auto & [from, to] : groups) {
+            if (key.rfind(from, 0) == 0) {
+                name = to + key.substr(from.size());
+                break;
+            }
+        }
+        name = replaced(replaced(name, "transformer.text_model.", ""), ".transformer_blocks.", ".t.");
+        std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
+        if (name.find(".proj_in.weight") != std::string::npos || (name.find(".proj_out.weight") != std::string::npos && name.rfind("v.gen.dit.", 0) == 0)) {
+            ne = { t->ne[ggml_n_dims(t) - 2], t->ne[ggml_n_dims(t) - 1] }; // a convolution of single cells is a matrix, the first models have it as such
+        }
+        const size_t from = gguf_get_data_offset(net.gguf.get()) + gguf_get_tensor_offset(net.gguf.get(), gguf_find_tensor(net.gguf.get(), t->name));
+        mtmd_parts::made m;
+        m.path  = path;
+        m.from  = from;
+        m.type  = t->type;
+        m.shape = { ggml_nelements(t) };
+        const bool vector = ne.size() == 1;
+        if (vector ? t->type != GGML_TYPE_F32 : t->type == GGML_TYPE_BF16 || (ne.size() == 4 && t->type != GGML_TYPE_F16)) {
+            m.to = vector ? GGML_TYPE_F32 : GGML_TYPE_F16;
+            convert(name, ne, std::move(m));
+        } else {
+            add(name, t->type, ne, from);
+        }
+    }
+    if (res.offsets.count("v.gen.vae.decoder.conv_in.weight") == 0 || res.offsets.count("v.gen.text.0.embeddings.token_embedding.weight") == 0) {
+        throw std::runtime_error(path + " is the network alone: a file of Stable Diffusion with its text encoder and VAE is needed");
+    }
+    for (const auto & [name, value] : { std::pair<const char *, float>("latent_mean", 0.0f), { "latent_std", 1.0f / (n_embd_text == 2048 ? 0.13025f : 0.18215f) } }) {
+        mtmd_parts::made m;
+        m.values = std::vector<float>(4, value);
+        convert(std::string("v.gen.vae.") + name, { 4 }, std::move(m));
+    }
+    return res;
+}
+
 mtmd_parts mtmd_parts_open(const std::string & list) {
     mtmd_parts res;
     std::vector<std::string> networks, vaes, packed;
     const auto paths = split_list(list);
+    if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {
+        const network net(paths[0]);
+        if (net.tensors.count(SD_FIRST) > 0) {
+            return open_stable_diffusion(paths[0]);
+        }
+    }
     for (const auto & path : paths) {
         const part_kind kind = paths.size() == 1 ? PART_PACKED : kind_of(path);
         (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : packed).push_back(path);

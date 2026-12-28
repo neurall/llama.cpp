@@ -20,7 +20,7 @@
 
 // !!! Internal header, to be used by mtmd only !!!
 
-// Picture generation with Qwen-Image-2.1, FLUX.2 klein and Krea 2, video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
+// Picture generation with Qwen-Image-2.1, FLUX.2 klein, Krea 2 and Stable Diffusion, video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
 
 // the shift of the noise levels for a picture of n_tokens latent tokens, it grows with the picture
 float mtmd_gen_image_shift(int n_tokens);
@@ -49,6 +49,7 @@ struct mtmd_gen_image_layout {
     std::vector<mtmd_gen_image_segment> segments;
     std::vector<int32_t> pos[3]; // rope positions of each token: time, row, column
     int n_prefix = 0;            // tokens before the picture to make
+    int cols     = 0;            // of the picture to make, for a network of convolutions
 
     int n_tokens() const { return (int) pos[0].size(); }
 };
@@ -102,9 +103,20 @@ std::vector<int> mtmd_gen_image_frame_groups(int n_frames);
 // rope positions of the tokens of a clip: time, row, column
 void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vector<int32_t> pos[3]);
 
-// noise levels of a flow-matching model by the name of the schedule, n_steps values and a 0 at the end; shift > 1 spends more steps on the high levels
+// noise levels of a flow-matching model by the name of the schedule, n_steps values and a 0 at the end; shift > 1 spends more steps on the high levels, 0 = the levels of Stable Diffusion
 // throws with the known names when the name is unknown
 std::vector<float> mtmd_gen_image_schedule(const std::string & name, int n_steps, float shift);
+
+// Stable Diffusion adds noise to a picture without making the picture weaker: x = picture + sigma * noise. Our noise level s mixes them: x = (1 - s) * picture + s * noise.
+// Both are the same up to a factor, with sigma = s / (1 - s), and a step of a sampler from one level to the next leads to the same place
+struct mtmd_gen_image_sd_level {
+    float sigma;
+    float scale; // x times it is what the network reads
+    float time;  // of the 1000 levels of the training, the network reads it
+};
+mtmd_gen_image_sd_level mtmd_gen_image_sd_level_of(float s);
+// what the network gives for its input x, the noise or its own velocity, to our velocity noise - picture
+void mtmd_gen_image_sd_velocity(const mtmd_gen_image_sd_level & level, bool v_prediction, const std::vector<float> & x, std::vector<float> & out);
 
 // a list of noise levels from the user: falls from at most 1, a missing 0 at the end is added; throws when it does not
 std::vector<float> mtmd_gen_image_own_sigmas(std::vector<float> sigmas);
@@ -188,6 +200,7 @@ protected:
     ggml_tensor * weight(const std::string & name) const;
     ggml_tensor * product(ggml_tensor * w, ggml_tensor * x) const; // w * x of a layer. Sums in half precision will do: where a pass has many tokens some GPUs are fastest in it
     bool          has(const std::string & name) const;
+    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
     ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
     ggml_cgraph * finish(ggml_tensor * out) const;
     // x: the rows of a lane behind the first layer, and before the last one, in pieces that follow each other
@@ -210,9 +223,6 @@ struct mtmd_graph_vae : mtmd_gen_image_graph {
     virtual bool by_cells()    const = 0; // lanes can divide the cells
     virtual ggml_cgraph * build_encode(int width, int height, int n_frames, bool first) = 0;
     virtual ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) = 0;
-
-protected:
-    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
 };
 
 // the picture and video VAE of the Wan 2.2 family
@@ -245,7 +255,7 @@ private:
     ggml_tensor * dup_up(ggml_tensor * x, int64_t n_out, int factor_t, bool first) const;
 };
 
-// the picture VAE of FLUX.2: a latent cell is a token, 2 x 2 cells of 32 channels behind each other in each channel.
+// the picture VAE of FLUX.2: a latent cell is a token, 2 x 2 cells of 32 channels behind each other in each channel. That of Stable Diffusion is the same with single cells of 4 channels.
 // shortcut: one GPU, its norms read all cells of the picture; share their sums between the GPUs when large pictures come
 struct mtmd_graph_flux_vae : mtmd_graph_vae {
     using mtmd_graph_vae::mtmd_graph_vae;
@@ -259,6 +269,7 @@ struct mtmd_graph_flux_vae : mtmd_graph_vae {
     ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) override;
 
 private:
+    int side() const; // cells of a token in each direction
     int n_levels(const std::string & name) const;
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * resnet(ggml_tensor * x, const std::string & name) const;
@@ -335,6 +346,42 @@ struct mtmd_graph_krea : mtmd_graph_rows {
     ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
 };
 
+// the tokens of a prompt for CLIP, without begin and end
+std::vector<int32_t> mtmd_gen_image_clip_tokens(const std::string & text);
+// in runs of n_places with a begin and an end each, at least one. pad_with_end: what fills the last one up, else zeros
+std::vector<int32_t> mtmd_gen_image_clip_chunks(const std::vector<int32_t> & tokens, bool pad_with_end);
+
+struct mtmd_graph_clip : mtmd_gen_image_graph {
+    using mtmd_gen_image_graph::mtmd_gen_image_graph;
+    static constexpr int n_places = 77; // tokens it reads at once
+
+    // "inp_tokens_0", for XL "inp_tokens_1", "inp_end" (the row of the end of the first run) and "inp_sizes" (height and width before it was cut, of the cut, of the picture), "inp_mask" and
+    // "inp_place" to "out", the rows that the network reads. For XL the last two rows hold one vector: the meaning of the prompt and the sizes
+    ggml_cgraph * build(int n_chunks);
+
+private:
+    ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * linear(ggml_tensor * x, const std::string & name) const;
+};
+
+struct mtmd_graph_sd : mtmd_gen_image_graph {
+    const mtmd_model & model;
+
+    mtmd_graph_sd(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
+    // passes at one noise level, each of n_text rows of the prompt and width x height cells: "inp_text", "inp_latent" [channels, cells] and "inp_time" to "out", what the network
+    // was trained to give. Inputs and output of the passes follow each other
+    ggml_cgraph * build_velocity(int n_text, int width, int height, int n_passes = 1);
+    ggml_tensor * attention(ggml_tensor * x, ggml_tensor * from, const std::string & name, int n_head) const;
+
+private:
+    ggml_tensor * norm(ggml_tensor * x, const std::string & name, float eps) const;
+    ggml_tensor * layer_norm(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * linear(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * resnet(ggml_tensor * x, ggml_tensor * time, const std::string & name) const;
+    ggml_tensor * transformer(ggml_tensor * x, ggml_tensor * text, const std::string & name) const;
+};
+
 struct mtmd_graph_wan : mtmd_gen_image_graph {
     static constexpr int n_text = 512; // rows of text the model reads, zero behind the prompt
 
@@ -380,16 +427,19 @@ struct mtmd_gen_image_runner {
     bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN; }
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
-    bool text_changes() const { return is_flux() || is_krea(); } // its rows see the noise level, nothing of them is alike in two steps
+    bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
+    bool text_changes() const { return is_flux() || is_krea() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build
     mtmd_gen_image_layout layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const;
-    int start_text() const { return is_flux() ? mtmd_graph_flux::n_text_least : 64; } // rows, for a start that knows no prompt: times and places depend little on them
+    int start_text() const { return is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : 64; } // rows, for a start that knows no prompt: times and places depend little on them
     // both sides of a picture are a multiple of it
-    int  size_multiple() const { return is_video() || text_changes() ? n_downscale * n_patch : 32; }
+    int  size_multiple() const { return is_sd() ? 64 : is_video() || text_changes() ? n_downscale * n_patch : 32; }
 
     // rgba: n_frames pictures of width * height * 4 bytes, both sides a multiple of n_downscale; latent: [n_channels, cells of all latent frames]
     // n_grey: of the frames, the last ones, which are not in rgba
     bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey = 0);
+    // Stable Diffusion has its text encoder in its file. rows: what the network reads for this prompt and size
+    bool encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows);
     bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
     int  n_steps = 1; // of the picture to make: the planner compares what all of them take. Set before begin_steps
@@ -421,7 +471,7 @@ struct mtmd_gen_image_runner {
         std::vector<std::vector<float>> & out);
 
 private:
-    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER, TEXT }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {

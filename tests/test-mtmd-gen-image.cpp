@@ -1277,6 +1277,250 @@ static void test_flux_vae(testing & t) {
     }
 }
 
+// Stable Diffusion: a U with two sizes, transformers in both, and the vector of XL
+struct small_sd : small_network {
+    static constexpr int n_text = 7, n_embd_text = 64, n_vector = 100, w = 6, h = 4; // the vector takes two rows
+
+    void conv(const std::string & name, int k, int n_in, int n_out) {
+        ggml_tensor * x = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F16, k, k, n_in, n_out);
+        for (int64_t i = 0; i < ggml_nelements(x); i++) {
+            ((ggml_fp16_t *) x->data)[i] = ggml_fp32_to_fp16(0.05f * std::sin(0.7f * i + 1.3f * weights.size()));
+        }
+        weights["v.gen.dit." + name + ".weight"] = x;
+        add(name + ".bias", n_out);
+    }
+    void linear(const std::string & name, int n_in, int n_out, bool bias = true) {
+        add(name + ".weight", n_in, n_out);
+        if (bias) {
+            add(name + ".bias", n_out);
+        }
+    }
+    void norm(const std::string & name, int n) { add(name + ".weight", n); add(name + ".bias", n); }
+    void resnet(const std::string & name, int n_in, int n_out) {
+        norm(name + ".in_layers.0", n_in);
+        conv(name + ".in_layers.2", 3, n_in, n_out);
+        linear(name + ".emb_layers.1", 256, n_out);
+        norm(name + ".out_layers.0", n_out);
+        conv(name + ".out_layers.3", 3, n_out, n_out);
+        if (n_in != n_out) {
+            conv(name + ".skip_connection", 1, n_in, n_out);
+        }
+    }
+    void transformer(const std::string & name, int n, int depth) {
+        norm(name + ".norm", n);
+        linear(name + ".proj_in", n, n);
+        linear(name + ".proj_out", n, n);
+        for (int i = 0; i < depth; i++) {
+            const std::string b = name + ".t." + std::to_string(i);
+            for (int k = 1; k <= 3; k++) {
+                norm(b + ".norm" + std::to_string(k), n);
+            }
+            for (int k = 1; k <= 2; k++) {
+                const std::string a = b + ".attn" + std::to_string(k);
+                linear(a + ".to_q", n, n, false);
+                linear(a + ".to_k", k == 1 ? n : n_embd_text, n, false);
+                linear(a + ".to_v", k == 1 ? n : n_embd_text, n, false);
+                linear(a + ".to_out.0", n, n);
+            }
+            linear(b + ".ff.net.0.proj", n, 8 * n);
+            linear(b + ".ff.net.2", 4 * n, n);
+        }
+    }
+    small_sd() : small_network(64, 1, 4, false) {
+        model.hparams.projection_dim = n_embd_text;
+        linear("time_embed.0", 64, 256);
+        linear("time_embed.2", 256, 256);
+        linear("label_emb.0.0", n_vector, 256);
+        linear("label_emb.0.2", 256, 256);
+        conv("input_blocks.0.0", 3, 4, 64);
+        resnet("input_blocks.1.0", 64, 64);
+        transformer("input_blocks.1.1", 64, 1);
+        conv("input_blocks.2.0.op", 3, 64, 64);
+        resnet("input_blocks.3.0", 64, 128);
+        transformer("input_blocks.3.1", 128, 2);
+        resnet("middle_block.0", 128, 128);
+        transformer("middle_block.1", 128, 1);
+        resnet("middle_block.2", 128, 128);
+        const int from[4] = { 128 + 128, 128 + 64, 128 + 64, 64 + 64 };
+        for (int i = 0; i < 4; i++) {
+            const std::string name = "output_blocks." + std::to_string(i);
+            resnet(name + ".0", from[i], i < 2 ? 128 : 64);
+            transformer(name + ".1", i < 2 ? 128 : 64, 1);
+        }
+        conv("output_blocks.1.2.conv", 3, 128, 128);
+        norm("out.0", 64);
+        conv("out.2", 3, 64, 4);
+    }
+    std::vector<float> run(int from, int to) {
+        mtmd_graph_sd g(model, weights);
+        return compute(g, [&] { return g.build_velocity(n_text, w, h, to - from); }, from, to, {});
+    }
+};
+
+static void test_sd_network(testing & t) {
+    small_sd net;
+    const auto first = net.run(0, 1), second = net.run(1, 2);
+    t.assert_equal("values", (size_t) 4 * small_sd::w * small_sd::h, first.size());
+    t.assert_true("the passes differ", first != second);
+    auto both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    net.same(t, "two passes in one graph", both, net.run(0, 2));
+    // each part has its say: the prompt, the vector, the connections across the U
+    for (const char * name : { "input_blocks.1.1.t.0.attn2.to_v.weight", "label_emb.0.0.weight", "output_blocks.3.0.skip_connection.weight", "output_blocks.1.2.conv.weight" }) {
+        ggml_tensor * w = net.weights.at(std::string("v.gen.dit.") + name);
+        const std::vector<char> was((char *) w->data, (char *) w->data + ggml_nbytes(w));
+        ggml_set_zero(w);
+        t.assert_true(std::string("read: ") + name, net.run(0, 1) != first);
+        std::memcpy(w->data, was.data(), was.size());
+    }
+}
+
+static void test_sd_attention(testing & t) { // heads of 160 take another way than all others: both against the formula
+    for (const int d : { 64, 160 }) {
+        const int n_head = 8, n = d * n_head, n_q = 5, n_passes = 2;
+        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        ggml_context_ptr ctx(ggml_init({ (size_t) 1 << 27, nullptr, false }));
+        mtmd_gen_image_weights w;
+        for (const char * p : { "to_q", "to_k", "to_v", "to_out.0" }) { // each value at another strength
+            ggml_tensor * m = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, n, n);
+            ggml_set_zero(m);
+            for (int i = 0; i < n; i++) {
+                ((float *) m->data)[(size_t) i * n + i] = 1.0f + 0.1f * (i % 7) * (p[3] == 'q') + 0.2f * (i % 3) * (p[3] == 'k');
+            }
+            w[std::string("v.gen.dit.a.") + p + ".weight"] = m;
+        }
+        mtmd_model model;
+        mtmd_graph_sd g(model, w);
+        ggml_tensor * x = ggml_new_tensor_3d(g.ctx0, GGML_TYPE_F32, n, n_q, n_passes);
+        ggml_set_input(x);
+        ggml_tensor * out = g.attention(x, x, "dit.a", n_head);
+        ggml_set_output(out);
+        ggml_cgraph * gf = ggml_new_graph(g.ctx0);
+        ggml_build_forward_expand(gf, out);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        std::vector<float> in(ggml_nelements(x)), got(ggml_nelements(out));
+        for (size_t i = 0; i < in.size(); i++) {
+            in[i] = std::sin(0.7f * i);
+        }
+        ggml_backend_tensor_set(x, in.data(), 0, ggml_nbytes(x));
+        ggml_backend_graph_compute(backend.get(), gf);
+        ggml_backend_tensor_get(out, got.data(), 0, ggml_nbytes(out));
+        double off = 0.0;
+        for (int p = 0; p < n_passes; p++) for (int h = 0; h < n_head; h++) for (int q = 0; q < n_q; q++) {
+            auto at = [&](int row, int i) { return (double) in[(size_t) (p * n_q + row) * n + h * d + i]; };
+            std::vector<double> e(n_q);
+            double sum = 0.0;
+            for (int k = 0; k < n_q; k++) {
+                for (int i = 0; i < d; i++) { const int c = h * d + i; e[k] += at(q, i) * (1.0 + 0.1 * (c % 7)) * at(k, i) * (1.0 + 0.2 * (c % 3)); }
+                sum += e[k] = std::exp(e[k] / std::sqrt((double) d));
+            }
+            for (int i = 0; i < d; i++) {
+                double want = 0.0;
+                for (int k = 0; k < n_q; k++) { want += e[k] / sum * at(k, i); }
+                off = std::max(off, std::fabs(want - got[(size_t) (p * n_q + q) * n + h * d + i]));
+            }
+        }
+        t.assert_true("heads of " + std::to_string(d) + ": off by " + std::to_string(off), out->ne[0] == n && out->ne[1] == n_q && out->ne[2] == n_passes && off < 2e-3);
+    }
+}
+
+static void test_sd_levels(testing & t) {
+    auto near = [&](const std::string & what, double want, double got) { t.assert_true(what + ": " + std::to_string(got) + ", not " + std::to_string(want), std::fabs(got - want) < 1e-3 * std::max(1.0, std::fabs(want))); };
+    const auto s = mtmd_gen_image_schedule("discrete", 20, 0.0f), k = mtmd_gen_image_schedule("karras", 20, 0.0f);
+    for (const auto * v : { &s, &k }) { // the known ends of its noise
+        near("highest noise", 14.6146, (*v)[0] / (1.0 - (*v)[0]));
+        near("lowest noise", 0.0292, (*v)[19] / (1.0 - (*v)[19]));
+    }
+    near("its time", 999.0, mtmd_gen_image_sd_level_of(s[0]).time);
+    near("time of the second step", 999.0 - 999.0 / 19, mtmd_gen_image_sd_level_of(s[1]).time);
+    near("no more than the most", 999.0, mtmd_gen_image_sd_level_of(1.0f).time);
+    // a network that knows the picture and the noise: both kinds of answer give the velocity between them
+    const float picture = 0.8f, noise = -1.7f;
+    for (float level : { s[0], s[7], s[19] }) {
+        const auto l = mtmd_gen_image_sd_level_of(level);
+        const std::vector<float> x = { ((1.0f - level) * picture + level * noise) * l.scale };
+        const float a = 1.0f / std::sqrt(1.0f + l.sigma * l.sigma);
+        std::vector<float> as_noise = { noise }, as_v = { a * noise - l.sigma * a * picture };
+        mtmd_gen_image_sd_velocity(l, false, x, as_noise);
+        mtmd_gen_image_sd_velocity(l, true, x, as_v);
+        near("from the noise", noise - picture, as_noise[0]);
+        near("from the velocity", noise - picture, as_v[0]);
+    }
+}
+
+template <typename T> static void alike(testing & t, const std::string & what, const std::vector<T> & want, const std::vector<T> & got) { // a vector has no printer
+    std::string text;
+    for (const auto & v : got) {
+        text += " " + std::to_string(v);
+    }
+    t.assert_true(what + ":" + text, want == got);
+}
+
+static void test_clip_tokens(testing & t) {
+    using ids = std::vector<int32_t>;
+    alike(t, "a prompt", ids({ 320, 1125, 539, 320, 2368 }), mtmd_gen_image_clip_tokens("a photo of a cat"));
+    alike(t, "capitals and white space", ids({ 320, 1125, 539, 320, 2368 }), mtmd_gen_image_clip_tokens("  A photo\n of  a CAT "));
+    alike(t, "a longer one", ids({ 320, 8853, 539, 550, 18376, 6765, 320, 4558 }), mtmd_gen_image_clip_tokens("a photograph of an astronaut riding a horse"));
+    alike(t, "signs stand alone", mtmd_gen_image_clip_tokens("cat , 1 2"), mtmd_gen_image_clip_tokens("cat,12"));
+    alike(t, "nothing", ids(), mtmd_gen_image_clip_tokens(" "));
+    const auto none = mtmd_gen_image_clip_chunks({}, true), two = mtmd_gen_image_clip_chunks(ids(76, 5), false);
+    t.assert_equal("one run without a prompt", (size_t) 77, none.size());
+    t.assert_true("begin, end and padding", none[0] == 49406 && none[1] == 49407 && none[76] == 49407);
+    t.assert_equal("two runs", (size_t) 154, two.size());
+    t.assert_true("each with its ends", two[76] == 49407 && two[77] == 49406 && two[78] == 5 && two[79] == 49407 && two[80] == 0);
+}
+
+// a file with everything, its vectors in half precision
+static void test_one_file_sd(testing & t) {
+    const std::vector<small_tensor> tensors = {
+        { "model.diffusion_model.input_blocks.0.0.weight", { 3, 3, 4, 32 } }, { "model.diffusion_model.input_blocks.0.0.bias", { 32 } },
+        { "model.diffusion_model.input_blocks.1.1.proj_in.weight", { 1, 1, 32, 32 } },
+        { "model.diffusion_model.input_blocks.4.1.transformer_blocks.0.attn2.to_k.weight", { 1024, 2 } },
+        { "first_stage_model.decoder.conv_in.weight", { 3, 3, 4, 8 } }, { "first_stage_model.post_quant_conv.weight", { 1, 1, 4, 4 } },
+        { "cond_stage_model.transformer.text_model.embeddings.token_embedding.weight", { 1024, 3 } },
+        { "cond_stage_model.transformer.text_model.encoder.layers.10.self_attn.out_proj.weight", { 8, 8 } },
+        { "alphas_cumprod", { 10 } },
+    };
+    for (const bool base : { false, true }) {
+        const std::string path = base ? "test-mtmd-parts-sd-2-1-base.gguf" : "test-mtmd-parts-sd-2-1.gguf";
+        // written by its own hand: the library refuses such long names
+        std::string head = "GGUF", data;
+        auto put = [&](auto v) { head.append((const char *) &v, sizeof(v)); };
+        put((uint32_t) 3); put((int64_t) tensors.size()); put((int64_t) 0);
+        for (const auto & x : tensors) {
+            put((uint64_t) std::strlen(x.name));
+            head += x.name;
+            put((uint32_t) x.ne.size());
+            size_t n = 1;
+            for (int64_t d : x.ne) { put((uint64_t) d); n *= d; }
+            put((uint32_t) GGML_TYPE_F32);
+            put((uint64_t) data.size());
+            for (size_t i = 0; i < n; i++) { const float v = (float) (i % 100); data.append((const char *) &v, 4); }
+            data.resize(GGML_PAD(data.size(), GGUF_DEFAULT_ALIGNMENT));
+        }
+        head.resize(GGML_PAD(head.size(), GGUF_DEFAULT_ALIGNMENT));
+        FILE * f = ggml_fopen(path.c_str(), "wb");
+        t.assert_true("file written", f && fwrite(head.data(), head.size(), 1, f) == 1 && fwrite(data.data(), data.size(), 1, f) == 1);
+        fclose(f);
+        const auto given = mtmd_models_sort(path);
+        t.assert_true("no text model is asked for", given.text.empty() && given.media == path);
+        const auto parts = mtmd_parts_open(path);
+        gguf_context * g = parts.gguf.get();
+        t.assert_equal("kind", std::string("stable_diffusion"), std::string(gguf_get_val_str(g, gguf_find_key(g, "clip.gen.image.projector_type"))));
+        t.assert_equal("2.1 gives a velocity, its base the noise", !base, gguf_get_val_bool(g, gguf_find_key(g, "clip.gen.image.sampling.v_prediction")));
+        t.assert_equal("pixels", base ? 512u : 768u, gguf_get_val_u32(g, gguf_find_key(g, "clip.gen.image.sampling.size")));
+        auto shape = [&](const char * name) { const ggml_tensor * x = ggml_get_tensor(parts.meta.get(), name); return x ? std::vector<int64_t>(x->ne, x->ne + ggml_n_dims(x)) : std::vector<int64_t>(); };
+        alike(t, "a convolution of single cells is a matrix", std::vector<int64_t>({ 32, 32 }), shape("v.gen.dit.input_blocks.1.1.proj_in.weight"));
+        alike(t, "the text encoder", std::vector<int64_t>({ 8, 8 }), shape("v.gen.text.0.encoder.layers.10.self_attn.out_proj.weight"));
+        alike(t, "a transformer", std::vector<int64_t>({ 1024, 2 }), shape("v.gen.dit.input_blocks.4.1.t.0.attn2.to_k.weight"));
+        const auto conv = values_of(parts, "v.gen.vae.decoder.conv_in.weight"), scale = values_of(parts, "v.gen.vae.latent_std");
+        t.assert_true("a kernel is converted", conv.size() == 288 && conv[101] == 1.0f && conv[287] == 87.0f);
+        t.assert_true("scale of the latent", scale.size() == 4 && std::fabs(scale[0] - 1.0f / 0.18215f) < 1e-5f);
+        std::remove(path.c_str());
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -1308,6 +1552,11 @@ int main(int argc, char ** argv) {
     t.test("the FLUX.2 VAE", test_flux_vae);
     t.test("separate files of Krea 2", test_separate_files_krea);
     t.test("the Krea 2 network in pieces", test_krea_network_in_pieces);
+    t.test("the network of Stable Diffusion", test_sd_network);
+    t.test("the attention of Stable Diffusion", test_sd_attention);
+    t.test("the noise of Stable Diffusion", test_sd_levels);
+    t.test("the tokens of CLIP", test_clip_tokens);
+    t.test("one file of Stable Diffusion", test_one_file_sd);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

@@ -113,6 +113,8 @@
 #define KEY_GEN_IMAGE_FLOW_SHIFT   "clip.gen.image.sampling.flow_shift"
 #define KEY_GEN_IMAGE_SCHEDULE     "clip.gen.image.sampling.schedule"
 #define KEY_GEN_IMAGE_BOUNDARY     "clip.gen.image.sampling.boundary"   // noise level from which on the second network runs
+#define KEY_GEN_IMAGE_SIZE         "clip.gen.image.sampling.size"       // width and height of the pictures it learned
+#define KEY_GEN_IMAGE_V_PREDICTION "clip.gen.image.sampling.v_prediction"
 #define KEY_GEN_IMAGE_SIGMAS       "clip.gen.image.sampling.sigmas"     // fixed noise levels without the last 0
 
 #define KEY_GEN_AUDIO_PROJ_TYPE    "clip.gen.audio.projector_type" // for models with mixed modalities
@@ -662,6 +664,7 @@ enum projector_type {
     PROJECTOR_TYPE_WAN,
     PROJECTOR_TYPE_FLUX2,
     PROJECTOR_TYPE_KREA2,
+    PROJECTOR_TYPE_STABLE_DIFFUSION,
     PROJECTOR_TYPE_UNKNOWN,
 };
 
@@ -775,6 +778,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_WAN,               "wan"},
     { PROJECTOR_TYPE_FLUX2,             "flux2"},
     { PROJECTOR_TYPE_KREA2,             "krea2"},
+    { PROJECTOR_TYPE_STABLE_DIFFUSION,  "stable_diffusion"},
 };
 
 static projector_type projector_type_from_string(const std::string & str) {

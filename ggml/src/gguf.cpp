@@ -651,6 +651,11 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
             if (name.length() >= GGML_MAX_NAME && name.compare(0, group.size(), group) == 0) {
                 name.erase(0, group.size());
             }
+            // and the text encoders in the same file
+            static const std::string clip = "transformer.text_model.";
+            if (name.length() >= GGML_MAX_NAME && name.compare(0, 17, "cond_stage_model.") == 0 && name.find(clip) != std::string::npos) {
+                name.erase(name.find(clip), clip.size());
+            }
             if (name.length() >= GGML_MAX_NAME) {
                 GGML_LOG_ERROR("%s: tensor name %" PRIi64 " is too long: %zu >= %d\n", __func__, i, name.length(), GGML_MAX_NAME);
                 ok = false;

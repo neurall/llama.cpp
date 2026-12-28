@@ -324,8 +324,9 @@ int mtmd_graph_flux_vae::n_levels(const std::string & name) const {
     return n;
 }
 
-// a token is a square of 2 x 2 cells
-int mtmd_graph_flux_vae::n_downscale() const { return 2 << (n_levels("vae.decoder.up") - 1); }
+int mtmd_graph_flux_vae::side() const { return n_channels() == weight("vae.decoder.post_quant_conv.weight")->ne[2] ? 1 : 2; }
+
+int mtmd_graph_flux_vae::n_downscale() const { return side() << (n_levels("vae.decoder.up") - 1); }
 
 ggml_tensor * mtmd_graph_flux_vae::norm(ggml_tensor * x, const std::string & name) const {
     ggml_tensor * w = weight(name + ".weight"), * b = weight(name + ".bias");
@@ -392,6 +393,12 @@ ggml_cgraph * mtmd_graph_flux_vae::build_encode(int width, int height, int n_fra
     x = conv(ggml_silu(ctx0, norm(x, "vae.encoder.norm_out")), "vae.encoder.conv_out");
     x = conv(x, "vae.encoder.quant_conv", 1, 0);
     // the first half of the channels is the mean of the latent, the second half its variance. The 2 x 2 cells of a token follow each other in each channel
+    if (side() == 1) {
+        const int64_t w = x->ne[0], h = x->ne[1], c = n_channels();
+        x = ggml_view_3d(ctx0, x, w, h, c, x->nb[1], x->nb[2], 0);
+        x = ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 2, 0, 3)), c, w * h);
+        return finish(ggml_div(ctx0, ggml_sub(ctx0, x, weight("vae.latent_mean")), weight("vae.latent_std")));
+    }
     const int64_t w = x->ne[0] / 2, h = x->ne[1] / 2, c = n_channels() / 4;
     x = ggml_view_3d(ctx0, x, 2 * w, 2 * h, c, x->nb[1], x->nb[2], 0);
     x = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_4d(ctx0, x, 2, w, 2, h * c), 0, 2, 1, 3)); // [2, 2, w, h * c]
@@ -402,12 +409,16 @@ ggml_cgraph * mtmd_graph_flux_vae::build_encode(int width, int height, int n_fra
 
 ggml_cgraph * mtmd_graph_flux_vae::build_decode(int width, int height, int n_frames, bool first) {
     GGML_ASSERT(n_frames == 1 && first && lanes.empty());
-    const int w = width / n_downscale(), h = height / n_downscale(), c = n_channels() / 4, n_up = n_levels("vae.decoder.up") - 1;
-    ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", 4 * c, w * h);
+    const int s = side(), w = width / n_downscale(), h = height / n_downscale(), c = n_channels() / (s * s), n_up = n_levels("vae.decoder.up") - 1;
+    ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", n_channels(), w * h);
     x = ggml_add(ctx0, ggml_mul(ctx0, x, weight("vae.latent_std")), weight("vae.latent_mean"));
-    x = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, x, 4, c, w * h), 0, 2, 1, 3));    // [4, w * h, c]
-    x = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_4d(ctx0, x, 2, 2, w, h * c), 0, 2, 1, 3)); // [2, w, 2, h * c]
-    x = conv(ggml_reshape_3d(ctx0, x, 2 * w, 2 * h, c), "vae.decoder.post_quant_conv", 1, 0);
+    if (s == 1) {
+        x = ggml_cont(ctx0, ggml_transpose(ctx0, x));
+    } else {
+        x = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_3d(ctx0, x, 4, c, w * h), 0, 2, 1, 3));    // [4, w * h, c]
+        x = ggml_cont(ctx0, ggml_permute(ctx0, ggml_reshape_4d(ctx0, x, 2, 2, w, h * c), 0, 2, 1, 3)); // [2, w, 2, h * c]
+    }
+    x = conv(ggml_reshape_3d(ctx0, x, s * w, s * h, c), "vae.decoder.post_quant_conv", 1, 0);
     x = middle(conv(x, "vae.decoder.conv_in"), "vae.decoder.mid");
     for (int i = n_up; i >= 0; i--) {
         const std::string name = "vae.decoder.up." + std::to_string(i);

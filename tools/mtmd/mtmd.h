@@ -556,6 +556,13 @@ MTMD_API size_t mtmd_gen_image_bytes(const mtmd_context * ctx);
 MTMD_API bool mtmd_gen_image_settle(mtmd_context * ctx, const struct mtmd_gen_image_params * params);
 // > 0: the rows of the encoded prompt are the inputs of so many layers of the text model behind each other (FLUX.2: 3, Krea 2: 12), else its last hidden state
 MTMD_API int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx);
+
+// Stable Diffusion: the file of the picture model has its own text encoder, no text model is needed
+MTMD_API bool mtmd_gen_image_has_text_encoder(const mtmd_context * ctx);
+// the rows of a prompt for a picture of this size, mtmd_gen_image_n_embd() values each, valid until the next call with the same `negative`: what the picture keeps away from
+// returns their number, 0 when it failed
+MTMD_API size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool negative, int32_t width, int32_t height, const float ** rows);
+
 // width of the rows of the encoded prompt, 0 without a picture generation model
 MTMD_API int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx);
 

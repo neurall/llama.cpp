@@ -234,7 +234,7 @@ int main(int argc, char ** argv) {
         }
         if (!o.models.empty() && args.size() == 3 && args[0] == "gen") {
             const auto given = mtmd_models_sort(o.models);
-            if (given.text.empty() || given.media.empty()) {
+            if (given.media.empty() || (given.text.empty() && given.media.find(',') != std::string::npos)) { // one file may have its own text encoder
                 throw std::runtime_error("-m needs a text encoder and a picture or video model: " + o.models);
             }
             args.insert(args.begin() + 1, { given.media, given.text });
@@ -267,7 +267,7 @@ int main(int argc, char ** argv) {
     struct drop_t { ~drop_t() { mtmd_ahead_drop(); } } drop; // a start that failed before the model took them
     if (is_gen && !o.use_cpu) {
         std::error_code ec;
-        const size_t ram = llama_get_memory_available(), taken = (size_t(4) << 30) + std::filesystem::file_size(std::filesystem::u8path(o.pool.empty() ? args[2] : o.pool), ec);
+        const size_t ram = llama_get_memory_available(), taken = (size_t(4) << 30) + (args[2].empty() ? 0 : std::filesystem::file_size(std::filesystem::u8path(o.pool.empty() ? args[2] : o.pool), ec));
         if (!ec && ram > taken) { // the margin of the system, and the text encoder in RAM
             mtmd_ahead_start(args[1], ram - taken);
         }
@@ -310,7 +310,23 @@ int main(int argc, char ** argv) {
         gp.noise      = o.std_noise ? MTMD_GEN_IMAGE_NOISE_STD : MTMD_GEN_IMAGE_NOISE_PHILOX;
         return gp;
     };
-    if (is_gen) {
+    const bool own_text = is_gen && args[2].empty(); // Stable Diffusion: the text encoder is in its file
+    if (own_text) {
+        common_init();
+        mtmd_helper_log_set(common_log_default_callback, nullptr);
+        if (!load_mmproj(nullptr)) {
+            return 1;
+        }
+        if (!mtmd_gen_image_has_text_encoder(ctx.get())) {
+            std::printf("%s needs a text encoder: -m text.gguf,%s\n", args[1].c_str(), args[1].c_str());
+            return 1;
+        }
+        if (!o.use_cpu) {
+            const mtmd_gen_image_params gp = make_params();
+            mtmd_gen_image_prepare(ctx.get(), &gp);
+            settled = mtmd_helper_gen_image_settle(ctx.get(), nullptr, 0, &gp);
+        }
+    } else if (is_gen) {
         std::vector<std::string> cargs = { argv[0], "-m", o.pool.empty() ? args[2] : o.pool, "-c", std::to_string(2048 + 4096 * o.ref_images.size()), "-np", "1" };
         std::vector<char *> cargv;
         for (auto & a : cargs) {
@@ -403,7 +419,7 @@ int main(int argc, char ** argv) {
 
     llama_model   * model = shared ? chat->model()   : nullptr;
     llama_context * lctx  = shared ? chat->context() : nullptr;
-    if (is_gen && !shared) {
+    if (is_gen && !shared && !own_text) {
         llama_model_params mp = llama_model_default_params();
         ggml_backend_dev_t no_devices[] = { nullptr };
         mp.devices = no_devices; // the pool has the card, an encoder of its own runs on the CPU

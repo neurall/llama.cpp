@@ -238,6 +238,8 @@ struct mtmd_model_loader {
                 get_string(KEY_GEN_IMAGE_SCHEDULE, hparams.gen_image_schedule, false);
                 get_arr_f32(KEY_GEN_IMAGE_SIGMAS, hparams.gen_image_sigmas, false);
                 get_f32(KEY_GEN_IMAGE_BOUNDARY, hparams.gen_image_boundary, false);
+                get_u32(KEY_GEN_IMAGE_SIZE, hparams.gen_image_size, false);
+                get_bool(KEY_GEN_IMAGE_V_PREDICTION, hparams.gen_image_v_prediction, false);
 
             } else {
                 GGML_ASSERT(false && "unknown modality");
@@ -1323,6 +1325,7 @@ struct mtmd_model_loader {
                 case PROJECTOR_TYPE_WAN:
                 case PROJECTOR_TYPE_FLUX2:
                 case PROJECTOR_TYPE_KREA2:
+                case PROJECTOR_TYPE_STABLE_DIFFUSION:
                     break;
                 case PROJECTOR_TYPE_KOKORO:
                 case PROJECTOR_TYPE_TINY_VOCA:
@@ -1849,6 +1852,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_WAN &&
             model.proj_type != PROJECTOR_TYPE_FLUX2 &&
             model.proj_type != PROJECTOR_TYPE_KREA2 &&
+            model.proj_type != PROJECTOR_TYPE_STABLE_DIFFUSION &&
             model.proj_type != PROJECTOR_TYPE_TINY_VOCA &&
             model.proj_type != PROJECTOR_TYPE_MUSE_SPARK_AUDIO &&
             model.proj_type != PROJECTOR_TYPE_VIBEVOICE_ASR &&
@@ -4051,6 +4055,7 @@ struct mtmd_model_loader {
             case PROJECTOR_TYPE_WAN:
             case PROJECTOR_TYPE_FLUX2:
             case PROJECTOR_TYPE_KREA2:
+            case PROJECTOR_TYPE_STABLE_DIFFUSION:
                 {
                     // the graphs look the tensors up by name, see models/qwen-image.cpp, models/wan.cpp, models/flux.cpp and models/krea.cpp
                     for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta.get()); t; t = ggml_get_next_tensor(ctx_meta.get(), t)) {
@@ -5824,6 +5829,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_WAN:
         case PROJECTOR_TYPE_FLUX2:
         case PROJECTOR_TYPE_KREA2:
+        case PROJECTOR_TYPE_STABLE_DIFFUSION:
             return hparams.projection_dim;
         case PROJECTOR_TYPE_PARAKEET:
             return mm_1_w->ne[1];

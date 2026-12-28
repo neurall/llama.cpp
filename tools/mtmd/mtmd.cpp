@@ -905,6 +905,7 @@ struct mtmd_context {
     // generation context
     std::unique_ptr<mtmd_subcontext> ctx_gen_a; // audio
     std::unique_ptr<mtmd_gen_image_runner> gen_image;
+    std::vector<float> gen_image_rows[2]; // of the last prompt, of the last negative one
 
     // yue2: the NAR layers, run on a llama_context of their own, see mtmd_gen_flow_yue2()
     llama_model_ptr       yue2_nar;
@@ -3178,8 +3179,9 @@ int32_t mtmd_gen_image_size_multiple(const mtmd_context * ctx) {
 mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
     const bool is_video = mtmd_support_gen_video(ctx);
     mtmd_gen_image_params res;
-    res.width      = is_video ? 832 : 1024;
-    res.height     = is_video ? 480 : 1024;
+    const int own = ctx->gen_image ? ctx->gen_image->model.hparams.gen_image_size : 0;
+    res.width      = own > 0 ? own : is_video ? 832 : 1024;
+    res.height     = own > 0 ? own : is_video ? 480 : 1024;
     res.n_frames   = is_video ? 33 : 1;
     res.n_batch    = 1;
     res.n_steps    = 0;
@@ -3297,11 +3299,11 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
             const char * shift_origin = origin(params->flow_shift > 0.0f, shift > 0.0f);
             if (shift <= 0.0f && is_video) {
                 shift = 1.0f;
-            } else if (shift <= 0.0f) {
+            } else if (shift <= 0.0f && !runner.is_sd()) {
                 shift = runner.is_flux() ? mtmd_gen_image_shift_flux(n_tokens, plan.n_steps) : runner.is_krea() ? mtmd_gen_image_shift_krea(n_tokens) : mtmd_gen_image_shift(n_tokens);
                 shift_origin = "computed from the size";
             }
-            if (name.empty() && !is_video) {
+            if (name.empty() && !is_video && !runner.is_sd()) {
                 plan.sigmas = runner.text_changes() ? mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift, 0.0f) : mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift);
                 say("scheduler", "of the model family", "default");
             } else {
@@ -3311,7 +3313,7 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
                 say("scheduler", name, name_origin);
                 // karras, exponential and kl_optimal: a flow model lays out the picture at the highest noise levels, one large step there cannot be repaired later
                 const float first = 1.0f - plan.sigmas[1], first_simple = 1.0f - mtmd_gen_image_schedule("simple", plan.n_steps, shift)[1];
-                if (first > 2.0f * first_simple) {
+                if (!runner.is_sd() && first > 2.0f * first_simple) {
                     LOG_WRN("%s: the first step of scheduler %s goes from noise level 1 to %.3f, %.1f times as far as with simple: a flow model can give a broken or pale picture, more steps help\n",
                         "mtmd_gen_image", name.c_str(), plan.sigmas[1], first / first_simple);
                 }
@@ -3359,6 +3361,27 @@ struct gen_image_end {
 
 int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx) {
     return ctx->gen_image ? ctx->gen_image->model.n_mmproj_embd() : 0;
+}
+
+bool mtmd_gen_image_has_text_encoder(const mtmd_context * ctx) {
+    return ctx->gen_image && ctx->gen_image->is_sd();
+}
+
+size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool negative, int32_t width, int32_t height, const float ** rows) try {
+    if (!mtmd_gen_image_has_text_encoder(ctx)) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    auto & kept = ctx->gen_image_rows[negative];
+    if (!ctx->gen_image->encode_text(prompt ? prompt : "", negative, width, height, kept)) {
+        LOG_ERR("%s: the text encoder failed on the prompt\n", __func__);
+        return 0;
+    }
+    *rows = kept.data();
+    return kept.size() / ctx->gen_image->model.hparams.projection_dim;
+} catch (const std::exception & e) {
+    LOG_ERR("%s: %s\n", "mtmd_gen_image_encode_text", e.what());
+    return 0;
 }
 
 int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {

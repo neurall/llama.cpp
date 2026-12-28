@@ -309,6 +309,7 @@ const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
         { "network for high noise", 2, { "v.gen.dit_high." } }, // only some models have it
         { "network",     2, { "v.gen.dit." } },
         { "VAE decoder", 1, { "v.gen.vae.decoder.", "v.gen.vae.post_quant_conv.", "v.gen.vae.latent_" } },
+        { "text encoder", 1, { "v.gen.text." } }, // only some models have it
     };
     return parts;
 }
@@ -603,6 +604,57 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
         }
     }
     no_room = !cpu;
+    return false;
+}
+
+bool mtmd_gen_image_runner::encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows) {
+    static constexpr int n = mtmd_graph_clip::n_places;
+    const auto    tokens   = mtmd_gen_image_clip_tokens(prompt);
+    const bool    xl       = model.cbx_tensors.count("v.gen.text.1.embeddings.token_embedding.weight") > 0;
+    const auto    first    = mtmd_gen_image_clip_chunks(tokens, model.hparams.projection_dim != 1024), second = mtmd_gen_image_clip_chunks(tokens, false);
+    const int     n_runs   = (int) first.size() / n;
+    const int32_t end      = 1 + (int32_t) std::min<size_t>(tokens.size(), n - 2);
+    const float   sizes[6] = { (float) height, (float) width, 0.0f, 0.0f, (float) height, (float) width };
+    std::vector<int32_t> place(n);
+    std::iota(place.begin(), place.end(), 0);
+    std::vector<ggml_fp16_t> mask(n * n, ggml_fp32_to_fp16(0.0f));
+    for (int q = 0; q < n; q++) {
+        std::fill(mask.begin() + q * n + q + 1, mask.begin() + (q + 1) * n, ggml_fp32_to_fp16(-INFINITY));
+    }
+    inputs inp = { { "inp_tokens_0", bytes_of(first) }, { "inp_place", bytes_of(place) }, { "inp_mask", bytes_of(mask) } };
+    if (xl) {
+        inp.push_back({ "inp_tokens_1", bytes_of(second) });
+        inp.push_back({ "inp_end", { &end, sizeof(end) } });
+        inp.push_back({ "inp_sizes", { sizes, sizeof(sizes) } });
+    }
+    auto build = [&]() {
+        auto g = std::make_unique<mtmd_graph_clip>(weights);
+        set_lanes(*g);
+        ggml_cgraph * gf = g->build(n_runs);
+        graph = std::move(g);
+        return gf;
+    };
+    for (bool cpu : { false, true }) {
+        running next;
+        next.part    = TEXT;
+        next.shape   = std::to_string(n_runs) + " runs";
+        next.choices = { { true, false }, { false, false } };
+        if (cpu) {
+            next.choices = { { false, false, 1, true } };
+        }
+        next.graphs.push_back(build);
+        for (bool there = enter(std::move(next)); there; there = enter_smaller()) {
+            bool no_room = false;
+            const bool ok = compute(build, inp, rows, no_room);
+            if (!no_room) {
+                leave();
+                if (ok && xl && negative && prompt.empty()) { // XL learned to do without a prompt with zeros in the place of its rows
+                    std::fill_n(rows.begin(), (size_t) n * n_runs * model.hparams.projection_dim, 0.0f);
+                }
+                return ok;
+            }
+        }
+    }
     return false;
 }
 
@@ -1320,7 +1372,8 @@ gpu_job mtmd_gen_image_runner::network_job(const std::vector<gpu_now> & now) {
         job.ways.push_back(w);
     }
     for (bool at_passes : { true, false }) {
-        if (at_passes && stage.tokens.size() < 2) {
+        // shortcut: the graph of Stable Diffusion has no part for a second GPU; each pass on its own GPU when XL shall be faster
+        if (is_sd() || (at_passes && stage.tokens.size() < 2)) {
             continue;
         }
         const double keys = at_passes ? 0.0 : 2.0 * sizeof(ggml_fp16_t) * model.hparams.n_embd * model.hparams.n_layer * job.pieces;
@@ -1678,7 +1731,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 //
 
 std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
-    if (is_flux()) {
+    if (is_flux() || is_sd()) {
         return std::make_unique<mtmd_graph_flux_vae>(weights);
     }
     return std::make_unique<mtmd_graph_wan_vae>(weights, history);
@@ -1689,9 +1742,11 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
         return mtmd_gen_image_layout_build(slots, sizes);
     }
     if (sizes.size() > 1) {
-        throw std::runtime_error("pictures to edit are not supported with FLUX.2 and Krea 2 yet"); // shortcut: the model can; give each its index as first position when it is asked for
+        throw std::runtime_error("pictures to edit are not supported with FLUX.2, Krea 2 and Stable Diffusion yet"); // shortcut: the model can; give each its index as first position when it is asked for
     }
-    return mtmd_gen_image_layout_flux((int) slots.size(), sizes[0].first, sizes[0].second);
+    auto res = mtmd_gen_image_layout_flux((int) slots.size(), sizes[0].first, sizes[0].second);
+    res.cols = sizes[0].second;
+    return res;
 }
 
 ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int height, int n_frames, bool first) {
@@ -1738,6 +1793,15 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
     }
     if (is_krea()) {
         return of_text_and_image(std::make_unique<mtmd_graph_krea>(model, weights));
+    }
+    if (is_sd()) {
+        const auto & layout = *layouts[which[0]];
+        auto g = std::make_unique<mtmd_graph_sd>(model, weights);
+        set_lanes(*g);
+        ggml_cgraph * gf = inputs_on_card(g->build_velocity(layout.n_prefix, layout.cols, (layout.n_tokens() - layout.n_prefix) / layout.cols, (int) which.size()));
+        count_ops(gf);
+        graph = std::move(g);
+        return gf;
     }
     auto g = std::make_unique<mtmd_graph_qwen_image>(model, weights);
     g->n_chunks = n_chunks;
@@ -1887,7 +1951,7 @@ bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * ()
         std::vector<float> & out, bool & no_room, const std::string & as) {
     const double allowed = mtmd_step_reuse_allowed(n_steps);
     // shortcut: not with the matrices divided over cards; add their parts of the rows when that way is picked
-    const bool may = allowed > 0.0 && again && !no_middles && !all_steps && model.hparams.n_layer > 2 && !split && !card.on_cpu && (lanes || card.pooled());
+    const bool may = allowed > 0.0 && again && !is_sd() && !no_middles && !all_steps && model.hparams.n_layer > 2 && !split && !card.on_cpu && (lanes || card.pooled());
     kept_middle * m = may ? middle_of(key, n_rows) : nullptr;
     if (!m) {
         no_middles = no_middles || may;
@@ -1978,8 +2042,8 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         }
         base += layout.n_tokens() - first;
     }
-    inputs inp = { { "inp_latent", bytes_of(latents) }, { "inp_time", { times, sizeof(times) } } };
-    for (int i = 0; i < (is_krea() ? 2 : 3); i++) { // its text has no places
+    inputs inp = { { "inp_latent", bytes_of(latents) }, { "inp_time", { times, is_sd() ? sizeof(float) : sizeof(times) } } };
+    for (int i = 0; i < (is_sd() ? 0 : is_krea() ? 2 : 3); i++) { // the text of Krea has no places
         inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(pos[i]) });
     }
     if (!reuse) {
@@ -2039,6 +2103,20 @@ bool mtmd_gen_image_runner::step(size_t n_passes, const std::function<bool(size_
 
 bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out) {
     out.resize(layouts.size());
+    if (is_sd()) {
+        const auto level = mtmd_gen_image_sd_level_of(time);
+        std::vector<float> x = latent;
+        for (float & v : x) {
+            v *= level.scale;
+        }
+        if (!step(layouts.size(), [&](size_t from, size_t to, bool & no_room) { return run_passes(from, to, x, texts, level.time / 1000.0f, out, no_room); })) {
+            return false;
+        }
+        for (auto & v : out) {
+            mtmd_gen_image_sd_velocity(level, model.hparams.gen_image_v_prediction, x, v);
+        }
+        return true;
+    }
     return step(layouts.size(), [&](size_t from, size_t to, bool & no_room) { return run_passes(from, to, latent, texts, time, out, no_room); });
 }
 

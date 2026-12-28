@@ -26,8 +26,56 @@ static std::string join_names(const T & table, F name) {
 
 static constexpr double pi = 3.14159265358979323846;
 
+// the noise of Stable Diffusion at its 1000 levels, as a logarithm: the square roots of its betas are evenly spaced
+static const std::vector<double> & sd_log_sigmas() {
+    static const std::vector<double> res = [] {
+        std::vector<double> v;
+        const double lo = std::sqrt(0.00085), hi = std::sqrt(0.012);
+        double kept = 1.0; // of the picture
+        for (int i = 0; i < 1000; i++) {
+            const double beta = lo + (hi - lo) * i / 999.0;
+            kept *= 1.0 - beta * beta;
+            v.push_back(0.5 * std::log((1.0 - kept) / kept));
+        }
+        return v;
+    }();
+    return res;
+}
+
+static double sd_log_sigma(double level) {
+    const auto & v = sd_log_sigmas();
+    const int i = std::min(998, std::max(0, (int) level));
+    return v[i] + (level - i) * (v[i + 1] - v[i]);
+}
+
+mtmd_gen_image_sd_level mtmd_gen_image_sd_level_of(float s) {
+    const auto & v = sd_log_sigmas();
+    const double log_sigma = std::min(v.back(), std::max(v.front(), std::log((double) s / std::max(1e-9, 1.0 - s)))); // the network knows no more and no less noise
+    const double sigma = std::exp(log_sigma);
+    const int i = std::min(998, std::max(0, (int) (std::upper_bound(v.begin(), v.end(), log_sigma) - v.begin()) - 1));
+    return { (float) sigma, (float) ((1.0 + sigma) / std::sqrt(sigma * sigma + 1.0)), (float) (i + (log_sigma - v[i]) / (v[i + 1] - v[i])) };
+}
+
+void mtmd_gen_image_sd_velocity(const mtmd_gen_image_sd_level & level, bool v_prediction, const std::vector<float> & x, std::vector<float> & out) {
+    GGML_ASSERT(x.size() == out.size());
+    const float s = level.sigma, a = 1.0f / std::sqrt(s * s + 1.0f); // x = a * picture + s * a * noise
+    for (size_t i = 0; i < x.size(); i++) {
+        const float noise   = v_prediction ? s * a * x[i] + a * out[i] : out[i];
+        const float picture = v_prediction ? a * x[i] - s * a * out[i] : x[i] / a - s * noise;
+        out[i] = noise - picture;
+    }
+}
+
+// some schedules space the steps by the noise itself, which is our level only where the picture gets weaker with it
+static double noise_of(double s, double shift)     { return shift == 0.0 ? s / (1.0 - s) : s; }
+static double of_noise(double noise, double shift) { return shift == 0.0 ? noise / (1.0 + noise) : noise; }
+
 // noise level of one of the 1000 levels of the training, with the shift
 static double level_sigma(double level, double shift) {
+    if (shift == 0.0) {
+        const double sigma = std::exp(sd_log_sigma(level));
+        return sigma / (1.0 + sigma);
+    }
     const double t = (level + 1.0) / 1000.0;
     return shift * t / (1.0 + (shift - 1.0) * t);
 }
@@ -55,20 +103,20 @@ static double schedule_sgm_uniform(int i, int n_steps, double shift) {
 // evenly spaced in the 7th root of the noise level: many steps at low noise
 static double schedule_karras(int i, int n_steps, double shift) {
     const double rho = 7.0;
-    const double lo = std::pow(level_sigma(0.0, shift), 1.0 / rho), hi = std::pow(level_sigma(999.0, shift), 1.0 / rho);
-    return std::pow(hi + way(i, n_steps) * (lo - hi), rho);
+    const double lo = std::pow(noise_of(level_sigma(0.0, shift), shift), 1.0 / rho), hi = std::pow(noise_of(level_sigma(999.0, shift), shift), 1.0 / rho);
+    return of_noise(std::pow(hi + way(i, n_steps) * (lo - hi), rho), shift);
 }
 
 // evenly spaced in the logarithm of the noise level
 static double schedule_exponential(int i, int n_steps, double shift) {
-    const double lo = std::log(level_sigma(0.0, shift)), hi = std::log(level_sigma(999.0, shift));
-    return std::exp(hi + way(i, n_steps) * (lo - hi));
+    const double lo = std::log(noise_of(level_sigma(0.0, shift), shift)), hi = std::log(noise_of(level_sigma(999.0, shift), shift));
+    return of_noise(std::exp(hi + way(i, n_steps) * (lo - hi)), shift);
 }
 
 // evenly spaced in the angle whose tangent is the noise level ("Align Your Steps", the optimum for one normal distribution)
 static double schedule_kl_optimal(int i, int n_steps, double shift) {
-    const double lo = std::atan(level_sigma(0.0, shift)), hi = std::atan(level_sigma(999.0, shift));
-    return std::tan(hi + way(i, n_steps) * (lo - hi));
+    const double lo = std::atan(noise_of(level_sigma(0.0, shift), shift)), hi = std::atan(noise_of(level_sigma(999.0, shift), shift));
+    return of_noise(std::tan(hi + way(i, n_steps) * (lo - hi)), shift);
 }
 
 // small steps at both ends, on the curve 3 u^2 - 2 u^3

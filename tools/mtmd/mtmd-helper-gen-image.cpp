@@ -236,7 +236,9 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
     // one word through the text encoder: its work memory has its last size and its kernels are loaded before the picture model takes all the room that is left.
     // Its hidden states stay on: switching them in each request reserved that memory anew, when none was left (Qwen-Image-2.1, 2026-12-28)
     bool ok = false;
-    if (mtmd_support_gen_video(ctx)) {
+    if (mtmd_gen_image_has_text_encoder(ctx)) {
+        ok = true; // no text model
+    } else if (mtmd_support_gen_video(ctx)) {
         std::vector<float> rows;
         ok = encode_video_prompt(lctx, "a", rows);
     } else if (const int n_layers = mtmd_gen_image_reads_layers(ctx)) {
@@ -256,13 +258,14 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
                               const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, unsigned char * rgba) {
     const bool is_video = mtmd_support_gen_video(ctx);
     const int  n_layers = mtmd_gen_image_reads_layers(ctx);
-    if (const int n = llama_model_n_embd(llama_get_model(lctx)) * std::max(n_layers, 1); n != mtmd_gen_image_n_embd(ctx)) {
+    const bool own_text = mtmd_gen_image_has_text_encoder(ctx); // lctx is not read then
+    if (const int n = own_text ? 0 : llama_model_n_embd(llama_get_model(lctx)) * std::max(n_layers, 1); !own_text && n != mtmd_gen_image_n_embd(ctx)) {
         LOG_ERR("%s: the text encoder gives rows of %d values, the picture model reads %d: a wrong mmproj\n", __func__, n, mtmd_gen_image_n_embd(ctx));
         return 1;
     }
-    if (input->n_images > 0 && (is_video || n_layers > 0 || !mtmd_support_vision(ctx))) {
+    if (input->n_images > 0 && (is_video || n_layers > 0 || own_text || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
-                                       n_layers > 0 ? "editing pictures with FLUX.2 and Krea 2 is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
+                                       n_layers > 0 || own_text ? "editing pictures with FLUX.2, Krea 2 and Stable Diffusion is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;
@@ -288,6 +291,19 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     const bool guided = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f;
     if (!guided && input->negative_prompt && input->negative_prompt[0]) {
         LOG_WRN("%s: the negative prompt has no effect with a guidance scale of 1\n", __func__);
+    }
+    if (own_text) {
+        mtmd_gen_image_input inp = {};
+        inp.init_image = init.ptr.get();
+        inp.n_text     = mtmd_gen_image_encode_text(ctx, input->prompt, false, params->width, params->height, &inp.text);
+        inp.n_text_neg = guided ? mtmd_gen_image_encode_text(ctx, input->negative_prompt, true, params->width, params->height, &inp.text_neg) : 0;
+        if (inp.n_text == 0 || (guided && inp.n_text_neg == 0)) {
+            return 2;
+        }
+        if (input->encoded) {
+            input->encoded(input->encoded_user_data);
+        }
+        return mtmd_gen_image(ctx, params, &inp, rgba);
     }
     if (n_layers > 0) {
         const auto & recipe = recipe_of(n_layers);

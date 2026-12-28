@@ -198,7 +198,7 @@ static ggml_tensor * cells_of(ggml_context * ctx, ggml_tensor * x, int side, int
 // the convolutions read their input in F16, whose range the large activations of this model exceed
 static constexpr float conv_range = 128.0f;
 
-ggml_tensor * mtmd_graph_vae::conv(ggml_tensor * x, const std::string & name, int stride, int pad) const {
+ggml_tensor * mtmd_gen_image_graph::conv(ggml_tensor * x, const std::string & name, int stride, int pad) const {
     ggml_tensor * b = weight(name + ".bias");
     x = ggml_conv_2d_direct(ctx0, weight(name + ".weight"), ggml_scale(ctx0, x, 1.0f / conv_range), stride, stride, pad, pad, 1, 1);
     return ggml_add(ctx0, ggml_scale(ctx0, x, conv_range), ggml_reshape_3d(ctx0, b, 1, 1, b->ne[0]));
