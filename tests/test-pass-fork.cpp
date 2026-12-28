@@ -459,6 +459,56 @@ static void test_lend_line() {
 }
 
 // ---- card stamps: which splits are expert time ---------------------------------------------------------------------------------------------------
+// one rule cuts a prompt into passes and a layer of a picture or clip into pieces, on any number of GPUs
+static void test_equal_passes() {
+    report("the fixed part alone has no room", ppx_fits({ 100.0, 1.0 }, 100.0, 50) == 0);
+    report("all units fit", ppx_fits({ 100.0, 1.0 }, 151.0, 50) == 50);
+    report("whole steps", ppx_fits({ 0.0, 1.0 }, 100.0, 1000, 32) == 96);
+    report("nothing grows with the units", ppx_fits({ 10.0, 0.0 }, 11.0, 1000) == 1000);
+
+    int asked = 0;
+    auto on = [&](std::vector<ppx_own_line> gpus, std::vector<double> room, int64_t n, int most, int least = 1) {
+        asked = 0;
+        return ppx_passes(n, room, least, most, [&](int k) {
+            asked++;
+            std::vector<double> res;
+            for (const auto & g : gpus) { res.push_back(g.own((double) ((n + k - 1) / k))); }
+            return res;
+        });
+    };
+    report("one pass has room: one graph is built", on({ { 100.0, 1.0 } }, { 2000.0 }, 1000, 64) == 1 && asked == 1);
+    // Wan 2.2 14B on a 2 GB card, MiB: 684 of 14,040 rows stay whatever the pieces are, 0.077 a row
+    report("a clip's layer on a 2 GB card", on({ { 684.0, 0.0775 } }, { 1506.0 }, 14040, 64) == 2 && asked == 2);
+    report("the fewest that fit on all GPUs", on({ { 684.0, 0.0775 }, { 342.0, 0.0388 } }, { 900.0, 400.0 }, 14040, 64) == 10);
+    report("no number has room", on({ { 684.0, 0.0775 } }, { 600.0 }, 14040, 64) == 0);
+    report("not more than allowed", on({ { 684.0, 0.0775 } }, { 700.0 }, 14040, 8) == 0);
+    report("the pool refused two: three at least", on({ { 684.0, 0.0775 } }, { 1506.0 }, 14040, 64, 3) == 3);
+    uint32_t seed = 1;
+    auto rnd = [&](double lo, double hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * (seed >> 8) / 16777216.0; };
+    bool fewest = true, quick = true;
+    for (int it = 0; it < 2000; it++) {
+        const int64_t n = (int64_t) rnd(64, 50000);
+        std::vector<ppx_own_line> gpus;
+        std::vector<double> room;
+        for (int j = 0; j < 1 + it % 4; j++) {
+            gpus.push_back({ rnd(0.0, 1e9), rnd(1e3, 1e5) });
+            room.push_back(rnd(1e8, 3e9));
+        }
+        const int most = 64, k = on(gpus, room, n, most);
+        quick = quick && asked <= 5;
+        auto fits = [&](int k) {
+            for (size_t j = 0; j < gpus.size(); j++) { if (gpus[j].own((double) ((n + k - 1) / k)) > room[j]) { return false; } }
+            return true;
+        };
+        int want = 1;
+        while (want <= most && !fits(want)) { want++; }
+        fewest = fewest && k == (want <= most ? want : 0);
+        if (!fewest) { printf("  n %d: %d instead of %d\n", (int) n, k, want); break; }
+    }
+    report("random graphs on 1 to 4 GPUs: the fewest passes", fewest);
+    report("and few graphs are built for it", quick);
+}
+
 static void test_split_class() {
     printf("Testing the card stamps' expert/dense class of a split (by its first node):\n");
     // Qwen3.8 IQ4_XS 12k staging=0, 2026-11-14: the stream part's reduce over all tokens (ffn_moe_cs_rel) read as dense on the expert card, 324 us/token against staged's 270
@@ -1242,6 +1292,7 @@ int main(int argc, char ** argv) {
     test_stream_chunks();
     test_pass_cut();
     test_lend_line();
+    test_equal_passes();
     test_split_class();
     test_ring_floor();
     test_refused_rerun();

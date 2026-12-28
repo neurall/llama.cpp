@@ -63,6 +63,37 @@ static inline bool ppx_lend_line(const std::vector<ppx_own_pt> & pts, ppx_own_li
     return ppx_lend_line(raw, l.a, l.b);
 }
 
+// How many of n units (a prompt's tokens, the rows of a picture's or clip's layer) a graph with these own bytes holds in `room`, in whole steps. 0: its fixed part alone has no room
+static inline int64_t ppx_fits(const ppx_own_line & l, double room, int64_t n, int64_t step = 1) {
+    if (room <= l.a) { return 0; }
+    const double u = l.b > 0.0 ? (room - l.a) / l.b : (double) n;
+    return u >= (double) n ? n : (int64_t) u / step * step;
+}
+
+// The fewest equal passes over n units that have room on every GPU. own(k) builds and measures the graph of the largest of k passes and tells its bytes on each GPU. `least`
+// passes first; a number that has no room leads to the one that the line through the measured sizes says, at least one more (the first line has no fixed part: nothing below
+// its number can fit). most: more are never tried. 0: none has room
+template <class Own> static int ppx_passes(int64_t n, const std::vector<double> & room, int least, int most, Own own) {
+    std::vector<std::vector<ppx_own_pt>> pts(room.size());
+    for (int k = std::max(1, least); k <= most;) {
+        const std::vector<double> bytes = own(k);
+        int64_t next = 0;
+        for (size_t j = 0; j < room.size(); j++) {
+            pts[j].push_back({ (int32_t) ((n + k - 1) / k), (size_t) bytes[j] });
+            if (bytes[j] > room[j]) {
+                ppx_own_line l;
+                ppx_lend_line(pts[j], l);
+                const int64_t fit = ppx_fits(l, room[j], n);
+                next = std::max<int64_t>({ next, k + 1, fit > 0 ? (n + fit - 1) / fit : most });
+            }
+        }
+        if (next == 0) { return k; }
+        if (k == most) { return 0; }
+        k = (int) std::min<int64_t>(next, most);
+    }
+    return 0;
+}
+
 // No silent floor (bughotspots.md: the pass cap fell to its 64-token floor four times, hundreds of passes each). When the cap's estimate leaves only the floor but
 // a pass of more tokens already ran on this card at as many cells or more (ran: tokens and the cells it ran at), the estimate is contradicted by a measurement:
 // the largest such pass is the cap. A pass the room then refuses is retried smaller by the server; 531 passes of 64 tokens (337 s against 17.8 s) never recover.

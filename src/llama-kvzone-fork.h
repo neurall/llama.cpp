@@ -1,6 +1,7 @@
 // KV zone placement in the expert pool, as templates over the pool type (anything with segs{base,n,B}, tail_end, floor_end, kv_fixed, kv_h, kv_row, kvt, span) so that
 // fork/tests/kvzone_fuzz.cpp can drive them with random pool shapes and no GPU. llama-moecache-fork.cpp includes this and wraps it for moe_cache::alias_pool.
 #pragma once
+#include "llama-passplan-fork.h"    // ppx_fits: how much of a pass has room
 #include "llama-poolalloc-fork.h"   // poolx_floor: a ring floor as the reading thread sees it (a trial on its own thread)
 #include <algorithm>
 #include <cstddef>
@@ -187,10 +188,7 @@ template <class P> static unsigned kvz_pass_cap(const P & ap, size_t n_prompt, u
     if (b <= 0.0) { return ub; }
     const size_t rows = kvz_read_cells(std::max<size_t>(n_prompt, ap.kv_h), pad);
     const double room = (double) kvz_lend_potential(ap, rows) - (double) mirror_b;
-    if (room <= a) { return std::min<unsigned>(ub, KVZ_LEAST_PASS); }
-    const double u = (room - a) / b;
-    const unsigned cap = std::max<unsigned>(KVZ_LEAST_PASS, (unsigned) std::min(u, (double) UINT32_MAX) / 32 * 32);   // open: the 32-token step is not derived yet (todo.md, constants audit)
-    return std::min(ub, cap);
+    return std::min(ub, std::max<unsigned>(KVZ_LEAST_PASS, (unsigned) ppx_fits({ a, b }, room, UINT32_MAX, 32)));   // open: the 32-token step is not derived yet (todo.md, constants audit)
 }
 
 // A staging range for a KV retype: the longest run of whole blocks of one size class, at most `cap` bytes, either between the lend's end (`from`) and the zone, or
