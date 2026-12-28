@@ -82,3 +82,29 @@ static inline int mtmd_rows_sent(const std::vector<int> & to, const std::vector<
     }
     return res;
 }
+
+// photos of so many tokens, each one whole on one GPU, which gets the weights (bytes) for each of its photos
+static inline job_way mtmd_way_photos(const std::vector<int> & tokens, double weights) {
+    std::vector<std::pair<int, int>> items;
+    for (int n : tokens) {
+        items.push_back({ n, 0 });
+    }
+    job_way w;
+    w.name   = tokens.size() > 1 ? "whole photos on each GPU" : "one GPU";
+    w.costs  = [](const std::vector<double> & seconds) { return mtmd_costs_rows(seconds, {}, 0.0); };
+    w.report = [items, weights](const std::vector<double> & seconds, std::vector<int> & to) {
+        mtmd_cut_rows(to, items, /* at_passes */ true);
+        std::vector<gpu_share> res(to.size());
+        for (size_t j = 0; j < to.size(); j++) {
+            const int from = j == 0 ? 0 : to[j - 1];
+            res[j].compute = seconds[j] * (to[j] - from) / to.back();
+            res[j].weights = weights;
+            res[j].sends   = 0;
+            for (int i = 0, at = 0; i < (int) items.size(); at += items[i++].first) {
+                res[j].sends += at >= from && at < to[j];
+            }
+        }
+        return res;
+    };
+    return w;
+}

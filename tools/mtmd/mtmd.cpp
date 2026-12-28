@@ -6,6 +6,7 @@
 #include "mtmd-audio.h"
 #include "mtmd-image.h"
 #include "mtmd-gen-image.h"
+#include "mtmd-split-plan.h"
 #include "debug/mtmd-debug.h"
 
 #include "llama.h"
@@ -33,6 +34,7 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -833,6 +835,48 @@ static llama_model * mtmd_voxcpm2_res_load(const char * fname, ggml_backend_dev_
     return model;
 }
 
+LLAMA_API double llama_gpu_rate_fork(ggml_backend_dev_t dev); // src/llama-gpu-probe-fork.cpp (no header edit)
+LLAMA_API double llama_link_gbs_fork(ggml_backend_dev_t dev);
+
+// fork: the GPUs that can encode photos and sound: those whose pool a chat model has, the weights wait in RAM and go to each GPU that needs them
+static std::vector<ggml_backend_dev_t> mtmd_pool_gpus() {
+    std::vector<ggml_backend_dev_t> res;
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_GPU && mtmd_pool_on(dev) && ggml_backend_dev_host_buffer_type(dev)) {
+            res.push_back(dev);
+        }
+    }
+    return res;
+}
+
+// for the planner: photos of so many tokens, each one whole on one GPU. patches: of a token. weights: bytes. A GPU's speed is the one that its start measured
+static gpu_job mtmd_encode_job(const std::vector<ggml_backend_dev_t> & devs, const std::vector<int> & tokens, double patches, double weights) {
+    gpu_job job;
+    job.name   = "an encoder of photos and sound with " + std::to_string((int) (weights / 1048576.0)) + " MiB";
+    job.share  = true;
+    job.pieces = 0;
+    for (int n : tokens) {
+        job.pieces += n;
+        job.key += std::to_string(n) + " ";
+    }
+    job.size = job.pieces;
+    job.time = [devs, patches, weights, n = job.pieces](size_t j) {
+        const double rate = llama_gpu_rate_fork(devs[j]);
+        return rate > 0.0 ? weights * patches * n / rate : 0.0;
+    };
+    job.ways = { mtmd_way_photos(tokens, weights) };
+    return job;
+}
+
+static std::vector<gpu_now> mtmd_encode_gpus(const std::vector<ggml_backend_dev_t> & devs) {
+    std::vector<gpu_now> res;
+    for (ggml_backend_dev_t dev : devs) {
+        res.push_back({ ggml_backend_dev_name(dev), std::max(1.0, llama_link_gbs_fork(dev) * 1e9), 0.0 }); // the chat model has the memory, the weights are sent for each photo
+    }
+    return res;
+}
+
 struct mtmd_context {
     // must outlive the subcontexts below
     mtmd_models models;
@@ -842,6 +886,15 @@ struct mtmd_context {
     std::mutex compute_mutex;
 
     std::unique_ptr<mtmd_subcontext> ctx_v; // vision
+    // fork: the same on the other GPUs, for the photos of one request
+    struct other_gpu {
+        std::unique_ptr<mtmd_backends>   backends;
+        std::unique_ptr<mtmd_subcontext> v;
+    };
+    std::vector<other_gpu> others;
+    std::vector<ggml_backend_dev_t> gpus; // the one of `backends`, then the others
+    double encoder_bytes = 0.0;
+    int    n_shared      = 0;             // requests' rounds of photos on all GPUs
     std::unique_ptr<mtmd_subcontext> ctx_a; // audio
     mtmd_output output;
 
@@ -952,6 +1005,21 @@ struct mtmd_context {
         }
 
         ggml_backend_dev_t device = mtmd_select_device(ctx_params.use_gpu, ctx_params.device);
+        if (!no_alloc && ctx_params.use_gpu && !ctx_params.device) {
+            gpus = mtmd_pool_gpus();
+            if (gpus.size() > 1) { // a sound or a single photo: whole on the fastest GPU
+                const auto   now  = mtmd_encode_gpus(gpus);
+                const auto   job  = mtmd_encode_job(gpus, { 1 }, 1.0, 1048576.0);
+                const auto & plan = llama_gpu_planner_fork().plan(job, now, false, false);
+                size_t best = 0;
+                for (size_t j = 0; !plan.ways.empty() && !std::isinf(plan.taken().seconds) && j < gpus.size(); j++) {
+                    best = plan.taken().pieces(j) > 0 ? j : best;
+                }
+                std::rotate(gpus.begin(), gpus.begin() + best, gpus.begin() + best + 1);
+                device = gpus[0];
+                LOG_INF("%s: DECISION media_gpu: single photos and sound on %s, the fastest of %zu GPUs\n", __func__, ggml_backend_dev_name(device), gpus.size());
+            }
+        }
 
         mtmd_model_params model_params;
         model_params.image_min_tokens            = ctx_params.image_min_tokens;
@@ -999,6 +1067,18 @@ struct mtmd_context {
         };
         if (models.v) {
             ctx_v = std::make_unique<mtmd_subcontext>(*models.v, *backends, sctx_params);
+        }
+        const char * photos = llama_moe_get_opt("media-photos"); // --moe media-photos=0: all photos on one GPU
+        if (models.v && !models.gen_i && !(photos && atoi(photos) == 0) && gpus.size() > 1 && ggml_backend_buft_is_host(buft)) {
+            for (size_t j = 1; j < gpus.size(); j++) {
+                other_gpu o;
+                o.backends = std::make_unique<mtmd_backends>(gpus[j], ctx_params.n_threads, max_nodes, ctx_params.cb_eval, ctx_params.cb_eval_user_data);
+                o.v        = std::make_unique<mtmd_subcontext>(*models.v, *o.backends, sctx_params);
+                others.push_back(std::move(o));
+            }
+            for (ggml_tensor * t = ggml_get_first_tensor(models.v->ctx_data.get()); t; t = ggml_get_next_tensor(models.v->ctx_data.get(), t)) {
+                encoder_bytes += ggml_nbytes(t);
+            }
         }
         if (models.a) {
             ctx_a = std::make_unique<mtmd_subcontext>(*models.a, *backends, sctx_params);
@@ -1681,6 +1761,11 @@ struct mtmd_context {
             return ctx_a.get();
         }
         GGML_ABORT("unknown chunk type");
+    }
+
+    // fork: can the photos of a request be divided over the GPUs? shortcut: a model that encodes several in one graph does that on one GPU; divide its batches when one of them is slow
+    bool takes_photos(const mtmd_input_chunk * chunk) const {
+        return !others.empty() && !ctx_v->support_batch && mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_IMAGE;
     }
 
     projector_type proj_type_v() const {
@@ -2733,9 +2818,9 @@ int32_t mtmd_tokenize_from_parts(const mtmd_context * ctx,
     }
 }
 
-static int32_t mtmd_encode_impl(mtmd_context * ctx, const mtmd_image_tokens * image_tokens, mtmd_output & output) {
+static int32_t mtmd_encode_impl(mtmd_context * ctx, const mtmd_image_tokens * image_tokens, mtmd_output & output, mtmd_subcontext * sctx = nullptr) {
     auto & out_embd = output.host;
-    mtmd_subcontext * sctx = ctx->ctx_v.get();
+    sctx = sctx ? sctx : ctx->ctx_v.get();
     if (!sctx) {
         LOG_ERR("%s: this API does not support non-vision input, please use mtmd_encode_chunk instead\n", __func__);
         return 1;
@@ -5541,6 +5626,13 @@ int32_t mtmd_batch_add_chunk(mtmd_batch * batch, const mtmd_input_chunk * chunk)
         return 0;
     }
 
+    if (batch->ctx->takes_photos(chunk) && batch->entries.size() < 2 * batch->ctx->gpus.size()) {
+        batch->entries.push_back(chunk); // of any size, each GPU encodes its photos one after the other
+        batch->output.release_buffer();
+        batch->encoded = false;
+        return 0;
+    }
+
     if (!ctx->support_batch) {
         // if no batching support, batch can only have one single chunk
         return 2; // "batch too large" error code
@@ -5562,6 +5654,84 @@ int32_t mtmd_batch_add_chunk(mtmd_batch * batch, const mtmd_input_chunk * chunk)
     return 3; // "cannot batch" error code
 }
 
+// fork: the photos of a request, each one whole on one GPU, all GPUs at once as the planner divides them
+static int32_t mtmd_batch_encode_photos(mtmd_batch * batch) {
+    mtmd_context * ctx = batch->ctx;
+    std::vector<int> tokens, first;
+    int n = 0;
+    for (const auto * chunk : batch->entries) {
+        first.push_back(n);
+        tokens.push_back((int) mtmd_input_chunk_get_n_tokens(chunk));
+        n += tokens.back();
+    }
+    const auto & hparams = ctx->ctx_v->model.hparams;
+    const auto   now  = mtmd_encode_gpus(ctx->gpus);
+    const auto   job  = mtmd_encode_job(ctx->gpus, tokens, (double) hparams.n_merge * hparams.n_merge, ctx->encoder_bytes);
+    std::vector<int> to(ctx->gpus.size(), n); // all on the first one
+    if (!ctx->others.empty()) {
+        const auto & plan = llama_gpu_planner_fork().plan(job, now, false, false);
+        if (!plan.ways.empty() && !std::isinf(plan.taken().seconds)) {
+            to = plan.taken().to;
+            if (plan.used == 1) {
+                LOG_INF("%s: DECISION media_photos: %s\n", __func__, job_say(job, plan, now).c_str());
+            }
+        }
+    }
+    const size_t width = ctx->n_embd_out();
+    batch->output.release_buffer();
+    batch->output.host.assign(width * n, 0.0f);
+    batch->output.n_elements = width * n;
+    std::vector<double> took(to.size(), 0.0);
+    std::vector<int>    done(to.size(), 0);
+    std::vector<char>   ok(to.size(), 1);
+    auto encode = [&](size_t j) {
+        const int64_t t0 = ggml_time_us();
+        try {
+            for (size_t i = 0; ok[j] && i < tokens.size(); i++) {
+                if (first[i] < (j == 0 ? 0 : to[j - 1]) || first[i] >= to[j]) {
+                    continue;
+                }
+                mtmd_output one;
+                ok[j] = mtmd_encode_impl(ctx, batch->entries[i]->tokens_image.get(), one, j == 0 ? ctx->ctx_v.get() : ctx->others[j - 1].v.get()) == 0;
+                const float * rows = ok[j] ? one.data() : nullptr;
+                ok[j] = ok[j] && one.host.size() == width * tokens[i];
+                if (ok[j]) {
+                    std::copy(rows, rows + width * tokens[i], batch->output.host.begin() + width * first[i]);
+                    done[j] += tokens[i];
+                }
+            }
+        } catch (const std::exception & e) {
+            LOG_ERR("%s: error: %s\n", __func__, e.what());
+            ok[j] = 0;
+        }
+        took[j] = (ggml_time_us() - t0) / 1e6;
+    };
+    const int64_t t0 = ggml_time_us();
+    std::vector<std::thread> threads;
+    for (size_t j = 1; j < to.size(); j++) {
+        if (to[j] > to[j - 1]) {
+            threads.emplace_back(encode, j);
+        }
+    }
+    encode(0);
+    for (auto & t : threads) {
+        t.join();
+    }
+    const double all = (ggml_time_us() - t0) / 1e6;
+    if (!std::all_of(ok.begin(), ok.end(), [](char v) { return v != 0; })) {
+        return 1;
+    }
+    if (!threads.empty() && done[0] > 0) {
+        const double alone = took[0] / done[0] * n; // the first GPU with all of them, from what its part took
+        LOG_INF("%s: %zu photos in %.0f ms on %zu GPUs, %.0f ms on one\n", __func__, tokens.size(), 1e3 * all, threads.size() + 1, 1e3 * alone);
+        if (++ctx->n_shared > 1 && all >= alone) { // the first round loads kernels
+            LOG_WRN("%s: DECISION media_photos: one GPU from now on, sharing was measured no faster\n", __func__);
+            ctx->others.clear();
+        }
+    }
+    return 0;
+}
+
 static int32_t mtmd_batch_encode_impl(mtmd_batch * batch) {
     if (batch->entries.empty()) {
         LOG_ERR("%s: batch is empty\n", __func__);
@@ -5576,6 +5746,12 @@ static int32_t mtmd_batch_encode_impl(mtmd_batch * batch) {
 
     if (batch->entries.size() == 1) {
         return mtmd_encode_chunk_impl(batch->ctx, batch->entries.front(), batch->output);
+    }
+
+    if (!batch->ctx->ctx_v || !batch->ctx->ctx_v->support_batch) {
+        if (batch->entries[0]->tokens_image) {
+            return mtmd_batch_encode_photos(batch);
+        }
     }
 
     // represent the whole batch as one single chunk

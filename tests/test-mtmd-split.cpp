@@ -668,6 +668,28 @@ int main(int argc, char ** argv) {
         t.assert_true("frames: what lies beyond the borders", std::fabs(cells[0].k - 3.0 / 52) < 1e-9 && std::fabs(cells[1].k - 6.0 / 52) < 1e-9 && std::fabs(cells[2].k - 3.0 / 52) < 1e-9);
         const auto s = dsb_target(cells, 1.0, 1.0 / 52, -1);
         t.assert_true("... all end together", std::fabs(s[0] + cells[0].k - s[1] - cells[1].k) < 1e-6 && std::fabs(s[0] - s[2]) < 1e-6 && s[1] < s[0]);
+        // photos: each one whole on one GPU, no GPU's memory is asked for (the chat model has it)
+        auto photos = [](const std::vector<int> & tokens, const std::vector<double> & seconds) {
+            gpu_job job;
+            job.name  = "photos";
+            job.share = true;
+            for (int n : tokens) {
+                job.pieces = n + (job.key.empty() ? 0 : job.pieces);
+                job.key += std::to_string(n) + " ";
+            }
+            job.size = job.pieces;
+            job.time = [seconds](size_t j) { return seconds[j]; };
+            job.ways = { mtmd_way_photos(tokens, 1e9) };
+            gpu_planner planner;
+            planner.clock = []() { return 0.0; };
+            return planner.plan(job, std::vector<gpu_now>(seconds.size(), { "", 26e9, 0.0 }), false, false).taken().to;
+        };
+        t.assert_true("photos: ten on two equal GPUs", photos(std::vector<int>(10, 100), { 1.0, 1.0 }) == borders({ 500, 1000 }));
+        t.assert_true("... four GPUs", photos(std::vector<int>(8, 100), { 1.0, 1.0, 1.0, 1.0 }) == borders({ 200, 400, 600, 800 }));
+        t.assert_true("... none is cut", photos({ 700, 100, 200 }, { 1.0, 1.0 }) == borders({ 700, 1000 }));
+        t.assert_true("... one photo: the faster GPU", photos({ 100 }, { 1.0, 0.5 }) == borders({ 0, 100 }) && photos({ 100 }, { 0.5, 1.0 }) == borders({ 100, 100 }));
+        t.assert_true("... a GPU without a speed takes no part", photos({ 100, 100 }, { 1.0, 0.0 }) == borders({ 200, 200 }));
+
         t.assert_true("... a GPU that takes no part has no border", mtmd_neighbours({ true, false, true }, 0) == 1 && mtmd_neighbours({ false, false, true }, 2) == 0 && mtmd_neighbours({ true, true, true }, 1) == 2);
     });
     t.test("a model goes, then the pool of a second card is opened", [&](testing & t) { // the text encoder went, then the network asked for the other card: a null weight was read (2026-12-27)

@@ -9,6 +9,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpu.h"
 
+#include <mutex>
 #include <algorithm>
 #include <cfloat>
 #include <cinttypes>
@@ -158,7 +159,9 @@ LLAMA_API void llama_fa_media_fork(int dk, int dv, int tk, int tv);
 
 bool mtmd_pool_on(ggml_backend_dev_t dev) { return llama_media_pool_due_fork(dev); }
 
-mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { llama_media_return_fork(sched, dev, was); } }
+static std::mutex g_pool_mutex; // photos of a request are encoded on several GPUs at once, the pools of all GPUs share one bookkeeping
+
+mtmd_pool_lease::~mtmd_pool_lease() { if (dev) { std::lock_guard<std::mutex> lock(g_pool_mutex); llama_media_return_fork(sched, dev, was); } }
 
 mtmd_pool_hold::~mtmd_pool_hold() { if (dev) { llama_media_drop_fork(dev, was); } }
 
@@ -251,6 +254,7 @@ void mtmd_sched_plan(ggml_backend_sched_t sched, ggml_cgraph * gf) {
 ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<ggml_cgraph * ()> & build, mtmd_pool_lease & lease, bool * pooled) {
     ggml_backend_t     backend = ggml_backend_sched_get_backend(sched, 0);
     ggml_backend_dev_t dev     = ggml_backend_get_device(backend);
+    std::lock_guard<std::mutex> lock(g_pool_mutex);
     *pooled = llama_media_pool_fork(dev);   // laid out, not only due: it lends now
     if (!*pooled) {
         return nullptr;
