@@ -310,13 +310,31 @@ ggml_tensor * mtmd_graph_flux_vae::middle(ggml_tensor * x, const std::string & n
     const int64_t w = x->ne[0], h = x->ne[1], c = x->ne[2];
     const std::string attn = name + ".attn_1";
     ggml_tensor * y = norm(x, attn + ".norm");
-    auto cells = [&](const char * proj, ggml_type type) { // [channels, cells]
-        return ggml_cast(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, conv(y, attn + proj, 1, 0), w * h, c)), type);
+    // No query looks at another one, so the cells ask as several heads that share these keys and values: CUDA has kernels for heads of 512 for such groups only, with a mask and
+    // whole blocks of 256 keys (one head went to the CPU). The keys behind the last cell are hidden
+    const int64_t n = w * h, n_pad = GGML_PAD(n, 256) - n;
+    int64_t n_groups = 1;
+    while (n_groups < 64 && n % (2 * n_groups) == 0) {
+        n_groups *= 2;
+    }
+    auto cells = [&](const char * proj) { // [channels, cells]
+        return ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, conv(y, attn + proj, 1, 0), n, c)));
     };
-    ggml_tensor * q = cells(".q", GGML_TYPE_F32), * k = cells(".k", GGML_TYPE_F16), * v = cells(".v", GGML_TYPE_F16);
-    ggml_tensor * a = ggml_flash_attn_ext(ctx0, q, k, v, nullptr, 1.0f / std::sqrt((float) c), 0.0f, 0.0f);
+    auto keys = [&](const char * proj) {
+        ggml_tensor * t = cells(proj);
+        return ggml_cast(ctx0, n_pad ? ggml_pad(ctx0, t, 0, n_pad, 0, 0) : t, GGML_TYPE_F16);
+    };
+    auto seen = [&](int64_t n_keys, float value) {
+        return ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_keys, n / n_groups), value);
+    };
+    ggml_tensor * q = ggml_permute(ctx0, ggml_reshape_3d(ctx0, cells(".q"), c, n_groups, n / n_groups), 0, 2, 1, 3), * k = keys(".k"), * v = keys(".v");
+    ggml_tensor * mask = seen(n, 0.0f);
+    if (n_pad) {
+        mask = ggml_concat(ctx0, mask, seen(n_pad, -INFINITY), 0);
+    }
+    ggml_tensor * a = ggml_flash_attn_ext(ctx0, q, k, v, ggml_cast(ctx0, mask, GGML_TYPE_F16), 1.0f / std::sqrt((float) c), 0.0f, 0.0f);
     ggml_prec_set_acc(a, GGML_PREC_F32);
-    a = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, a, c, w * h)));
+    a = ggml_cont(ctx0, ggml_transpose(ctx0, ggml_reshape_2d(ctx0, a, c, n)));
     x = ggml_add(ctx0, conv(ggml_reshape_3d(ctx0, a, w, h, c), attn + ".proj_out", 1, 0), x);
     return resnet(x, name + ".block_2");
 }
