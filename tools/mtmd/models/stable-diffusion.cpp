@@ -66,7 +66,13 @@ ggml_tensor * mtmd_graph_sd::transformer(ggml_tensor * x, ggml_tensor * text, co
 }
 
 ggml_cgraph * mtmd_graph_sd::build_velocity(int n_text, int width, int height, int n_passes) {
-    GGML_ASSERT(lanes.empty()); // shortcut: a pass runs on one GPU; share the cells of a pass when large pictures come
+    GGML_ASSERT(lanes.size() <= 1); // shortcut: a pass runs on one GPU; share the cells of a pass when large pictures come
+    ggml_tensor * out = nullptr;
+    on_lane(0, [&](int, int) { out = velocity(n_text, width, height, n_passes); });
+    return finish(out);
+}
+
+ggml_tensor * mtmd_graph_sd::velocity(int n_text, int width, int height, int n_passes) {
     const int64_t n_embd_text = model.hparams.projection_dim;
     ggml_tensor * inp_latent = input(GGML_TYPE_F32, "inp_latent", weight("dit.input_blocks.0.0.weight")->ne[2], (int64_t) width * height * n_passes);
     ggml_tensor * inp_text   = input(GGML_TYPE_F32, "inp_text", n_embd_text, (int64_t) n_text * n_passes);
@@ -124,5 +130,5 @@ ggml_cgraph * mtmd_graph_sd::build_velocity(int n_text, int width, int height, i
     }
     x = conv(ggml_silu(ctx0, norm(x, "dit.out.0", 1e-5f)), "dit.out.2");
     x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 2, 0, 3)); // [channels, width, height, passes]
-    return finish(ggml_reshape_2d(ctx0, x, x->ne[0], (int64_t) width * height * n_passes));
+    return ggml_reshape_2d(ctx0, x, x->ne[0], (int64_t) width * height * n_passes);
 }

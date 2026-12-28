@@ -1351,9 +1351,9 @@ struct small_sd : small_network {
         norm("out.0", 64);
         conv("out.2", 3, 64, 4);
     }
-    std::vector<float> run(int from, int to) {
+    std::vector<float> run(int from, int to, const std::vector<int> & borders = {}) {
         mtmd_graph_sd g(model, weights);
-        return compute(g, [&] { return g.build_velocity(n_text, w, h, to - from); }, from, to, {});
+        return compute(g, [&] { return g.build_velocity(n_text, w, h, to - from); }, from, to, borders);
     }
 };
 
@@ -1365,6 +1365,7 @@ static void test_sd_network(testing & t) {
     auto both = first;
     both.insert(both.end(), second.begin(), second.end());
     net.same(t, "two passes in one graph", both, net.run(0, 2));
+    net.same(t, "as the planner times it, with one GPU as a lane", both, net.run(0, 2, { small_sd::w * small_sd::h }));
     // each part has its say: the prompt, the vector, the connections across the U
     for (const char * name : { "input_blocks.1.1.t.0.attn2.to_v.weight", "label_emb.0.0.weight", "output_blocks.3.0.skip_connection.weight", "output_blocks.1.2.conv.weight" }) {
         ggml_tensor * w = net.weights.at(std::string("v.gen.dit.") + name);
