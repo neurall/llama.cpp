@@ -146,8 +146,20 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
     list.layer_dev = { device() }; // one card: which layer a weight belongs to does not matter
     list.n_layer   = 1;
     list.ram_fixed = true;
+    size_t left = room > l.front + weights ? room - l.front - weights : 0;
     for (size_t j = 0; j < prefixes.size(); j++) {
-        for (ggml_tensor * t : weights_of(model, prefixes[(i + j) % prefixes.size()])) {
+        const auto next = weights_of(model, prefixes[(i + j) % prefixes.size()]);
+        if (j > 0) { // a part of another stage would be sent for nothing: that stage lays its weights out again unless it finds all of them
+            size_t bytes = 0;
+            for (const ggml_tensor * t : next) {
+                bytes += ggml_backend_buft_get_alloc_size(ggml_backend_dev_buffer_type(device()), t);
+            }
+            if (bytes > left) {
+                continue;
+            }
+            left -= bytes;
+        }
+        for (ggml_tensor * t : next) {
             const auto it = model.drive_offsets.find(t->name);
             const bool on_drive = it != model.drive_offsets.end();
             list.add(t, 0, on_drive ? model.drive_fd() : -1, on_drive ? it->second : 0);
