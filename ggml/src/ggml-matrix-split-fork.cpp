@@ -1708,7 +1708,8 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
 
     // 4. Host memory: the inputs, what the host makes, and the results.
     {
-        ggml_backend_buffer_type_t buft  = ggml_backend_get_default_buffer_type(m.host);
+        ggml_backend_buffer_type_t pinned = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(m.cards[0]));   // a card reads other memory at a tenth of the link's speed
+        ggml_backend_buffer_type_t buft   = pinned ? pinned : ggml_backend_get_default_buffer_type(m.host);
         const size_t               align = ggml_backend_buft_get_alignment(buft);
         std::vector<ggml_tensor *> want, views;   // views: results that lie in the memory of another node
         const auto mine = [&](ggml_tensor * t) {   // placed by a cut of this graph before: placed anew
