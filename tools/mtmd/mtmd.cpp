@@ -3673,9 +3673,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
 
         std::vector<float> x;
         run.noise(x);
-        for (size_t j = 0; !is_video && j < init.size(); j++) {
-            x[j] = (1.0f - run.sigmas[0]) * init[j] + run.sigmas[0] * x[j];
-        }
+        mtmd_gen_image_start(x, is_video ? std::vector<float>() : init, run.sigmas[0]);
 
         const int64_t t_steps = ggml_time_ms();
         n_calls   = 0;

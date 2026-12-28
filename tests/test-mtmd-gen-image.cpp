@@ -1436,6 +1436,13 @@ static void test_sd_levels(testing & t) {
     near("its time", 999.0, mtmd_gen_image_sd_level_of(s[0]).time);
     near("time of the second step", 999.0 - 999.0 / 19, mtmd_gen_image_sd_level_of(s[1]).time);
     near("no more than the most", 999.0, mtmd_gen_image_sd_level_of(1.0f).time);
+    std::vector<float> start = { 2.0f, -1.0f }, change = start;
+    mtmd_gen_image_start(start, {}, s[0]);
+    const auto first = mtmd_gen_image_sd_level_of(s[0]);
+    near("noise the network reads first", 2.0 * first.sigma / std::sqrt(first.sigma * first.sigma + 1.0), start[0] * first.scale);
+    mtmd_gen_image_start(change, { 4.0f, 8.0f }, 0.25f);
+    near("a picture to change", 3.5, change[0]);
+    near("and its second value", 5.75, change[1]);
     // a network that knows the picture and the noise: both kinds of answer give the velocity between them
     const float picture = 0.8f, noise = -1.7f;
     for (float level : { s[0], s[7], s[19] }) {

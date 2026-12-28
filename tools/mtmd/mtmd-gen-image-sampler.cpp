@@ -211,6 +211,12 @@ int mtmd_gen_image_first_step(int n_steps, float strength) {
     return n_steps - 1 - std::min((int) (n_steps * strength), n_steps - 1);
 }
 
+void mtmd_gen_image_start(std::vector<float> & x, const std::vector<float> & init, float s) {
+    for (size_t i = 0; i < x.size(); i++) {
+        x[i] = s * x[i] + (i < init.size() ? (1.0f - s) * init[i] : 0.0f);
+    }
+}
+
 //
 // samplers
 //

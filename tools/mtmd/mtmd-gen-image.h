@@ -124,6 +124,10 @@ std::vector<float> mtmd_gen_image_own_sigmas(std::vector<float> sigmas);
 // index of the first step that runs when a picture is changed with this strength, 1 = all steps run
 int mtmd_gen_image_first_step(int n_steps, float strength);
 
+// the noise x becomes what a run reads at its first noise level s: weaker noise, and the rest of the picture to change when there is one.
+// Stable Diffusion starts below 1 without a picture too: noise at full strength stays behind in the result
+void mtmd_gen_image_start(std::vector<float> & x, const std::vector<float> & init, float s);
+
 // velocity of x at a noise level; the step lets a model of several parts choose one
 using mtmd_gen_image_predict = std::function<bool(const std::vector<float> & x, float sigma, int step, std::vector<float> & v)>;
 
