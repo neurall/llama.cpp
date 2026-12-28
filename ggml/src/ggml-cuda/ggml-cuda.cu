@@ -4739,6 +4739,18 @@ static bool ggml_backend_cuda_read_host(ggml_backend_t backend, ggml_tensor * te
     if (!ggml_backend_is_cuda(backend) || !ggml_cuda_xstage_zc_on()) { return false; }
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
     ggml_cuda_set_device(cuda_ctx->device);
+#if !defined(GGML_USE_HIP)
+    // where the driver lets a card read pageable memory it gives an address for that too: a kernel then waits for the pages one by one (1.5 GB/s, the copy engine 16)
+    cudaPointerAttributes pa = {};
+    if (cudaPointerGetAttributes(&pa, data) != cudaSuccess || pa.type != cudaMemoryTypeHost) {
+        (void) cudaGetLastError();
+        static std::atomic<int> said{0};
+        if (size >= (1u << 20) && said.fetch_add(1) < 8) {   // the hook on malloc counts only beside a RAM pool: a model without one said nothing (2026-12-28)
+            GGML_LOG_WARN("%s: SLOW: input '%s' (%.1f MiB) for %s lies in pageable memory, not in a pinned buffer\n", __func__, tensor->name, size / 1048576.0, cuda_ctx->name.c_str());
+        }
+        return false;
+    }
+#endif
     void * at = nullptr, * end = nullptr;   // the card's addresses of both ends: one input lies in one registration
     if (cudaHostGetDevicePointer(&at, (void *) data, 0) != cudaSuccess || cudaHostGetDevicePointer(&end, (char *) data + size - 1, 0) != cudaSuccess) { (void) cudaGetLastError(); return false; }
     if (at == nullptr || (char *) end != (char *) at + size - 1) { return false; }

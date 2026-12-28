@@ -20,6 +20,7 @@ static void forget_places(ggml_context * ctx) {
 // src/llama-moecache-fork.cpp (no header edit)
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev);
 LLAMA_API size_t llama_layer_pool_need_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t graph, size_t cap);
+extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
 LLAMA_API bool   llama_layer_pool_lay_fork(const llama_layer_list_fork & ll, size_t front);
 LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 LLAMA_API void   llama_layer_pool_lift_fork(void);
@@ -258,7 +259,7 @@ size_t mtmd_stage_card::measure_up_to(const std::vector<std::function<ggml_cgrap
     size_t res = 0;
     for (const auto & build : builds) {
         ggml_backend_sched_reset(sched);
-        ggml_backend_sched_reserve_size(sched, build(), sizes.data());
+        ggml_backend_sched_reserve_size_placed_fork(sched, build(), sizes.data());
         res = std::max(res, llama_layer_pool_need_fork(sched, device(), sizes[0], cap));
     }
     ggml_backend_sched_reset(sched);

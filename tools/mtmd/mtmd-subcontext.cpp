@@ -4,6 +4,7 @@
 #include "mtmd-audio.h"
 
 #include "ggml.h"
+#include "ggml-backend-fork.h"
 #include "ggml-cpp.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -104,7 +105,9 @@ mtmd_backends::mtmd_backends(ggml_backend_dev_t device, int n_threads, int max_n
     }
 
     ptrs.push_back(backend_cpu);
-    bufts.push_back(ggml_backend_get_default_buffer_type(backend_cpu));
+    // pinned, as a text model's: a card reads inputs out of pageable memory at 1.5 GB/s
+    ggml_backend_buffer_type_t host = backend != backend_cpu ? ggml_backend_dev_host_buffer_type(ggml_backend_get_device(backend)) : nullptr;
+    bufts.push_back(host ? host : ggml_backend_get_default_buffer_type(backend_cpu));
 
     sched.reset(ggml_backend_sched_new(ptrs.data(), bufts.data(), ptrs.size(), max_nodes, false, true));
     ggml_backend_sched_set_realloc_callback(sched.get(), [](ggml_backend_sched_t, ggml_cgraph *, bool backend_ids_changed, bool graph_size_changed, void * user_data) {
@@ -151,6 +154,7 @@ static uint64_t mtmd_graph_signature(ggml_cgraph * gf) {
 LLAMA_API bool llama_media_pool_fork(ggml_backend_dev_t dev);
 LLAMA_API bool llama_media_pool_due_fork(ggml_backend_dev_t dev);
 LLAMA_API bool llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was);
+extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
 LLAMA_API void llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
 LLAMA_API void llama_media_return_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t was);
 LLAMA_API bool llama_media_hold_fork(ggml_backend_dev_t dev, size_t bytes, ggml_backend_buffer_t * buf, size_t * at, size_t was[2]);
@@ -261,7 +265,8 @@ ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<gg
     }
     const int n_backends = ggml_backend_sched_get_n_backends(sched);
     std::vector<size_t> sizes(n_backends, 0);
-    ggml_backend_sched_reserve_size(sched, mtmd_mark_output(build()), sizes.data());
+    ggml_backend_sched_reset(sched);
+    ggml_backend_sched_reserve_size_placed_fork(sched, mtmd_mark_output(build()), sizes.data()); // inputs the builder put on the card count: without them the prefetch had no room behind the graph
     const bool lent = llama_media_lend_fork(sched, backend, sizes[0], &lease.was);
     if (lent) {
         lease.dev   = dev;
@@ -291,6 +296,9 @@ ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<gg
         return nullptr;
     }
     if (lent) {
+        if (const size_t took = ggml_backend_sched_graph_peak(sched, backend); took > sizes[0]) {
+            LOG_WRN("%s: the graph takes %.1f MiB on %s, %.1f were measured: weights may not go ahead\n", __func__, took / 1048576.0, ggml_backend_dev_name(dev), sizes[0] / 1048576.0);
+        }
         llama_media_scratch_fork(sched, dev);
     }
     LOG_INF("%s: encode graph of %.1f MiB on %s\n", __func__, sizes[0] / 1048576.0, lent ? ggml_backend_dev_name(dev) : "the CPU");

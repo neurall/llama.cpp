@@ -333,14 +333,9 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     two_networks = model.cbx_tensors.count("v.gen.dit_high.patch_embedding.weight") > 0;
 }
 
-extern "C" { GGML_API void ggml_backend_sched_inputs_direct_fork(bool on); }
-
 bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room,
         const std::string & as, std::vector<std::pair<std::string, std::vector<float>>> * more) {
     no_room = false;
-    // The rows of a text are 16 MB. Read by a kernel, which spares the few numbers of a chat model a wait behind weights on their way, they took 19 to 39 ms and made short graphs on
-    // several cards look slow; the copy engine brings them in one. Each decode of a chat model sets its own way
-    ggml_backend_sched_inputs_direct_fork(false);
     auto read_more = [&](ggml_cgraph * gf) {
         for (size_t i = 0; more && i < more->size(); i++) {
             auto & [name, v] = (*more)[i];

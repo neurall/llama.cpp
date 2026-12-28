@@ -3414,7 +3414,7 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             // fork: an expert matmul on host weights always starts a split, also behind a split without inputs yet: a split's inputs are copied before its first node runs,
             // so in one split with its router the expert upload (staging, or the copy callback) would come before the ids it needs. Moving the early router's nodes in
             // build_moe_ffn made that happen (Qwen3.6, blk.20.ffn_gate_exps behind ffn_moe_logits-20: logits off by 0.05 on one prompt in 8, whatever K).
-            if (node_backend_id == cur_backend_id && (split->n_inputs > 0 || (node->op == GGML_OP_MUL_MAT_ID && i > split->i_start))) {
+            if (node_backend_id == cur_backend_id && (split->n_inputs > 0 || ((node->op == GGML_OP_MUL_MAT_ID || (node->op == GGML_OP_MUL_MAT && sched->dense_pf)) && i > split->i_start))) {
                 for (int j = 0; j < GGML_MAX_SRC; j++) {
                     struct ggml_tensor * src = node->src[j];
                     if (src == NULL) {

@@ -344,6 +344,43 @@ static int rows_cross_beside_the_kernels(ggml_backend_t card0, ggml_backend_t ca
     return bad;
 }
 
+// A graph whose inputs lie on the card: the first matrix in RAM is behind other nodes of a split without inputs. It starts a split of its own like the others, only then it goes ahead
+extern "C" GGML_API size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, double * work);
+static int first_matrix_goes_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
+    const int n_w = 4;
+    const int64_t n = 256;
+    ggml_init_params ip = { ggml_tensor_overhead()*32 + ggml_graph_overhead(), nullptr, true };
+    ggml_context * wctx = ggml_init(ip), * ctx = ggml_init(ip);
+    std::vector<ggml_tensor *> w;
+    for (int i = 0; i < n_w; i++) { w.push_back(ggml_new_tensor_2d(wctx, GGML_TYPE_F32, n, n)); }
+    ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
+    ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
+    ggml_backend_buffer_t wb = ggml_backend_alloc_ctx_tensors_from_buft(wctx, host ? host : ggml_backend_cpu_buffer_type());
+    ggml_backend_buffer_set_usage(wb, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    ggml_backend_t be[2] = { gpu, cpu };
+    ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, 64, false, true);
+    ggml_backend_sched_set_dense_pf_fork(sched, true);
+    ggml_backend_sched_set_prefetch_experts_slots(sched, 3);
+    ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, 8);
+    ggml_set_input(x);
+    ggml_tensor * y = ggml_scale(ctx, x, 2.0f);
+    for (int i = 0; i < n_w; i++) { y = ggml_mul_mat(ctx, w[i], y); }
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, y);
+    ggml_backend_sched_set_tensor_backend(sched, x, gpu);
+    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) { ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), gpu); }
+    double work = 0.0;
+    const bool ok = ggml_backend_sched_alloc_graph(sched, gf);
+    const size_t ahead = ggml_backend_sched_dense_pf_bytes_fork(sched, dev, &work), all = n_w*ggml_nbytes(w[0]);
+    ggml_backend_sched_free(sched);
+    ggml_backend_buffer_free(wb);
+    ggml_free(ctx);
+    ggml_free(wctx);
+    if (!ok || ahead != all) { printf("FAIL: %zu of %zu bytes can go ahead of a graph with its inputs on the card\n", ahead, all); return 1; }
+    printf("ok: every matrix can go ahead of a graph with its inputs on the card\n");
+    return 0;
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { ggml_backend_load_all_from_path(argv[1]); } else { ggml_backend_load_all(); }
     ggml_backend_dev_t gdev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
@@ -379,6 +416,7 @@ int main(int argc, char ** argv) {
     ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, 64, false, false);
     int fail = host_weights_in_turn(gpu, cpu);
     fail += copies_ahead_wait_for_the_card(gpu, cpu);
+    fail += first_matrix_goes_ahead(gpu, cpu);
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {   // a second card of the same kind
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);
         if (dev == gdev || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_backend_reg(dev) != ggml_backend_dev_backend_reg(gdev)) { continue; }

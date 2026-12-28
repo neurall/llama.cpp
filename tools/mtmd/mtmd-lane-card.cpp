@@ -120,6 +120,9 @@ mtmd_lane_cards::mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml
     for (ggml_backend_t b : backends) {
         bufts.push_back(ggml_backend_get_default_buffer_type(b));
     }
+    if (ggml_backend_buffer_type_t pinned = ggml_backend_dev_host_buffer_type(ggml_backend_get_device(cards[0]))) {
+        bufts.back() = pinned; // as in mtmd_backends: a card reads inputs out of pageable memory at 1.5 GB/s
+    }
     sched.reset(ggml_backend_sched_new(backends.data(), bufts.data(), (int) backends.size(), MTMD_SCHED_OPS * cards.size(), false, true));
     llama_media_ring_fork(sched.get()); // a ring on each card
     ggml_backend_sched_land_ahead_fork(sched.get(), true);
