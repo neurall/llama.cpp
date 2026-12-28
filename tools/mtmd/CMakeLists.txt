@@ -28,6 +28,8 @@ set(MTMD_CORE_SOURCES
     mtmd-gen-image.cpp
     mtmd-gen-image-sampler.cpp
     mtmd-gen-image.h
+    mtmd-parts.cpp
+    mtmd-parts.h
     mtmd-stage.h
     mtmd-stage-card.cpp
     mtmd-stage-card.h
@@ -143,7 +145,7 @@ set_source_files_properties(${MTMD_CORE_SOURCES}
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 target_link_libraries     (mtmd PUBLIC ggml llama)
-target_link_libraries     (mtmd PRIVATE Threads::Threads vendor::hash vendor::miniaudio vendor::wuffs vendor::sheredom)
+target_link_libraries     (mtmd PRIVATE Threads::Threads vendor::nlohmann vendor::hash vendor::miniaudio vendor::wuffs vendor::sheredom)
 target_include_directories(mtmd PUBLIC  .)
 target_compile_features   (mtmd PRIVATE cxx_std_17)
 

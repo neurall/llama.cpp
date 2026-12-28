@@ -1303,10 +1303,10 @@ struct mtmd_model {
     // weights without a copy in RAM: nobody may read their data, it comes from the file each time
     ggml_context_ptr        ctx_drive;
     ggml_backend_buffer_ptr buf_drive;
-    std::string drive_path;
-    std::shared_ptr<FILE> drive_file;
+    std::shared_ptr<const struct mtmd_parts> parts; // its files
+    std::vector<std::shared_ptr<FILE>> drive_files;
     std::map<std::string, size_t> drive_offsets;
-    int drive_fd() const;
+    int drive_fd(size_t & offset) const; // offset: of all files to the one in this file
     // the data of `buf` is on its way from the file: get() before the first use, it throws when a read failed. Behind `buf`: it ends first
     std::shared_future<void> reading;
     std::shared_ptr<struct mtmd_ahead> ahead; // the read that fills `buf`, when it began before the load

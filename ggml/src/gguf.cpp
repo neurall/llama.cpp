@@ -3,6 +3,7 @@
 #include "ggml-impl.h"
 #include "gguf.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -645,6 +646,11 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
                 ok = false;
                 break;
             }
+            // published picture models have all of their tensors under this one name, some get too long by it
+            static const std::string group = "model.diffusion_model.";
+            if (name.length() >= GGML_MAX_NAME && name.compare(0, group.size(), group) == 0) {
+                name.erase(0, group.size());
+            }
             if (name.length() >= GGML_MAX_NAME) {
                 GGML_LOG_ERROR("%s: tensor name %" PRIi64 " is too long: %zu >= %d\n", __func__, i, name.length(), GGML_MAX_NAME);
                 ok = false;
@@ -667,17 +673,30 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
         {
             uint32_t n_dims = 0;
             ok = ok && gr.read(n_dims);
-            if (n_dims > GGML_MAX_DIMS) {
+            // the kernel of a 3D convolution has one more, often for a single frame: that dimension of 1 is left out
+            const bool one_more = n_dims == GGML_MAX_DIMS + 1;
+            if (n_dims > GGML_MAX_DIMS + 1) {
                 GGML_LOG_ERROR("%s: tensor '%s' has invalid number of dimensions: %" PRIu32 " > %" PRIu32 "\n",
                     __func__, info.t.name, n_dims, GGML_MAX_DIMS);
                 ok = false;
                 break;
             }
-            for (uint32_t j = 0; ok && j < GGML_MAX_DIMS; ++j) {
-                info.t.ne[j] = 1;
-                if (j < n_dims) {
-                    ok = ok && gr.read(info.t.ne[j]);
+            int64_t ne[GGML_MAX_DIMS + 1] = { 1, 1, 1, 1, 1 };
+            for (uint32_t j = 0; ok && j < n_dims; ++j) {
+                ok = gr.read(ne[j]);
+            }
+            if (ok && one_more) {
+                int64_t * one = std::find(ne, ne + n_dims, 1);
+                if (one == ne + n_dims) {
+                    GGML_LOG_ERROR("%s: tensor '%s' has invalid number of dimensions: %" PRIu32 " > %" PRIu32 "\n",
+                        __func__, info.t.name, n_dims, GGML_MAX_DIMS);
+                    ok = false;
+                    break;
                 }
+                std::copy(one + 1, ne + n_dims, one);
+            }
+            for (uint32_t j = 0; ok && j < GGML_MAX_DIMS; ++j) {
+                info.t.ne[j] = ne[j];
 
                 // check that all ne are non-negative
                 if (info.t.ne[j] < 0) {

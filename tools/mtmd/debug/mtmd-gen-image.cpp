@@ -6,6 +6,7 @@
 #include "llama-fork.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
+#include "mtmd-parts.h"
 #include "mtmd-stage-card.h"
 #include "../../../src/llama-ext.h"
 
@@ -85,7 +86,7 @@ struct options {
     float strength   = -1.0f;
     uint32_t    seed      = UINT32_MAX;
     bool        std_noise = false;
-    std::string sampler, schedule, init_img, pool;
+    std::string sampler, schedule, init_img, pool, models;
     std::string negative_prompt;
     bool        negative_given = false;
     std::vector<float>       sigmas;
@@ -142,6 +143,7 @@ static std::string known_name(const std::string & value, const char * (*name)(in
 static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
         { "-c", "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
+        { "-m", "--model",           "A,B,...", "all files of the model in any order: text encoder, network, VAE. Of two networks (high noise, low noise) one is enough, the other one is found by its name", [](options & o, const std::string & v) { o.models = v; } },
         { "-p", "--pool",            "MODEL",   "text model of a chat whose memory pool on the card the picture model shares; the text encoder itself when it is the same file", [](options & o, const std::string & v) { o.pool = v; } },
         { "",   "--moe",             "K=V,...", "options of the memory pool, as of the server",              [](options &, const std::string & v) {
             for (const auto & kv : string_split<std::string>(v, ',')) {
@@ -185,9 +187,10 @@ static const std::vector<option> & all_options() {
 }
 
 static void print_usage(const char * program) {
-    std::printf("usage: %s [options] gen <mmproj> <text model> <prompt> <out>\n"
+    std::printf("usage: %s -m <files> [options] gen <prompt> <out>\n"
+                "       %s [options] gen <mmproj> <text model> <prompt> <out>\n"
                 "       %s [options] gen <mmproj> <text model> <prompt> <width> <height> <steps, 0 = default> <seed> <out>\n"
-                "       %s [options] vae <mmproj> <picture> <out>\n", program, program, program);
+                "       %s [options] vae <mmproj> <picture> <out>\n", program, program, program, program);
     for (const auto & o : all_options()) {
         std::printf("  %-3s %-18s %-8s %s\n", o.short_name, o.name, o.value ? o.value : "", o.help.c_str());
     }
@@ -228,6 +231,13 @@ int main(int argc, char ** argv) {
             } catch (const std::exception & e) {
                 throw std::runtime_error(arg + ": " + e.what());
             }
+        }
+        if (!o.models.empty() && args.size() == 3 && args[0] == "gen") {
+            const auto given = mtmd_models_sort(o.models);
+            if (given.text.empty() || given.media.empty()) {
+                throw std::runtime_error("-m needs a text encoder and a picture or video model: " + o.models);
+            }
+            args.insert(args.begin() + 1, { given.media, given.text });
         }
         is_vae = args.size() == 4 && args[0] == "vae";
         is_gen = (args.size() == 5 || args.size() == 9) && args[0] == "gen";
@@ -377,7 +387,7 @@ int main(int argc, char ** argv) {
             // shortcut: the encoder's graph is taken for smaller than its weights; with less room the fit measures it (0.5 s)
             cp.fit_params = false;
         }
-        if (vocab && !o.use_cpu && !llama_moe_get_opt("dense-pool") && room > llama_model_size(vocab.get()) + std::filesystem::file_size(args[1])) {
+        if (vocab && !o.use_cpu && !llama_moe_get_opt("dense-pool") && room > llama_model_size(vocab.get()) + mtmd_parts_open(args[1]).size) {
             llama_moe_set_opt("dense-pool", "0"); // its context takes a fixed part of the card's pool and leaves the rest to the picture model: both stay
         }
         chat = common_init_from_params(cp);

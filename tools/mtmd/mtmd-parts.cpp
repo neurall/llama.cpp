@@ -1,0 +1,558 @@
+#include "mtmd-parts.h"
+
+#include "mtmd-impl.h"
+#include "mtmd-stage-card.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <regex>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+
+static const size_t GRID = 4096; // direct reads need the place of a tensor in its file and in RAM on one grid
+
+// statistics of the latent channels: the network works on (latent - mean) / std
+static const std::vector<float> QWEN_IMAGE_MEAN = {
+    0.5126f, 0.7721f, -0.0631f, 1.3506f, -0.7855f, -2.1025f, -0.3458f, 1.3722f,
+    1.8873f, -1.7177f, -0.6510f, 0.2732f, 0.7562f, -0.6163f, -1.0277f, 3.8363f,
+    2.0210f, 0.0472f, 0.9320f, 2.0087f, 2.4954f, -0.1391f, -1.4249f, 1.8464f,
+    -0.5236f, 1.2826f, 3.7046f, -1.3035f, 2.7286f, -1.4518f, -1.9036f, -1.9955f,
+    -0.0342f, -1.0265f, -0.7636f, 3.0555f, 0.0746f, -3.0751f, -0.1076f, 1.7376f,
+    -1.0914f, -1.9435f, -0.2784f, -1.3680f, 0.4809f, -0.4433f, 0.3764f, 0.5729f,
+    -2.0595f, 1.0960f, -1.3260f, -2.0211f, -5.0179f, 0.5275f, 4.0162f, 1.8505f,
+    0.3026f, 1.9373f, 1.4937f, 0.2632f, 0.5547f, -1.7121f, -0.1562f, 0.0304f,
+};
+static const std::vector<float> QWEN_IMAGE_STD = {
+    3.2001f, 3.2936f, 3.4321f, 3.0091f, 3.1061f, 4.0379f, 4.0705f, 3.7910f,
+    3.0785f, 3.6500f, 3.9308f, 3.0904f, 2.8778f, 3.7675f, 3.7320f, 5.0756f,
+    3.2864f, 4.0397f, 3.1317f, 4.0443f, 2.9249f, 3.9454f, 3.0988f, 4.2489f,
+    3.4896f, 3.8513f, 3.9323f, 3.4719f, 3.7498f, 4.2830f, 3.5694f, 4.2467f,
+    3.9037f, 3.2947f, 5.0770f, 3.5075f, 3.2700f, 3.4767f, 2.8063f, 5.1125f,
+    3.5327f, 4.7833f, 3.1286f, 4.1819f, 3.8527f, 3.8312f, 3.5605f, 4.3875f,
+    3.9624f, 4.0168f, 3.5643f, 4.0550f, 5.5614f, 4.2963f, 4.4080f, 3.4959f,
+    3.8747f, 3.7608f, 3.5735f, 3.1490f, 3.7662f, 3.6746f, 3.4563f, 3.8161f,
+};
+static const std::vector<float> WAN_MEAN = {
+    -0.2289f, -0.0052f, -0.1323f, -0.2339f, -0.2799f, 0.0174f, 0.1838f, 0.1557f,
+    -0.1382f, 0.0542f, 0.2813f, 0.0891f, 0.1570f, -0.0098f, 0.0375f, -0.1825f,
+    -0.2246f, -0.1207f, -0.0698f, 0.5109f, 0.2665f, -0.2108f, -0.2158f, 0.2502f,
+    -0.2055f, -0.0322f, 0.1109f, 0.1567f, -0.0729f, 0.0899f, -0.2799f, -0.1230f,
+    -0.0313f, -0.1649f, 0.0117f, 0.0723f, -0.2839f, -0.2083f, -0.0520f, 0.3748f,
+    0.0152f, 0.1957f, 0.1433f, -0.2944f, 0.3573f, -0.0548f, -0.1681f, -0.0667f,
+};
+static const std::vector<float> WAN_STD = {
+    0.4765f, 1.0364f, 0.4514f, 1.1677f, 0.5313f, 0.4990f, 0.4818f, 0.5013f,
+    0.8158f, 1.0344f, 0.5894f, 1.0901f, 0.6885f, 0.6165f, 0.8454f, 0.4978f,
+    0.5759f, 0.3523f, 0.7135f, 0.6804f, 0.5833f, 1.4146f, 0.8986f, 0.5659f,
+    0.7069f, 0.5338f, 0.4889f, 0.4917f, 0.4069f, 0.4999f, 0.6866f, 0.4093f,
+    0.5709f, 0.6065f, 0.6415f, 0.4944f, 0.5726f, 1.2042f, 0.5458f, 1.6887f,
+    0.3971f, 1.0600f, 0.3943f, 0.5537f, 0.5444f, 0.4089f, 0.7468f, 0.7744f,
+};
+static const std::vector<float> WAN_21_MEAN = {
+    -0.7571f, -0.7089f, -0.9113f, 0.1075f, -0.1745f, 0.9653f, -0.1517f, 1.5508f,
+    0.4134f, -0.0715f, 0.5517f, -0.3632f, -0.1922f, -0.9497f, 0.2503f, -0.2921f,
+};
+static const std::vector<float> WAN_21_STD = {
+    2.8184f, 1.4541f, 2.3275f, 2.6558f, 1.2196f, 1.7708f, 2.6052f, 2.0743f,
+    3.2687f, 2.1526f, 2.8652f, 1.5579f, 1.6382f, 1.1253f, 2.8251f, 1.9160f,
+};
+
+//
+// names
+//
+
+int mtmd_noise_level(const std::string & path) {
+    static const std::regex word("(high|low)[ _.-]?noise", std::regex::icase);
+    int res = 0;
+    for (std::sregex_iterator it(path.begin(), path.end(), word), end; it != end; ++it) {
+        res = std::tolower((unsigned char) (*it)[1].str()[0]) == 'h' ? 1 : -1; // the last one: a file name counts more than its folder
+    }
+    return res;
+}
+
+std::string mtmd_noise_other(const std::string & path) {
+    static const std::regex word("(high|low)(?=[ _.-]?noise)", std::regex::icase);
+    std::string res;
+    size_t at = 0;
+    for (std::sregex_iterator it(path.begin(), path.end(), word), end; it != end; ++it) {
+        const std::string was = it->str();
+        std::string now = std::tolower((unsigned char) was[0]) == 'h' ? "low" : "high";
+        for (size_t i = 0; i < now.size(); i++) { // high, High or HIGH
+            now[i] = std::isupper((unsigned char) was[std::min(i, was.size() - 1)]) ? (char) std::toupper((unsigned char) now[i]) : now[i];
+        }
+        res += path.substr(at, it->position() - at) + now;
+        at = it->position() + it->length();
+    }
+    return res + path.substr(at);
+}
+
+static std::string no_prefix(const std::string & name) {
+    static const std::string prefix = "model.diffusion_model.";
+    return name.rfind(prefix, 0) == 0 ? name.substr(prefix.size()) : name;
+}
+
+// a name of the Wan VAE to the one of Qwen-Image-2.1, which has the same parts
+static std::string wan_vae_name(std::string name) {
+    static const std::vector<std::pair<std::regex, std::string>> names = {
+        { std::regex("^conv1\\."),         "quant_conv." },
+        { std::regex("^conv2\\."),         "post_quant_conv." },
+        { std::regex("coder\\.conv1\\."),  "coder.conv_in." },
+        { std::regex("coder\\.head\\.0\\."), "coder.norm_out." },
+        { std::regex("coder\\.head\\.2\\."), "coder.conv_out." },
+        { std::regex("\\.middle\\.0\\."),  ".mid_block.resnets.0." },
+        { std::regex("\\.middle\\.1\\."),  ".mid_block.attentions.0." },
+        { std::regex("\\.middle\\.2\\."),  ".mid_block.resnets.1." },
+        { std::regex("\\.downsamples\\.(\\d+)\\.downsamples\\.(\\d+)\\.(resample|time_conv)\\b"), ".down_blocks.$1.downsampler.$3" },
+        { std::regex("\\.downsamples\\.(\\d+)\\.downsamples\\.(\\d+)\\."),                        ".down_blocks.$1.resnets.$2." },
+        { std::regex("\\.upsamples\\.(\\d+)\\.upsamples\\.(\\d+)\\.(resample|time_conv)\\b"),     ".up_blocks.$1.upsampler.$3" },
+        { std::regex("\\.upsamples\\.(\\d+)\\.upsamples\\.(\\d+)\\."),                            ".up_blocks.$1.resnets.$2." },
+    };
+    static const std::vector<std::pair<std::regex, std::string>> parts = {
+        { std::regex("\\.residual\\.0\\."), ".norm1." },
+        { std::regex("\\.residual\\.2\\."), ".conv1." },
+        { std::regex("\\.residual\\.3\\."), ".norm2." },
+        { std::regex("\\.residual\\.6\\."), ".conv2." },
+        { std::regex("\\.shortcut\\."),     ".conv_shortcut." },
+    };
+    for (const auto & [from, to] : names) {
+        name = std::regex_replace(name, from, to);
+    }
+    // the VAE of Wan 2.1 counts the parts of all levels: two blocks and what halves the picture, or three blocks and what doubles it
+    static const std::regex flat("\\.(down|up)samples\\.(\\d+)\\.(residual|shortcut|resample|time_conv)\\b");
+    std::smatch m;
+    if (std::regex_search(name, m, flat)) {
+        const std::string dir = m[1], what = m[3];
+        const int n = std::stoi(m[2]), per_level = dir == "down" ? 3 : 4;
+        const bool sampler = what == "resample" || what == "time_conv";
+        name = m.prefix().str() + "." + dir + "_blocks." + std::to_string(n / per_level) + "." +
+            (sampler ? dir + "sampler." : "resnets." + std::to_string(n % per_level) + ".") + what + m.suffix().str();
+    }
+    for (const auto & [from, to] : parts) {
+        name = std::regex_replace(name, from, to);
+    }
+    return name;
+}
+
+//
+// what a file is
+//
+
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED };
+
+static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
+    ggml_context * ctx = nullptr;
+    gguf.reset(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ &ctx }));
+    meta.reset(ctx);
+    if (!gguf) {
+        throw std::runtime_error("failed to load a model from " + path + ". Does this file exist?");
+    }
+}
+
+static part_kind kind_of(const std::string & path) {
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+    char magic[4] = {};
+    if (!f.read(magic, 4)) {
+        throw std::runtime_error("failed to read " + path);
+    }
+    if (std::memcmp(magic, "GGUF", 4) != 0) {
+        return PART_VAE;
+    }
+    f.close();
+    gguf_context_ptr gguf(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+    if (!gguf) {
+        throw std::runtime_error("failed to load a model from " + path);
+    }
+    for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
+        const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
+        if (name == "patch_embedding.weight" || name == "img_in.weight") {
+            return PART_NETWORK;
+        }
+    }
+    const int64_t key = gguf_find_key(gguf.get(), "general.architecture");
+    return key >= 0 && std::string(gguf_get_val_str(gguf.get(), key)) == "clip" ? PART_PACKED : PART_TEXT;
+}
+
+static std::vector<std::string> split_list(const std::string & list) {
+    std::error_code ec;
+    if (std::filesystem::exists(std::filesystem::u8path(list), ec)) {
+        return { list }; // a name may have a comma
+    }
+    std::vector<std::string> res;
+    std::stringstream in(list);
+    for (std::string path; std::getline(in, path, ',');) {
+        if (!path.empty()) {
+            res.push_back(path);
+        }
+    }
+    return res;
+}
+
+mtmd_models_given mtmd_models_sort(const std::string & list) {
+    mtmd_models_given res;
+    for (const auto & path : split_list(list)) {
+        if (kind_of(path) != PART_TEXT) {
+            res.media += (res.media.empty() ? "" : ",") + path;
+        } else if (res.text.empty()) {
+            res.text = path;
+        } else {
+            throw std::runtime_error("two text models: " + res.text + " and " + path);
+        }
+    }
+    return res;
+}
+
+//
+// the converted tensors
+//
+
+size_t mtmd_parts::made::size() const {
+    size_t n = path.empty() ? values.size() : 1;
+    for (int64_t d : shape) {
+        n *= d;
+    }
+    return n / (how == FRAME ? shape[2] : 1) * ggml_type_size(to);
+}
+
+std::vector<uint8_t> mtmd_parts::made::bytes() const {
+    std::vector<float> data = values;
+    if (!path.empty()) {
+        int64_t n = 1;
+        for (int64_t d : shape) {
+            n *= d;
+        }
+        std::vector<uint8_t> raw(n * ggml_type_size(type));
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        if (!f.seekg(from) || !f.read((char *) raw.data(), raw.size())) {
+            throw std::runtime_error("failed to read " + path);
+        }
+        if (how == FRAME) { // that part alone, still in the type of the file
+            const size_t n_t = shape[2], size = shape[3] * shape[4] * ggml_type_size(type);
+            for (int64_t i = 0; i < shape[0] * shape[1]; i++) {
+                std::memmove(raw.data() + i * size, raw.data() + (i * n_t + frame) * size, size); // never behind where it is read
+            }
+            n /= n_t;
+        }
+        data.resize(n);
+        switch (type) {
+            case GGML_TYPE_F32:  std::memcpy(data.data(), raw.data(), n * sizeof(float)); break;
+            case GGML_TYPE_F16:  ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), data.data(), n); break;
+            case GGML_TYPE_BF16: ggml_bf16_to_fp32_row((const ggml_bf16_t *) raw.data(), data.data(), n); break;
+            default: throw std::runtime_error(path + ": a tensor of type " + ggml_type_name(type) + " cannot be converted");
+        }
+    }
+    if (how == PATCHES) { // a matrix over the values of a token, in the order that the model gives them out: row, column, channel
+        std::vector<float> res;
+        res.reserve(data.size());
+        const int64_t n_in = shape[1], h = shape[2], w = shape[3];
+        for (int64_t o = 0; o < shape[0]; o++) {
+            for (int64_t i = 0; i < h * w; i++) {
+                for (int64_t c = 0; c < n_in; c++) {
+                    res.push_back(data[(o * n_in + c) * h * w + i]);
+                }
+            }
+        }
+        data = std::move(res);
+    }
+    std::vector<uint8_t> res(data.size() * ggml_type_size(to));
+    if (to == GGML_TYPE_F32) {
+        std::memcpy(res.data(), data.data(), res.size());
+        return res;
+    }
+    ggml_fp32_to_fp16_row(data.data(), (ggml_fp16_t *) res.data(), data.size());
+    if (std::any_of(data.begin(), data.end(), [](float v) { return !(std::fabs(v) < 65520.0f); })) {
+        throw std::runtime_error(path + ": a value does not fit F16");
+    }
+    return res;
+}
+
+void mtmd_parts::read(const std::vector<std::pair<ggml_tensor *, size_t>> & tensors, ggml_backend_dev_t dev) const {
+    std::vector<std::vector<std::pair<ggml_tensor *, size_t>>> of_file(files.size());
+    std::vector<std::pair<ggml_tensor *, const made *>> to_convert;
+    for (const auto & [t, offset] : tensors) {
+        if (const auto it = converted.find(offset); it != converted.end()) {
+            to_convert.emplace_back(t, &it->second);
+            continue;
+        }
+        size_t i = files.size() - 1;
+        while (files[i].at > offset) {
+            i--;
+        }
+        of_file[i].emplace_back(t, offset - files[i].at);
+    }
+    // on all cores, beside the reads
+    std::atomic<size_t> next { 0 };
+    std::vector<std::future<void>> workers;
+    for (size_t i = 0; i < std::min<size_t>(to_convert.size(), std::max(1u, std::thread::hardware_concurrency() / 2)); i++) {
+        workers.push_back(std::async(std::launch::async, [&] {
+            for (size_t k; (k = next++) < to_convert.size();) {
+                const auto data = to_convert[k].second->bytes();
+                GGML_ASSERT(data.size() == ggml_nbytes(to_convert[k].first));
+                ggml_backend_tensor_set(to_convert[k].first, data.data(), 0, data.size());
+            }
+        }));
+    }
+    for (size_t i = 0; i < files.size(); i++) {
+        if (!of_file[i].empty()) {
+            mtmd_read_from_drive(files[i].path, std::move(of_file[i]), dev);
+        }
+    }
+    for (auto & w : workers) {
+        w.get(); // throws what a conversion threw
+    }
+}
+
+//
+// the model
+//
+
+static size_t file_size(const std::string & path) {
+    return std::filesystem::file_size(std::filesystem::u8path(path));
+}
+
+struct network {
+    std::string path;
+    gguf_context_ptr gguf;
+    ggml_context_ptr meta;
+    std::map<std::string, const ggml_tensor *> tensors;
+
+    explicit network(const std::string & path) : path(path) {
+        open_gguf(path, gguf, meta);
+        for (ggml_tensor * t = ggml_get_first_tensor(meta.get()); t; t = ggml_get_next_tensor(meta.get(), t)) {
+            tensors[no_prefix(t->name)] = t;
+        }
+    }
+    int64_t size_of(const std::string & name, int dim) const {
+        const auto it = tensors.find(name);
+        if (it == tensors.end()) {
+            throw std::runtime_error(path + " has no tensor " + name);
+        }
+        return it->second->ne[dim];
+    }
+    int blocks(const std::string & prefix) const {
+        int res = 0;
+        for (const auto & [name, t] : tensors) {
+            if (name.rfind(prefix, 0) == 0) {
+                res = std::max(res, 1 + std::atoi(name.c_str() + prefix.size()));
+            }
+        }
+        return res;
+    }
+};
+
+// the network for low noise levels first, the one for high ones may follow
+static std::vector<network> open_networks(std::vector<std::string> paths) {
+    if (paths.size() == 1 && mtmd_noise_level(paths[0]) != 0) {
+        std::string other = mtmd_noise_other(paths[0]);
+        if (!std::filesystem::exists(std::filesystem::u8path(other))) { // both in one folder that has the word too
+            const size_t name = paths[0].find_last_of("/\\") + 1;
+            other = paths[0].substr(0, name) + mtmd_noise_other(paths[0].substr(name));
+        }
+        if (!std::filesystem::exists(std::filesystem::u8path(other))) {
+            throw std::runtime_error(paths[0] + " is one of two networks, the other one is missing: " + other);
+        }
+        LOG_INF("%s: the network for the other noise levels: %s\n", __func__, other.c_str());
+        paths.push_back(other);
+    }
+    if (paths.empty() || paths.size() > 2) {
+        throw std::runtime_error(std::to_string(paths.size()) + " picture or video networks, a model has one, or two for high and low noise");
+    }
+    if (paths.size() == 2) {
+        if (mtmd_noise_level(paths[0]) * mtmd_noise_level(paths[1]) != -1) {
+            throw std::runtime_error("of two networks one name must have \"high noise\" and one \"low noise\": " + paths[0] + ", " + paths[1]);
+        }
+        if (mtmd_noise_level(paths[0]) > 0) {
+            std::swap(paths[0], paths[1]);
+        }
+    }
+    std::vector<network> res;
+    for (const auto & path : paths) {
+        res.emplace_back(path);
+    }
+    if (res.size() == 2 && (res[0].tensors.size() != res[1].tensors.size() || !std::all_of(res[0].tensors.begin(), res[0].tensors.end(), [&](const auto & t) {
+            const auto it = res[1].tensors.find(t.first);
+            return it != res[1].tensors.end() && ggml_are_same_shape(t.second, it->second);
+        }))) {
+        throw std::runtime_error(paths[1] + " is not the second network of " + paths[0]);
+    }
+    return res;
+}
+
+mtmd_parts mtmd_parts_open(const std::string & list) {
+    mtmd_parts res;
+    std::vector<std::string> networks, vaes, packed;
+    const auto paths = split_list(list);
+    for (const auto & path : paths) {
+        const part_kind kind = paths.size() == 1 ? PART_PACKED : kind_of(path);
+        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : packed).push_back(path);
+    }
+    if (packed.size() == 1 && paths.size() == 1) {
+        open_gguf(packed[0], res.gguf, res.meta);
+        res.size  = file_size(packed[0]);
+        res.files = { { packed[0], 0, res.size } };
+        for (int64_t i = 0; i < gguf_get_n_tensors(res.gguf.get()); i++) {
+            res.offsets[gguf_get_tensor_name(res.gguf.get(), i)] = gguf_get_data_offset(res.gguf.get()) + gguf_get_tensor_offset(res.gguf.get(), i);
+        }
+        return res;
+    }
+    if (!packed.empty() || vaes.size() != 1) {
+        throw std::runtime_error("a picture or video model is its network and its VAE (safetensors), or one file with both: " + list);
+    }
+    const auto nets = open_networks(networks);
+    const network & net = nets[0];
+    const bool is_wan = net.tensors.count("patch_embedding.weight") > 0;
+
+    // the settings that a packed file has
+    res.gguf.reset(gguf_init_empty());
+    gguf_context * g = res.gguf.get();
+    auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
+    gguf_set_val_str (g, "general.architecture", "clip");
+    gguf_set_val_str (g, "general.type", "mmproj");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : "Qwen-Image-2.1");
+    gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
+    gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : "qwen_image_2.1");
+    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : net.size_of("img_in.weight", 1);
+    set("clip.gen.image.embedding_length", n_embd);
+    if (is_wan) {
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 5.0f);
+        gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", 5.0f);
+        set("clip.gen.image.feed_forward_length",  net.size_of("blocks.0.ffn.0.weight", 1));
+        set("clip.gen.image.block_count",          net.blocks("blocks."));
+        set("clip.gen.image.attention.head_count", n_embd / 128); // the head size of all Wan models, no tensor shows it
+        set("clip.gen.image.projection_dim",       net.size_of("text_embedding.0.weight", 0));
+    } else {
+        set("clip.gen.image.feed_forward_length",  net.size_of("transformer_blocks.0.img_mlp.out.weight", 0));
+        set("clip.gen.image.block_count",          net.blocks("transformer_blocks."));
+        set("clip.gen.image.attention.head_count", n_embd / net.size_of("transformer_blocks.0.attn.norm_q.weight", 0));
+        set("clip.gen.image.projection_dim",       net.size_of("txt_in.in_layer.weight", 0));
+    }
+    if (nets.size() == 2) { // the network of picture to video reads more channels than it gives out
+        gguf_set_val_f32(g, "clip.gen.image.sampling.boundary", net.size_of("patch_embedding.weight", 2) > 16 ? 0.9f : 0.875f);
+    }
+
+    // the VAE's table of contents
+    std::ifstream f(std::filesystem::u8path(vaes[0]), std::ios::binary);
+    const size_t n_vae = file_size(vaes[0]);
+    uint64_t n_header = 0;
+    if (!f.read((char *) &n_header, 8) || n_header > n_vae - 8) {
+        throw std::runtime_error(vaes[0] + " is not a safetensors file");
+    }
+    std::string header(n_header, 0);
+    f.read(&header[0], n_header);
+    const auto vae = nlohmann::json::parse(header, nullptr, false);
+    if (!f || !vae.is_object()) {
+        throw std::runtime_error(vaes[0] + " is not a safetensors file");
+    }
+
+    size_t n_tensors = 2;
+    for (const auto & n : nets) {
+        n_tensors += n.tensors.size();
+    }
+    for (const auto & [name, info] : vae.items()) {
+        n_tensors += name == "__metadata__" || info.at("shape").size() != 5 ? 1 : info.at("shape")[2].get<size_t>();
+    }
+    res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
+    auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
+        ggml_tensor * t = ggml_new_tensor(res.meta.get(), type, (int) ne.size(), ne.data());
+        if (name.size() >= GGML_MAX_NAME) {
+            throw std::runtime_error("the name of a tensor is too long: " + name);
+        }
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+        res.offsets[name] = offset;
+        return ggml_nbytes(t);
+    };
+    for (const auto & n : nets) {
+        res.files.push_back({ n.path, res.size, file_size(n.path) });
+        res.size = GGML_PAD(res.size + res.files.back().size, GRID);
+    }
+    auto convert = [&](const std::string & name, const std::vector<int64_t> & ne, mtmd_parts::made m) {
+        const size_t n = add(name, m.to, ne, res.size);
+        res.converted[res.size] = std::move(m);
+        res.size = GGML_PAD(res.size + n, 64);
+    };
+
+    for (size_t i = 0; i < nets.size(); i++) {
+        const std::string prefix = i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
+        for (const auto & [name, t] : nets[i].tensors) {
+            const size_t from = gguf_get_data_offset(nets[i].gguf.get()) + gguf_get_tensor_offset(nets[i].gguf.get(), gguf_find_tensor(nets[i].gguf.get(), t->name));
+            const std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
+            auto ends = [&, &name = name](const std::string & end) { return name.size() >= end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0; };
+            mtmd_parts::made m;
+            m.path  = nets[i].path;
+            m.from  = from;
+            m.type  = t->type;
+            if (is_wan && name == "patch_embedding.weight") {
+                m.how   = mtmd_parts::made::PATCHES;
+                m.shape = { t->ne[3], t->ne[2], t->ne[1], t->ne[0] };
+                convert(prefix + name, { t->ne[0] * t->ne[1] * t->ne[2], t->ne[3] }, std::move(m));
+            } else if (is_wan && t->type != GGML_TYPE_F32 && (ends(".bias") || ends("modulation") || name.find("norm") != std::string::npos)) {
+                m.shape = { ggml_nelements(t) };
+                convert(prefix + name, ne, std::move(m));
+            } else {
+                add(prefix + name, t->type, ne, res.files[i].at + from);
+            }
+        }
+    }
+
+    // the VAE as 2D convolutions: one over time is split into a kernel for each frame that it reads
+    int64_t n_channels = 0;
+    for (const auto & [key, info] : vae.items()) {
+        if (key == "__metadata__" || (!is_wan && key.find(".time_conv.") != std::string::npos)) {
+            continue; // time_conv joins the frames of a video, a single picture never runs it
+        }
+        const std::string name = is_wan ? wan_vae_name(key) : key, dtype = info.at("dtype");
+        mtmd_parts::made m;
+        m.path  = vaes[0];
+        m.from  = 8 + n_header + info.at("data_offsets")[0].get<size_t>();
+        m.shape = info.at("shape").get<std::vector<int64_t>>();
+        if (dtype != "BF16" && dtype != "F16" && dtype != "F32") {
+            throw std::runtime_error(vaes[0] + ": " + key + " has the unexpected type " + dtype);
+        }
+        m.type  = dtype == "BF16" ? GGML_TYPE_BF16 : dtype == "F16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        int64_t n = 1;
+        for (int64_t d : m.shape) {
+            n *= d;
+        }
+        if (m.from + n * ggml_type_size(m.type) > n_vae) {
+            throw std::runtime_error(vaes[0] + " ends before " + key);
+        }
+        const std::vector<int64_t> s = m.shape;
+        if (name == "post_quant_conv.weight") {
+            n_channels = s[0];
+        }
+        if (s.size() < 4 || name.size() < 7 || name.compare(name.size() - 7, 7, ".weight") != 0) {
+            convert("v.gen.vae." + name, { n }, std::move(m));
+            continue;
+        }
+        m.to = GGML_TYPE_F16;
+        if (s.size() == 4) {
+            convert("v.gen.vae." + name, { s[3], s[2], s[1], s[0] }, std::move(m));
+            continue;
+        }
+        m.how = mtmd_parts::made::FRAME;
+        for (int64_t i = 0; i < s[2]; i++) {
+            m.frame = i;
+            convert("v.gen.vae." + name + (s[2] == 1 ? "" : "." + std::to_string(i)), { s[4], s[3], s[1], s[0] }, m);
+        }
+    }
+    auto known = [&](const std::string & name, const std::vector<float> & values) {
+        if (n_channels != (int64_t) values.size()) {
+            throw std::runtime_error(vaes[0] + " is not a VAE that this program knows: " + std::to_string(n_channels) + " channels");
+        }
+        mtmd_parts::made m;
+        m.values = values;
+        convert("v.gen.vae." + name, { n_channels }, std::move(m));
+    };
+    known("latent_mean", !is_wan ? QWEN_IMAGE_MEAN : n_channels == 16 ? WAN_21_MEAN : WAN_MEAN);
+    known("latent_std",  !is_wan ? QWEN_IMAGE_STD  : n_channels == 16 ? WAN_21_STD  : WAN_STD);
+    return res;
+}

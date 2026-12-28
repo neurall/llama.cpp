@@ -1,4 +1,5 @@
 #include "mtmd-gen-image.h"
+#include "mtmd-parts.h"
 #include "mtmd-split-card.h"
 #include "llama-fork.h"
 
@@ -1442,7 +1443,7 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
         throw std::runtime_error("no memory for the weights of a stage");
     }
     ggml_backend_buffer_set_usage(buf_ram.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-    mtmd_read_from_drive(model.drive_path, std::move(tensors), dev);
+    model.parts->read(tensors, dev);
 }
 
 //

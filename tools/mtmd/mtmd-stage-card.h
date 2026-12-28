@@ -87,11 +87,12 @@ private:
 // fills tensors from the model file, past the page cache: pairs of a tensor and its offset in the file. Throws when the file cannot be read
 void mtmd_read_from_drive(const std::string & path, std::vector<std::pair<ggml_tensor *, size_t>> tensors, ggml_backend_dev_t dev);
 
-// The weights of a picture model on their way into pinned RAM while something else starts (the text encoder and its pool): the file from byte `begin` on, as it is.
+// The weights of a picture model on their way into pinned RAM while something else starts (the text encoder and its pool): its files as they are.
 // mtmd_model_load takes them for the same file and gives each tensor its place in `buf`
 struct mtmd_ahead {
     std::string path;
-    size_t begin = 0, size = 0;
+    std::shared_ptr<struct mtmd_parts> parts;
+    size_t size = 0;
     ggml_context_ptr ctx;
     ggml_backend_buffer_ptr buf;
     std::shared_future<bool> placed; // buf is there, or no memory for it

@@ -2,6 +2,7 @@
 #include "mtmd-model.h"
 #include "mtmd-gen-image.h"
 #include "mtmd-stage-card.h"
+#include "mtmd-parts.h"
 #include "models/models.h"
 
 #include "ggml.h"
@@ -43,6 +44,7 @@ struct mtmd_model_loader {
     gguf_context_ptr ctx_gguf;
 
     std::string fname;
+    std::shared_ptr<mtmd_parts> parts;
 
     size_t model_size = 0; // in bytes
 
@@ -61,19 +63,10 @@ struct mtmd_model_loader {
         : fname(fname),
           progress_callback(progress_cb),
           progress_callback_user_data(progress_user_data) {
-        struct ggml_context * meta = nullptr;
-
-        struct gguf_init_params params = {
-            /*.no_alloc = */ true,
-            /*.ctx      = */ &meta,
-        };
-
-        ctx_gguf = gguf_context_ptr(gguf_init_from_file(fname, params));
-        if (!ctx_gguf.get()) {
-            throw std::runtime_error(mtmd_format("%s: failed to load mmproj model from %s. Does this file exist?\n", __func__, fname));
-        }
-
-        ctx_meta.reset(meta);
+        parts    = std::make_shared<mtmd_parts>(mtmd_parts_open(fname));
+        ctx_gguf = std::move(parts->gguf);
+        ctx_meta = std::move(parts->meta);
+        ggml_context * meta = ctx_meta.get();
 
         const int n_tensors = gguf_get_n_tensors(ctx_gguf.get());
 
@@ -1643,7 +1636,7 @@ struct mtmd_model_loader {
             const std::string prefix = mtmd_gen_image_parts()[i].prefixes[0];
             LOG_INF("%s: RAM is short: the %.1f MiB of the %s are read from the drive each time it runs\n", __func__, stages[i].weights / 1048576.0, stages[i].name);
             for (auto & [name, t] : model.cbx_tensors) {
-                if (name.rfind(prefix, 0) == 0) {
+                if (name.rfind(prefix, 0) == 0 && !parts->converted.count(offsets.at(name))) { // the converted ones are few or small
                     model.drive_offsets[name] = offsets.at(name);
                 }
             }
@@ -1664,9 +1657,11 @@ struct mtmd_model_loader {
         }
         model.ctx_data = std::move(in_ram);
         model.buf_drive.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_drive.get(), llama_noaccess_buft_fork()));
-        model.drive_file.reset(ggml_fopen(fname.c_str(), "rb"), [](FILE * f) { if (f) { fclose(f); } });
-        if (!model.buf_drive || !model.drive_file) {
-            throw std::runtime_error(mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
+        for (const auto & file : parts->files) {
+            model.drive_files.emplace_back(ggml_fopen(file.path.c_str(), "rb"), [](FILE * f) { if (f) { fclose(f); } });
+            if (!model.buf_drive || !model.drive_files.back()) {
+                throw std::runtime_error(mtmd_format("%s: failed to open %s\n", __func__, file.path.c_str()));
+            }
         }
         ggml_backend_buffer_set_usage(model.buf_drive.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         tensors_to_load.erase(std::remove_if(tensors_to_load.begin(), tensors_to_load.end(), [&](const ggml_tensor * t) {
@@ -1676,10 +1671,10 @@ struct mtmd_model_loader {
 
     void load_tensors(mtmd_model & model, ggml_backend_buffer_type_t buft, bool no_alloc, size_t ram_free) {
         auto & hparams = model.hparams;
-        std::map<std::string, size_t> tensor_offset;
+        const std::map<std::string, size_t> & tensor_offset = parts->offsets;
         std::vector<ggml_tensor *> tensors_to_load;
 
-        auto fin = open_ifstream_binary(fname);
+        auto fin = open_ifstream_binary(parts->files[0].path);
         if (!fin) {
             throw std::runtime_error(mtmd_format("%s: failed to open %s\n", __func__, fname.c_str()));
         }
@@ -1689,12 +1684,6 @@ struct mtmd_model_loader {
                              : model.modality == MTMD_MODALITY_GEN_AUDIO ? "a.gen.code"
                              : model.modality == MTMD_MODALITY_GEN_IMAGE ? "v.gen"
                              : "v";
-
-        // get offsets
-        for (int64_t i = 0; i < gguf_get_n_tensors(ctx_gguf.get()); ++i) {
-            const char * name = gguf_get_tensor_name(ctx_gguf.get(), i);
-            tensor_offset[name] = gguf_get_data_offset(ctx_gguf.get()) + gguf_get_tensor_offset(ctx_gguf.get(), i);
-        }
 
         // create data context
         struct ggml_init_params params = {
@@ -4857,7 +4846,7 @@ struct mtmd_model_loader {
             if (!no_alloc && ggml_backend_buft_is_host(buft)) {
                 ggml_backend_set_alloc_phase_fn_fork([](const ggml_tensor * t, void * offsets) {
                     return ((const std::map<std::string, size_t> *) offsets)->at(t->name) % 4096;
-                }, &tensor_offset);
+                }, &parts->offsets);
             }
             const int64_t t_alloc = ggml_time_us();
             auto ahead = model.modality == MTMD_MODALITY_GEN_IMAGE && !no_alloc && ggml_backend_buft_is_host(buft) ? mtmd_ahead_take(fname) : nullptr;
@@ -4865,7 +4854,7 @@ struct mtmd_model_loader {
                 // the file lies in RAM as it is, or will soon
                 char * base = (char *) ggml_get_first_tensor(ahead->ctx.get())->data;
                 for (ggml_tensor * t = ggml_get_first_tensor(model.ctx_data.get()); t; t = ggml_get_next_tensor(model.ctx_data.get(), t)) {
-                    ggml_backend_tensor_alloc(ahead->buf.get(), t, base + (tensor_offset.at(t->name) - ahead->begin));
+                    ggml_backend_tensor_alloc(ahead->buf.get(), t, base + tensor_offset.at(t->name));
                 }
                 model.buf     = std::move(ahead->buf);
                 model.reading = ahead->reading;
@@ -4892,9 +4881,9 @@ struct mtmd_model_loader {
                 if (!dev) {
                     dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
                 }
-                model.reading = std::async(std::launch::async, [path = fname, places = std::move(places), dev, total_data_size] {
+                model.reading = std::async(std::launch::async, [parts = parts, places = std::move(places), dev, total_data_size] {
                     const int64_t t0 = ggml_time_us();
-                    mtmd_read_from_drive(path, places, dev);
+                    parts->read(places, dev);
                     LOG_INF("load_tensors: %.1f MiB of weights read in %.2f s\n", total_data_size / 1048576.0, (ggml_time_us() - t0) * 1e-6);
                 }).share();
                 // a picture or video network is read while the text encoder reads the prompt, its first stage waits for it
@@ -5066,11 +5055,16 @@ struct mtmd_model_loader {
 // loading
 //
 
-int mtmd_model::drive_fd() const {
+int mtmd_model::drive_fd(size_t & offset) const {
+    size_t i = drive_files.size() - 1;
+    while (parts->files[i].at > offset) {
+        i--;
+    }
+    offset -= parts->files[i].at;
 #ifdef _WIN32
-    return _fileno(drive_file.get());
+    return _fileno(drive_files[i].get());
 #else
-    return fileno(drive_file.get());
+    return fileno(drive_files[i].get());
 #endif
 }
 
@@ -5086,7 +5080,7 @@ mtmd_models mtmd_model_load(const char * fname, const mtmd_model_params & params
         model->hparams.custom_image_max_tokens = params.image_max_tokens;
         loader.load_hparams(*model, modality);
         loader.load_tensors(*model, buft, params.no_alloc, params.ram_free);
-        model->drive_path = fname;
+        model->parts = loader.parts;
         const std::string & def = model->hparams.gen_default_voice;
         if (!def.empty() && model->gen_voices.find(def) == model->gen_voices.end()) {
             throw std::runtime_error(mtmd_format("%s: default voice \"%s\" is not a predefined voice\n", __func__, def.c_str()));

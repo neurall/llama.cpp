@@ -1,6 +1,7 @@
 #include "testing.h"
 
 #include "mtmd-gen-image.h"
+#include "mtmd-parts.h"
 
 #include "ggml-backend.h"
 #include "ggml-alloc.h"
@@ -660,12 +661,113 @@ static void test_step_reuse(testing & t) {
     t.assert_true("over two steps", std::fabs(g.per_step - 0.15) < 1e-12 && std::fabs(g.expected() - 0.15) < 1e-12 && g.n_steps == 4);
 }
 
+// the files of a model as they are published: names of the two networks, and a small Wan model written here
+static void test_separate_files(testing & t) {
+    t.assert_equal("the other file", std::string("a/Wan-LowNoise-Q4.gguf"), mtmd_noise_other("a/Wan-HighNoise-Q4.gguf"));
+    t.assert_equal("folder and name", std::string("HighNoise/w_high_noise_x.gguf"), mtmd_noise_other("LowNoise/w_low_noise_x.gguf"));
+    t.assert_equal("capitals", std::string("LOW-NOISE"), mtmd_noise_other("HIGH-NOISE"));
+    t.assert_equal("a name without the word stays", std::string("highway-low.gguf"), mtmd_noise_other("highway-low.gguf"));
+    t.assert_equal("high", 1, mtmd_noise_level("LowNoise/w_high_noise.gguf"));
+    t.assert_equal("low", -1, mtmd_noise_level("w-low-noise.gguf"));
+    t.assert_equal("nothing said", 0, mtmd_noise_level("flower.gguf"));
+
+    const std::string dir = "test-mtmd-parts-";
+    const std::string low = dir + "low_noise.gguf", high = dir + "high_noise.gguf", vae = dir + "vae.safetensors", text = dir + "text.gguf";
+    auto write_network = [&](const std::string & path, float add) {
+        ggml_context_ptr ctx(ggml_init({ 1 << 20, nullptr, false }));
+        gguf_context_ptr g(gguf_init_empty());
+        gguf_set_val_str(g.get(), "general.architecture", "wan");
+        auto put = [&](const char * name, std::vector<int64_t> ne) {
+            ggml_tensor * x = ggml_new_tensor(ctx.get(), GGML_TYPE_F32, (int) ne.size(), ne.data());
+            ggml_set_name(x, name);
+            for (int64_t i = 0; i < ggml_nelements(x); i++) {
+                ((float *) x->data)[i] = (float) i + add;
+            }
+            gguf_add_tensor(g.get(), x);
+        };
+        put("patch_embedding.weight", { 2, 2, 20, 128 });
+        put("patch_embedding.bias", { 128 });
+        put("text_embedding.0.weight", { 8, 128 });
+        put("blocks.0.ffn.0.weight", { 128, 256 });
+        put("blocks.1.ffn.0.weight", { 128, 256 });
+        return gguf_write_to_file(g.get(), path.c_str(), false);
+    };
+    t.assert_true("networks written", write_network(low, 0.0f) && write_network(high, 0.5f));
+    {
+        // one kernel over 3 frames, 1 x 1 pixels, 2 outputs, 1 input; and the 16 x 16 kernel that shows the channels
+        std::string header = R"({"conv2.weight":{"dtype":"F32","shape":[16,16,1,1,1],"data_offsets":[0,1024]},"decoder.conv1.weight":{"dtype":"F32","shape":[2,1,3,1,1],"data_offsets":[1024,1048]}})";
+        const uint64_t n = header.size();
+        std::vector<float> data(262);
+        for (size_t i = 0; i < data.size(); i++) {
+            data[i] = (float) i;
+        }
+        FILE * f = ggml_fopen(vae.c_str(), "wb");
+        t.assert_true("VAE written", f && fwrite(&n, 8, 1, f) == 1 && fwrite(header.data(), n, 1, f) == 1 && fwrite(data.data(), 4 * data.size(), 1, f) == 1);
+        fclose(f);
+        gguf_context_ptr g(gguf_init_empty());
+        gguf_set_val_str(g.get(), "general.architecture", "t5encoder");
+        t.assert_true("text model written", gguf_write_to_file(g.get(), text.c_str(), false));
+    }
+    const auto given = mtmd_models_sort(vae + "," + text + "," + high);
+    t.assert_equal("the text model of the list", text, given.text);
+    t.assert_equal("the rest", vae + "," + high, given.media);
+
+    const auto parts = mtmd_parts_open(given.media);
+    t.assert_equal("the second network came by its name", (size_t) 2, parts.files.size());
+    t.assert_equal("the one for low noise is the first", low, parts.files[0].path);
+    auto setting = [&](const char * key) { return gguf_get_val_u32(parts.gguf.get(), gguf_find_key(parts.gguf.get(), key)); };
+    t.assert_equal("blocks", 2u, setting("clip.gen.image.block_count"));
+    t.assert_equal("width", 128u, setting("clip.gen.image.embedding_length"));
+    t.assert_equal("from a picture: more channels", 0.9f, gguf_get_val_f32(parts.gguf.get(), gguf_find_key(parts.gguf.get(), "clip.gen.image.sampling.boundary")));
+
+    auto values = [&](const std::string & name) {
+        ggml_tensor * m = ggml_get_tensor(parts.meta.get(), name.c_str());
+        if (!m) {
+            return std::vector<float>();
+        }
+        ggml_context_ptr ctx(ggml_init({ ggml_nbytes(m) + 2 * ggml_tensor_overhead(), nullptr, false }));
+        ggml_tensor * x = ggml_dup_tensor(ctx.get(), m);
+        ggml_backend_buffer_ptr buf(ggml_backend_cpu_buffer_from_ptr(ggml_get_mem_buffer(ctx.get()), ggml_get_mem_size(ctx.get())));
+        x->buffer = buf.get();
+        parts.read({ { x, parts.offsets.at(name) } }, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+        std::vector<float> res(ggml_nelements(x));
+        if (x->type == GGML_TYPE_F16) {
+            ggml_fp16_to_fp32_row((const ggml_fp16_t *) x->data, res.data(), res.size());
+        } else {
+            std::memcpy(res.data(), x->data, ggml_nbytes(x));
+        }
+        return res;
+    };
+    const auto bias = values("v.gen.dit_high.patch_embedding.bias"), patch = values("v.gen.dit.patch_embedding.weight");
+    t.assert_true("a tensor as it lies in the second file", bias.size() == 128 && bias[3] == 3.5f);
+    t.assert_true("patches: channel, column, row", patch.size() == 80 * 128 && patch[1] == 4.0f && patch[20] == 1.0f && patch[40] == 2.0f && patch[80] == 80.0f);
+    const auto last = values("v.gen.vae.decoder.conv_in.weight.2");
+    t.assert_true("the kernel of the last frame", last.size() == 2 && last[0] == 258.0f && last[1] == 261.0f);
+    t.assert_equal("statistics of 16 channels", (size_t) 16, values("v.gen.vae.latent_mean").size());
+
+    auto refused = [&](const std::string & list) {
+        try {
+            mtmd_parts_open(list);
+        } catch (const std::exception &) {
+            return true;
+        }
+        return false;
+    };
+    t.assert_true("no VAE", refused(low + "," + high));
+    std::remove(high.c_str());
+    t.assert_true("the other network is missing", refused(low + "," + vae));
+    for (const auto & path : { low, vae, text }) {
+        std::remove(path.c_str());
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
         t.set_filter(argv[1]);
     }
     ggml_backend_load_all();
+    t.test("separate files", test_separate_files);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
     t.test("size of an input picture", test_fit_size);

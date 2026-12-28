@@ -1,4 +1,5 @@
 #include "mtmd-stage-card.h"
+#include "mtmd-parts.h"
 
 #include "../../ggml/src/ggml-read-fork.h"
 #include "../../src/llama-layerlist-fork.h"
@@ -162,7 +163,9 @@ bool mtmd_stage_card::lay(const mtmd_model & model, const std::vector<std::vecto
         for (ggml_tensor * t : next) {
             const auto it = model.drive_offsets.find(t->name);
             const bool on_drive = it != model.drive_offsets.end();
-            list.add(t, 0, on_drive ? model.drive_fd() : -1, on_drive ? it->second : 0);
+            size_t offset = on_drive ? it->second : 0;
+            const int fd  = on_drive ? model.drive_fd(offset) : -1;
+            list.add(t, 0, fd, offset);
         }
     }
 
@@ -217,7 +220,7 @@ void mtmd_stage_card::add_weights(const std::string & name, const mtmd_model & m
             }
         }
         if (!from_drive.empty()) {
-            mtmd_read_from_drive(model.drive_path, std::move(from_drive), device());
+            model.parts->read(from_drive, device());
         }
     };
 }
@@ -382,21 +385,26 @@ mtmd_ahead::~mtmd_ahead() {
 void mtmd_ahead_start(const std::string & path, size_t ram_free) {
     auto a = std::make_unique<mtmd_ahead>();
     a->path = path;
-    gguf_context_ptr gguf(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
-    std::error_code ec;
-    const size_t n_file = std::filesystem::file_size(std::filesystem::u8path(path), ec);
+    try {
+        a->parts = std::make_shared<mtmd_parts>(mtmd_parts_open(path));
+    } catch (const std::exception &) {
+        return; // the load says it
+    }
     ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
     ggml_backend_buffer_type_t buft = dev ? ggml_backend_dev_host_buffer_type(dev) : nullptr;
-    if (!gguf || ec || !buft) {
+    if (!buft || a->parts->size > ram_free) {
         return;
     }
-    a->begin = gguf_get_data_offset(gguf.get()) / direct_align() * direct_align();
-    if (n_file <= a->begin || n_file - a->begin > ram_free) {
-        return;
+    a->size = a->parts->size;
+    // each file as it is, and behind them the converted tensors
+    std::vector<std::pair<ggml_tensor *, size_t>> all;
+    a->ctx.reset(ggml_init({ ggml_tensor_overhead() * (a->parts->files.size() + a->parts->converted.size()), nullptr, true }));
+    for (const auto & f : a->parts->files) {
+        all.emplace_back(ggml_new_tensor_1d(a->ctx.get(), GGML_TYPE_I8, f.size), f.at);
     }
-    a->size = n_file - a->begin;
-    a->ctx.reset(ggml_init({ ggml_tensor_overhead(), nullptr, true }));
-    ggml_tensor * all = ggml_new_tensor_1d(a->ctx.get(), GGML_TYPE_I8, a->size);
+    for (const auto & [at, m] : a->parts->converted) {
+        all.emplace_back(ggml_new_tensor_1d(a->ctx.get(), GGML_TYPE_I8, m.size()), at);
+    }
     auto placed = std::make_shared<std::promise<bool>>();
     a->placed  = placed->get_future().share();
     a->reading = std::async(std::launch::async, [a = a.get(), all, buft, dev, placed] {
@@ -406,11 +414,14 @@ void mtmd_ahead_start(const std::string & path, size_t ram_free) {
             placed->set_value(false);
             return;
         }
-        all->buffer = a->buf.get();
-        all->data   = (void *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(a->buf.get()), direct_align());
+        char * base = (char *) GGML_PAD((uintptr_t) ggml_backend_buffer_get_base(a->buf.get()), direct_align());
+        for (const auto & [t, at] : all) {
+            t->buffer = a->buf.get();
+            t->data   = base + at;
+        }
         placed->set_value(true);
         const int64_t t1 = ggml_time_us();
-        mtmd_read_from_drive(a->path, { { all, a->begin } }, dev);
+        a->parts->read(all, dev);
         LOG_INF("mtmd_ahead: %.1f MiB of weights: memory in %.2f s, read in %.2f s\n", a->size / 1048576.0, (t1 - t0) * 1e-6, (ggml_time_us() - t1) * 1e-6);
     }).share();
     g_ahead = std::move(a);
