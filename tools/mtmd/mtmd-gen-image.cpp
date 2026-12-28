@@ -1147,8 +1147,9 @@ bool mtmd_gen_image_runner::enter_choice() {
             for (const auto & p : mtmd_gen_image_parts()) {
                 prefixes.push_back(p.prefixes);
             }
-            if (stage.part == DECODER && !card.laid()) {
-                // the steps ran on several cards: the network has no use on one now, and 6.6 GB of it took 0.26 s of a decode of 0.56 s (Qwen-Image-2.1, 2026-12-28)
+            if (stage.part == DECODER) {
+                // when the decoder needs a new layout the network has done its work: 6.6 GB of it took 0.26 s of a decode of 0.56 s (Qwen-Image-2.1 behind steps on
+                // two cards, 2026-12-28). A layout that has room for the decoder stays, with the network in it
                 prefixes[NETWORK].clear();
                 prefixes[ENCODER].clear();
             }
