@@ -2028,7 +2028,9 @@ int llama_perplexity(int argc, char ** argv) {
     llama_numa_init(params.numa);
 
     // load the model and apply lora adapter, if any
+    const int32_t n_batch = params.n_batch;
     auto llama_init = common_init_from_params(params);
+    params.n_batch = n_batch;   // fork: the start raises it for a prompt call of the server (a dense model with the pool: 65536); the chunks here are cut by the size given
 
     auto * model = llama_init->model();
     auto * ctx   = llama_init->context();
