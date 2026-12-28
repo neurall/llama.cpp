@@ -1781,6 +1781,9 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
     const bool   cells   = by_cells();
     const char * o       = llama_moe_get_opt(cells ? "media-frames" : "media-split");
     const int    hand    = o ? atoi(o) : -1;
+    if (!cells && stage.tokens.empty()) {
+        return false; // the small network that turns rows of text into rows of a video network (LTX, MiniMax H3): it takes milliseconds
+    }
     if (one_wins || stage.one_card || hand == 0 || !card.layered() || (cells && (stage.choices[0].cpu || !vae_by_cells)) || bytes_in_ram(stage.part) == 0.0) {
         return false;
     }
