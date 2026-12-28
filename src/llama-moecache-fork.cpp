@@ -10155,7 +10155,7 @@ static dense_ring_fork dense_ring_of(ggml_backend_sched_t sched, ggml_backend_de
     dense_ring_fork r;
     const auto * prb = llama_gpu_probe_find_fork(dev);
     const char * h = moe_opt("dense-ahead");   // how many matrices behind the one that is read, by hand: to measure what a longer way ahead brings
-    r.bytes = ggml_backend_sched_dense_ring_fork(sched, dev, cap > at ? cap - at : 0, llama_moe_cache_link_gbs_fork(dev) * 1e9, prb ? llama_gpu_probe_rate_fork(*prb) : 0.0, h ? atoi(h) : 0,
+    r.bytes = ggml_backend_sched_dense_ring_fork(sched, dev, cap > at ? cap - at : 0, early_link_gbs(dev) * 1e9, prb ? llama_gpu_probe_rate_fork(*prb) : 0.0, h ? atoi(h) : 0,
             &r.send_b, &r.rows, &r.wait_s);
     return r;
 }
@@ -10178,7 +10178,7 @@ static void dense_pf_say(ggml_backend_dev_t dev, int32_t n_tokens, const dense_r
             l = r.bytes;
             LLAMA_LOG_WARN("dense-prefetch: %s: a pass of %d tokens sends %.2f GB of dense weights: %s\n", ggml_backend_dev_name(dev), n_tokens, r.send_b / 1e9,
                     r.bytes ? (tr_fmt("%.0f MiB hold the matrix that is read and the next ones, ", r.bytes / 1048576.0) +
-                               (r.wait_s < 0 ? std::string("this pass times them") : tr_fmt("the card waits for %.1f ms of uploads", r.wait_s * 1e3))).c_str()
+                               (r.wait_s < -1 ? std::string("no plan: the speed of the card's link is not known") : r.wait_s < 0 ? std::string("this pass times them") : tr_fmt("the card waits for %.1f ms of uploads", r.wait_s * 1e3))).c_str()
                             : "none goes ahead (no room, or the buffer costs more than it hides)");
         }
         return;

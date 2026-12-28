@@ -65,5 +65,12 @@ int main(int argc, char ** argv) {
     }
     report("calls found", calls >= hooks.size(), std::to_string(calls));
     report("every hook call is behind its NULL test", bad == 0, std::to_string(bad) + " unguarded" + where);
+
+    // the buffer of dense weights is planned with the speed of the card's link: the rate that only a model with experts has read 0 for every picture network, and the plan never ran (2026-12-28)
+    std::string pool;
+    if (FILE * fp = fopen((path.substr(0, path.find("ggml/src/")) + "src/llama-moecache-fork.cpp").c_str(), "r")) { char buf[65536]; size_t n; while ((n = fread(buf, 1, sizeof buf, fp)) > 0) { pool.append(buf, n); } fclose(fp); }
+    const size_t ring = pool.find("static dense_ring_fork dense_ring_of("), end = ring == std::string::npos ? ring : pool.find("\n}", ring);
+    const std::string body = end == std::string::npos ? "" : pool.substr(ring, end - ring);
+    report("the dense buffer is planned with a link speed that is always measured", body.find("early_link_gbs(dev)") != std::string::npos && body.find("llama_moe_cache_link_gbs_fork") == std::string::npos, "");
     return g_fail == 0 ? 0 : 1;
 }

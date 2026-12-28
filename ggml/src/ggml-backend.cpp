@@ -4797,7 +4797,7 @@ static dense_graph ggml_backend_sched_dense_graph(ggml_backend_sched_t sched, gg
     return g;
 }
 // bytes of the buffer for them, at most `room`, 0: none. link: bytes a second to the card; it and rate 0: not known. hand > 0: the weight that is read and the next `hand` ones.
-// send_b: what the graph sends; rows: of a product, on average; wait_s: how long the card waits for uploads all the same, below 0: its speed is not known yet
+// send_b: what the graph sends; rows: of a product, on average; wait_s: how long the card waits for uploads all the same, -1: its speed is not known yet, -2: nor the link's
 extern "C" GGML_API size_t ggml_backend_sched_dense_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t room, double link, double rate, int hand, size_t * send_b, double * rows, double * wait_s);
 size_t ggml_backend_sched_dense_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t room, double link, double rate, int hand, size_t * send_b, double * rows, double * wait_s) {
     const dense_graph g = ggml_backend_sched_dense_graph(sched, dev, rate > 0.0 ? rate : 1.0);
@@ -4806,7 +4806,7 @@ size_t ggml_backend_sched_dense_ring_fork(ggml_backend_sched_t sched, ggml_backe
     for (const dense_ring::item & x : g.r.it) { *send_b += x.b; }
     *rows = g.rows;
     const size_t b = g.r.size(room, known ? link : 0.0, GGML_SCHED_MAX_PREFETCH_SLOTS, hand);
-    *wait_s = *send_b == 0 ? 0.0 : known ? g.r.wait(g.r.plan(b, GGML_SCHED_MAX_PREFETCH_SLOTS, link), link) : -1.0;
+    *wait_s = *send_b == 0 ? 0.0 : known ? g.r.wait(g.r.plan(b, GGML_SCHED_MAX_PREFETCH_SLOTS, link), link) : link > 0.0 ? -1.0 : -2.0;
     if (b > 0 && !known && link > 0.0) { sched->dense_guess = true; }
     std::lock_guard<std::mutex> lk(g_dense_mu);
     g_dense_link[dev] = link;
