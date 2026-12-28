@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+LLAMA_API bool llama_embeddings_nextn_fork(const llama_context * ctx); // src/llama-context.cpp (no header edit)
+
 namespace {
 
 // the picture model reads the prompt as the text model sees it after its last layer, without the rows of the system message
@@ -21,14 +23,19 @@ struct gen_image_encoder {
     std::vector<float>   rows;
     std::vector<int32_t> slots; // for each row: 0 = text, i = a row of the i-th picture
     int n_images = 0;
+    const bool was_on; // since the start (mtmd_helper_gen_image_settle)
 
     gen_image_encoder(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id)
-            : ctx(ctx), lctx(lctx), seq_id(seq_id), n_embd(llama_model_n_embd(llama_get_model(lctx))) {
+            : ctx(ctx), lctx(lctx), seq_id(seq_id), n_embd(llama_model_n_embd(llama_get_model(lctx))), was_on(llama_embeddings_nextn_fork(lctx)) {
         clear();
-        llama_set_embeddings_nextn(lctx, true, false);
+        if (!was_on) {
+            llama_set_embeddings_nextn(lctx, true, false);
+        }
     }
     ~gen_image_encoder() {
-        llama_set_embeddings_nextn(lctx, false, false);
+        if (!was_on) {
+            llama_set_embeddings_nextn(lctx, false, false);
+        }
         clear();
     }
     void clear() {
@@ -142,6 +149,23 @@ bool encode_video_prompt(llama_context * lctx, const char * prompt, std::vector<
 }
 
 } // namespace
+
+bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id, const mtmd_gen_image_params * params) {
+    // one word through the text encoder: its work memory has its last size and its kernels are loaded before the picture model takes all the room that is left.
+    // Its hidden states stay on: switching them in each request reserved that memory anew, when none was left (Qwen-Image-2.1, 2026-12-28)
+    bool ok = false;
+    if (mtmd_support_gen_video(ctx)) {
+        std::vector<float> rows;
+        ok = encode_video_prompt(lctx, "a", rows);
+    } else {
+        llama_set_embeddings_nextn(lctx, true, false);
+        const mtmd_input_text word = { "a", 1, /* add_special */ false, /* parse_special */ true };
+        mtmd::input_chunks chunks(mtmd_input_chunks_init());
+        llama_pos n_past = 0;
+        ok = mtmd_tokenize(ctx, chunks.ptr.get(), &word, nullptr, 0) == 0 && chunks.size() > 0 && gen_image_encoder(ctx, lctx, seq_id).eval(chunks[0], n_past);
+    }
+    return ok && mtmd_gen_image_settle(ctx, params);
+}
 
 int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id,
                               const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, unsigned char * rgba) {

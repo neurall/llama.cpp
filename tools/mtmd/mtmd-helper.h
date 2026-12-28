@@ -311,6 +311,9 @@ struct mtmd_helper_gen_image_input {
     void * encoded_user_data;
 };
 
+// mtmd_gen_image_settle() for a text model that serves nothing but the pictures: it does its one-time work too
+MTMD_API bool mtmd_helper_gen_image_settle(mtmd_context * ctx, struct llama_context * lctx, llama_seq_id seq_id, const struct mtmd_gen_image_params * params);
+
 // makes a picture with the text model of lctx as the encoder of the prompt: seq_id is cleared before and after
 // for a video model lctx holds an encoder-only text model with embeddings on, no pooling and n_ubatch of at least 512
 // rgba: receives params->n_batch * params->n_frames * params->width * params->height * 4 bytes; returns 0 on success, else as mtmd_gen_image()

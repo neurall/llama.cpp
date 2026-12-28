@@ -386,7 +386,7 @@ int main(int argc, char ** argv) {
         }
         if (vocab && !o.use_cpu) {
             const mtmd_gen_image_params gp = make_params();
-            settled = mtmd_gen_image_settle(ctx.get(), &gp);
+            settled = mtmd_helper_gen_image_settle(ctx.get(), chat->context(), 0, &gp);
         }
     }
     const bool shared = chat && (o.pool.empty() || o.pool == args[2]); // one model for both

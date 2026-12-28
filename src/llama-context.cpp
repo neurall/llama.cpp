@@ -5209,6 +5209,12 @@ void llama_context::set_embeddings(bool value) {
     cparams.embeddings = value;
 }
 
+// fork: whether the context hands out its hidden states. Who needs them for a while leaves the switch alone when it is on already: each change is a new reserve
+LLAMA_API bool llama_embeddings_nextn_fork(const llama_context * ctx);
+bool llama_embeddings_nextn_fork(const llama_context * ctx) {
+    return ctx->get_cparams().embeddings_nextn;
+}
+
 void llama_context::set_embeddings_nextn(bool value, bool masked) {
     LLAMA_LOG_DEBUG("%s: value = %d, masked = %d\n", __func__, value, masked);
 
