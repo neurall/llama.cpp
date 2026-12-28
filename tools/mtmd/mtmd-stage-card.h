@@ -96,6 +96,8 @@ struct mtmd_ahead {
 };
 // ram_free: what the weights may take; a larger file is not read ahead
 void mtmd_ahead_start(const std::string & path, size_t ram_free);
+// frees what nobody took. A program calls it before it ends: later, at the end of the process, the card's runtime that gave the memory is gone
+void mtmd_ahead_drop();
 // the bytes that are taken already for this file
 size_t mtmd_ahead_size(const std::string & path);
 // null: nothing was read ahead for this file

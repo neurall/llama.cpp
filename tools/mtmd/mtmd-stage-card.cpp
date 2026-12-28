@@ -417,6 +417,8 @@ void mtmd_ahead_start(const std::string & path, size_t ram_free) {
     g_ahead = std::move(a);
 }
 
+void mtmd_ahead_drop() { g_ahead.reset(); }
+
 size_t mtmd_ahead_size(const std::string & path) {
     return g_ahead && g_ahead->path == path ? g_ahead->size : 0;
 }

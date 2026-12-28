@@ -1,5 +1,6 @@
 #include "arg.h"
 #include "common.h"
+#include "ggml-fork-api.h"
 #include "log.h"
 #include "llama.h"
 #include "llama-fork.h"
@@ -19,6 +20,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+GGML_FORK_API size_t ggml_backend_pool_left_fork(ggml_backend_dev_t dev); // ggml-backend.cpp
 
 // INTERNAL TOOL FOR DEBUGGING PURPOSES ONLY
 // writes pictures as PAM (RGBA); a video model writes <out>.0001.pam and so on, and <out> with ffmpeg when that is installed
@@ -247,6 +250,7 @@ int main(int argc, char ** argv) {
     }
 
     // the weights of the picture model come into RAM while the text encoder and the pool start
+    struct drop_t { ~drop_t() { mtmd_ahead_drop(); } } drop; // a start that failed before the model took them
     if (is_gen && !o.use_cpu) {
         std::error_code ec;
         const size_t ram = llama_get_memory_available(), taken = (size_t(4) << 30) + std::filesystem::file_size(std::filesystem::u8path(o.pool.empty() ? args[2] : o.pool), ec);
@@ -281,8 +285,6 @@ int main(int argc, char ** argv) {
             for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
                 if (ggml_backend_dev_type(ggml_backend_dev_get(i)) == GGML_BACKEND_DEVICE_TYPE_GPU) {
                     cp.devices = { ggml_backend_dev_get(i), nullptr };
-                    size_t total = 0;
-                    ggml_backend_dev_memory(ggml_backend_dev_get(i), &room, &total);
                     break;
                 }
             }
@@ -291,6 +293,15 @@ int main(int argc, char ** argv) {
         vp.vocab_only = true;
         vp.devices = cp.devices.empty() ? nullptr : cp.devices.data();
         llama_model_ptr vocab(o.pool.empty() ? llama_model_load_from_file(args[2].c_str(), vp) : nullptr);
+        if (o.pool.empty() && !cp.devices.empty()) {
+            // the vocabulary's load has opened the pool. What the card has beside it is CUDA's: counted as room, 5757 MiB of weights were sent into 5636 (6 GB card, 2026-12-28)
+            size_t total = 0;
+            ggml_backend_dev_memory(cp.devices[0], &room, &total);
+            if (const size_t left = ggml_backend_pool_left_fork(cp.devices[0]); left > 0) {
+                cp.fit_params_target[0] = room - left; // the fit leaves CUDA its part and no more
+                room = left;
+            }
+        }
         if (vocab && llama_model_has_encoder(vocab.get())) {
             cp.n_ctx = cp.n_batch = cp.n_ubatch = 512;
             cp.embedding    = true;
@@ -307,8 +318,9 @@ int main(int argc, char ** argv) {
                 cp.n_gpu_layers = 0;
             }
         }
-        if (o.pool.empty() && vocab && room >= llama_model_size(vocab.get())) {
-            cp.fit_params = false; // the encoder fits, and its context is given: nothing to fit
+        if (o.pool.empty() && vocab && room / 2 >= llama_model_size(vocab.get())) {
+            // shortcut: the encoder's graph is taken for smaller than its weights; with less room the fit measures it (0.5 s)
+            cp.fit_params = false;
         }
         chat = common_init_from_params(cp);
         if (!chat || !chat->context()) {

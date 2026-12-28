@@ -4873,6 +4873,9 @@ struct mtmd_model_loader {
                 model.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(model.ctx_data.get(), buft));
             }
             ggml_backend_set_alloc_phase_fn_fork(nullptr, nullptr);
+            if (!model.buf) {
+                throw std::runtime_error(mtmd_format("%s: no memory for the weights of %s\n", __func__, fname.c_str()));
+            }
             ggml_backend_buffer_set_usage(model.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
             // read the weight from file
             if (!no_alloc && !model.ahead) {
