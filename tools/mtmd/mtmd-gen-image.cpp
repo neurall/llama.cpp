@@ -585,7 +585,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     for (const auto & [name, data] : inp) {
         ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
         GGML_ASSERT(t != nullptr && ggml_nbytes(t) == data.second);
-        if (name == "inp_text" && text_lies && as == placed_as) {
+        if (name == "inp_text" && text_lies && text_lies == text_now && as == placed_as) {
             continue; // of an earlier step
         }
         ggml_backend_tensor_set(t, data.first, 0, data.second);
@@ -608,7 +608,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     if (keep) {
         placed_as = as;
         placed_gf = gf;
-        text_lies = true;
+        text_lies = text_now;
         end.r     = nullptr;
     }
     return true;
@@ -2183,8 +2183,8 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of(const std::vector
     return next;
 }
 
-void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { text_lies = false; enter(steps_of(layouts, n_text)); }
-void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given, bool high, int n_passes) { text_lies = false; enter(steps_of_video(n_tokens, n_given, high, n_passes)); }
+void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { text_lies = nullptr; enter(steps_of(layouts, n_text)); }
+void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given, bool high, int n_passes) { text_lies = nullptr; enter(steps_of_video(n_tokens, n_given, high, n_passes)); }
 void mtmd_gen_image_runner::time_cards(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { time_cards(steps_of(layouts, n_text)); }
 void mtmd_gen_image_runner::time_cards_video(int n_tokens, int n_given, int n_passes) { time_cards(steps_of_video(n_tokens, n_given, false, n_passes)); } // both networks have the same size
 
@@ -2269,6 +2269,7 @@ mtmd_gen_image_runner::kept_middle * mtmd_gen_image_runner::middle_of(const void
 
 bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * ()> & build, const inputs & inp, const void * key, int n_rows, bool again,
         std::vector<float> & out, bool & no_room, const std::string & as) {
+    text_now = key;
     const double allowed = mtmd_step_reuse_allowed(n_steps);
     // shortcut: not with the matrices divided over cards; add their parts of the rows when that way is picked
     const bool may = allowed > 0.0 && again && !is_sd() && !no_middles && !all_steps && model.hparams.n_layer > 2 && !split && !card.on_cpu && (lanes || card.pooled());
