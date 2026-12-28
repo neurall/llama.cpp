@@ -222,6 +222,7 @@ struct mtmd_hparams {
     float              gen_image_flow_shift = 0.0f; // 0 = computed from the size of the picture
     std::string        gen_image_schedule;          // empty = the one of the model family
     std::vector<float> gen_image_sigmas;
+    float              gen_image_boundary = 0.0f;   // the network for high noise runs from this noise level on
 
     // sampling defaults of the generated audio: greedy, no top-k, no repetition penalty
     float   gen_temp           = 0.0f;

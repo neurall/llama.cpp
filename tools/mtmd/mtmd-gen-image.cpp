@@ -266,9 +266,21 @@ void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vecto
     }
 }
 
+std::vector<float> mtmd_gen_image_join(const std::vector<float> & a, int n_a, const std::vector<float> & b, int n_b) {
+    GGML_ASSERT(a.size() / n_a == b.size() / n_b);
+    std::vector<float> res;
+    res.reserve(a.size() + b.size());
+    for (size_t i = 0; i < a.size() / n_a; i++) {
+        res.insert(res.end(), a.begin() + i * n_a, a.begin() + (i + 1) * n_a);
+        res.insert(res.end(), b.begin() + i * n_b, b.begin() + (i + 1) * n_b);
+    }
+    return res;
+}
+
 const std::vector<mtmd_gen_image_part> & mtmd_gen_image_parts() {
     static const std::vector<mtmd_gen_image_part> parts = {
         { "VAE encoder", 1, { "v.gen.vae.encoder.", "v.gen.vae.quant_conv.",      "v.gen.vae.latent_" } },
+        { "network for high noise", 2, { "v.gen.dit_high." } }, // only some models have it
         { "network",     2, { "v.gen.dit." } },
         { "VAE decoder", 1, { "v.gen.vae.decoder.", "v.gen.vae.post_quant_conv.", "v.gen.vae.latent_" } },
     };
@@ -290,9 +302,12 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     n_vae_patch = vae.n_patch();
     n_downscale = vae.n_downscale();
     n_patch     = 1;
+    n_seen      = 0;
     if (is_video()) {
-        n_patch = (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.patch_embedding.weight")->ne[0] / (double) n_channels));
+        n_patch = (int) std::lround(std::sqrt(model.cbx_tensors.at("v.gen.dit.head.head.weight")->ne[1] / (double) n_channels));
+        n_seen  = (int) model.cbx_tensors.at("v.gen.dit.patch_embedding.weight")->ne[0] / (n_patch * n_patch) - n_channels;
     }
+    two_networks = model.cbx_tensors.count("v.gen.dit_high.patch_embedding.weight") > 0;
 }
 
 bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room,
@@ -558,11 +573,11 @@ bool mtmd_gen_image_runner::run_groups(bool encode, int width, int height, const
     return false;
 }
 
-bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent) {
+bool mtmd_gen_image_runner::encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey) {
     const int    p = n_vae_patch, w = width / p, h = height / p;
     const size_t n_plane = (size_t) w * h, n_frame = n_plane * n_colors * p * p;
-    std::vector<float> pixels(n_frame * n_frames);
-    for (size_t i = 0; i < (size_t) width * height * n_frames; i++) {
+    std::vector<float> pixels(n_frame * n_frames, 0.0f);
+    for (size_t i = 0; i < (size_t) width * height * (n_frames - n_grey); i++) {
         const int    x = (int) (i % width), y = (int) (i / width % height);
         const size_t cell = i / ((size_t) width * height) * n_frame + (size_t) (y / p) * w + x / p;
         for (int c = 0; c < n_colors; c++) {
@@ -761,7 +776,7 @@ static std::map<std::string, ggml_tensor *> one_layer_of(const std::map<std::str
 }
 
 double mtmd_gen_image_runner::time_network(size_t gpu) {
-    const std::string & prefix = mtmd_gen_image_parts()[NETWORK].prefixes[0];
+    const std::string & prefix = mtmd_gen_image_parts()[stage.part].prefixes[0];
     const int all = model.hparams.n_layer, some[2] = { std::min(2, all), std::min(6, all) }; // the layers are alike: two lengths tell what one costs and what the rest does
     lanes = std::make_unique<mtmd_lane_cards>(std::vector<ggml_backend_t>{ cards->all[gpu] }, backends.backend_cpu); // all rows on this GPU
     lanes->set_weights(one_layer_of(weights, prefix), { prefix });
@@ -880,7 +895,7 @@ void mtmd_gen_image_runner::open_lanes() {
         from_home = true;
     } else if (!lanes) {
         lanes = std::make_unique<mtmd_lane_cards>(cards->all, backends.backend_cpu);
-        lanes->set_weights(weights, stays ? all_prefixes() : decoder ? mtmd_gen_image_parts()[DECODER].prefixes : std::vector<std::string>{ mtmd_gen_image_parts()[NETWORK].prefixes[0] });
+        lanes->set_weights(weights, stays ? all_prefixes() : mtmd_gen_image_parts()[stage.part].prefixes);
     }
     lanes->what  = decoder ? "parts of the frames" : "token rows";
     lanes->apart = decoder;
@@ -934,7 +949,7 @@ bool mtmd_gen_image_runner::fit_matrices(const std::vector<int> & to) {
         }
         n_chunks = c.n_chunks;
         split    = std::make_unique<mtmd_split_cards>(used, shares, backends.backend_cpu); // the graphs ask for it
-        if (split->prepare(weights, mtmd_gen_image_parts()[NETWORK].prefixes[0], model.hparams.n_embd / model.hparams.n_head, stage.graphs_of(c)) && (!c.together || split->sent() > 0)) {
+        if (split->prepare(weights, mtmd_gen_image_parts()[stage.part].prefixes[0], model.hparams.n_embd / model.hparams.n_head, stage.graphs_of(c)) && (!c.together || split->sent() > 0)) {
             stage.i_choice = split_choice = i;
             split_to       = to;
             return true;
@@ -1073,7 +1088,7 @@ std::vector<gpu_now> mtmd_gen_image_runner::gpus_now() const {
 
 // the ways to share a step of the network
 gpu_job mtmd_gen_image_runner::network_job(const std::vector<gpu_now> & now) {
-    const double bytes = bytes_in_ram(NETWORK);
+    const double bytes = bytes_in_ram(stage.part);
     gpu_job job;
     job.name   = "a step of the " + std::string(is_video() ? "clip" : "picture") + " network with " + std::to_string(model.hparams.n_layer) + " layers and " + std::to_string((int) (bytes / 1048576.0)) + " MiB";
     job.pieces = rows_of_a_step().second;
@@ -1355,6 +1370,7 @@ bool mtmd_gen_image_runner::enter_choice() {
                 // when the decoder needs a new layout the network has done its work: 6.6 GB of it took 0.26 s of a decode of 0.56 s (Qwen-Image-2.1 behind steps on
                 // two cards, 2026-12-28). A layout that has room for the decoder stays, with the network in it
                 prefixes[NETWORK].clear();
+                prefixes[NETWORK_HIGH].clear();
                 prefixes[ENCODER].clear();
             }
             if (!card.lay(model, prefixes, stage.part, stage.graphs_of(c), whole)) {
@@ -1461,6 +1477,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_giv
     g->n_chunks = n_chunks;
     g->n_layers = n_layers;
     g->split    = split != nullptr;
+    g->net      = stage.part == NETWORK_HIGH ? "dit_high" : "dit";
     g->mid = mid;
     set_lanes(*g);
     ggml_cgraph * gf = g->build_velocity(n_tokens, n_given);
@@ -1495,13 +1512,13 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of(const std::vector
 }
 
 void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { enter(steps_of(layouts, n_text)); }
-void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given) { enter(steps_of_video(n_tokens, n_given)); }
+void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given, bool high) { enter(steps_of_video(n_tokens, n_given, high)); }
 void mtmd_gen_image_runner::time_cards(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { time_cards(steps_of(layouts, n_text)); }
-void mtmd_gen_image_runner::time_cards_video(int n_tokens, int n_given) { time_cards(steps_of_video(n_tokens, n_given)); }
+void mtmd_gen_image_runner::time_cards_video(int n_tokens, int n_given) { time_cards(steps_of_video(n_tokens, n_given, false)); } // both networks have the same size
 
-mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_tokens, int n_given) {
+mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_tokens, int n_given, bool high) {
     running next;
-    next.part    = NETWORK;
+    next.part    = high ? NETWORK_HIGH : NETWORK;
     next.choices = network_choices(/* with_kept */ false, /* with_together */ false);
     next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given); });
     next.tokens.emplace_back(n_tokens, 0);

@@ -244,6 +244,7 @@ struct mtmd_model_loader {
                 get_f32(KEY_GEN_IMAGE_FLOW_SHIFT, hparams.gen_image_flow_shift, false);
                 get_string(KEY_GEN_IMAGE_SCHEDULE, hparams.gen_image_schedule, false);
                 get_arr_f32(KEY_GEN_IMAGE_SIGMAS, hparams.gen_image_sigmas, false);
+                get_f32(KEY_GEN_IMAGE_BOUNDARY, hparams.gen_image_boundary, false);
 
             } else {
                 GGML_ASSERT(false && "unknown modality");
@@ -1636,7 +1637,7 @@ struct mtmd_model_loader {
         }
         const auto on_drive = mtmd_stage_from_drive(stages, ram_free);
         for (size_t i = 0; i < stages.size(); i++) {
-            if (!on_drive[i]) {
+            if (!on_drive[i] || stages[i].weights == 0) {
                 continue;
             }
             const std::string prefix = mtmd_gen_image_parts()[i].prefixes[0];

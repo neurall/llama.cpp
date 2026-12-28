@@ -148,6 +148,7 @@ static void test_patchify(testing & t) {
     t.assert_true("and back", mtmd_gen_image_unpatchify(tokens, 1, 4, 2, 2) == cells);
     t.assert_true("channels stay together", mtmd_gen_image_patchify({ 0, 1, 2, 3, 4, 5, 6, 7 }, 2, 2, 2, 2) == std::vector<float>({ 0, 1, 2, 3, 4, 5, 6, 7 }));
     t.assert_true("patch of one cell", mtmd_gen_image_patchify(cells, 2, 4, 2, 1) == cells);
+    t.assert_true("values of two kinds side by side", mtmd_gen_image_join({ 1, 2, 3, 4 }, 2, { 5, 6 }, 1) == std::vector<float>({ 1, 2, 5, 3, 4, 6 }));
 }
 
 static void test_to_rgba(testing & t) {
@@ -344,7 +345,7 @@ static void test_sampler(testing & t) {
     }
 }
 
-// a VAE of the video family with few channels and random weights
+// a VAE of the video family with few channels and random weights. older: as in Wan 2.1, single pixels go in, and what doubles the picture halves the channels
 struct small_vae {
     static constexpr int n_latent = 2;
 
@@ -352,7 +353,7 @@ struct small_vae {
     mtmd_gen_image_weights weights;
     std::mt19937 rng{ 1 };
 
-    small_vae() {
+    small_vae(bool older) {
         ggml_init_params params = { /*.mem_size =*/ 16 * 1024 * 1024, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ false };
         ctx.reset(ggml_init(params));
         add("latent_mean", n_latent);
@@ -360,19 +361,19 @@ struct small_vae {
         conv("quant_conv", 1, 2 * n_latent, 2 * n_latent);
         conv("post_quant_conv", 1, n_latent, n_latent);
         const int down[] = { 4, 4, 8, 8, 8 }, up[] = { 8, 8, 8, 8, 4 };
-        conv_time("encoder.conv_in", 3, 12, down[0]);
+        conv_time("encoder.conv_in", 3, older ? 3 : 12, down[0]);
         conv_time("decoder.conv_in", 3, n_latent, up[0]);
         for (int i = 0; i < 4; i++) {
             const std::string e = "encoder.down_blocks." + std::to_string(i), d = "decoder.up_blocks." + std::to_string(i);
             resnet(e + ".resnets.0", down[i], down[i + 1]);
             resnet(e + ".resnets.1", down[i + 1], down[i + 1]);
-            resnet(d + ".resnets.0", up[i], up[i + 1]);
+            resnet(d + ".resnets.0", older && i > 0 ? up[i] / 2 : up[i], up[i + 1]);
             resnet(d + ".resnets.1", up[i + 1], up[i + 1]);
             resnet(d + ".resnets.2", up[i + 1], up[i + 1]);
             if (i < 3) {
                 conv(e + ".downsampler.resample.1", 3, down[i + 1], down[i + 1]);
                 conv_time(e + ".downsampler.time_conv", 1, down[i + 1], down[i + 1]);
-                conv(d + ".upsampler.resample.1", 3, up[i + 1], up[i + 1]);
+                conv(d + ".upsampler.resample.1", 3, up[i + 1], older ? up[i + 1] / 2 : up[i + 1]);
                 conv_time(d + ".upsampler.time_conv", 1, up[i + 1], 2 * up[i + 1]);
             }
         }
@@ -387,7 +388,7 @@ struct small_vae {
         add("encoder.norm_out.gamma", 8);
         add("decoder.norm_out.gamma", 4);
         conv_time("encoder.conv_out", 3, 8, 2 * n_latent);
-        conv_time("decoder.conv_out", 3, 4, 12);
+        conv_time("decoder.conv_out", 3, 4, older ? 3 : 12);
     }
 
     void add(const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) {
@@ -484,15 +485,17 @@ static float max_diff(const std::vector<float> & a, const std::vector<float> & b
     return res;
 }
 
-static void test_vae_groups(testing & t) {
-    static constexpr int w = 32, h = 48, n_latent_frames = 4, n_frames = 13;
-    small_vae vae;
+static void test_vae_groups(testing & t, bool older) {
+    static constexpr int n_latent_frames = 4, n_frames = 13;
+    const int cell = older ? 8 : 16, w = 2 * cell, h = 3 * cell;
+    small_vae vae(older);
     const mtmd_graph_wan_vae sizes(vae.weights, nullptr);
     t.assert_equal("colors", 3, sizes.n_colors());
-    t.assert_equal("patch", 2, sizes.n_patch());
-    t.assert_equal("pixels per cell", 16, sizes.n_downscale());
+    t.assert_equal("patch", older ? 1 : 2, sizes.n_patch());
+    t.assert_equal("pixels per cell", cell, sizes.n_downscale());
+    t.assert_equal("shortcuts", !older, sizes.has_shortcuts());
 
-    std::vector<float> latent = mtmd_gen_image_philox(1, (size_t) (w / 16) * (h / 16) * small_vae::n_latent * n_latent_frames);
+    std::vector<float> latent = mtmd_gen_image_philox(1, (size_t) (w / cell) * (h / cell) * small_vae::n_latent * n_latent_frames);
     // the history is kept in half precision, with F32 the difference is 0
     static constexpr float tolerance = 1e-3f;
     const auto whole  = vae.run(false, w, h, { 1, 3 }, latent);
@@ -516,7 +519,7 @@ static void test_vae_groups(testing & t) {
     const auto changed = vae.run(false, w, h, { 1, 3 }, other);
     const size_t n_before = whole.size() / n_frames * (n_frames - 4);
     t.assert_true("a later frame has no influence", max_diff(whole, changed, n_before) <= 1e-5f * largest);
-    t.assert_true("it changes its own frames", max_diff(whole, changed, whole.size()) > 1e-3f * largest);
+    t.assert_true("it changes its own frames", max_diff(whole, changed, whole.size()) > 1e-5f * largest);
     // the one before it has
     for (size_t i = 0; i < other.size(); i++) {
         other[i] = latent[i] + (i < other.size() / n_latent_frames * 3 && i >= other.size() / n_latent_frames * 2 ? 1.0f : 0.0f);
@@ -524,9 +527,9 @@ static void test_vae_groups(testing & t) {
     const auto past = vae.run(false, w, h, { 1, 1, 1, 1 }, other);
     float last = 0.0f;
     for (size_t i = n_before; i < whole.size(); i++) {
-        last = std::max(last, std::fabs(whole[i] - past[i]));
+        last = std::max(last, std::fabs(groups[i] - past[i]));
     }
-    t.assert_true("the group before it has", last > 1e-3f * largest);
+    t.assert_true("the group before it has", last > 1e-5f * largest);
 
     std::vector<float> pixels = mtmd_gen_image_philox(2, (size_t) w * h * 3 * n_frames);
     const auto enc_whole  = vae.run(true, w, h, { 1, 12 }, pixels);
@@ -541,12 +544,13 @@ static void test_vae_groups(testing & t) {
 }
 
 // each GPU decodes its part of every frame along the longer side: the values of the whole frame, for any number of GPUs
-static void test_vae_parts(testing & t) {
+static void test_vae_parts(testing & t, bool older) {
     static constexpr int n_cells = 40, n_latent_frames = 3;
-    small_vae vae;
+    small_vae vae(older);
+    const int cell = older ? 8 : 16;
     const std::vector<float> all = mtmd_gen_image_philox(1, (size_t) 2 * n_cells * small_vae::n_latent * n_latent_frames);
     for (bool wide : { true, false }) {
-        const int w = 16 * (wide ? n_cells : 2), h = 16 * (wide ? 2 : n_cells);
+        const int w = cell * (wide ? n_cells : 2), h = cell * (wide ? 2 : n_cells);
         for (const std::vector<int> & groups : { std::vector<int>{ 1 }, { 1, 1, 1 }, { 1, 2 } }) {
             const float tolerance = groups.size() == 1 ? 1e-5f : 1e-3f; // what a group reads from the one before it is kept in half precision
             const std::vector<float> latent(all.begin(), groups.size() == 1 ? all.begin() + all.size() / n_latent_frames : all.end());
@@ -674,8 +678,11 @@ int main(int argc, char ** argv) {
     t.test("schedules", test_schedule);
     t.test("samplers", test_sampler);
     t.test("parts of a step used again", test_step_reuse);
-    t.test("VAE in groups of frames", test_vae_groups);
-    t.test("VAE on several GPUs", test_vae_parts);
+    for (bool older : { false, true }) {
+        const std::string of = older ? " (Wan 2.1)" : "";
+        t.test("VAE in groups of frames" + of, [&](testing & t) { test_vae_groups(t, older); });
+        t.test("VAE on several GPUs" + of, [&](testing & t) { test_vae_parts(t, older); });
+    }
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

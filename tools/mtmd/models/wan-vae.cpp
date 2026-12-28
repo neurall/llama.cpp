@@ -141,6 +141,12 @@ int mtmd_graph_wan_vae::n_levels(const std::string & name) const {
     return n;
 }
 
+// in the VAE of Wan 2.1 what doubles the picture halves the channels, the later ones have shortcuts around it instead
+bool mtmd_graph_wan_vae::has_shortcuts() const {
+    const ggml_tensor * t = weight("vae.decoder.up_blocks.0.upsampler.resample.1.weight");
+    return t->ne[2] == t->ne[3];
+}
+
 int mtmd_graph_wan_vae::n_downscale() const {
     return n_patch() << (n_levels("vae.encoder.down_blocks") - 1);
 }
@@ -290,6 +296,7 @@ ggml_tensor * mtmd_graph_wan_vae::dup_up(ggml_tensor * x, int64_t n_out, int fac
 
 ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_frames, bool first) {
     const int p = n_patch(), n_down = n_levels("vae.encoder.down_blocks") - 1;
+    const bool shortcuts = has_shortcuts();
     ggml_tensor * x = conv_time(input(GGML_TYPE_F32, "inp_pixels", width / p, height / p, n_colors() * p * p, n_frames), "vae.encoder.conv_in", first);
     for (int i = 0; i <= n_down; i++) {
         const std::string name = "vae.encoder.down_blocks." + std::to_string(i);
@@ -301,9 +308,9 @@ ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_fram
             if (factor_t > 1 && (history || !first)) {
                 h = conv_time(h, name + ".downsampler.time_conv", first, 0, factor_t);
             }
-            x = avg_down(x, h->ne[2], factor_t);
+            x = shortcuts ? avg_down(x, h->ne[2], factor_t) : x;
         }
-        x = ggml_add(ctx0, h, x);
+        x = shortcuts ? ggml_add(ctx0, h, x) : h;
     }
     x = middle(x, "vae.encoder.mid_block", first);
     x = conv_time(ggml_silu(ctx0, norm(x, "vae.encoder.norm_out")), "vae.encoder.conv_out", first);
@@ -321,6 +328,7 @@ ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_fram
     // both sides, as the last one and the one behind each doubling do. So its part has the values of the whole picture and no card waits for another. Only the
     // attention in front of the levels reads all cells: each card computes those few whole
     static constexpr int n_conv = 6;
+    const bool shortcuts = has_shortcuts();
     const int side = w < h ? 1 : 0;
     lane_rows = side == 0 ? w : h;
     std::vector<int> beyond(n_up + 1, n_conv + 1); // cells of each level beyond the border
@@ -356,7 +364,7 @@ ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_fram
                     y = ggml_reshape_4d(ctx0, y, y->ne[0], y->ne[1], y->ne[2] / 2, y->ne[3] * 2);
                 }
                 y = conv(ggml_upscale(ctx0, y, 2, GGML_SCALE_MODE_NEAREST), name + ".upsampler.resample.1");
-                return ggml_add(ctx0, y, dup_up(x, y->ne[2], factor_t, first));
+                return shortcuts ? ggml_add(ctx0, y, dup_up(x, y->ne[2], factor_t, first)) : y;
             };
 
             ggml_tensor * x = ggml_add(ctx0, ggml_mul(ctx0, latent, weight("vae.latent_std")), weight("vae.latent_mean"));

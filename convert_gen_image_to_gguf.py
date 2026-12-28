@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Packs a picture or video model and its VAE into one file for --mmproj: Qwen-Image-2.1 or Wan 2.2 TI2V 5B.
+"""Packs a picture or video model and its VAE into one file for --mmproj: Qwen-Image-2.1, Wan 2.2 TI2V 5B or Wan 2.2 A14B (text or picture to video).
 
 The image model comes from a GGUF, most of its tensors are copied as they are, the VAE from a safetensors file.
 The text encoder is a separate model for -m: Qwen3-VL-8B for Qwen-Image-2.1, the encoder of UMT5-XXL for Wan.
 The vision encoder of Qwen3-VL-8B (--vision, the mmproj file of that model) joins this file: editing a picture needs it.
+Wan 2.2 A14B has two networks: the one for low noise levels comes first, --high-noise names the other one.
 A model made for few steps gets its own steps, guidance and noise levels as the defaults of the file.
 """
 from __future__ import annotations
@@ -24,6 +25,7 @@ import gguf.gguf_reader  # noqa: E402
 gguf.gguf_reader.GGML_MAX_DIMS = 5  # the patch embedding of a video model is a 3D convolution
 
 PREFIX_DIT = "v.gen.dit."
+PREFIX_DIT_HIGH = "v.gen.dit_high."
 PREFIX_VAE = "v.gen.vae."
 
 # statistics of the latent channels, the image model works on (latent - mean) / std
@@ -66,6 +68,23 @@ WAN_STD = [
     0.3971, 1.0600, 0.3943, 0.5537, 0.5444, 0.4089, 0.7468, 0.7744,
 ]
 
+# of the VAE of Wan 2.1, which Wan 2.2 A14B uses too
+WAN_21_MEAN = [
+    -0.7571, -0.7089, -0.9113, 0.1075, -0.1745, 0.9653, -0.1517, 1.5508,
+    0.4134, -0.0715, 0.5517, -0.3632, -0.1922, -0.9497, 0.2503, -0.2921,
+]
+WAN_21_STD = [
+    2.8184, 1.4541, 2.3275, 2.6558, 1.2196, 1.7708, 2.6052, 2.0743,
+    3.2687, 2.1526, 2.8652, 1.5579, 1.6382, 1.1253, 2.8251, 1.9160,
+]
+
+
+def level_of(m: re.Match) -> str:
+    """The VAE of Wan 2.1 counts the parts of all levels: two blocks and what halves the picture, or three blocks and what doubles it."""
+    level, i = divmod(int(m[2]), 3 if m[1] == "down" else 4)
+    return f".{m[1]}_blocks.{level}." + (f"{m[1]}sampler." if m[3] in ("resample", "time_conv") else f"resnets.{i}.") + m[3]
+
+
 # names of the Wan VAE to the ones of Qwen-Image-2.1, which has the same parts
 WAN_VAE_NAMES = [
     (r"^conv1\.", "quant_conv."),
@@ -80,6 +99,7 @@ WAN_VAE_NAMES = [
     (r"\.downsamples\.(\d+)\.downsamples\.(\d+)\.", r".down_blocks.\1.resnets.\2."),
     (r"\.upsamples\.(\d+)\.upsamples\.(\d+)\.(resample|time_conv)\b", r".up_blocks.\1.upsampler.\3"),
     (r"\.upsamples\.(\d+)\.upsamples\.(\d+)\.", r".up_blocks.\1.resnets.\2."),
+    (r"\.(down|up)samples\.(\d+)\.(residual|shortcut|resample|time_conv)\b", level_of),
     (r"\.residual\.0\.", ".norm1."),
     (r"\.residual\.2\.", ".conv1."),
     (r"\.residual\.3\.", ".norm2."),
@@ -143,6 +163,21 @@ def add_qwen_image(writer: gguf.GGUFWriter, dit: dict) -> None:
         writer.add_tensor(PREFIX_DIT + name, t.data, raw_shape=t.data.shape, raw_dtype=t.tensor_type)
 
 
+def add_wan_network(writer: gguf.GGUFWriter, dit: dict, prefix: str) -> None:
+    for name, t in dit.items():
+        if name == "patch_embedding.weight":
+            # a matrix over the values of a token, in the order that the model gives them out: row, column, channel
+            data = np.array(t.data, dtype=np.float32)
+            if data.ndim != 5 or data.shape[2] != 1:
+                raise ValueError(f"{name}: unexpected shape {data.shape}")
+            data = data[:, :, 0].transpose(0, 2, 3, 1)
+            writer.add_tensor(prefix + name, np.ascontiguousarray(data.reshape(data.shape[0], -1)))
+        elif name.endswith((".bias", "modulation")) or "norm" in name:
+            writer.add_tensor(prefix + name, np.array(t.data, dtype=np.float32))
+        else:
+            writer.add_tensor(prefix + name, t.data, raw_shape=t.data.shape, raw_dtype=t.tensor_type)
+
+
 def add_wan(writer: gguf.GGUFWriter, dit: dict) -> None:
     n_embd = int(dit["patch_embedding.bias"].shape[0])
     writer.add_name("Wan")
@@ -152,18 +187,11 @@ def add_wan(writer: gguf.GGUFWriter, dit: dict) -> None:
     writer.add_uint32("clip.gen.image.block_count", 1 + max(int(name.split(".")[1]) for name in dit if name.startswith("blocks.")))
     writer.add_uint32("clip.gen.image.attention.head_count", n_embd // 128)  # the head size of all Wan models, no tensor shows it
     writer.add_uint32("clip.gen.image.projection_dim", int(dit["text_embedding.0.weight"].shape[0]))
-    for name, t in dit.items():
-        if name == "patch_embedding.weight":
-            # a matrix over the values of a token, in the order that the model gives them out: row, column, channel
-            data = np.array(t.data, dtype=np.float32)
-            if data.ndim != 5 or data.shape[2] != 1:
-                raise ValueError(f"{name}: unexpected shape {data.shape}")
-            data = data[:, :, 0].transpose(0, 2, 3, 1)
-            writer.add_tensor(PREFIX_DIT + name, np.ascontiguousarray(data.reshape(data.shape[0], -1)))
-        elif name.endswith((".bias", "modulation")) or "norm" in name:
-            writer.add_tensor(PREFIX_DIT + name, np.array(t.data, dtype=np.float32))
-        else:
-            writer.add_tensor(PREFIX_DIT + name, t.data, raw_shape=t.data.shape, raw_dtype=t.tensor_type)
+    add_wan_network(writer, dit, PREFIX_DIT)
+
+
+def read_dit(path: Path) -> dict:
+    return {t.name.removeprefix("model.diffusion_model."): t for t in gguf.GGUFReader(path).tensors}
 
 
 def main() -> None:
@@ -171,6 +199,8 @@ def main() -> None:
     parser.add_argument("dit", type=Path, help="image or video model, GGUF")
     parser.add_argument("vae", type=Path, help="VAE of the model, safetensors")
     parser.add_argument("outfile", type=Path, help="file to write")
+    parser.add_argument("--high-noise", type=Path, help="second network of Wan 2.2 A14B, for the high noise levels, GGUF")
+    parser.add_argument("--boundary", type=float, help="noise level from which on the second network runs, default 0.9 for picture to video, else 0.875")
     parser.add_argument("--vision", type=Path, help="vision encoder of Qwen3-VL-8B, GGUF")
     parser.add_argument("--steps", type=int, help="default steps")
     parser.add_argument("--cfg-scale", type=float, help="default guidance scale, 1 = off")
@@ -181,7 +211,7 @@ def main() -> None:
     if args.outfile.exists():
         sys.exit(f"{args.outfile} exists already")
 
-    dit = {t.name.removeprefix("model.diffusion_model."): t for t in gguf.GGUFReader(args.dit).tensors}
+    dit = read_dit(args.dit)
     is_wan = "patch_embedding.weight" in dit
     sigmas = json.loads(args.model_index.read_text())["sample_sigmas"] if args.model_index else None
     if sigmas and args.steps not in (None, len(sigmas)):
@@ -214,10 +244,20 @@ def main() -> None:
             writer.add_tensor(t.name, t.data, raw_shape=t.data.shape, raw_dtype=t.tensor_type)
 
     (add_wan if is_wan else add_qwen_image)(writer, dit)
+    if args.high_noise:
+        high = read_dit(args.high_noise)
+        if not is_wan or {n: tuple(t.shape) for n, t in high.items()} != {n: tuple(t.shape) for n, t in dit.items()}:
+            sys.exit(f"{args.high_noise} is not the second network of {args.dit}")
+        add_wan_network(writer, high, PREFIX_DIT_HIGH)
+        # the network of picture to video reads more channels than it gives out
+        writer.add_float32("clip.gen.image.sampling.boundary", args.boundary or (0.9 if dit["patch_embedding.weight"].shape[3] > 16 else 0.875))
+    n_channels = 0
     for name, data in vae_tensors(args.vae, is_wan):
         writer.add_tensor(PREFIX_VAE + name, data)
-    writer.add_tensor(PREFIX_VAE + "latent_mean", np.array(WAN_MEAN if is_wan else QWEN_IMAGE_MEAN, dtype=np.float32))
-    writer.add_tensor(PREFIX_VAE + "latent_std", np.array(WAN_STD if is_wan else QWEN_IMAGE_STD, dtype=np.float32))
+        n_channels = data.shape[0] if name == "post_quant_conv.weight" else n_channels
+    mean, std = (QWEN_IMAGE_MEAN, QWEN_IMAGE_STD) if not is_wan else (WAN_21_MEAN, WAN_21_STD) if n_channels == 16 else (WAN_MEAN, WAN_STD)
+    writer.add_tensor(PREFIX_VAE + "latent_mean", np.array(mean, dtype=np.float32))
+    writer.add_tensor(PREFIX_VAE + "latent_std", np.array(std, dtype=np.float32))
 
     writer.write_header_to_file()
     writer.write_kv_data_to_file()

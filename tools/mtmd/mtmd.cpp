@@ -3397,12 +3397,14 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
         if (runner.is_video()) {
             std::vector<int32_t> pos[3];
             mtmd_gen_image_video_positions(lt, lh / runner.n_patch, lw / runner.n_patch, pos);
-            const std::vector<float> x(pos[0].size() * runner.n_channels * runner.n_patch * runner.n_patch, 0.0f);
+            const std::vector<float> x(pos[0].size() * (runner.n_channels + runner.n_seen) * runner.n_patch * runner.n_patch, 0.0f);
             std::vector<float> v;
-            runner.begin_steps_video((int) pos[0].size(), 0);
-            for (int i = 0; i < 1 || (i < 3 && runner.shared()); i++) {
-                if (!runner.velocity_video(x, 0, pos, text.data(), gen_image_start_text, 0.5f, v)) {
-                    return false;
+            for (int high = runner.two_networks; high >= 0; high--) {
+                runner.begin_steps_video((int) pos[0].size(), 0, high != 0);
+                for (int i = 0; i < 1 || (i < 3 && runner.shared()); i++) {
+                    if (!runner.velocity_video(x, 0, pos, text.data(), gen_image_start_text, 0.5f, v)) {
+                        return false;
+                    }
                 }
             }
         } else {
@@ -3456,6 +3458,14 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: a video model cannot edit pictures, it takes a first frame\n", __func__);
         return 1;
     }
+    if (is_video && runner.n_seen > 0 && !input->init_image) {
+        LOG_ERR("%s: this model makes a clip from a picture: it needs its first frame\n", __func__);
+        return 1;
+    }
+    if (is_video && runner.n_seen == 0 && runner.n_vae_patch == 1 && input->init_image) { // the models with the VAE of Wan 2.1 did not learn to go on from a frame in the clip
+        LOG_ERR("%s: this model makes a clip from text alone, it takes no first frame\n", __func__);
+        return 1;
+    }
     if (input->init_image && ((int) mtmd_bitmap_get_nx(input->init_image) != w || (int) mtmd_bitmap_get_ny(input->init_image) != h)) {
         LOG_ERR("%s: the picture to start from must have the size of the result\n", __func__);
         return 1;
@@ -3503,14 +3513,14 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     const gen_image_end end { runner };
 
-    auto encode = [&](const mtmd_bitmap * bmp, std::vector<float> & latent) {
+    auto encode = [&](const mtmd_bitmap * bmp, std::vector<float> & latent, int n_grey = 0) {
         const size_t n = (size_t) mtmd_bitmap_get_nx(bmp) * mtmd_bitmap_get_ny(bmp);
         std::vector<uint8_t> pixels(n * 4, 255); // shortcut: a bitmap has no alpha channel, input pictures are opaque
         for (size_t j = 0; j < n; j++) {
             std::memcpy(&pixels[j * 4], mtmd_bitmap_get_data(bmp) + j * 3, 3);
         }
         std::vector<float> part;
-        if (!runner.encode(pixels.data(), mtmd_bitmap_get_nx(bmp), mtmd_bitmap_get_ny(bmp), 1, part)) {
+        if (!runner.encode(pixels.data(), mtmd_bitmap_get_nx(bmp), mtmd_bitmap_get_ny(bmp), 1 + n_grey, part, n_grey)) {
             return false;
         }
         latent.insert(latent.end(), part.begin(), part.end());
@@ -3523,10 +3533,17 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
     }
     std::vector<float> init; // latent of the picture to start from
-    if (input->init_image && !encode(input->init_image, init)) {
+    if (input->init_image && !encode(input->init_image, init, runner.n_seen > 0 ? params->n_frames - 1 : 0)) {
         return 2;
     }
-    if (is_video) {
+    std::vector<float> seen; // what the network reads beside each noisy token: which frames are known, and the latent of a clip with only those
+    if (runner.n_seen > 0) {
+        const int n_mask = runner.n_seen - n_channels;
+        std::vector<float> mask((size_t) lw * lh * lt * n_mask, 0.0f);
+        std::fill_n(mask.begin(), (size_t) lw * lh * n_mask, 1.0f);
+        seen = mtmd_gen_image_patchify(mtmd_gen_image_join(mask, n_mask, init, n_channels), runner.n_seen, lw, lh, runner.n_patch);
+        init.clear();
+    } else if (is_video) {
         // its tokens are the first ones of the clip
         init = mtmd_gen_image_patchify(init, n_channels, lw, lh, runner.n_patch);
     }
@@ -3553,7 +3570,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
         v.resize(texts.size());
         for (size_t i = 0; i < texts.size(); i++) { // shortcut: a clip runs its passes one after the other, the fast models have one; one graph for both when a guided one is slow
-            if (!runner.velocity_video(x, (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, texts[i], (int) (i == 0 ? input->n_text : input->n_text_neg), sigma, v[i])) {
+            if (!runner.velocity_video(seen.empty() ? x : mtmd_gen_image_join(x, n_channels, seen, runner.n_seen), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, texts[i], (int) (i == 0 ? input->n_text : input->n_text_neg), sigma, v[i])) {
                 return false;
             }
         }
@@ -3562,7 +3579,17 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     int32_t res = 0;
     int n_calls = 0, last_step = -1;
     std::vector<std::vector<float>> vs;
-    // shortcut: one model for all steps, a pair for high and low noise levels would be chosen here by the step
+    const float boundary = runner.model.hparams.gen_image_boundary;
+    auto is_high = [&](int step) { return runner.two_networks && plan.sigmas[plan.first_step + step] >= boundary; }; // by the step: a sampler may ask at the end of it too
+    bool high = false; // that network has its place
+    auto begin_video = [&](int step) {
+        high = is_high(step);
+        runner.n_steps = 0; // that it runs
+        while (step + runner.n_steps < n_steps && is_high(step + runner.n_steps) == high) {
+            runner.n_steps++;
+        }
+        runner.begin_steps_video((int) pos[0].size(), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), high);
+    };
     auto predict = [&](const std::vector<float> & x_in, float sigma, int step, std::vector<float> & v) {
         // a sampler may ask twice in a step
         if (step != last_step && params->step_callback && !params->step_callback(step, n_steps, params->step_callback_user_data)) {
@@ -3571,6 +3598,10 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         }
         last_step = step;
         const int64_t t_start = ggml_time_ms();
+        if (is_video && is_high(step) != high) {
+            begin_video(step);
+            LOG_INF("%s: the network for %s noise runs from step %d on, it came in %d ms\n", "mtmd_gen_image", high ? "high" : "low", step + 1, (int) (ggml_time_ms() - t_start));
+        }
         std::vector<float> x = x_in;
         std::copy(init.begin(), init.begin() + n_fixed, x.begin()); // a sampler may have added noise to it
         if (!velocity(x, sigma, vs)) {
@@ -3622,7 +3653,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         last_step = -1;
         runner.n_steps = n_steps;
         if (is_video) {
-            runner.begin_steps_video((int) pos[0].size(), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)));
+            begin_video(0);
         } else {
             runner.begin_steps(layouts, { (int) input->n_text, (int) input->n_text_neg });
         }

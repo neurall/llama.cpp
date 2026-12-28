@@ -112,6 +112,7 @@
 #define KEY_GEN_IMAGE_CFG_SCALE    "clip.gen.image.sampling.cfg_scale"
 #define KEY_GEN_IMAGE_FLOW_SHIFT   "clip.gen.image.sampling.flow_shift"
 #define KEY_GEN_IMAGE_SCHEDULE     "clip.gen.image.sampling.schedule"
+#define KEY_GEN_IMAGE_BOUNDARY     "clip.gen.image.sampling.boundary"   // noise level from which on the second network runs
 #define KEY_GEN_IMAGE_SIGMAS       "clip.gen.image.sampling.sigmas"     // fixed noise levels without the last 0
 
 #define KEY_GEN_AUDIO_PROJ_TYPE    "clip.gen.audio.projector_type" // for models with mixed modalities

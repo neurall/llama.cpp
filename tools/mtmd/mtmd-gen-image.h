@@ -72,6 +72,9 @@ struct mtmd_gen_image_prefix {
 std::vector<float> mtmd_gen_image_patchify(const std::vector<float> & cells, int n_channels, int width, int height, int patch);
 std::vector<float> mtmd_gen_image_unpatchify(const std::vector<float> & tokens, int n_channels, int width, int height, int patch);
 
+// one cell or token after the other: its n_a values of a, then its n_b values of b
+std::vector<float> mtmd_gen_image_join(const std::vector<float> & a, int n_a, const std::vector<float> & b, int n_b);
+
 // the output of the VAE decoder, [width / patch, height / patch, n_colors * patch * patch, frames] in [-1, 1], as RGBA bytes; false: a value is not a number
 bool mtmd_gen_image_to_rgba(const std::vector<float> & pixels, int width, int height, int n_frames, int patch, int n_colors, uint8_t * rgba);
 
@@ -194,6 +197,7 @@ struct mtmd_graph_wan_vae : mtmd_gen_image_graph {
     int n_colors()    const; // 3, or 4 with an alpha channel
     int n_patch()     const; // side of the pixel square that is one input cell
     int n_downscale() const; // pixels per latent cell in each direction
+    bool has_shortcuts() const; // around what halves and doubles the picture
 
     // "inp_pixels" [width / n_patch, height / n_patch, n_colors * n_patch * n_patch, frames] in [-1, 1] to "out" [n_channels, cells, latent frames]
     // first: the group holds the first frame alone, else a multiple of 4 frames, and one latent frame for each 4 of them
@@ -238,6 +242,8 @@ struct mtmd_graph_wan : mtmd_gen_image_graph {
 
     mtmd_graph_wan(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
 
+    std::string net = "dit"; // which of its networks: "dit", or "dit_high" for the high noise levels
+
     bool split = false; // the heads lie on several cards: the norm over all of them is computed from the sum of their squares
 
     // one pass of the video model: "inp_latent" [values, tokens], "inp_text" [text width, n_text], "inp_time" (of the clip, of the given frame) and "inp_pos_*"
@@ -266,6 +272,8 @@ struct mtmd_gen_image_runner {
     int n_vae_patch; // side of the pixel square that is one input cell of the VAE
     int n_downscale; // pixels per latent cell in each direction
     int n_patch;     // side of the square of latent cells that is one token
+    int n_seen;      // values of a latent cell that a video network reads beside the noisy ones: a mask, then the latent of the start picture
+    bool two_networks; // one for the high noise levels, one for the others
 
     mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads);
 
@@ -274,14 +282,16 @@ struct mtmd_gen_image_runner {
     int  size_multiple() const { return is_video() ? n_downscale * n_patch : 32; }
 
     // rgba: n_frames pictures of width * height * 4 bytes, both sides a multiple of n_downscale; latent: [n_channels, cells of all latent frames]
-    bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent);
+    // n_grey: of the frames, the last ones, which are not in rgba
+    bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey = 0);
     bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
     int  n_steps = 1; // of the picture to make: the planner compares what all of them take. Set before begin_steps
     // before the first step: brings to the card what all steps need. Each picture of `layouts` (with and without the prompt, n_text rows of it) has its
     // own prefix; with less room the prefixes are left out, then the weights, which are copied for each step then
     void begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
-    void begin_steps_video(int n_tokens, int n_given);
+    // high: the network for the high noise levels runs them
+    void begin_steps_video(int n_tokens, int n_given, bool high);
 
     // once, before the first request and before a text encoder is loaded: times the network on each card for pictures of this size, which also loads its kernels
     // and opens the memory pool of each card. begin_steps finds the times then
@@ -303,7 +313,7 @@ struct mtmd_gen_image_runner {
     bool velocity_video(const std::vector<float> & latent, int n_given, const std::vector<int32_t> pos[3], const float * text, int n_text, float time, std::vector<float> & out);
 
 private:
-    enum { ENCODER, NETWORK, DECODER }; // index in mtmd_gen_image_parts()
+    enum { ENCODER, NETWORK_HIGH, NETWORK, DECODER }; // index in mtmd_gen_image_parts()
 
     // what a stage wants on the card over its graphs
     struct choice {
@@ -380,7 +390,7 @@ private:
     std::pair<int, int> rows_of_a_step() const; // of the pictures to make, of all tokens
     void time_cards(running next);
     running steps_of(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
-    running steps_of_video(int n_tokens, int n_given);
+    running steps_of_video(int n_tokens, int n_given, bool high);
     double bytes_in_ram(int part) const; // of the weights that are its own, 0: only the drive holds some of them
     // the planner's word for a step in seconds, 0: none, and what the steps took
     double claim = 0.0;

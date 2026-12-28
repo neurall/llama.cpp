@@ -12,7 +12,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
     const float   eps    = model.hparams.eps;
 
     auto linear = [&](const std::string & name, ggml_tensor * x) {
-        return ggml_add(ctx0, ggml_mul_mat(ctx0, weight("dit." + name + ".weight"), x), weight("dit." + name + ".bias"));
+        return ggml_add(ctx0, ggml_mul_mat(ctx0, weight(net + "." + name + ".weight"), x), weight(net + "." + name + ".bias"));
     };
 
     lane_rows = n_tokens;
@@ -26,7 +26,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
 
     // the first row belongs to the clip, the second to a given first frame
     const int n_times = n_given > 0 ? 2 : 1;
-    ggml_tensor * inp_x      = input(GGML_TYPE_F32, "inp_latent", weight("dit.patch_embedding.weight")->ne[0], n_tokens);
+    ggml_tensor * inp_x      = input(GGML_TYPE_F32, "inp_latent", weight(net + ".patch_embedding.weight")->ne[0], n_tokens);
     ggml_tensor * inp_text   = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text);
     ggml_tensor * inp_time   = input(GGML_TYPE_F32, "inp_time", n_times);
     ggml_tensor * inp_pos[3];
@@ -43,7 +43,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
             l.x    = linear("patch_embedding", l.x);
             l.text = linear("text_embedding.0", inp_text);
             l.text = linear("text_embedding.2", ggml_gelu(ctx0, l.text));
-            l.time = ggml_timestep_embedding(ctx0, inp_time, (int) weight("dit.time_embedding.0.weight")->ne[0], 10000);
+            l.time = ggml_timestep_embedding(ctx0, inp_time, (int) weight(net + ".time_embedding.0.weight")->ne[0], 10000);
             l.time = linear("time_embedding.2", ggml_silu(ctx0, linear("time_embedding.0", l.time)));
             l.mod  = ggml_reshape_3d(ctx0, linear("time_projection.1", ggml_silu(ctx0, l.time)), n_embd, 6, n_times);
             for (int i = 0; i < 3; i++) {
@@ -90,7 +90,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
             return ggml_reshape_3d(ctx0, t, d_head, n_head, t->ne[1]);
         };
         auto normed = [&](const char * proj, const char * norm, ggml_tensor * t) {
-            t = heads(ggml_mul(ctx0, norm_heads(linear(name + proj, t)), weight("dit." + name + norm)));
+            t = heads(ggml_mul(ctx0, norm_heads(linear(name + proj, t)), weight(net + "." + name + norm)));
             return with_pos ? rope(t, l.pos, rope_dims) : t;
         };
         l.q = ggml_permute(ctx0, normed(".q", ".norm_q.weight", x), 0, 2, 1, 3);
@@ -119,7 +119,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int, int) {
                 lane_t & l = ls[j];
-                l.m = ggml_add(ctx0, l.mod, weight("dit." + name + ".modulation")); // shift, scale and gate of the attention, then of the MLP
+                l.m = ggml_add(ctx0, l.mod, weight(net + "." + name + ".modulation")); // shift, scale and gate of the attention, then of the MLP
                 l.h = modulate(l, ggml_norm(ctx0, l.x, eps), l.m, 1, 0);
                 project(l, name + ".self_attn", l.h, l.h, true);
                 if (ls.size() > 1) { // all cards compute this part before one reads what the others made
@@ -145,8 +145,8 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
                 lane_t & l = ls[j];
                 const int n = to - from;
                 ggml_tensor * x = l.x;
-                ggml_tensor * h = ggml_mul(ctx0, ggml_norm(ctx0, x, eps), weight("dit." + name + ".norm3.weight"));
-                h = ggml_add(ctx0, h, weight("dit." + name + ".norm3.bias"));
+                ggml_tensor * h = ggml_mul(ctx0, ggml_norm(ctx0, x, eps), weight(net + "." + name + ".norm3.weight"));
+                h = ggml_add(ctx0, h, weight(net + "." + name + ".norm3.bias"));
                 lane_t cross = l;
                 project(cross, name + ".cross_attn", h, l.text, false);
                 x = ggml_add(ctx0, x, attend(cross, name + ".cross_attn", cross.k, cross.v));
@@ -174,7 +174,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
             lane_t & l = ls[j];
             // both rows of the head take the same time row
             ggml_tensor * m = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, l.time, n_embd, 1, n_times), n_embd, 2, n_times, 1);
-            m = ggml_add(ctx0, m, weight("dit.head.modulation"));
+            m = ggml_add(ctx0, m, weight(net + ".head.modulation"));
             l.x = linear("head.head", modulate(l, ggml_norm(ctx0, l.x, eps), m, 1, 0));
             if (ls.size() > 1) {
                 ggml_build_forward_expand(gf, l.x);
