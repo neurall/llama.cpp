@@ -447,8 +447,8 @@ int main(int argc, char ** argv) {
                 }
                 ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), cards[0]));
                 ggml_backend_buffer_clear(buf.get(), 0);
-                auto near = latent;
-                near[5] += 0.5f;
+                auto close_to = latent;
+                close_to[5] += 0.5f;
                 float in = -1.0f, added = -1.0f;
                 const auto whole = run(latent, nullptr, lanes, nullptr, nullptr);
                 t.assert_true(what + ": keeping them changes nothing", run(latent, &mid, lanes, &in, &added) == whole);
@@ -461,11 +461,11 @@ int main(int argc, char ** argv) {
                     a += whole[i] * whole[i];
                 }
                 t.assert_true(what + ": taken for the same input they give the same", in == 0.0f && std::sqrt(d / a) < 1e-4);
-                run(near, &mid, lanes, &in, nullptr);
+                run(close_to, &mid, lanes, &in, nullptr);
                 t.assert_true(what + ": another input is told", in > 0.0f && in < 1.0f);
                 mid.take = false;
                 float in2 = -1.0f;
-                run(near, &mid, lanes, &in2, &added);
+                run(close_to, &mid, lanes, &in2, &added);
                 t.assert_true(what + ": computed, the same change of the input and one of what they add", in2 == in && added > 0.0f && added < 1.0f);
             }
         }
@@ -641,8 +641,8 @@ int main(int argc, char ** argv) {
         const auto big = time(40, 0.213, 0.426, 0.01);
         t.assert_true("40 long layers", std::fabs(big[0] - 40 * 0.213 - 0.01) < 1e-9 && std::fabs(big[1] - 40 * 0.426 - 0.01) < 1e-9);
         t.assert_true("... from four runs, not one more", n_runs == 4);
-        const auto small = time(32, 0.008, 0.004, 0.002);
-        t.assert_true("32 short layers", std::fabs(small[0] - 32 * 0.008 - 0.002) < 1e-9 && std::fabs(small[1] - 32 * 0.004 - 0.002) < 1e-9);
+        const auto tiny = time(32, 0.008, 0.004, 0.002);
+        t.assert_true("32 short layers", std::fabs(tiny[0] - 32 * 0.008 - 0.002) < 1e-9 && std::fabs(tiny[1] - 32 * 0.004 - 0.002) < 1e-9);
         t.assert_true("... until the clocks are up", n_runs > 2 + 20 + 11 && n_runs < 2 + 22 + 14);
         t.assert_true("one layer is the network", std::fabs(time(1, 0.213, 0.426, 0.01)[0] - 0.223) < 1e-9);
         t.assert_true("it cannot run", mtmd_time_by_length(40, [](int) { return std::vector<double>(); }).empty());
@@ -651,7 +651,7 @@ int main(int argc, char ** argv) {
     // GB and seconds; the first ones are the 6 GB picture network on 2 GB GPUs as measured on 2026-12-27: 0.26 s a pass with all weights there, 1.3 GB of room
     t.test("what each way to share a step costs a GPU", [](testing & t) {
         static constexpr double weights = 6.27;
-        const std::vector<gpu_now> small(2, { "", 26.7, 1.3 }), slow_beside_fast = { { "", 26.0, 1.3 }, { "", 6.0, 5.0 } };
+        const std::vector<gpu_now> tiny(2, { "", 26.7, 1.3 }), slow_beside_fast = { { "", 26.0, 1.3 }, { "", 6.0, 5.0 } };
         auto one = [](double seconds, const gpu_now & gpu) {
             gpu_share s;
             s.compute = seconds;
@@ -675,9 +675,9 @@ int main(int argc, char ** argv) {
             };
             return w;
         };
-        const auto even = job_divide(matrices(small, 1, 0.7), 2000, { 0.26, 0.26 }, small, true);
+        const auto even = job_divide(matrices(tiny, 1, 0.7), 2000, { 0.26, 0.26 }, tiny, true);
         t.assert_true("matrices: equal GPUs, equal parts", even.pieces(0) == 1000 && even.pieces(1) == 1000);
-        t.assert_true("... faster than one of them", way_pick({ one(0.26, small[0]), even.seconds }) == 1);
+        t.assert_true("... faster than one of them", way_pick({ one(0.26, tiny[0]), even.seconds }) == 1);
         const std::vector<gpu_now> large(2, { "", 26.7, 24.0 });
         t.assert_true("... little to compute and many sums: slower", way_pick({ 0.05, job_divide(matrices(large, 1, 0.7), 2000, { 0.05, 0.05 }, large, true).seconds }) == 0);
         const auto uneven = job_divide(matrices(slow_beside_fast, 1, 0.0), 2000, { 0.2, 0.6 }, slow_beside_fast, true);
@@ -708,16 +708,16 @@ int main(int argc, char ** argv) {
             return to;
         };
         const passes two = { { 1044, 20 }, { 1030, 6 } };
-        const auto at = rows({ 0.26, 0.26 }, small, two, true), in = rows({ 0.2, 0.6 }, slow_beside_fast, two, false);
+        const auto at = rows({ 0.26, 0.26 }, tiny, two, true), in = rows({ 0.2, 0.6 }, slow_beside_fast, two, false);
         t.assert_true("rows: a pass for each GPU, nothing crosses", at == borders({ 1044, 2074 }) && mtmd_rows_sent(at, two) == 0);
         t.assert_true("... by their speed, the keys and values of the pass that is cut cross", std::abs(in[0] - 1556) <= 1 && in[1] == 2074 && mtmd_rows_sent(in, two) == 515);
-        t.assert_true("... one pass has no border inside", rows({ 0.26, 0.26 }, small, { { 3510, 0 } }, true) == borders({ 0, 3510 }) || rows({ 0.26, 0.26 }, small, { { 3510, 0 } }, true) == borders({ 3510, 3510 }));
-        t.assert_true("... the text stays together", rows({ 0.27, 0.26 }, small, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 981 && rows({ 0.26, 0.2626 }, small, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 1000);
+        t.assert_true("... one pass has no border inside", rows({ 0.26, 0.26 }, tiny, { { 3510, 0 } }, true) == borders({ 0, 3510 }) || rows({ 0.26, 0.26 }, tiny, { { 3510, 0 } }, true) == borders({ 3510, 3510 }));
+        t.assert_true("... the text stays together", rows({ 0.27, 0.26 }, tiny, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 981 && rows({ 0.26, 0.2626 }, tiny, { { 1000, 0 }, { 1000, 30 } }, false)[0] == 1000);
         const std::vector<gpu_now> three(3, { "", 26.7, 24.0 });
         const auto third = rows({ 0.26, 0.26, 0.26 }, three, two, false);
         t.assert_true("... three GPUs", third == borders({ 691, 1383, 2074 }) && mtmd_rows_sent(third, two) == 1044 / 2 + 1030 / 2);
         t.assert_true("... two passes on three GPUs: one is left out", rows({ 0.26, 0.26, 0.26 }, three, two, true) == borders({ 1044, 1044, 2074 }));
-        t.assert_true("... keys and values: half of them there and back for two, two thirds for three", std::fabs(mtmd_costs_rows({ 1, 1 }, small, 26.7)[0].k - 1.0) < 1e-9 && std::fabs(mtmd_costs_rows({ 1, 1, 1 }, three, 26.7)[0].k - 4.0 / 3.0) < 1e-9);
+        t.assert_true("... keys and values: half of them there and back for two, two thirds for three", std::fabs(mtmd_costs_rows({ 1, 1 }, tiny, 26.7)[0].k - 1.0) < 1e-9 && std::fabs(mtmd_costs_rows({ 1, 1, 1 }, three, 26.7)[0].k - 4.0 / 3.0) < 1e-9);
 
         // a frame of 52 cells: a GPU between two others computes more beyond its borders, so it has fewer cells of its own
         const auto cells = mtmd_costs_cells({ 1, 1, 1 }, 52, 3.0);

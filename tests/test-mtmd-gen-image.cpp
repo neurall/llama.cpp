@@ -33,25 +33,25 @@ template <typename T> static void alike(testing & t, const std::string & what, c
 }
 
 static void test_sigmas(testing & t) {
-    auto near = [&](const std::string & name, const std::vector<float> & got, const std::vector<double> & want) {
+    auto close_to = [&](const std::string & name, const std::vector<float> & got, const std::vector<double> & want) {
         t.assert_equal(name + ": size", want.size(), got.size());
         for (size_t i = 0; i < want.size() && i < got.size(); i++) {
             t.assert_true(name + " " + std::to_string(i), std::fabs(got[i] - want[i]) < 2e-6);
         }
     };
     // 512 x 512 pixels in 4 steps: shift = exp(1024 * 0.4 / 7936 + 0.5 - 256 * 0.4 / 7936), stretched to end at 0.02
-    near("512 x 512 pixels in 4 steps", mtmd_gen_image_sigmas(4, 1024), { 1.0000000, 0.7492683, 0.4325880, 0.0200000, 0.0000000 });
+    close_to("512 x 512 pixels in 4 steps", mtmd_gen_image_sigmas(4, 1024), { 1.0000000, 0.7492683, 0.4325880, 0.0200000, 0.0000000 });
     // 1024 x 1024 pixels in 20 steps: shift = exp(4096 * 0.4 / 7936 + 0.5 - 256 * 0.4 / 7936), stretched to end at 0.02
-    near("1024 x 1024 pixels in 20 steps", mtmd_gen_image_sigmas(20, 4096), { 1.0000000, 0.9722365, 0.9430112, 0.9122054, 0.8796874, 0.8453105, 0.8089103, 0.7703031, 0.7292817, 0.6856123, 0.6390301, 0.5892336, 0.5358782, 0.4785681, 0.4168468, 0.3501847, 0.2779637, 0.1994582, 0.1138107, 0.0200000, 0.0000000 });
-    near("one step", mtmd_gen_image_sigmas(1, 1024), { 1.0, 0.0 });
+    close_to("1024 x 1024 pixels in 20 steps", mtmd_gen_image_sigmas(20, 4096), { 1.0000000, 0.9722365, 0.9430112, 0.9122054, 0.8796874, 0.8453105, 0.8089103, 0.7703031, 0.7292817, 0.6856123, 0.6390301, 0.5892336, 0.5358782, 0.4785681, 0.4168468, 0.3501847, 0.2779637, 0.1994582, 0.1138107, 0.0200000, 0.0000000 });
+    close_to("one step", mtmd_gen_image_sigmas(1, 1024), { 1.0, 0.0 });
     // FLUX.2, 1024 x 1024 pixels in 4 steps: shift = exp(m + (m - n) / 190 * (4 - 200)), m = 4096 * 0.00016927 + 0.45666666, n = 4096 * 8.73809524e-5 + 1.89833333; not stretched
-    near("FLUX.2, 1024 x 1024 pixels", mtmd_gen_image_sigmas(4, 4096, mtmd_gen_image_shift_flux(4096, 4), 0.0f), { 1.0000000, 0.9673840, 0.9081439, 0.7672000, 0.0 });
+    close_to("FLUX.2, 1024 x 1024 pixels", mtmd_gen_image_sigmas(4, 4096, mtmd_gen_image_shift_flux(4096, 4), 0.0f), { 1.0000000, 0.9673840, 0.9081439, 0.7672000, 0.0 });
     // 1360 x 1360: above 4300 tokens the number of steps has no say, shift = exp(7225 * 0.00016927 + 0.45666666)
     // Krea 2: the published settings, exp(1.15) at 1280 x 1280 pixels and for the distilled model at every size
     t.assert_true("Krea 2, shift at 6400 tokens", std::fabs(mtmd_gen_image_shift_krea(6400) - std::exp(1.15f)) < 1e-5f && std::fabs(mtmd_gen_image_shift_krea(256) - std::exp(0.5f)) < 1e-5f);
     // FLUX.3 klein: 6.93 u / (1 + 5.93 u) with u = 1 - i / steps, at every size
-    near("FLUX.3 klein, 4 steps", mtmd_gen_image_sigmas(4, 4096, 6.93f, 0.0f), { 1.0000000, 0.9541074, 0.8738966, 0.6978852, 0.0 });
-    near("FLUX.2, 1360 x 1360 pixels", mtmd_gen_image_sigmas(4, 7225, mtmd_gen_image_shift_flux(7225, 4), 0.0f), { 1.0000000, 0.9414894, 0.8428572, 0.6413044, 0.0 });
+    close_to("FLUX.3 klein, 4 steps", mtmd_gen_image_sigmas(4, 4096, 6.93f, 0.0f), { 1.0000000, 0.9541074, 0.8738966, 0.6978852, 0.0 });
+    close_to("FLUX.2, 1360 x 1360 pixels", mtmd_gen_image_sigmas(4, 7225, mtmd_gen_image_shift_flux(7225, 4), 0.0f), { 1.0000000, 0.9414894, 0.8428572, 0.6413044, 0.0 });
 }
 
 static void test_layout(testing & t) {
@@ -157,17 +157,17 @@ static void test_ltx(testing & t) {
 static void test_h3(testing & t) {
     alike(t, "latent frames of 5, 22 and 56 frames", std::vector<int>({ 2, 7, 17 }), { mtmd_gen_image_h3_latent_frames(5), mtmd_gen_image_h3_latent_frames(22), mtmd_gen_image_h3_latent_frames(56) });
     t.assert_equal("steps of the sound of 56 frames", 93, mtmd_gen_image_h3_sound_steps(56));
-    auto near = [&](const std::string & what, double want, double got) { t.assert_true(what + ": " + std::to_string(got) + ", not " + std::to_string(want), std::fabs(want - got) < 1e-5); };
+    auto close_to = [&](const std::string & what, double want, double got) { t.assert_true(what + ": " + std::to_string(got) + ", not " + std::to_string(want), std::fabs(want - got) < 1e-5); };
     // u of the schedule gives 12 u / (1 + 11 u) for the clip and 3 u / (1 + 2 u) for the sound
     for (const double u : { 1.0, 0.5, 0.01, 0.0 }) {
-        near("noise of the sound at " + std::to_string(u), 3 * u / (1 + 2 * u), mtmd_gen_image_h3_sound_level((float) (12 * u / (1 + 11 * u))));
+        close_to("noise of the sound at " + std::to_string(u), 3 * u / (1 + 2 * u), mtmd_gen_image_h3_sound_level((float) (12 * u / (1 + 11 * u))));
     }
     // 3 rows of text, a given frame, 2 steps of sound in 2 channels, 3 latent frames of 1 x 4 tokens
     const auto at = mtmd_gen_image_h3_places(3, true, 2, 3, 1, 4);
     const size_t n = 3 + 4 + 4 + 12;
     t.assert_equal("values", 3 * n, at.size());
     auto row = [&](const std::string & what, size_t i, double time, double y, double x) {
-        near(what + ", time", time, at[i]); near(what + ", row", y, at[n + i]); near(what + ", column", x, at[2 * n + i]);
+        close_to(what + ", time", time, at[i]); close_to(what + ", row", y, at[n + i]); close_to(what + ", column", x, at[2 * n + i]);
     };
     row("text", 2, 2, 0, 0);
     row("given frame", 3 + 1, 3, 8, 0);           // side 2: columns -16, 0, 16, 32, and the one row at (0 + 0.25) * 32
@@ -182,13 +182,13 @@ static void test_h3(testing & t) {
         const float a = mtmd_gen_image_h3_sound_level(sigma);
         std::vector<float> x = { 4 * sound + sigma * (noise - 4 * sound), 9.0f }, v = { noise - sound, 9.0f };
         mtmd_gen_image_h3_sound_in(x, 1, sigma);
-        near("the sound that the network sees", (1 - a) * sound + a * noise, x[0]);
+        close_to("the sound that the network sees", (1 - a) * sound + a * noise, x[0]);
         mtmd_gen_image_h3_sound_out(v, x, 1, sigma);
-        near("the way of the sampler", noise - 4 * sound, v[0]);
+        close_to("the way of the sampler", noise - 4 * sound, v[0]);
         t.assert_true("the clip stays", x[1] == 9.0f && v[1] == 9.0f);
     }
     for (int i = 0; i < 64; i++) {
-        near("two tiles share a pixel", 1, mtmd_gen_image_h3_share(256 - 64 + i, 256, 0, 64) + mtmd_gen_image_h3_share(i, 256, 64, 0));
+        close_to("two tiles share a pixel", 1, mtmd_gen_image_h3_share(256 - 64 + i, 256, 0, 64) + mtmd_gen_image_h3_share(i, 256, 64, 0));
     }
     // doubled values: against the transposed convolution with a stride of 2 that the model was made with, 5 more values at each side and 15 cut off, times the stride
     std::vector<float> filter(12), values(9), full(2 * (9 + 10 - 1) + 12, 0.0f);
@@ -202,15 +202,15 @@ static void test_h3(testing & t) {
     for (int i = 0; i < 18; i++) {
         float sum = 0.0f;
         for (int j = 0; j < 7; j++) { sum += up[i % 2 * 7 + j] * value(i / 2 + j - 3); }
-        near("doubled value " + std::to_string(i), full[i + 15], sum);
+        close_to("doubled value " + std::to_string(i), full[i + 15], sum);
     }
     const auto flat = mtmd_gen_image_h3_up({ 0.002f, 0.009f, -0.025f, -0.058f, 0.129f, 0.443f, 0.443f, 0.129f, -0.058f, -0.025f, 0.009f, 0.002f });
-    near("a flat sound keeps its height", 1.0f, std::accumulate(flat.begin(), flat.begin() + 7, 0.0f));
+    close_to("a flat sound keeps its height", 1.0f, std::accumulate(flat.begin(), flat.begin() + 7, 0.0f));
     const auto angles = mtmd_gen_image_h3_angles(16, 16, 7);
     t.assert_equal("angles of the decoder", (size_t) 24 * (16 * 16 * 7 + 5), angles.size());
-    near("first cell, time", (1.0 / 7 - 1) * 6.283185307, angles[0]);
-    near("second cell, column, second speed", (3.0 / 16 - 1) * 6.283185307 * std::pow(100.0, -0.125), angles[24 + 17]);
-    near("rows that are no cells", 0, angles.back());
+    close_to("first cell, time", (1.0 / 7 - 1) * 6.283185307, angles[0]);
+    close_to("second cell, column, second speed", (3.0 / 16 - 1) * 6.283185307 * std::pow(100.0, -0.125), angles[24 + 17]);
+    close_to("rows that are no cells", 0, angles.back());
     alike(t, "tiles of 864 pixels", std::vector<int>({ 0, 12, 25, 38 }), mtmd_gen_image_h3_tiles(54, 16));
     alike(t, "tiles of 480 pixels", std::vector<int>({ 0, 14 }), mtmd_gen_image_h3_tiles(30, 16));
     alike(t, "one tile", std::vector<int>({ 0 }), mtmd_gen_image_h3_tiles(16, 16));
@@ -288,17 +288,17 @@ static void test_to_rgba(testing & t) {
 }
 
 static void test_schedule(testing & t) {
-    auto near = [&](const std::string & name, const std::vector<float> & got, const std::vector<double> & want) {
+    auto close_to = [&](const std::string & name, const std::vector<float> & got, const std::vector<double> & want) {
         t.assert_equal(name + ": size", want.size(), got.size());
         for (size_t i = 0; i < want.size() && i < got.size(); i++) {
             t.assert_true(name + " " + std::to_string(i), std::fabs(got[i] - want[i]) < 2e-6);
         }
     };
     // 5 u / (1 + 4 u) with u = 1, 0.75, 0.5, 0.25
-    near("simple", mtmd_gen_image_schedule("simple", 4, 5.0f), { 1.0, 0.9375, 0.8333333, 0.625, 0.0 });
+    close_to("simple", mtmd_gen_image_schedule("simple", 4, 5.0f), { 1.0, 0.9375, 0.8333333, 0.625, 0.0 });
     // u = 1, 0.5005, 0.001
-    near("discrete", mtmd_gen_image_schedule("discrete", 3, 5.0f), { 1.0, 0.8336109, 0.0049801, 0.0 });
-    near("discrete, one step", mtmd_gen_image_schedule("discrete", 1, 5.0f), { 1.0, 0.0 });
+    close_to("discrete", mtmd_gen_image_schedule("discrete", 3, 5.0f), { 1.0, 0.8336109, 0.0049801, 0.0 });
+    close_to("discrete, one step", mtmd_gen_image_schedule("discrete", 1, 5.0f), { 1.0, 0.0 });
 
     // every schedule falls from the highest noise level to 0 and gives the number of steps that was asked for
     for (const auto & name : mtmd_gen_image_schedule_names()) {
@@ -313,7 +313,7 @@ static void test_schedule(testing & t) {
         }
     }
     // the inverse of the beta distribution computed with scipy: beta.ppf([0.75, 0.5, 0.25], 0.6, 0.6)
-    near("beta", mtmd_gen_image_schedule("beta", 4, 1.0f), { 1.0, 0.8244953, 0.5005, 0.1765047, 0.0 });
+    close_to("beta", mtmd_gen_image_schedule("beta", 4, 1.0f), { 1.0, 0.8244953, 0.5005, 0.1765047, 0.0 });
 
     // a name that nobody knows: the message lists the known ones
     auto message = [](auto f) {
@@ -333,8 +333,8 @@ static void test_schedule(testing & t) {
         t.assert_true(std::string("message names the sampler ") + sampler.name, msg_sampler.find(sampler.name) != std::string::npos);
     }
 
-    near("own list", mtmd_gen_image_own_sigmas({ 1.0f, 0.5f }), { 1.0, 0.5, 0.0 });
-    near("own list with its 0", mtmd_gen_image_own_sigmas({ 0.9f, 0.5f, 0.0f }), { 0.9, 0.5, 0.0 });
+    close_to("own list", mtmd_gen_image_own_sigmas({ 1.0f, 0.5f }), { 1.0, 0.5, 0.0 });
+    close_to("own list with its 0", mtmd_gen_image_own_sigmas({ 0.9f, 0.5f, 0.0f }), { 0.9, 0.5, 0.0 });
     for (const std::vector<float> & wrong : std::vector<std::vector<float>>({ {}, { 0.0f }, { 1.5f, 0.5f }, { 0.5f, 0.6f }, { 0.5f, 0.5f }, { NAN } })) {
         t.assert_true("wrong own list", !message([&] { mtmd_gen_image_own_sigmas(wrong); }).empty());
     }
@@ -746,16 +746,16 @@ static void test_step_reuse(testing & t) {
     mtmd_step_reuse r;
     using rows = std::vector<float>;
     auto computed = [&](rows input, rows out) { r.computed(input, out); };
-    const rows a = { 1.0f, 1.0f }, b = { 1.1f, 1.1f }, near = { 1.11f, 1.11f }, far = { 1.5f, 1.5f };
+    const rows a = { 1.0f, 1.0f }, b = { 1.1f, 1.1f }, close_to = { 1.11f, 1.11f }, far_off = { 1.5f, 1.5f };
     t.assert_true("nothing is known before the first step", std::isinf(r.error(a)));
     computed(a, { 11.0f, 11.0f }); // it adds 10
     t.assert_true("one step does not show how the middle follows", std::isinf(r.error(a)));
     computed(b, { 13.1f, 13.1f }); // it adds 12: its input moved by 1/11, what it adds by 1/6
     t.assert_true("the same input", r.error(b) == 0.0);
-    t.assert_true("an error in proportion", std::fabs(r.error(near) - (0.01 / 1.11) * (1.0 / 6.0) / (1.0 / 11.0)) < 1e-5);
-    t.assert_true("grows with the distance from the last computed step", r.error(far) > r.error(near));
+    t.assert_true("an error in proportion", std::fabs(r.error(close_to) - (0.01 / 1.11) * (1.0 / 6.0) / (1.0 / 11.0)) < 1e-5);
+    t.assert_true("grows with the distance from the last computed step", r.error(far_off) > r.error(close_to));
     rows out;
-    r.take(far, out);
+    r.take(far_off, out);
     t.assert_true("what it added then is added to the new rows", out.size() == 2 && std::fabs(out[0] - 13.5f) < 1e-5f && r.n_reused == 1);
     t.assert_true("another number of tokens", std::isinf(r.error({ 1.0f })));
     computed({ 1.0f }, { 1.0f });
@@ -1993,22 +1993,22 @@ static void test_sd_attention(testing & t) { // the widths of a head in the firs
 }
 
 static void test_sd_levels(testing & t) {
-    auto near = [&](const std::string & what, double want, double got) { t.assert_true(what + ": " + std::to_string(got) + ", not " + std::to_string(want), std::fabs(got - want) < 1e-3 * std::max(1.0, std::fabs(want))); };
+    auto close_to = [&](const std::string & what, double want, double got) { t.assert_true(what + ": " + std::to_string(got) + ", not " + std::to_string(want), std::fabs(got - want) < 1e-3 * std::max(1.0, std::fabs(want))); };
     const auto s = mtmd_gen_image_schedule("discrete", 20, 0.0f), k = mtmd_gen_image_schedule("karras", 20, 0.0f);
     for (const auto * v : { &s, &k }) { // the known ends of its noise
-        near("highest noise", 14.6146, (*v)[0] / (1.0 - (*v)[0]));
-        near("lowest noise", 0.0292, (*v)[19] / (1.0 - (*v)[19]));
+        close_to("highest noise", 14.6146, (*v)[0] / (1.0 - (*v)[0]));
+        close_to("lowest noise", 0.0292, (*v)[19] / (1.0 - (*v)[19]));
     }
-    near("its time", 999.0, mtmd_gen_image_sd_level_of(s[0]).time);
-    near("time of the second step", 999.0 - 999.0 / 19, mtmd_gen_image_sd_level_of(s[1]).time);
-    near("no more than the most", 999.0, mtmd_gen_image_sd_level_of(1.0f).time);
+    close_to("its time", 999.0, mtmd_gen_image_sd_level_of(s[0]).time);
+    close_to("time of the second step", 999.0 - 999.0 / 19, mtmd_gen_image_sd_level_of(s[1]).time);
+    close_to("no more than the most", 999.0, mtmd_gen_image_sd_level_of(1.0f).time);
     std::vector<float> start = { 2.0f, -1.0f }, change = start;
     mtmd_gen_image_start(start, {}, s[0]);
     const auto first = mtmd_gen_image_sd_level_of(s[0]);
-    near("noise the network reads first", 2.0 * first.sigma / std::sqrt(first.sigma * first.sigma + 1.0), start[0] * first.scale);
+    close_to("noise the network reads first", 2.0 * first.sigma / std::sqrt(first.sigma * first.sigma + 1.0), start[0] * first.scale);
     mtmd_gen_image_start(change, { 4.0f, 8.0f }, 0.25f);
-    near("a picture to change", 3.5, change[0]);
-    near("and its second value", 5.75, change[1]);
+    close_to("a picture to change", 3.5, change[0]);
+    close_to("and its second value", 5.75, change[1]);
     // a network that knows the picture and the noise: both kinds of answer give the velocity between them
     const float picture = 0.8f, noise = -1.7f;
     for (float level : { s[0], s[7], s[19] }) {
@@ -2018,8 +2018,8 @@ static void test_sd_levels(testing & t) {
         std::vector<float> as_noise = { noise }, as_v = { a * noise - l.sigma * a * picture };
         mtmd_gen_image_sd_velocity(l, false, x, as_noise);
         mtmd_gen_image_sd_velocity(l, true, x, as_v);
-        near("from the noise", noise - picture, as_noise[0]);
-        near("from the velocity", noise - picture, as_v[0]);
+        close_to("from the noise", noise - picture, as_noise[0]);
+        close_to("from the velocity", noise - picture, as_v[0]);
     }
 }
 
