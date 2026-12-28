@@ -83,6 +83,35 @@ static bool run_op(ggml_backend_t be, int d, ggml_backend_buffer_t region, size_
     return true;
 }
 
+// the norm's rows have the bits of the CPU's: the approximate divide and square root made Gemma 4 31B's perplexity 2.9 % worse for a day of builds (2026-12-28)
+static int norm_rows_differ(ggml_backend_t be) {
+    const int64_t n = 5376, rows = 64;
+    std::vector<float> x((size_t) (n * rows)), y[2];
+    for (size_t i = 0; i < x.size(); ++i) { x[i] = (float) ((int) (i * 2654435761u >> 8) % 20011 - 10005) * (0.0001f + 0.01f * (float) (i / n)); }
+    ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+    if (!cpu) { return 0; }
+    for (int k = 0; k < 2; ++k) {
+        ggml_backend_t b = k ? be : cpu;
+        ggml_init_params ip = { ggml_tensor_overhead() * 8 + ggml_graph_overhead(), nullptr, true };
+        ggml_context * ctx = ggml_init(ip);
+        ggml_tensor * in  = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, rows);
+        ggml_tensor * out = ggml_rms_norm(ctx, in, 1e-6f);
+        ggml_cgraph * gf  = ggml_new_graph(ctx);
+        ggml_build_forward_expand(gf, out);
+        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, b);
+        ggml_backend_tensor_set(in, x.data(), 0, ggml_nbytes(in));
+        ggml_backend_graph_compute(b, gf);
+        y[k].resize(x.size());
+        ggml_backend_tensor_get(out, y[k].data(), 0, ggml_nbytes(out));
+        ggml_backend_buffer_free(buf);
+        ggml_free(ctx);
+    }
+    ggml_backend_free(cpu);
+    int bad = 0;
+    for (int64_t r = 0; r < rows; ++r) { bad += memcmp(&y[0][(size_t) (r * n)], &y[1][(size_t) (r * n)], (size_t) n * sizeof(float)) != 0; }
+    return bad;
+}
+
 int main(int argc, char ** argv) {
     ggml_time_init();
     ggml_backend_load_all();
@@ -116,6 +145,8 @@ int main(int argc, char ** argv) {
         ggml_backend_dev_t dev = ggml_backend_reg_dev_get(reg, d);
         ggml_backend_t be = ggml_backend_dev_init(dev, nullptr);
         if (!be) { return; }
+        n_run++;
+        if (const int bad = norm_rows_differ(be)) { n_failed++; printf("  FAILED card %zu: %d of 64 rows of RMS_NORM differ from the CPU's bits\n", d, bad); }
         // the region the pool would lend: big enough for every case, so nothing spills (the high-water mark counts what was asked for anyway)
         const size_t cap = (size_t) 3 << 30;
         ggml_backend_buffer_t region = ggml_backend_buft_alloc_buffer(ggml_backend_dev_buffer_type(dev), cap);

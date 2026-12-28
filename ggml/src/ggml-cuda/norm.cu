@@ -558,9 +558,10 @@ static void group_norm_f32_cuda(
     }
 }
 
-// fork: upstream's approximate divide and square root; GGML_CUDA_NORM_EXACT=1 takes the exact ones, whose bits the CPU can repeat (Gemma 4 31B on two RTX 3090: 34.90 against 35.32 o/s)
+// fork: the exact divide and square root, whose bits the CPU can repeat. GGML_CUDA_NORM_EXACT=0 takes upstream's approximate ones: Gemma 4 31B on two RTX 3090 answers
+// with 35.32 instead of 34.90 o/s, and its perplexity over 12 passages of 1024 tokens is 19.16 instead of 18.62 (2026-12-28; Glimmer 30B 1.7416, 1.7405)
 static bool rms_norm_exact_fork() {
-    static const bool exact = [] { const char * e = getenv("GGML_CUDA_NORM_EXACT"); return e != nullptr && atoi(e) != 0; }();
+    static const bool exact = [] { const char * e = getenv("GGML_CUDA_NORM_EXACT"); return e == nullptr || atoi(e) != 0; }();
     return exact;
 }
 
