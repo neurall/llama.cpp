@@ -737,11 +737,23 @@ bool llm_graph_input_batch_idxs::can_reuse(const llm_graph_params & params) {
     return idxs->ne[0] == params.ubatch.n_tokens;
 }
 
+extern std::pair<llama_pos, llama_pos> g_kv_hidden_turned; // llama-kv-cache.cpp: padding behind a prompt turns as if it all stood at one place
+
 void llm_graph_input_pos::set_input(const llama_ubatch * ubatch) {
     if (ubatch->pos && pos) {
         const int64_t n_tokens = ubatch->n_tokens;
 
         const bool has_embd = ubatch->is_mixed() || ubatch->token == nullptr;
+        if (g_kv_hidden_turned.second >= 0 && !has_embd) {
+            std::vector<llama_pos> places(ubatch->pos, ubatch->pos + n_tokens*n_pos_per_embd);
+            for (int64_t i = 0; i < n_tokens; ++i) {
+                for (int64_t s = 0; ubatch->pos[i] >= g_kv_hidden_turned.first && s < std::min<int64_t>(n_pos_per_embd, 3); ++s) { // the 4th is 0 for text
+                    places[s*n_tokens + i] = g_kv_hidden_turned.second;
+                }
+            }
+            ggml_backend_tensor_set(pos, places.data(), 0, places.size()*ggml_element_size(pos));
+            return;
+        }
         if (rope_section_order == LLAMA_ROPE_SECTION_ORDER_TYXZ || !has_embd) {
             ggml_backend_tensor_set(pos, ubatch->pos, 0, n_tokens*n_pos_per_embd*ggml_element_size(pos));
             return;

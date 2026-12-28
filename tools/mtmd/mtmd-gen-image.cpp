@@ -2041,6 +2041,9 @@ mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t
     }
     auto res = mtmd_gen_image_layout_flux((int) slots.size(), sizes[0].first, sizes[0].second);
     res.cols = sizes[0].second;
+    if (is_flux3()) {
+        for (int & place : res.pos[2]) { place *= 2; } // all positions count in halves
+    }
     return res;
 }
 
@@ -2083,6 +2086,9 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
         graph = std::move(g);
         return gf;
     };
+    if (is_flux3()) {
+        return of_text_and_image(std::make_unique<mtmd_graph_flux3>(model, weights));
+    }
     if (is_flux()) {
         return of_text_and_image(std::make_unique<mtmd_graph_flux>(model, weights));
     }
@@ -2324,7 +2330,7 @@ bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * ()
 bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out, bool & no_room) {
     const bool reuse = !prefixes.empty() && prefixes[from].filled;
 
-    const float times[2] = { time * 1000.0f, 0.0f }; // the prefix is always seen as free of noise
+    const float times[3] = { time * 1000.0f, 0.0f, h3.next * 1000.0f }; // the prefix is always seen as free of noise
     std::vector<int32_t> pos[3];
     std::vector<float> latents, rows;
     std::vector<std::pair<std::string, std::vector<ggml_fp16_t>>> masks;
@@ -2356,7 +2362,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         }
         base += layout.n_tokens() - first;
     }
-    inputs inp = { { "inp_latent", bytes_of(latents) }, { "inp_time", { times, is_sd() ? sizeof(float) : sizeof(times) } } };
+    inputs inp = { { "inp_latent", bytes_of(latents) }, { "inp_time", { times, (is_sd() ? 1 : is_flux3() ? 3 : 2) * sizeof(float) } } };
     for (int i = 0; i < (is_sd() ? 0 : is_krea() ? 2 : 3); i++) { // the text of Krea has no places
         inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(pos[i]) });
     }

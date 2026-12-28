@@ -49,6 +49,8 @@ static void test_sigmas(testing & t) {
     // 1360 x 1360: above 4300 tokens the number of steps has no say, shift = exp(7225 * 0.00016927 + 0.45666666)
     // Krea 2: the published settings, exp(1.15) at 1280 x 1280 pixels and for the distilled model at every size
     t.assert_true("Krea 2, shift at 6400 tokens", std::fabs(mtmd_gen_image_shift_krea(6400) - std::exp(1.15f)) < 1e-5f && std::fabs(mtmd_gen_image_shift_krea(256) - std::exp(0.5f)) < 1e-5f);
+    // FLUX.3 klein: 6.93 u / (1 + 5.93 u) with u = 1 - i / steps, at every size
+    near("FLUX.3 klein, 4 steps", mtmd_gen_image_sigmas(4, 4096, 6.93f, 0.0f), { 1.0000000, 0.9541074, 0.8738966, 0.6978852, 0.0 });
     near("FLUX.2, 1360 x 1360 pixels", mtmd_gen_image_sigmas(4, 7225, mtmd_gen_image_shift_flux(7225, 4), 0.0f), { 1.0000000, 0.9414894, 0.8428572, 0.6413044, 0.0 });
 }
 
@@ -892,6 +894,32 @@ static void test_separate_files_flux(testing & t) {
     std::remove(vae.c_str());
 }
 
+static void test_separate_files_flux3(testing & t) {
+    const std::string net = "test-mtmd-parts-flux3.gguf", vae = "test-mtmd-parts-flux3.safetensors";
+    std::vector<small_tensor> tensors = {
+        { "emb_in.image.weight", { 4, 256 }, GGML_TYPE_BF16 }, { "emb_in.image_cond.weight", { 4, 256 } }, { "txt_in.weight", { 24, 256 } }, { "ref_time_in.in_layer.weight", { 256, 4 } },
+        { "txt_mode_blocks.0.attn_out.weight", { 256, 4 } }, { "txt_mode_blocks.1.attn_out.weight", { 256, 4 } }, { "content_mode_blocks.image.0.attn_out.weight", { 256, 4 } },
+        { "content_mode_blocks.image_cond.0.attn_out.weight", { 256, 4 } }, { "single_blocks.0.mlp_out.weight", { 96, 256 } }, { "single_blocks.0.norm.key_norm.scale", { 128 } },
+    };
+    t.assert_true("files written", write_gguf(net, "flux", tensors, 0.0f) && write_safetensors(vae,
+        R"({"bn.running_mean":{"dtype":"F32","shape":[4],"data_offsets":[0,16]},"bn.running_var":{"dtype":"F32","shape":[4],"data_offsets":[16,32]}})", std::vector<float>(8, 1.0f)));
+    {
+        const auto parts = mtmd_parts_open(net + "," + vae);
+        auto setting = [&](const char * key) { return gguf_get_val_u32(parts.gguf.get(), gguf_find_key(parts.gguf.get(), key)); };
+        t.assert_equal("kind", std::string("flux2"), std::string(gguf_get_val_str(parts.gguf.get(), gguf_find_key(parts.gguf.get(), "clip.gen.image.projector_type"))));
+        t.assert_equal("layers of both kinds", 3u, setting("clip.gen.image.block_count"));
+        t.assert_equal("width", 256u, setting("clip.gen.image.embedding_length"));
+        t.assert_equal("heads", 2u, setting("clip.gen.image.attention.head_count"));
+        t.assert_equal("inner width", 96u, setting("clip.gen.image.feed_forward_length"));
+        t.assert_equal("steps", 16u, setting("clip.gen.image.sampling.steps"));
+        t.assert_true("what only edits pictures is left out", !ggml_get_tensor(parts.meta.get(), "v.gen.dit.emb_in.image_cond.weight") && !ggml_get_tensor(parts.meta.get(), "v.gen.dit.content_mode_blocks.image_cond.0.attn_out.weight"));
+    }
+    tensors.erase(tensors.begin() + 3);
+    t.assert_true("the model that is not distilled is refused", write_gguf(net, "flux", tensors, 0.0f) && parts_refused(net + "," + vae));
+    std::remove(net.c_str());
+    std::remove(vae.c_str());
+}
+
 // the files of a model as they are published: names of the two networks, and a small Wan model written here
 static void test_separate_files(testing & t) {
     t.assert_equal("the other file", std::string("a/Wan-LowNoise-Q4.gguf"), mtmd_noise_other("a/Wan-HighNoise-Q4.gguf"));
@@ -1179,6 +1207,71 @@ static void test_flux_network_in_pieces(testing & t) {
         mib[i] = small_network::work_bytes(g.build_velocity(512, 4096)) / 1048576.0;
     }
     t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 0.6 * mib[0] && mib[2] <= mib[1]);
+}
+
+struct small_flux3 : small_network {
+    int n_text, n_image;
+
+    small_flux3(int n_embd, int n_ff, int n_early, int n_both, int n_text, int n_image) : small_network(n_embd, n_embd / 128, n_early + n_both, false), n_text(n_text), n_image(n_image) {
+        add("emb_in.image.weight", 16, n_embd);
+        add("txt_in.weight", 8, n_embd);
+        for (const char * name : { "time_in", "ref_time_in" }) {
+            add(name + std::string(".in_layer.weight"), 256, n_embd);
+            add(name + std::string(".out_layer.weight"), n_embd, n_embd);
+        }
+        for (const char * name : { "early_stream_modulations.image", "early_stream_modulations.txt", "single_stream_modulations.image", "single_stream_modulations.txt" }) {
+            add(name + std::string(".lin.weight"), n_embd, 3 * n_embd);
+        }
+        add("final_layer.image.adaLN_modulation.1.weight", n_embd, 2 * n_embd);
+        add("final_layer.image.linear.weight", n_embd, 16);
+        auto block = [&](const std::string & name) {
+            for (const char * of : { ".q_proj", ".k_proj", ".v_proj", ".attn_out" }) {
+                add(name + of + ".weight", n_embd, n_embd);
+            }
+            add(name + ".mlp_in.weight", n_embd, 2 * n_ff);
+            add(name + ".mlp_out.weight", n_ff, n_embd);
+            add(name + ".norm.query_norm.scale", 128);
+            add(name + ".norm.key_norm.scale", 128);
+        };
+        for (int il = 0; il < n_early; il++) {
+            block("txt_mode_blocks." + std::to_string(il));
+            block("content_mode_blocks.image." + std::to_string(il));
+        }
+        for (int il = 0; il < n_both; il++) {
+            block("single_blocks." + std::to_string(il));
+        }
+    }
+    std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
+        mtmd_graph_flux3 g(model, weights);
+        g.n_chunks = n_chunks;
+        return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
+    }
+};
+
+static void test_flux3_network_in_pieces(testing & t) {
+    small_flux3 w(256, 96, 2, 2, 12, 20);
+    const auto first = w.run(1), second = w.run(1, 1, 2);
+    t.assert_equal("values: the picture alone", (size_t) 16 * 20, first.size());
+    t.assert_true("the passes differ", first != second);
+    for (int n : { 2, 4, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    auto both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 7, 64 }, { 20, 64 }, { 45, 64 }, { 5, 37, 64 }, { 9, 12, 40, 64 } }) { // inside the text, behind it, inside the picture
+        for (int n : { 1, 3 }) {
+            w.same(t, "two passes, " + std::to_string(borders.size()) + " GPUs, the first one up to row " + std::to_string(borders.empty() ? 64 : borders[0]) + ", " + std::to_string(n) + " pieces", both, w.run(n, 0, 2, borders));
+        }
+    }
+    // without joint layers the picture knows nothing of the text, with one it does. The last layer gives keys and values of the text
+    for (int n_both : { 0, 1 }) {
+        small_flux3 a(256, 96, 2, n_both, 12, 20), b(256, 96, 2, n_both, 12, 20);
+        ggml_tensor * m = b.weights.at("v.gen.dit.txt_in.weight");
+        for (int64_t i = 0; i < ggml_nelements(m); i++) {
+            ((float *) m->data)[i] *= i % 3;
+        }
+        t.assert_true("other text, " + std::to_string(n_both) + " joint layers", (a.run(1) == b.run(1)) == (n_both == 0));
+    }
 }
 
 // the network of Krea 2: a small transformer joins the layers of the text model, the layers behind it have fewer heads for keys and values than for queries
@@ -1989,6 +2082,7 @@ int main(int argc, char ** argv) {
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
     t.test("sequence layout of FLUX.2", test_layout_flux);
+    t.test("separate files of FLUX.3", test_separate_files_flux3);
     t.test("size of an input picture", test_fit_size);
     t.test("noise", test_philox);
     t.test("latent packing", test_pack);
@@ -2006,6 +2100,7 @@ int main(int argc, char ** argv) {
     }
     t.test("a video network in pieces", test_video_network_in_pieces);
     t.test("the FLUX.2 network in pieces", test_flux_network_in_pieces);
+    t.test("the FLUX.3 network in pieces", test_flux3_network_in_pieces);
     t.test("the FLUX.2 VAE", test_flux_vae);
     t.test("separate files of Krea 2", test_separate_files_krea);
     t.test("the Krea 2 network in pieces", test_krea_network_in_pieces);

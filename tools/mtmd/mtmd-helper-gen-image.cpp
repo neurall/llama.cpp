@@ -12,7 +12,7 @@
 
 LLAMA_API bool llama_embeddings_nextn_fork(const llama_context * ctx); // src/llama-context.cpp (no header edit)
 LLAMA_API bool llama_embeddings_layer_inp_fork(const llama_context * ctx, uint32_t lid);
-LLAMA_API void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from); // src/llama-kv-cache.cpp
+LLAMA_API void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from, llama_pos turned_as = -1); // src/llama-kv-cache.cpp
 
 namespace {
 
@@ -160,6 +160,8 @@ struct layers_recipe {
     size_t           n_least;    // rows: those behind the prompt are padding that sees the prompt, which the model reads
     std::vector<int> layers;
     const char *     needs;
+    size_t           n_step    = 1;  // rows: a multiple of it, filled up in the same way
+    llama_pos        pad_place = -1; // the padding turns as if it all stood there. -1: each row at its own place
 };
 
 const layers_recipe & recipe_of(int n_layers) {
@@ -173,7 +175,9 @@ const layers_recipe & recipe_of(int n_layers) {
         return res;
     }();
     static const layers_recipe h3 = { "", "", true, false, 0, { 50 }, "MiniMax H3 reads what comes out of the first 50 layers of Qwen3-VL 32B" };
-    for (const auto * r : { &flux, &krea, &ltx, &h3 }) {
+    static const layers_recipe flux3 = {
+        "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n", true, false, 0, { 4, 8, 12, 16, 20, 24, 28, 32 }, "FLUX.3 klein reads Qwen3-VL 4B", 80, 1 };
+    for (const auto * r : { &flux, &flux3, &krea, &ltx, &h3 }) {
         if (n_layers == (int) r->layers.size()) {
             return *r;
         }
@@ -195,13 +199,13 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
         return res;
     };
     std::vector<llama_token> tokens = tokenize(recipe.head + (prompt ? prompt : "") + recipe.tail, !recipe.with_start);
-    const auto pad = recipe.n_least > 0 ? tokenize("<|endoftext|>", true) : std::vector<llama_token>(1);
+    const auto pad = recipe.n_least > 0 || recipe.n_step > 1 ? tokenize("<|endoftext|>", true) : std::vector<llama_token>(1);
     if (tokens.empty() || pad.size() != 1) {
         LOG_ERR("%s: failed to tokenize the prompt, %s\n", __func__, recipe.needs);
         return false;
     }
     const size_t n_prompt = tokens.size();
-    tokens.resize(std::max(n_prompt, recipe.n_least), pad[0]);
+    tokens.resize((std::max(n_prompt, recipe.n_least) + recipe.n_step - 1) / recipe.n_step * recipe.n_step, pad[0]);
     const size_t n_skip = recipe.with_head ? 0 : tokenize(recipe.head, true).size();
     if (tokens.size() > llama_n_ctx_seq(lctx)) {
         LOG_ERR("%s: the prompt has %zu tokens with its padding, the context holds %u\n", __func__, tokens.size(), llama_n_ctx_seq(lctx));
@@ -214,7 +218,7 @@ bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layer
     }
     llama_memory_t mem = llama_get_memory(lctx);
     llama_memory_seq_rm(mem, seq_id, -1, -1);
-    llama_kv_hide_from_fork(mem, (llama_pos) n_prompt);
+    llama_kv_hide_from_fork(mem, (llama_pos) n_prompt, recipe.pad_place);
     bool ok = true;
     llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
     rows.resize(tokens.size() * n_embd * n_layers);

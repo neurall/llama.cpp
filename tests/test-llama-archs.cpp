@@ -2489,7 +2489,7 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
 
 // fork: padding behind a prompt, as the text encoder of FLUX.2 reads it (llama_kv_hide_from_fork): a padding row sees the prompt and no other padding, so the row of
 // the last one does not change with the first one. Without the hiding it does. The setting ends with its call. On the GPU when there is one
-LLAMA_API void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from);   // llama-kv-cache.cpp
+LLAMA_API void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from, llama_pos turned_as = -1);   // llama-kv-cache.cpp
 static int test_kv_hide(const size_t seed, const float stdev) {
     ggml_backend_dev_t gpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
     gguf_context_ptr gguf_ctx = get_gguf_ctx(LLM_ARCH_QWEN3, false);
@@ -2497,21 +2497,25 @@ static int test_kv_hide(const size_t seed, const float stdev) {
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = 256; cp.n_batch = 256; cp.n_ubatch = 64; cp.n_threads = 4; cp.n_threads_batch = 4;   // the prompt and its padding in two passes
     llama_context_ptr lctx(llama_init_from_model(model.get(), cp));
-    const uint32_t n_prompt = 40, n_all = 100, n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+    const uint32_t n_prompt = 40, n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
     llama_memory_t mem = llama_get_memory(lctx.get());
-    auto last = [&](llama_token first_pad, bool hide) {
+    auto last = [&](llama_token first_pad, bool hide, llama_pos turned_as = -1, uint32_t n_all = 100) {
         std::vector<llama_token> tokens = get_tokens(n_prompt, 128, seed);
         tokens.resize(n_all, 7);
         tokens[n_prompt] = first_pad;
         llama_memory_seq_rm(mem, 0, -1, -1);
-        llama_kv_hide_from_fork(mem, hide ? (llama_pos) n_prompt : -1);
+        llama_kv_hide_from_fork(mem, hide ? (llama_pos) n_prompt : -1, turned_as);
         decode_range(lctx.get(), tokens.data(), n_all, 0, 0, false);
         llama_kv_hide_from_fork(mem, -1);
         const float * lo = llama_get_logits_ith(lctx.get(), -1);
         return std::vector<float>(lo, lo + n_vocab);
     };
     const auto hidden = last(3, true), other = last(4, true), seen = last(3, false), seen_other = last(4, false), again = last(3, true);
-    const bool ok = nmse(hidden, other) <= 1e-9 && nmse(hidden, again) <= 1e-9 && nmse(seen, seen_other) > 1e-7 && nmse(hidden, seen) > 1e-7;
+    // padding that all turns as the row at place 1: each of its rows is alike, wherever it stands
+    const auto at_one = last(3, true, 1), at_one_near = last(3, true, 1, 60);
+    const bool one_place = nmse(at_one, at_one_near) <= 1e-9 && nmse(at_one, hidden) > 1e-7;
+    fprintf(stderr, "%s: padding at one place, row 99 against row 59 nmse %.2e, against its own place %.2e  %s\n", __func__, nmse(at_one, at_one_near), nmse(at_one, hidden), one_place ? "ok" : "FAIL");
+    const bool ok = one_place && nmse(hidden, other) <= 1e-9 && nmse(hidden, again) <= 1e-9 && nmse(seen, seen_other) > 1e-7 && nmse(hidden, seen) > 1e-7;
     fprintf(stderr, "%s: another first padding token changes the last row by nmse %.2e, not hidden by %.2e; hidden against not hidden %.2e, the setting used again %.2e  %s\n", __func__,
             nmse(hidden, other), nmse(seen, seen_other), nmse(hidden, seen), nmse(hidden, again), ok ? "ok" : "FAIL");
     return ok ? 0 : 1;

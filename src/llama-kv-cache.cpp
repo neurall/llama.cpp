@@ -2426,8 +2426,13 @@ struct args_set_input_attn_mask {
 // fork: tokens from this position on are padding behind a prompt: they see the prompt, nobody sees them, themselves included. FLUX.2 was made with prompts filled up that way and
 // reads the rows of the padding too. For one decode call of one cache: set before it and back to -1 behind it, from its thread
 static std::pair<const void *, llama_pos> g_kv_hidden = { nullptr, INT32_MAX };
-LLAMA_API void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from);
-void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from) { g_kv_hidden = from < 0 ? std::pair<const void *, llama_pos>{ nullptr, INT32_MAX } : std::pair<const void *, llama_pos>{ mem, from }; }
+// turned_as: the rotation of their queries is that of this place, -1: of their own (FLUX.3 puts all padding at one)
+std::pair<llama_pos, llama_pos> g_kv_hidden_turned = { INT32_MAX, -1 }; // from which place on, as which: read where the places go into the graph, llama-graph.cpp
+LLAMA_API void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from, llama_pos turned_as = -1);
+void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from, llama_pos turned_as) {
+    g_kv_hidden_turned = from < 0 || turned_as < 0 ? std::pair<llama_pos, llama_pos>{ INT32_MAX, -1 } : std::pair<llama_pos, llama_pos>{ from, turned_as };
+    g_kv_hidden = from < 0 ? std::pair<const void *, llama_pos>{ nullptr, INT32_MAX } : std::pair<const void *, llama_pos>{ mem, from };
+}
 
 // fork: persistent workers that fill the rows of a big ubatch's attention mask in parallel (--moe maskt=N). The caller takes chunks too; the workers
 // sleep between batches, so a mask fill pays no thread spawn (about 20 to 50 us per thread per batch with std::thread, more than a small fill is worth).

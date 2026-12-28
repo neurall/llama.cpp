@@ -242,7 +242,7 @@ protected:
     std::vector<ggml_tensor *> cut_as(const std::vector<ggml_tensor *> & x, ggml_tensor * kept) const;
     void tell_change(const std::string & name, const std::vector<ggml_tensor *> & before, const std::vector<ggml_tensor *> & now) const;
     // x: [head size, heads, tokens], each head turns dims[i] values by the position "inp_pos_i"; its first n_still values stay
-    ggml_tensor * rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3], float base = 10000.0f, int n_still = 0) const;
+    ggml_tensor * rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3], float base = 10000.0f, int n_still = 0, float scale = 1.0f) const; // scale: of the positions
 };
 
 // what turns pixels into the latent and back; sizes and levels come from the weights
@@ -389,9 +389,9 @@ protected:
     void in_new_pieces(lane_t & l, bool apart) const;                                  // x of all pieces of a lane, cut anew
     void lane_begins(lane_t & l, int from, int to, ggml_tensor * const inp_pos[3]) const; // in pieces of text or picture
     int  row_of(const lane_t & l, const piece_t & c) const;                            // the first one, in the input of its kind
-    ggml_tensor * turned(const lane_t & l, const piece_t & c, ggml_tensor * x, const int dims[3], float base) const;
+    ggml_tensor * turned(const lane_t & l, const piece_t & c, ggml_tensor * x, const int dims[3], float base, float scale = 1.0f) const;
     void keep(lane_t & l, piece_t & c, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const; // of a piece, for the attention of all lanes. q: nullptr where nobody reads the result
-    void attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then) const;
+    void attend(lane_t & l, const std::function<void(piece_t & c, ggml_tensor * out)> & then, bool apart = false) const; // apart: text sees text and the picture itself, in pieces of one kind
     void add(piece_t & c, ggml_tensor * more) const;
     void middle(size_t i_lane, int il, int last);
     ggml_cgraph * finish_lanes(const std::function<ggml_tensor * (size_t i_lane, ggml_tensor * x)> & head); // of the picture's rows
@@ -403,6 +403,15 @@ struct mtmd_graph_flux : mtmd_graph_rows {
 
     // passes at one noise level, each of n_text rows of the prompt and n_image tokens: "inp_text", "inp_latent", "inp_time" and "inp_pos_*" (mtmd_gen_image_layout_flux) to
     // "out", the velocity of the picture. Inputs and output of the passes follow each other
+    ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
+};
+
+// FLUX.3 klein: its first layers know text and picture apart from each other, the others have the same matrices for both. The text is always seen as free of noise
+struct mtmd_graph_flux3 : mtmd_graph_rows {
+    using mtmd_graph_rows::mtmd_graph_rows;
+    static constexpr int n_text_step = 80; // the rows of a prompt are filled up to a multiple of it with padding, which the model reads
+
+    // as mtmd_graph_flux. "inp_time": the noise at the start of the step, 0, and at its end; "inp_pos_*": in halves, rows and columns are half a place apart
     ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
 };
 
@@ -579,12 +588,13 @@ struct mtmd_gen_image_runner {
     int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
     int  text_width() const { return is_ltx() || is_h3() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
+    bool is_flux3() const { return is_flux() && model.cbx_tensors.count("v.gen.dit.emb_in.image.weight") > 0; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
     bool text_changes() const { return is_flux() || is_krea() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build
     mtmd_gen_image_layout layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const;
-    int start_text() const { return is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : is_ltx() ? text_most() : 64; } // rows, for a start that knows no prompt: times and places depend little on them
+    int start_text() const { return is_flux3() ? mtmd_graph_flux3::n_text_step : is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : is_ltx() ? text_most() : 64; } // rows, for a start that knows no prompt: times and places depend little on them
     // both sides of a picture are a multiple of it
     int  size_multiple() const { return is_sd() ? 64 : is_video() || text_changes() ? n_downscale * n_patch : 32; }
 

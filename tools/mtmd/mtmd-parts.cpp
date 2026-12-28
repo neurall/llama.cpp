@@ -245,7 +245,7 @@ static part_kind kind_of(const std::string & path) {
     }
     for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
         const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == SD_FIRST) {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == SD_FIRST) {
             return PART_NETWORK;
         }
     }
@@ -606,7 +606,8 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     const auto nets = open_networks(networks);
     const network & net = nets[0];
     const bool is_wan  = net.tensors.count("patch_embedding.weight") > 0;
-    const bool is_flux = net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
+    const bool is_flux3 = net.tensors.count("emb_in.image.weight") > 0;
+    const bool is_flux = is_flux3 || net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
     const bool is_krea = net.tensors.count("txtfusion.projector.weight") > 0;
     const bool is_ltx  = net.tensors.count("patchify_proj.weight") > 0;
     const bool is_h3   = net.tensors.count("video_patch_proj.weight") > 0;
@@ -614,7 +615,10 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         throw std::runtime_error("LTX is its network, its VAE and its embeddings connectors (2.3) or its text model (2.5), both safetensors: " + list);
     }
     const bool is_wan_vae = is_wan || is_krea; // Krea 2 makes its pictures in the latent of Wan 2.1
-    if (is_flux && (net.tensors.count("double_stream_modulation_img.lin.weight") == 0 || net.tensors.count("guidance_in.in_layer.weight") > 0)) {
+    if (is_flux3 && net.tensors.count("ref_time_in.in_layer.weight") == 0) {
+        throw std::runtime_error(net.path + ": of the FLUX.3 models only the distilled klein is supported");
+    }
+    if (is_flux && !is_flux3 && (net.tensors.count("double_stream_modulation_img.lin.weight") == 0 || net.tensors.count("guidance_in.in_layer.weight") > 0)) {
         throw std::runtime_error(net.path + ": of the Flux models only FLUX.2 klein is supported");
     }
 
@@ -628,11 +632,11 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux3 ? "FLUX.3 klein" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea || is_h3 ? 1e-5f : 1e-6f);
     gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
-    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : is_h3 ? net.size_of("video_patch_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : "img_in.weight", 1);
+    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : is_h3 ? net.size_of("video_patch_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : is_flux3 ? "emb_in.image.weight" : "img_in.weight", 1);
     set("clip.gen.image.embedding_length", n_embd);
     if (is_wan) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 5.0f);
@@ -641,6 +645,14 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         set("clip.gen.image.block_count",          net.blocks("blocks."));
         set("clip.gen.image.attention.head_count", n_embd / 128); // the head size of all Wan models, no tensor shows it
         set("clip.gen.image.projection_dim",       net.size_of("text_embedding.0.weight", 0));
+    } else if (is_flux3) {
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+        gguf_set_val_f32(g, "clip.gen.image.sampling.flow_shift", 6.93f);
+        set("clip.gen.image.sampling.steps",       16);
+        set("clip.gen.image.feed_forward_length",  net.size_of("single_blocks.0.mlp_out.weight", 0));
+        set("clip.gen.image.block_count",          net.blocks("txt_mode_blocks.") + net.blocks("single_blocks."));
+        set("clip.gen.image.attention.head_count", n_embd / net.size_of("single_blocks.0.norm.key_norm.scale", 0));
+        set("clip.gen.image.projection_dim",       net.size_of("txt_in.weight", 0));
     } else if (is_flux) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
         set("clip.gen.image.sampling.steps",       4); // the distilled model; the base model has the same tensors and needs about 50 steps with guidance 4
@@ -729,8 +741,8 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
 
     for (size_t i = 0; i < nets.size(); i++) {
         for (const auto & [key, t] : nets[i].tensors) {
-            if (is_ltx && ltx_sound(key)) {
-                continue;
+            if ((is_ltx && ltx_sound(key)) || (is_flux3 && key.find("image_cond") != std::string::npos)) {
+                continue; // shortcut: FLUX.3 without pictures to edit, which have layers of their own
             }
             const std::string name   = is_ltx ? ltx_name(key) : key;
             const std::string prefix = name.rfind("connector.", 0) == 0 || (is_h3 && (name.rfind("token_refiner.", 0) == 0 || name.rfind("condition_proj.", 0) == 0)) ? "v.gen.text." : i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
