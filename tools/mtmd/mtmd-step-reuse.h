@@ -9,7 +9,7 @@
 
 // The steps of a picture, video or sound model often ask nearly the same of the middle of the network. What it added in the last step that computed it is
 // taken again while the change it would have made is small. That changes the result a little: --moe stepreuse=N allows an error of N percent of what the middle adds,
-// without it every step computes everything.
+// 10 without it (user 2026-12-28: on by default), 0: every step computes everything.
 // The error is estimated, not fixed: how much the added part moved for a move of the middle's input is known from the last two steps that computed both
 struct mtmd_step_reuse {
     std::vector<float> seen, behind; // what went into the middle and what came out of it, of the last step that computed it

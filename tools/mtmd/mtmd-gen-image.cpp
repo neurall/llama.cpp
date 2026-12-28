@@ -411,7 +411,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
 
 double mtmd_step_reuse_allowed() {
     const char * o = llama_moe_get_opt("stepreuse");
-    return o ? std::max(0.0, atof(o) / 100.0) : 0.0;
+    return o ? std::max(0.0, atof(o) / 100.0) : 0.10; // Qwen-Image-2.1, 20 steps: 10 % is a good picture (28 dB from every step computed), 20 % a broken one
 }
 
 template <typename T>

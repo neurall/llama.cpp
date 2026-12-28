@@ -641,7 +641,7 @@ static void test_step_reuse(testing & t) {
     r.adds = false;
     r.take({ 5.0f }, out);
     t.assert_true("a result that is not added is taken as it is", out == rows({ 1.0f }));
-    t.assert_true("off without the switch", mtmd_step_reuse_allowed() == 0.0);
+    t.assert_equal("10 percent without the switch", 0.10, mtmd_step_reuse_allowed());
 
     mtmd_middle_gauge g;
     t.assert_true("the layers were never computed", !g.known() && std::isinf(g.expected()));
