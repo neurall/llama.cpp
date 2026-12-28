@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -216,7 +217,7 @@ struct safetensors {
 
 static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
 
-enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND };
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND, PART_LORA };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
@@ -227,7 +228,46 @@ static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_co
     }
 }
 
-static part_kind kind_of(const std::string & path) {
+// FILE or FILE:STRENGTH; of a LoRA the file may be named without its ending
+static std::pair<std::string, float> with_strength(const std::string & entry) {
+    auto found = [](std::string & path) {
+        for (const char * end : { "", ".safetensors", ".gguf" }) {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(std::filesystem::u8path(path + end), ec)) {
+                path += end;
+                return true;
+            }
+        }
+        return false;
+    };
+    static const std::regex form("(.*):([-+]?[0-9]*\\.?[0-9]+)");
+    std::string path = entry;
+    std::smatch m;
+    if (found(path) || !std::regex_match(entry, m, form)) {
+        return { path, 1.0f };
+    }
+    path = m[1];
+    found(path);
+    return { path, std::stof(m[2].str()) };
+}
+
+// a tensor of a LoRA: the weight it belongs to and what of it it is
+static bool split_lora(const std::string & key, std::string & base, std::string & what) {
+    static const std::regex form("(.*?)(?:\\.weight)?\\.((?:lora_|lora\\.)(?:down|up|[AaBb]|mid)(?:\\.default)?(?:\\.weight)?|alpha|dora_scale|diff|diff_b|(?:hada|lokr|oft)_.*)");
+    std::smatch m;
+    if (!std::regex_match(key, m, form)) {
+        return false;
+    }
+    base = m[1];
+    what = m[2];
+    if (what.rfind("lora", 0) == 0 && what[5] != 'm') { // lora_down, lora.up, lora_A, lora_b
+        what = what[5] == 'd' || what[5] == 'A' || what[5] == 'a' ? "down" : "up";
+    }
+    return true;
+}
+
+static part_kind kind_of(const std::string & entry) {
+    const std::string path = with_strength(entry).first;
     std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     char magic[4] = {};
     if (!f.read(magic, 4)) {
@@ -236,6 +276,12 @@ static part_kind kind_of(const std::string & path) {
     if (std::memcmp(magic, "GGUF", 4) != 0) {
         f.close();
         const safetensors file(path);
+        std::string base, what;
+        for (const auto & [key, info] : file.tensors.items()) {
+            if (split_lora(key, base, what) && what != "alpha") {
+                return PART_LORA;
+            }
+        }
         return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
     }
     f.close();
@@ -245,6 +291,10 @@ static part_kind kind_of(const std::string & path) {
     }
     for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
         const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
+        std::string base, what;
+        if (split_lora(name, base, what) && what != "alpha") {
+            return PART_LORA;
+        }
         if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "emb_in.image.weight" || name == "txtfusion.projector.weight" || name == "patchify_proj.weight" || name == "video_patch_proj.weight" || name == SD_FIRST) {
             return PART_NETWORK;
         }
@@ -273,7 +323,8 @@ mtmd_models_given mtmd_models_sort(const std::string & list) {
     for (const auto & path : split_list(list)) {
         const part_kind kind = kind_of(path);
         if (kind != PART_TEXT) {
-            res.media += (res.media.empty() ? "" : ",") + path;
+            res.media   += (res.media.empty() ? "" : ",") + path;
+            res.n_media += kind != PART_LORA;
         }
         if (kind != PART_TEXT && kind != PART_TEXT_TO_ROWS) {
             continue;
@@ -352,6 +403,36 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
     return res;
 }
 
+void mtmd_parts::mixed::add_to(std::vector<uint8_t> & data) const {
+    const int64_t n = n_row * n_rows;
+    std::vector<float> w(n);
+    if (type == GGML_TYPE_F32) {
+        std::memcpy(w.data(), data.data(), data.size());
+    } else {
+        ggml_get_type_traits(type)->to_float(data.data(), w.data(), n);
+    }
+    auto values = [](const made & m) {
+        const auto bytes = m.bytes();
+        std::vector<float> v(bytes.size() / sizeof(float));
+        std::memcpy(v.data(), bytes.data(), bytes.size());
+        return v;
+    };
+    for (const auto & m : of) {
+        const auto down = values(m.down), up = values(m.up);
+        const int64_t rank = m.down.shape[0];
+        for (int64_t o = 0; o < n_rows; o++) {
+            for (int64_t r = 0; r < rank; r++) {
+                const float f = m.strength * up[o * rank + r], * d = down.data() + r * n_row;
+                float * to = w.data() + o * n_row;
+                for (int64_t i = 0; i < n_row; i++) {
+                    to[i] += f * d[i];
+                }
+            }
+        }
+    }
+    ggml_quantize_chunk(type, w.data(), data.data(), 0, n_rows, n_row, nullptr);
+}
+
 void mtmd_parts::read(const std::vector<std::pair<ggml_tensor *, size_t>> & tensors, ggml_backend_dev_t dev) const {
     std::vector<std::vector<std::pair<ggml_tensor *, size_t>>> of_file(files.size());
     std::vector<std::pair<ggml_tensor *, const made *>> to_convert;
@@ -386,6 +467,35 @@ void mtmd_parts::read(const std::vector<std::pair<ggml_tensor *, size_t>> & tens
     for (auto & w : workers) {
         w.get(); // throws what a conversion threw
     }
+
+    struct place { ggml_tensor * t; size_t at; const mixed * m; };
+    std::vector<place> to_mix;
+    for (const auto & [t, offset] : tensors) { // a tensor may be a whole file
+        for (auto it = mixes.lower_bound(offset); it != mixes.end() && it->first < offset + ggml_nbytes(t); ++it) {
+            to_mix.push_back({ t, it->first - offset, &it->second });
+        }
+    }
+    if (to_mix.empty()) {
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    next = 0;
+    workers.clear();
+    for (size_t i = 0; i < std::min<size_t>(to_mix.size(), std::max(1u, std::thread::hardware_concurrency() / 2)); i++) {
+        workers.push_back(std::async(std::launch::async, [&] {
+            for (size_t k; (k = next++) < to_mix.size();) {
+                const auto & [t, at, m] = to_mix[k];
+                std::vector<uint8_t> data(ggml_row_size(m->type, m->n_row) * m->n_rows);
+                ggml_backend_tensor_get(t, data.data(), at, data.size());
+                m->add_to(data);
+                ggml_backend_tensor_set(t, data.data(), at, data.size());
+            }
+        }));
+    }
+    for (auto & w : workers) {
+        w.get();
+    }
+    LOG_INF("%s: LoRAs mixed into %zu weights in %.2f s\n", __func__, to_mix.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 }
 
 //
@@ -577,10 +687,183 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
     return res;
 }
 
+static std::string flat(std::string name) {
+    std::replace(name.begin(), name.end(), '.', '_');
+    return name;
+}
+
+// the names that the weight of a LoRA may have in our list, flat. Networks have two sets of names in use, the one of their authors and the one of diffusers
+static std::vector<std::string> lora_names(const std::string & base) {
+    static const std::vector<std::pair<std::string, std::string>> prefixes = {
+        { "lora_unet_", "" }, { "lora_transformer_", "" }, { "base_model_model_", "" }, { "model_diffusion_model_", "" }, { "diffusion_model_", "" }, { "unet_", "" },
+        { "lora_te1_text_model_", "te0_" }, { "lora_te2_text_model_", "te1_" }, { "lora_te_text_model_", "te0_" }, { "text_encoder_2_text_model_", "te1_" }, { "text_encoder_text_model_", "te0_" },
+    };
+    std::string name = flat(base.rfind("transformer.", 0) == 0 ? base.substr(12) : base); // the networks have "transformer_blocks" of their own
+    for (const auto & [from, to] : prefixes) {
+        if (name.rfind(from, 0) == 0) {
+            name = to + name.substr(from.size());
+        }
+    }
+    std::vector<std::string> res = { name };
+    // Wan
+    std::string wan = name;
+    for (const auto & [from, to] : std::vector<std::pair<const char *, const char *>> { { "_attn1_", "_self_attn_" }, { "_attn2_", "_cross_attn_" }, { "_attn_to_out_0", "_attn_o" }, { "_attn_to_", "_attn_" }, { "_ffn_net_0_proj", "_ffn_0" }, { "_ffn_net_2", "_ffn_2" } }) {
+        wan = std::regex_replace(wan, std::regex(from), to);
+    }
+    res.push_back(wan);
+    // Stable Diffusion
+    static const std::regex block("(down|up)_blocks_(\\d+)_(attentions|resnets|downsamplers|upsamplers)_(\\d+)_(.*)"), mid("mid_block_(attentions|resnets)_(\\d+)_(.*)");
+    std::smatch m;
+    std::string sd;
+    if (std::regex_match(name, m, block)) {
+        const bool down = m[1] == "down";
+        const int  i = std::stoi(m[2]), j = std::stoi(m[4]);
+        const std::string kind = m[3], rest = m[5];
+        if (kind == "downsamplers") {
+            sd = "input_blocks_" + std::to_string(3 * i + 3) + "_0_op";
+        } else if (kind == "upsamplers") { // behind the attention of its block, where there is one
+            sd = "output_blocks_" + std::to_string(3 * i + 2) + "_1_conv";
+            res.push_back("output_blocks_" + std::to_string(3 * i + 2) + "_2_conv");
+        } else {
+            sd = (down ? "input_blocks_" + std::to_string(1 + 3 * i + j) : "output_blocks_" + std::to_string(3 * i + j)) + (kind == "attentions" ? "_1_" : "_0_") + rest;
+        }
+    } else if (std::regex_match(name, m, mid)) {
+        sd = "middle_block_" + std::to_string(m[1] == "attentions" ? 1 : 2 * std::stoi(m[2])) + "_" + m[3].str();
+    } else {
+        sd = name == "conv_in" ? "input_blocks_0_0" : name == "conv_out" ? "out_2" : name == "time_embedding_linear_1" ? "time_embed_0" : name == "time_embedding_linear_2" ? "time_embed_2" : "";
+    }
+    for (const auto & [from, to] : std::vector<std::pair<const char *, const char *>> { { "_0_conv1$", "_0_in_layers_2" }, { "_0_conv2$", "_0_out_layers_3" }, { "_time_emb_proj$", "_emb_layers_1" }, { "_conv_shortcut$", "_skip_connection" },
+            { "^middle_block_2_conv1$", "middle_block_2_in_layers_2" }, { "^middle_block_2_conv2$", "middle_block_2_out_layers_3" } }) {
+        sd = std::regex_replace(sd, std::regex(from), to);
+    }
+    if (!sd.empty()) {
+        res.push_back(sd);
+    }
+    return res;
+}
+
+static void mix_in(mtmd_parts & parts, const std::string & path, float strength) {
+    const bool two = parts.offsets.lower_bound("v.gen.dit_high.") != parts.offsets.end() && parts.offsets.lower_bound("v.gen.dit_high.")->first.rfind("v.gen.dit_high.", 0) == 0;
+    const int  level = two ? mtmd_noise_level(path) : 0;
+    std::map<std::string, std::vector<std::string>> ours; // flat name, the tensors
+    for (const auto & [name, offset] : parts.offsets) {
+        for (const auto & [prefix, flat_prefix] : std::vector<std::pair<std::string, std::string>> { { "v.gen.dit.", "" }, { "v.gen.dit_high.", "" }, { "v.gen.text.0.", "te0_" }, { "v.gen.text.1.", "te1_" } }) {
+            if (name.rfind(prefix, 0) == 0 && name.size() > 7 && name.compare(name.size() - 7, 7, ".weight") == 0 && (level == 0 || (level > 0) == (prefix == "v.gen.dit_high."))) {
+                std::string rest = name.substr(prefix.size(), name.size() - prefix.size() - 7);
+                if (const size_t at = rest.find(".t."); at != std::string::npos) {
+                    rest.replace(at, 3, ".transformer_blocks."); // as open_stable_diffusion made it shorter
+                }
+                ours[flat_prefix + flat(rest)].push_back(name);
+            }
+        }
+    }
+
+    std::map<std::string, mtmd_parts::made> tensors; // of the LoRA
+    float alpha_of_all = 0.0f;
+    if (path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0) {
+        const network file(path);
+        for (const auto & [key, t] : file.tensors) {
+            auto & m = tensors[key];
+            m.path = path;
+            m.from = file.offsets.at(key);
+            m.type = t->type;
+            m.shape.assign(t->ne, t->ne + std::max(2, ggml_n_dims(t))); // of a LoRA of rank 1 too
+            std::reverse(m.shape.begin(), m.shape.end());
+        }
+        const int64_t k = gguf_find_key(file.gguf.get(), "adapter.lora.alpha");
+        alpha_of_all = k >= 0 ? gguf_get_val_f32(file.gguf.get(), k) : 0.0f;
+    } else {
+        const safetensors file(path);
+        for (const auto & [key, info] : file.tensors.items()) {
+            tensors[key] = file.at(key);
+        }
+    }
+    std::map<std::string, std::map<std::string, std::string>> weights; // of the LoRA: its parts and their keys
+    std::string base, what;
+    for (const auto & [key, m] : tensors) {
+        if (!split_lora(key, base, what) || (what != "down" && what != "up" && what != "alpha")) {
+            throw std::runtime_error(path + ": only LoRAs of two matrices for a weight are supported, not " + key);
+        }
+        weights[base][what] = key;
+    }
+    size_t n_found = 0;
+    std::string unknown;
+    for (const auto & [name, keys] : weights) {
+        std::map<std::string, std::vector<std::string>>::const_iterator to = ours.end();
+        for (const auto & n : lora_names(name)) {
+            to = to == ours.end() ? ours.find(n) : to;
+        }
+        if (to == ours.end()) {
+            unknown = unknown.empty() ? name : unknown;
+            continue;
+        }
+        if (!keys.count("down") || !keys.count("up")) {
+            throw std::runtime_error(path + ": a matrix is missing for " + name);
+        }
+        mtmd_parts::mix m = { tensors.at(keys.at("down")), tensors.at(keys.at("up")), strength };
+        m.down.to = m.up.to = GGML_TYPE_F32;
+        const int64_t rank = m.down.shape.at(0), n_down = (int64_t) (m.down.size() / sizeof(float)), n_up = (int64_t) (m.up.size() / sizeof(float));
+        if (alpha_of_all != 0.0f) {
+            m.strength *= alpha_of_all / rank;
+        }
+        if (keys.count("alpha")) {
+            auto a = tensors.at(keys.at("alpha"));
+            a.to = GGML_TYPE_F32;
+            float alpha;
+            std::memcpy(&alpha, a.bytes().data(), sizeof(alpha));
+            m.strength *= alpha / rank;
+        }
+        for (const auto & tensor : to->second) {
+            const ggml_tensor * t = ggml_get_tensor(parts.meta.get(), tensor.c_str());
+            const int64_t n_rows = t->ne[ggml_n_dims(t) - 1], n_row = ggml_nelements(t) / n_rows;
+            const size_t offset = parts.offsets.at(tensor);
+            const auto made = parts.converted.find(offset);
+            if (n_down != rank * n_row || n_up != rank * n_rows || (made != parts.converted.end() && made->second.how != mtmd_parts::made::FLAT)) {
+                throw std::runtime_error(path + " is for another model: " + name + " does not fit " + tensor);
+            }
+            auto & all = parts.mixes[offset];
+            all.type   = t->type;
+            all.n_row  = n_row;
+            all.n_rows = n_rows;
+            all.of.push_back(m);
+        }
+        n_found++;
+    }
+    if (n_found == 0) {
+        throw std::runtime_error(path + " is for another model: it has no weight of this one, the first is " + unknown);
+    }
+    LOG_INF("%s: %s with strength %g: %zu weights%s\n", __func__, path.c_str(), strength, n_found, two && level ? level > 0 ? " of the network for high noise" : " of the network for low noise" : "");
+    if (n_found < weights.size()) {
+        LOG_WRN("%s: %s: %zu weights are not in this model and have no effect, the first is %s\n", __func__, path.c_str(), weights.size() - n_found, unknown.c_str());
+    }
+}
+
+static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list);
+
 mtmd_parts mtmd_parts_open(const std::string & list) {
+    std::vector<std::string> model, loras;
+    const auto entries = split_list(list);
+    for (const auto & entry : entries) {
+        (entries.size() > 1 && kind_of(entry) == PART_LORA ? loras : model).push_back(entry);
+    }
+    mtmd_parts res = open_model(model, list);
+    for (size_t i = 0; i < loras.size(); i++) {
+        const auto [path, strength] = with_strength(loras[i]);
+        mix_in(res, path, strength);
+        // for two networks one of two files is enough, as with the networks
+        const std::string other = mtmd_noise_other(path);
+        const bool two = gguf_find_key(res.gguf.get(), "clip.gen.image.sampling.boundary") >= 0;
+        if (two && other != path && std::filesystem::exists(std::filesystem::u8path(other)) &&
+                std::none_of(loras.begin(), loras.end(), [&](const std::string & l) { return with_strength(l).first == other; })) {
+            mix_in(res, other, strength);
+        }
+    }
+    return res;
+}
+
+static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list) {
     mtmd_parts res;
     std::vector<std::string> networks, vaes, packed, to_rows, sounds;
-    const auto paths = split_list(list);
     if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {
         const network net(paths[0]);
         if (net.tensors.count(SD_FIRST) > 0) {

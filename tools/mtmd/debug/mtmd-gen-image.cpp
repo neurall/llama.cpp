@@ -101,7 +101,7 @@ struct options {
     float strength   = -1.0f;
     uint32_t    seed      = UINT32_MAX;
     bool        std_noise = false;
-    std::string sampler, schedule, init_img, pool, models;
+    std::string sampler, schedule, init_img, pool, models, loras; // loras: a comma before each one
     std::string negative_prompt;
     bool        negative_given = false;
     std::vector<float>       sigmas;
@@ -157,9 +157,11 @@ static std::string known_name(const std::string & value, const char * (*name)(in
 
 static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
-        { "-c", "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
+        { "",   "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
         { "-m", "--model",           "A,B,...", "all files of the model in any order: text encoder, network, VAE. Of two networks (high noise, low noise) one is enough, the other one is found by its name", [](options & o, const std::string & v) { o.models = v; } },
-        { "-p", "--pool",            "MODEL",   "text model of a chat whose memory pool on the card the picture model shares; the text encoder itself when it is the same file", [](options & o, const std::string & v) { o.pool = v; } },
+        { "",   "--lora",            "A,B,...", "LoRAs (safetensors or GGUF, the ending may be left out), mixed into the weights while these are read; of two files for high and low noise one is enough", [](options & o, const std::string & v) { o.loras += "," + v; } },
+        { "-lora-s", "--lora-scaled", "A:S,...", "the same with a strength for each",                          [](options & o, const std::string & v) { o.loras += "," + v; } },
+        { "",   "--pool",            "MODEL",   "text model of a chat whose memory pool on the card the picture model shares; the text encoder itself when it is the same file", [](options & o, const std::string & v) { o.pool = v; } },
         { "",   "--moe",             "K=V,...", "options of the memory pool, as of the server",              [](options &, const std::string & v) {
             for (const auto & kv : string_split<std::string>(v, ',')) {
                 const size_t eq = kv.find('=');
@@ -169,7 +171,7 @@ static const std::vector<option> & all_options() {
         } },
         { "-W", "--width",           "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.width = parse_int(v, 1, 16384); } },
         { "-H", "--height",          "N",       "in pixels",                                                 [](options & o, const std::string & v) { o.height = parse_int(v, 1, 16384); } },
-        { "-n", "--negative-prompt", "TEXT",    "what the result shall not show, read with a guidance scale that is not 1", [](options & o, const std::string & v) { o.negative_prompt = v; o.negative_given = true; } },
+        { "",   "--negative-prompt", "TEXT",    "what the result shall not show, read with a guidance scale that is not 1", [](options & o, const std::string & v) { o.negative_prompt = v; o.negative_given = true; } },
         { "",   "--steps",           "N",       "default: from the model file",                              [](options & o, const std::string & v) { o.n_steps = parse_int(v, 1, 1000); } },
         { "-g", "--cfg-scale",       "F",       "guidance scale, 1 = off; default: from the model file",     [](options & o, const std::string & v) { o.cfg_scale = (float) parse_number(v, 0, 1000); } },
         { "",   "--sampling-method", "NAME",    all_names(mtmd_gen_image_sampler_name) + "; default: euler", [](options & o, const std::string & v) { o.sampler = known_name(v, mtmd_gen_image_sampler_name); } },
@@ -248,8 +250,8 @@ int main(int argc, char ** argv) {
             }
         }
         if (!o.models.empty() && args.size() == 3 && args[0] == "gen") {
-            const auto given = mtmd_models_sort(o.models);
-            if (given.media.empty() || (given.text.empty() && given.media.find(',') != std::string::npos)) { // one file may have its own text encoder
+            const auto given = mtmd_models_sort(o.models + o.loras);
+            if (given.media.empty() || (given.text.empty() && given.n_media > 1)) { // one file may have its own text encoder
                 throw std::runtime_error("-m needs a text encoder and a picture or video model: " + o.models);
             }
             args.insert(args.begin() + 1, { given.media, given.text });

@@ -11,7 +11,8 @@
 
 // The files of a picture or video model as they are published: its network (GGUF), a second one for the high noise levels, its VAE (safetensors).
 // They are read as one model file with the names and settings of a packed one (--mmproj), which is such a list with one entry.
-// Most weights are read as they lie in their file, the few of another layout are converted while they are read
+// Most weights are read as they lie in their file, the few of another layout are converted while they are read.
+// LoRAs are more entries of the list, FILE or FILE:STRENGTH: their matrices are added to the weights once these are read, a step costs nothing more
 struct mtmd_parts {
     struct file {
         std::string path;
@@ -31,8 +32,20 @@ struct mtmd_parts {
         std::vector<uint8_t> bytes() const;
     };
 
+    struct mix { // of a LoRA, for one tensor: strength * up * down is added to it
+        made  down, up;
+        float strength;
+    };
+    struct mixed {
+        ggml_type type;                         // of the tensor
+        int64_t   n_row, n_rows;                // values of an output, outputs
+        std::vector<mix> of;
+        void add_to(std::vector<uint8_t> & data) const;
+    };
+
     std::vector<file> files;
     std::map<size_t, made> converted;           // by offset, behind the last file
+    std::map<size_t, mixed> mixes;              // by offset
     size_t size = 0;                            // of all
     gguf_context_ptr gguf;                      // settings, names and types of the tensors; their offsets only when it is one file
     ggml_context_ptr meta;
@@ -42,11 +55,11 @@ struct mtmd_parts {
     void read(const std::vector<std::pair<ggml_tensor *, size_t>> & tensors, ggml_backend_dev_t dev) const;
 };
 
-// list: files with commas between them. Throws what is missing or not known
+// list: files with commas between them. Throws what is missing or not known, and a LoRA that fits no weight
 mtmd_parts mtmd_parts_open(const std::string & list);
 
 // what -m names, in any order: the text model and the rest for mtmd_parts_open
-struct mtmd_models_given { std::string text, media; };
+struct mtmd_models_given { std::string text, media; int n_media = 0; }; // n_media: without the LoRAs
 mtmd_models_given mtmd_models_sort(const std::string & list);
 
 // models with two networks have a file for high and one for low noise levels, the names differ in that word alone.

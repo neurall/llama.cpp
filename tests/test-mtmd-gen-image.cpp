@@ -788,7 +788,12 @@ static bool write_gguf(const std::string & path, const char * arch, const std::v
         ggml_tensor * x = ggml_new_tensor(ctx.get(), s.type, (int) s.ne.size(), s.ne.data());
         ggml_set_name(x, s.name);
         for (int64_t i = 0; i < ggml_nelements(x); i++) {
-            if (s.type == GGML_TYPE_BF16) { ((ggml_bf16_t *) x->data)[i] = ggml_fp32_to_bf16((float) i + add); } else { ((float *) x->data)[i] = (float) i + add; }
+            if (s.type == GGML_TYPE_BF16) { ((ggml_bf16_t *) x->data)[i] = ggml_fp32_to_bf16((float) i + add); } else if (s.type == GGML_TYPE_F32) { ((float *) x->data)[i] = (float) i + add; }
+        }
+        if (ggml_is_quantized(s.type)) {
+            std::vector<float> v(ggml_nelements(x));
+            for (size_t i = 0; i < v.size(); i++) { v[i] = (float) i + add; }
+            ggml_quantize_chunk(s.type, v.data(), x->data, 0, ggml_nrows(x), x->ne[0], nullptr);
         }
         gguf_add_tensor(g.get(), x);
     }
@@ -843,6 +848,8 @@ static std::vector<float> values_of(const mtmd_parts & parts, const std::string 
     std::vector<float> res(ggml_nelements(x));
     if (x->type == GGML_TYPE_F16) {
         ggml_fp16_to_fp32_row((const ggml_fp16_t *) x->data, res.data(), res.size());
+    } else if (ggml_is_quantized(x->type)) {
+        ggml_get_type_traits(x->type)->to_float(x->data, res.data(), res.size());
     } else {
         std::memcpy(res.data(), x->data, ggml_nbytes(x));
     }
@@ -921,6 +928,87 @@ static void test_separate_files_flux3(testing & t) {
 }
 
 // the files of a model as they are published: names of the two networks, and a small Wan model written here
+// LoRAs of rank 2 for the matrices of outs x ins values: file, names with a trailing dot, sizes, alpha (0: none), up and down all of one value each
+struct small_lora { std::string name; int64_t n_in, n_out; float down, up, alpha; const char * end_down, * end_up; };
+static bool write_lora(const std::string & path, const std::vector<small_lora> & weights) {
+    std::string header;
+    std::vector<float> data;
+    auto add = [&](const std::string & name, const std::string & shape, int64_t n, const std::function<float(int64_t)> & value) {
+        header += (header.empty() ? "{" : ",") + ("\"" + name) + "\":{\"dtype\":\"F32\",\"shape\":[" + shape + "],\"data_offsets\":[" + std::to_string(4 * data.size()) + "," + std::to_string(4 * (data.size() + n)) + "]}";
+        for (int64_t i = 0; i < n; i++) { data.push_back(value(i)); }
+    };
+    for (const auto & w : weights) { // the second of the two has twice the values, so that rows and columns cannot be exchanged unseen
+        add(w.name + w.end_down, "2," + std::to_string(w.n_in), 2 * w.n_in, [&](int64_t i) { return w.down * (float) (i % w.n_in) * (i < w.n_in ? 1 : 2); });
+        add(w.name + w.end_up, std::to_string(w.n_out) + ",2", 2 * w.n_out, [&](int64_t i) { return w.up * (float) (i / 2) * (i % 2 ? 2 : 1); });
+        if (w.alpha != 0.0f) { add(w.name + "alpha", "", 1, [&](int64_t) { return w.alpha; }); }
+    }
+    return write_safetensors(path, header + "}", data);
+}
+
+static void test_loras(testing & t) {
+    const std::string dir = "test-mtmd-lora-", low = dir + "low_noise.gguf", high = dir + "high_noise.gguf", vae = dir + "vae.safetensors";
+    const std::vector<small_tensor> network = {
+        { "patch_embedding.weight", { 2, 2, 20, 128 } }, { "patch_embedding.bias", { 128 } }, { "text_embedding.0.weight", { 8, 128 } }, { "blocks.0.ffn.0.weight", { 128, 256 }, GGML_TYPE_Q8_0 },
+        { "blocks.0.self_attn.q.weight", { 128, 64 }, GGML_TYPE_BF16 }, { "blocks.0.cross_attn.o.weight", { 128, 64 } }, { "blocks.0.self_attn.q.bias", { 64 } },
+    };
+    std::vector<float> kernels(16 * 16 + 6);
+    t.assert_true("model written", write_gguf(low, "wan", network, 0.0f) && write_gguf(high, "wan", network, 0.5f) && write_safetensors(vae,
+        R"({"decoder.conv1.weight":{"dtype":"F32","shape":[2,1,3,1,1],"data_offsets":[0,24]},"conv2.weight":{"dtype":"F32","shape":[16,16,1,1,1],"data_offsets":[24,1048]}})", kernels));
+    const std::string model = low + "," + high + "," + vae;
+    // what one adds to output o, input i: strength * alpha / 2 * down * up * (1 + 2 * 2) * o * i
+    const std::string first = dir + "first.safetensors", second = dir + "second_high_noise.safetensors", second_low = dir + "second_low_noise.safetensors", other = dir + "other.safetensors";
+    std::remove(second_low.c_str()); // of a run that was stopped
+    t.assert_true("LoRAs written",
+        write_lora(first, { { "diffusion_model.blocks.0.ffn.0.", 128, 256, 0.5f, 0.25f, 0, "lora_A.weight", "lora_B.weight" }, { "diffusion_model.blocks.0.self_attn.q.", 128, 64, 0.5f, 0.5f, 0, "lora_A.weight", "lora_B.weight" } }) &&
+        write_lora(second, { { "transformer.blocks.0.ffn.net.0.proj.", 128, 256, 1.0f, 0.5f, 1.0f, "lora_down.weight", "lora_up.weight" }, { "transformer.blocks.0.attn2.to_out.0.", 128, 64, 1.0f, 1.0f, 4.0f, "lora_down.weight", "lora_up.weight" } }) &&
+        write_lora(other, { { "lora_unet_down_blocks_0_attentions_0_proj_in.", 128, 64, 1.0f, 1.0f, 0, "lora_down.weight", "lora_up.weight" } }));
+
+    auto check = [&](const std::string & what, const mtmd_parts & parts, const std::string & name, float add, int64_t n_in, float a) {
+        const auto v = values_of(parts, name);
+        double most = 0.0, top = 1.0;
+        for (size_t k = 0; k < v.size(); k++) {
+            const double want = (double) k + add + a * (double) (k / n_in) * (double) (k % n_in);
+            most = std::max(most, std::fabs(v[k] - want));
+            top  = std::max(top, std::fabs(want));
+        }
+        t.assert_true(what + " (off by " + std::to_string(most) + " of " + std::to_string(top) + ")", !v.empty() && most <= 0.01 * top); // the types of the weights round
+    };
+    const auto none = mtmd_parts_open(model);
+    t.assert_true("no LoRA, nothing to mix", none.mixes.empty());
+    check("without a LoRA", none, "v.gen.dit.blocks.0.ffn.0.weight", 0.0f, 128, 0.0f);
+    {
+        const auto parts = mtmd_parts_open(model + "," + dir + "first:0.8," + second); // the ending may be left out
+        const float a = 0.8f * 0.5f * 0.25f * 5, b = 0.5f * 1.0f * 0.5f * 5;
+        check("both at once, network for high noise", parts, "v.gen.dit_high.blocks.0.ffn.0.weight", 0.5f, 128, a + b);
+        check("network for low noise: the second one is for high noise alone", parts, "v.gen.dit.blocks.0.ffn.0.weight", 0.0f, 128, a);
+        check("a weight that only the first one changes", parts, "v.gen.dit_high.blocks.0.self_attn.q.weight", 0.5f, 128, 0.8f * 0.25f * 5);
+        check("a weight that only the second one changes, names of diffusers", parts, "v.gen.dit_high.blocks.0.cross_attn.o.weight", 0.5f, 128, 2.0f * 5);
+        check("a weight that none changes", parts, "v.gen.dit.blocks.0.cross_attn.o.weight", 0.0f, 128, 0.0f);
+
+        // a whole file read at once, as at the start of the server
+        const auto & f = parts.files[1];
+        ggml_context_ptr ctx(ggml_init({ f.size + 4 * ggml_tensor_overhead() + 4096, nullptr, false }));
+        ggml_tensor * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I8, (int64_t) f.size);
+        ggml_backend_buffer_ptr buf(ggml_backend_cpu_buffer_from_ptr(ggml_get_mem_buffer(ctx.get()), ggml_get_mem_size(ctx.get())));
+        x->buffer = buf.get();
+        parts.read({ { x, f.at } }, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+        std::vector<float> v(128 * 256);
+        ggml_get_type_traits(GGML_TYPE_Q8_0)->to_float((const char *) x->data + (parts.offsets.at("v.gen.dit_high.blocks.0.ffn.0.weight") - f.at), v.data(), v.size());
+        t.assert_true("read with its whole file", v == values_of(parts, "v.gen.dit_high.blocks.0.ffn.0.weight"));
+    }
+    t.assert_true("the second file of a pair is found by itself", write_lora(second_low, { { "blocks.0.ffn.0.", 128, 256, 2.0f, 1.0f, 0, "lora_down.weight", "lora_up.weight" } }));
+    check("of the pair the one for low noise", mtmd_parts_open(model + "," + second), "v.gen.dit.blocks.0.ffn.0.weight", 0.0f, 128, 10.0f);
+    const std::string gguf = dir + "third.gguf";
+    t.assert_true("LoRA as GGUF written", write_gguf(gguf, "llama", { { "blocks.0.cross_attn.o.weight.lora_a", { 128, 1 }, GGML_TYPE_BF16 }, { "blocks.0.cross_attn.o.weight.lora_b", { 1, 64 }, GGML_TYPE_BF16 } }, 0.0f));
+    check("a LoRA as GGUF, without its ending", mtmd_parts_open(model + "," + dir + "third:0.5"), "v.gen.dit.blocks.0.cross_attn.o.weight", 0.0f, 128, 0.5f);
+    t.assert_true("a LoRA of another model is refused", parts_refused(model + "," + other));
+    t.assert_true("other sizes are refused", write_lora(other, { { "blocks.0.ffn.0.", 64, 256, 1.0f, 1.0f, 0, "lora_A.weight", "lora_B.weight" } }) && parts_refused(model + "," + other));
+    t.assert_true("other kinds are refused", write_lora(other, { { "blocks.0.ffn.0.", 128, 256, 1.0f, 1.0f, 0, "hada_w1_a", "hada_w1_b" } }) && parts_refused(model + "," + other));
+    for (const auto & f : { low, high, vae, first, second, second_low, other, gguf }) {
+        std::remove(f.c_str());
+    }
+}
+
 static void test_separate_files(testing & t) {
     t.assert_equal("the other file", std::string("a/Wan-LowNoise-Q4.gguf"), mtmd_noise_other("a/Wan-HighNoise-Q4.gguf"));
     t.assert_equal("folder and name", std::string("HighNoise/w_high_noise_x.gguf"), mtmd_noise_other("LowNoise/w_low_noise_x.gguf"));
@@ -2083,6 +2171,7 @@ int main(int argc, char ** argv) {
     t.test("sequence layout", test_layout);
     t.test("sequence layout of FLUX.2", test_layout_flux);
     t.test("separate files of FLUX.3", test_separate_files_flux3);
+    t.test("LoRAs mixed into the weights", test_loras);
     t.test("size of an input picture", test_fit_size);
     t.test("noise", test_philox);
     t.test("latent packing", test_pack);
