@@ -12,6 +12,7 @@
 
 LLAMA_API size_t llama_layer_pool_room_fork(ggml_backend_dev_t dev); // src/llama-moecache-fork.cpp (no header edit)
 LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
+extern "C" GGML_API bool ggml_backend_sched_dense_known_fork(ggml_backend_sched_t sched); // ggml-backend.cpp: the graph is worth placing once more
 
 #include <algorithm>
 #include <cmath>
@@ -398,7 +399,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     const bool keep = !as.empty() && !card.on_cpu && card.layered();
     struct at_end { mtmd_gen_image_runner * r; ~at_end() { if (r) { r->unplace(); } } } end = { this }; // unless it ran and stays
     ggml_cgraph * gf = nullptr;
-    if (keep && as == placed_as) {
+    if (keep && as == placed_as && !ggml_backend_sched_dense_known_fork(sched)) {
         gf = placed_gf;
     } else {
         unplace();

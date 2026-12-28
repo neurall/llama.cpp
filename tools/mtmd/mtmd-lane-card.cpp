@@ -23,6 +23,7 @@ LLAMA_API void   llama_layer_pool_close_fork(void);
 
 // ggml/src/ggml-backend.cpp
 extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backend_sched_t sched, struct ggml_cgraph * measure_graph, size_t * sizes);
+extern "C" GGML_API bool ggml_backend_sched_dense_known_fork(ggml_backend_sched_t sched); // ggml-backend.cpp: the graph is worth placing once more
 
 void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> & card_of) {
     const int n = ggml_graph_n_nodes(gf);
@@ -289,7 +290,7 @@ bool mtmd_lane_cards::lay(const build_t & build) {
 }
 
 ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build, const std::string & as) {
-    if (!as.empty() && as == placed_as) {
+    if (!as.empty() && as == placed_as && !ggml_backend_sched_dense_known_fork(sched.get())) {
         return placed_gf;
     }
     done();

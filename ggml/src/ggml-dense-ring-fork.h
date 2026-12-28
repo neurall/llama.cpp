@@ -36,24 +36,26 @@ struct dense_clock {
 
 struct dense_ring {
     struct item  { int first, last; size_t b; };   // a weight: the first and the last split that read it, its bytes
-    struct place { size_t off; int after; };       // after: its upload may start once this split is launched, -1: with the pass; `first`: it is not sent ahead
+    struct place { size_t off; int after; bool rows; };   // after: its upload may start behind this split, -1: with the pass; `first`: it is not sent ahead. rows: behind what this split gets from other cards
     std::vector<item>   it;                        // in the order of `first`, one for a split
     std::vector<double> s;                         // seconds each split computes: measured (dense_clock), else the products that read these weights
     std::vector<double> x;                         // bytes a split gets from other cards: they come over the same link. Empty: none
 
     bool ahead(const std::vector<place> & p, size_t i) const { return p[i].after < it[i].first; }
 
-    // a place for every weight in `cap` bytes. n_ev: the ring's fences, weight i uses number i % n_ev
-    std::vector<place> plan(size_t cap, int n_ev) const {
+    // a place for every weight in `cap` bytes. n_ev: the ring's fences, weight i uses number i % n_ev. link: bytes a second, 0: not known
+    std::vector<place> plan(size_t cap, int n_ev, double link = 0.0) const {
         const int n = (int) it.size();
         std::vector<double> t(s.size() + 1, 0.0);   // when a split would start if no upload held it up
-        for (size_t k = 0; k < s.size(); k++) { t[k + 1] = t[k] + s[k]; }
+        const auto rows = [&](size_t k) { return link > 0.0 && k < x.size() ? x[k] / link : 0.0; };
+        for (size_t k = 0; k < s.size(); k++) { t[k + 1] = t[k] + rows(k) + s[k]; }
+        double line = 0.0;   // the link is free again
         std::vector<place> p(n);
         int fence = -1;   // the weights whose fences are used again have been read
         for (int i = 0; i < n; i++) {
             if (i >= n_ev && ahead(p, i - n_ev)) { fence = std::max(fence, it[i - n_ev].last); }
             const item & x = it[i];
-            p[i] = { 0, x.first };
+            p[i] = { 0, x.first, false };
             if (i + n_ev < n && x.last >= it[i + n_ev].first) { continue; }   // read again so much later that it would hold up the ring
             place best = p[i];
             for (int c = std::max(0, i - n_ev) - 1; c < i; c++) {   // it starts where the buffer or another weight in it ends
@@ -64,30 +66,44 @@ struct dense_ring {
                 for (int j = std::max(0, i - n_ev); j < i; j++) {
                     if (ahead(p, j) && p[j].off < off + x.b && off < p[j].off + it[j].b) { after = std::max(after, it[j].last); }
                 }
-                if (off + x.b <= cap && (after < best.after || (after == best.after && after < x.first && off < best.off))) { best = { off, after }; }
+                if (off + x.b <= cap && (after < best.after || (after == best.after && after < x.first && off < best.off))) { best = { off, after, false }; }
             }
             if (best.after < 0 || (best.after < x.first && t[x.first] > t[best.after + 1])) { p[i] = best; }   // else its place is free only when it is needed: nothing hides its upload, the next one gets the place
+            if (link <= 0.0) { continue; }
+            // a card's uploads run one after the other: a weight that starts just before the rows of another card are ready holds them up, and with them both cards. It goes behind them unless its own
+            // reader would wait longer for it (FLUX.2 on two RTX 3090, 2026-12-28: 3 ms in every layer, a quarter of the step)
+            for (int k = p[i].after + 1; k < x.first && ahead(p, i); k++) {
+                if (rows(k) <= 0.0) { continue; }
+                const double held = std::max(line, t[p[i].after + (p[i].rows ? 0 : 1)]) + x.b / link - t[k];
+                const double late = std::max(line, t[k] + rows(k)) + x.b / link - t[x.first] - rows(x.first);
+                if (held <= 0.0 || late >= held) { break; }
+                p[i].after = k;
+                p[i].rows  = true;
+            }
+            line = std::max(line, t[p[i].after + (ahead(p, i) && !p[i].rows ? 1 : 0)] + (p[i].rows ? rows(p[i].after) : 0.0)) + x.b / link;
         }
         return p;
     }
 
-    // seconds a pass waits for uploads with this plan, `link` bytes a second
+    // seconds a pass waits for uploads with this plan, `link` bytes a second; not counted: the time the rows of other cards take on a free link
     double wait(const std::vector<place> & p, double link) const {
-        std::vector<double> done(s.size() + 1, 0.0), up(it.size(), 0.0);   // done[k + 1]: split k is computed; up: a weight has arrived
+        std::vector<double> done(s.size() + 1, 0.0), come(s.size(), 0.0), up(it.size(), 0.0);   // done[k + 1]: split k is computed; come: its rows are there; up: a weight has arrived
         double line = 0.0, w = 0.0;   // line: the link is free again
         size_t i = 0, q = 0;
         for (size_t k = 0; k < s.size(); k++) {
             for (; q < it.size() && (!ahead(p, q) || p[q].after < (int) k); q++) {
-                if (ahead(p, q)) { line = up[q] = std::max(line, done[p[q].after + 1]) + it[q].b / link; }
+                if (ahead(p, q)) { line = up[q] = std::max(line, p[q].rows ? come[p[q].after] : done[p[q].after + 1]) + it[q].b / link; }
             }
-            if (k < x.size() && x[k] > 0.0) { line = std::max(line, done[k]) + x[k] / link; }
+            const double rows = k < x.size() ? x[k] / link : 0.0;
             double at = done[k];
+            if (rows > 0.0) { at = line = std::max(line, at) + rows; }
+            come[k] = at;
             if (i < it.size() && it[i].first == (int) k) {
                 if (!ahead(p, i)) { line = std::max(line, at) + it[i].b / link; }
                 at = std::max(at, ahead(p, i) ? up[i] : at + it[i].b / link);
                 i++;
             }
-            w += at - done[k];
+            w += at - done[k] - rows;
             done[k + 1] = at + s[k];
         }
         return w;
@@ -126,7 +142,7 @@ struct dense_ring {
         for (int k = 1; k < n_ev; k++) {
             const size_t c = std::min(room, need(k));
             if ((double) c >= send) { break; }   // these weights could stay on the card
-            const double w = wait(plan(c, n_ev), link);
+            const double w = wait(plan(c, n_ev, link), link);
             if (w + c * push < best - tol) { best = w + c * push; cap = c; }
             if (c == room || w <= floor + tol) { break; }
         }

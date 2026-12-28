@@ -306,6 +306,26 @@ static void test_dense_prefetch() {
         report("rows of another card on the same link hold the uploads up", r.wait(r.plan(alone, 16), link) > w, say(r, alone));
     }
     {
+        // FLUX.2 cut over two cards, a layer as measured: its first product, then 27 MB of the other card's keys and values and the attention, then its second product
+        dense_ring r;
+        for (int l = 0; l < 25; l++) {
+            const int k = (int) r.s.size();
+            r.it.push_back({ k, k, 86 * M });
+            r.it.push_back({ k + 2, k + 2, 38 * M });
+            r.s.insert(r.s.end(), { 4.4e-3, 2.5e-3, 2.1e-3 });
+            r.x.insert(r.x.end(), { 0.0, 27e6, 0.0 });
+        }
+        const size_t c = r.size(4096 * M, link, 16);
+        const auto p = r.plan(c, 16, link);
+        const double w = r.wait(p, link), front = r.wait(r.plan(c, 16), link), wide = r.wait(r.plan(r.need(15), 16), link);
+        size_t n = 0;
+        for (const auto & x : p) { n += x.rows && r.x[x.after] > 0.0; }
+        report("rows of another card go first when the weight behind them still arrives in time", n >= 23 && w < 5e-3 && front > 5 * w && wide > 5 * w && c <= 165 * M,
+                fmt("%.0f MiB, %zu weights behind rows, waits %.1f ms, %.1f with the weights in front, %.1f with 15 weights ahead", c / 1048576.0, n, 1e3 * w, 1e3 * front, 1e3 * wide));
+        for (size_t k = 1; k < r.s.size(); k += 3) { r.s[k] = 0.1e-3; r.s[k + 1] = 0.1e-3; }   // hardly any work behind the rows: a weight behind them would come too late
+        report("a weight whose reader would wait longer for it stays in front", r.wait(r.plan(c, 16, link), link) <= r.wait(r.plan(c, 16), link) + 1e-9);
+    }
+    {
         dense_ring r = dense_pass(60, { { 40, 4096 } }, rate);
         r.it[2].last = 50;   // a layer that runs twice
         const auto p = r.plan(r.need(1), 16);
