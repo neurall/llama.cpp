@@ -57,4 +57,30 @@ struct mtmd_step_reuse {
     }
 };
 
+// when the middle layers of a network may be left out: from the changes that the card measures against the last step that computed them, as parts of the new values
+struct mtmd_middle_gauge {
+    double follow   = -1.0; // change of what they add for a change of their input, -1: not known yet
+    double per_step = 0.0;  // change of their input from one step to the next
+    int    since    = 0;    // steps since they were computed, 0: never
+    int    n_steps  = 0, n_taken = 0;
+
+    bool   known() const { return since > 0; }
+    double error(double change_in) const { return follow < 0.0 ? INFINITY : follow * change_in; }
+    double expected() const { return error(per_step * since); } // of the next step
+
+    void taken() {
+        n_steps++;
+        n_taken++;
+        since++;
+    }
+    void computed(double change_in, double change_added) {
+        if (since > 0 && change_in > 0.0) {
+            follow   = change_added / change_in;
+            per_step = change_in / since;
+        }
+        n_steps++;
+        since = 1;
+    }
+};
+
 double mtmd_step_reuse_allowed(); // --moe stepreuse as a fraction, 0: off

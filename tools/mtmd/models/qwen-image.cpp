@@ -49,7 +49,7 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
 
     // the first row belongs to the picture to make, the second to everything before it
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", 2);
-    ggml_tensor * inp_text = reuse || layers.first > 0 ? nullptr : input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text);
+    ggml_tensor * inp_text = reuse ? nullptr : input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text);
     int n_latent = 0;
     for (size_t p = 0; p < passes.size(); p++) {
         for (const auto & s : passes[p].layout->segments) {
@@ -60,8 +60,7 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
             }
         }
     }
-    ggml_tensor * inp_latent = layers.first > 0 ? nullptr : input(GGML_TYPE_F32, "inp_latent", weight("dit.img_in.weight")->ne[0], n_latent);
-    ggml_tensor * inp_rows   = layers.first > 0 ? input(GGML_TYPE_F32, "inp_rows", n_embd, n_run) : nullptr;
+    ggml_tensor * inp_latent = input(GGML_TYPE_F32, "inp_latent", weight("dit.img_in.weight")->ne[0], n_latent);
     static constexpr int rope_dims[3] = { 16, 56, 56 }; // of the time, the row and the column
     GGML_ASSERT(d_head == rope_dims[0] + rope_dims[1] + rope_dims[2]);
     ggml_tensor * inp_pos[3];
@@ -93,10 +92,6 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
 
             for (int i = 0; i < 3; i++) {
                 l.pos[i] = all ? inp_pos[i] : ggml_view_1d(ctx0, inp_pos[i], to - from, from * sizeof(int32_t));
-            }
-            if (inp_rows) {
-                l.x = all ? inp_rows : rows(inp_rows, from, to);
-                return;
             }
 
             ggml_tensor * text = nullptr;
@@ -145,7 +140,11 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
         return runs(l, [&](int a, int b, bool target) { return ggml_mul(ctx0, rows(x, a, b), target ? l.mod_target[i] : l.mod_prefix[i]); });
     };
 
-    for (int il = layers.first; il < (layers.last > 0 ? layers.last : layers_of(model.hparams.n_layer)); il++) {
+    const int last = layers_of(model.hparams.n_layer) - 1;
+    for (int il = 0; il <= last; il++) {
+        if (mid && mid->take && il > 0 && il < last) {
+            continue;
+        }
         const std::string name = "transformer_blocks." + std::to_string(il);
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int from, int to) {
@@ -232,12 +231,17 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
                 if (ls.size() > 1) {
                     ggml_build_forward_expand(gf, l.x);
                 }
+                if (mid && il == 0) {
+                    l.x = middle_begins(j, l.x);
+                } else if (mid && il == last - 1) {
+                    l.x = middle_ends(j, l.x);
+                }
             });
         }
     }
 
     ggml_tensor * out = nullptr;
-    for (size_t j = 0; layers.last == 0 && j < ls.size(); j++) {
+    for (size_t j = 0; j < ls.size(); j++) {
         on_lane(j, [&](int, int) {
             lane_t & l = ls[j];
             ggml_tensor * x = runs(l, [&](int a, int b, bool target) { return target ? rows(l.x, a, b) : nullptr; }); // the noisy picture of each pass

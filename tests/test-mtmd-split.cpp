@@ -374,7 +374,7 @@ int main(int argc, char ** argv) {
         });
     });
     // the layers in parts, each with the rows of the one before (--moe stepreuse), alone and on several cards: the bits of the network in one piece
-    t.test("networks in parts", [&](testing & t) {
+    t.test("the middle layers of a network from an earlier step", [&](testing & t) {
         for (bool video : { true, false }) {
             network n;
             video ? make_wan(n) : make_qwen(n);
@@ -389,11 +389,11 @@ int main(int argc, char ** argv) {
             for (int q = 0; q < n_text; q++) {
                 std::fill(mask.begin() + q * n_text + q + 1, mask.begin() + (q + 1) * n_text, ggml_fp32_to_fp16(-INFINITY));
             }
-            auto run = [&](mtmd_gen_image_graph::part layers, const std::vector<float> & rows, bool lanes) {
+            auto run = [&](const std::vector<float> & latent, const mtmd_gen_image_graph::middle * mid, bool lanes, float * change_in, float * change_added) {
                 mtmd_graph_wan w(model, n.weights);
                 mtmd_graph_qwen_image q(model, n.weights);
                 mtmd_gen_image_graph & g = video ? (mtmd_gen_image_graph &) w : q;
-                g.layers = layers;
+                g.mid = mid;
                 if (lanes) {
                     g.lanes = { { &n.weights, 150 }, { &n.weights, video ? n_tokens : n_tokens + n_text } };
                     g.place = [](size_t, ggml_tensor *) {};
@@ -401,14 +401,8 @@ int main(int argc, char ** argv) {
                 ggml_cgraph * gf = video ? w.build_velocity(n_tokens, 0) : q.build_velocity({ { &layout, n_text, nullptr } });
                 ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
                 GGML_ASSERT(ggml_gallocr_alloc_graph(alloc.get(), gf));
-                if (layers.first > 0) {
-                    set_input(gf, "inp_rows", rows.data(), rows.size() * sizeof(float));
-                } else {
-                    set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));
-                }
-                if (video || layers.first == 0) {
-                    set_input(gf, "inp_text", text.data(), n_text_embd * (video ? mtmd_graph_wan::n_text : n_text) * sizeof(float));
-                }
+                set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));
+                set_input(gf, "inp_text", text.data(), n_text_embd * (video ? mtmd_graph_wan::n_text : n_text) * sizeof(float));
                 if (!video) {
                     set_input(gf, "inp_mask_0", mask.data(), mask.size() * sizeof(ggml_fp16_t));
                 }
@@ -421,13 +415,53 @@ int main(int argc, char ** argv) {
                 const ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
                 std::vector<float> res(ggml_nelements(out));
                 ggml_backend_tensor_get(out, res.data(), 0, ggml_nbytes(out));
+                auto change = [&](const char * name, float * to) {
+                    float sum[2] = { 0.0f, 0.0f }, v[2];
+                    for (size_t j = 0; to && j < mid->seen.size(); j++) {
+                        ggml_backend_tensor_get(ggml_graph_get_tensor(gf, (name + std::to_string(j)).c_str()), v, 0, sizeof(v));
+                        sum[0] += v[0];
+                        sum[1] += v[1];
+                    }
+                    if (to) {
+                        *to = std::sqrt(sum[0] / sum[1]);
+                    }
+                };
+                change("change_in_", change_in);
+                change("change_added_", change_added);
                 return res;
             };
             for (bool lanes : { false, true }) {
                 const std::string what = std::string(video ? "video" : "picture") + (lanes ? ", rows of two cards" : "");
-                const auto whole = run({}, {}, lanes), rows = run({ 0, 1 }, {}, lanes);
-                t.assert_true(what + ": all rows between the parts", rows.size() == (size_t) n_embd * (video ? n_tokens : n_tokens + n_text));
-                t.assert_true(what + ": the same bits", run({ 1, 0 }, rows, lanes) == whole);
+                const int n_rows = video ? n_tokens : n_tokens + n_text;
+                ggml_init_params params = { ggml_tensor_overhead() * 4, nullptr, true };
+                ggml_context_ptr ctx(ggml_init(params));
+                mtmd_gen_image_graph::middle mid;
+                for (int rows : lanes ? std::vector<int>{ 150, n_rows - 150 } : std::vector<int>{ n_rows }) {
+                    mid.seen.push_back(ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, n_embd, rows));
+                    mid.added.push_back(ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, n_embd, rows));
+                }
+                ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), cards[0]));
+                ggml_backend_buffer_clear(buf.get(), 0);
+                auto near = latent;
+                near[5] += 0.5f;
+                float in = -1.0f, added = -1.0f;
+                const auto whole = run(latent, nullptr, lanes, nullptr, nullptr);
+                t.assert_true(what + ": keeping them changes nothing", run(latent, &mid, lanes, &in, &added) == whole);
+                t.assert_true(what + ": all is new", in == 1.0f && added == 1.0f);
+                mid.take = true;
+                const auto again = run(latent, &mid, lanes, &in, nullptr);
+                double d = 0.0, a = 0.0;
+                for (size_t i = 0; i < whole.size(); i++) {
+                    d += (again[i] - whole[i]) * (again[i] - whole[i]);
+                    a += whole[i] * whole[i];
+                }
+                t.assert_true(what + ": taken for the same input they give the same", in == 0.0f && std::sqrt(d / a) < 1e-4);
+                run(near, &mid, lanes, &in, nullptr);
+                t.assert_true(what + ": another input is told", in > 0.0f && in < 1.0f);
+                mid.take = false;
+                float in2 = -1.0f;
+                run(near, &mid, lanes, &in2, &added);
+                t.assert_true(what + ": computed, the same change of the input and one of what they add", in2 == in && added > 0.0f && added < 1.0f);
             }
         }
     });

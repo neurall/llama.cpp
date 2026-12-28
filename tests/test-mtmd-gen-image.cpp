@@ -608,6 +608,17 @@ static void test_step_reuse(testing & t) {
     r.take({ 5.0f }, out);
     t.assert_true("a result that is not added is taken as it is", out == rows({ 1.0f }));
     t.assert_true("off without the switch", mtmd_step_reuse_allowed() == 0.0);
+
+    mtmd_middle_gauge g;
+    t.assert_true("the layers were never computed", !g.known() && std::isinf(g.expected()));
+    g.computed(NAN, NAN); // nothing was kept yet
+    t.assert_true("one step does not show how they follow", g.known() && std::isinf(g.error(0.1)));
+    g.computed(0.10, 0.20);
+    t.assert_true("the next step moves like the last one", std::fabs(g.error(0.05) - 0.10) < 1e-12 && std::fabs(g.expected() - 0.20) < 1e-12);
+    g.taken();
+    t.assert_true("the distance to the kept step grows", std::fabs(g.expected() - 0.40) < 1e-12 && g.n_taken == 1);
+    g.computed(0.30, 0.30);
+    t.assert_true("over two steps", std::fabs(g.per_step - 0.15) < 1e-12 && std::fabs(g.expected() - 0.15) < 1e-12 && g.n_steps == 4);
 }
 
 int main(int argc, char ** argv) {

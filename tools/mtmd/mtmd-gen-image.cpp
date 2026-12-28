@@ -295,8 +295,16 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
 }
 
 bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room,
-        const std::string & as) {
+        const std::string & as, std::vector<std::pair<std::string, std::vector<float>>> * more) {
     no_room = false;
+    auto read_more = [&](ggml_cgraph * gf) {
+        for (size_t i = 0; more && i < more->size(); i++) {
+            auto & [name, v] = (*more)[i];
+            ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
+            GGML_ASSERT(t != nullptr && ggml_nbytes(t) == v.size() * sizeof(float));
+            ggml_backend_tensor_get(t, v.data(), 0, ggml_nbytes(t));
+        }
+    };
     if (split) {
         ggml_cgraph * gf = split->cut(build, as);
         if (!gf) {
@@ -337,6 +345,9 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
         }
         if (status != GGML_STATUS_SUCCESS) {
             lanes->done();
+        }
+        if (status == GGML_STATUS_SUCCESS) {
+            read_more(gf);
         }
         return status == GGML_STATUS_SUCCESS;
     }
@@ -388,6 +399,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     ggml_tensor * t = ggml_graph_get_tensor(gf, "out");
     out.resize(ggml_nelements(t));
     ggml_backend_tensor_get(t, out.data(), 0, ggml_nbytes(t));
+    read_more(gf);
     if (keep) {
         placed_as = as;
         placed_gf = gf;
@@ -600,22 +612,21 @@ bool mtmd_gen_image_runner::enter(running next) {
 }
 
 void mtmd_gen_image_runner::compare_claim() {
-    if (claim > 0.0 && took.size() > 1 && reuse.empty()) { // the promise is for a whole step
+    if (claim > 0.0 && took.size() > 1 && middles.empty()) { // the promise is for a whole step
         std::sort(took.begin() + 1, took.end()); // the first step loads kernels and records
         const double t = took[1 + (took.size() - 1) / 2];
         LOG_INF("%s: DECISION media_split: %.0f ms a step were promised, %.0f ms measured (%+.0f %%)\n", __func__, 1e3 * claim, 1e3 * t, 100.0 * (t / claim - 1.0));
     }
     claim = 0.0;
     took.clear();
-    int n = 0, n_reused = 0;
-    for (const auto & [key, r] : reuse) {
-        n        += r.n_steps;
-        n_reused += r.n_reused;
+    int n = 0, n_taken = 0;
+    for (const auto & [key, m] : middles) {
+        n       += m->gauge.n_steps;
+        n_taken += m->gauge.n_taken;
     }
     if (n > 0) {
-        LOG_INF("%s: DECISION stepreuse: %d of %d passes took the middle layers of an earlier step\n", __func__, n_reused, n);
+        LOG_INF("%s: DECISION stepreuse: %d of %d passes took the middle layers of an earlier step\n", __func__, n_taken, n);
     }
-    reuse.clear();
 }
 
 bool mtmd_gen_image_runner::enter_smaller() {
@@ -634,6 +645,12 @@ bool mtmd_gen_image_runner::enter_smaller() {
 }
 
 void mtmd_gen_image_runner::leave() {
+    unplace();
+    if (lanes) {
+        lanes->done();
+    }
+    drop_middles(); // the graphs lay behind them
+    no_middles = false;
     split.reset();
     if (lanes && from_home) {
         lanes->done();
@@ -1353,12 +1370,12 @@ ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int heigh
     return gf;
 }
 
-ggml_cgraph * mtmd_gen_image_runner::build_network(size_t from, size_t to, mtmd_gen_image_graph::part layers) {
+ggml_cgraph * mtmd_gen_image_runner::build_network(size_t from, size_t to) {
     auto g = std::make_unique<mtmd_graph_qwen_image>(model, weights);
     g->n_chunks = n_chunks;
     g->n_layers = n_layers;
     set_lanes(*g);
-    g->layers = layers;
+    g->mid = mid;
     std::vector<mtmd_gen_image_pass> passes;
     for (size_t i = from; i < to; i++) {
         passes.push_back({ layouts[i], n_text[i], prefixes.empty() ? nullptr : &prefixes[i] });
@@ -1368,12 +1385,12 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(size_t from, size_t to, mtmd_
     return gf;
 }
 
-ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_given, mtmd_gen_image_graph::part layers) {
+ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_given) {
     auto g = std::make_unique<mtmd_graph_wan>(model, weights);
     g->n_chunks = n_chunks;
     g->n_layers = n_layers;
     g->split    = split != nullptr;
-    g->layers   = layers;
+    g->mid = mid;
     set_lanes(*g);
     ggml_cgraph * gf = g->build_velocity(n_tokens, n_given);
     graph = std::move(g);
@@ -1420,38 +1437,93 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_token
     return next;
 }
 
-bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * (mtmd_gen_image_graph::part)> & build, const inputs & first, const inputs & all, const void * key,
-        bool filled, std::vector<float> & out, bool & no_room, const std::string & as) {
-    const auto with = [&](const inputs & more) {
-        inputs res = all;
-        res.insert(res.end(), more.begin(), more.end());
-        return res;
-    };
+mtmd_gen_image_runner::kept_middle * mtmd_gen_image_runner::middle_of(const void * key, int n_rows) {
+    for (const auto & [k, m] : middles) {
+        if (k == key) {
+            return m.get();
+        }
+    }
+    // the graphs go behind it
+    unplace();
+    if (lanes) {
+        lanes->done();
+    }
+    auto m = std::make_unique<kept_middle>();
+    const size_t n = lanes ? lanes->n_cards() : 1;
+    for (size_t j = 0; j < n; j++) {
+        const int rows = lanes ? lanes->borders[j] - (j == 0 ? 0 : lanes->borders[j - 1]) : n_rows;
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 2, /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        m->ctx.emplace_back(ggml_init(params));
+        for (auto * list : { &m->of.seen, &m->of.added }) {
+            list->push_back(ggml_new_tensor_2d(m->ctx.back().get(), GGML_TYPE_F32, model.hparams.n_embd, rows));
+        }
+        auto hold = std::make_unique<mtmd_pool_hold>();
+        if (!hold->take(ggml_backend_get_device(lanes ? others->backends()[j] : backends.backend), m->ctx.back().get())) {
+            return nullptr;
+        }
+        m->holds.push_back(std::move(hold));
+    }
+    middles.emplace_back(key, std::move(m));
+    return middles.back().second.get();
+}
+
+bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * ()> & build, const inputs & inp, const void * key, int n_rows, bool again,
+        std::vector<float> & out, bool & no_room, const std::string & as) {
     const double allowed = mtmd_step_reuse_allowed();
-    const int    last    = model.hparams.n_layer - 1; // the first and the last layer always run
-    if (allowed <= 0.0 || last < 2) {
-        return compute([&]() { return build({}); }, with(first), out, no_room, as);
+    // shortcut: not with the matrices divided over cards; add their parts of the rows when that way is picked
+    const bool may = allowed > 0.0 && again && !no_middles && model.hparams.n_layer > 2 && !split && !card.on_cpu && (lanes || card.pooled());
+    kept_middle * m = may ? middle_of(key, n_rows) : nullptr;
+    if (!m) {
+        no_middles = no_middles || may;
+        return compute(build, inp, out, no_room, as);
     }
-    auto & rows = step_rows, & behind = step_behind; // they keep their memory over the steps
-    if (!compute([&]() { return build({ 0, 1 }); }, with(first), rows, no_room, as + ", first layer")) {
-        return false;
-    }
-    auto & r = reuse[key];
-    const double error = filled ? r.error(rows) : INFINITY;
-    const bool   take  = error < allowed;
-    if (take) {
-        r.take(rows, behind);
-    } else {
-        if (!compute([&]() { return build({ 1, last }); }, with({ { "inp_rows", bytes_of(rows) } }), behind, no_room, as + ", middle layers")) {
+    const size_t n = m->of.seen.size();
+    auto run = [&](bool take, double & change_in, double & change_added) {
+        m->of.take = take;
+        mid = &m->of;
+        std::vector<std::pair<std::string, std::vector<float>>> more;
+        for (size_t j = 0; j < n; j++) {
+            more.emplace_back("change_in_" + std::to_string(j), std::vector<float>(2));
+            if (!take) {
+                more.emplace_back("change_added_" + std::to_string(j), std::vector<float>(2));
+            }
+        }
+        const bool ok = compute(build, inp, out, no_room, as + (take ? ", middle taken" : ", middle kept"), &more);
+        mid = nullptr;
+        double sum[2][2] = {};
+        for (const auto & [name, v] : more) {
+            const int i = name.rfind("change_added", 0) == 0;
+            sum[i][0] += v[0];
+            sum[i][1] += v[1];
+        }
+        change_in    = std::sqrt(sum[0][0] / sum[0][1]);
+        change_added = std::sqrt(sum[1][0] / sum[1][1]);
+        return ok;
+    };
+    double change_in = 0.0, change_added = 0.0, error = INFINITY;
+    bool taken = false;
+    if (m->gauge.expected() < 2.0 * allowed) { // a try costs two layers
+        if (!run(true, change_in, change_added)) {
             return false;
         }
-        r.computed(rows, behind);
+        error = m->gauge.error(change_in);
+        taken = error < allowed;
     }
-    if (!compute([&]() { return build({ last, 0 }); }, with({ { "inp_rows", bytes_of(take ? behind : r.behind) } }), out, no_room, as + ", last layer")) {
-        return false;
+    if (!taken) {
+        if (!run(false, change_in, change_added)) {
+            if (no_room && !m->gauge.known()) { // the first graph beside them: without them there may be room
+                LOG_WRN("%s: the card has no room to keep the middle layers' part, every step is computed\n", __func__);
+                drop_middles();
+                no_middles = true;
+                return compute(build, inp, out, no_room, as);
+            }
+            return false;
+        }
+        m->gauge.computed(change_in, change_added);
+    } else {
+        m->gauge.taken();
     }
-    r.n_steps++;
-    LOG_INF("%s: middle layers %s, estimated error %.1f %%\n", __func__, take ? "taken from an earlier step" : "computed", 100.0 * error);
+    LOG_INF("%s: middle layers %s, estimated error %.1f %%\n", __func__, taken ? "taken from an earlier step" : "computed", 100.0 * error);
     return true;
 }
 
@@ -1488,12 +1560,12 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         }
         base += layout.n_tokens() - first;
     }
-    inputs first = { { "inp_latent", bytes_of(latents) } }, inp = { { "inp_time", { times, sizeof(times) } } };
+    inputs inp = { { "inp_latent", bytes_of(latents) }, { "inp_time", { times, sizeof(times) } } };
     for (int i = 0; i < 3; i++) {
         inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(pos[i]) });
     }
     if (!reuse) {
-        first.push_back({ "inp_text", bytes_of(rows) });
+        inp.push_back({ "inp_text", bytes_of(rows) });
     }
     for (const auto & [name, mask] : masks) {
         inp.push_back({ name, bytes_of(mask) });
@@ -1502,7 +1574,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
     std::vector<float> all;
     // a pass that fills the kept rows and one that reads them are two graphs
     const std::string as = "passes " + std::to_string(from) + " to " + std::to_string(to) + (reuse ? " kept" : "") + " in " + std::to_string(n_chunks);
-    if (!compute_network([&](mtmd_gen_image_graph::part layers) { return build_network(from, to, layers); }, first, inp, texts[from], reuse || prefixes.empty(), all, no_room, as)) {
+    if (!compute_network([&]() { return build_network(from, to); }, inp, texts[from], base, reuse || prefixes.empty(), all, no_room, as)) {
         return false;
     }
     size_t at = 0;
@@ -1539,8 +1611,8 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
     std::vector<float> rows(n_embd_text * mtmd_graph_wan::n_text, 0.0f);
     std::copy_n(text, n_embd_text * n_text, rows.begin());
     const float times[2] = { time * 1000.0f, 0.0f };
-    const inputs first = { { "inp_latent", bytes_of(latent) } };
     const inputs inp = {
+        { "inp_latent", bytes_of(latent) },
         { "inp_text",   bytes_of(rows) },
         { "inp_time",   { times, sizeof(float) * (n_given > 0 ? 2 : 1) } },
         { "inp_pos_0",  bytes_of(pos[0]) },
@@ -1550,10 +1622,10 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
     bool no_room = false;
     const int64_t t0 = ggml_time_us();
     const auto as = [&]() { return "clip of " + std::to_string(n_tokens) + ", " + std::to_string(n_given) + " given, in " + std::to_string(n_chunks); };
-    const auto build = [&](mtmd_gen_image_graph::part layers) { return build_network_video(n_tokens, n_given, layers); };
-    bool ok = compute_network(build, first, inp, text, true, out, no_room, as());
+    const auto build = [&]() { return build_network_video(n_tokens, n_given); };
+    bool ok = compute_network(build, inp, text, n_tokens, true, out, no_room, as());
     while (no_room && enter_smaller()) {
-        ok = compute_network(build, first, inp, text, true, out, no_room, as());
+        ok = compute_network(build, inp, text, n_tokens, true, out, no_room, as());
     }
     took.push_back((ggml_time_us() - t0) / 1e6);
     return ok;

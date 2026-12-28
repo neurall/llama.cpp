@@ -57,6 +57,31 @@ ggml_tensor * mtmd_gen_image_graph::input(ggml_type type, const char * name, int
     return t;
 }
 
+void mtmd_gen_image_graph::tell_change(const std::string & name, ggml_tensor * before, ggml_tensor * now) const {
+    ggml_tensor * t = ggml_concat(ctx0, ggml_sum(ctx0, ggml_sqr(ctx0, ggml_sub(ctx0, now, before))), ggml_sum(ctx0, ggml_sqr(ctx0, now)), 0);
+    ggml_set_name(t, name.c_str());
+    ggml_set_output(t);
+    ggml_build_forward_expand(gf, t);
+}
+
+ggml_tensor * mtmd_gen_image_graph::middle_begins(size_t i_lane, ggml_tensor * x) const {
+    tell_change("change_in_" + std::to_string(i_lane), mid->seen[i_lane], x);
+    if (mid->take) {
+        return ggml_add(ctx0, x, mid->added[i_lane]);
+    }
+    ggml_build_forward_expand(gf, ggml_cpy(ctx0, x, mid->seen[i_lane]));
+    return x;
+}
+
+ggml_tensor * mtmd_gen_image_graph::middle_ends(size_t i_lane, ggml_tensor * x) const {
+    if (!mid->take) {
+        ggml_tensor * added = ggml_sub(ctx0, x, mid->seen[i_lane]);
+        tell_change("change_added_" + std::to_string(i_lane), mid->added[i_lane], added);
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, added, mid->added[i_lane]));
+    }
+    return x;
+}
+
 ggml_cgraph * mtmd_gen_image_graph::finish(ggml_tensor * out) const {
     ggml_set_name(out, "out");
     ggml_set_output(out);

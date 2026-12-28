@@ -147,9 +147,13 @@ struct mtmd_gen_image_graph {
     int n_layers = 0;
     int layers_of(int all) const { return n_layers > 0 ? std::min(n_layers, all) : all; }
 
-    // a part of the network: the layers from `first` up to `last`, 0: to the end. The first part reads "inp_latent" (and the text of a picture model), the others
-    // "inp_rows" [n_embd, tokens]; the last one gives the velocity, the others the rows of the tokens behind their layers
-    struct part { int first = 0, last = 0; } layers;
+    // what the layers between the first and the last one add to the rows of the tokens, kept on each card from the last step that computed them (--moe stepreuse)
+    struct middle {
+        std::vector<ggml_tensor *> seen, added; // of each lane, [n_embd, rows]: what went into them then, and what they added
+        bool take = false;                      // the graph adds that instead of computing them
+    };
+    const middle * mid = nullptr; // set: the graph keeps or takes it, and tells how far the rows are from the kept ones: "change_in_i" and, computed, "change_added_i"
+                                  // [2] for each lane, the squares of the difference and of the new values
 
     // the rows of tokens that a card computes: from the one before up to `to`, with its own tensors of the weights. Empty: one card computes all
     struct lane { const mtmd_gen_image_weights * weights; int to; };
@@ -173,6 +177,10 @@ protected:
     bool          has(const std::string & name) const;
     ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
     ggml_cgraph * finish(ggml_tensor * out) const;
+    // the rows of a lane behind the first layer, and before the last one
+    ggml_tensor * middle_begins(size_t i_lane, ggml_tensor * x) const;
+    ggml_tensor * middle_ends(size_t i_lane, ggml_tensor * x) const;
+    void          tell_change(const std::string & name, ggml_tensor * before, ggml_tensor * now) const;
     // x: [head size, heads, tokens], each head turns dims[i] values by the position "inp_pos_i"
     ggml_tensor * rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3]) const;
 };
@@ -385,6 +393,7 @@ private:
     std::vector<mtmd_gen_image_prefix> prefixes;
     mtmd_gen_image_history history;
     std::unique_ptr<mtmd_gen_image_graph> graph; // the one that runs
+    const mtmd_gen_image_graph::middle * mid = nullptr; // of the graph that is built
     ggml_backend_sched_ptr sched_cpu; // for a stage that has no way on the card
     // `graph` keeps its place in the pool of one card for the next steps of the same name, as in mtmd_split_cards and mtmd_lane_cards. Not beside a chat model, which uses the pool in between
     std::unique_ptr<mtmd_pool_lease> placed;
@@ -402,9 +411,9 @@ private:
     void read_to_ram(const std::string & prefix);
 
     // the passes [from, to) in one graph
-    ggml_cgraph * build_network(size_t from, size_t to, mtmd_gen_image_graph::part layers = {});
+    ggml_cgraph * build_network(size_t from, size_t to);
     bool run_passes(size_t from, size_t to, const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out, bool & no_room);
-    ggml_cgraph * build_network_video(int n_tokens, int n_given, mtmd_gen_image_graph::part layers = {});
+    ggml_cgraph * build_network_video(int n_tokens, int n_given);
     ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
 
     // runs a clip through the VAE: in one piece, else in the tiles with the least work that have room, else on the CPU
@@ -415,12 +424,23 @@ private:
 
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
-    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room, const std::string & as = "");
+    // more: other results of the graph, by name and with their size
+    bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room, const std::string & as = "",
+                 std::vector<std::pair<std::string, std::vector<float>>> * more = nullptr);
 
-    // a pass of the network; with --moe stepreuse in three parts, the middle one is left out when it would hardly add anything else than before
-    // first: inputs that only the first layer reads; key: of the pass in each step; filled: false when the pass also writes what later steps read
-    bool compute_network(const std::function<ggml_cgraph * (mtmd_gen_image_graph::part)> & build, const inputs & first, const inputs & all, const void * key, bool filled,
-                         std::vector<float> & out, bool & no_room, const std::string & as);
-    std::map<const void *, mtmd_step_reuse> reuse;
-    std::vector<float> step_rows, step_behind;
+    // a pass of the network; with --moe stepreuse its middle layers are left out when they would hardly add anything else than in the last step that computed them
+    // key: of the pass in each step; n_rows: of its tokens; again: false when the pass also writes what later steps read
+    bool compute_network(const std::function<ggml_cgraph * ()> & build, const inputs & inp, const void * key, int n_rows, bool again, std::vector<float> & out, bool & no_room,
+                         const std::string & as);
+    struct kept_middle {
+        mtmd_middle_gauge gauge;
+        mtmd_gen_image_graph::middle of;
+        std::vector<ggml_context_ptr> ctx;                  // of each card
+        std::vector<std::unique_ptr<mtmd_pool_hold>> holds; // their places
+        ~kept_middle() { while (!holds.empty()) { holds.pop_back(); } } // the last one first
+    };
+    std::vector<std::pair<const void *, std::unique_ptr<kept_middle>>> middles; // in the order of their places
+    bool no_middles = false; // the cards have no room for them
+    kept_middle * middle_of(const void * key, int n_rows); // nullptr: no room
+    void drop_middles() { while (!middles.empty()) { middles.pop_back(); } }
 };
