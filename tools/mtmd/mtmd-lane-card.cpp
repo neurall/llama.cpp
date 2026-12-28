@@ -11,6 +11,7 @@
 
 // src/llama-context.cpp, src/llama-moecache-fork.cpp (no header edit)
 LLAMA_API void   llama_media_ring_fork(ggml_backend_sched_t sched);
+extern "C" GGML_API void ggml_backend_sched_land_ahead_fork(ggml_backend_sched_t sched, bool on); // ggml-backend.cpp
 LLAMA_API bool   llama_media_lend_fork(ggml_backend_sched_t sched, ggml_backend_t backend, size_t bytes, size_t * was);
 LLAMA_API void   llama_media_scratch_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
 LLAMA_API void   llama_media_return_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t was);
@@ -26,7 +27,8 @@ extern "C" GGML_API void ggml_backend_sched_reserve_size_placed_fork(ggml_backen
 void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> & card_of) {
     const int n = ggml_graph_n_nodes(gf);
     ggml_tensor ** nodes = ggml_graph_nodes(gf);
-    std::unordered_map<const ggml_tensor *, bool> done; // of each operation
+    struct state { int card; bool done; };
+    std::unordered_map<const ggml_tensor *, state> ops;
     std::vector<std::vector<ggml_tensor *>> todo;
     int card = 0;
     for (int i = n - 1; i >= 0; i--) {
@@ -36,25 +38,27 @@ void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> &
             todo.resize(card + 1);
         }
         todo[card].push_back(nodes[i]); // the first one at the end
-        done[nodes[i]] = false;
+        ops[nodes[i]] = { card, false };
     }
-    auto ready = [&](const ggml_tensor * t) {
-        auto has = [&](const ggml_tensor * s) {
-            const auto it = s && s != t ? done.find(s) : done.end(); // a cast names itself as its target
-            return it == done.end() || it->second;
+    auto any_source = [&](const ggml_tensor * t, const std::function<bool(const state &)> & is) {
+        auto of = [&](const ggml_tensor * s) {
+            const auto it = s && s != t ? ops.find(s) : ops.end(); // a cast names itself as its target
+            return it != ops.end() && is(it->second);
         };
-        return has(t->view_src) && std::all_of(t->src, t->src + GGML_MAX_SRC, has);
+        return of(t->view_src) || std::any_of(t->src, t->src + GGML_MAX_SRC, of);
     };
     // the first operation of the old order that is left is always ready: each round takes one at least
     for (int i = 0; i < n;) {
         const int before = i;
-        for (auto & of_card : todo) {
-            while (!of_card.empty() && ready(of_card.back())) {
-                ggml_tensor * t = of_card.back();
-                of_card.pop_back();
-                done[t]    = true;
+        for (int j = 0; j < (int) todo.size(); j++) {
+            auto & left = todo[j];
+            while (!left.empty() && !any_source(left.back(), [](const state & s) { return !s.done; })) {
+                ggml_tensor * t = left.back();
+                left.pop_back();
+                ops[t].done = true;
                 nodes[i++] = t;
-                if (!of_card.empty() && (of_card.back()->op == GGML_OP_MUL_MAT || of_card.back()->op == GGML_OP_CONV_2D)) {
+                // a turn ends in front of a large operation, and in front of one that reads what another card made: that travels while the cards compute what comes first here
+                if (!left.empty() && (left.back()->op == GGML_OP_MUL_MAT || left.back()->op == GGML_OP_CONV_2D || any_source(left.back(), [&](const state & s) { return s.card != j; }))) {
                     break;
                 }
             }
@@ -118,6 +122,7 @@ mtmd_lane_cards::mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml
     }
     sched.reset(ggml_backend_sched_new(backends.data(), bufts.data(), (int) backends.size(), MTMD_SCHED_OPS * cards.size(), false, true));
     llama_media_ring_fork(sched.get()); // a ring on each card
+    ggml_backend_sched_land_ahead_fork(sched.get(), true);
     was.assign(n_cards(), 0);
     kept.assign(n_cards(), 0);
     lent.assign(n_cards(), false);

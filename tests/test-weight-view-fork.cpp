@@ -17,6 +17,10 @@ extern "C" {
     GGML_API void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on);
     GGML_API int64_t ggml_backend_order_check_fork(int on);
     GGML_API void ggml_backend_sched_prefetch_renew_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
+    typedef bool (*xcopy_ahead_t)(ggml_backend_t src, ggml_backend_t dst, const ggml_tensor * t, ggml_tensor * cpy);
+    GGML_API xcopy_ahead_t ggml_backend_sched_set_xcopy_ahead(xcopy_ahead_t fn);
+    GGML_API void ggml_backend_sched_land_ahead_fork(ggml_backend_sched_t sched, bool on);
+    GGML_API void ggml_backend_sched_send_early_fork(bool on);
 }
 
 static const ggml_tensor * g_w = nullptr;
@@ -223,6 +227,123 @@ static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu
     return bad;
 }
 
+// Two cards that hold one half of the rows each read the other one's half in every layer (a video network cut by tokens): the copies run beside the cards' kernels, into memory taken before the
+// split that reads them. And one card that feeds the other, slower one: it makes new rows faster than they leave, so it needs their memory again before they are sent, and they arrive while the
+// slow card still reads what lay in their place. Same bits as when the reader fetches them itself, and no two uses of the same bytes without a fence between them.
+static xcopy_ahead_t g_ahead = nullptr;
+static int g_sent = 0, g_landed = 0;
+static bool count_ahead(ggml_backend_t src, ggml_backend_t dst, const ggml_tensor * t, ggml_tensor * cpy) {
+    const bool ok = g_ahead(src, dst, t, cpy);
+    if (t && ok) { (cpy ? g_landed : g_sent)++; }
+    return ok;
+}
+static int rows_cross_beside_the_kernels(ggml_backend_t card0, ggml_backend_t card1, ggml_backend_t cpu) {
+    g_ahead = ggml_backend_sched_set_xcopy_ahead(count_ahead);
+    if (!g_ahead) { ggml_backend_sched_set_xcopy_ahead(nullptr); printf("SKIP  rows beside the kernels: these cards do not send ahead\n"); return 0; }
+    const int64_t n = 1024, rows = 3000;
+    const int n_layer = 12;
+    ggml_backend_t be[3] = { card0, card1, cpu };
+    ggml_init_params ip = { ggml_tensor_overhead()*(40*n_layer + 8) + ggml_graph_overhead(), nullptr, true };
+    ggml_context * wctx[2] = { ggml_init(ip), ggml_init(ip) };
+    ggml_backend_buffer_t wb[2];
+    std::vector<ggml_tensor *> w[2];   // keys, values, queries of each layer, the same on both cards; the last one only turns the sign: what goes through it many times keeps its size
+    for (int j = 0; j < 2; j++) {
+        for (int i = 0; i < 3*n_layer + 1; i++) { w[j].push_back(ggml_new_tensor_2d(wctx[j], GGML_TYPE_F32, n, n)); }
+        wb[j] = ggml_backend_alloc_ctx_tensors(wctx[j], be[j]);
+        if (!wb[j]) { printf("FAIL: rows beside the kernels: no memory\n"); return 1; }
+        ggml_backend_buffer_set_usage(wb[j], GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        uint32_t r = 1;
+        std::vector<float> v(n*n);
+        for (auto * t : w[j]) { for (float & f : v) { r = r*1664525 + 1013904223; f = ((int) (r >> 16) % 1001 - 500)/20000.0f; } ggml_backend_tensor_set(t, v.data(), 0, ggml_nbytes(t)); }
+        for (int64_t i = 0; i < n*n; i++) { v[i] = i % (n + 1) == 0 ? -1.0f : 0.0f; }
+        ggml_backend_tensor_set(w[j].back(), v.data(), 0, ggml_nbytes(w[j].back()));
+    }
+    int bad = 0;
+    std::vector<float> want, v(2*n*rows);
+    for (int way = 0; way < 6; way++) {   // the reader fetches; sent ahead; sent and landed ahead
+        const bool feed = way > 2;
+        const int  most = feed ? n_layer - 1 : 4*n_layer;
+        if (way == 3) { want.clear(); }
+        ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 3, 1024, false, true);
+        ggml_backend_sched_send_early_fork(way%3 > 0);
+        ggml_backend_sched_land_ahead_fork(sched, way%3 == 2);
+        ggml_backend_order_check_fork(1);
+        for (int run = 0; run < 3; run++) {
+            ggml_context * ctx = ggml_init(ip);
+            ggml_cgraph * gf = ggml_new_graph(ctx);
+            std::vector<std::pair<ggml_tensor *, int>> at;   // who computes what
+            ggml_tensor * in[2], * x[2];
+            for (int j = 0; j < 2; j++) { in[j] = x[j] = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, rows); ggml_set_input(in[j]); }
+            for (int l = 0; feed && l < n_layer; l++) {
+                ggml_tensor * before = x[0];
+                at.push_back({ x[0] = ggml_scale(ctx, x[0], -0.875f), 0 });   // other values every time: old bytes in a used place show
+                ggml_build_forward_expand(gf, x[0]);
+                for (int i = 0; i < 20; i++) { at.push_back({ x[1] = ggml_mul_mat(ctx, w[1].back(), x[1]), 1 }); }
+                at.push_back({ x[1] = ggml_add(ctx, x[1], before), 1 });
+                ggml_build_forward_expand(gf, x[1]);
+            }
+            for (int l = 0; !feed && l < n_layer; l++) {
+                ggml_tensor * part[3][2];
+                for (int i = 0; i < 3; i++) { for (int j = 0; j < 2; j++) { at.push_back({ part[i][j] = ggml_mul_mat(ctx, w[j][3*l + i], x[j]), j }); ggml_build_forward_expand(gf, part[i][j]); } }
+                for (int j = 0; j < 2; j++) {
+                    x[j] = part[2][j];
+                    for (int i = 0; i < 2; i++) {
+                        ggml_tensor * both = ggml_concat(ctx, part[i][0], part[i][1], 1);
+                        at.push_back({ both, j });
+                        at.push_back({ x[j] = ggml_add(ctx, x[j], ggml_view_2d(ctx, both, n, rows, both->nb[1], j ? 0 : rows*both->nb[1])), j });
+                    }
+                    ggml_build_forward_expand(gf, x[j]);
+                }
+            }
+            for (int j = 0; j < 2; j++) { ggml_set_output(x[j]); }
+            g_sent = g_landed = 0;
+            ggml_backend_sched_reset(sched);
+            for (auto & p : at) { ggml_backend_sched_set_tensor_backend(sched, p.first, be[p.second]); }
+            if (!ggml_backend_sched_alloc_graph(sched, gf)) { printf("FAIL: rows beside the kernels: no memory\n"); return 1; }
+            for (size_t i = 0; i < v.size(); i++) { v[i] = (float) (i % 977)/977.0f - 0.5f; }
+            for (int j = 0; j < 2; j++) { ggml_backend_tensor_set(in[j], v.data() + j*n*rows, 0, ggml_nbytes(in[j])); }
+            if (ggml_backend_sched_graph_compute(sched, gf) != GGML_STATUS_SUCCESS) { printf("FAIL: rows beside the kernels: compute\n"); return 1; }
+            for (int j = 0; j < 2; j++) { ggml_backend_tensor_get(x[j], v.data() + j*n*rows, 0, ggml_nbytes(x[j])); }
+            ggml_free(ctx);
+            if (want.empty()) { want = v; }
+            size_t b = 0;
+            for (size_t i = 0; i < v.size(); i++) { b += !(v[i] == want[i]); }
+            const bool all = way%3 == 0 ? g_sent == 0 && g_landed == 0 : run == 0 || (g_sent == most && g_landed == (way%3 == 2 ? most : 0));   // the first run makes the blocks they go through
+            printf("%s  rows that cross%s, %s: %d sent ahead, %d landed ahead, %zu of %zu values differ\n", b || !all ? "FAIL" : "OK  ", feed ? " to a slower card" : "",
+                   way%3 == 0 ? "fetched by the reader" : way%3 == 1 ? "sent beside the kernels" : "sent and landed beside the kernels", g_sent, g_landed, b, v.size());
+            bad += b != 0 || !all;
+        }
+        const int64_t races = ggml_backend_order_check_fork(0);
+        printf("%s  rows that cross: %lld uses of the same bytes with no fence between them\n", races ? "FAIL" : "OK  ", (long long) races);
+        bad += races != 0;
+        ggml_backend_sched_free(sched);
+    }
+    {   // sent and never asked for, as by a graph that ends early: forgetting it waits for the copy, or the next one through the same block meets it there
+        ggml_context * ctx = ggml_init(ip);
+        ggml_cgraph * gf = ggml_new_graph(ctx);
+        ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, rows);
+        for (int i = 0; i < 60; i++) { x = ggml_mul_mat(ctx, w[0].back(), x); }
+        ggml_build_forward_expand(gf, x);
+        ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, card0);
+        const int64_t t0 = ggml_time_us();
+        ggml_backend_graph_compute_async(card0, gf);
+        const bool sent = g_ahead(card0, card1, x, nullptr);
+        g_ahead(nullptr, nullptr, nullptr, nullptr);
+        const int64_t t1 = ggml_time_us();
+        ggml_backend_synchronize(card0);
+        const int64_t left = ggml_time_us() - t1;
+        const bool ok = sent && 4*left < t1 - t0;
+        printf("%s  rows that cross, never asked for: forgotten after %lld us, %lld us of the card's work were left then\n", ok ? "OK  " : "FAIL", (long long) (t1 - t0), (long long) left);
+        bad += !ok;
+        ggml_backend_buffer_free(buf);
+        ggml_free(ctx);
+    }
+    ggml_backend_sched_send_early_fork(true);
+    ggml_backend_sched_set_xcopy_ahead(g_ahead);
+    for (int j = 0; j < 2; j++) { ggml_backend_buffer_free(wb[j]); ggml_free(wctx[j]); }
+    return bad;
+}
+
 int main(int argc, char ** argv) {
     if (argc > 1) { ggml_backend_load_all_from_path(argv[1]); } else { ggml_backend_load_all(); }
     ggml_backend_dev_t gdev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
@@ -258,6 +379,14 @@ int main(int argc, char ** argv) {
     ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, 64, false, false);
     int fail = host_weights_in_turn(gpu, cpu);
     fail += copies_ahead_wait_for_the_card(gpu, cpu);
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {   // a second card of the same kind
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (dev == gdev || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU || ggml_backend_dev_backend_reg(dev) != ggml_backend_dev_backend_reg(gdev)) { continue; }
+        ggml_backend_t gpu2 = ggml_backend_dev_init(dev, nullptr);
+        fail += rows_cross_beside_the_kernels(gpu, gpu2, cpu);
+        ggml_backend_free(gpu2);
+        break;
+    }
     for (int k = 0; k < 3; k++) { ggml_backend_sched_set_tensor_backend(sched, y[k], gpu); }   // as in the model: the step before it runs on the card
     if (!ggml_backend_sched_alloc_graph(sched, gf)) { printf("FAIL: no memory\n"); return 1; }
     for (int k = 0; k < 3; k++) {

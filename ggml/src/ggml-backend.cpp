@@ -780,21 +780,28 @@ const char * ggml_backend_name(ggml_backend_t backend) {
     return backend->iface.get_name(backend);
 }
 
-static void ggml_oc_touch(ggml_backend_t be, const void * p, size_t n, bool write, const char * who) {   // be NULL: the host itself, now
+// a queue is a backend (its compute stream), or one of the two streams of its card for what crosses beside the kernels (ggml_backend_sched_crossings)
+static const void * ggml_oc_out(ggml_backend_t be) { return (const char *) be + 1; }
+static const void * ggml_oc_in (ggml_backend_t be) { return (const char *) be + 2; }
+static std::string ggml_oc_name(const void * q) {
+    const uintptr_t lane = (uintptr_t) q & 3;
+    return q ? std::string(ggml_backend_name((ggml_backend_t) ((uintptr_t) q - lane))) + (lane == 1 ? " (copies out)" : lane == 2 ? " (copies in)" : "") : "the host";
+}
+static void ggml_oc_touch(const void * be, const void * p, size_t n, bool write, const char * who) {   // be NULL: the host itself, now
     if (!g_oc_on.load(std::memory_order_relaxed) || n == 0 || p == NULL) { return; }
     std::lock_guard<std::mutex> lk(g_oc_mu);
     order_check::access old;
     if (g_oc.touch(be, (uintptr_t) p, (uintptr_t) p + n, write, who, &old) && ++g_oc_bad <= 16) {
         GGML_LOG_ERROR("order check: VIOLATION: %s %s [%p, %p) on %s while %s of \"%s\" on %s over [%p, %p) may still run: no fence between them\n", who, write ? "writes" : "reads",
-                p, (const void *) ((const char *) p + n), be ? ggml_backend_name(be) : "the host", old.write ? "the write" : "the read", old.who.c_str(),
-                old.q ? ggml_backend_name((ggml_backend_t) old.q) : "the host", (void *) old.lo, (void *) old.hi);
+                p, (const void *) ((const char *) p + n), ggml_oc_name(be).c_str(), old.write ? "the write" : "the read", old.who.c_str(),
+                ggml_oc_name(old.q).c_str(), (void *) old.lo, (void *) old.hi);
     }
 }
 static bool ggml_oc_card(const struct ggml_tensor * t) {
     ggml_backend_buffer_t b = t->view_src ? t->view_src->buffer : t->buffer;
     return b != NULL && t->data != NULL && !ggml_backend_buffer_is_host(b);
 }
-static void ggml_oc_tensor(ggml_backend_t be, const struct ggml_tensor * t, size_t off, size_t n, bool write, const char * who) {
+static void ggml_oc_tensor(const void * be, const struct ggml_tensor * t, size_t off, size_t n, bool write, const char * who) {
     if (g_oc_on.load(std::memory_order_relaxed) && ggml_oc_card(t)) { ggml_oc_touch(be, (const char *) t->data + off, n, write, who); }
 }
 static void ggml_oc_graph(ggml_backend_t be, const struct ggml_cgraph * g) {
@@ -1821,14 +1828,17 @@ extern "C" {
 void ggml_backend_sched_set_xcopy_dst_ordered(ggml_backend_xcopy_dst_ordered_t fn) {
     g_xcopy_dst_ordered = fn;
 }
-// fork: a backend that copies in two halves offers to queue the first one early (ggml_backend_cuda_xcopy_early): the split loop calls it right behind the split that made the tensor
-static void (*g_xcopy_early)(ggml_backend_t src, ggml_backend_t dst, const struct ggml_tensor * t) = NULL;
+// fork: a backend that copies in two halves offers to queue them before the reader asks, beside the cards' kernels (ggml_backend_cuda_xcopy_ahead). cpy NULL: the read half, right behind the split
+// that made t. Else the write half into cpy, the reader's copy, whose memory is free from here on. t NULL: forget what nobody asked for. False: not queued, the copy at the reader does all of it
+typedef bool (*ggml_backend_xcopy_ahead_t)(ggml_backend_t src, ggml_backend_t dst, const struct ggml_tensor * t, struct ggml_tensor * cpy);
+static ggml_backend_xcopy_ahead_t g_xcopy_ahead = NULL;
 static std::atomic<bool> g_send_early{true};
 extern "C" {
-    GGML_API void ggml_backend_sched_set_xcopy_early(void (*fn)(ggml_backend_t src, ggml_backend_t dst, const struct ggml_tensor * t));
+    GGML_API ggml_backend_xcopy_ahead_t ggml_backend_sched_set_xcopy_ahead(ggml_backend_xcopy_ahead_t fn);   // the one before
     GGML_API void ggml_backend_sched_send_early_fork(bool on);   // --moe send-early
+    GGML_API void ggml_backend_sched_land_ahead_fork(ggml_backend_sched_t sched, bool on);
 }
-void ggml_backend_sched_set_xcopy_early(void (*fn)(ggml_backend_t src, ggml_backend_t dst, const struct ggml_tensor * t)) { g_xcopy_early = fn; }
+ggml_backend_xcopy_ahead_t ggml_backend_sched_set_xcopy_ahead(ggml_backend_xcopy_ahead_t fn) { std::swap(g_xcopy_ahead, fn); return fn; }
 void ggml_backend_sched_send_early_fork(bool on) { g_send_early.store(on, std::memory_order_relaxed); }
 
 // fork: device-time stamps of the expert chains of the multi-GPU prompt split, the measurement behind the share controller (llama_split_ctl in llama-graph.cpp).
@@ -2694,6 +2704,8 @@ struct ggml_backend_sched {
     struct sched_rd_ring    rd_ring[GGML_SCHED_MAX_PF_RINGS];   // fork: --moe read-direct, ggml_backend_sched_upload_weight
     int                     rd_n_rings;
     bool                    dense_pf;                // fork: the rings stage dense weights too (--moe dense-prefetch)
+    bool                    land_ahead;              // fork: what a card reads from another one lands beside its kernels, for memory that is taken one or two splits longer
+    bool                    land_placed;             // the placed graph has that memory
     int                     prefetch_n_slots;        // configured number of slots per ring (0 = off); a ring drops to fewer when memory is short
     size_t                  prefetch_slot_bytes;     // largest staged expert tensor (padded), set while splits are scanned
     int n_backends;
@@ -3072,6 +3084,49 @@ static void ggml_backend_sched_set_if_supported(ggml_backend_sched_t sched, stru
         *node_backend_id = cur_backend_id;
         SET_CAUSE(node, "2.sup");
     }
+}
+
+// fork: the big tensors that one card of a graph makes and another one reads later than in the next split. `send`: by the split behind which they leave their card, the last one that writes them;
+// `land`: by the split in front of which their copy gets its memory, the first one of the reader's card behind that. Only tensors of the graph itself: a view of the KV is written again by later
+// splits, a decode graph has none this big
+struct sched_crossing  { struct ggml_tensor * t; int from, to; };   // to and from: backends
+struct sched_crossings { std::vector<std::vector<sched_crossing>> send, land; };
+static struct sched_crossings ggml_backend_sched_crossings(ggml_backend_sched_t sched) {
+    sched_crossings res;
+    if (g_xcopy_ahead == NULL || !g_send_early.load(std::memory_order_relaxed) || sched->callback_eval || sched->n_copies != 1 || sched->n_splits <= 2) { return res; }
+    const struct ggml_backend_sched_split * splits = sched->splits;
+    struct want { struct ggml_tensor * t; int reader, from; };
+    std::unordered_map<const struct ggml_tensor *, std::vector<want>> roots;
+    for (int j = 2; j < sched->n_splits; j++) {
+        if (ggml_backend_dev_type(ggml_backend_get_device(sched->backends[splits[j].backend_id])) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
+        for (int i = 0; i < splits[j].n_inputs; i++) {
+            struct ggml_tensor * in = splits[j].inputs[i], * root = in->view_src ? in->view_src : in;
+            if (ggml_nbytes(in) <= ((size_t) 1 << 20) || root->op == GGML_OP_NONE || !ggml_is_contiguous(in)) { continue; }
+            roots[root].push_back({ in, j, -1 });
+        }
+    }
+    if (roots.empty()) { return res; }
+    for (int k = 0; k < sched->n_splits; k++) {
+        for (int q = 0; q < splits[k].graph.n_nodes; q++) {
+            const struct ggml_tensor * nd = splits[k].graph.nodes[q];
+            const auto it = roots.find(nd->view_src ? nd->view_src : nd);
+            if (it == roots.end() || (ggml_is_view_op(nd->op) && nd != it->first)) { continue; }
+            for (want & w : it->second) { if (k < w.reader) { w.from = k; } }   // the last split that writes it before it is read
+        }
+    }
+    res.send.resize(sched->n_splits);
+    if (sched->land_ahead) { res.land.resize(sched->n_splits); }
+    for (const auto & r : roots) {
+        for (const want & w : r.second) {
+            if (w.from < 0 || w.reader <= w.from + 1 || splits[w.from].backend_id == splits[w.reader].backend_id) { continue; }
+            const sched_crossing c = { w.t, splits[w.from].backend_id, splits[w.reader].backend_id };
+            res.send[w.from].push_back(c);
+            int next = w.from + 1;
+            while (splits[next].backend_id != c.to) { next++; }   // ends at the reader
+            if (sched->land_ahead && next < w.reader) { res.land[next].push_back(c); }
+        }
+    }
+    return res;
 }
 
 // assigns backends to ops and splits the graph into subgraphs that can be computed on the same backend
@@ -3623,8 +3678,20 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
 
     int n_dep_nodes_added = 0;
 
+    const struct sched_crossings cross = ggml_backend_sched_crossings(sched);
+    sched->land_placed = !cross.land.empty();
+    std::unordered_set<const struct ggml_tensor *> landed;   // the copies that have their memory before the split that reads them
+
     for (int i = 0; i < sched->n_splits; i++) {
         struct ggml_backend_sched_split * split = &sched->splits[i];
+
+        for (size_t j = 0; sched->land_placed && j < cross.land[i].size(); j++) {
+            assert(graph_copy->size > graph_copy->n_nodes);
+            struct ggml_tensor * input_cpy = tensor_copy(cross.land[i][j].t, split->backend_id, sched->cur_copy);
+            sched->node_backend_ids[graph_copy->n_nodes] = split->backend_id;
+            graph_copy->nodes[graph_copy->n_nodes++] = input_cpy;
+            landed.insert(input_cpy);
+        }
 
         // add inputs to the graph copy so that they are allocated by ggml-alloc at the start of the split
         for (int j = 0; j < split->n_inputs; j++) {
@@ -3639,6 +3706,9 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
             input_dep->src[0] = input;
             sched->node_backend_ids[graph_copy->n_nodes] = sched->hv_tensor_backend_ids[input_id];
             graph_copy->nodes[graph_copy->n_nodes++] = input_dep;
+            if (landed.count(input_cpy)) {
+                continue;
+            }
 
             // add a dependency to the input copy so that it is allocated at the start of the split
             sched->node_backend_ids[graph_copy->n_nodes] = split->backend_id;
@@ -4479,6 +4549,8 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
             if (sched->backends[b] == input_backend) { sched->xcopy_src |= 1u << b; }
         }
     }
+    GGML_OC(wait(input_backend, (const char *) input + 1));   // the copy waits for its halves that are on their way (ggml_backend_sched_crossings)
+    GGML_OC(wait(split_backend, (const char *) input + 2));
     if (!ggml_backend_cpy_tensor_async_hz(input_backend, split_backend, input, input_cpy)) {
         SYNC_TIMED_NAMED(2, ggml_backend_synchronize(input_backend), input->name, ggml_backend_name(input_backend), ggml_backend_name(split_backend));
         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
@@ -4528,6 +4600,7 @@ static struct sched_pf_ring * ggml_backend_sched_pf_ring_for(ggml_backend_sched_
 // fork: --moe dense-prefetch (default on, 0: off): a matmul over a dense weight that waits in RAM is staged the same way (a layer that left the card for a long prompt, a layer of the
 // CPU whose prompt passes the card computes): the next matrix crosses the link while the card computes this one, instead of at the start of its own split.
 extern "C" GGML_API void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on);
+void ggml_backend_sched_land_ahead_fork(ggml_backend_sched_t sched, bool on) { sched->land_ahead = on; }
 void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on) { sched->dense_pf = on; }   // models without experts only: the rings of the others hold experts
 // the id range of an expert matmul; none (0, 0) for a dense one: these op slots mean nothing there (ggml-op-slots-fork.h)
 static int64_t ggml_backend_sched_range_lo(const struct ggml_tensor * n) { return n->op == GGML_OP_MUL_MAT_ID ? ggml_fork_mmid_range_lo(n) : 0; }
@@ -6053,42 +6126,24 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         }
         ggml_backend_sched_in_record(sched);   // the event behind these uploads (bug-log 29)
     }
-    // fork: what each split sends to another card later than the next split (g_xcopy_early): per producing split the tensors and their readers' cards. Only big tensors of the graph itself: a
-    // view of the KV is written again by later splits, a decode graph has none this big
-    std::vector<std::vector<std::pair<struct ggml_tensor *, int>>> sends;
-    static bool sent = false;   // a graph that ended early leaves what it sent: forgotten here, the next graph's tensors may lie at the same addresses
-    if (sent) { g_xcopy_early(NULL, NULL, NULL); sent = false; }
-    if (g_xcopy_early != NULL && g_send_early.load(std::memory_order_relaxed) && !sched->callback_eval && sched->n_copies == 1 && sched->n_splits > 2) {
-        struct want { struct ggml_tensor * in; int reader, be, from; };
-        std::unordered_map<const struct ggml_tensor *, std::vector<want>> roots;
-        for (int j = 2; j < sched->n_splits; j++) {
-            if (ggml_backend_dev_type(ggml_backend_get_device(sched->backends[splits[j].backend_id])) != GGML_BACKEND_DEVICE_TYPE_GPU) { continue; }
-            for (int i = 0; i < splits[j].n_inputs; i++) {
-                struct ggml_tensor * in = splits[j].inputs[i], * root = in->view_src ? in->view_src : in;
-                if (ggml_nbytes(in) <= ((size_t) 1 << 20) || root->op == GGML_OP_NONE || !ggml_is_contiguous(in)) { continue; }
-                roots[root].push_back({ in, j, splits[j].backend_id, -1 });
-            }
-        }
-        if (!roots.empty()) {
-            for (int k = 0; k < sched->n_splits; k++) {
-                for (int q = 0; q < splits[k].graph.n_nodes; q++) {
-                    const struct ggml_tensor * nd = splits[k].graph.nodes[q];
-                    const auto it = roots.find(nd->view_src ? nd->view_src : nd);
-                    if (it == roots.end() || (ggml_is_view_op(nd->op) && nd != it->first)) { continue; }
-                    for (want & w : it->second) { if (k < w.reader) { w.from = k; } }   // the last split that writes it before it is read
-                }
-            }
-            sends.resize(sched->n_splits);
-            for (const auto & r : roots) { for (const want & w : r.second) { if (w.from >= 0 && w.reader > w.from + 1 && splits[w.from].backend_id != w.be) { sends[w.from].push_back({ w.in, w.be }); } } }
-        }
-    }
+    // fork: what crosses beside the kernels. A graph that ends early leaves what nobody asked for: forgotten on every way out, the next graph's tensors may lie at the same addresses
+    struct crossed_t {
+        bool on = false;
+        ~crossed_t() { if (on) { g_xcopy_ahead(NULL, NULL, NULL, NULL); } }
+    } crossed;
+    const struct sched_crossings cross = ggml_backend_sched_crossings(sched);
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
         struct ggml_backend_sched_split * split = &splits[split_id];
         int split_backend_id = split->backend_id;
         ggml_backend_t split_backend = sched->backends[split_backend_id];
-        if (split_id > 0 && !sends.empty()) {
-            for (const auto & s : sends[split_id - 1]) {
-                if (sched->hv_tensor_used[hash_id(s.first)]) { g_xcopy_early(sched->backends[splits[split_id - 1].backend_id], sched->backends[s.second], s.first); sent = true; }
+        for (size_t j = 0; split_id > 0 && !cross.send.empty() && j < cross.send[split_id - 1].size(); j++) {
+            const struct sched_crossing & c = cross.send[split_id - 1][j];
+            ggml_backend_t from = sched->backends[c.from];
+            if (sched->hv_tensor_used[hash_id(c.t)] && g_xcopy_ahead(from, sched->backends[c.to], c.t, NULL)) {
+                crossed.on = true;
+                GGML_OC(join(ggml_oc_out(from), from));
+                ggml_oc_tensor(ggml_oc_out(from), c.t, 0, ggml_nbytes(c.t), false, c.t->name);
+                GGML_OC(record((const char *) c.t + 1, ggml_oc_out(from)));
             }
         }
         if (bell_pending.on && (ggml_sched_split_has_bell(&split->graph) || ggml_backend_dev_type(ggml_backend_get_device(split_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU)) {
@@ -6184,6 +6239,17 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         const int64_t tr_tb = tracing ? ggml_time_us() : 0;
         if (prof) {
             (p_is_cpu ? pb_cpu : pb_gpu) += p_tb - p_t0;
+        }
+
+        for (size_t j = 0; sched->land_placed && !cross.land.empty() && j < cross.land[split_id].size(); j++) {
+            const struct sched_crossing & c = cross.land[split_id][j];
+            struct ggml_tensor * cpy = tensor_copy(c.t, c.to, sched->cur_copy);
+            if (sched->hv_tensor_used[hash_id(c.t)] && g_xcopy_ahead(sched->backends[c.from], split_backend, c.t, cpy)) {
+                GGML_OC(join(ggml_oc_in(split_backend), split_backend));
+                GGML_OC(wait(ggml_oc_in(split_backend), (const char *) c.t + 1));
+                ggml_oc_tensor(ggml_oc_in(split_backend), cpy, 0, ggml_nbytes(cpy), true, cpy->name);
+                GGML_OC(record((const char *) c.t + 2, ggml_oc_in(split_backend)));
+            }
         }
 
         // copy the input tensors to the split backend

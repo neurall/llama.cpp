@@ -580,6 +580,31 @@ int main(int argc, char ** argv) {
         t.assert_true("a turn starts with its matmul", starts);
         t.assert_true("each operation once, behind what it reads", after && (int) at.size() == n && at.at(sum) == n - 1);
     });
+    t.test("both cards compute before one reads what the other made", [](testing & t) {
+        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * 64 + ggml_graph_overhead(), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+        ggml_context_ptr ctx(ggml_init(params));
+        ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 8, 8);
+        ggml_cgraph * gf = ggml_new_graph(ctx.get());
+        std::map<const ggml_tensor *, int> card;
+        std::string turns;
+        ggml_tensor * k[2], * q[2], * joint[2];
+        for (int j = 0; j < 2; j++) { // keys of each card, then each card's queries and the keys of both
+            card[k[j] = ggml_mul_mat(ctx.get(), w, w)] = j;
+            ggml_build_forward_expand(gf, k[j]);
+        }
+        for (int j = 0; j < 2; j++) {
+            card[q[j] = ggml_mul_mat(ctx.get(), w, w)] = j;
+            card[joint[j] = ggml_concat(ctx.get(), k[0], ggml_view_2d(ctx.get(), k[1], 8, 8, k[1]->nb[1], 0), 1)] = j; // the view has no place
+            ggml_build_forward_expand(gf, q[j]);
+            ggml_build_forward_expand(gf, joint[j]);
+        }
+        mtmd_lane_order(gf, [&](ggml_tensor * t) { return card.count(t) ? card[t] : -1; });
+        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+            const ggml_tensor * o = ggml_graph_node(gf, i);
+            turns += o == k[0] ? "k0 " : o == k[1] ? "k1 " : o == q[0] ? "q0 " : o == q[1] ? "q1 " : o == joint[0] ? "j0 " : o == joint[1] ? "j1 " : "";
+        }
+        t.assert_true("the order: " + turns, turns == "k0 k1 q0 q1 j0 j1 ");
+    });
     t.test("a graph is measured on the cards its builder chose", [&](testing & t) {
         if (cards.size() < 3 || ggml_backend_get_default_buffer_type(cards[1]) == ggml_backend_get_default_buffer_type(cards[2])) {
             return; // needs two memories
