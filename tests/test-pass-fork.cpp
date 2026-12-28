@@ -285,7 +285,25 @@ static void test_dense_prefetch() {
         report("a pass of 8 tokens hides less than the buffer costs", dense_pass(40, { { 72, 8 }, { 72, 8 }, { 72, 8 } }, rate).size(4096 * M, 5e9, 16) == 0);
         report("less to send than the buffer holds", dense_pass(1, { { 72, 4096 }, { 72, 4096 } }, rate).size(4096 * M, link, 16) == 0);
         report("nothing to send", dense_ring().size(4096 * M, link, 16) == 0);
-        report("rates not known: the matrix that is read and the next one", r.size(4096 * M, 0.0, 16) == r.need(1));
+        report("speeds not known: as far ahead as there are fences, the pass is timed", r.size(4096 * M, 0.0, 16) == r.need(15));
+    }
+    {
+        dense_clock c;   // splits 0, 2 and 3 are this card's; 2 waited 40 us for its weight, 3 brought its own in 10
+        c.start = 1000; c.rows = 100.0;
+        c.own = { 1, 0, 1, 1 };
+        c.at  = { { 0, 0, 1100 }, {}, { 1110, 1150, 1350 }, { 1350, 1360, 1400 } };
+        const auto s = c.seconds(200.0);
+        const auto is = [](double a, double us) { return std::abs(a - us * 1e-6) < 1e-12; };
+        report("a timed pass: seconds of each split without the wait for its weight, in proportion to the rows", c.done() && is(s[0], 200) && s[1] == 0.0 && is(s[2], 420) && is(s[3], 80));
+        report("... as far from half as from twice the rows", std::abs(c.off(200.0) - c.off(50.0)) < 1e-12 && c.off(100.0) == 0.0);
+        c.at[2].end = 0;
+        report("... not used before its last stamp is there", !c.done());
+        dense_ring r = dense_pass(25, { { 86, 2304 }, { 38, 2304 } }, rate);
+        const size_t alone = r.size(4096 * M, link, 16);
+        const double w = r.wait(r.plan(alone, 16), link);
+        r.x.assign(r.s.size(), 0.0);
+        for (size_t k = 0; k < r.x.size(); k += 2) { r.x[k] = 100e6; }
+        report("rows of another card on the same link hold the uploads up", r.wait(r.plan(alone, 16), link) > w, say(r, alone));
     }
     {
         dense_ring r = dense_pass(60, { { 40, 4096 } }, rate);

@@ -373,7 +373,7 @@ static int first_matrix_goes_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
     double rows = 0.0, wait = 0.0;
     size_t ahead = 0;
     const bool ok = ggml_backend_sched_alloc_graph(sched, gf);
-    const size_t all = n_w*ggml_nbytes(w[0]), room = 100*all, buf = ggml_backend_sched_dense_ring_fork(sched, dev, room, 0.0, 0.0, 0, &ahead, &rows, &wait);
+    const size_t all = n_w*ggml_nbytes(w[0]), room = 100*all, buf = ggml_backend_sched_dense_ring_fork(sched, dev, room, 0.0, 0.0, 1, &ahead, &rows, &wait);
     ggml_backend_sched_free(sched);
     ggml_backend_buffer_free(wb);
     ggml_free(ctx);
@@ -420,10 +420,11 @@ static int a_matrix_read_again_keeps_its_place(ggml_backend_t gpu, ggml_backend_
     ggml_build_forward_expand(gf, y);
     for (int i = 0; i < ggml_graph_n_nodes(gf); i++) { ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), gpu); }
     size_t b = 1, slot = 0, need = 0, send = 0;
-    double rows = 0.0, wait = 0.0;
+    double rows = 0.0, wait = 0.0, before = 0.0;
     if (ggml_backend_sched_alloc_graph(sched, gf)) {
         slot = ggml_backend_sched_prefetch_slot_bytes_dev(sched, dev);
-        need = ggml_backend_sched_dense_ring_fork(sched, dev, ggml_backend_buffer_get_size(pool), 0.0, 0.0, 0, &send, &rows, &wait);
+        need = ggml_backend_sched_dense_ring_fork(sched, dev, ggml_backend_buffer_get_size(pool), 0.0, 0.0, 1, &send, &rows, &wait);
+        before = wait;
         const size_t at = GGML_PAD(ggml_backend_sched_graph_peak(sched, gpu), 256);
         ggml_backend_sched_set_prefetch_region_dev(sched, dev, pool, at, places*slot, true);
         std::vector<float> r(n*64, 1.0f);
@@ -432,8 +433,12 @@ static int a_matrix_read_again_keeps_its_place(ggml_backend_t gpu, ggml_backend_
             ggml_backend_tensor_get(y, r.data(), 0, ggml_nbytes(y));
             b = 0;
             for (float f : r) { b += f != want; }
+            ggml_backend_sched_synchronize(sched);
+            size_t s = 0;
+            ggml_backend_sched_dense_ring_fork(sched, dev, ggml_backend_buffer_get_size(pool), 25e9, 0.0, 0, &s, &rows, &wait);
         }
     }
+    if (wait < 0.0) { printf("FAIL: the pass was not timed on the card (%.0f before it, %.0f after)\n", before, wait); b = 1; }
     uint64_t sent = 0, sent_n = 0;
     ggml_backend_sched_dense_pf_took_fork(&sent, &sent_n);
     const bool ok = b == 0 && sent_n >= 2 && need == 3*slot && send == 5*slot;   // the one read again, the one read now, the next

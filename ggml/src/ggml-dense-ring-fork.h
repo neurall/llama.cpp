@@ -4,14 +4,42 @@
 // takes that the card does not wait for an upload and no longer, because its bytes push other weights off the card (user 2026-12-28: "how many to keep and when to evict what").
 // Pure, no ggml types. Splits are numbered as in the scheduler; those of other cards and of the CPU count as splits without work.
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
+
+// A pass of the graph as the card's own clock saw it. The buffer is planned with the seconds that every split really took: attention, sums and the wait for another card hide an upload as a
+// product does, and no formula has to know the model (user 2026-12-28: the planner asks, the estimator answers)
+struct dense_clock {
+    struct mark { int64_t from = 0, to = 0, end = 0; };   // us: in front of and behind the wait for the split's weight, or its upload in the card's own queue; behind the split's kernels
+    int64_t start = 0;
+    std::vector<mark> at;
+    std::vector<char> own;      // the splits of this card
+    double rows = 0.0;          // of a product, on average: the seconds of a pass of another length are in proportion
+    bool done() const {
+        for (size_t k = 0; k < at.size(); k++) { if (own[k] && at[k].end == 0) { return false; } }
+        return start != 0;
+    }
+    std::vector<double> seconds(double n_rows) const {   // of each split without what it waited for its weight
+        std::vector<double> s(at.size(), 0.0);
+        int64_t t = start;
+        for (size_t k = 0; k < at.size(); k++) {
+            if (!own[k]) { continue; }
+            s[k] = 1e-6 * (double) std::max<int64_t>(0, at[k].end - t - (at[k].to - at[k].from)) * n_rows / rows;
+            t = at[k].end;
+        }
+        return s;
+    }
+    double off(double n_rows) const { return std::abs(std::log(n_rows / rows)); }   // how far another length is from this one
+};
 
 struct dense_ring {
     struct item  { int first, last; size_t b; };   // a weight: the first and the last split that read it, its bytes
     struct place { size_t off; int after; };       // after: its upload may start once this split is launched, -1: with the pass; `first`: it is not sent ahead
     std::vector<item>   it;                        // in the order of `first`, one for a split
-    std::vector<double> s;                         // seconds each split computes: the products that read these weights, the rest is not known
+    std::vector<double> s;                         // seconds each split computes: measured (dense_clock), else the products that read these weights
+    std::vector<double> x;                         // bytes a split gets from other cards: they come over the same link. Empty: none
 
     bool ahead(const std::vector<place> & p, size_t i) const { return p[i].after < it[i].first; }
 
@@ -52,6 +80,7 @@ struct dense_ring {
             for (; q < it.size() && (!ahead(p, q) || p[q].after < (int) k); q++) {
                 if (ahead(p, q)) { line = up[q] = std::max(line, done[p[q].after + 1]) + it[q].b / link; }
             }
+            if (k < x.size() && x[k] > 0.0) { line = std::max(line, done[k]) + x[k] / link; }
             double at = done[k];
             if (i < it.size() && it[i].first == (int) k) {
                 if (!ahead(p, i)) { line = std::max(line, at) + it[i].b / link; }
@@ -79,14 +108,15 @@ struct dense_ring {
         return most;
     }
 
-    // bytes of the buffer, at most `room`: the fewest that make the pass as fast as more would, 0 when it costs more than it hides. link 0: the rates are not known. hand: k is given
+    // bytes of the buffer, at most `room`: the fewest that make the pass as fast as more would, 0 when it costs more than it hides. link 0: the speeds are not known yet, then as far ahead as
+    // there are fences: this pass is timed and should not wait. hand: k is given
     size_t size(size_t room, double link, int n_ev, int hand = 0) const {
         double send = 0.0, work = 0.0;
         for (const item & x : it) { send += (double) x.b; }
         for (double v : s) { work += v; }
         if (it.empty()) { return 0; }
         if (hand > 0 || link <= 0.0) {
-            const size_t c = std::min(room, need(std::max(1, hand)));
+            const size_t c = std::min(room, need(hand > 0 ? hand : n_ev - 1));
             return (double) c < send ? c : 0;
         }
         const double all = send / link, push = std::max(0.0, 1.0 / link - work / send);   // push: a byte of the buffer is a byte of weights more to send, seconds beyond what its product hides

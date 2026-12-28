@@ -10177,7 +10177,8 @@ static void dense_pf_say(ggml_backend_dev_t dev, int32_t n_tokens, const dense_r
         if (r.send_b > 0 && l != r.bytes) {
             l = r.bytes;
             LLAMA_LOG_WARN("dense-prefetch: %s: a pass of %d tokens sends %.2f GB of dense weights: %s\n", ggml_backend_dev_name(dev), n_tokens, r.send_b / 1e9,
-                    r.bytes ? tr_fmt("%.0f MiB hold the matrix that is read and the next ones, the card waits for %.1f ms of uploads at most", r.bytes / 1048576.0, r.wait_s * 1e3).c_str()
+                    r.bytes ? (tr_fmt("%.0f MiB hold the matrix that is read and the next ones, ", r.bytes / 1048576.0) +
+                               (r.wait_s < 0 ? std::string("this pass times them") : tr_fmt("the card waits for %.1f ms of uploads", r.wait_s * 1e3))).c_str()
                             : "none goes ahead (no room, or the buffer costs more than it hides)");
         }
         return;

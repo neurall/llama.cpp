@@ -4730,15 +4730,36 @@ static size_t ggml_backend_sched_prefetch_bytes(ggml_backend_sched_t sched, cons
 static std::atomic<uint64_t> g_dense_pf_b { 0 }, g_dense_pf_n { 0 };
 extern "C" GGML_API void ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n);
 void ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n) { *bytes = g_dense_pf_b.exchange(0); *n = g_dense_pf_n.exchange(0); }
-// the dense weights that the current graph can send ahead to card `dev`: who reads them, and how long (ggml-dense-ring-fork.h). rate: weight bytes x rows a second
-static dense_ring ggml_backend_sched_dense_ring(ggml_backend_sched_t sched, ggml_backend_dev_t dev, double rate) {
-    dense_ring r;
-    if (!sched->dense_pf) { return r; }
+// The passes that were timed on their card, by the graph: the same weights read by the same splits. A schedule of its own for every picture or prompt finds them here. One for each length that is
+// half as long again; never freed, the card writes into them
+struct dense_timed { ggml_backend_dev_t dev; uint64_t graph; dense_clock c; };
+static std::mutex g_dense_mu;
+static std::vector<std::unique_ptr<dense_timed>> g_dense_timed;
+static const dense_clock * ggml_backend_sched_dense_clock(ggml_backend_dev_t dev, uint64_t graph, double rows, bool done) {   // of the length nearest to this one, NULL: none. Under g_dense_mu
+    const dense_clock * best = NULL;
+    for (const auto & t : g_dense_timed) {
+        if (t->dev == dev && t->graph == graph && (!done || t->c.done()) && (best == NULL || t->c.off(rows) < best->off(rows))) { best = &t->c; }
+    }
+    return best;
+}
+// the dense weights that the current graph can send ahead to card `dev`: who reads them, and how long its splits compute (ggml-dense-ring-fork.h): timed, else from rate, the card's weight bytes x
+// rows a second. rows: of a product, on average
+struct dense_graph { dense_ring r; uint64_t key = 14695981039346656037u; double rows = 0.0; bool timed = false; };
+static dense_graph ggml_backend_sched_dense_graph(ggml_backend_sched_t sched, ggml_backend_dev_t dev, double rate) {
+    dense_graph g;
+    dense_ring & r = g.r;
+    if (!sched->dense_pf) { return g; }
     r.s.assign(sched->n_splits, 0.0);
+    r.x.assign(sched->n_splits, 0.0);
     std::unordered_map<const ggml_tensor *, size_t> at;   // copy -> its number in r.it
+    double work = 0.0, read = 0.0;
     for (int i = 0; i < sched->n_splits; i++) {
         struct ggml_backend_sched_split * s = &sched->splits[i];
         if (s->graph.n_nodes == 0 || ggml_backend_get_device(sched->backends[s->backend_id]) != dev) { continue; }
+        for (int j = 0; j < s->n_inputs; j++) {
+            const ggml_backend_t from = ggml_backend_sched_get_tensor_backend(sched, s->inputs[j]);
+            if (from && ggml_backend_get_device(from) != dev && ggml_backend_dev_type(ggml_backend_get_device(from)) == GGML_BACKEND_DEVICE_TYPE_GPU) { r.x[i] += (double) ggml_nbytes(s->inputs[j]); }
+        }
         ggml_tensor * in = NULL, * cpy = NULL;
         if (s->head->op == GGML_OP_MUL_MAT && ggml_backend_sched_prefetch_target(sched, s, &in, &cpy) && at.emplace(cpy, r.it.size()).second) {
             r.it.push_back({ i, i, GGML_PAD(ggml_backend_sched_prefetch_bytes(sched, s, in), 256) });
@@ -4749,25 +4770,40 @@ static dense_ring ggml_backend_sched_dense_ring(ggml_backend_sched_t sched, ggml
                 const auto it = n->src[j] ? at.find(n->src[j]) : at.end();
                 if (it == at.end()) { continue; }
                 r.it[it->second].last = i;
-                if (n->op == GGML_OP_MUL_MAT && j == 0) { r.s[i] += (double) ggml_nbytes(n->src[0]) * (double) ggml_nrows(n->src[1]) / rate; }
+                if (n->op == GGML_OP_MUL_MAT && j == 0) {
+                    r.s[i] += (double) ggml_nbytes(n->src[0]) * (double) ggml_nrows(n->src[1]);
+                    read   += (double) ggml_nbytes(n->src[0]);
+                }
             }
         }
+        work += r.s[i];
     }
-    return r;
+    if (r.it.empty() || read <= 0.0) { return g; }
+    g.rows = work / read;
+    const auto mix = [&](uint64_t v) { g.key = (g.key ^ v) * 1099511628211u; };
+    mix((uint64_t) sched->n_splits);
+    for (const dense_ring::item & x : r.it) { mix((uint64_t) x.first); mix((uint64_t) x.last); mix(x.b); }
+    std::lock_guard<std::mutex> lk(g_dense_mu);
+    const dense_clock * c = ggml_backend_sched_dense_clock(dev, g.key, g.rows, true);
+    if (c) {
+        r.s     = c->seconds(g.rows);
+        g.timed = true;
+    } else {
+        for (double & v : r.s) { v /= rate; }
+    }
+    return g;
 }
 // bytes of the buffer for them, at most `room`, 0: none. link: bytes a second to the card; it and rate 0: not known. hand > 0: the weight that is read and the next `hand` ones.
-// send_b: what the graph sends; rows: of a product, on average; wait_s: how long the card waits for uploads all the same
+// send_b: what the graph sends; rows: of a product, on average; wait_s: how long the card waits for uploads all the same, below 0: its speed is not known yet
 extern "C" GGML_API size_t ggml_backend_sched_dense_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t room, double link, double rate, int hand, size_t * send_b, double * rows, double * wait_s);
 size_t ggml_backend_sched_dense_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t room, double link, double rate, int hand, size_t * send_b, double * rows, double * wait_s) {
-    const bool known = link > 0.0 && rate > 0.0;
-    const dense_ring r = ggml_backend_sched_dense_ring(sched, dev, known ? rate : 1.0);
-    double work = 0.0;
+    const dense_graph g = ggml_backend_sched_dense_graph(sched, dev, rate > 0.0 ? rate : 1.0);
+    const bool known = link > 0.0 && (g.timed || rate > 0.0);
     *send_b = 0;
-    for (const dense_ring::item & x : r.it) { *send_b += x.b; }
-    for (double v : r.s) { work += v * (known ? rate : 1.0); }
-    *rows = *send_b > 0 ? work / (double) *send_b : 0.0;
-    const size_t b = r.size(room, known ? link : 0.0, GGML_SCHED_MAX_PREFETCH_SLOTS, hand);
-    *wait_s = known && *send_b > 0 ? r.wait(r.plan(b, GGML_SCHED_MAX_PREFETCH_SLOTS), link) : 0.0;
+    for (const dense_ring::item & x : g.r.it) { *send_b += x.b; }
+    *rows = g.rows;
+    const size_t b = g.r.size(room, known ? link : 0.0, GGML_SCHED_MAX_PREFETCH_SLOTS, hand);
+    *wait_s = *send_b == 0 ? 0.0 : known ? g.r.wait(g.r.plan(b, GGML_SCHED_MAX_PREFETCH_SLOTS), link) : -1.0;
     return b;
 }
 
@@ -5676,13 +5712,35 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     // dense weights: which go ahead of their product on each card, where and when is known before the graph starts (ggml-dense-ring-fork.h)
     struct dense_run { dense_ring r; std::vector<dense_ring::place> at; size_t next; };
     std::vector<dense_run> dense_runs;
+    bool dense_cross = false;   // what other cards computed comes over the same link
+    std::vector<dense_clock *> dense_clk(sched->n_backends, NULL);   // this pass is timed on these cards
     for (int r = 0; pf_on && sched->dense_pf && r < sched->prefetch_n_rings; r++) {
         struct sched_pf_ring * R = &sched->prefetch_ring[r];
         if (R->region_buf == NULL) { continue; }   // their buffer comes from the pool only
-        dense_ring d = ggml_backend_sched_dense_ring(sched, R->dev, 1.0);
-        if (d.it.empty() || !ggml_backend_sched_ring_open(R, R->dev)) { continue; }
-        std::vector<dense_ring::place> at = d.plan(R->region_cap, GGML_SCHED_MAX_PREFETCH_SLOTS);
-        dense_runs.push_back({ std::move(d), std::move(at), 0 });
+        dense_graph d = ggml_backend_sched_dense_graph(sched, R->dev, 1.0);
+        if (d.r.it.empty() || !ggml_backend_sched_ring_open(R, R->dev)) { continue; }
+        for (double b : d.r.x) { dense_cross = dense_cross || b > 0.0; }
+        if (g_stamp_fn != NULL && !sched->callback_eval && d.rows > 0.0) {
+            std::lock_guard<std::mutex> lk(g_dense_mu);
+            const dense_clock * c = ggml_backend_sched_dense_clock(R->dev, d.key, d.rows, false);
+            if (c == NULL || c->off(d.rows) > std::log(1.5)) {
+                g_dense_timed.emplace_back(new dense_timed{ R->dev, d.key, {} });
+                dense_clock & n = g_dense_timed.back()->c;
+                n.rows = d.rows;
+                n.at.resize(sched->n_splits);
+                n.own.assign(sched->n_splits, 0);
+                int b = -1;
+                for (int j = sched->n_splits - 1; j >= 0; j--) {
+                    if (splits[j].graph.n_nodes == 0 || ggml_backend_get_device(sched->backends[splits[j].backend_id]) != R->dev) { continue; }
+                    b = splits[j].backend_id;
+                    n.own[j] = 1;
+                }
+                dense_clk[b] = &n;
+                g_stamp_fn(sched->backends[b], &n.start);
+            }
+        }
+        std::vector<dense_ring::place> at = d.r.plan(R->region_cap, GGML_SCHED_MAX_PREFETCH_SLOTS);
+        dense_runs.push_back({ std::move(d.r), std::move(at), 0 });
     }
     // dense_slot, dense_off: a dense weight's fences and its place in the lent region
     const auto fire_prefetch = [&](int target_id, int dense_slot = -1, size_t dense_off = 0) {
@@ -5863,7 +5921,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 for (int64_t id = p.lo; id < p.hi; ++id) { if (p.remote[id]) { wanted[id] = 0; } }
             }
             if ((n_res <= 0 || where_buf == NULL) && wanted.empty()) {
-                ggml_backend_sched_upload_weight(sched, R->backend, input, input_cpy, off, (size_t) (p.hi - p.lo)*esz + pad);
+                // a card's uploads run one after the other: a big weight in one piece held up the rows from the other card behind it for 4 ms, in every layer (FLUX.2 on two RTX 3090, 2026-12-28)
+                const size_t len = (size_t) (p.hi - p.lo)*esz + pad;
+                const size_t piece = dense_cross && dense && ggml_rampool_table_fork(input) == NULL && !ggml_moe_read_serves(input) ? (size_t) 4 << 20 : len;
+                for (size_t o = 0; o < len; o += piece) { ggml_backend_sched_upload_weight(sched, R->backend, input, input_cpy, off + o, std::min(piece, len - o)); }
                 pfs_up_b += (double) (p.hi - p.lo)*esz;
                 if (dense) { g_dense_pf_b.fetch_add((uint64_t) (p.hi - p.lo)*esz, std::memory_order_relaxed); g_dense_pf_n.fetch_add(1, std::memory_order_relaxed); }
                 ggml_backend_sched_upload_add(s_backend->device, (uint64_t) (p.hi - p.lo)*esz);
@@ -6319,13 +6380,18 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             }
         }
         NVTX_POP();
+        dense_clock::mark * clk = dense_clk[split_backend_id] ? &dense_clk[split_backend_id]->at[split_id] : NULL;   // this split is timed
+        bool clk_from = false;   // its wait for a weight has begun
         NVTX_PUSH("COPY weights (expert copy callback)");
         for (int input_id = 0; input_id < split->n_inputs && !ahead_w_done[split_id]; input_id++) {
             if (pf && split->inputs[input_id] == pf->input) {
                 continue;
             }
             if (ggml_backend_sched_is_host_weight(split->inputs[input_id]) && sched->hv_tensor_used[hash_id(split->inputs[input_id])]) {
+                const bool timed = clk && ggml_nbytes(split->inputs[input_id]) > ((size_t) 1 << 20);
+                if (timed && !clk_from) { g_stamp_fn(split_backend, &clk->from); clk_from = true; }
                 ggml_backend_sched_copy_input(sched, split, split->inputs[input_id], d2h_pending);
+                if (timed) { g_stamp_fn(split_backend, &clk->to); }
             }
         }
         NVTX_POP();
@@ -6497,7 +6563,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         }
         if (pf) {
             // the staged tensor is uploaded when the second stream's event has fired; the compute stream waits for it on the device, not the host
+            if (clk && !clk_from) { g_stamp_fn(split_backend, &clk->from); }
             ggml_backend_event_wait(split_backend, sched->prefetch_ring[pf->ring].ready[pf->slot]);
+            if (clk) { g_stamp_fn(split_backend, &clk->to); }
             if (cs_set >= 0 && cs_idx[split_id] >= 0 && ggml_backend_sched_pass_detail()) { g_stamp_fn(split_backend, &g_card_buf[cs_set][cs_idx[split_id]].tw); }   // the wait for the upload ends here
             // GGML_PF_VERIFY=1 (debug, slow): both streams are drained and the staged range is read back and compared with the host tensor, before the split
             // runs (did the upload arrive whole, did anything write into the slot since) and again after it. The first difference is reported: split, card,
@@ -6568,6 +6636,7 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
                 bell_pending.on = true;
                 if (!bell_defer || ec != GGML_STATUS_SUCCESS) { bell_pending.wait(); }
             }
+            if (clk && ec == GGML_STATUS_SUCCESS) { g_stamp_fn(split_backend, &clk->end); }   // a failed pass stays without its end: nobody reads it
             if (cs_set >= 0 && cs_idx[split_id] >= 0) {
                 if (ec == GGML_STATUS_SUCCESS) {
                     g_stamp_fn(split_backend, &g_card_buf[cs_set][cs_idx[split_id]].t1);
