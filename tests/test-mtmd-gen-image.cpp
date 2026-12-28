@@ -1375,8 +1375,8 @@ static void test_sd_network(testing & t) {
     }
 }
 
-static void test_sd_attention(testing & t) { // heads of 160 take another way than all others: both against the formula
-    for (const int d : { 64, 160 }) {
+static void test_sd_attention(testing & t) { // the widths of a head in the first model, against the formula
+    for (const int d : { 40, 80, 160 }) {
         const int n_head = 8, n = d * n_head, n_q = 5, n_passes = 2;
         ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         ggml_context_ptr ctx(ggml_init({ (size_t) 1 << 27, nullptr, false }));

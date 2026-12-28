@@ -3,7 +3,7 @@
 from glob import glob
 import os
 
-HEAD_SIZES_KQ = [40, 64, 72, 80, 96, 112, 128, 192, 256, 320, 512, 576]
+HEAD_SIZES_KQ = [40, 64, 72, 80, 96, 112, 128, 160, 192, 256, 320, 512, 576]
 
 # DKQ -> DV override for asymmetric head dims.
 HEAD_SIZES_V_OVERRIDE = {576: 512, 320: 256, 192: 128}
@@ -126,7 +126,7 @@ for type_k in TYPES_KV_TILE_MMA:
 
                     for head_size_kq in HEAD_SIZES_KQ:
                         # Skip compilation of unused ncols2 values for niche head sizes:
-                        if head_size_kq in (40, 72, 112) and ncols2 != 1: # Vision/audio towers (MHA only)
+                        if head_size_kq in (40, 72, 112, 160) and ncols2 != 1: # Vision/audio towers (MHA only)
                             continue
                         if head_size_kq == 80 and ncols2 not in (1, 4, 8): # Pythia/vision/wav2vec2 (1), EXAONE/Danube2 (4), Borealis (8)
                             continue

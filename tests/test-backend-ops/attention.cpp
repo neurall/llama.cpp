@@ -1858,6 +1858,17 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext_q8_signed_values());
 
     // asymmetric head_dim (hsk != hsv) with one or both sides not 64-aligned
+    for (int h : { 40, 64, 80, 160 }) { // Stable Diffusion: no mask, own heads, two passes at once; the picture reads itself and the 77 places of the prompt
+        for (int nb : { 16, 19, 64, 256 }) {
+            for (int kv : { 77, nb }) {
+                test_cases.emplace_back(new test_flash_attn_ext(h, h, 8, {1, 2}, kv, nb, false, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 2, 1, 3}, false));
+            }
+        }
+    }
+    for (int nb : { 1, 75 }) { // with a mask, in both kernels
+        test_cases.emplace_back(new test_flash_attn_ext(160, 160, 4, {1, 1}, 512, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
+        test_cases.emplace_back(new test_flash_attn_ext(160, 160, 4, {2, 1}, 113, nb, true, true, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0));
+    }
     test_cases.emplace_back(new test_flash_attn_ext(72, 64, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(64, 72, 4, {1, 1}, 256, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(65, 67, 4, {1, 1}, 113, 75, true, true, 8.0f, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 0, 3));

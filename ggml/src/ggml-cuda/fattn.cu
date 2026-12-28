@@ -192,6 +192,7 @@ DECL_FATTN_COMBINE(80);
 DECL_FATTN_COMBINE(96);
 DECL_FATTN_COMBINE(112);
 DECL_FATTN_COMBINE(128);
+DECL_FATTN_COMBINE(160);
 DECL_FATTN_COMBINE(256);
 DECL_FATTN_COMBINE(512);
 
@@ -509,6 +510,9 @@ bool ggml_cuda_flash_attn_ext_tile_shall_use_sparse(const int cc, const ggml_ten
         if (DKQ == 112 && DV == 112) {
             return n_kv >= 16384;
         }
+        if (DKQ == 160 && DV == 160) {
+            return n_kv >= 16384;
+        }
         if (DKQ == 128 && DV == 128) {
             return n_kv >= 8192;
         }
@@ -620,6 +624,7 @@ static constexpr int ggml_cuda_flash_attn_ext_mma_f16_ncols2_max(const int dkq) 
         case  72: return  1;
         case  96: return  2;
         case 112: return  1;
+        case 160: return  1;
         case 192: return 16;
         case 320: return 32;
         case 576: return 16;
@@ -767,6 +772,10 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_
         case 128:
             GGML_ASSERT(V->ne[0] == 128);
             ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<128, 128, type_K, type_V>(ctx, dst);
+            break;
+        case 160: // Stable Diffusion 1.5: 8 heads at a width of 1280
+            GGML_ASSERT(V->ne[0] == 160);
+            if constexpr (!quant_fork) { ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<160, 160, type_K, type_V>(ctx, dst); } else { GGML_ABORT("fatal error"); }
             break;
         case 192: {
             // MiMo-V2.5 / V2.5-Pro / V2-Flash: gqa_ratio is 8 (SWA) or 16 (full attn)
@@ -1159,6 +1168,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_impl(const int device, 
         case  96:
         case 128:
         case 112:
+        case 160:
         case 256:
             if (V->ne[0] != K->ne[0]) {
                 return BEST_FATTN_KERNEL_NONE;

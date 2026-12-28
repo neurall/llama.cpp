@@ -39,19 +39,10 @@ ggml_tensor * mtmd_graph_sd::attention(ggml_tensor * x, ggml_tensor * from, cons
         return ggml_permute(ctx0, ggml_reshape_4d(ctx0, t, t->ne[0] / n_head, n_head, t->ne[1], t->ne[2]), 0, 2, 1, 3);
     };
     ggml_tensor * q = heads(x, ".to_q");
-    ggml_tensor * k = heads(from, ".to_k");
-    ggml_tensor * v = heads(from, ".to_v");
-    const float scale = 1.0f / std::sqrt((float) q->ne[0]);
-    ggml_tensor * out;
-    if (q->ne[0] == 160) { // the narrow end of the first model: no CUDA kernel takes such heads, the CPU would compute them
-        ggml_tensor * kq = ggml_mul_mat(ctx0, ggml_cont(ctx0, k), q);
-        ggml_prec_set_acc(kq, GGML_PREC_F32);
-        out = ggml_mul_mat(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, v)), ggml_soft_max_ext(ctx0, kq, nullptr, scale, 0.0f));
-        out = ggml_cont(ctx0, ggml_permute(ctx0, out, 0, 2, 1, 3));
-    } else {
-        out = ggml_flash_attn_ext(ctx0, q, ggml_cast(ctx0, k, GGML_TYPE_F16), ggml_cast(ctx0, v, GGML_TYPE_F16), nullptr, scale, 0.0f, 0.0f);
-        ggml_prec_set_acc(out, GGML_PREC_F32);
-    }
+    ggml_tensor * k = ggml_cast(ctx0, heads(from, ".to_k"), GGML_TYPE_F16);
+    ggml_tensor * v = ggml_cast(ctx0, heads(from, ".to_v"), GGML_TYPE_F16);
+    ggml_tensor * out = ggml_flash_attn_ext(ctx0, q, k, v, nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
+    ggml_prec_set_acc(out, GGML_PREC_F32);
     return linear(ggml_reshape_3d(ctx0, out, x->ne[0], x->ne[1], x->ne[2]), name + ".to_out.0");
 }
 
