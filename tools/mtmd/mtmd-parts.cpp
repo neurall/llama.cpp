@@ -407,7 +407,11 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     }
     const auto nets = open_networks(networks);
     const network & net = nets[0];
-    const bool is_wan = net.tensors.count("patch_embedding.weight") > 0;
+    const bool is_wan  = net.tensors.count("patch_embedding.weight") > 0;
+    const bool is_flux = net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
+    if (is_flux && (net.tensors.count("double_stream_modulation_img.lin.weight") == 0 || net.tensors.count("guidance_in.in_layer.weight") > 0)) {
+        throw std::runtime_error(net.path + ": of the Flux models only FLUX.2 klein is supported");
+    }
 
     // the settings that a packed file has
     res.gguf.reset(gguf_init_empty());
@@ -415,10 +419,10 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", 1e-6f);
-    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : "qwen_image_2.1");
+    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : "qwen_image_2.1");
     const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : net.size_of("img_in.weight", 1);
     set("clip.gen.image.embedding_length", n_embd);
     if (is_wan) {
@@ -428,6 +432,13 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         set("clip.gen.image.block_count",          net.blocks("blocks."));
         set("clip.gen.image.attention.head_count", n_embd / 128); // the head size of all Wan models, no tensor shows it
         set("clip.gen.image.projection_dim",       net.size_of("text_embedding.0.weight", 0));
+    } else if (is_flux) {
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+        set("clip.gen.image.sampling.steps",       4); // the distilled model; the base model has the same tensors and needs about 50 steps with guidance 4
+        set("clip.gen.image.feed_forward_length",  net.size_of("double_blocks.0.img_mlp.2.weight", 0));
+        set("clip.gen.image.block_count",          net.blocks("double_blocks.") + net.blocks("single_blocks."));
+        set("clip.gen.image.attention.head_count", n_embd / net.size_of("double_blocks.0.img_attn.norm.key_norm.scale", 0));
+        set("clip.gen.image.projection_dim",       net.size_of("txt_in.weight", 0));
     } else {
         set("clip.gen.image.feed_forward_length",  net.size_of("transformer_blocks.0.img_mlp.out.weight", 0));
         set("clip.gen.image.block_count",          net.blocks("transformer_blocks."));
@@ -497,6 +508,10 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
             } else if (is_wan && t->type != GGML_TYPE_F32 && (ends(".bias") || ends("modulation") || name.find("norm") != std::string::npos)) {
                 m.shape = { ggml_nelements(t) };
                 convert(prefix + name, ne, std::move(m));
+            } else if (t->type == GGML_TYPE_BF16) {
+                m.shape = { ggml_nelements(t) };
+                m.to    = GGML_TYPE_F16; // every card multiplies with it
+                convert(prefix + name, ne, std::move(m));
             } else {
                 add(prefix + name, t->type, ne, res.files[i].at + from);
             }
@@ -505,7 +520,11 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
 
     // the VAE as 2D convolutions: one over time is split into a kernel for each frame that it reads
     int64_t n_channels = 0;
+    std::vector<float> std_flux;
     for (const auto & [key, info] : vae.items()) {
+        if (is_flux && key == "bn.num_batches_tracked") {
+            continue;
+        }
         if (key == "__metadata__" || (!is_wan && key.find(".time_conv.") != std::string::npos)) {
             continue; // time_conv joins the frames of a video, a single picture never runs it
         }
@@ -526,6 +545,20 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
             throw std::runtime_error(vaes[0] + " ends before " + key);
         }
         const std::vector<int64_t> s = m.shape;
+        if (is_flux && name == "bn.running_mean") { // its file holds the statistics of the latent
+            convert("v.gen.vae.latent_mean", { n }, std::move(m));
+            continue;
+        }
+        if (is_flux && name == "bn.running_var") {
+            const auto bytes = m.bytes();
+            std_flux.resize(n);
+            std::memcpy(std_flux.data(), bytes.data(), bytes.size());
+            for (float & v : std_flux) {
+                v = std::sqrt(v + 1e-4f);
+            }
+            n_channels = n;
+            continue;
+        }
         if (name == "post_quant_conv.weight") {
             n_channels = s[0];
         }
@@ -552,6 +585,13 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         m.values = values;
         convert("v.gen.vae." + name, { n_channels }, std::move(m));
     };
+    if (is_flux) {
+        if (std_flux.empty() || res.offsets.count("v.gen.vae.latent_mean") == 0) {
+            throw std::runtime_error(vaes[0] + " is not the VAE of FLUX.2: it has no statistics of the latent");
+        }
+        known("latent_std", std_flux);
+        return res;
+    }
     known("latent_mean", !is_wan ? QWEN_IMAGE_MEAN : n_channels == 16 ? WAN_21_MEAN : WAN_MEAN);
     known("latent_std",  !is_wan ? QWEN_IMAGE_STD  : n_channels == 16 ? WAN_21_STD  : WAN_STD);
     return res;

@@ -3298,11 +3298,11 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
             if (shift <= 0.0f && is_video) {
                 shift = 1.0f;
             } else if (shift <= 0.0f) {
-                shift = mtmd_gen_image_shift(n_tokens);
+                shift = runner.is_flux() ? mtmd_gen_image_shift_flux(n_tokens, plan.n_steps) : mtmd_gen_image_shift(n_tokens);
                 shift_origin = "computed from the size";
             }
             if (name.empty() && !is_video) {
-                plan.sigmas = mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift);
+                plan.sigmas = runner.is_flux() ? mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift, 0.0f) : mtmd_gen_image_sigmas(plan.n_steps, n_tokens, shift);
                 say("scheduler", "of the model family", "default");
             } else {
                 const char * name_origin = origin(params->schedule != nullptr, !name.empty());
@@ -3361,8 +3361,9 @@ int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx) {
     return ctx->gen_image ? ctx->gen_image->model.n_mmproj_embd() : 0;
 }
 
-// the start of a program knows no prompt: a short one, of which the times and places depend little
-static constexpr int gen_image_start_text = 64;
+bool mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
+    return ctx->gen_image && ctx->gen_image->is_flux();
+}
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
     const int multiple = runner.size_multiple();
@@ -3382,8 +3383,8 @@ void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * pa
         runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch), 0, (int) n_passes);
         return;
     }
-    const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(gen_image_start_text, 0), { { lh, lw } });
-    runner.time_cards(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, gen_image_start_text));
+    const auto layout = runner.layout_of(std::vector<int32_t>(runner.start_text(), 0), { { lh, lw } });
+    runner.time_cards(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, runner.start_text()));
 } catch (const std::exception & e) {
     LOG_WRN("%s: the cards are timed by the first request: %s\n", __func__, e.what());
 }
@@ -3400,7 +3401,7 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
     const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     runner.n_steps = gen_image_make_plan(ctx, params, lw * lh * lt, false).n_steps;
-    const std::vector<float> text((size_t) gen_image_start_text * runner.model.hparams.projection_dim, 0.0f);
+    const std::vector<float> text((size_t) runner.start_text() * runner.model.hparams.projection_dim, 0.0f);
     const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     return runner.settle([&]() {
         std::vector<std::vector<float>> v;
@@ -3410,13 +3411,13 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
             const std::vector<float> x(pos[0].size() * (runner.n_channels + runner.n_seen) * runner.n_patch * runner.n_patch, 0.0f);
             for (int high = runner.two_networks; high >= 0; high--) {
                 runner.begin_steps_video((int) pos[0].size(), 0, high != 0, (int) n_passes);
-                if (!runner.velocity_video(x, 0, pos, { n_passes, { text.data(), gen_image_start_text } }, 0.5f, v)) {
+                if (!runner.velocity_video(x, 0, pos, { n_passes, { text.data(), runner.start_text() } }, 0.5f, v)) {
                     return false;
                 }
             }
         } else {
-            const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(gen_image_start_text, 0), { { lh, lw } });
-            runner.begin_steps(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, gen_image_start_text));
+            const auto layout = runner.layout_of(std::vector<int32_t>(runner.start_text(), 0), { { lh, lw } });
+            runner.begin_steps(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, runner.start_text()));
             if (!runner.velocity(std::vector<float>((size_t) lw * lh * runner.n_channels, 0.0f), std::vector<const float *>(n_passes, text.data()), 0.5f, v)) {
                 return false;
             }
@@ -3505,7 +3506,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
             auto build = [&](size_t n_rows) {
                 std::vector<int32_t> slots(n_rows, 0);
                 std::copy(input->slots, input->slots + std::min(input->n_slots, n_rows), slots.begin());
-                return mtmd_gen_image_layout_build(slots, sizes);
+                return runner.layout_of(slots, sizes);
             };
             layout = build(input->n_text);
             if (guided) {

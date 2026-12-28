@@ -4,11 +4,14 @@
 
 #include "llama.h"
 
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <vector>
 
 LLAMA_API bool llama_embeddings_nextn_fork(const llama_context * ctx); // src/llama-context.cpp (no header edit)
+LLAMA_API bool llama_embeddings_layer_inp_fork(const llama_context * ctx, uint32_t lid);
+LLAMA_API void llama_kv_hide_from_fork(llama_memory_t mem, llama_pos from); // src/llama-kv-cache.cpp
 
 namespace {
 
@@ -148,6 +151,74 @@ bool encode_video_prompt(llama_context * lctx, const char * prompt, std::vector<
     return true;
 }
 
+// the prompt of FLUX.2: the inputs of three layers of the text model behind each other in each row, at least 512 rows. The rows behind the prompt are padding that sees the prompt
+constexpr int flux_layers[3] = { 9, 18, 27 };
+
+void flux_layers_on(llama_context * lctx) { // they stay on: each change reserves the work memory anew
+    for (int il : flux_layers) {
+        if (!llama_embeddings_layer_inp_fork(lctx, il)) {
+            llama_set_embeddings_layer_inp(lctx, il, true);
+        }
+    }
+}
+
+bool encode_flux_prompt(llama_context * lctx, llama_seq_id seq_id, const char * prompt, std::vector<float> & rows) {
+    static constexpr size_t n_least = 512;
+    const llama_model * model  = llama_get_model(lctx);
+    const llama_vocab * vocab  = llama_model_get_vocab(model);
+    const int           n_embd = llama_model_n_embd(model);
+    if (llama_model_n_layer(model) <= flux_layers[2]) {
+        LOG_ERR("%s: the text model has %d layers, FLUX.2 reads layer %d\n", __func__, llama_model_n_layer(model), flux_layers[2]);
+        return false;
+    }
+    auto tokenize = [&](const std::string & text, bool special) {
+        std::vector<llama_token> res(text.size() + 2);
+        res.resize(std::max(0, llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), res.data(), (int32_t) res.size(), /* add_special */ false, special)));
+        return res;
+    };
+    std::vector<llama_token> tokens = tokenize("<|im_start|>user\n" + std::string(prompt ? prompt : "") + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true);
+    const auto pad = tokenize("<|endoftext|>", true);
+    if (tokens.empty() || pad.size() != 1) {
+        LOG_ERR("%s: failed to tokenize the prompt, the text encoder of FLUX.2 klein 4B is Qwen3 4B\n", __func__);
+        return false;
+    }
+    const size_t n_prompt = tokens.size();
+    tokens.resize(std::max(n_prompt, n_least), pad[0]);
+    if (tokens.size() > llama_n_ctx_seq(lctx)) {
+        LOG_ERR("%s: the prompt has %zu tokens with its padding, the context holds %u\n", __func__, tokens.size(), llama_n_ctx_seq(lctx));
+        return false;
+    }
+    flux_layers_on(lctx);
+    llama_memory_t mem = llama_get_memory(lctx);
+    llama_memory_seq_rm(mem, seq_id, -1, -1);
+    llama_kv_hide_from_fork(mem, (llama_pos) n_prompt);
+    bool ok = true;
+    llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
+    rows.resize(tokens.size() * n_embd * 3);
+    for (size_t i = 0; ok && i < tokens.size();) {
+        const size_t n = std::min<size_t>(tokens.size() - i, llama_n_batch(lctx));
+        llama_batch_ext_clear(batch.get());
+        for (size_t k = i; k < i + n; k++) {
+            const llama_pos pos = (llama_pos) k;
+            llama_batch_ext_set_pos(batch.get(), llama_batch_ext_add_token(batch.get(), seq_id, tokens[k]), &pos);
+        }
+        ok = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get()) == 0;
+        for (size_t l = 0; ok && l < 3; l++) {
+            const float * from = llama_get_embeddings_layer_inp(lctx, flux_layers[l]);
+            for (size_t k = 0; k < n; k++) {
+                std::copy_n(from + k * n_embd, n_embd, rows.begin() + ((i + k) * 3 + l) * n_embd);
+            }
+        }
+        i += n;
+    }
+    llama_kv_hide_from_fork(mem, -1);
+    llama_memory_seq_rm(mem, seq_id, -1, -1);
+    if (!ok) {
+        LOG_ERR("%s: the text model failed on the prompt\n", __func__);
+    }
+    return ok;
+}
+
 } // namespace
 
 bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id, const mtmd_gen_image_params * params) {
@@ -157,6 +228,9 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
     if (mtmd_support_gen_video(ctx)) {
         std::vector<float> rows;
         ok = encode_video_prompt(lctx, "a", rows);
+    } else if (mtmd_gen_image_reads_layers(ctx)) {
+        std::vector<float> rows;
+        ok = encode_flux_prompt(lctx, seq_id, "a", rows);
     } else {
         llama_set_embeddings_nextn(lctx, true, false);
         const mtmd_input_text word = { "a", 1, /* add_special */ false, /* parse_special */ true };
@@ -169,13 +243,14 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
 
 int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id,
                               const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, unsigned char * rgba) {
-    const bool is_video = mtmd_support_gen_video(ctx);
-    if (const int n = llama_model_n_embd(llama_get_model(lctx)); n != mtmd_gen_image_n_embd(ctx)) {
+    const bool is_video = mtmd_support_gen_video(ctx), is_flux = mtmd_gen_image_reads_layers(ctx);
+    if (const int n = llama_model_n_embd(llama_get_model(lctx)) * (is_flux ? 3 : 1); n != mtmd_gen_image_n_embd(ctx)) {
         LOG_ERR("%s: the text encoder gives rows of %d values, the picture model reads %d: a wrong mmproj\n", __func__, n, mtmd_gen_image_n_embd(ctx));
         return 1;
     }
-    if (input->n_images > 0 && (is_video || !mtmd_support_vision(ctx))) {
-        LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" : "editing a picture needs a vision encoder in the mmproj");
+    if (input->n_images > 0 && (is_video || is_flux || !mtmd_support_vision(ctx))) {
+        LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" :
+                                       is_flux  ? "editing pictures with FLUX.2 is not supported yet, it takes a picture to start from" : "editing a picture needs a vision encoder in the mmproj");
         return 1;
     }
     std::vector<mtmd::bitmap> images;
@@ -201,6 +276,20 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     const bool guided = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f;
     if (!guided && input->negative_prompt && input->negative_prompt[0]) {
         LOG_WRN("%s: the negative prompt has no effect with a guidance scale of 1\n", __func__);
+    }
+    if (is_flux) {
+        std::vector<float> text, text_neg;
+        if (!encode_flux_prompt(lctx, seq_id, input->prompt, text) || (guided && !encode_flux_prompt(lctx, seq_id, input->negative_prompt, text_neg))) {
+            return 2;
+        }
+        const size_t n = mtmd_gen_image_n_embd(ctx);
+        const mtmd_gen_image_input inp = {
+            text.data(), text.size() / n, text_neg.data(), text_neg.size() / n, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0,
+        };
+        if (input->encoded) {
+            input->encoded(input->encoded_user_data);
+        }
+        return mtmd_gen_image(ctx, params, &inp, rgba);
     }
     if (is_video) {
         // what the authors of Wan steer away from: gaudy colors, overexposure, still pictures, subtitles, low quality, deformed bodies, walking backwards

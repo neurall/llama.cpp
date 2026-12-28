@@ -31,8 +31,13 @@ float mtmd_gen_image_shift(int n_tokens) {
     return std::exp((float) n_tokens * slope + base_shift - slope * base_tokens);
 }
 
-std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift) {
-    const float terminal = 0.02f; // noise level of the last step
+float mtmd_gen_image_shift_flux(int n_tokens, int n_steps) {
+    // a line over the tokens for 10 and one for 200 steps, between them by the number of steps; large pictures take the second one alone
+    const float at_200 = 0.00016927f * n_tokens + 0.45666666f, at_10 = 8.73809524e-05f * n_tokens + 1.89833333f;
+    return std::exp(n_tokens > 4300 ? at_200 : at_200 + (at_200 - at_10) / 190.0f * (n_steps - 200));
+}
+
+std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift, float terminal) {
     if (shift <= 0.0f) {
         shift = mtmd_gen_image_shift(n_tokens);
     }
@@ -42,13 +47,25 @@ std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift)
         const float t = 1.0f - (float) i / (float) n_steps;
         sigmas[i] = shift / (shift + (1.0f / t - 1.0f));
     }
-    if (n_steps > 1) {
+    if (n_steps > 1 && terminal > 0.0f) {
         const float stretch = (1.0f - sigmas[n_steps - 1]) / (1.0f - terminal);
         for (int i = 0; i < n_steps; i++) {
             sigmas[i] = 1.0f - (1.0f - sigmas[i]) / stretch;
         }
     }
     return sigmas;
+}
+
+mtmd_gen_image_layout mtmd_gen_image_layout_flux(int n_text, int rows, int cols) {
+    mtmd_gen_image_layout res;
+    res.n_prefix = n_text;
+    for (int i = 0; i < n_text + rows * cols; i++) {
+        const int cell = i - n_text;
+        res.pos[0].push_back(cell < 0 ? 0 : cell / cols);
+        res.pos[1].push_back(cell < 0 ? 0 : cell % cols);
+        res.pos[2].push_back(cell < 0 ? i : 0);
+    }
+    return res;
 }
 
 mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) {
@@ -299,11 +316,12 @@ mtmd_gen_image_runner::mtmd_gen_image_runner(const mtmd_model & model, mtmd_back
     for (ggml_backend_t b : backends.ptrs) {
         mtmd_no_recording(b);
     }
-    const mtmd_graph_wan_vae vae(model.cbx_tensors, nullptr);
-    n_channels  = vae.n_channels();
-    n_colors    = vae.n_colors();
-    n_vae_patch = vae.n_patch();
-    n_downscale = vae.n_downscale();
+    const auto vae = make_vae(model.cbx_tensors, nullptr);
+    n_channels   = vae->n_channels();
+    n_colors     = vae->n_colors();
+    n_vae_patch  = vae->n_patch();
+    n_downscale  = vae->n_downscale();
+    vae_by_cells = vae->by_cells();
     n_patch     = 1;
     n_seen      = 0;
     if (is_video()) {
@@ -1331,6 +1349,9 @@ gpu_job mtmd_gen_image_runner::cells_job(const std::vector<gpu_now> & now) {
     job.share  = true;
     auto beyond = std::make_shared<double>(-1.0);
     for (bool one : { true, false }) {
+        if (!one && !vae_by_cells) {
+            continue;
+        }
         job_way w;
         w.name   = one ? "one GPU" : "a part of every frame on each GPU";
         w.costs  = [this, now, one, beyond](std::vector<double> seconds) {
@@ -1626,8 +1647,25 @@ void mtmd_gen_image_runner::read_to_ram(const std::string & prefix) {
 // the graphs of the stages
 //
 
+std::unique_ptr<mtmd_graph_vae> mtmd_gen_image_runner::make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const {
+    if (is_flux()) {
+        return std::make_unique<mtmd_graph_flux_vae>(weights);
+    }
+    return std::make_unique<mtmd_graph_wan_vae>(weights, history);
+}
+
+mtmd_gen_image_layout mtmd_gen_image_runner::layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const {
+    if (!is_flux()) {
+        return mtmd_gen_image_layout_build(slots, sizes);
+    }
+    if (sizes.size() > 1) {
+        throw std::runtime_error("pictures to edit are not supported with FLUX.2 yet"); // shortcut: the model can; give each its index as first position when it is asked for
+    }
+    return mtmd_gen_image_layout_flux((int) slots.size(), sizes[0].first, sizes[0].second);
+}
+
 ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int height, int n_frames, bool first) {
-    auto g = std::make_unique<mtmd_graph_wan_vae>(weights, kept_parts || card.parts.count("kept") ? &history : nullptr);
+    auto g = make_vae(weights, kept_parts || card.parts.count("kept") ? &history : nullptr);
     set_lanes(*g);
     ggml_cgraph * gf = encode ? g->build_encode(width, height, n_frames, first) : g->build_decode(width, height, n_frames, first);
     graph = std::move(g);
@@ -1635,6 +1673,18 @@ ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int heigh
 }
 
 ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & which) {
+    if (is_flux()) {
+        const auto & layout = *layouts[which[0]];
+        auto g = std::make_unique<mtmd_graph_flux>(model, weights);
+        g->n_chunks = n_chunks;
+        g->n_layers = n_layers;
+        g->mid = mid;
+        set_lanes(*g);
+        ggml_cgraph * gf = g->build_velocity(layout.n_prefix, layout.n_tokens() - layout.n_prefix, (int) which.size());
+        count_ops(gf);
+        graph = std::move(g);
+        return gf;
+    }
     auto g = std::make_unique<mtmd_graph_qwen_image>(model, weights);
     g->n_chunks = n_chunks;
     g->n_layers = n_layers;
@@ -1669,14 +1719,16 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of(const std::vector
     this->n_text  = n_text;
     running next;
     next.part    = NETWORK;
-    next.choices = network_choices(/* with_kept */ true, /* with_together */ layouts.size() > 1);
+    // the text of FLUX.2 sees the noise level, nothing of it is alike in two steps. Its passes run together only with prompts of one length
+    const bool alike = !is_flux() || std::all_of(layouts.begin(), layouts.end(), [&](const auto * l) { return l->n_tokens() == layouts[0]->n_tokens(); });
+    next.choices = network_choices(/* with_kept */ !is_flux(), /* with_together */ layouts.size() > 1 && alike);
     std::vector<size_t> both;
     for (size_t i = 0; i < layouts.size(); i++) {
         next.graphs.push_back([=]() { return build_network({ i }); });
-        next.tokens.emplace_back(layouts[i]->n_tokens(), layouts[i]->n_prefix);
+        next.tokens.emplace_back(layouts[i]->n_tokens(), is_flux() ? 0 : layouts[i]->n_prefix);
         both.push_back(i);
     }
-    if (layouts.size() > 1) {
+    if (layouts.size() > 1 && alike) {
         next.together.push_back([=]() { return build_network(both); });
     }
     next.copies = [this](int n) { return build_network(std::vector<size_t>(n, 0)); };

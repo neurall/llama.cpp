@@ -117,6 +117,7 @@ add_library(mtmd
             models/kokoro.cpp
             models/qwen-image.cpp
             models/wan.cpp
+            models/flux.cpp
             models/wan-vae.cpp
             models/tiny-voca.cpp
             models/step3vl.cpp

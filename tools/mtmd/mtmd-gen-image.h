@@ -20,14 +20,18 @@
 
 // !!! Internal header, to be used by mtmd only !!!
 
-// Picture generation with Qwen-Image-2.1 and video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
+// Picture generation with Qwen-Image-2.1 and FLUX.2 klein, video generation with Wan, ported from stable-diffusion.cpp (see licenses/)
 
 // the shift of the noise levels for a picture of n_tokens latent tokens, it grows with the picture
 float mtmd_gen_image_shift(int n_tokens);
 
 // noise levels of the flow-matching steps for a picture of n_tokens latent tokens: n_steps values falling from 1, then 0
 // shift: 0 = computed from n_tokens
-std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift = 0.0f);
+// terminal: noise level of the last step, the others are stretched to it; 0 = as they come
+std::vector<float> mtmd_gen_image_sigmas(int n_steps, int n_tokens, float shift = 0.0f, float terminal = 0.02f);
+
+// the shift of FLUX.2, which also grows with fewer steps
+float mtmd_gen_image_shift_flux(int n_tokens, int n_steps);
 
 // a run of tokens in the sequence of the image model that sees everything before it: a text is causal, a picture sees all of itself
 struct mtmd_gen_image_segment {
@@ -50,6 +54,9 @@ struct mtmd_gen_image_layout {
 // sizes: rows and columns of latent tokens of the input pictures, the picture to make comes last
 // throws when the slots do not match the pictures; four latent tokens take the place of one row
 mtmd_gen_image_layout mtmd_gen_image_layout_build(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes);
+
+// the sequence of FLUX.2: n_text rows of the prompt, then the picture; its positions are row, column and place in the text
+mtmd_gen_image_layout mtmd_gen_image_layout_flux(int n_text, int rows, int cols);
 
 // width and height of about `area` pixels with the proportions of a picture, both a multiple of 32
 std::pair<int, int> mtmd_gen_image_fit_size(int width, int height, int64_t area);
@@ -185,38 +192,74 @@ protected:
     void                       middle_ends(size_t i_lane, const std::vector<ggml_tensor *> & x) const;
     std::vector<ggml_tensor *> cut_as(const std::vector<ggml_tensor *> & x, ggml_tensor * kept) const;
     void tell_change(const std::string & name, const std::vector<ggml_tensor *> & before, const std::vector<ggml_tensor *> & now) const;
-    // x: [head size, heads, tokens], each head turns dims[i] values by the position "inp_pos_i"
-    ggml_tensor * rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3]) const;
+    // x: [head size, heads, tokens], each head turns dims[i] values by the position "inp_pos_i"; its first n_still values stay
+    ggml_tensor * rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3], float base = 10000.0f, int n_still = 0) const;
 };
 
-// the picture and video VAE of the Wan 2.2 family; sizes and levels come from the weights
-struct mtmd_graph_wan_vae : mtmd_gen_image_graph {
+// what turns pixels into the latent and back; sizes and levels come from the weights
+struct mtmd_graph_vae : mtmd_gen_image_graph {
+    using mtmd_gen_image_graph::mtmd_gen_image_graph;
+
+    virtual int  n_channels()  const = 0; // values of a latent cell
+    virtual int  n_colors()    const = 0; // 3, or 4 with an alpha channel
+    virtual int  n_patch()     const = 0; // side of the pixel square that is one input cell
+    virtual int  n_downscale() const = 0; // pixels per latent cell in each direction
+    virtual bool by_cells()    const = 0; // lanes can divide the cells
+    virtual ggml_cgraph * build_encode(int width, int height, int n_frames, bool first) = 0;
+    virtual ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) = 0;
+
+protected:
+    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
+};
+
+// the picture and video VAE of the Wan 2.2 family
+struct mtmd_graph_wan_vae : mtmd_graph_vae {
     mtmd_gen_image_history * history; // nullptr: the first group is the only one
 
-    mtmd_graph_wan_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) : mtmd_gen_image_graph(weights), history(history) {}
+    mtmd_graph_wan_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) : mtmd_graph_vae(weights), history(history) {}
 
-    int n_channels()  const; // values of a latent cell
-    int n_colors()    const; // 3, or 4 with an alpha channel
-    int n_patch()     const; // side of the pixel square that is one input cell
-    int n_downscale() const; // pixels per latent cell in each direction
+    int  n_channels()  const override;
+    int  n_colors()    const override;
+    int  n_patch()     const override;
+    int  n_downscale() const override;
+    bool by_cells()    const override { return true; }
     bool has_shortcuts() const; // around what halves and doubles the picture
 
     // "inp_pixels" [width / n_patch, height / n_patch, n_colors * n_patch * n_patch, frames] in [-1, 1] to "out" [n_channels, cells, latent frames]
     // first: the group holds the first frame alone, else a multiple of 4 frames, and one latent frame for each 4 of them
-    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first);
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first) override;
     // the other way, n_frames: latent frames. The lanes divide the cells of the longer side, no card reads what another one computes
-    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first);
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) override;
 
 private:
     int n_levels(const std::string & name) const;
     ggml_tensor * kept(const std::string & name, const ggml_tensor * like, int64_t n_past) const;
-    ggml_tensor * conv(ggml_tensor * x, const std::string & name, int stride = 1, int pad = 1) const;
     ggml_tensor * conv_time(ggml_tensor * x, const std::string & name, bool first, int pad = 1, int stride_t = 1) const;
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * resnet(ggml_tensor * x, const std::string & name, bool first) const;
     ggml_tensor * middle(ggml_tensor * x, const std::string & name, bool first) const;
     ggml_tensor * avg_down(ggml_tensor * x, int64_t n_out, int factor_t) const;
     ggml_tensor * dup_up(ggml_tensor * x, int64_t n_out, int factor_t, bool first) const;
+};
+
+// the picture VAE of FLUX.2: a latent cell is a token, 2 x 2 cells of 32 channels behind each other in each channel.
+// shortcut: one GPU, its norms read all cells of the picture; share their sums between the GPUs when large pictures come
+struct mtmd_graph_flux_vae : mtmd_graph_vae {
+    using mtmd_graph_vae::mtmd_graph_vae;
+
+    int  n_channels()  const override;
+    int  n_colors()    const override { return 3; }
+    int  n_patch()     const override { return 1; }
+    int  n_downscale() const override;
+    bool by_cells()    const override { return false; }
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first) override;
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) override;
+
+private:
+    int n_levels(const std::string & name) const;
+    ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * resnet(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * middle(ggml_tensor * x, const std::string & name) const;
 };
 
 // a pass of the image model: the picture with one text
@@ -235,6 +278,18 @@ struct mtmd_graph_qwen_image : mtmd_gen_image_graph {
     // (by the first token of the text in all passes) to "out", the velocity of the noisy picture [n_channels, tokens]. Inputs and output of the passes follow each other.
     // Each matrix multiplies the tokens of all passes at once: one that waits in RAM is sent once for all of them. Only the attention is separate
     ggml_cgraph * build_velocity(const std::vector<mtmd_gen_image_pass> & passes);
+};
+
+struct mtmd_graph_flux : mtmd_gen_image_graph {
+    static constexpr int n_text_least = 512; // rows of text: a shorter prompt is filled up with padding, which the model reads
+
+    const mtmd_model & model;
+
+    mtmd_graph_flux(const mtmd_model & model, const mtmd_gen_image_weights & weights) : mtmd_gen_image_graph(weights), model(model) {}
+
+    // passes at one noise level, each of n_text rows of the prompt and n_image tokens: "inp_text", "inp_latent", "inp_time" and "inp_pos_*" (mtmd_gen_image_layout_flux) to
+    // "out", the velocity of the picture. Inputs and output of the passes follow each other
+    ggml_cgraph * build_velocity(int n_text, int n_image, int n_passes = 1);
 };
 
 struct mtmd_graph_wan : mtmd_gen_image_graph {
@@ -280,8 +335,12 @@ struct mtmd_gen_image_runner {
     mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads);
 
     bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN; }
+    bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
+    // of a pass: slots and sizes as for mtmd_gen_image_layout_build
+    mtmd_gen_image_layout layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const;
+    int start_text() const { return is_flux() ? mtmd_graph_flux::n_text_least : 64; } // rows, for a start that knows no prompt: times and places depend little on them
     // both sides of a picture are a multiple of it
-    int  size_multiple() const { return is_video() ? n_downscale * n_patch : 32; }
+    int  size_multiple() const { return is_video() || is_flux() ? n_downscale * n_patch : 32; }
 
     // rgba: n_frames pictures of width * height * 4 bytes, both sides a multiple of n_downscale; latent: [n_channels, cells of all latent frames]
     // n_grey: of the frames, the last ones, which are not in rgba
@@ -467,6 +526,8 @@ private:
     // a step of n_passes passes, run(from, to) computes these in one graph: all of them, or each its own as the way wants it. The way changes when the pool has no room after all
     // The start needs no whole step: short networks load the kernels and tell how long one takes
     bool step(size_t n_passes, const std::function<bool(size_t from, size_t to, bool & no_room)> & run);
+    std::unique_ptr<mtmd_graph_vae> make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const;
+    bool vae_by_cells = true; // several GPUs can share it
     ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
 
     // runs a clip through the VAE: in one piece, else in the tiles with the least work that have room, else on the CPU

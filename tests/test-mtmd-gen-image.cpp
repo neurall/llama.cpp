@@ -35,6 +35,10 @@ static void test_sigmas(testing & t) {
     // 1024 x 1024 pixels in 20 steps: shift = exp(4096 * 0.4 / 7936 + 0.5 - 256 * 0.4 / 7936), stretched to end at 0.02
     near("1024 x 1024 pixels in 20 steps", mtmd_gen_image_sigmas(20, 4096), { 1.0000000, 0.9722365, 0.9430112, 0.9122054, 0.8796874, 0.8453105, 0.8089103, 0.7703031, 0.7292817, 0.6856123, 0.6390301, 0.5892336, 0.5358782, 0.4785681, 0.4168468, 0.3501847, 0.2779637, 0.1994582, 0.1138107, 0.0200000, 0.0000000 });
     near("one step", mtmd_gen_image_sigmas(1, 1024), { 1.0, 0.0 });
+    // FLUX.2, 1024 x 1024 pixels in 4 steps: shift = exp(m + (m - n) / 190 * (4 - 200)), m = 4096 * 0.00016927 + 0.45666666, n = 4096 * 8.73809524e-5 + 1.89833333; not stretched
+    near("FLUX.2, 1024 x 1024 pixels", mtmd_gen_image_sigmas(4, 4096, mtmd_gen_image_shift_flux(4096, 4), 0.0f), { 1.0000000, 0.9673840, 0.9081439, 0.7672000, 0.0 });
+    // 1360 x 1360: above 4300 tokens the number of steps has no say, shift = exp(7225 * 0.00016927 + 0.45666666)
+    near("FLUX.2, 1360 x 1360 pixels", mtmd_gen_image_sigmas(4, 7225, mtmd_gen_image_shift_flux(7225, 4), 0.0f), { 1.0000000, 0.9414894, 0.8428572, 0.6413044, 0.0 });
 }
 
 static void test_layout(testing & t) {
@@ -71,6 +75,15 @@ static void test_layout(testing & t) {
     throws("picture without a slot", { 0 },       { { 2, 4 }, { 2, 2 } });
     throws("slot without a picture", { 0, 1, 1 }, { { 2, 2 } });
     throws("slot of a wrong size",   { 1 },       { { 2, 4 }, { 2, 2 } });
+}
+
+static void test_layout_flux(testing & t) {
+    // 3 text tokens, then a picture of 2 rows and 4 columns: the text counts its own places, the picture its rows and columns
+    const auto l = mtmd_gen_image_layout_flux(3, 2, 4);
+    t.assert_equal("tokens", 11, l.n_tokens());
+    t.assert_true("rows",          l.pos[0] == std::vector<int32_t>({ 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1 }));
+    t.assert_true("columns",       l.pos[1] == std::vector<int32_t>({ 0, 0, 0, 0, 1, 2, 3, 0, 1, 2, 3 }));
+    t.assert_true("place in text", l.pos[2] == std::vector<int32_t>({ 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0 }));
 }
 
 static void test_fit_size(testing & t) {
@@ -669,6 +682,97 @@ static void test_step_reuse(testing & t) {
     t.assert_true("over two steps", std::fabs(g.per_step - 0.15) < 1e-12 && std::fabs(g.expected() - 0.15) < 1e-12 && g.n_steps == 4);
 }
 
+struct small_tensor { const char * name; std::vector<int64_t> ne; ggml_type type = GGML_TYPE_F32; };
+
+static bool write_gguf(const std::string & path, const char * arch, const std::vector<small_tensor> & tensors, float add) {
+    ggml_context_ptr ctx(ggml_init({ 1 << 22, nullptr, false }));
+    gguf_context_ptr g(gguf_init_empty());
+    gguf_set_val_str(g.get(), "general.architecture", arch);
+    for (const auto & s : tensors) {
+        ggml_tensor * x = ggml_new_tensor(ctx.get(), s.type, (int) s.ne.size(), s.ne.data());
+        ggml_set_name(x, s.name);
+        for (int64_t i = 0; i < ggml_nelements(x); i++) {
+            if (s.type == GGML_TYPE_BF16) { ((ggml_bf16_t *) x->data)[i] = ggml_fp32_to_bf16((float) i + add); } else { ((float *) x->data)[i] = (float) i + add; }
+        }
+        gguf_add_tensor(g.get(), x);
+    }
+    return gguf_write_to_file(g.get(), path.c_str(), false);
+}
+
+static bool write_safetensors(const std::string & path, const std::string & header, const std::vector<float> & data) {
+    const uint64_t n = header.size();
+    FILE * f = ggml_fopen(path.c_str(), "wb");
+    const bool ok = f && fwrite(&n, 8, 1, f) == 1 && fwrite(header.data(), n, 1, f) == 1 && fwrite(data.data(), 4 * data.size(), 1, f) == 1;
+    if (f) {
+        fclose(f);
+    }
+    return ok;
+}
+
+static std::vector<float> values_of(const mtmd_parts & parts, const std::string & name) {
+    ggml_tensor * m = ggml_get_tensor(parts.meta.get(), name.c_str());
+    if (!m) {
+        return {};
+    }
+    ggml_context_ptr ctx(ggml_init({ ggml_nbytes(m) + 2 * ggml_tensor_overhead(), nullptr, false }));
+    ggml_tensor * x = ggml_dup_tensor(ctx.get(), m);
+    ggml_backend_buffer_ptr buf(ggml_backend_cpu_buffer_from_ptr(ggml_get_mem_buffer(ctx.get()), ggml_get_mem_size(ctx.get())));
+    x->buffer = buf.get();
+    parts.read({ { x, parts.offsets.at(name) } }, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+    std::vector<float> res(ggml_nelements(x));
+    if (x->type == GGML_TYPE_F16) {
+        ggml_fp16_to_fp32_row((const ggml_fp16_t *) x->data, res.data(), res.size());
+    } else {
+        std::memcpy(res.data(), x->data, ggml_nbytes(x));
+    }
+    return res;
+}
+
+static bool parts_refused(const std::string & list) {
+    try {
+        mtmd_parts_open(list);
+    } catch (const std::exception &) {
+        return true;
+    }
+    return false;
+}
+
+// FLUX.2 klein as it is published: its network, and a VAE that holds the statistics of the latent as a mean and a variance
+static void test_separate_files_flux(testing & t) {
+    const std::string net = "test-mtmd-parts-flux.gguf", vae = "test-mtmd-parts-flux.safetensors";
+    std::vector<small_tensor> tensors = {
+        { "img_in.weight", { 16, 256 }, GGML_TYPE_BF16 }, { "txt_in.weight", { 24, 256 } }, { "double_stream_modulation_img.lin.weight", { 256, 4 } },
+        { "double_blocks.0.img_attn.qkv.weight", { 256, 4 } }, { "double_blocks.0.img_attn.norm.key_norm.scale", { 128 } }, { "double_blocks.0.img_mlp.2.weight", { 96, 256 } },
+        { "single_blocks.0.linear1.weight", { 256, 4 } }, { "single_blocks.1.linear1.weight", { 256, 4 } },
+    };
+    std::vector<float> data(4 + 4 + 2 + 4);
+    for (size_t i = 0; i < data.size(); i++) {
+        data[i] = (float) i;
+    }
+    t.assert_true("files written", write_gguf(net, "flux", tensors, 0.0f) && write_safetensors(vae,
+        R"({"bn.running_mean":{"dtype":"F32","shape":[4],"data_offsets":[0,16]},"bn.running_var":{"dtype":"F32","shape":[4],"data_offsets":[16,32]},)"
+        R"("bn.num_batches_tracked":{"dtype":"I64","shape":[],"data_offsets":[32,40]},"decoder.conv_in.weight":{"dtype":"F32","shape":[2,2,1,1],"data_offsets":[40,56]}})", data));
+    {
+        const auto parts = mtmd_parts_open(net + "," + vae);
+        auto setting = [&](const char * key) { return gguf_get_val_u32(parts.gguf.get(), gguf_find_key(parts.gguf.get(), key)); };
+        t.assert_equal("kind", std::string("flux2"), std::string(gguf_get_val_str(parts.gguf.get(), gguf_find_key(parts.gguf.get(), "clip.gen.image.projector_type"))));
+        t.assert_equal("layers of both kinds", 3u, setting("clip.gen.image.block_count"));
+        t.assert_equal("width", 256u, setting("clip.gen.image.embedding_length"));
+        t.assert_equal("heads", 2u, setting("clip.gen.image.attention.head_count"));
+        t.assert_equal("width of the prompt's rows", 24u, setting("clip.gen.image.projection_dim"));
+        t.assert_equal("steps", 4u, setting("clip.gen.image.sampling.steps"));
+        const auto in = values_of(parts, "v.gen.dit.img_in.weight"), mean = values_of(parts, "v.gen.vae.latent_mean"), std = values_of(parts, "v.gen.vae.latent_std");
+        t.assert_true("a BF16 matrix arrives in F16", in.size() == 16 * 256 && in[3] == 3.0f && in[1024] == 1024.0f && ggml_get_tensor(parts.meta.get(), "v.gen.dit.img_in.weight")->type == GGML_TYPE_F16);
+        t.assert_true("mean of the latent", mean == std::vector<float>({ 0, 1, 2, 3 }));
+        t.assert_true("its deviation, from the variance", std.size() == 4 && std::fabs(std[0] - std::sqrt(4.0001f)) < 1e-6f && std::fabs(std[3] - std::sqrt(7.0001f)) < 1e-6f);
+        t.assert_true("the counter is left out", !ggml_get_tensor(parts.meta.get(), "v.gen.vae.bn.num_batches_tracked"));
+    }
+    tensors.push_back({ "guidance_in.in_layer.weight", { 256, 4 } });
+    t.assert_true("FLUX.2 dev is refused", write_gguf(net, "flux", tensors, 0.0f) && parts_refused(net + "," + vae));
+    std::remove(net.c_str());
+    std::remove(vae.c_str());
+}
+
 // the files of a model as they are published: names of the two networks, and a small Wan model written here
 static void test_separate_files(testing & t) {
     t.assert_equal("the other file", std::string("a/Wan-LowNoise-Q4.gguf"), mtmd_noise_other("a/Wan-HighNoise-Q4.gguf"));
@@ -681,37 +785,19 @@ static void test_separate_files(testing & t) {
 
     const std::string dir = "test-mtmd-parts-";
     const std::string low = dir + "low_noise.gguf", high = dir + "high_noise.gguf", vae = dir + "vae.safetensors", text = dir + "text.gguf";
-    auto write_network = [&](const std::string & path, float add) {
-        ggml_context_ptr ctx(ggml_init({ 1 << 20, nullptr, false }));
-        gguf_context_ptr g(gguf_init_empty());
-        gguf_set_val_str(g.get(), "general.architecture", "wan");
-        auto put = [&](const char * name, std::vector<int64_t> ne) {
-            ggml_tensor * x = ggml_new_tensor(ctx.get(), GGML_TYPE_F32, (int) ne.size(), ne.data());
-            ggml_set_name(x, name);
-            for (int64_t i = 0; i < ggml_nelements(x); i++) {
-                ((float *) x->data)[i] = (float) i + add;
-            }
-            gguf_add_tensor(g.get(), x);
-        };
-        put("patch_embedding.weight", { 2, 2, 20, 128 });
-        put("patch_embedding.bias", { 128 });
-        put("text_embedding.0.weight", { 8, 128 });
-        put("blocks.0.ffn.0.weight", { 128, 256 });
-        put("blocks.1.ffn.0.weight", { 128, 256 });
-        return gguf_write_to_file(g.get(), path.c_str(), false);
+    const std::vector<small_tensor> network = {
+        { "patch_embedding.weight", { 2, 2, 20, 128 } }, { "patch_embedding.bias", { 128 } }, { "text_embedding.0.weight", { 8, 128 } },
+        { "blocks.0.ffn.0.weight", { 128, 256 } }, { "blocks.1.ffn.0.weight", { 128, 256 } },
     };
-    t.assert_true("networks written", write_network(low, 0.0f) && write_network(high, 0.5f));
+    t.assert_true("networks written", write_gguf(low, "wan", network, 0.0f) && write_gguf(high, "wan", network, 0.5f));
     {
         // one kernel over 3 frames, 1 x 1 pixels, 2 outputs, 1 input; and the 16 x 16 kernel that shows the channels
-        std::string header = R"({"conv2.weight":{"dtype":"F32","shape":[16,16,1,1,1],"data_offsets":[0,1024]},"decoder.conv1.weight":{"dtype":"F32","shape":[2,1,3,1,1],"data_offsets":[1024,1048]}})";
-        const uint64_t n = header.size();
+        const std::string header = R"({"conv2.weight":{"dtype":"F32","shape":[16,16,1,1,1],"data_offsets":[0,1024]},"decoder.conv1.weight":{"dtype":"F32","shape":[2,1,3,1,1],"data_offsets":[1024,1048]}})";
         std::vector<float> data(262);
         for (size_t i = 0; i < data.size(); i++) {
             data[i] = (float) i;
         }
-        FILE * f = ggml_fopen(vae.c_str(), "wb");
-        t.assert_true("VAE written", f && fwrite(&n, 8, 1, f) == 1 && fwrite(header.data(), n, 1, f) == 1 && fwrite(data.data(), 4 * data.size(), 1, f) == 1);
-        fclose(f);
+        t.assert_true("VAE written", write_safetensors(vae, header, data));
         gguf_context_ptr g(gguf_init_empty());
         gguf_set_val_str(g.get(), "general.architecture", "t5encoder");
         t.assert_true("text model written", gguf_write_to_file(g.get(), text.c_str(), false));
@@ -728,57 +814,104 @@ static void test_separate_files(testing & t) {
     t.assert_equal("width", 128u, setting("clip.gen.image.embedding_length"));
     t.assert_equal("from a picture: more channels", 0.9f, gguf_get_val_f32(parts.gguf.get(), gguf_find_key(parts.gguf.get(), "clip.gen.image.sampling.boundary")));
 
-    auto values = [&](const std::string & name) {
-        ggml_tensor * m = ggml_get_tensor(parts.meta.get(), name.c_str());
-        if (!m) {
-            return std::vector<float>();
-        }
-        ggml_context_ptr ctx(ggml_init({ ggml_nbytes(m) + 2 * ggml_tensor_overhead(), nullptr, false }));
-        ggml_tensor * x = ggml_dup_tensor(ctx.get(), m);
-        ggml_backend_buffer_ptr buf(ggml_backend_cpu_buffer_from_ptr(ggml_get_mem_buffer(ctx.get()), ggml_get_mem_size(ctx.get())));
-        x->buffer = buf.get();
-        parts.read({ { x, parts.offsets.at(name) } }, ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
-        std::vector<float> res(ggml_nelements(x));
-        if (x->type == GGML_TYPE_F16) {
-            ggml_fp16_to_fp32_row((const ggml_fp16_t *) x->data, res.data(), res.size());
-        } else {
-            std::memcpy(res.data(), x->data, ggml_nbytes(x));
-        }
-        return res;
-    };
-    const auto bias = values("v.gen.dit_high.patch_embedding.bias"), patch = values("v.gen.dit.patch_embedding.weight");
+    const auto bias = values_of(parts, "v.gen.dit_high.patch_embedding.bias"), patch = values_of(parts, "v.gen.dit.patch_embedding.weight");
     t.assert_true("a tensor as it lies in the second file", bias.size() == 128 && bias[3] == 3.5f);
     t.assert_true("patches: channel, column, row", patch.size() == 80 * 128 && patch[1] == 4.0f && patch[20] == 1.0f && patch[40] == 2.0f && patch[80] == 80.0f);
-    const auto last = values("v.gen.vae.decoder.conv_in.weight.2");
+    const auto last = values_of(parts, "v.gen.vae.decoder.conv_in.weight.2");
     t.assert_true("the kernel of the last frame", last.size() == 2 && last[0] == 258.0f && last[1] == 261.0f);
-    t.assert_equal("statistics of 16 channels", (size_t) 16, values("v.gen.vae.latent_mean").size());
+    t.assert_equal("statistics of 16 channels", (size_t) 16, values_of(parts, "v.gen.vae.latent_mean").size());
 
-    auto refused = [&](const std::string & list) {
-        try {
-            mtmd_parts_open(list);
-        } catch (const std::exception &) {
-            return true;
-        }
-        return false;
-    };
-    t.assert_true("no VAE", refused(low + "," + high));
+    t.assert_true("no VAE", parts_refused(low + "," + high));
     std::remove(high.c_str());
-    t.assert_true("the other network is missing", refused(low + "," + vae));
+    t.assert_true("the other network is missing", parts_refused(low + "," + vae));
     for (const auto & path : { low, vae, text }) {
         std::remove(path.c_str());
     }
 }
 
-// a video network of random weights
-struct small_wan {
-    int n_embd, n_head, n_ff, n_tokens;
+// a network of random weights
+struct small_network {
     ggml_context_ptr ctx;
     mtmd_gen_image_weights weights;
     mtmd_model model;
+    int n_unread = 0; // of the last run
 
-    small_wan(int n_embd, int n_head, int n_ff, int n_layer, int n_tokens, bool no_alloc) : n_embd(n_embd), n_head(n_head), n_ff(n_ff), n_tokens(n_tokens),
-            ctx(ggml_init({ no_alloc ? (size_t) 1 << 21 : (size_t) 1 << 26, nullptr, no_alloc })) {
+    small_network(int n_embd, int n_head, int n_layer, bool no_alloc) : ctx(ggml_init({ no_alloc ? (size_t) 1 << 21 : (size_t) 1 << 26, nullptr, no_alloc })) {
         model.hparams.n_embd = n_embd; model.hparams.n_head = n_head; model.hparams.n_layer = n_layer; model.hparams.projection_dim = 8; model.hparams.eps = 1e-6f;
+    }
+    void add(const std::string & name, int64_t ne0, int64_t ne1 = 1) {
+        ggml_tensor * t = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, ne0, ne1);
+        if (!t->data) {
+            t->data = (void *) 64; // it has its place elsewhere: not a part of the work memory, and nothing computes
+        } else for (int64_t i = 0; i < ggml_nelements(t); i++) {
+            ((float *) t->data)[i] = 0.2f * std::sin(0.7f * i + 1.3f * weights.size());
+        }
+        weights["v.gen.dit." + name] = t;
+    }
+    static size_t work_bytes(ggml_cgraph * gf) {
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
+        size_t res = 0;
+        ggml_gallocr_reserve_n_size(alloc.get(), gf, nullptr, nullptr, &res);
+        return res;
+    }
+    static int unread(ggml_cgraph * gf) { // results that nobody reads: they keep their place in VRAM to the end, and the engine reports them
+        std::set<const ggml_tensor *> read;
+        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+            for (const ggml_tensor * src : ggml_graph_node(gf, i)->src) {
+                read.insert(src);
+            }
+        }
+        int n = 0;
+        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+            const ggml_tensor * t = ggml_graph_node(gf, i);
+            n += !(t->flags & GGML_TENSOR_FLAG_OUTPUT) && !read.count(t);
+        }
+        return n;
+    }
+    // the passes [from, to) in one graph. borders: the row behind the last one of each GPU, none: one GPU
+    std::vector<float> compute(mtmd_gen_image_graph & g, const std::function<ggml_cgraph * ()> & build, int from, int to, const std::vector<int> & borders) {
+        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        for (int b : borders) {
+            g.lanes.push_back({ &weights, b });
+        }
+        std::map<const ggml_tensor *, int> card;
+        g.place = [&](size_t i, ggml_tensor * t) { card[t] = (int) i; };
+        ggml_cgraph * gf = build();
+        n_unread = unread(gf);
+        if (!borders.empty()) { // the order that several GPUs get
+            mtmd_lane_order(gf, [&](ggml_tensor * t) { return card.count(t) ? card[t] : -1; });
+        }
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
+            ggml_tensor * t = ggml_graph_get_tensor(gf, name);
+            const int64_t first = std::string(name) == "inp_time" ? 0 : ggml_nelements(t) / (to - from) * from; // each pass has its own numbers
+            for (int64_t i = 0; i < ggml_nelements(t); i++) {
+                if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (name[8] - '0' + 1) % 7); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
+            }
+        }
+        ggml_backend_graph_compute(backend.get(), gf);
+        ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+        std::vector<float> res(ggml_nelements(out));
+        ggml_backend_tensor_get(out, res.data(), 0, ggml_nbytes(out));
+        return res;
+    }
+    void same(testing & t, const std::string & what, const std::vector<float> & whole, const std::vector<float> & got) const {
+        double most = 0.0, largest = 0.0;
+        for (size_t i = 0; i < whole.size() && i < got.size(); i++) {
+            most    = std::max(most, (double) std::fabs(got[i] - whole[i]));
+            largest = std::max(largest, (double) std::fabs(whole[i]));
+        }
+        t.assert_true(what + ": off by " + std::to_string(most) + " of " + std::to_string(largest), got.size() == whole.size() && largest > 0.0 && most < 1e-4 * largest);
+        t.assert_equal(what + ": results that nobody reads", 0, n_unread);
+    }
+};
+
+// a video network
+struct small_wan : small_network {
+    int n_tokens;
+
+    small_wan(int n_embd, int n_head, int n_ff, int n_layer, int n_tokens, bool no_alloc) : small_network(n_embd, n_head, n_layer, no_alloc), n_tokens(n_tokens) {
         auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
         linear("patch_embedding", 64, n_embd);
         linear("text_embedding.0", 8, n_embd);
@@ -804,87 +937,25 @@ struct small_wan {
             add(name + ".modulation", n_embd, 6);
         }
     }
-    void add(const std::string & name, int64_t ne0, int64_t ne1 = 1) {
-        ggml_tensor * t = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, ne0, ne1);
-        if (!t->data) {
-            t->data = (void *) 64; // it has its place elsewhere: not a part of the work memory, and nothing computes
-        } else for (int64_t i = 0; i < ggml_nelements(t); i++) {
-            ((float *) t->data)[i] = 0.2f * std::sin(0.7f * i + 1.3f * weights.size());
-        }
-        weights["v.gen.dit." + name] = t;
-    }
     size_t bytes(int n_chunks, int n_given) { // of work memory
         mtmd_graph_wan g(model, weights);
         g.n_chunks = n_chunks;
-        ggml_cgraph * gf = g.build_velocity(n_tokens, n_given);
-        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
-        size_t res = 0;
-        ggml_gallocr_reserve_n_size(alloc.get(), gf, nullptr, nullptr, &res);
-        return res;
+        return work_bytes(g.build_velocity(n_tokens, n_given));
     }
-    static int unread(ggml_cgraph * gf) { // results that nobody reads: they keep their place in VRAM to the end, and the engine reports them
-        std::set<const ggml_tensor *> read;
-        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
-            for (const ggml_tensor * src : ggml_graph_node(gf, i)->src) {
-                read.insert(src);
-            }
-        }
-        int n = 0;
-        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
-            const ggml_tensor * t = ggml_graph_node(gf, i);
-            n += !(t->flags & GGML_TENSOR_FLAG_OUTPUT) && !read.count(t);
-        }
-        return n;
-    }
-    int n_unread = 0; // of the last run
-    // the passes [from, to) in one graph. borders: the row behind the last one of each GPU, none: one GPU
     std::vector<float> run(int n_chunks, int n_given, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
-        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         mtmd_graph_wan g(model, weights);
         g.n_chunks = n_chunks;
-        for (int b : borders) {
-            g.lanes.push_back({ &weights, b });
-        }
-        std::map<const ggml_tensor *, int> card;
-        g.place = [&](size_t i, ggml_tensor * t) { card[t] = (int) i; };
-        ggml_cgraph * gf = g.build_velocity(n_tokens, n_given, to - from);
-        n_unread = unread(gf);
-        if (!borders.empty()) { // the order that several GPUs get
-            mtmd_lane_order(gf, [&](ggml_tensor * t) { return card.count(t) ? card[t] : -1; });
-        }
-        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
-        ggml_gallocr_alloc_graph(alloc.get(), gf);
-        for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
-            ggml_tensor * t = ggml_graph_get_tensor(gf, name);
-            const int64_t first = std::string(name) == "inp_time" ? 0 : ggml_nelements(t) / (to - from) * from; // each pass has its own numbers
-            for (int64_t i = 0; i < ggml_nelements(t); i++) {
-                if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (name[8] - '0' + 1) % 7); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
-            }
-        }
-        ggml_backend_graph_compute(backend.get(), gf);
-        ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
-        std::vector<float> res(ggml_nelements(out));
-        ggml_backend_tensor_get(out, res.data(), 0, ggml_nbytes(out));
-        return res;
+        return compute(g, [&] { return g.build_velocity(n_tokens, n_given, to - from); }, from, to, borders);
     }
 };
 
 static void test_video_network_in_pieces(testing & t) {
     small_wan w(48, 4, 128, 2, 30, false);
-    auto same = [&](const std::string & what, const std::vector<float> & whole, const std::vector<float> & got) {
-        double most = 0.0, largest = 0.0;
-        for (size_t i = 0; i < whole.size() && i < got.size(); i++) {
-            most    = std::max(most, (double) std::fabs(got[i] - whole[i]));
-            largest = std::max(largest, (double) std::fabs(whole[i]));
-        }
-        t.assert_true(what + ": off by " + std::to_string(most) + " of " + std::to_string(largest), got.size() == whole.size() && largest > 0.0 && most < 1e-4 * largest);
-        t.assert_equal(what + ": results that nobody reads", 0, w.n_unread);
-    };
     for (int n_given : { 0, 10 }) { // 10: inside a piece
         const std::string given = ", " + std::to_string(n_given) + " given";
         const auto first = w.run(1, n_given), second = w.run(1, n_given, 1, 2);
         for (int n : { 4, 16 }) {
-            same("in " + std::to_string(n) + " pieces" + given, first, w.run(n, n_given));
+            w.same(t, "in " + std::to_string(n) + " pieces" + given, first, w.run(n, n_given));
         }
         // with and without the prompt in one graph. The GPUs share the rows of both: one pass each, or a border inside one
         auto both = first;
@@ -896,7 +967,7 @@ static void test_video_network_in_pieces(testing & t) {
                 for (int b : borders) {
                     on += " " + std::to_string(b);
                 }
-                same("two passes, GPUs up to row" + (on.empty() ? " 60" : on) + ", " + std::to_string(n) + " pieces" + given, both, w.run(n, n_given, 0, 2, borders));
+                w.same(t, "two passes, GPUs up to row" + (on.empty() ? " 60" : on) + ", " + std::to_string(n) + " pieces" + given, both, w.run(n, n_given, 0, 2, borders));
             }
         }
     }
@@ -913,6 +984,185 @@ static void test_video_network_in_pieces(testing & t) {
     t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 1000.0 && mib[2] <= mib[1]);
 }
 
+// the network of FLUX.2 klein: layers with matrices of their own for text and picture, then layers that share them
+struct small_flux : small_network {
+    int n_text, n_image;
+
+    small_flux(int n_embd, int n_ff, int n_double, int n_single, int n_text, int n_image, bool no_alloc) :
+            small_network(n_embd, n_embd / 128, n_double + n_single, no_alloc), n_text(n_text), n_image(n_image) {
+        add("img_in.weight", 16, n_embd);
+        add("txt_in.weight", 8, n_embd);
+        add("time_in.in_layer.weight", 256, n_embd);
+        add("time_in.out_layer.weight", n_embd, n_embd);
+        add("double_stream_modulation_img.lin.weight", n_embd, 6 * n_embd);
+        add("double_stream_modulation_txt.lin.weight", n_embd, 6 * n_embd);
+        add("single_stream_modulation.lin.weight", n_embd, 3 * n_embd);
+        add("final_layer.adaLN_modulation.1.weight", n_embd, 2 * n_embd);
+        add("final_layer.linear.weight", n_embd, 16);
+        auto norms = [&](const std::string & name) { add(name + "query_norm.scale", 128); add(name + "key_norm.scale", 128); };
+        for (int il = 0; il < n_double; il++) {
+            for (const char * of : { ".img_", ".txt_" }) {
+                const std::string name = "double_blocks." + std::to_string(il) + of;
+                add(name + "attn.qkv.weight", n_embd, 3 * n_embd);
+                add(name + "attn.proj.weight", n_embd, n_embd);
+                add(name + "mlp.0.weight", n_embd, 2 * n_ff);
+                add(name + "mlp.2.weight", n_ff, n_embd);
+                norms(name + "attn.norm.");
+            }
+        }
+        for (int il = 0; il < n_single; il++) {
+            const std::string name = "single_blocks." + std::to_string(il);
+            add(name + ".linear1.weight", n_embd, 3 * n_embd + 2 * n_ff);
+            add(name + ".linear2.weight", n_embd + n_ff, n_embd);
+            norms(name + ".norm.");
+        }
+    }
+    std::vector<float> run(int n_chunks, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
+        mtmd_graph_flux g(model, weights);
+        g.n_chunks = n_chunks;
+        return compute(g, [&] { return g.build_velocity(n_text, n_image, to - from); }, from, to, borders);
+    }
+};
+
+static void test_flux_network_in_pieces(testing & t) {
+    small_flux w(256, 96, 2, 2, 12, 20, false);
+    const auto first = w.run(1), second = w.run(1, 1, 2);
+    t.assert_equal("values: the picture alone", (size_t) 16 * 20, first.size());
+    t.assert_true("the passes differ", first != second);
+    for (int n : { 2, 4, 16 }) {
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    auto both = first;
+    both.insert(both.end(), second.begin(), second.end());
+    for (const auto & borders : std::vector<std::vector<int>>{ {}, { 32, 64 }, { 12, 64 }, { 7, 64 }, { 20, 64 }, { 45, 64 }, { 5, 37, 64 }, { 9, 12, 40, 64 } }) { // inside the text, behind it, inside the picture
+        for (int n : { 1, 3 }) {
+            std::string on;
+            for (int b : borders) {
+                on += " " + std::to_string(b);
+            }
+            w.same(t, "two passes, GPUs up to row" + (on.empty() ? " 64" : on) + ", " + std::to_string(n) + " pieces", both, w.run(n, 0, 2, borders));
+        }
+    }
+    for (const auto & borders : std::vector<std::vector<int>>{ { 16, 32 }, { 22, 32 }, { 3, 12, 32 } }) {
+        w.same(t, "one pass, " + std::to_string(borders.size()) + " GPUs, the first one up to row " + std::to_string(borders[0]), first, w.run(1, 0, 1, borders));
+    }
+    // FLUX.2 klein 4B, 1024 x 1024 pixels
+    small_flux big(3072, 9216, 5, 20, 512, 4096, true);
+    double mib[3];
+    for (int i = 0; i < 3; i++) {
+        mtmd_graph_flux g(big.model, big.weights);
+        g.n_chunks = 1 << 2 * i;
+        mib[i] = small_network::work_bytes(g.build_velocity(512, 4096)) / 1048576.0;
+    }
+    t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 0.6 * mib[0] && mib[2] <= mib[1]);
+}
+
+// the VAE of FLUX.2 with two sizes. Its kernels copy their own cell, its residual blocks and its attention add nothing: what a cell changes most lies where the cell lies
+struct small_flux_vae : small_network {
+    static constexpr int n_ch = 32, n_latent = 4; // values of a cell; a token has 2 x 2 of them
+
+    void conv(const std::string & name, int k, int n_in, int n_out, float scale = 1.0f) {
+        ggml_tensor * w = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F16, k, k, n_in, n_out), * b = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, n_out);
+        ggml_set_zero(w);
+        ggml_set_zero(b);
+        for (int i = 0; i < std::max(n_in, n_out); i++) {
+            ((ggml_fp16_t *) w->data)[(size_t) (i % n_out * n_in + i % n_in) * k * k + k * k / 2] = ggml_fp32_to_fp16(scale);
+        }
+        weights["v.gen.vae." + name + ".weight"] = w;
+        weights["v.gen.vae." + name + ".bias"]   = b;
+    }
+    void vec(const std::string & name, int n, float value, float more) {
+        ggml_tensor * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, n);
+        for (int64_t i = 0; i < n; i++) {
+            ((float *) x->data)[i] = value + more * i / n;
+        }
+        weights["v.gen.vae." + name] = x;
+    }
+    void norm(const std::string & name) { vec(name + ".weight", n_ch, 1.0f, 0.0f); vec(name + ".bias", n_ch, 0.0f, 0.0f); }
+    void resnet(const std::string & name) { norm(name + ".norm1"); norm(name + ".norm2"); conv(name + ".conv1", 3, n_ch, n_ch); conv(name + ".conv2", 3, n_ch, n_ch, 0.0f); }
+
+    small_flux_vae() : small_network(0, 0, 0, false) {
+        vec("latent_mean", 4 * n_latent, -0.2f, 0.4f);
+        vec("latent_std",  4 * n_latent, 0.7f, 0.9f);
+        for (const std::string part : { "encoder", "decoder" }) {
+            const bool enc = part == "encoder";
+            conv(part + ".conv_in", 3, enc ? 3 : n_latent, n_ch);
+            conv(part + ".conv_out", 3, n_ch, enc ? 2 * n_latent : 3);
+            norm(part + ".norm_out");
+            for (int i = 0; i < 2; i++) {
+                for (int k = 0; k < (enc ? 2 : 3); k++) {
+                    resnet(part + (enc ? ".down." : ".up.") + std::to_string(i) + ".block." + std::to_string(k));
+                }
+            }
+            resnet(part + ".mid.block_1");
+            resnet(part + ".mid.block_2");
+            norm(part + ".mid.attn_1.norm");
+            for (const char * m : { "q", "k", "v" }) {
+                conv(part + ".mid.attn_1." + m, 1, n_ch, n_ch);
+            }
+            conv(part + ".mid.attn_1.proj_out", 1, n_ch, n_ch, 0.0f);
+        }
+        conv("encoder.down.0.downsample.conv", 3, n_ch, n_ch);
+        conv("decoder.up.1.upsample.conv", 3, n_ch, n_ch);
+        conv("encoder.quant_conv", 1, 2 * n_latent, 2 * n_latent);
+        conv("decoder.post_quant_conv", 1, n_latent, n_latent);
+    }
+    std::vector<float> run(bool encode, int width, int height, const std::vector<float> & inp) {
+        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        mtmd_graph_flux_vae g(weights);
+        ggml_cgraph * gf = encode ? g.build_encode(width, height, 1, true) : g.build_decode(width, height, 1, true);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        ggml_tensor * t = ggml_graph_get_tensor(gf, encode ? "inp_pixels" : "inp_latent");
+        GGML_ASSERT(ggml_nelements(t) == (int64_t) inp.size());
+        ggml_backend_tensor_set(t, inp.data(), 0, ggml_nbytes(t));
+        ggml_backend_graph_compute(backend.get(), gf);
+        t = ggml_graph_get_tensor(gf, "out");
+        std::vector<float> res(ggml_nelements(t));
+        ggml_backend_tensor_get(t, res.data(), 0, ggml_nbytes(t));
+        return res;
+    }
+};
+
+static void test_flux_vae(testing & t) {
+    small_flux_vae vae;
+    static constexpr int cols = 11, rows = 9, n_values = 4 * small_flux_vae::n_latent; // of a token
+    const mtmd_graph_flux_vae sizes(vae.weights);
+    t.assert_equal("values of a token", n_values, sizes.n_channels());
+    t.assert_equal("pixels per token", 4, sizes.n_downscale());
+    const int w = 4 * cols, h = 4 * rows;
+    const auto latent = mtmd_gen_image_philox(1, (size_t) cols * rows * n_values), pixels = mtmd_gen_image_philox(2, (size_t) w * h * 3);
+    const auto whole = vae.run(false, w, h, latent), code = vae.run(true, w, h, pixels);
+    t.assert_equal("decoded values", pixels.size(), whole.size());
+    t.assert_equal("encoded values", latent.size(), code.size());
+    for (int cell = 0; cell < 4; cell++) { // of the token in row 2, column 3: left above, right above, left below, right below
+        const int x = 2 * 3 + cell % 2, y = 2 * 2 + cell / 2; // counted in cells, each 2 x 2 pixels
+        auto most = [](const std::vector<float> & sums) { return (int) (std::max_element(sums.begin(), sums.end()) - sums.begin()); };
+
+        auto other = latent;
+        for (int c = 0; c < small_flux_vae::n_latent; c++) {
+            other[(size_t) (2 * cols + 3) * n_values + 4 * c + cell] += 3.0f;
+        }
+        const auto got = vae.run(false, w, h, other);
+        std::vector<float> by_cell(2 * cols * 2 * rows);
+        for (size_t i = 0; i < got.size(); i++) {
+            by_cell[(i / w % h) / 2 * (2 * cols) + i % w / 2] += (got[i] - whole[i]) * (got[i] - whole[i]);
+        }
+        t.assert_equal("decoder: place of cell " + std::to_string(cell), y * 2 * cols + x, most(by_cell));
+
+        auto painted = pixels;
+        for (size_t i = 0; i < painted.size(); i++) {
+            painted[i] += (i / w % h) / 2 == (size_t) y && i % w / 2 == (size_t) x ? 3.0f : 0.0f;
+        }
+        const auto seen = vae.run(true, w, h, painted);
+        std::vector<float> by_value(cols * rows * 4);
+        for (size_t i = 0; i < seen.size(); i++) {
+            by_value[i / n_values * 4 + i % 4] += (seen[i] - code[i]) * (seen[i] - code[i]);
+        }
+        t.assert_equal("encoder: place of cell " + std::to_string(cell), (2 * cols + 3) * 4 + cell, most(by_value));
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -920,8 +1170,10 @@ int main(int argc, char ** argv) {
     }
     ggml_backend_load_all();
     t.test("separate files", test_separate_files);
+    t.test("separate files of FLUX.2", test_separate_files_flux);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
+    t.test("sequence layout of FLUX.2", test_layout_flux);
     t.test("size of an input picture", test_fit_size);
     t.test("noise", test_philox);
     t.test("latent packing", test_pack);
@@ -938,6 +1190,8 @@ int main(int argc, char ** argv) {
         t.test("VAE on several GPUs" + of, [&](testing & t) { test_vae_parts(t, older); });
     }
     t.test("a video network in pieces", test_video_network_in_pieces);
+    t.test("the FLUX.2 network in pieces", test_flux_network_in_pieces);
+    t.test("the FLUX.2 VAE", test_flux_vae);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }

@@ -136,12 +136,12 @@ ggml_tensor * mtmd_gen_image_graph::in_chunks(int64_t n, const std::function<ggm
     return res;
 }
 
-ggml_tensor * mtmd_gen_image_graph::rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3]) const {
-    ggml_tensor * res = nullptr;
-    size_t offset = 0;
+ggml_tensor * mtmd_gen_image_graph::rope(ggml_tensor * x, ggml_tensor * const pos[3], const int dims[3], float base, int n_still) const {
+    ggml_tensor * res = n_still > 0 ? ggml_view_3d(ctx0, x, n_still, x->ne[1], x->ne[2], x->nb[1], x->nb[2], 0) : nullptr;
+    size_t offset = n_still * sizeof(float);
     for (int i = 0; i < 3; i++) {
         ggml_tensor * part = ggml_view_3d(ctx0, x, dims[i], x->ne[1], x->ne[2], x->nb[1], x->nb[2], offset);
-        part = ggml_rope_ext(ctx0, part, pos[i], nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+        part = ggml_rope_ext(ctx0, part, pos[i], nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, base, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         res  = res ? ggml_concat(ctx0, res, part, 0) : part;
         offset += dims[i] * sizeof(float);
     }
@@ -201,7 +201,7 @@ static ggml_tensor * cells_of(ggml_context * ctx, ggml_tensor * x, int side, int
 // the convolutions read their input in F16, whose range the large activations of this model exceed
 static constexpr float conv_range = 128.0f;
 
-ggml_tensor * mtmd_graph_wan_vae::conv(ggml_tensor * x, const std::string & name, int stride, int pad) const {
+ggml_tensor * mtmd_graph_vae::conv(ggml_tensor * x, const std::string & name, int stride, int pad) const {
     ggml_tensor * b = weight(name + ".bias");
     x = ggml_conv_2d_direct(ctx0, weight(name + ".weight"), ggml_scale(ctx0, x, 1.0f / conv_range), stride, stride, pad, pad, 1, 1);
     return ggml_add(ctx0, ggml_scale(ctx0, x, conv_range), ggml_reshape_3d(ctx0, b, 1, 1, b->ne[0]));
