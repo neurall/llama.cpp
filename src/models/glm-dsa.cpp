@@ -358,6 +358,7 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
     ggml_tensor * beta = nullptr;
 
     ggml_tensor * inp_out_ids = build_inp_out_ids();
+    const bool draft_reads_end = cparams.embeddings_layer_inp[n_layer]; // what the last layer gives, of all rows
 
     // Difference vs Deepseek 3.2: shared indexer layers reuse the top_k from the previous full indexer layers
     // See https://huggingface.co/zai-org/GLM-5.2/blob/main/config.json#L30
@@ -365,6 +366,7 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
     for (int visit = 0; visit < n_layer; ++visit) {
         const bool second = visit >= end && visit < end + width;
         const int il = second ? (int) glm.n_phys + visit - end : visit < end ? visit : visit - width;
+        res->t_layer_inp[visit] = inpL; // a draft counts the layers in the order they run, the repeated ones too
         if (loop_attn && (visit == start || visit == end)) {
             const int cycle = second ? 1 : 0;
             cycle_input = inpL;
@@ -558,7 +560,7 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
         }
         // when unmasked nextn embeddings are requested, t_h_nextn must keep all rows,
         // so the early output masking has to be skipped (it is applied after the final norm instead)
-        if (visit == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (visit == n_layer - 1 && !draft_reads_end && crop_before_nextn(inp_out_ids)) {
             cur   = ggml_get_rows(ctx0, cur, inp_out_ids);
             inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
         }
@@ -617,6 +619,12 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
 
         // input for next layer
         inpL = cur;
+    }
+    if (draft_reads_end) {
+        res->t_layer_inp[n_layer] = inpL;
+        if (crop_before_nextn(inp_out_ids)) {
+            inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
+        }
     }
     cur = inpL;
 
