@@ -244,27 +244,38 @@ struct test_media_block : public test_case {
             out = form > 0 ? ggml_mul(ctx, out, row()) : out;
             out = form > 1 ? ggml_add(ctx, ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data()), out) : out;
         } else {
-            if (kind == "query") { // the bias, the norm and its weight before the rotation; form 2 and 3: without one
+            // form & 1: cast to f16, & 2: no rotation behind the norm, & 4: each axis turned at its place, & 8: the first quarter of a head is not turned,
+            // & 16: a norm for each head, no bias, the heads of q, k and v behind each other in the rows
+            if (form & 16) {
+                x = ggml_view_3d(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 3 * ne[0] * ne[1], ne[2]), ne[0], ne[1], ne[2], ne[0] * sizeof(float), 3 * ne[0] * ne[1] * sizeof(float), ne[0] * ne[1] * sizeof(float));
+                x = kind == "query" ? ggml_mul(ctx, ggml_rms_norm(ctx, x, 1e-6f), ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0])) : x;
+            } else if (kind == "query") { // the bias, the norm and its weight before the rotation
                 const auto row = [&]() { return ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0] * ne[1]); };
                 ggml_tensor * q = ggml_reshape_2d(ctx, x, ne[0] * ne[1], ne[2]);
                 q = ggml_mul(ctx, ggml_rms_norm(ctx, ggml_add(ctx, q, row()), 1e-6f), row());
-                if (form > 1) {
-                    out = form == 3 ? ggml_cast(ctx, ggml_reshape_3d(ctx, q, ne[0], ne[1], ne[2]), GGML_TYPE_F16) : q;
+                if (form & 2) {
+                    out = form & 1 ? ggml_cast(ctx, ggml_reshape_3d(ctx, q, ne[0], ne[1], ne[2]), GGML_TYPE_F16) : q;
                     ggml_set_name(out, "out");
                     return out;
                 }
                 x = ggml_reshape_3d(ctx, q, ne[0], ne[1], ne[2]);
             }
-            const int64_t dims[3] = { ne[0] / 4, ne[0] / 2, ne[0] / 4 };
-            size_t offset = 0;
+            const int64_t dims[3] = { ne[0] / 4, form & 8 ? ne[0] / 4 : ne[0] / 2, ne[0] / 4 };
+            size_t offset = form & 8 ? ne[0] / 4 * sizeof(float) : 0;
             for (int i = 0; i < 3; i++) {
                 ggml_tensor * pos  = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, ne[2]);
+                if (form & 4) {
+                    out = ggml_rope_ext(ctx, i ? out : x, pos, nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                    ggml_rope_set_offset(out, offset / sizeof(float));
+                    offset += dims[i] * sizeof(float);
+                    continue;
+                }
                 ggml_tensor * part = ggml_view_3d(ctx, x, dims[i], ne[1], ne[2], x->nb[1], x->nb[2], offset);
                 part = ggml_rope_ext(ctx, part, pos, nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
                 out  = out ? ggml_concat(ctx, out, part, 0) : part;
                 offset += dims[i] * sizeof(float);
             }
-            if (form) {
+            if (form & 1) {
                 out = ggml_cast(ctx, out, GGML_TYPE_F16);
             }
         }
@@ -5555,11 +5566,11 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     for (int form : { 0, 1, 2 }) {
         test_cases.emplace_back(new test_media_block("conv", { 256, 176, 32, 1 }, form));
     }
-    for (int form : { 0, 1 }) {
+    for (int form : { 0, 1, 4, 5, 12, 13, 20, 28, 29 }) {
         test_cases.emplace_back(new test_media_block("rope", { 128, 6, 77, 1 }, form));
     }
     // these two only with GGML_CUDA_MEDIA_BLOCKS=2 as one kernel
-    for (int form : { 0, 1, 2, 3 }) {
+    for (int form : { 0, 1, 2, 3, 4, 5, 13, 20, 21, 28, 29 }) {
         test_cases.emplace_back(new test_media_block("query", { 128, 24, 77, 1 }, form));
     }
     for (int form : { 0, 1, 2 }) {
