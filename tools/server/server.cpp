@@ -974,8 +974,25 @@ static int server_run_instance(common_params & params, server_role & role, commo
         role.notify_to_router(server_state_to_str(SERVER_STATE_READY), info);
     }
 
+    // fork: a model that speaks says one word before the first request: its sound graphs load their kernels and are recorded at the start (Kokoro: 0.65 s, then 0.56 s a request)
+    std::thread speech_warmup;
+    std::atomic<bool> loop_ended{false};
+    if (params.warmup && ctx_server.get_meta().has_cap_tts) {
+        speech_warmup = std::thread([&]() {
+            const int64_t t0 = ggml_time_us();
+            const std::function<bool()> should_stop = [&]() { return loop_ended.load() || ggml_time_us() - t0 > 5000000; }; // a model without a voice may not find an end
+            const server_http_req req { {}, {}, "/v1/audio/speech", "", R"({"input": "Hello."})", {}, should_stop };
+            const auto res = routes.post_speech_oai(req);
+            SRV_INF("speech warmed up in %.2f s, status %d\n", (ggml_time_us() - t0) / 1e6, res ? res->status : 0);
+        });
+    }
+
     // this call blocks the main thread until queue_tasks.terminate() is called
     ctx_server.start_loop();
+    loop_ended.store(true);
+    if (speech_warmup.joinable()) {
+        speech_warmup.join();
+    }
 
     clean_up();
     ctx_http.join();
