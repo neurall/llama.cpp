@@ -30,6 +30,12 @@ ggml_tensor * mtmd_gen_image_graph::weight(const std::string & name) const {
     return (lane_weights ? *lane_weights : weights).at("v.gen." + name);
 }
 
+ggml_tensor * mtmd_gen_image_graph::product(ggml_tensor * w, ggml_tensor * x) const {
+    ggml_tensor * y = ggml_mul_mat(ctx0, w, x);
+    ggml_prec_set_acc(y, GGML_PREC_F16);
+    return y;
+}
+
 void mtmd_gen_image_graph::on_lane(size_t i, const std::function<void(int from, int to)> & f) {
     auto next = [&](ggml_tensor * t) { return t ? ggml_get_next_tensor(ctx0, t) : ggml_get_first_tensor(ctx0); };
     if (place) { // what was built between two lanes keeps the scheduler's choice

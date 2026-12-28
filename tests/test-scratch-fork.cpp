@@ -20,6 +20,7 @@
 #include "../ggml/src/ggml-op-slots-fork.h"   // the fork's MUL_MAT_ID src slots
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -223,6 +224,21 @@ int main(int argc, char ** argv) {
                             return ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, sh.ne00, sh.ne01), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, sh.ne00, t));
                         }, no_ids, asked, computed)) { n_skipped++; continue; }
                     snprintf(what, sizeof(what), "MUL_MAT %-8s %5lld x %-5lld, %5lld columns", ggml_type_name(type), (long long) sh.ne00, (long long) sh.ne01, (long long) t);
+                    check(asked, computed, true);
+                }
+            }
+        }
+        // sums in half precision allowed (picture and video networks): weights, one part of the tokens and its sums in FP16, on the cards that take them
+        for (ggml_type type : { GGML_TYPE_Q4_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0 }) {
+            for (const auto & wk : std::vector<std::array<int64_t, 2>>{ { 5120, 5120 }, { 5120, 13824 }, { 13824, 5120 } }) {
+                for (int64_t t : { 1000, 1024, 2049, 4096, 14040 }) {
+                    size_t asked = 0, computed = 0;
+                    if (!run_op(be, (int) d, region, cap, [&](ggml_context * ctx, ggml_tensor **) {
+                            ggml_tensor * y = ggml_mul_mat(ctx, ggml_new_tensor_2d(ctx, type, wk[0], wk[1]), ggml_new_tensor_2d(ctx, GGML_TYPE_F32, wk[0], t));
+                            ggml_prec_set_acc(y, GGML_PREC_F16);
+                            return y;
+                        }, no_ids, asked, computed)) { n_skipped++; continue; }
+                    snprintf(what, sizeof(what), "MUL_MAT %s %lld x %lld, %lld columns, half precision allowed", ggml_type_name(type), (long long) wk[0], (long long) wk[1], (long long) t);
                     check(asked, computed, true);
                 }
             }

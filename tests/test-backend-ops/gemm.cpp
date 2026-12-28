@@ -270,6 +270,37 @@ struct test_mul_mat_compute_type : public test_mul_mat {
     }
 };
 
+// the graph allows sums in half precision (GGML_PREC_F16): a backend that takes them keeps the error of its 8-bit kernels, also where a sum of such numbers would pass 65504
+struct test_mul_mat_half_sums : public test_mul_mat {
+    const float most; // the numbers of b are in [-most, most]
+
+    std::string vars() override {
+        return test_mul_mat::vars() + "," + VAR_TO_STR(most);
+    }
+
+    // the 8-bit kernels reach 5e-5 (0.7 % of a token's outputs)
+    double max_nmse_err() override {
+        return 5e-5;
+    }
+
+    test_mul_mat_half_sums(ggml_type type_a, int64_t m, int64_t n, int64_t k, float most)
+        : test_mul_mat(type_a, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}), most(most) {}
+
+    using test_mul_mat::build_graph;
+    ggml_tensor * build_graph(ggml_context * ctx, ggml_context * ctx_weights) override {
+        ggml_tensor * out = test_mul_mat::build_graph(ctx, ctx_weights);
+        ggml_prec_set_acc(out, GGML_PREC_F16);
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            const float a = strcmp(t->name, "b") == 0 ? most : 1.0f;
+            init_tensor_uniform(t, -a, a);
+        }
+    }
+};
+
 // GGML_HINT_SRC0_IS_HADAMARD
 struct test_mul_mat_hadamard : public test_mul_mat {
     const ggml_type type_dst;
@@ -1274,6 +1305,16 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
 
     for (int64_t n : {1, 16}) {
         test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 4, 2, false, 32, n, 256, 0, false, false, 0, true));
+    }
+
+    // big passes of picture and video networks: sums in half precision allowed
+    for (ggml_type type_a : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0}) {
+        test_cases.emplace_back(new test_mul_mat_half_sums(type_a, 1024, 4100, 1536, 1.0f));
+        test_cases.emplace_back(new test_mul_mat_half_sums(type_a, 512, 5000, 13824, 1.0f));
+    }
+    // not for Q4_K and Q5_K: where an 8-bit kernel runs, the sum of 32 numbers of b in its blocks ends at 65504
+    for (float most : {1e-3f, 1e6f}) {
+        test_cases.emplace_back(new test_mul_mat_half_sums(GGML_TYPE_Q6_K, 1024, 4100, 1536, most));
     }
 
 #if 0

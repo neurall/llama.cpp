@@ -23,3 +23,8 @@ bool ggml_cuda_mul_mat_vec_f_chunked_ok(const ggml_tensor * src0, const ggml_ten
 
 // mm.cu: which kernel each MUL_MAT / MUL_MAT_ID ran, per weight type (ggml_backend_kernel_counts_fork, read through get_proc_address in ggml-cuda.cu)
 size_t ggml_backend_cuda_kernel_counts_fork(char * buf, size_t len, int slot);
+
+// mm-wide-fork.cu: a product of many tokens in half precision: whether it is taken, its scratch (the weights and one part of the tokens in FP16), the product
+bool   ggml_cuda_use_mm_wide_fork(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst, int cc);
+size_t ggml_cuda_mm_wide_scratch_fork(const ggml_tensor * src0, const ggml_tensor * src1, size_t top);
+void   ggml_cuda_mul_mat_wide_fork(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);

@@ -475,10 +475,10 @@ bool ggml_cuda_mul_mat_vec_f_chunked_ok(const ggml_tensor * src0, const ggml_ten
 // fork: which kernel a MUL_MAT / MUL_MAT_ID ran. Counted per weight type and path (ggml_backend_kernel_counts_fork: the decode window's kernel line),
 // and the first use of a path for a type, a row class (up to 1024, up to 8192, more) and a column class (1 .. 8, up to 16, 64, 256, more) is logged
 // once with the few-row minimum in force, so a model run shows which kernel served which shape and where the paths cross.
-enum { GGML_CUDA_KP_MMVF, GGML_CUDA_KP_MMF, GGML_CUDA_KP_MMVQ, GGML_CUDA_KP_FEW, GGML_CUDA_KP_MMQ, GGML_CUDA_KP_OTHER, GGML_CUDA_KP_N };
+enum { GGML_CUDA_KP_MMVF, GGML_CUDA_KP_MMF, GGML_CUDA_KP_MMVQ, GGML_CUDA_KP_FEW, GGML_CUDA_KP_MMQ, GGML_CUDA_KP_WIDE, GGML_CUDA_KP_OTHER, GGML_CUDA_KP_N };
 static const char * const g_cuda_kp_names[2 * GGML_CUDA_KP_N] = {
-    "MMVF", "MMF", "MMVQ", "few-row MMQ", "MMQ", "cuBLAS or other",
-    "MMVF (ids)", "MMF (ids)", "MMVQ (ids)", "few-row MMQ (ids)", "MMQ (ids)", "other (ids)",
+    "MMVF", "MMF", "MMVQ", "few-row MMQ", "MMQ", "half precision", "cuBLAS or other",
+    "MMVF (ids)", "MMF (ids)", "MMVQ (ids)", "few-row MMQ (ids)", "MMQ (ids)", "half precision (ids)", "other (ids)",
 };
 static std::atomic<uint64_t> g_cuda_kp_calls[GGML_TYPE_COUNT][2 * GGML_CUDA_KP_N];
 static std::atomic<uint64_t> g_cuda_kp_seen[GGML_TYPE_COUNT][2 * GGML_CUDA_KP_N];   // bit: row class * 12 + column class
@@ -582,6 +582,11 @@ static bool ggml_cuda_mul_mat(ggml_backend_cuda_context & ctx, const ggml_tensor
         ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_FEW, cc);
         ggml_cuda_mul_mat_q_few(ctx, src0, src1, nullptr, dst, scale_fold ? &fusion : nullptr);
         return scale_fold;
+    }
+    if (ggml_cuda_use_mm_wide_fork(src0, src1, dst, cc)) {
+        ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_WIDE, cc);
+        ggml_cuda_mul_mat_wide_fork(ctx, src0, src1, dst);
+        return false;
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
         ggml_cuda_kernel_note(0, src0, ne11, GGML_CUDA_KP_MMQ, cc);
@@ -1055,6 +1060,9 @@ size_t ggml_cuda_mm_scratch_fork(int device, const ggml_tensor * src0, const ggm
     }
     if (use_mmq_few) {
         return ggml_cuda_mmq_few_scratch_fork(src0, src1, nullptr, top);
+    }
+    if (ggml_cuda_use_mm_wide_fork(src0, src1, dst, cc)) {
+        return ggml_cuda_mm_wide_scratch_fork(src0, src1, top);
     }
     if (ggml_cuda_should_use_mmq(src0->type, cc, ne11, /*n_experts =*/ 0)) {
         return ggml_cuda_mmq_scratch_fork(device, src0, src1, nullptr, dst, top);

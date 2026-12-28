@@ -15,7 +15,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given, int n_pa
     make_room(lanes_of(n_rows).size(), n_chunks);
 
     auto linear = [&](const std::string & name, ggml_tensor * x) {
-        return ggml_add(ctx0, ggml_mul_mat(ctx0, weight(net + "." + name + ".weight"), x), weight(net + "." + name + ".bias"));
+        return ggml_add(ctx0, product(weight(net + "." + name + ".weight"), x), weight(net + "." + name + ".bias"));
     };
 
     lane_rows = n_rows;

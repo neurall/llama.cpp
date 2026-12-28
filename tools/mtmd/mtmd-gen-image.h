@@ -176,6 +176,7 @@ protected:
     ggml_tensor *                  lane_last    = nullptr; // the last tensor that has its card
 
     ggml_tensor * weight(const std::string & name) const;
+    ggml_tensor * product(ggml_tensor * w, ggml_tensor * x) const; // w * x of a layer. Sums in half precision will do: where a pass has many tokens some GPUs are fastest in it
     bool          has(const std::string & name) const;
     ggml_tensor * input(ggml_type type, const char * name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1, int64_t ne3 = 1) const;
     ggml_cgraph * finish(ggml_tensor * out) const;

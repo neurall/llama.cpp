@@ -31,7 +31,7 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
     make_room(lanes_of(n_run).size(), n_chunks);
 
     auto linear = [&](const std::string & name, ggml_tensor * x) {
-        return ggml_mul_mat(ctx0, weight("dit." + name + ".weight"), x);
+        return product(weight("dit." + name + ".weight"), x);
     };
     auto rows = [&](ggml_tensor * x, int64_t first, int64_t last) {
         return ggml_view_2d(ctx0, x, x->ne[0], last - first, x->nb[1], first * x->nb[1]);
