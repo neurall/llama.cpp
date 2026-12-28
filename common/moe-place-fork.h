@@ -191,6 +191,30 @@ static inline halves_est cut_pick(const cut_in & in, double n_p, double n_g, dou
     r.halve     = r.halves_ms < 0.97 * r.layers_ms;
     return r;
 }
+// One card against several for a dense model: ms of the request on card j alone, and with whole layers per card. The best way over several cards (these layers or the matrices cut) is
+// taken only when it is 3 % faster than the best card that holds the model with its longest context (hold_b); else that card, and the others stay free. card: -1 = several cards.
+// shortcut: the hand-over of a token between two cards' layers is not in layers_ms (not measured before the load), so a very small model looks a little better on several than it is
+struct one_card { int card = -1; double one_ms = 0, several_ms = 0; };
+static inline one_card one_card_pick(const cut_in & in, double n_p, double n_g, double cut_ms, double hold_b, const std::vector<double> & free_b) {
+    one_card r;
+    const size_t n = in.toks.size(), N = in.card.size();
+    if (n < 2 || N < 2 || in.toks[0] != 1 || free_b.size() != N || !(hold_b > 0.0)) { return r; }
+    for (const auto & c : in.card) { if (c.size() != n || std::any_of(c.begin(), c.end(), [](double v) { return !(v > 0); })) { return r; } }
+    cut_in l = in;
+    l.cut.assign(n, 1.0);   // cut_pick asks for them; only its price of whole layers is read
+    r.several_ms = cut_pick(l, n_p, n_g).layers_ms;
+    if (cut_ms > 0.0) { r.several_ms = std::min(r.several_ms, cut_ms); }
+    int best = -1;
+    for (size_t j = 0; j < N; ++j) {
+        if (!(hold_b < free_b[j])) { continue; }
+        double p = 0;
+        for (size_t i = 1; i < n; ++i) { const double v = std::max(1.0, n_p / in.toks[i]) * in.card[j][i]; if (i == 1 || v < p) { p = v; } }
+        const double ms = in.n_layer * ((n_p > 0 ? p : 0) + n_g * in.card[j][0]) / 1e3;
+        if (best < 0 || ms < 0.97 * r.one_ms) { best = (int) j; r.one_ms = ms; }
+    }
+    if (best >= 0 && !(r.several_ms < 0.97 * r.one_ms)) { r.card = best; }
+    return r;
+}
 // ms the matrices and the KV (bytes in all) take to their parts for one answer and back: every card gives (N-1)/N of its N-th away and takes as much in, one after the other
 // on its link (gbs: GB/s). 0: the link is not measured
 static inline double cut_move_ms(double bytes, size_t N, double gbs) { return gbs > 0 && N > 0 ? 4.0 * (double) (N - 1) / (double) (N * N) * bytes / (gbs * 1e6) : 0.0; }

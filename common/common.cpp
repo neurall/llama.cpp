@@ -3161,6 +3161,8 @@ static bool common_sound_card(common_params & params) {
     return true;
 }
 
+static cut_in g_cut_in_fork;       // what the cards took for a layer, and the time of the cut when it was picked: common_dense_one_card reads both
+static double g_cut_ms_fork = 0.0;
 static bool common_dense_halves(common_params & params, const std::string & arch, int n_layer, uint32_t n_embd, bool plain, bool prefer_in, bool prefer_out, bool pool) {
     const char * o = llama_moe_get_opt("dense-halves");
     const bool given = o && atoi(o) != 0;
@@ -3171,6 +3173,8 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     const bool        by_pass = atoi(how.c_str()) != 0;
     llama_moe_set_opt("split-by-pass", "0");   // the context reads it: off until this start picks it
     g_halves_on_fork = false;
+    g_cut_in_fork = cut_in();
+    g_cut_ms_fork = 0.0;
     if (params.fork_off || n_layer <= 0 || n_embd == 0) { return false; }
     const size_t bytes = common_model_file_size(params.model.path);
     size_t room = 0;
@@ -3199,6 +3203,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
             return false;
         }
         for (size_t j = 0; j < N; ++j) { in.card[j].assign(us.begin() + j * n, us.begin() + (j + 1) * n); }
+        g_cut_in_fork = in;
     }
     const auto list = [](const std::vector<double> & v, const char * f) { std::string s; for (double x : v) { s += (s.empty() ? "" : "/") + string_format(f, x); } return s; };
     std::vector<double> alone(N), share, cap;
@@ -3319,6 +3324,7 @@ static bool common_dense_halves(common_params & params, const std::string & arch
         share = next;
     }
     if (by_pass) { llama_moe_set_opt("split-by-pass", how.c_str()); }
+    g_cut_ms_fork = e.halves_ms;
     if (by_pass && pool) {
         params = before;
         decide_fork("dense_halves", string_format("on: %zu cards compute every token of the answer, parts %s in the memory of the whole layers; the prompt on whole layers, card after card", devs.size(),
@@ -3334,6 +3340,45 @@ static bool common_dense_halves(common_params & params, const std::string & arch
     g_halves_on_fork  = true;
     decide_fork("dense_halves", string_format("on: %zu cards compute every token, parts %s%s, context %d%s, passes of %d", devs.size(), list(sh, "%.3f").c_str(), forced ? " (given by matrix-shares, not picked)" : by_pass ? " for the answer, the prompt on whole layers" : "", params.n_ctx,
             grow && before.n_ctx <= 0 ? string_format(" growing with the requests up to %u", params.ctx_cap).c_str() : " fixed", params.n_ubatch), why);
+    return true;
+}
+// One card for the whole model unless several are 3 % faster (user 2026-12-28), from the times the cards took for one of its layers; asked behind common_dense_halves, which finds what the
+// cut is worth. Only a card that holds the weights with the KV of the longest context is asked, so no context gets shorter by it. kv_b: bytes of KV a cell, all layers whole (a window
+// layer counted whole keeps several cards where one might do). Cards, a split or parts given by hand stay. --moe one-card=0: all cards, as before
+static bool common_dense_one_card(common_params & params, const common_params & before, int n_layer, uint32_t n_embd, double kv_b, uint32_t trained, bool prefer_in, bool prefer_out) {
+    const char * o = llama_moe_get_opt("one-card"), * dh = llama_moe_get_opt("dense-halves");
+    const bool own = !before.devices.empty() || before.split_mode != LLAMA_SPLIT_MODE_LAYER || llama_moe_get_opt("matrix-shares") || (dh && atoi(dh) != 0) ||
+                     std::any_of(std::begin(before.tensor_split), std::end(before.tensor_split), [](float v) { return v != 0.0f; });
+    if ((o && atoi(o) == 0) || before.fork_off || own || g_gpu_used.size() < 2 || n_layer <= 0 || n_embd == 0) { return false; }
+    const size_t N = g_gpu_used.size();
+    const double bytes = (double) common_model_file_size(before.model.path);
+    std::vector<double> free_b;
+    for (ggml_backend_dev_t d : g_gpu_used) { size_t f = 0, t = 0; ggml_backend_dev_memory(d, &f, &t); free_b.push_back((double) f); }
+    uint32_t cells = before.n_ctx > 0 ? (uint32_t) before.n_ctx : trained;
+    if (before.n_ctx <= 0 && before.ctx_cap > 0) { cells = std::min(cells, before.ctx_cap); }
+    double hold = bytes + kv_b * cells;
+    for (const std::string & f : { before.mmproj.path, before.speculative.draft.mparams.path }) { if (!f.empty()) { hold += (double) common_model_file_size(f); } }
+    if (cells == 0 || std::none_of(free_b.begin(), free_b.end(), [&](double f) { return hold < f; })) { return false; }
+    cut_in in = g_cut_in_fork;
+    if (in.card.size() != N) {   // the cut was refused before anything was timed
+        in = cut_in();
+        in.n_layer = n_layer;
+        in.toks    = { 1, 256, 512, 1024, 2048 };
+        std::vector<double> us(N * in.toks.size(), 0.0);
+        if (!llama_gpu_probe_layer_fork(g_gpu_used.data(), (int) N, common_model_main_type(before.model.path), n_embd, bytes / n_layer, in.toks.data(), (int) in.toks.size(), us.data())) { return false; }
+        for (size_t j = 0; j < N; ++j) { in.card.emplace_back(us.begin() + j * in.toks.size(), us.begin() + (j + 1) * in.toks.size()); }
+    }
+    const double n_p = prefer_out && !prefer_in ? 0.0 : moe_auto_est_prompt(before), n_g = prefer_in && !prefer_out ? 0.0 : moe_auto_est_gen(before);
+    const one_card r = one_card_pick(in, n_p, n_g, g_cut_ms_fork, hold, free_b);
+    const std::string why = string_format("a request of %.0f prompt and %.0f answer tokens: %.2f s on the best card alone, %.2f s on %zu cards; several cards must be 3 %% faster (--moe one-card=0: all cards)",
+            n_p, n_g, r.one_ms / 1e3, r.several_ms / 1e3, N);
+    if (r.card < 0) { decide_fork("one_card", "several cards", why); return false; }
+    params = before;   // nothing of a cut that was picked stays
+    params.devices = { g_gpu_used[r.card], nullptr };
+    llama_moe_set_opt("split-by-pass", "0");
+    llama_moe_set_opt("ctx-grow-batch", "0");
+    g_halves_on_fork = false;
+    decide_fork("one_card", ggml_backend_dev_name(g_gpu_used[r.card]), why);
     return true;
 }
 static void common_moe_cache_auto_impl(common_params & params) {
@@ -3376,6 +3421,10 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const int      n_phys = (int) get_uint(arch + ".block_count"), loop_s = (int) get_uint(arch + ".loop.start"), loop_e = (int) get_uint(arch + ".loop.end"),
                    loop_n = (int) get_uint(arch + ".loop.count");
     const uint32_t n_embd = get_uint(arch + ".embedding_length");
+    // the KV of a cell at two bytes a value, every layer keeping all cells (one card or several); a head count that is a row of values counts as all heads
+    const uint32_t n_ctx_train = get_uint(arch + ".context_length"), n_head = std::max(1u, get_uint(arch + ".attention.head_count")), n_kv = get_uint(arch + ".attention.head_count_kv"),
+                   k_len = get_uint(arch + ".attention.key_length"), v_len = get_uint(arch + ".attention.value_length");
+    const double   kv_b = 2.0 * n_phys * (n_kv ? n_kv : n_head) * ((k_len ? k_len : n_embd / n_head) + (v_len ? v_len : n_embd / n_head));
     const bool     folded = gguf_find_key(gguf, "prism.hadamard.version") >= 0;   // folded weights: no half of them (llama-model.cpp refuses -sm tensor)
     gguf_free(gguf);
     // --moe split-by-pass=1 with an expert model: its answers run on every matrix's parts too, the experts cut like any other matrix, when the cards hold it all.
@@ -3395,7 +3444,12 @@ static void common_moe_cache_auto_impl(common_params & params) {
         g_dense_src_fork.arch = arch; g_dense_src_fork.n_embd = n_embd; g_dense_src_fork.plain = loop_n <= 1 && !folded;
         const bool pool = dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding);
         // the joint device of -sm tensor keeps its own buffers: no pool under it (given by hand, or picked here)
-        const bool cut = params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out, pool);
+        const common_params before = params;
+        bool cut = params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out, pool);
+        if (common_dense_one_card(params, before, std::max(n_phys, 0), n_embd, kv_b, n_ctx_train, pf_in, pf_out)) {
+            common_gpu_free(vf, vm, ng, params.devices);
+            cut = false;
+        }
         // under matrix split the cards' pools are made before the joint device, which then takes its weights, KV, graphs and merge buffers from them (llama_pool_open_fork)
         if (cut && !params.fork_off && !llama_moe_get_opt("pool-first")) { llama_moe_set_opt("pool-first", "1"); }
         if (cut || !pool) {
