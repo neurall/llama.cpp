@@ -147,13 +147,15 @@ struct rope_axes {
     const ggml_tensor * pos[GGML_CUDA_ROPE_AXES_FORK] = {}; // nullptr: these values are not turned
     int   dims[GGML_CUDA_ROPE_AXES_FORK] = {};
     float base[GGML_CUDA_ROPE_AXES_FORK] = {};
+    float scale[GGML_CUDA_ROPE_AXES_FORK] = {}; // of the positions
     int   n    = 0;
     int   last = -1;
     bool  in_place = false; // x are the heads
 
-    void add(const ggml_tensor * p, int d, float b) {
+    void add(const ggml_tensor * p, int d, float b, float f) {
         pos[n]    = p;
         dims[n]   = d;
+        scale[n]  = f;
         base[n++] = b;
     }
 };
@@ -167,7 +169,7 @@ bool is_turn(const ggml_tensor * r) {
     const ggml_tensor * x = r->src[0];
     return r->op == GGML_OP_ROPE && r->type == GGML_TYPE_F32 && x->type == GGML_TYPE_F32 && !r->src[2] && ggml_get_op_params_i32(r, 2) == GGML_ROPE_TYPE_NORMAL &&
         ggml_get_op_params_i32(r, 1) % 2 == 0 && ggml_get_op_params_i32(r, 15) % 2 == 0 && x->ne[0] % 2 == 0 && x->nb[0] == sizeof(float) && x->ne[3] == 1 &&
-        ggml_get_op_params_f32(r, 6) == 1.0f && ggml_get_op_params_f32(r, 7) == 0.0f && ggml_get_op_params_f32(r, 8) == 1.0f;
+        ggml_get_op_params_f32(r, 7) == 0.0f && ggml_get_op_params_f32(r, 8) == 1.0f;
 }
 
 // each axis turned at its place in the head
@@ -183,9 +185,9 @@ bool match_rope_in_place(const ggml_cgraph * g, int i, rope_axes & m) {
             break;
         }
         if (offs > at) {
-            m.add(nullptr, offs - at, 1.0f);
+            m.add(nullptr, offs - at, 1.0f, 1.0f);
         }
-        m.add(r->src[1], n, ggml_get_op_params_f32(r, 5));
+        m.add(r->src[1], n, ggml_get_op_params_f32(r, 5), ggml_get_op_params_f32(r, 6));
         at     = offs + n;
         m.last = j;
         n_turned++;
@@ -194,7 +196,7 @@ bool match_rope_in_place(const ggml_cgraph * g, int i, rope_axes & m) {
         return false;
     }
     if (at < d) {
-        m.add(nullptr, d - at, 1.0f);
+        m.add(nullptr, d - at, 1.0f, 1.0f);
     }
     return true;
 }
@@ -228,7 +230,7 @@ bool match_rope_parts(const ggml_cgraph * g, int i, rope_axes & m) {
             m.last = i_end;
         }
         i_joined = i_end;
-        m.add(r->src[1], (int) x->ne[0], ggml_get_op_params_f32(r, 5));
+        m.add(r->src[1], (int) x->ne[0], ggml_get_op_params_f32(r, 5), ggml_get_op_params_f32(r, 6));
         offs += x->ne[0] * sizeof(float);
         j = next_node(g, i_end);
         if (j < 0 || !one_reader(g, i_end)) {
@@ -257,6 +259,7 @@ struct rope_axes_args {
     const int32_t * pos[GGML_CUDA_ROPE_AXES_FORK];
     int             end[GGML_CUDA_ROPE_AXES_FORK]; // first value behind the axis
     float           theta[GGML_CUDA_ROPE_AXES_FORK];
+    float           scale[GGML_CUDA_ROPE_AXES_FORK];
 };
 
 // sine and cosine for the pair of values from place i0 of a head on, computed as rope.cu does it: the values are the same bit for bit
@@ -272,7 +275,7 @@ struct turn {
         still = !A.pos[axis];
         if (!still) {
             const int iw = i0 - (axis ? A.end[axis - 1] : 0);
-            ggml_det_sincosf(A.pos[axis][token] * ggml_det_powf(A.theta[axis], iw / 2.0f), &s, &c);
+            ggml_det_sincosf(A.scale[axis] * (A.pos[axis][token] * ggml_det_powf(A.theta[axis], iw / 2.0f)), &s, &c);
         }
     }
 
@@ -425,6 +428,7 @@ rope_axes_args rope_args(const rope_axes & m, int & d) {
         A.pos[k]   = m.pos[k] ? (const int32_t *) m.pos[k]->data : nullptr;
         A.end[k]   = d += m.dims[k];
         A.theta[k] = powf(m.base[k], -2.0f / m.dims[k]);
+        A.scale[k] = m.scale[k];
     }
     return A;
 }

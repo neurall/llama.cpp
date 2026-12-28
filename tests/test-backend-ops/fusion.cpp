@@ -260,18 +260,19 @@ struct test_media_block : public test_case {
                 }
                 x = ggml_reshape_3d(ctx, q, ne[0], ne[1], ne[2]);
             }
+            const float places = form & 32 ? 0.5f : 1.0f; // FLUX.3 counts in halves
             const int64_t dims[3] = { ne[0] / 4, form & 8 ? ne[0] / 4 : ne[0] / 2, ne[0] / 4 };
             size_t offset = form & 8 ? ne[0] / 4 * sizeof(float) : 0;
             for (int i = 0; i < 3; i++) {
                 ggml_tensor * pos  = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, ne[2]);
                 if (form & 4) {
-                    out = ggml_rope_ext(ctx, i ? out : x, pos, nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                    out = ggml_rope_ext(ctx, i ? out : x, pos, nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, places, 0.0f, 1.0f, 0.0f, 0.0f);
                     ggml_rope_set_offset(out, offset / sizeof(float));
                     offset += dims[i] * sizeof(float);
                     continue;
                 }
                 ggml_tensor * part = ggml_view_3d(ctx, x, dims[i], ne[1], ne[2], x->nb[1], x->nb[2], offset);
-                part = ggml_rope_ext(ctx, part, pos, nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+                part = ggml_rope_ext(ctx, part, pos, nullptr, dims[i], GGML_ROPE_TYPE_NORMAL, 0, 10000.0f, places, 0.0f, 1.0f, 0.0f, 0.0f);
                 out  = out ? ggml_concat(ctx, out, part, 0) : part;
                 offset += dims[i] * sizeof(float);
             }
@@ -5566,11 +5567,11 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     for (int form : { 0, 1, 2 }) {
         test_cases.emplace_back(new test_media_block("conv", { 256, 176, 32, 1 }, form));
     }
-    for (int form : { 0, 1, 4, 5, 12, 13, 20, 28, 29 }) {
+    for (int form : { 0, 1, 4, 5, 12, 13, 20, 28, 29, 32, 36, 45 }) {
         test_cases.emplace_back(new test_media_block("rope", { 128, 6, 77, 1 }, form));
     }
     // these two only with GGML_CUDA_MEDIA_BLOCKS=2 as one kernel
-    for (int form : { 0, 1, 2, 3, 4, 5, 13, 20, 21, 28, 29 }) {
+    for (int form : { 0, 1, 2, 3, 4, 5, 13, 20, 21, 28, 29, 36, 45 }) {
         test_cases.emplace_back(new test_media_block("query", { 128, 24, 77, 1 }, form));
     }
     for (int form : { 0, 1, 2 }) {
