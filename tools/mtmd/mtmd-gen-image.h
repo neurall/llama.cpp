@@ -280,6 +280,11 @@ struct mtmd_gen_image_runner {
     void begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
     void begin_steps_video(int n_tokens, int n_given);
 
+    // once, before the first request and before a text encoder is loaded: times the network on each card for pictures of this size, which also loads its kernels
+    // and opens the memory pool of each card. begin_steps finds the times then
+    void time_cards(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
+    void time_cards_video(int n_tokens, int n_given);
+
     // nothing more is to come: gives the memory of all stages back, to be called after an error too
     void end();
 
@@ -341,7 +346,16 @@ private:
     // seconds of one step on the first card, calculated; infinite: it has no way there
     double step_on_one_card(mtmd_split_cards & s, double bytes, const std::vector<double> & seconds);
     // of the network on each card, measured with all its weights there; empty: a card cannot run it
-    std::vector<double> seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix, double bytes); // bytes: of its weights
+    // at_start: all cards in any case, no request waits
+    std::vector<double> seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix, double bytes, bool at_start); // bytes: of its weights
+    // what time_cards measured, by the rows of the pictures to make in a step
+    struct timed_step { int rows; std::vector<double> seconds; };
+    std::map<int, timed_step> timed;
+    std::pair<int, int> rows_of_a_step() const; // of the pictures to make, of all tokens
+    void time_cards(running next);
+    running steps_of(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
+    running steps_of_video(int n_tokens, int n_given);
+    double network_in_ram() const; // bytes of its weights, 0: only the drive holds some of them
     // the planner's word for a step in seconds, 0: none, and what the steps took
     double claim = 0.0;
     std::vector<double> took;

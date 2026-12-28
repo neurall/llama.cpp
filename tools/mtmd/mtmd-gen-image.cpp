@@ -674,7 +674,7 @@ static std::map<std::string, ggml_tensor *> one_layer_of(const std::map<std::str
     return res;
 }
 
-std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix, double bytes) {
+std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & s, const std::string & prefix, double bytes, bool at_start) {
     const auto & build = stage.together.empty() ? stage.graphs[0] : stage.together[0];
     const auto   few   = one_layer_of(weights, prefix);
     const int64_t t0 = ggml_time_us();
@@ -724,7 +724,7 @@ std::vector<double> mtmd_gen_image_runner::seconds_of_a_step(mtmd_split_cards & 
         const char * o = llama_moe_get_opt("media-split");
         const double here = std::min(bytes, (double) llama_layer_pool_room_fork(dev));
         const double one  = mtmd_plan_one({ res[0], link / stage.graphs.size(), here }, bytes, mtmd_split_cards::ahead()); // what has no room is sent for each graph
-        if (res.size() == 1 && !o && link > 0.0 &&
+        if (res.size() == 1 && !o && !at_start && link > 0.0 &&
             !mtmd_plan_worth_timing(n_steps, res[0], one - res[0], (int) s.n_cards(), timing, here / link)) {
             LOG_INF("%s: DECISION media_split: one card; its %d steps of %.0f ms are over before the other cards are timed and loaded\n", __func__, n_steps, 1e3 * res[0]);
             return {};
@@ -846,6 +846,61 @@ double mtmd_gen_image_runner::step_on_rows(mtmd_split_cards & s) {
     return res;
 }
 
+double mtmd_gen_image_runner::network_in_ram() const {
+    const std::string & prefix = mtmd_gen_image_parts()[NETWORK].prefixes[0];
+    double res = 0.0;
+    for (const auto & [name, t] : model.cbx_tensors) {
+        if (name.rfind(prefix, 0) == 0) {
+            if (!t->buffer || model.drive_offsets.count(name)) {
+                return 0.0;
+            }
+            res += ggml_nbytes(t);
+        }
+    }
+    return res;
+}
+
+std::pair<int, int> mtmd_gen_image_runner::rows_of_a_step() const {
+    std::pair<int, int> res = { 0, 0 };
+    for (const auto & [all, before] : stage.tokens) {
+        res.first  += all - before;
+        res.second += all;
+    }
+    return res;
+}
+
+void mtmd_gen_image_runner::time_cards(running next) {
+    const char * o = llama_moe_get_opt("media-split");
+    if ((o && atoi(o) == 0) || !card.layered()) {
+        return;
+    }
+    if (model.reading.valid()) {
+        model.reading.get(); // the weights are in RAM
+    }
+    const double bytes = network_in_ram();
+    mtmd_split_cards s(backends.backend, backends.backend_cpu);
+    if (bytes == 0.0 || s.n_cards() < 2) {
+        return;
+    }
+    leave();
+    card.close();
+    stage   = std::move(next);
+    weights = model.cbx_tensors;
+    auto seconds = seconds_of_a_step(s, mtmd_gen_image_parts()[NETWORK].prefixes[0], bytes, /* at_start */ true);
+    if (!seconds.empty()) {
+        const auto [rows_new, rows_all] = rows_of_a_step();
+        timed[rows_new] = { rows_all, std::move(seconds) };
+    }
+    leave();
+    stage = {};
+    layouts.clear();
+    n_text.clear();
+    n_chunks = 1;
+    for (ggml_backend_t b : s.backends()) {
+        llama_layer_pool_room_fork(ggml_backend_get_device(b)); // opens the pools again: the first request finds them
+    }
+}
+
 // the network on all cards at once, when that is calculated to be faster: parts of its matrices, or parts of the rows of its tokens. --moe media-split=0: never,
 // =1: the matrices in any case, =2: the rows
 bool mtmd_gen_image_runner::enter_split() {
@@ -856,14 +911,9 @@ bool mtmd_gen_image_runner::enter_split() {
     }
     stage.one_card = true; // until it stands
     const std::string & prefix = mtmd_gen_image_parts()[NETWORK].prefixes[0];
-    double bytes = 0.0;
-    for (const auto & [name, t] : model.cbx_tensors) {
-        if (name.rfind(prefix, 0) == 0) {
-            if (!t->buffer || model.drive_offsets.count(name)) {
-                return false; // only the drive holds it
-            }
-            bytes += ggml_nbytes(t);
-        }
+    const double bytes = network_in_ram();
+    if (bytes == 0.0) {
+        return false;
     }
     auto s = std::make_unique<mtmd_split_cards>(backends.backend, backends.backend_cpu);
     if (s->n_cards() < 2) {
@@ -872,7 +922,16 @@ bool mtmd_gen_image_runner::enter_split() {
     leave();
     card.close(); // its room goes back to the pool of the card
     weights  = model.cbx_tensors;
-    const double one = step_on_one_card(*s, bytes, seconds_of_a_step(*s, prefix, bytes));
+    std::vector<double> seconds;
+    const auto [rows_new, rows_all] = rows_of_a_step();
+    if (const auto it = timed.find(rows_new); it != timed.end()) {
+        for (double t : it->second.seconds) {
+            seconds.push_back(t * rows_all / it->second.rows); // the text has another length
+        }
+    } else {
+        seconds = seconds_of_a_step(*s, prefix, bytes, /* at_start */ false);
+    }
+    const double one = step_on_one_card(*s, bytes, seconds);
     const int    way = forced ? atoi(o) : 0;
     double by_rows = std::numeric_limits<double>::infinity();
     if (way != 1) {
@@ -1088,6 +1147,11 @@ bool mtmd_gen_image_runner::enter_choice() {
             for (const auto & p : mtmd_gen_image_parts()) {
                 prefixes.push_back(p.prefixes);
             }
+            if (stage.part == DECODER && !card.laid()) {
+                // the steps ran on several cards: the network has no use on one now, and 6.6 GB of it took 0.26 s of a decode of 0.56 s (Qwen-Image-2.1, 2026-12-28)
+                prefixes[NETWORK].clear();
+                prefixes[ENCODER].clear();
+            }
             if (!card.lay(model, prefixes, stage.part, stage.graphs_of(c), whole)) {
                 continue;
             }
@@ -1199,7 +1263,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_giv
     return gf;
 }
 
-void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) {
+mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) {
     this->layouts = layouts;
     this->n_text  = n_text;
     running next;
@@ -1222,16 +1286,21 @@ void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_l
             }
         }
     };
-    enter(std::move(next));
+    return next;
 }
 
-void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given) {
+void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { enter(steps_of(layouts, n_text)); }
+void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given) { enter(steps_of_video(n_tokens, n_given)); }
+void mtmd_gen_image_runner::time_cards(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { time_cards(steps_of(layouts, n_text)); }
+void mtmd_gen_image_runner::time_cards_video(int n_tokens, int n_given) { time_cards(steps_of_video(n_tokens, n_given)); }
+
+mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of_video(int n_tokens, int n_given) {
     running next;
     next.part    = NETWORK;
     next.choices = network_choices(/* with_kept */ false, /* with_together */ false);
     next.graphs.push_back([=]() { return build_network_video(n_tokens, n_given); });
     next.tokens.emplace_back(n_tokens, 0);
-    enter(std::move(next));
+    return next;
 }
 
 bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * (mtmd_gen_image_graph::part)> & build, const inputs & first, const inputs & all, const void * key,

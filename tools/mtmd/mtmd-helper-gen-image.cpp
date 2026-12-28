@@ -146,6 +146,10 @@ bool encode_video_prompt(llama_context * lctx, const char * prompt, std::vector<
 int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_seq_id seq_id,
                               const mtmd_helper_gen_image_input * input, const mtmd_gen_image_params * params, unsigned char * rgba) {
     const bool is_video = mtmd_support_gen_video(ctx);
+    if (const int n = llama_model_n_embd(llama_get_model(lctx)); n != mtmd_gen_image_n_embd(ctx)) {
+        LOG_ERR("%s: the text encoder gives rows of %d values, the picture model reads %d: a wrong mmproj\n", __func__, n, mtmd_gen_image_n_embd(ctx));
+        return 1;
+    }
     if (input->n_images > 0 && (is_video || !mtmd_support_vision(ctx))) {
         LOG_ERR("%s: %s\n", __func__, is_video ? "a video model cannot edit pictures, it takes a first frame" : "editing a picture needs a vision encoder in the mmproj");
         return 1;

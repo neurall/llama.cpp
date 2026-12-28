@@ -33,6 +33,7 @@ struct mtmd_stage_card : mtmd_stage_memory {
 
     // the pool is made for these stages, no chat model has one: their weights are laid out in it by the code that moves the layers of the text models
     bool layered() const;
+    bool laid() const { return is_laid; }
     // lays out the pool for the stage i (prefixes: of the names of the weights of each stage) and its part "kept", the weights of the other stages behind it
     // as far as there is room. false: no room for it in this size. whole: all its weights lie on the card
     bool lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole);

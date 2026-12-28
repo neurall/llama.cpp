@@ -1068,7 +1068,8 @@ struct mtmd_context {
                     n_embd_text, n_embd_gen));
             }
         }
-        if (gen_image && text_model && llama_model_n_embd(text_model) != models.gen_i->n_mmproj_embd()) {
+        // a vocabulary-only model has no width: mtmd_helper_gen_image compares the encoder's
+        if (gen_image && text_model && llama_model_n_embd(text_model) > 0 && llama_model_n_embd(text_model) != models.gen_i->n_mmproj_embd()) {
             throw std::runtime_error(mtmd_format(
                 "mismatch between text model (n_embd = %d) and the picture generation mmproj (n_embd = %d)\n"
                 "hint: you may be using wrong mmproj\n",
@@ -3266,6 +3267,34 @@ struct gen_image_end {
     mtmd_gen_image_runner & runner;
     ~gen_image_end() { runner.end(); }
 };
+
+int32_t mtmd_gen_image_n_embd(const mtmd_context * ctx) {
+    return ctx->gen_image ? ctx->gen_image->model.n_mmproj_embd() : 0;
+}
+
+void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
+    if (!ctx->gen_image) {
+        return;
+    }
+    auto & runner = *ctx->gen_image;
+    const int multiple = runner.size_multiple();
+    if (params->width <= 0 || params->height <= 0 || params->width % multiple != 0 || params->height % multiple != 0 || params->n_frames < 1) {
+        return; // the request says what is wrong
+    }
+    const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
+    std::lock_guard<std::mutex> lock(ctx->compute_mutex);
+    const gen_image_end end { runner };
+    if (runner.is_video()) {
+        runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch), 0);
+        return;
+    }
+    const int n_text = 64; // a short prompt; the times are scaled to the real one
+    const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text, 0), { { lh, lw } });
+    const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
+    runner.time_cards(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, n_text));
+} catch (const std::exception & e) {
+    LOG_WRN("%s: the cards are timed by the first request: %s\n", __func__, e.what());
+}
 
 int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params, const mtmd_gen_image_input * input, unsigned char * rgba) try {
     if (!ctx->gen_image) {

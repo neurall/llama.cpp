@@ -12,6 +12,7 @@
 #include "sheredom/subprocess.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -201,6 +202,7 @@ static std::string batch_path(const std::string & path, int k, int n) {
 }
 
 int main(int argc, char ** argv) {
+    const auto t_begin = std::chrono::steady_clock::now();
     options o;
     std::vector<std::string> args;
     bool is_vae = false, is_gen = false;
@@ -262,6 +264,38 @@ int main(int argc, char ** argv) {
     // as in the server: the first pass of a chat model makes the pool, the picture model is loaded after it
     // without a chat model the text encoder is loaded in the same way, as much of it on the card as fits, and leaves when it has read the prompt
     common_init_result_ptr chat;
+    llama_model_ptr vocab; // of the text encoder, the mmproj reads it
+    mtmd::context_ptr ctx;
+    auto load_mmproj = [&](const llama_model * text_model) {
+        mtmd_context_params params = mtmd_context_params_default();
+        params.use_gpu   = !o.use_cpu;
+        params.n_threads = 16;
+        ctx.reset(mtmd_init_from_file(args[1].c_str(), text_model, params));
+        if (!ctx || !mtmd_support_gen_image(ctx.get())) {
+            std::printf("%s has no picture generation model\n", args[1].c_str());
+            return false;
+        }
+        return true;
+    };
+    auto make_params = [&]() {
+        mtmd_gen_image_params gp = mtmd_gen_image_params_default(ctx.get());
+        gp.width      = o.width    > 0 ? o.width    : gp.width;
+        gp.height     = o.height   > 0 ? o.height   : gp.height;
+        gp.n_frames   = o.n_frames > 0 ? o.n_frames : gp.n_frames;
+        gp.n_batch    = o.n_batch  > 0 ? o.n_batch  : gp.n_batch;
+        gp.n_steps    = o.n_steps;
+        gp.cfg_scale  = o.cfg_scale;
+        gp.sampler    = o.sampler.empty()  ? nullptr : o.sampler.c_str();
+        gp.schedule   = o.schedule.empty() ? nullptr : o.schedule.c_str();
+        gp.flow_shift = o.flow_shift;
+        gp.eta        = o.eta;
+        gp.strength   = o.strength;
+        gp.sigmas     = o.sigmas.empty() ? nullptr : o.sigmas.data();
+        gp.n_sigmas   = o.sigmas.size();
+        gp.seed       = o.seed;
+        gp.noise      = o.std_noise ? MTMD_GEN_IMAGE_NOISE_STD : MTMD_GEN_IMAGE_NOISE_PHILOX;
+        return gp;
+    };
     if (is_gen) {
         common_params cp;
         std::vector<std::string> cargs = { argv[0], "-m", o.pool.empty() ? args[2] : o.pool, "-c", std::to_string(2048 + 4096 * o.ref_images.size()), "-np", "1" };
@@ -292,7 +326,17 @@ int main(int argc, char ** argv) {
         llama_model_params vp = llama_model_default_params();
         vp.vocab_only = true;
         vp.devices = cp.devices.empty() ? nullptr : cp.devices.data();
-        llama_model_ptr vocab(o.pool.empty() ? llama_model_load_from_file(args[2].c_str(), vp) : nullptr);
+        if (o.pool.empty()) {
+            vocab.reset(llama_model_load_from_file(args[2].c_str(), vp));
+        }
+        if (vocab && !o.use_cpu) {
+            // the one-time work belongs to the start, and the cards are free for it only before the encoder comes
+            if (!load_mmproj(vocab.get())) {
+                return 1;
+            }
+            const mtmd_gen_image_params gp = make_params();
+            mtmd_gen_image_prepare(ctx.get(), &gp);
+        }
         if (o.pool.empty() && !cp.devices.empty()) {
             // the vocabulary's load has opened the pool. What the card has beside it is CUDA's: counted as room, 5757 MiB of weights were sent into 5636 (6 GB card, 2026-12-28)
             size_t total = 0;
@@ -357,12 +401,7 @@ int main(int argc, char ** argv) {
         }
     }
 
-    mtmd_context_params params = mtmd_context_params_default();
-    params.use_gpu   = !o.use_cpu;
-    params.n_threads = 16;
-    mtmd::context_ptr ctx(mtmd_init_from_file(args[1].c_str(), model, params));
-    if (!ctx || !mtmd_support_gen_image(ctx.get())) {
-        std::printf("%s has no picture generation model\n", args[1].c_str());
+    if (!ctx && !load_mmproj(model)) {
         return 1;
     }
 
@@ -393,22 +432,7 @@ int main(int argc, char ** argv) {
             res = write_result(args[3], w, h, n_frames, o.fps, out.data()) ? 0 : 1;
         }
     } else {
-        mtmd_gen_image_params gp = mtmd_gen_image_params_default(ctx.get());
-        gp.width      = o.width    > 0 ? o.width    : gp.width;
-        gp.height     = o.height   > 0 ? o.height   : gp.height;
-        gp.n_frames   = o.n_frames > 0 ? o.n_frames : gp.n_frames;
-        gp.n_batch    = o.n_batch  > 0 ? o.n_batch  : gp.n_batch;
-        gp.n_steps    = o.n_steps;
-        gp.cfg_scale  = o.cfg_scale;
-        gp.sampler    = o.sampler.empty()  ? nullptr : o.sampler.c_str();
-        gp.schedule   = o.schedule.empty() ? nullptr : o.schedule.c_str();
-        gp.flow_shift = o.flow_shift;
-        gp.eta        = o.eta;
-        gp.strength   = o.strength;
-        gp.sigmas     = o.sigmas.empty() ? nullptr : o.sigmas.data();
-        gp.n_sigmas   = o.sigmas.size();
-        gp.seed       = o.seed;
-        gp.noise      = o.std_noise ? MTMD_GEN_IMAGE_NOISE_STD : MTMD_GEN_IMAGE_NOISE_PHILOX;
+        const mtmd_gen_image_params gp = make_params();
         if (o.fps > 0 && gp.n_frames == 1) {
             std::printf("warning: --fps has no effect on a picture\n");
         }
@@ -432,12 +456,15 @@ int main(int argc, char ** argv) {
         const mtmd_helper_gen_image_input inp = {
             args[3].c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() ? leave : nullptr, &chat,
         };
+        const auto t_request = std::chrono::steady_clock::now(); // from here on a server does the same for each request
         const size_t n_result = (size_t) gp.width * gp.height * 4 * gp.n_frames;
         std::vector<unsigned char> out(n_result * gp.n_batch);
         res = mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data());
         for (int k = 0; res == 0 && k < gp.n_batch; k++) {
             res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps, out.data() + k * n_result) ? 0 : 1;
         }
+        const std::chrono::duration<double> start = t_request - t_begin, request = std::chrono::steady_clock::now() - t_request;
+        std::printf("start %.2f s, request %.2f s\n", start.count(), request.count());
     }
     ctx.reset();
     if (!shared) {
