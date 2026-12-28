@@ -83,6 +83,8 @@ extern "C" {
     GGML_API struct gguf_context * gguf_init_empty(void);
     GGML_API struct gguf_context * gguf_init_from_file_ptr(FILE * file, struct gguf_init_params params);
     GGML_API struct gguf_context * gguf_init_from_file(const char * fname, struct gguf_init_params params);
+    // the names of the tensors may be longer than ggml_tensor::name: gguf_get_tensor_name has the whole name, the tensors of *params.ctx its beginning
+    GGML_API struct gguf_context * gguf_init_from_file_long_names(const char * fname, struct gguf_init_params params);
     GGML_API struct gguf_context * gguf_init_from_buffer(const void * data, size_t size, struct gguf_init_params params);
 
     // max_chunk_read is the maximum number of bytes that the GGUF code will read at once from the callback, a value of 0 means no limit

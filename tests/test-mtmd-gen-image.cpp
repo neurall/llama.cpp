@@ -701,6 +701,31 @@ static bool write_gguf(const std::string & path, const char * arch, const std::v
     return gguf_write_to_file(g.get(), path.c_str(), false);
 }
 
+// a file as others publish it: the library itself does not write a name that a tensor cannot hold
+static bool write_long_names(const std::string & path, const std::vector<small_tensor> & tensors) {
+    std::string head = "GGUF", data;
+    auto put = [&](auto v) { head.append((const char *) &v, sizeof(v)); };
+    put((uint32_t) 3); put((int64_t) tensors.size()); put((int64_t) 0);
+    for (const auto & x : tensors) {
+        put((uint64_t) std::strlen(x.name));
+        head += x.name;
+        put((uint32_t) x.ne.size());
+        size_t n = 1;
+        for (int64_t d : x.ne) { put((uint64_t) d); n *= d; }
+        put((uint32_t) GGML_TYPE_F32);
+        put((uint64_t) data.size());
+        for (size_t i = 0; i < n; i++) { const float v = (float) (i % 100); data.append((const char *) &v, 4); }
+        data.resize(GGML_PAD(data.size(), GGUF_DEFAULT_ALIGNMENT));
+    }
+    head.resize(GGML_PAD(head.size(), GGUF_DEFAULT_ALIGNMENT));
+    FILE * f = ggml_fopen(path.c_str(), "wb");
+    const bool ok = f && fwrite(head.data(), head.size(), 1, f) == 1 && fwrite(data.data(), data.size(), 1, f) == 1;
+    if (f) {
+        fclose(f);
+    }
+    return ok;
+}
+
 static bool write_safetensors(const std::string & path, const std::string & header, const std::vector<float> & data) {
     const uint64_t n = header.size();
     FILE * f = ggml_fopen(path.c_str(), "wb");
@@ -1492,25 +1517,7 @@ static void test_one_file_sd(testing & t) {
     };
     for (const bool base : { false, true }) {
         const std::string path = base ? "test-mtmd-parts-sd-2-1-base.gguf" : "test-mtmd-parts-sd-2-1.gguf";
-        // written by its own hand: the library refuses such long names
-        std::string head = "GGUF", data;
-        auto put = [&](auto v) { head.append((const char *) &v, sizeof(v)); };
-        put((uint32_t) 3); put((int64_t) tensors.size()); put((int64_t) 0);
-        for (const auto & x : tensors) {
-            put((uint64_t) std::strlen(x.name));
-            head += x.name;
-            put((uint32_t) x.ne.size());
-            size_t n = 1;
-            for (int64_t d : x.ne) { put((uint64_t) d); n *= d; }
-            put((uint32_t) GGML_TYPE_F32);
-            put((uint64_t) data.size());
-            for (size_t i = 0; i < n; i++) { const float v = (float) (i % 100); data.append((const char *) &v, 4); }
-            data.resize(GGML_PAD(data.size(), GGUF_DEFAULT_ALIGNMENT));
-        }
-        head.resize(GGML_PAD(head.size(), GGUF_DEFAULT_ALIGNMENT));
-        FILE * f = ggml_fopen(path.c_str(), "wb");
-        t.assert_true("file written", f && fwrite(head.data(), head.size(), 1, f) == 1 && fwrite(data.data(), data.size(), 1, f) == 1);
-        fclose(f);
+        t.assert_true("file written", write_long_names(path, tensors));
         const auto given = mtmd_models_sort(path);
         t.assert_true("no text model is asked for", given.text.empty() && given.media == path);
         const auto parts = mtmd_parts_open(path);
@@ -1529,6 +1536,31 @@ static void test_one_file_sd(testing & t) {
     }
 }
 
+// every new model came with names that the reader refused, each time others: Qwen-Image, Stable Diffusion, LTX
+static void test_long_names(testing & t) {
+    const std::string path = "test-mtmd-long-names.gguf", again = "test-mtmd-long-names-again.gguf", same(200, 'n');
+    const std::string a = same + ".weight", b = same + ".bias"; // alike in all that a tensor can hold of them
+    t.assert_true("file written", write_long_names(path, { { a.c_str(), { 3, 5 } }, { b.c_str(), { 7 } }, { "short", { 2 } } }));
+    t.assert_true("without being asked for they are refused", gguf_init_from_file(path.c_str(), { true, nullptr }) == nullptr);
+    for (const bool copied : { false, true }) {
+        ggml_context * tensors = nullptr;
+        gguf_context_ptr g(gguf_init_from_file_long_names((copied ? again : path).c_str(), { true, &tensors }));
+        ggml_context_ptr owner(tensors);
+        t.assert_true("read", g && gguf_get_n_tensors(g.get()) == 3);
+        if (!g) {
+            return;
+        }
+        t.assert_true("whole names", a == gguf_get_tensor_name(g.get(), 0) && b == gguf_get_tensor_name(g.get(), 1) && std::string("short") == gguf_get_tensor_name(g.get(), 2));
+        t.assert_true("found by them", gguf_find_tensor(g.get(), a.c_str()) == 0 && gguf_find_tensor(g.get(), b.c_str()) == 1 && gguf_find_tensor(g.get(), same.c_str()) == -1);
+        t.assert_true("each with its own size and place", gguf_get_tensor_size(g.get(), 0) == 60 && gguf_get_tensor_size(g.get(), 1) == 28 && gguf_get_tensor_offset(g.get(), 1) == 64);
+        const ggml_tensor * first = ggml_get_first_tensor(tensors);
+        t.assert_true("a tensor has the beginning", first && first->ne[1] == 5 && a.compare(0, GGML_MAX_NAME - 1, first->name) == 0);
+        t.assert_true("written again", copied || gguf_write_to_file(g.get(), again.c_str(), true));
+    }
+    std::remove(path.c_str());
+    std::remove(again.c_str());
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -1537,6 +1569,7 @@ int main(int argc, char ** argv) {
     ggml_backend_load_all();
     t.test("separate files", test_separate_files);
     t.test("separate files of FLUX.2", test_separate_files_flux);
+    t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
     t.test("sequence layout of FLUX.2", test_layout_flux);

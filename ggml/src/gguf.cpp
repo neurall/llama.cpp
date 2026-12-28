@@ -215,6 +215,7 @@ struct gguf_kv {
 struct gguf_tensor_info {
     struct ggml_tensor t; // for holding the equivalent info
     uint64_t offset;      // offset from start of `data`, must be a multiple of `ALIGNMENT`
+    std::string name;     // the whole name, t.name holds no more than its first GGML_MAX_NAME - 1 characters
 };
 
 struct gguf_context {
@@ -440,7 +441,7 @@ bool gguf_read_emplace_helper(const struct gguf_reader & gr, std::vector<struct 
     return true;
 }
 
-static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr, struct gguf_init_params params) {
+static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr, struct gguf_init_params params, bool long_names = false) {
     struct gguf_context * ctx = new gguf_context;
 
     bool ok = true;
@@ -646,17 +647,7 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
                 ok = false;
                 break;
             }
-            // published picture models have all of their tensors under this one name, some get too long by it
-            static const std::string group = "model.diffusion_model.";
-            if (name.length() >= GGML_MAX_NAME && name.compare(0, group.size(), group) == 0) {
-                name.erase(0, group.size());
-            }
-            // and the text encoders in the same file
-            static const std::string clip = "transformer.text_model.";
-            if (name.length() >= GGML_MAX_NAME && name.compare(0, 17, "cond_stage_model.") == 0 && name.find(clip) != std::string::npos) {
-                name.erase(name.find(clip), clip.size());
-            }
-            if (name.length() >= GGML_MAX_NAME) {
+            if (name.length() >= GGML_MAX_NAME && !long_names) {
                 GGML_LOG_ERROR("%s: tensor name %" PRIi64 " is too long: %zu >= %d\n", __func__, i, name.length(), GGML_MAX_NAME);
                 ok = false;
                 break;
@@ -669,6 +660,7 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
                 ok = false;
                 break;
             }
+            info.name = std::move(name);
         }
         if (!ok) {
             break;
@@ -1047,6 +1039,24 @@ struct gguf_context * gguf_init_from_file(const char * fname, struct gguf_init_p
     return result;
 }
 
+struct gguf_context * gguf_init_from_file_long_names(const char * fname, struct gguf_init_params params) {
+    FILE * file = ggml_fopen(fname, "rb");
+
+    if (!file) {
+        GGML_LOG_ERROR("%s: failed to open GGUF file '%s' (%s)\n", __func__, fname, strerror(errno));
+        return nullptr;
+    }
+
+    gguf_file_reader reader = {
+        /*.file   = */ file,
+        /*.offset = */ 0,
+    };
+    const struct gguf_reader gr(gguf_file_reader_callback, &reader, SIZE_MAX, 0, gguf_reader::file_remain(file));
+    struct gguf_context * result = gguf_init_from_reader(gr, params, /*long_names =*/ true);
+    fclose(file);
+    return result;
+}
+
 void gguf_free(struct gguf_context * ctx) {
     if (ctx == nullptr) {
         return;
@@ -1237,7 +1247,7 @@ size_t gguf_get_tensor_offset(const struct gguf_context * ctx, int64_t tensor_id
 
 const char * gguf_get_tensor_name(const struct gguf_context * ctx, int64_t tensor_id) {
     GGML_ASSERT(tensor_id >= 0 && tensor_id < gguf_get_n_tensors(ctx));
-    return ctx->info[tensor_id].t.name;
+    return ctx->info[tensor_id].name.c_str();
 }
 
 const int64_t * gguf_get_tensor_ne(const struct gguf_context * ctx, int64_t tensor_id) {
@@ -1436,6 +1446,7 @@ void gguf_add_tensor(
 
     struct gguf_tensor_info ti;
     ti.t = *tensor;
+    ti.name = tensor->name;
     ti.offset = ctx->info.empty() ? 0 :
         ctx->info.back().offset + GGML_PAD(ggml_nbytes(&ctx->info.back().t), ctx->alignment);
     ctx->info.push_back(ti);
@@ -1562,7 +1573,7 @@ struct gguf_writer_base {
     }
 
     void write_tensor_meta(const struct gguf_tensor_info & info) {
-        write(info.t.name);
+        write(info.name);
 
         // always write all dims: ggml_n_dims() drops dims with ne == 0, which would change the tensor shape
         const uint32_t n_dims = GGML_MAX_DIMS;

@@ -151,7 +151,7 @@ enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
-    gguf.reset(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ &ctx }));
+    gguf.reset(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ &ctx }));
     meta.reset(ctx);
     if (!gguf) {
         throw std::runtime_error("failed to load a model from " + path + ". Does this file exist?");
@@ -168,7 +168,7 @@ static part_kind kind_of(const std::string & path) {
         return PART_VAE;
     }
     f.close();
-    gguf_context_ptr gguf(gguf_init_from_file(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+    gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
     if (!gguf) {
         throw std::runtime_error("failed to load a model from " + path);
     }
@@ -325,11 +325,15 @@ struct network {
     gguf_context_ptr gguf;
     ggml_context_ptr meta;
     std::map<std::string, const ggml_tensor *> tensors;
+    std::map<std::string, size_t> offsets; // in the file
 
     explicit network(const std::string & path) : path(path) {
         open_gguf(path, gguf, meta);
-        for (ggml_tensor * t = ggml_get_first_tensor(meta.get()); t; t = ggml_get_next_tensor(meta.get(), t)) {
-            tensors[no_prefix(t->name)] = t;
+        int64_t i = 0;
+        for (ggml_tensor * t = ggml_get_first_tensor(meta.get()); t; t = ggml_get_next_tensor(meta.get(), t), i++) {
+            const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
+            tensors[name] = t;
+            offsets[name] = gguf_get_data_offset(gguf.get()) + gguf_get_tensor_offset(gguf.get(), i);
         }
     }
     int64_t size_of(const std::string & name, int dim) const {
@@ -464,7 +468,7 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
         if (name.find(".proj_in.weight") != std::string::npos || (name.find(".proj_out.weight") != std::string::npos && name.rfind("v.gen.dit.", 0) == 0)) {
             ne = { t->ne[ggml_n_dims(t) - 2], t->ne[ggml_n_dims(t) - 1] }; // a convolution of single cells is a matrix, the first models have it as such
         }
-        const size_t from = gguf_get_data_offset(net.gguf.get()) + gguf_get_tensor_offset(net.gguf.get(), gguf_find_tensor(net.gguf.get(), t->name));
+        const size_t from = net.offsets.at(key);
         mtmd_parts::made m;
         m.path  = path;
         m.from  = from;
@@ -620,7 +624,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     for (size_t i = 0; i < nets.size(); i++) {
         const std::string prefix = i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
         for (const auto & [name, t] : nets[i].tensors) {
-            const size_t from = gguf_get_data_offset(nets[i].gguf.get()) + gguf_get_tensor_offset(nets[i].gguf.get(), gguf_find_tensor(nets[i].gguf.get(), t->name));
+            const size_t from = nets[i].offsets.at(name);
             const std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
             auto ends = [&, &name = name](const std::string & end) { return name.size() >= end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0; };
             mtmd_parts::made m;
