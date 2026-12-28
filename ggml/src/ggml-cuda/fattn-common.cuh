@@ -235,7 +235,9 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
                     break;
                 }
 
-                const __align__(16) half2 zero[cpy_ne] = {{0.0f, 0.0f}};
+                // fork: a row behind the end is written as zeros right into the tile. Upstream copies it from a row of zeros on the stack, through a pointer that may also be VRAM:
+                // nvcc 13.4 dropped the writes to that row in some kernels, whatever its type. The tile then held stale bytes, and with a weight of 0 those gave NaN
+                const bool exists = use_sparse || !oob_check || i < i_sup;
 #pragma unroll
                 for (int k0 = k0_start; k0 < k0_stop; k0 += stride_k) {
                     const int k = k0 + (stride_k == warp_size ? threadIdx.x : threadIdx.x % stride_k);
@@ -244,7 +246,7 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
                     if constexpr (use_sparse) {
                         const int64_t i_KV = max(indices[k_VKQ_0 + min(i, i_sup - 1)], 0);
                         src = KV + i_KV*stride_KV + k*cpy_ne;
-                    } else if (!oob_check || i < i_sup) {
+                    } else if (exists) {
                         if constexpr (KV_indirection) {
                             const int64_t i_KV = indices ? max(indices[k_VKQ_0 + i], 0) : k_VKQ_0 + i;
                             src = KV + i_KV*stride_KV + k*cpy_ne;
@@ -252,7 +254,7 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
                             src = KV + int64_t(k_VKQ_0 + i)*stride_KV + k*cpy_ne;
                         }
                     } else {
-                        src = zero;
+                        src = nullptr;
                     }
 
                     half2 * dst;
@@ -262,7 +264,11 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
                         dst = tile_KV + i*stride_tile + k*cpy_ne;
                     }
 
-                    ggml_cuda_memcpy_1<cpy_nb>(dst, src);
+                    if (exists) {
+                        ggml_cuda_memcpy_1<cpy_nb>(dst, src);
+                    } else {
+                        *((int4 *) dst) = make_int4(0, 0, 0, 0);
+                    }
                 }
             }
         };
@@ -311,7 +317,7 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
                     break;
                 }
 
-                const __align__(16) half2 zero[h2_per_chunk] = {{0.0f, 0.0f}};
+                const bool exists = use_sparse || !oob_check || i < i_sup;   // fork: as in the loader above
 #pragma unroll
                 for (int k0 = k0_start; k0 < k0_stop; k0 += stride_k) {
                     const int k = k0 + (stride_k == warp_size ? threadIdx.x : threadIdx.x % stride_k);
@@ -320,7 +326,7 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
                     if constexpr (use_sparse) {
                         const int64_t i_KV = max(indices[k_VKQ_0 + min(i, i_sup - 1)], 0);
                         src = KV + i_KV*stride_KV + k*h2_per_chunk;
-                    } else if (!oob_check || i < i_sup) {
+                    } else if (exists) {
                         if constexpr (KV_indirection) {
                             if (indices) {
                                 const int64_t i_KV = max(indices[k_VKQ_0 + i], 0);
@@ -332,9 +338,13 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
                             src = KV_0 + i*stride_KV + k*h2_per_chunk;
                         }
                     } else {
-                        src = zero;
+                        src = nullptr;
                     }
 
+                    if (!exists) {
+                        *((int4 *) (tile_KV + i*stride_tile + k*cpy_ne)) = make_int4(0, 0, 0, 0);
+                        continue;
+                    }
                     __align__(16) half2 tmp_h2[h2_per_chunk];
                     ggml_cuda_memcpy_1<sizeof(tmp_h2)>(tmp_h2, src);
 
