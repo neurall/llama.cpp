@@ -405,4 +405,5 @@ private:
     bool compute_network(const std::function<ggml_cgraph * (mtmd_gen_image_graph::part)> & build, const inputs & first, const inputs & all, const void * key, bool filled,
                          std::vector<float> & out, bool & no_room, const std::string & as);
     std::map<const void *, mtmd_step_reuse> reuse;
+    std::vector<float> step_rows, step_behind;
 };

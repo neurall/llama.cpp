@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -11,33 +12,48 @@
 // without it every step computes everything.
 // The error is estimated, not fixed: how much the added part moved for a move of the middle's input is known from the last two steps that computed both
 struct mtmd_step_reuse {
-    std::vector<float> seen, added; // the input of the middle and what it added, of the last step that computed it
-    double follow = -1.0;           // relative change of `added` for a relative change of `seen`, -1: not known yet
+    std::vector<float> seen, behind; // what went into the middle and what came out of it, of the last step that computed it
+    bool   adds   = true;            // the middle adds to its input; false: its output is something else (a sound model's velocity)
+    double follow = -1.0;            // relative change of what the middle gives for a relative change of its input, -1: not known yet
     int    n_steps = 0, n_reused = 0;
 
-    // the size of b - a as a part of the size of b
-    static double change(const std::vector<float> & a, const std::vector<float> & b) {
+    // the size of now(i) - before(i) as a part of the size of now(i). One block of eight: every value of a picture's rows (17 MB) took as long as a layer
+    template <typename F, typename G>
+    static double change(size_t n, F && before, G && now) {
+        static constexpr size_t block = 4096;
         double d = 0.0, s = 0.0;
-        for (size_t i = 0; i < b.size(); i++) {
-            const double e = (double) b[i] - a[i];
-            d += e * e;
-            s += (double) b[i] * b[i];
+        for (size_t from = 0; from < n; from += 8 * block) {
+            for (size_t i = from; i < std::min(n, from + block); i++) {
+                const double b = now(i), e = b - before(i);
+                d += e * e;
+                s += b * b;
+            }
         }
         return s > 0.0 ? std::sqrt(d / s) : d > 0.0 ? INFINITY : 0.0;
     }
 
-    // of `added` when it is taken for this input, infinite: not known
+    // of what the middle gives, when it is taken for this input; infinite: not known
     double error(const std::vector<float> & input) const {
-        return follow < 0.0 || input.size() != seen.size() ? INFINITY : follow * change(seen, input);
+        return follow < 0.0 || input.size() != seen.size() ? INFINITY :
+               follow * change(input.size(), [&](size_t i) { return seen[i]; }, [&](size_t i) { return input[i]; });
     }
 
-    // the middle was computed: added_now for this input
-    void computed(std::vector<float> input, std::vector<float> added_now) {
-        const bool   same = !seen.empty() && input.size() == seen.size() && added_now.size() == added.size();
-        const double move = same ? change(seen, input) : 0.0;
-        follow = move > 0.0 ? change(added, added_now) / move : -1.0;
-        seen   = std::move(input);
-        added  = std::move(added_now);
+    // the output of the middle for this input, without computing it
+    void take(const std::vector<float> & input, std::vector<float> & out) {
+        out.resize(behind.size());
+        for (size_t i = 0; i < out.size(); i++) {
+            out[i] = adds ? input[i] + (behind[i] - seen[i]) : behind[i];
+        }
+        n_reused++;
+    }
+
+    // the middle was computed; input and out get buffers of the same size to write the next ones into
+    void computed(std::vector<float> & input, std::vector<float> & out) {
+        const bool   same = !seen.empty() && input.size() == seen.size() && out.size() == behind.size();
+        const double move = same ? change(input.size(), [&](size_t i) { return seen[i]; }, [&](size_t i) { return input[i]; }) : 0.0;
+        follow = move > 0.0 ? change(out.size(), [&](size_t i) { return adds ? behind[i] - seen[i] : behind[i]; }, [&](size_t i) { return adds ? out[i] - input[i] : out[i]; }) / move : -1.0;
+        seen.swap(input);
+        behind.swap(out);
     }
 };
 

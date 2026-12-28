@@ -588,17 +588,25 @@ static void test_read_from_drive(testing & t) {
 // what the middle of the network added is taken again only while its estimated change is small
 static void test_step_reuse(testing & t) {
     mtmd_step_reuse r;
-    const std::vector<float> a = { 1.0f, 1.0f }, b = { 1.1f, 1.1f }, near = { 1.11f, 1.11f }, far = { 1.5f, 1.5f };
+    using rows = std::vector<float>;
+    auto computed = [&](rows input, rows out) { r.computed(input, out); };
+    const rows a = { 1.0f, 1.0f }, b = { 1.1f, 1.1f }, near = { 1.11f, 1.11f }, far = { 1.5f, 1.5f };
     t.assert_true("nothing is known before the first step", std::isinf(r.error(a)));
-    r.computed(a, { 10.0f, 10.0f });
+    computed(a, { 11.0f, 11.0f }); // it adds 10
     t.assert_true("one step does not show how the middle follows", std::isinf(r.error(a)));
-    r.computed(b, { 12.0f, 12.0f }); // its input moved by 1/11, what it added by 1/6
+    computed(b, { 13.1f, 13.1f }); // it adds 12: its input moved by 1/11, what it adds by 1/6
     t.assert_true("the same input", r.error(b) == 0.0);
     t.assert_true("an error in proportion", std::fabs(r.error(near) - (0.01 / 1.11) * (1.0 / 6.0) / (1.0 / 11.0)) < 1e-5);
     t.assert_true("grows with the distance from the last computed step", r.error(far) > r.error(near));
+    rows out;
+    r.take(far, out);
+    t.assert_true("what it added then is added to the new rows", out.size() == 2 && std::fabs(out[0] - 13.5f) < 1e-5f && r.n_reused == 1);
     t.assert_true("another number of tokens", std::isinf(r.error({ 1.0f })));
-    r.computed({ 1.0f }, { 1.0f });
+    computed({ 1.0f }, { 1.0f });
     t.assert_true("starts again behind it", std::isinf(r.error({ 1.0f })));
+    r.adds = false;
+    r.take({ 5.0f }, out);
+    t.assert_true("a result that is not added is taken as it is", out == rows({ 1.0f }));
     t.assert_true("off without the switch", mtmd_step_reuse_allowed() == 0.0);
 }
 

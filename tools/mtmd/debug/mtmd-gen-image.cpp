@@ -76,6 +76,7 @@ struct options {
     int  height     = 0;
     int  n_frames   = 0;
     int  n_batch    = 0;
+    int  n_requests = 1;
     int  n_steps    = 0;
     int  fps        = 0;
     float cfg_scale  = -1.0f;
@@ -177,6 +178,7 @@ static const std::vector<option> & all_options() {
         { "-r", "--ref-image",       "FILE",    "picture to edit, can be given several times",               [](options & o, const std::string & v) { o.ref_images.push_back(v); } },
         { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video",                               [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
         { "",   "--fps",             "N",       "frames per second of a video; default: 24",                 [](options & o, const std::string & v) { o.fps = parse_int(v, 1, 1000); } },
+        { "",   "--requests",        "N",       "the whole request so many times in one start, each timed: what a server's later requests take", [](options & o, const std::string & v) { o.n_requests = parse_int(v, 1, 100); } },
         { "-b", "--batch-count",     "N",       "results to make, each with the next seed",                  [](options & o, const std::string & v) { o.n_batch = parse_int(v, 1, 1000); } },
     };
     return res;
@@ -264,6 +266,7 @@ int main(int argc, char ** argv) {
     // as in the server: the first pass of a chat model makes the pool, the picture model is loaded after it
     // without a chat model the text encoder is loaded in the same way, as much of it on the card as fits, and leaves when it has read the prompt
     common_init_result_ptr chat;
+    common_params cp;
     llama_model_ptr vocab; // of the text encoder, the mmproj reads it
     mtmd::context_ptr ctx;
     auto load_mmproj = [&](const llama_model * text_model) {
@@ -297,7 +300,6 @@ int main(int argc, char ** argv) {
         return gp;
     };
     if (is_gen) {
-        common_params cp;
         std::vector<std::string> cargs = { argv[0], "-m", o.pool.empty() ? args[2] : o.pool, "-c", std::to_string(2048 + 4096 * o.ref_images.size()), "-np", "1" };
         std::vector<char *> cargv;
         for (auto & a : cargs) {
@@ -456,15 +458,36 @@ int main(int argc, char ** argv) {
         const mtmd_helper_gen_image_input inp = {
             args[3].c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() ? leave : nullptr, &chat,
         };
-        const auto t_request = std::chrono::steady_clock::now(); // from here on a server does the same for each request
+        std::string times;
         const size_t n_result = (size_t) gp.width * gp.height * 4 * gp.n_frames;
-        std::vector<unsigned char> out(n_result * gp.n_batch);
-        res = mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data());
-        for (int k = 0; res == 0 && k < gp.n_batch; k++) {
-            res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps, out.data() + k * n_result) ? 0 : 1;
+        std::vector<unsigned char> out, first;
+        const std::chrono::duration<double> start = std::chrono::steady_clock::now() - t_begin;
+        res = 0;
+        for (int i = 0; res == 0 && i < o.n_requests; i++) {
+            // from here on a server does the same for each request
+            const auto t_request = std::chrono::steady_clock::now();
+            if (shared && !chat) { // it left the card to the picture model
+                chat = common_init_from_params(cp);
+                if (!chat || !chat->context()) {
+                    return 1;
+                }
+                lctx = chat->context();
+            }
+            out.assign(n_result * gp.n_batch, 0);
+            res = mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data());
+            for (int k = 0; res == 0 && k < gp.n_batch; k++) {
+                res = write_result(batch_path(args.back(), k, gp.n_batch), gp.width, gp.height, gp.n_frames, o.fps, out.data() + k * n_result) ? 0 : 1;
+            }
+            char buf[32];
+            snprintf(buf, sizeof(buf), " %.2f", std::chrono::duration<double>(std::chrono::steady_clock::now() - t_request).count());
+            times += buf;
+            if (i == 0) {
+                first = out;
+            } else if (o.seed != UINT32_MAX && out != first) {
+                std::printf("request %d gave another result than the first one\n", i + 1);
+            }
         }
-        const std::chrono::duration<double> start = t_request - t_begin, request = std::chrono::steady_clock::now() - t_request;
-        std::printf("start %.2f s, request %.2f s\n", start.count(), request.count());
+        std::printf("start %.2f s, request%s s\n", start.count(), times.c_str());
     }
     ctx.reset();
     if (!shared) {

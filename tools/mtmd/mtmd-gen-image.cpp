@@ -1316,7 +1316,7 @@ bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * (m
     if (allowed <= 0.0 || last < 2) {
         return compute([&]() { return build({}); }, with(first), out, no_room, as);
     }
-    std::vector<float> rows, behind;
+    auto & rows = step_rows, & behind = step_behind; // they keep their memory over the steps
     if (!compute([&]() { return build({ 0, 1 }); }, with(first), rows, no_room, as + ", first layer")) {
         return false;
     }
@@ -1324,25 +1324,17 @@ bool mtmd_gen_image_runner::compute_network(const std::function<ggml_cgraph * (m
     const double error = filled ? r.error(rows) : INFINITY;
     const bool   take  = error < allowed;
     if (take) {
-        behind.resize(rows.size());
-        for (size_t i = 0; i < rows.size(); i++) {
-            behind[i] = rows[i] + r.added[i];
-        }
+        r.take(rows, behind);
     } else {
         if (!compute([&]() { return build({ 1, last }); }, with({ { "inp_rows", bytes_of(rows) } }), behind, no_room, as + ", middle layers")) {
             return false;
         }
-        std::vector<float> added(rows.size());
-        for (size_t i = 0; i < rows.size(); i++) {
-            added[i] = behind[i] - rows[i];
-        }
-        r.computed(std::move(rows), std::move(added));
+        r.computed(rows, behind);
     }
-    if (!compute([&]() { return build({ last, 0 }); }, with({ { "inp_rows", bytes_of(behind) } }), out, no_room, as + ", last layer")) {
+    if (!compute([&]() { return build({ last, 0 }); }, with({ { "inp_rows", bytes_of(take ? behind : r.behind) } }), out, no_room, as + ", last layer")) {
         return false;
     }
     r.n_steps++;
-    r.n_reused += take;
     LOG_INF("%s: middle layers %s, estimated error %.1f %%\n", __func__, take ? "taken from an earlier step" : "computed", 100.0 * error);
     return true;
 }
