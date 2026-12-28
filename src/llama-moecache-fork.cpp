@@ -10144,22 +10144,19 @@ static ggml_backend_t sched_be_of(ggml_backend_sched_t sched, ggml_backend_dev_t
     }
     return nullptr;
 }
-// --moe dense-prefetch (ggml-backend.cpp, no header edit): the dense weights a graph sends to a card, and what was staged ahead since the last read
-extern "C" GGML_API size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, double * work);
+// --moe dense-prefetch (ggml-backend.cpp, no header edit): the dense weights a graph sends to a card and the buffer for them, and what was sent ahead since the last read
+extern "C" GGML_API size_t ggml_backend_sched_dense_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t room, double link, double rate, int hand, size_t * send_b, double * rows, double * wait_s);
 extern "C" GGML_API void   ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n);
 double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);
-// The staging ring for the dense weights that the graph in sched sends to a card, behind `at` bytes of graph and scratch in a lend of at most `cap`: a text's prompt pass, the
-// network of a picture or a video, an encoder. n: its places, 0: none (ppx_dense_slots)
-struct dense_ring_fork { int n = 0; size_t slot_b = 0, send_b = 0; double rows = 0.0; };
+// The buffer for the dense weights that the graph in sched sends to a card, behind `at` bytes of graph and scratch in a lend of at most `cap`: a text's prompt pass, the network of a
+// picture or a video, an encoder. bytes 0: none
+struct dense_ring_fork { size_t bytes = 0, send_b = 0; double rows = 0.0, wait_s = 0.0; };
 static dense_ring_fork dense_ring_of(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t at, size_t cap) {
     dense_ring_fork r;
-    double work = 0.0;
-    r.send_b = ggml_backend_sched_dense_pf_bytes_fork(sched, dev, &work);
-    if (r.send_b == 0) { return r; }
-    r.slot_b = ggml_backend_sched_prefetch_slot_bytes_dev(sched, dev);
-    r.rows   = work / (double) r.send_b;
     const auto * prb = llama_gpu_probe_find_fork(dev);
-    r.n = ppx_dense_slots(r.slot_b, cap, at, (double) r.send_b, llama_moe_cache_link_gbs_fork(dev) * 1e9, prb ? llama_gpu_probe_rate_fork(*prb) : 0.0, r.rows);
+    const char * h = moe_opt("dense-ahead");   // how many matrices behind the one that is read, by hand: to measure what a longer way ahead brings
+    r.bytes = ggml_backend_sched_dense_ring_fork(sched, dev, cap > at ? cap - at : 0, llama_moe_cache_link_gbs_fork(dev) * 1e9, prb ? llama_gpu_probe_rate_fork(*prb) : 0.0, h ? atoi(h) : 0,
+            &r.send_b, &r.rows, &r.wait_s);
     return r;
 }
 static double g_dense_pf_sent = 0;
@@ -10171,27 +10168,28 @@ static void dense_pf_sum(const char * what) {
     LLAMA_LOG_WARN("dense-prefetch: %s sent %.2f GB of dense weights, %.2f GB of it ahead of its matmul (%llu matrices)\n", what, g_dense_pf_sent / 1e9, b / 1e9, (unsigned long long) n);
     g_dense_pf_sent = 0;
 }
-// one line when a card's ring changes
-static void dense_pf_say(ggml_backend_dev_t dev, int32_t n_tokens, int slots, size_t slot_b, size_t send_b) {
-    static std::map<ggml_backend_dev_t, std::pair<int, size_t>> last;
+// one line when a card's buffer changes
+static void dense_pf_say(ggml_backend_dev_t dev, int32_t n_tokens, const dense_ring_fork & r) {
+    static std::map<ggml_backend_dev_t, size_t> last;
     if (n_tokens >= 64) {
-        g_dense_pf_sent += (double) send_b;
-        auto & l = last.emplace(dev, std::make_pair(-1, (size_t) 0)).first->second;   // -1: a card without places says so once too
-        if (send_b > 0 && l != std::make_pair(slots, slot_b)) {
-            l = { slots, slot_b };
-            LLAMA_LOG_WARN("dense-prefetch: %s: a pass of %d tokens sends %.2f GB of dense weights: %s\n", ggml_backend_dev_name(dev), n_tokens, send_b / 1e9,
-                    slots ? tr_fmt("%d places of %.0f MiB, the next matrix is copied while one computes", slots, slot_b / 1048576.0).c_str() : "no places (no room, or they cost more than they hide)");
+        g_dense_pf_sent += (double) r.send_b;
+        size_t & l = last.emplace(dev, SIZE_MAX).first->second;   // a card without a buffer says so once too
+        if (r.send_b > 0 && l != r.bytes) {
+            l = r.bytes;
+            LLAMA_LOG_WARN("dense-prefetch: %s: a pass of %d tokens sends %.2f GB of dense weights: %s\n", ggml_backend_dev_name(dev), n_tokens, r.send_b / 1e9,
+                    r.bytes ? tr_fmt("%.0f MiB hold the matrix that is read and the next ones, the card waits for %.1f ms of uploads at most", r.bytes / 1048576.0, r.wait_s * 1e3).c_str()
+                            : "none goes ahead (no room, or the buffer costs more than it hides)");
         }
         return;
     }
     dense_pf_sum("the prompt's passes");
 }
-// the same ring for a graph that another scheduler places in its card's area (llama_media_lend_fork), `at`: where graph and scratch end. Bytes of the ring, 0: none
+// the same buffer for a graph that another scheduler places in its card's area (llama_media_lend_fork), `at`: where graph and scratch end. Its bytes, 0: none
 size_t llama_moe_cache_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t at, size_t cap, bool say);
 size_t llama_moe_cache_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t at, size_t cap, bool say) {
     const dense_ring_fork r = dense_ring_of(sched, dev, at, cap);
-    if (say) { dense_pf_say(dev, std::max(64, (int32_t) r.rows), r.n, r.slot_b, r.send_b); }
-    return r.slot_b * (size_t) r.n;
+    if (say) { dense_pf_say(dev, std::max(64, (int32_t) r.rows), r); }
+    return r.bytes;
 }
 static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::vector<lend_cut> * cut);
 bool llama_moe_cache_alias_fork(ggml_backend_sched_t sched, int32_t n_tokens) { return alias_lend(sched, n_tokens, nullptr); }
@@ -10308,10 +10306,10 @@ static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::
             // experts and counted in the pass's measured need, so the KV fit refused a 5056-token pass at 13720 cells (Qwen3.8 12k, 2026-11-12)
             const bool   no_stg = cut || pp_no_staging() || (n_tokens >= 64 && g_pp_cstream_call.load(std::memory_order_relaxed));
             const dense_ring_fork dr = mc->dense_pool && !cut && n_tokens >= 64 ? dense_ring_of(sched, ap.dev, stage_off, cap_b) : dense_ring_fork();   // dense weights this pass sends (--moe dense-prefetch)
-            const int    fit    = mc->dense_pool ? dr.n :
+            const int    fit    = mc->dense_pool ? (dr.bytes > 0 ? 2 : 0) :   // the pass planner asks only whether uploads hide behind the compute
                                   no_stg ? 0 : ppx_stage_slots(slot_b, cap_b, stage_off, n_cfg, n_tokens >= 64 ? g_pp_k.load() : -1);   // the pass planner's choice: more slots evict more cached experts
-            stage = slot_b * (size_t) fit;
-            dense_pf_say(ap.dev, n_tokens, fit, slot_b, dr.send_b);
+            stage = mc->dense_pool ? dr.bytes : slot_b * (size_t) fit;
+            dense_pf_say(ap.dev, n_tokens, dr);
             ap.slot_b  = slot_b;
             ap.n_stage = fit;
             ap.n_cfg   = n_cfg;

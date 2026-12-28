@@ -15,6 +15,8 @@ typedef const void * (*read_fn_t)(const ggml_tensor * weight, size_t off, size_t
 extern "C" {
     GGML_API void ggml_backend_set_moe_read_fn_fork(read_fn_t fn, void * user_data);   // ggml-backend.cpp (no shared header)
     GGML_API void ggml_backend_sched_set_dense_pf_fork(ggml_backend_sched_t sched, bool on);
+    GGML_API size_t ggml_backend_sched_dense_ring_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t room, double link, double rate, int hand, size_t * send_b, double * rows, double * wait_s);
+    GGML_API void ggml_backend_sched_dense_pf_took_fork(uint64_t * bytes, uint64_t * n);
     GGML_API int64_t ggml_backend_order_check_fork(int on);
     GGML_API void ggml_backend_sched_prefetch_renew_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev);
     typedef bool (*xcopy_ahead_t)(ggml_backend_t src, ggml_backend_t dst, const ggml_tensor * t, ggml_tensor * cpy);
@@ -86,7 +88,7 @@ static int host_weights_in_turn(ggml_backend_t gpu, ggml_backend_t cpu) {
 // Matrices in RAM go to the card ahead of their matmul, on a stream of their own (the staging ring). Where its places lie, the pass before may still compute, or somebody else's
 // bytes are still being read: the first copy has to wait for the card's compute stream then. Gemma 4 31B, 2026-12-27: a prompt's last pass was smaller than the pass before it
 // and placed by a kept plan, which drains nothing; the first copies ran over memory that pass was still using, garbage in 2 of 3 second answers.
-static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu) {
+static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu, int places) {
     ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
     ggml_backend_dev_props props;
     ggml_backend_dev_get_props(dev, &props);
@@ -98,7 +100,7 @@ static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu
     ggml_context * wctx = ggml_init(ip), * gctx = ggml_init(ip), * tctx = ggml_init(ip);
     std::vector<ggml_tensor *> w;
     for (int i = 0; i < n_w; i++) { w.push_back(ggml_new_tensor_2d(wctx, GGML_TYPE_F32, n, n)); }
-    ggml_tensor * one = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, n, n), * keep = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, n, cols[0]), * read = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, n, 3*n);
+    ggml_tensor * one = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, n, n), * keep = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, n, cols[0]), * read = ggml_new_tensor_2d(gctx, GGML_TYPE_F32, n, places*n);
     ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
     ggml_backend_buffer_t wb = ggml_backend_alloc_ctx_tensors_from_buft(wctx, host ? host : ggml_backend_cpu_buffer_type());
     ggml_backend_buffer_t gb = ggml_backend_alloc_ctx_tensors(gctx, gpu);
@@ -113,7 +115,7 @@ static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu
     ggml_backend_t be[2] = { gpu, cpu };
     ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, 256, false, true);
     ggml_backend_sched_set_dense_pf_fork(sched, true);
-    ggml_backend_sched_set_prefetch_experts_slots(sched, 3);
+    ggml_backend_sched_set_prefetch_experts_slots(sched, places);
     ggml_backend_sched_set_external_buffer(sched, gpu, pool, 0, ggml_backend_buffer_get_size(pool));
     std::vector<ggml_context *> ctxs;
     size_t at = 0, slot = 0;
@@ -132,8 +134,8 @@ static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu
         if (!ggml_backend_sched_alloc_graph(sched, gf)) { return false; }
         slot = ggml_backend_sched_prefetch_slot_bytes_dev(sched, dev);
         at   = GGML_PAD(ggml_backend_sched_graph_peak(sched, gpu), 256);
-        if (slot == 0 || at + 3*slot > ggml_backend_buffer_get_size(pool)) { return false; }
-        ggml_backend_sched_set_prefetch_region_dev(sched, dev, pool, at, 3*slot, true);
+        if (slot == 0 || at + places*slot > ggml_backend_buffer_get_size(pool)) { return false; }
+        ggml_backend_sched_set_prefetch_region_dev(sched, dev, pool, at, places*slot, true);
         std::vector<float> in(n*cols[k], val);
         ggml_backend_tensor_set(x, in.data(), 0, ggml_nbytes(x));
         return ggml_backend_sched_graph_compute_async(sched, gf) == GGML_STATUS_SUCCESS;
@@ -168,8 +170,8 @@ static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu
     }
     order("copies ahead of a smaller pass");
     // the same place, but its bytes went to somebody else since: the card's compute stream holds their last reader (the pool lets it wait for its copies card -> RAM)
-    ggml_tensor * old = ggml_new_tensor_2d(tctx, GGML_TYPE_F32, n, 3*n);
-    if (ggml_nbytes(old) > 3*slot || ggml_backend_tensor_alloc(pool, old, (char *) ggml_backend_buffer_get_base(pool) + at) != GGML_STATUS_SUCCESS) { printf("FAIL: copies ahead: no place\n"); return 1; }
+    ggml_tensor * old = ggml_new_tensor_2d(tctx, GGML_TYPE_F32, n, places*n);
+    if (ggml_nbytes(old) > places*slot || ggml_backend_tensor_alloc(pool, old, (char *) ggml_backend_buffer_get_base(pool) + at) != GGML_STATUS_SUCCESS) { printf("FAIL: copies ahead: no place\n"); return 1; }
     ggml_cgraph * tail = ggml_new_graph(tctx);
     ggml_tensor * y = keep;
     for (int i = 0; i < n_tail; i++) { y = ggml_mul_mat(tctx, one, y); }
@@ -193,7 +195,7 @@ static int copies_ahead_wait_for_the_card(ggml_backend_t gpu, ggml_backend_t cpu
         ggml_backend_t gpu2 = ggml_backend_dev_init(dev, nullptr);
         ggml_backend_t be2[2] = { gpu2, cpu };
         ggml_backend_sched_t s2 = ggml_backend_sched_new(be2, nullptr, 2, 256, false, true);
-        ggml_backend_sched_set_external_buffer(s2, gpu2, pool, at, 3*slot);
+        ggml_backend_sched_set_external_buffer(s2, gpu2, pool, at, places*slot);
         for (int run = 0; run < 3; run++) {
             ggml_context * ctx = ggml_init(ip);
             ctxs.push_back(ctx);
@@ -345,7 +347,6 @@ static int rows_cross_beside_the_kernels(ggml_backend_t card0, ggml_backend_t ca
 }
 
 // A graph whose inputs lie on the card: the first matrix in RAM is behind other nodes of a split without inputs. It starts a split of its own like the others, only then it goes ahead
-extern "C" GGML_API size_t ggml_backend_sched_dense_pf_bytes_fork(ggml_backend_sched_t sched, ggml_backend_dev_t dev, double * work);
 static int first_matrix_goes_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
     const int n_w = 4;
     const int64_t n = 256;
@@ -369,16 +370,80 @@ static int first_matrix_goes_ahead(ggml_backend_t gpu, ggml_backend_t cpu) {
     ggml_build_forward_expand(gf, y);
     ggml_backend_sched_set_tensor_backend(sched, x, gpu);
     for (int i = 0; i < ggml_graph_n_nodes(gf); i++) { ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), gpu); }
-    double work = 0.0;
+    double rows = 0.0, wait = 0.0;
+    size_t ahead = 0;
     const bool ok = ggml_backend_sched_alloc_graph(sched, gf);
-    const size_t ahead = ggml_backend_sched_dense_pf_bytes_fork(sched, dev, &work), all = n_w*ggml_nbytes(w[0]);
+    const size_t all = n_w*ggml_nbytes(w[0]), room = 100*all, buf = ggml_backend_sched_dense_ring_fork(sched, dev, room, 0.0, 0.0, 0, &ahead, &rows, &wait);
     ggml_backend_sched_free(sched);
     ggml_backend_buffer_free(wb);
     ggml_free(ctx);
     ggml_free(wctx);
     if (!ok || ahead != all) { printf("FAIL: %zu of %zu bytes can go ahead of a graph with its inputs on the card\n", ahead, all); return 1; }
+    if (buf != 2*ggml_nbytes(w[0]) || rows != 8.0) { printf("FAIL: a buffer of %zu bytes for matrices of %zu read once over %.0f rows, two of them are enough\n", buf, ggml_nbytes(w[0]), rows); return 1; }
     printf("ok: every matrix can go ahead of a graph with its inputs on the card\n");
     return 0;
+}
+
+// A layer in pieces reads its matrices once per piece: the first one is read again behind the others. Its place is not free before that, however few places there are
+static int a_matrix_read_again_keeps_its_place(ggml_backend_t gpu, ggml_backend_t cpu, int places) {
+    ggml_backend_dev_t dev = ggml_backend_get_device(gpu);
+    ggml_backend_dev_props props;
+    ggml_backend_dev_get_props(dev, &props);
+    if (!props.caps.async || !props.caps.events) { return 0; }
+    const int64_t n = 1024;
+    const float by[5] = { 2.0f, 3.0f, 5.0f, 7.0f, 11.0f };
+    ggml_init_params ip = { ggml_tensor_overhead()*32 + ggml_graph_overhead(), nullptr, true };
+    ggml_context * wctx = ggml_init(ip), * ctx = ggml_init(ip);
+    std::vector<ggml_tensor *> w;
+    for (int i = 0; i < 5; i++) { w.push_back(ggml_new_tensor_2d(wctx, GGML_TYPE_F32, n, n)); }
+    ggml_backend_buffer_type_t host = ggml_backend_dev_host_buffer_type(dev);
+    ggml_backend_buffer_t wb   = ggml_backend_alloc_ctx_tensors_from_buft(wctx, host ? host : ggml_backend_cpu_buffer_type());
+    ggml_backend_buffer_t pool = ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(gpu), (size_t) 64 << 20);
+    if (!wb || !pool) { printf("FAIL: no memory\n"); return 1; }
+    ggml_backend_buffer_set_usage(wb, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+    for (int k = 0; k < 5; k++) {
+        std::vector<float> v(n*n, 0.0f);
+        for (int64_t i = 0; i < n; i++) { v[i*(n + 1)] = by[k]; }
+        ggml_backend_tensor_set(w[k], v.data(), 0, ggml_nbytes(w[k]));
+    }
+    ggml_backend_t be[2] = { gpu, cpu };
+    ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, 64, false, true);
+    ggml_backend_sched_set_dense_pf_fork(sched, true);
+    ggml_backend_sched_set_prefetch_experts_slots(sched, places);
+    ggml_backend_sched_set_external_buffer(sched, gpu, pool, 0, ggml_backend_buffer_get_size(pool));
+    ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, 64), * y = x;
+    ggml_set_input(x);
+    float want = 1.0f;
+    for (int k : { 0, 1, 2, 3, 4, 0 }) { y = ggml_mul_mat(ctx, w[k], y); want *= by[k]; }
+    ggml_set_output(y);
+    ggml_cgraph * gf = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, y);
+    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) { ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), gpu); }
+    size_t b = 1, slot = 0, need = 0, send = 0;
+    double rows = 0.0, wait = 0.0;
+    if (ggml_backend_sched_alloc_graph(sched, gf)) {
+        slot = ggml_backend_sched_prefetch_slot_bytes_dev(sched, dev);
+        need = ggml_backend_sched_dense_ring_fork(sched, dev, ggml_backend_buffer_get_size(pool), 0.0, 0.0, 0, &send, &rows, &wait);
+        const size_t at = GGML_PAD(ggml_backend_sched_graph_peak(sched, gpu), 256);
+        ggml_backend_sched_set_prefetch_region_dev(sched, dev, pool, at, places*slot, true);
+        std::vector<float> r(n*64, 1.0f);
+        ggml_backend_tensor_set(x, r.data(), 0, ggml_nbytes(x));
+        if (at + places*slot <= ggml_backend_buffer_get_size(pool) && ggml_backend_sched_graph_compute(sched, gf) == GGML_STATUS_SUCCESS) {
+            ggml_backend_tensor_get(y, r.data(), 0, ggml_nbytes(y));
+            b = 0;
+            for (float f : r) { b += f != want; }
+        }
+    }
+    uint64_t sent = 0, sent_n = 0;
+    ggml_backend_sched_dense_pf_took_fork(&sent, &sent_n);
+    const bool ok = b == 0 && sent_n >= 2 && need == 3*slot && send == 5*slot;   // the one read again, the one read now, the next
+    printf("%s  a matrix read again, room for %d: %zu values wrong, %llu matrices went ahead, a buffer of %zu bytes for matrices of %zu\n", ok ? "OK  " : "FAIL", places, b, (unsigned long long) sent_n, need, slot);
+    ggml_backend_sched_free(sched);
+    ggml_backend_buffer_free(wb);
+    ggml_backend_buffer_free(pool);
+    ggml_free(ctx);
+    ggml_free(wctx);
+    return ok ? 0 : 1;
 }
 
 int main(int argc, char ** argv) {
@@ -415,7 +480,8 @@ int main(int argc, char ** argv) {
     ggml_backend_t be[2] = { gpu, cpu };
     ggml_backend_sched_t sched = ggml_backend_sched_new(be, nullptr, 2, 64, false, false);
     int fail = host_weights_in_turn(gpu, cpu);
-    fail += copies_ahead_wait_for_the_card(gpu, cpu);
+    for (int places : { 3, 2 }) { printf("%d places\n", places); fail += copies_ahead_wait_for_the_card(gpu, cpu, places); }
+    for (int places : { 3, 2 }) { fail += a_matrix_read_again_keeps_its_place(gpu, cpu, places); }
     fail += first_matrix_goes_ahead(gpu, cpu);
     for (size_t i = 0; i < ggml_backend_dev_count(); i++) {   // a second card of the same kind
         ggml_backend_dev_t dev = ggml_backend_dev_get(i);

@@ -201,20 +201,6 @@ static inline int ppx_stage_slots(size_t slot_b, size_t cap_b, size_t stage_off,
 // every model (--moe staging=0 is the default and speaks of experts only), so the dense weights of build 24 never got a place (2026-12-27)
 static inline int ppx_ring_slots(int n, bool dense_pf) { return dense_pf ? std::max(n, 3) : n; }
 
-// Dense weights staged ahead (--moe dense-prefetch): the ring's slots for a pass of n_tok tokens that sends `send_b` bytes of dense weights. 3 is the least the
-// scheduler's ring takes from a lent region (ggml_backend_sched_prefetch_prepare: two uploads on their way, one slot being read). More hide nothing more: the
-// link is busy all the time with two waiting. The ring hides the shorter of a weight's upload and its compute, and its own bytes push as many bytes of weights off
-// the card, which are then sent too: none when that costs more than it hides. compute: weight bytes x tokens per second of the card, 0 unknown (then the ring
-// must be smaller than what it hides).
-static inline int ppx_dense_slots(size_t slot_b, size_t cap_b, size_t stage_off, double send_b, double link_bps, double compute, double n_tok) {
-    const int n = 3;
-    const double ring_b = (double) slot_b * n;
-    if (slot_b == 0 || cap_b < stage_off || cap_b - stage_off < slot_b * n || send_b <= ring_b) { return 0; }
-    if (link_bps <= 0.0 || compute <= 0.0) { return n; }
-    const double up = 1.0 / link_bps, co = n_tok / compute;   // seconds a byte: on the link, in the matmul
-    return send_b * std::min(up, co) > ring_b * std::max(0.0, up - co) ? n : 0;
-}
-
 // The fallback pass size of a prompt of n tokens with micro-batch ub_max when the cache path (max batch mb) takes the tail: full passes of ub_max when the tail fits the cache
 // path; otherwise equal passes, so no pass is nearly empty (each re-uploads the experts).
 static inline uint32_t ppx_equal_pass(uint32_t n, uint32_t ub_max, uint32_t mb) {

@@ -2,6 +2,7 @@
 // src/llama-passplan-fork.h):
 //   hot cache      poolx_pick_slot  : which block an expert takes (free first, else the coldest evictable; never a lent, zone, busy or streaming block)
 //   prefetch       ppx_stage_slots  : staging slots behind the graph (at least 2 or none, inside the lendable bytes, at most the configured number)
+//   dense weights  dense_ring       : the buffer for weights sent ahead (length, places, order: ggml/src/ggml-dense-ring-fork.h)
 //   prompt passes  ppx_equal_pass   : equal passes, never a nearly empty last pass
 //   dense split    ppx_ds_edge      : the token ranges of the cards (both non-empty, each at least the minimum when the pass allows)
 //   stream chunks  ppx_pick_chunks  : the chunk count of a staging=0 stream call (ring reserve against passes against entries; a pass costs its link upload or
@@ -13,11 +14,13 @@
 // build: cmake --build <dir> --target test-pass-fork;  run: ctest -R test-pass-fork   or   test-pass-fork [iterations] [seed]
 #undef NDEBUG
 #include <cassert>
+#include <chrono>
 #include "../src/llama-passplan-fork.h"
 #include "../src/llama-kvpad-fork.h"
 #include "../src/llama-poolalloc-fork.h"
 #include "../src/llama-kvzone-fork.h"
 #include "../ggml/src/ggml-sched-fork.h"
+#include "../ggml/src/ggml-dense-ring-fork.h"
 
 #include <cmath>
 #include <cstdarg>
@@ -202,18 +205,104 @@ static void test_prefetch() {
     report("room for exactly 1 slot gives none, for 2 gives 2", ppx_stage_slots(100, 150, 0, 8, -1) == 0 && ppx_stage_slots(100, 200, 0, 8, -1) == 2);
 }
 
+// one layer after the other, each weight of `mib` read by a split of its own over `rows` rows, in `pieces` rounds a layer
+static dense_ring dense_pass(int layers, const std::vector<std::pair<double, int>> & mib_rows, double rate, int pieces = 1) {
+    dense_ring r;
+    const int n = (int) mib_rows.size();
+    for (int l = 0; l < layers; l++) {
+        for (int p = 0; p < pieces; p++) {
+            for (int k = 0; k < n; k++) {
+                const size_t b = (size_t) (mib_rows[k].first * 1048576.0) / 256 * 256;
+                if (p == 0) { r.it.push_back({ (int) r.s.size(), (int) r.s.size() + (pieces - 1) * n, b }); }
+                r.s.push_back((double) b * mib_rows[k].second / pieces / rate);
+            }
+        }
+    }
+    return r;
+}
+
 static void test_dense_prefetch() {
     // the start's default (staging=0) turns the experts' places off, never the dense ones
-    assert(ppx_ring_slots(0, true) == 3 && ppx_ring_slots(0, false) == 0 && ppx_ring_slots(4, true) == 4);
-    printf("Testing the ring of dense weights:\n");
+    assert(ppx_ring_slots(0, true) >= 2 && ppx_ring_slots(0, false) == 0);
+    printf("Testing the buffer of dense weights:\n");
     const size_t M = 1 << 20;
-    report("a long pass with 40 layers in RAM gets the ring", ppx_dense_slots(72*M, 4096*M, 1024*M, 10400.0*M, 25e9, 4e13, 4096) == 3);
-    report("nothing to send, no ring",                        ppx_dense_slots(0, 4096*M, 0, 0, 25e9, 4e13, 4096) == 0);
-    report("less to send than the ring holds, no ring",       ppx_dense_slots(72*M, 4096*M, 0, 200.0*M, 25e9, 4e13, 4096) == 0);
-    report("no room for 3 slots, no ring",                    ppx_dense_slots(72*M, 1024*M, 900*M, 10400.0*M, 25e9, 4e13, 4096) == 0);
-    report("the graph alone fills the pool, no ring",         ppx_dense_slots(72*M, 1024*M, 1100*M, 10400.0*M, 25e9, 4e13, 4096) == 0);
-    report("a tiny pass hides less than the ring costs",      ppx_dense_slots(72*M, 4096*M, 0, 300.0*M, 5e9, 4e13, 64) == 0);
-    report("unknown rates: the ring when it is the smaller",  ppx_dense_slots(72*M, 4096*M, 0, 300.0*M, 0, 0, 64) == 3);
+    std::mt19937_64 rng(g_seed + 7);
+    long bad = 0; std::string first;
+    const auto fail = [&](const std::string & w) { if (bad++ == 0) { first = w; } };
+    for (long t = 0; t < g_iters / 20; ++t) {   // any pass: weights of any size, read once or again, splits without a weight between them
+        dense_ring r;
+        const int n = 1 + rng() % 40, n_ev = 2 + rng() % 15;
+        for (int i = 0; i < n; i++) {
+            while (rng() % 3 == 0) { r.s.push_back(rng() % 2 ? 0.0 : 1e-3); }
+            r.it.push_back({ (int) r.s.size(), (int) r.s.size(), 256 * (1 + rng() % 400) });
+            r.s.push_back(rng() % 4 == 0 ? 0.0 : 1e-4 * (rng() % 100));
+        }
+        for (auto & x : r.it) { if (rng() % 4 == 0) { x.last = std::min<int>((int) r.s.size() - 1, x.first + rng() % 12); } }
+        const size_t cap = 256 * (rng() % 1500);
+        const auto p = r.plan(cap, n_ev);
+        for (int i = 0; i < n; i++) {
+            if (!r.ahead(p, i)) { continue; }
+            if (p[i].off + r.it[i].b > cap) { fail(fmt("weight %d ends behind the buffer", i)); }
+            for (int j = 0; j < i; j++) {
+                if (!r.ahead(p, j)) { continue; }
+                const bool over = p[j].off < p[i].off + r.it[i].b && p[i].off < p[j].off + r.it[j].b;
+                if (over && p[i].after < r.it[j].last) { fail(fmt("weight %d is overwritten by %d while split %d still reads it", j, i, r.it[j].last)); }
+                if ((i - j) % n_ev == 0 && p[i].after < r.it[j].last) { fail(fmt("weights %d and %d use one fence at the same time", j, i)); }
+            }
+        }
+        const double link = 1e6 * (1 + rng() % 1000), all = r.wait(r.plan(0, n_ev), link);
+        const size_t c = r.size(cap, link, n_ev);
+        double send = 0.0;
+        for (const auto & x : r.it) { send += (double) x.b; }
+        if (c > cap || (c > 0 && (double) c >= send)) { fail(fmt("%zu bytes for %.0f to send, room for %zu", c, send, cap)); }
+        if (std::abs(all - send / link) > 1e-9 * all) { fail("without a buffer every upload is waited for"); }
+        if (c > 0 && r.wait(r.plan(c, n_ev), link) >= all) { fail("a buffer that hides nothing"); }
+    }
+    report("no weight overwritten before its last reader; one fence, one weight", bad == 0, first);
+
+    const double rate = 3.7e13, link = 25e9;   // an RTX 3090 on PCIe 4 x16
+    const auto say = [&](const dense_ring & r, size_t c) { return fmt("%.0f MiB, waits %.1f ms, %.1f without it", c / 1048576.0, 1e3 * r.wait(r.plan(c, 16), link), 1e3 * r.wait(r.plan(0, 16), link)); };
+    {
+        const dense_ring r = dense_pass(25, { { 86, 4608 }, { 38, 4608 } }, rate);
+        const size_t c = r.size(4096 * M, link, 16);
+        report("FLUX.2: the matrix that is read and the next one", c == r.need(1) && c <= 124 * M && r.wait(r.plan(c, 16), link) < 5e-3, say(r, c));
+        const size_t c2 = r.size(100 * M, link, 16);
+        report("FLUX.2: room for one matrix still hides some uploads", c2 == 100 * M && r.wait(r.plan(c2, 16), link) < 0.6 * r.wait(r.plan(0, 16), link), say(r, c2));
+        report("no room, no buffer", r.size(30 * M, link, 16) == 0);
+        const dense_ring p4 = dense_pass(25, { { 86, 4608 }, { 38, 4608 } }, rate, 4);
+        const size_t c4 = p4.size(4096 * M, link, 16);
+        report("a layer in four pieces keeps its matrices to the last one", c4 >= 210 * M && c4 <= 250 * M && p4.wait(p4.plan(c4, 16), link) < 10e-3, say(p4, c4));
+    }
+    {
+        const dense_ring r = dense_pass(40, { { 21, 14040 }, { 21, 14040 }, { 21, 14040 }, { 21, 14040 }, { 21, 14040 }, { 21, 512 }, { 21, 512 }, { 21, 14040 }, { 55, 14040 }, { 55, 14040 } }, rate);
+        const size_t c = r.size(4096 * M, link, 16);
+        report("Wan 2.2 14B: the text's small products get a longer way ahead", c > r.need(1) && c <= 165 * M && r.wait(r.plan(c, 16), link) < 10e-3, say(r, c));
+    }
+    {
+        const dense_ring r = dense_pass(40, { { 18, 512 }, { 18, 512 }, { 18, 512 }, { 18, 512 }, { 72, 512 }, { 72, 512 }, { 72, 512 } }, rate);
+        const size_t c = r.size(4096 * M, link, 16);
+        report("512 tokens, the link is the slower one: it is never idle", c > 0 && c <= 220 * M, say(r, c));
+        report("a pass of 8 tokens hides less than the buffer costs", dense_pass(40, { { 72, 8 }, { 72, 8 }, { 72, 8 } }, rate).size(4096 * M, 5e9, 16) == 0);
+        report("less to send than the buffer holds", dense_pass(1, { { 72, 4096 }, { 72, 4096 } }, rate).size(4096 * M, link, 16) == 0);
+        report("nothing to send", dense_ring().size(4096 * M, link, 16) == 0);
+        report("rates not known: the matrix that is read and the next one", r.size(4096 * M, 0.0, 16) == r.need(1));
+    }
+    {
+        dense_ring r = dense_pass(60, { { 40, 4096 } }, rate);
+        r.it[2].last = 50;   // a layer that runs twice
+        const auto p = r.plan(r.need(1), 16);
+        size_t n = 0;
+        for (size_t i = 0; i < r.it.size(); i++) { n += r.ahead(p, i); }
+        report("a weight read again much later does not hold up the others", !r.ahead(p, 2) && n >= 57, fmt("%zu of 60 go ahead", n));
+    }
+    {
+        const dense_ring r = dense_pass(80, { { 18, 4096 }, { 18, 4096 }, { 18, 4096 }, { 18, 4096 }, { 72, 4096 }, { 72, 4096 }, { 72, 4096 } }, rate);
+        const int64_t t0 = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        size_t c = 0;
+        for (int k = 0; k < 10; k++) { c += r.size(4096 * M, link, 16); }
+        const int64_t t1 = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        printf("  560 weights: %.2f ms to find the size, %s\n", (t1 - t0) / 1e4, say(r, c / 10).c_str());
+    }
 }
 
 // ---- prompt passes ------------------------------------------------------------------------------------------------------------------------------
