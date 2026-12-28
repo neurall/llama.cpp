@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +26,7 @@ struct mtmd_stage_part {
 
 struct mtmd_stage_card : mtmd_stage_memory {
     std::map<std::string, mtmd_stage_part> parts;
+    std::set<const ggml_tensor *> ahead; // weights that wait in RAM by the planner's decision: each graph gets them while it computes
 
     explicit mtmd_stage_card(mtmd_backends & backends) : backends(backends) {}
 
@@ -76,7 +78,7 @@ private:
     size_t laid_for = 0;     // the stage
     size_t front    = 0;
 
-    // the weights of a stage, the small ones first
+    // the weights of a stage that belong on the card, the small ones first
     std::vector<ggml_tensor *> weights_of(const mtmd_model & model, const std::vector<std::string> & prefixes) const;
     // the layout for a stage with these weights and its part "kept"; the weights are in RAM. false: no room
     bool plan(const std::vector<ggml_tensor *> & own, const std::vector<std::function<ggml_cgraph * ()>> & builds, mtmd_stage_layout & l, size_t & weights);

@@ -199,7 +199,7 @@ void mtmd_split_cards::keep(size_t j, size_t bytes) {
         ggml_tensor * p  = ggml_msplit_part_shape(shapes.get(), t, &st, cards.size(), j);
         const size_t  n  = GGML_PAD(ggml_backend_buft_get_alloc_size(buft, p), align);
         c.whole += n;
-        if (c.here + n > bytes) {
+        if (waits.count(t) || c.here + n > bytes) {
             continue;
         }
         c.here += n;

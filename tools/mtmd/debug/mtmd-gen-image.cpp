@@ -387,7 +387,7 @@ int main(int argc, char ** argv) {
             // shortcut: the encoder's graph is taken for smaller than its weights; with less room the fit measures it (0.5 s)
             cp.fit_params = false;
         }
-        if (vocab && !o.use_cpu && !llama_moe_get_opt("dense-pool") && room > llama_model_size(vocab.get()) + mtmd_parts_open(args[1]).size) {
+        if (vocab && !o.use_cpu && !llama_moe_get_opt("dense-pool") && room > llama_model_size(vocab.get()) + mtmd_gen_image_bytes(ctx.get())) {
             llama_moe_set_opt("dense-pool", "0"); // its context takes a fixed part of the card's pool and leaves the rest to the picture model: both stay
         }
         chat = common_init_from_params(cp);

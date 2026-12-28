@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -31,7 +32,8 @@ struct mtmd_lane_cards {
 
     // the network's weights in RAM, whole: each other card reads them through tensors of its own
     // prefixes: of the names of those that take a place on the cards
-    void set_weights(const std::map<std::string, ggml_tensor *> & weights, const std::vector<std::string> & prefixes);
+    // ahead: those of them that take none, each graph gets them while it computes
+    void set_weights(const std::map<std::string, ggml_tensor *> & weights, const std::vector<std::string> & prefixes, const std::set<const ggml_tensor *> & ahead = {});
     const std::map<std::string, ggml_tensor *> & weights_of(size_t card) const { return weights[card]; }
     // for the graphs: the operation t runs on this card
     void place(size_t card, ggml_tensor * t) const { ggml_backend_sched_set_tensor_backend(sched.get(), t, backends[card]); }
@@ -76,7 +78,7 @@ private:
     size_t there(size_t card) const; // bytes of its weights that lie on it
     bool   has_room(bool whole) const;
     std::vector<bool> lent;
-    double bytes = 0.0;
+    double bytes = 0.0, always = 0.0; // that belong on a card, and that are sent in any case
     bool is_laid = false;
     ggml_cgraph * built(const build_t & build) const; // in the order of mtmd_lane_order
     int card_of(ggml_tensor * t) const;               // -1: none

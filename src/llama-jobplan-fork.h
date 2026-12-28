@@ -48,6 +48,27 @@ struct gpu_share {
     }
 };
 
+// Auto layer offload (user 2026-12-28): a layer waits in RAM when the link brings the next one in no more time than the GPU computes this one. Then two have to be there, the one that computes
+// and the next one; else each layer that waits costs the difference in every run and all that have room stay. The same rule for text, pictures, video and sound
+struct layer_need {
+    double layer   = 0.0; // bytes of the largest layer
+    int    layers  = 0;
+    double outside = 0.0; // bytes of the weights of no layer, they are read once a run
+    double state   = 0.0;
+    double work    = 0.0; // without the places of weights on their way
+
+    static constexpr int LEAST = 2;
+
+    // compute: seconds of a run with all weights there
+    bool offload(double compute, double link) const { return layers > LEAST && link > 0.0 && compute > 0.0 && layer / link <= compute / layers; }
+    int  stay(double compute, double link) const { return offload(compute, link) ? LEAST : layers; }
+    // bytes that this GPU needs for the request. The outside weights are sent too when that takes less than 1 % of a run
+    double bytes(double compute, double link) const {
+        const bool sent = offload(compute, link) && outside / link < 0.01 * compute;
+        return stay(compute, link) * layer + (sent ? 0.0 : outside) + state + work;
+    }
+};
+
 struct job_way {
     std::string name;
     double once = 0.0; // seconds before the first run, 0 when no request pays for them

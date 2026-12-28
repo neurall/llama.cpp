@@ -129,7 +129,7 @@ mtmd_lane_cards::~mtmd_lane_cards() {
     }
 }
 
-void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & all, const std::vector<std::string> & prefixes) {
+void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & all, const std::vector<std::string> & prefixes, const std::set<const ggml_tensor *> & ahead) {
     weights.assign(n_cards(), all);
     order.clear();
     for (const auto & [name, t] : all) {
@@ -150,10 +150,11 @@ void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & a
             weights[j][t->name] = d;
         }
     }
-    bytes = 0.0;
+    bytes = always = 0.0;
     for (const ggml_tensor * t : order) {
-        bytes += ggml_nbytes(t);
+        (ahead.count(t) ? always : bytes) += ggml_nbytes(t);
     }
+    order.erase(std::remove_if(order.begin(), order.end(), [&](const ggml_tensor * t) { return ahead.count(t) > 0; }), order.end());
 }
 
 bool mtmd_lane_cards::measure(const build_t & build, bool whole) {
@@ -191,7 +192,7 @@ bool mtmd_lane_cards::has_room(bool whole) const {
 std::vector<gpu_share> mtmd_lane_cards::report() const {
     std::vector<gpu_share> res(n_cards());
     for (size_t j : active()) {
-        res[j].weights = bytes;
+        res[j].weights = bytes + always;
         res[j].there   = (double) there(j);
         res[j].state   = (double) kept[j];
         res[j].work    = (double) (need[j] - kept[j]);

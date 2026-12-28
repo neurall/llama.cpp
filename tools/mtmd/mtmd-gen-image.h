@@ -300,6 +300,7 @@ struct mtmd_gen_image_runner {
 
     // nothing more is to come: gives the memory of all stages back, to be called after an error too. After settle() the weights keep their places
     void end();
+    double bytes_to_place() const; // of the weights of all stages that belong on a card
     void drop() { stays = false; end(); } // the weights leave the cards too
     ~mtmd_gen_image_runner() { drop(); }
 
@@ -365,7 +366,7 @@ private:
     gpu_job network_job(const std::vector<gpu_now> & now);
     gpu_job decoder_job(const std::vector<gpu_now> & now);
     // what a stage asks of the GPUs
-    double    time_network(size_t gpu); // seconds of a step with all weights there, measured on some of its layers; 0: it cannot run them
+    double    time_network(size_t gpu, bool quick = false); // seconds of a step with all weights there, measured on some of its layers; 0: it cannot run them
     gpu_share network_on_one(double seconds, double bytes, const gpu_now & gpu);
     std::vector<gpu_share> network_on_rows(const std::vector<double> & seconds, const std::vector<int> & to);
     std::vector<gpu_share> network_on_matrices(const std::vector<double> & seconds, const std::vector<int> & to);
@@ -389,6 +390,14 @@ private:
     bool together_sends_less();
     std::pair<int, int> rows_of_a_step() const; // of the pictures to make, of all tokens
     void time_cards(running next);
+    // auto layer offload (--moe media-layers=auto|all|N): which weights of the networks wait in RAM, from the seconds of a step on the first GPU
+    // seconds: that a GPU computes for one graph. n: so many layers stay, -1: the rule decides
+    void pick_layers(double seconds, int n = -1);
+    double graph_seconds = 0.0; // of pick_layers
+    double link_load = 0.0;     // time to send all layers against the time to compute them
+    int    n_stay = 0, n_of = 0; // layers of a network that stay, and all
+    bool   searching = false;   // the start compares numbers of layers
+    double fewest_layers(const std::function<double()> & run); // the measured check of the rule, seconds of a step
     running steps_of(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text);
     running steps_of_video(int n_tokens, int n_given, bool high);
     double bytes_in_ram(int part) const; // of the weights that are its own, 0: only the drive holds some of them
@@ -468,7 +477,7 @@ private:
     bool no_middles = false; // the cards have no room for them
   public:
     // for the start: are the steps shared, so that some more of them have to show what that brings?
-    bool shared() const { return lanes || split; }
+    bool shared() const { return lanes || split || searching; }
   private:
     kept_middle * middle_of(const void * key, int n_rows); // nullptr: no room
     void drop_middles() { while (!middles.empty()) { middles.pop_back(); } }

@@ -3384,6 +3384,10 @@ void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * pa
     LOG_WRN("%s: the cards are timed by the first request: %s\n", __func__, e.what());
 }
 
+size_t mtmd_gen_image_bytes(const mtmd_context * ctx) {
+    return ctx->gen_image ? (size_t) ctx->gen_image->bytes_to_place() : 0;
+}
+
 bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * params) try {
     if (!ctx->gen_image || !gen_image_size_ok(*ctx->gen_image, params)) {
         return false;

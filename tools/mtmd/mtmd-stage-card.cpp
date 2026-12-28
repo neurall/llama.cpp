@@ -48,7 +48,7 @@ std::vector<ggml_tensor *> mtmd_stage_card::weights_of(const mtmd_model & model,
     std::vector<ggml_tensor *> res;
     for (const auto & [name, t] : model.cbx_tensors) {
         for (const auto & prefix : prefixes) {
-            if (name.rfind(prefix, 0) == 0) {
+            if (name.rfind(prefix, 0) == 0 && !ahead.count(t)) {
                 res.push_back(t);
                 break;
             }
@@ -90,9 +90,13 @@ bool mtmd_stage_card::plan(const std::vector<ggml_tensor *> & own, const std::ve
 
 size_t mtmd_stage_card::sent(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds) {
     const auto own = weights_of(model, prefixes[i]);
+    size_t always = 0;
+    for (const auto & [name, t] : model.cbx_tensors) {
+        always += ahead.count(t) && name.rfind(prefixes[i][0], 0) == 0 ? ggml_nbytes(t) : 0;
+    }
     if (is_laid) {
         if (std::none_of(own.begin(), own.end(), [](const ggml_tensor * t) { return ggml_backend_buffer_is_host(t->buffer); })) {
-            return 0;
+            return always;
         }
         lift();
     }
@@ -102,7 +106,7 @@ size_t mtmd_stage_card::sent(const mtmd_model & model, const std::vector<std::ve
         return SIZE_MAX;
     }
     const size_t left = llama_layer_pool_room_fork(device()) - l.front;
-    return l.whole || weights <= left ? 0 : weights - left;
+    return always + (l.whole || weights <= left ? 0 : weights - left);
 }
 
 bool mtmd_stage_card::stands(const mtmd_model & model, const std::vector<std::string> & prefixes, const std::vector<std::function<ggml_cgraph * ()>> & builds) {

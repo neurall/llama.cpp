@@ -1004,6 +1004,20 @@ static void test_job_divide() {
     }
 }
 
+static void test_layer_need() {
+    printf("how many layers a GPU needs (MiB, seconds)\n");
+    const double link = 26.5e9 / 1048576.0;
+    const layer_need wan = { 275.3, 40, 446.2, 0.0, 1991.0 }, text = { 238.0, 65, 500.0, 0.0, 300.0 };
+    report("Wan 2.2 14B: 11 ms to send a layer, 228 ms to compute one: two layers", wan.stay(9.1, link) == 2 && std::fabs(wan.bytes(9.1, link) - 2541.6) < 0.1, fmt("%.1f MiB", wan.bytes(9.1, link)));
+    report("a text answer, one token: every layer stays", text.stay(0.03, link) == 65 && std::fabs(text.bytes(0.03, link) - (65 * 238.0 + 800.0)) < 0.1);
+    const layer_need even = { 100.0, 10, 0.0, 0.0, 0.0 };
+    report("sending takes as long as computing: offload", even.offload(10.0, 100.0));
+    report("... a little longer: all stay", !even.offload(9.99, 100.0) && even.stay(9.99, 100.0) == 10);
+    report("unknown speeds: all stay", !even.offload(0.0, 100.0) && !even.offload(10.0, 0.0));
+    const layer_need outer = { 100.0, 10, 50.0, 0.0, 0.0 };
+    report("outside weights that take 5 % of a run stay", outer.bytes(10.0, 100.0) == 250.0);
+}
+
 static void test_gpu_planner() {
     printf("the planner times the GPUs, picks a way and keeps its plan\n");
     double now = 0.0;
@@ -1087,6 +1101,7 @@ int main(int argc, char ** argv) {
     test_card_key_backend();
     test_first_pick();
     test_job_divide();
+    test_layer_need();
     test_gpu_planner();
     if (n_failed > 0) {
         printf("%d tests failed\n", n_failed);

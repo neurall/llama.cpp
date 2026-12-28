@@ -2,6 +2,7 @@
 #include "mtmd-parts.h"
 #include "mtmd-split-card.h"
 #include "llama-fork.h"
+#include "../../src/llama-layerlist-fork.h"
 
 #include "ggml-backend.h"
 #include "mtmd-impl.h"
@@ -638,7 +639,7 @@ void mtmd_gen_image_runner::compare_claim() {
         std::sort(took.begin() + 1, took.end()); // the first step loads kernels and records
         const double t = took[1 + (took.size() - 2) / 2];
         LOG_INF("%s: DECISION media_split: %.0f ms a step were promised, %.0f ms measured (%+.0f %%), %.0f ms on one GPU\n", __func__, 1e3 * claim, 1e3 * t, 100.0 * (t / claim - 1.0), 1e3 * alone);
-        one_wins = one_wins || (!settled && alone > 0.0 && t >= alone); // placed at the start: decided there
+        one_wins = one_wins || (!llama_moe_get_opt("media-split") && !settled && alone > 0.0 && t >= alone); // placed at the start: decided there
     }
     claim = 0.0;
     took.clear();
@@ -724,6 +725,102 @@ std::vector<std::string> mtmd_gen_image_runner::all_prefixes() {
     return res;
 }
 
+double mtmd_gen_image_runner::bytes_to_place() const {
+    double res = 0.0;
+    for (const auto & [name, t] : model.cbx_tensors) {
+        res += card.ahead.count(t) ? 0 : ggml_nbytes(t);
+    }
+    return res;
+}
+
+void mtmd_gen_image_runner::pick_layers(double seconds, int n) {
+    const char * o = llama_moe_get_opt("media-layers");
+    const std::string way = o ? o : "auto";
+    card.ahead.clear();
+    graph_seconds = seconds;
+    link_load     = 0.0;
+    if (way == "all" || !mtmd_split_cards::ahead()) {
+        return;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(backends.backend);
+    const double link = std::max(1.0, llama_link_gbs_fork(dev) * 1e9);
+    for (int part : { NETWORK_HIGH, NETWORK }) {
+        const std::string & prefix = mtmd_gen_image_parts()[part].prefixes[0];
+        // the layers are the longest row of numbers behind one name: "text_embedding.0" is none
+        std::map<std::string, std::map<int, double>> rows;
+        for (const auto & [name, t] : model.cbx_tensors) {
+            for (size_t at = name.rfind(prefix, 0) == 0 ? name.find('.', prefix.size() - 1) : std::string::npos; at != std::string::npos; at = name.find('.', at + 1)) {
+                const std::string before = name.substr(0, at + 1);
+                if (const int il = llama_layer_of_name_fork(name, before); il >= 0) {
+                    rows[before][il] += ggml_nbytes(t);
+                    break;
+                }
+            }
+        }
+        const auto longest = std::max_element(rows.begin(), rows.end(), [](const auto & a, const auto & b) { return a.second.size() < b.second.size(); });
+        if (longest == rows.end()) {
+            continue;
+        }
+        const auto & layers = longest->second;
+        auto layer_of = [&](const std::string & name) { return llama_layer_of_name_fork(name, longest->first); };
+        layer_need need;
+        for (const auto & [name, t] : model.cbx_tensors) {
+            need.outside += name.rfind(prefix, 0) == 0 && layer_of(name) < 0 ? ggml_nbytes(t) : 0;
+        }
+        need.layers = (int) layers.size();
+        for (const auto & [il, b] : layers) {
+            need.layer = std::max(need.layer, b);
+        }
+        const int stay = n >= 0 ? std::min(n, need.layers) : way == "auto" ? need.stay(seconds, link) : std::max(0, std::min(need.layers, atoi(way.c_str())));
+        n_stay = stay;
+        n_of   = need.layers;
+        link_load = seconds > 0.0 ? need.layer * need.layers / link / seconds : 0.0;
+        if (stay < need.layers) {
+            for (const auto & [name, t] : model.cbx_tensors) {
+                const int il = name.rfind(prefix, 0) == 0 ? layer_of(name) : -1;
+                // evenly spread, so that the sending catches up; weights of few rows stay: their operation would go to the CPU
+                const bool stays_here = il >= 0 && stay > 0 && (il == 0 || il * stay / need.layers != (il - 1) * stay / need.layers);
+                if (il >= 0 && !stays_here && ggml_n_dims(t) == 2 && t->ne[1] >= 32) {
+                    card.ahead.insert(t);
+                }
+            }
+        }
+        LOG_INF("%s: DECISION media_layers: %s: %d of %d layers of %.0f MiB stay, %.0f MiB of other weights; the next layer comes in %.1f ms, one computes for %.1f ms%s\n", __func__,
+                mtmd_gen_image_parts()[part].name, stay, need.layers, need.layer / 1048576.0, need.outside / 1048576.0, 1e3 * need.layer / link, 1e3 * seconds / need.layers,
+                n >= 0 ? " (tried)" : way == "auto" ? "" : " (set by hand)");
+    }
+}
+
+// The rule knows whole layers. Near its limit matrices of different size make the GPU wait, so a layer more has to show that it makes the step faster (1 %, more than two equal steps differ)
+double mtmd_gen_image_runner::fewest_layers(const std::function<double()> & run) {
+    const double seconds = graph_seconds;
+    const double room    = llama_layer_pool_room_fork(ggml_backend_get_device(backends.backend));
+    auto time = [&](int n) {
+        leave();
+        drop_home();
+        card.lift();
+        claim = 0.0;
+        took.clear();
+        pick_layers(seconds, n);
+        const double t = bytes_to_place() < room ? run() : INFINITY;
+        LOG_INF("%s: DECISION media_layers: %d of %d layers stay: %.1f ms a step\n", __func__, n, n_of, 1e3 * t);
+        return t;
+    };
+    const int least = n_stay, all = n_of;
+    std::map<int, double> t = { { least, time(least) } };
+    t[all] = time(all);
+    int few = least, enough = all;
+    if (std::isinf(t[all]) || t[least] <= 1.01 * t[all]) {
+        enough = least;
+    }
+    while (enough - few > 1 && enough != least) {
+        const int n = (few + enough) / 2;
+        t[n] = time(n);
+        (t[n] <= 1.01 * t[all] ? enough : few) = n;
+    }
+    return time(enough);
+}
+
 bool mtmd_gen_image_runner::settle(const std::function<bool()> & warm) {
     const int64_t t0 = ggml_time_us();
     if (model.reading.valid()) {
@@ -731,16 +828,25 @@ bool mtmd_gen_image_runner::settle(const std::function<bool()> & warm) {
     }
     stays = settled = false;
     end();
-    double bytes = 0.0;
-    for (const auto & [name, t] : model.cbx_tensors) {
-        bytes += ggml_nbytes(t);
-    }
+    const double bytes = bytes_to_place();
     if (bytes_in_ram(NETWORK) == 0.0 || !card.layered() || bytes > (double) llama_layer_pool_room_fork(ggml_backend_get_device(backends.backend))) {
         return false;
     }
     stays = true;
     all_steps = true;
-    bool ok = warm();
+    bool ok = true;
+    auto run = [&]() {
+        ok = ok && warm();
+        const double t = ok && !took.empty() ? *std::min_element(took.begin(), took.end()) : INFINITY;
+        return t;
+    };
+    searching = !card.ahead.empty() && !llama_moe_get_opt("media-layers") && link_load > 0.5; // else the link has half of its time left: a layer more could win nothing
+    if (searching) {
+        fewest_layers(run);
+        searching = false;
+    } else {
+        run();
+    }
     compare_claim();
     if (ok && one_wins && home) {
         LOG_WRN("%s: DECISION media_split: one GPU, the shared step was measured no faster\n", __func__);
@@ -776,9 +882,9 @@ static std::map<std::string, ggml_tensor *> one_layer_of(const std::map<std::str
     return res;
 }
 
-double mtmd_gen_image_runner::time_network(size_t gpu) {
+double mtmd_gen_image_runner::time_network(size_t gpu, bool quick) {
     const std::string & prefix = mtmd_gen_image_parts()[stage.part].prefixes[0];
-    const int all = model.hparams.n_layer, some[2] = { std::min(2, all), std::min(6, all) }; // the layers are alike: two lengths tell what one costs and what the rest does
+    const int all = model.hparams.n_layer, some[2] = { std::min(quick ? 1 : 2, all), std::min(quick ? 2 : 6, all) }; // the layers are alike: two lengths tell what one costs and what the rest does
     lanes = std::make_unique<mtmd_lane_cards>(std::vector<ggml_backend_t>{ cards->all[gpu] }, backends.backend_cpu); // all rows on this GPU
     lanes->set_weights(one_layer_of(weights, prefix), { prefix });
     lanes->borders = { rows_of_a_step().second };
@@ -792,7 +898,7 @@ double mtmd_gen_image_runner::time_network(size_t gpu) {
         for (int k : { 1, 0 }) {
             n_layers = some[k];
             ggml_cgraph * gf = lanes->alloc(whole_step(), "");
-            for (int i = 0; gf && i < 8; i++) { // the first run loads kernels, the second one is recorded; then until the clocks are up
+            for (int i = 0; gf && i < (quick ? 2 : 8); i++) { // the first run loads kernels, the second one is recorded; then until the clocks are up
                 const int64_t t1 = ggml_time_us();
                 if (ggml_backend_sched_graph_compute(lanes->get_sched(), gf) != GGML_STATUS_SUCCESS) {
                     break;
@@ -896,7 +1002,7 @@ void mtmd_gen_image_runner::open_lanes() {
         from_home = true;
     } else if (!lanes) {
         lanes = std::make_unique<mtmd_lane_cards>(cards->all, backends.backend_cpu);
-        lanes->set_weights(weights, stays ? all_prefixes() : mtmd_gen_image_parts()[stage.part].prefixes);
+        lanes->set_weights(weights, stays ? all_prefixes() : mtmd_gen_image_parts()[stage.part].prefixes, card.ahead);
     }
     lanes->what  = decoder ? "parts of the frames" : "token rows";
     lanes->apart = decoder;
@@ -950,6 +1056,7 @@ bool mtmd_gen_image_runner::fit_matrices(const std::vector<int> & to) {
         }
         n_chunks = c.n_chunks;
         split    = std::make_unique<mtmd_split_cards>(used, shares, backends.backend_cpu); // the graphs ask for it
+        split->waits = card.ahead;
         if (split->prepare(weights, mtmd_gen_image_parts()[stage.part].prefixes[0], model.hparams.n_embd / model.hparams.n_head, stage.graphs_of(c)) && (!c.together || split->sent() > 0)) {
             stage.i_choice = split_choice = i;
             split_to       = to;
@@ -1218,6 +1325,16 @@ void mtmd_gen_image_runner::time_cards(running next) {
             say += buf;
         }
         LOG_INF("%s: %s, all of it on one GPU: %s; timed in %.1f s\n", __func__, job.name.c_str(), say.c_str(), ggml_time_us() / 1e6 - t0);
+        double least = INFINITY; // each GPU gets a part of the rows and still needs every layer
+        for (double t : seconds) {
+            least = t > 0.0 ? std::min(least, t / (seconds.size() * stage.graphs.size())) : least;
+        }
+        pick_layers(std::isinf(least) ? 0.0 : least);
+    } else {
+        card.close();
+        stage   = std::move(next);
+        weights = model.cbx_tensors;
+        pick_layers(time_network(0, /* quick */ true) / stage.graphs.size()); // sending against computing: two layers tell it
     }
     leave();
     stage = {};

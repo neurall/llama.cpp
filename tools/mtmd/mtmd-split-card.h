@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,6 +40,7 @@ struct mtmd_split_cards {
     // weights: those of the network in RAM, whole. builds: its largest graphs. false: a card has no room for its part of a graph
     // nothing is sent before place()
     bool prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds);
+    std::set<const ggml_tensor *> waits; // set before prepare(): weights whose parts are sent in any case
     static bool ahead(); // the next weights are sent while the card computes with these
     gpu_share report(size_t card) const; // for the planner: what the graphs of prepare() ask of this card, without its seconds
     size_t sent() const; // bytes of the parts that wait in RAM
