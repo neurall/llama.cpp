@@ -15,6 +15,7 @@ LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <set>
 #include <future>
 #include <limits>
 #include <map>
@@ -664,7 +665,10 @@ void mtmd_gen_image_runner::compare_claim() {
         std::sort(took.begin() + warm, took.end());
         const double t = took[warm + (took.size() - 1 - warm) / 2];
         LOG_INF("%s: DECISION media_split: %.0f ms a step were promised, %.0f ms measured (%+.0f %%), %.0f ms on one GPU\n", __func__, 1e3 * claim, 1e3 * t, 100.0 * (t / claim - 1.0), 1e3 * alone);
-        one_wins = one_wins || (!llama_moe_get_opt("media-split") && !settled && alone > 0.0 && t >= alone); // placed at the start: decided there
+        if (!llama_moe_get_opt("media-split") && !settled && alone > 0.0 && t >= alone) { // placed at the start: decided there
+            llama_gpu_planner_fork().ran(claim_job, claim_way, claim_size, t);
+            missed = true;
+        }
     }
     claim = 0.0;
     took.clear();
@@ -874,12 +878,17 @@ bool mtmd_gen_image_runner::settle(const std::function<bool()> & warm) {
     } else {
         run();
     }
+    missed = false;
     compare_claim();
-    if (ok && one_wins && home) {
-        LOG_WRN("%s: DECISION media_split: one GPU, the shared step was measured no faster\n", __func__);
+    std::set<std::string> tried;
+    while (ok && missed) { // the next plan knows what this way took
+        one_wins = !tried.insert(claim_way).second;
+        LOG_WRN("%s: DECISION media_split: %s took longer than one GPU, the next best way is tried\n", __func__, claim_way.c_str());
+        missed = false;
         leave();
         drop_home();
-        ok = warm();
+        run();
+        compare_claim();
     }
     all_steps = false;
     leave();
@@ -1458,6 +1467,7 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
                     stage.one_card = false;
                     return enter_plan(n_before + 1);
                 }
+                claim_job = job.name, claim_way = job.ways[plan.way].name, claim_size = job.size;
                 claim = cells || (all_steps && plan.used > 1) ? 0.0 : plan.taken().seconds; // the start checks it once: the second network is as large as the first one
                 alone = cells || !plan.timed ? alone : plan.seconds[0];
                 return true;

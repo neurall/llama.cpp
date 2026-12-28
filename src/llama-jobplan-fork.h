@@ -188,7 +188,10 @@ class gpu_planner {
             std::vector<double> claims;
             for (const auto & w : job.ways) {
                 p.ways.push_back(job_divide(w, job.pieces, p.seconds, gpus, ahead));
-                claims.push_back(job.runs * p.ways.back().seconds + w.once);
+                const auto & ran = timed[job.name].ways;
+                const auto m = ran.find(w.name);
+                const double promised = p.ways.back().seconds;
+                claims.push_back(job.runs * (m != ran.end() && !std::isinf(promised) ? std::max(promised, m->second * job.size) : promised) + w.once);
             }
             p.way = (size_t) way_pick(claims);
             if (job.share && claims.size() > 1 && !job.ways[0].split) {
@@ -223,6 +226,11 @@ class gpu_planner {
         }
         return res;
     }
+    // What a run really took this way: the next plans of the job compare that with the promises of the other ways
+    void ran(const std::string & name, const std::string & way, double size, double seconds) {
+        timed[name].ways[way] = seconds / size;
+        forget(name);
+    }
     void forget(const std::string & name) { // its plans; the times stay
         for (auto it = plans.begin(); it != plans.end();) {
             it = it->first.first == name ? plans.erase(it) : std::next(it);
@@ -233,6 +241,7 @@ class gpu_planner {
     struct timing {
         std::vector<double> seconds; // of each GPU, for size 1
         double took = 0.0;           // to time them
+        std::map<std::string, double> ways; // of a run that kept no promise, for size 1, by the name of its way
     };
     std::map<std::string, timing> timed; // by the name of the job
     std::map<std::pair<std::string, std::string>, job_plan> plans;

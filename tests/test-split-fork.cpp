@@ -1066,6 +1066,16 @@ static void test_gpu_planner() {
         report("a job without a clock: the GPUs are as fast against each other as in the one that was timed", !d.timed && d.way == 1 && d.taken().pieces(0) == 26, pieces_say(d.taken()));
         p.forget("a step");
         report("forgotten: planned again, the times stay", p.plan(job_of(20, 0.49, 1.2, 0.24), two, true, true).used == 1 && asked.size() == 2);
+        auto three = job_of(20, 0.49, 1.2, 0.24);
+        three.ways.push_back(three.ways[1]);
+        three.ways[1].name = "matrices"; three.ways[2].name = "rows"; three.ways[2].once = 1.0;
+        auto q = planner();
+        const int first = (int) q.plan(three, two, true, false).way;
+        q.ran(three.name, "matrices", three.size, 0.6);
+        three.key = "in its places";
+        const int second = (int) q.plan(three, two, true, false).way;
+        q.ran(three.name, "rows", three.size, 0.5);
+        report("a way that kept no promise: the next best, then one GPU", first == 1 && second == 2 && q.plan(three, two, true, false).way == 0, fmt("%d %d", first, second));
     }
     {
         auto p = planner();

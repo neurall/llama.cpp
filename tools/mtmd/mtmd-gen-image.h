@@ -477,6 +477,9 @@ private:
     double claim = 0.0;
     double alone = 0.0;       // the same step on the first GPU, as it was timed
     bool   one_wins = false;  // several GPUs were measured slower than that: not asked again
+    bool   missed   = false;  // the last way was
+    std::string claim_job, claim_way; // whose it is
+    double claim_size = 1.0;
     bool   all_steps = false; // nothing is reused, the start measures
     std::vector<double> took;
     double last_step = INFINITY; // seconds
