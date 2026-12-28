@@ -15,6 +15,7 @@
 //
 // Memory: the copies come out of the expert cache pool of the receiving card (the pool is sized from the memory that is free after the model is loaded).
 
+#include "llama-cardstat-fork.h"
 #include "llama-liveopt-fork.h"
 #include <deque>
 #include "llama-dsplit-fork.h"
@@ -2536,10 +2537,8 @@ int llama_dsplit_hop_mode_range_fork() {
 // nearest measured size, else from the last shares of an earlier run (state file). Per pass-size bucket, stored per model, cards and build
 // (dsplit_state_key). --moe split-balance=0: the planner's shares and no experts on the helpers; --moe dense-split-share=X fixes the first card's share
 // by hand (tests: the other cards split the rest equally).
+using dsplit_card_stat = sched_card_stat;
 extern "C" {
-    struct dsplit_card_stat { ggml_backend_t backend; int64_t dense_us, moe_us, first_us, last_us; int n_dense, n_moe; int64_t wait_dense_us, wait_moe_us, max_wait_us;
-                              int64_t up_wait_us, xwait_us, host_us, link_us; };   // must match ggml_sched_card_stat (ggml-backend.cpp)
-    GGML_API int ggml_backend_sched_card_stats(struct dsplit_card_stat * out, int cap, long * gen);
     GGML_API uint64_t ggml_backend_sched_upload_bytes_fork(ggml_backend_dev_t dev);   // a card's uploaded bytes since the last read (pass statistics)
     GGML_API void     ggml_backend_sched_link_bytes_fork(ggml_backend_dev_t dev, uint64_t * in_host, uint64_t * in_card, uint64_t * out_card);   // its other link traffic
 }

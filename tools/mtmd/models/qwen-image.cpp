@@ -28,6 +28,7 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
         n_run  += ranges.back().n_run;
         n_text += p.n_text;
     }
+    make_room(lanes_of(n_run).size(), n_chunks);
 
     auto linear = [&](const std::string & name, ggml_tensor * x) {
         return ggml_mul_mat(ctx0, weight("dit." + name + ".weight"), x);
@@ -232,9 +233,9 @@ ggml_cgraph * mtmd_graph_qwen_image::build_velocity(const std::vector<mtmd_gen_i
                     ggml_build_forward_expand(gf, l.x);
                 }
                 if (mid && il == 0) {
-                    l.x = middle_begins(j, l.x);
+                    l.x = middle_begins(j, { l.x })[0];
                 } else if (mid && il == last - 1) {
-                    l.x = middle_ends(j, l.x);
+                    middle_ends(j, { l.x });
                 }
             });
         }

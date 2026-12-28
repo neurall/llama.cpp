@@ -33,14 +33,15 @@ struct gpu_share {
     double waits   = 0.0; // seconds for what others compute first: it is free for another job then
     double weights = 0.0; // bytes it computes with
     double there   = 0.0; // of them that lie there already
+    double in_ram  = 0.0; // of them that wait in RAM by decision (layer_need), whatever room there is: each run gets them
     double state   = 0.0; // bytes until the request is done
     double work    = 0.0; // bytes while it runs
     int    sends   = 1;   // how often in a run the weights without room come from RAM, 0: all have to lie there
 
-    double sent    = 0.0; // the planner's: bytes of weights that have no room beside the rest
+    double sent    = 0.0; // the planner's: bytes of weights that wait in RAM, those without room beside the rest too
 
-    double lacks(const gpu_now & g) const { return sends ? std::max(0.0, weights - there - (g.room - state - work)) : 0.0; }
-    bool fits(const gpu_now & g) const { return state + work + (sends ? 0.0 : weights - there) <= g.room; }
+    double lacks(const gpu_now & g) const { return sends ? in_ram + std::max(0.0, weights - in_ram - there - (g.room - state - work)) : 0.0; }
+    bool fits(const gpu_now & g) const { return state + work + (sends ? 0.0 : weights - in_ram - there) <= g.room; }
     // ahead: the next weights are sent while it computes with these
     double end(const gpu_now & g, bool ahead) const {
         const double send = sent > 0.0 ? sends * sent / g.link : 0.0, part = weights > 0.0 ? sent / weights : 0.0;
@@ -86,7 +87,9 @@ struct gpu_job {
     double size = 1.0; // its seconds grow with it. shortcut: in a line; time two sizes when a request far from the timed one is planned wrong
     int  pieces = 1;
     int  runs   = 1;   // in a request
-    std::function<double(size_t gpu)> time; // seconds of a run with all pieces on this GPU, 0: it cannot. Not set: the GPUs are as fast against each other as in a job that was timed
+    // seconds of a run with all pieces on each of these GPUs, measured at the same time where that is possible, 0: it cannot. Not set: the GPUs are as fast against each other as in a
+    // job that was timed
+    std::function<std::vector<double>(const std::vector<size_t> & gpus)> time;
     std::vector<job_way> ways;              // the first one asks the least of the PC: another one has to be 3 % faster
     bool share = false;                     // several GPUs as soon as they are faster at all (user 2026-12-28, for all that is not text), not from 3 % on
 };
@@ -198,12 +201,20 @@ class gpu_planner {
     // seconds of a run of this size with all pieces on each GPU. Only the first one: the others were not worth it
     std::vector<double> time(const gpu_job & job, const std::vector<gpu_now> & gpus, bool ahead, bool waits) {
         timing & t = timed[job.name];
-        for (size_t j = t.seconds.size(); j < gpus.size(); j++) {
-            if (j == 1 && waits && !worth_timing(job, t, gpus, ahead)) {
+        while (t.seconds.size() < gpus.size()) {
+            const size_t first = t.seconds.size();
+            if (first == 1 && waits && !worth_timing(job, t, gpus, ahead)) {
                 break;
             }
+            std::vector<size_t> next;
+            for (size_t j = first; j < (first == 0 && waits ? 1 : gpus.size()); j++) {
+                next.push_back(j);
+            }
             const double t0 = clock();
-            t.seconds.push_back(job.time(j) / job.size);
+            for (double s : job.time(next)) {
+                t.seconds.push_back(s / job.size);
+            }
+            GGML_ASSERT(t.seconds.size() == first + next.size());
             t.took = std::max(t.took, clock() - t0);
         }
         std::vector<double> res = t.seconds;
@@ -221,12 +232,12 @@ class gpu_planner {
   private:
     struct timing {
         std::vector<double> seconds; // of each GPU, for size 1
-        double took = 0.0;           // to time one of them
+        double took = 0.0;           // to time them
     };
     std::map<std::string, timing> timed; // by the name of the job
     std::map<std::pair<std::string, std::string>, job_plan> plans;
 
-    // At best n equal GPUs leave 1/n of a run and nothing to send. That has to be more than timing the others as long as the first one took and bringing the weights to them
+    // At best n equal GPUs leave 1/n of a run and nothing to send. That has to be more than timing the others, at the same time, as long as the first one took and bringing the weights to them
     static bool worth_timing(const gpu_job & job, const timing & t, const std::vector<gpu_now> & gpus, bool ahead) {
         const size_t n = gpus.size();
         std::vector<double> alone(n, 0.0);
@@ -236,7 +247,7 @@ class gpu_planner {
             once = std::min(once, job.ways[i].once);
         }
         const double one = alone[0] > 0.0 ? job_divide(job.ways[0], job.pieces, alone, gpus, ahead).seconds : INFINITY;
-        return job.runs * (one - alone[0] / n) > (n - 1) * t.took + once;
+        return job.runs * (one - alone[0] / n) > t.took + once;
     }
     // how fast the GPUs are against the first one, from a job that was timed on all of them; without one as fast as each other
     std::vector<double> ratios(size_t n) const {

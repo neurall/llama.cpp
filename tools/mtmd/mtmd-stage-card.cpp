@@ -88,12 +88,17 @@ bool mtmd_stage_card::plan(const std::vector<ggml_tensor *> & own, const std::ve
     return true;
 }
 
+size_t mtmd_stage_card::waiting(const mtmd_model & model, const std::string & prefix) const {
+    size_t res = 0;
+    for (const auto & [name, t] : model.cbx_tensors) {
+        res += ahead.count(t) && name.rfind(prefix, 0) == 0 ? ggml_nbytes(t) : 0;
+    }
+    return res;
+}
+
 size_t mtmd_stage_card::sent(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds) {
     const auto own = weights_of(model, prefixes[i]);
-    size_t always = 0;
-    for (const auto & [name, t] : model.cbx_tensors) {
-        always += ahead.count(t) && name.rfind(prefixes[i][0], 0) == 0 ? ggml_nbytes(t) : 0;
-    }
+    const size_t always = waiting(model, prefixes[i][0]);
     if (is_laid) {
         if (std::none_of(own.begin(), own.end(), [](const ggml_tensor * t) { return ggml_backend_buffer_is_host(t->buffer); })) {
             return always;
@@ -239,18 +244,22 @@ size_t mtmd_stage_card::bytes(const std::string & name) const {
 }
 
 size_t mtmd_stage_card::measure(const std::vector<std::function<ggml_cgraph * ()>> & builds) {
+    const size_t room = llama_layer_pool_room_fork(device()), kept = parts.count("kept") ? bytes("kept") : 0;
+    return measure_up_to(builds, room > kept ? room - kept : 0);
+}
+
+size_t mtmd_stage_card::measure_up_to(const std::vector<std::function<ggml_cgraph * ()>> & builds, size_t cap) {
     std::vector<std::unique_ptr<mtmd_no_place>> no_places;
     for (auto & [name, part] : parts) {
         no_places.push_back(std::make_unique<mtmd_no_place>(ggml_backend_dev_buffer_type(device()), part.ctx.get()));
     }
     ggml_backend_sched_t sched = backends.sched.get();
     std::vector<size_t> sizes(ggml_backend_sched_get_n_backends(sched), 0);
-    const size_t room = llama_layer_pool_room_fork(device()), kept = parts.count("kept") ? bytes("kept") : 0; // what the ring for the weights in RAM may take
     size_t res = 0;
     for (const auto & build : builds) {
         ggml_backend_sched_reset(sched);
         ggml_backend_sched_reserve_size(sched, build(), sizes.data());
-        res = std::max(res, llama_layer_pool_need_fork(sched, device(), sizes[0], room > kept ? room - kept : 0));
+        res = std::max(res, llama_layer_pool_need_fork(sched, device(), sizes[0], cap));
     }
     ggml_backend_sched_reset(sched);
     return res;

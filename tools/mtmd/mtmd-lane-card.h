@@ -16,6 +16,8 @@
 // ahead are taken: with a whole layer of one card before the next card's, that one had nothing to do meanwhile (2026-12-27: 421 ms a step for 2 x 210).
 // A turn starts with its matmul: only the first operation of a piece gets its weight ahead (ggml_backend_sched_prefetch_target).
 // card_of: -1 for an operation without a place, it goes with the next one that has a place
+static constexpr int MTMD_SCHED_OPS = 65536; // places for operations in the scheduler of a picture or video graph, for each card
+
 void mtmd_lane_order(ggml_cgraph * gf, const std::function<int(ggml_tensor *)> & card_of);
 
 // a picture or video network with the rows of its tokens divided over the cards, each with the whole network: what has no room on a card waits in RAM and is sent
@@ -41,6 +43,9 @@ struct mtmd_lane_cards {
     // bytes at the front of each card's pool for this graph, its scratch, the places of the weights that go ahead and what is kept there. false: an active card has no room for it,
     // whole: beside all its weights
     bool measure(const build_t & build, bool whole = false);
+    // the same bytes, with the places in any case or without them, and what each card has for them
+    std::vector<double> needs(const build_t & build, bool places);
+    double has(size_t card) const;
     // the same for the planner: what the last measure() found on each card, without its seconds
     std::vector<gpu_share> report() const;
     // multiplications of each card in this graph
@@ -60,6 +65,8 @@ struct mtmd_lane_cards {
     // the graph in the pools of the cards; nullptr: no room. It stays there until done() or a graph of another name; one of the same name (not empty) is not built again: a new graph for
     // each step was recorded anew by CUDA each time, until the card had no memory left for the decoder (2026-12-27)
     ggml_cgraph * alloc(const build_t & build, const std::string & as);
+    // computes gf: seconds that each card worked, from the stamps in its stream, one card alone: all of the time. 0: this make of card has no stamps. Empty: it failed
+    std::vector<double> time(ggml_cgraph * gf) const;
     ggml_backend_sched_t get_sched() const { return sched.get(); }
     void done();
 
@@ -75,6 +82,8 @@ private:
     std::vector<ggml_tensor *> order;                          // the first card's, the small ones first
     std::vector<ggml_context_ptr> ctx;
     std::vector<size_t> need, room, was;
+    std::vector<size_t> bytes_of(const build_t & build, const std::function<size_t(size_t card)> & cap);
+    void look(); // how much room the cards have
     size_t there(size_t card) const; // bytes of its weights that lie on it
     bool   has_room(bool whole) const;
     std::vector<bool> lent;

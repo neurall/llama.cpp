@@ -1,4 +1,5 @@
 #include "mtmd-lane-card.h"
+#include "../../src/llama-cardstat-fork.h"
 #include "mtmd-subcontext.h"
 
 #include "llama.h"
@@ -115,7 +116,7 @@ mtmd_lane_cards::mtmd_lane_cards(const std::vector<ggml_backend_t> & cards, ggml
     for (ggml_backend_t b : backends) {
         bufts.push_back(ggml_backend_get_default_buffer_type(b));
     }
-    sched.reset(ggml_backend_sched_new(backends.data(), bufts.data(), (int) backends.size(), 32768 * cards.size(), false, true));
+    sched.reset(ggml_backend_sched_new(backends.data(), bufts.data(), (int) backends.size(), MTMD_SCHED_OPS * cards.size(), false, true));
     llama_media_ring_fork(sched.get()); // a ring on each card
     was.assign(n_cards(), 0);
     kept.assign(n_cards(), 0);
@@ -157,19 +158,38 @@ void mtmd_lane_cards::set_weights(const std::map<std::string, ggml_tensor *> & a
     order.erase(std::remove_if(order.begin(), order.end(), [&](const ggml_tensor * t) { return ahead.count(t) > 0; }), order.end());
 }
 
-bool mtmd_lane_cards::measure(const build_t & build, bool whole) {
+// cap: what the ring for the weights that go ahead may end at on each card
+std::vector<size_t> mtmd_lane_cards::bytes_of(const build_t & build, const std::function<size_t(size_t card)> & cap) {
+    std::vector<size_t> sizes(backends.size(), 0), res;
+    ggml_backend_sched_reset(sched.get());
+    ggml_backend_sched_reserve_size_placed_fork(sched.get(), built(build), sizes.data());
+    for (size_t j = 0; j < n_cards(); j++) {
+        res.push_back(kept[j] + llama_layer_pool_need_fork(sched.get(), dev(j), sizes[j], cap(j)));
+    }
+    ggml_backend_sched_reset(sched.get());
+    return res;
+}
+
+double mtmd_lane_cards::has(size_t j) const {
+    return (double) (is_laid ? llama_layer_pool_front_fork(dev(j)) : llama_layer_pool_room_fork(dev(j)));
+}
+
+std::vector<double> mtmd_lane_cards::needs(const build_t & build, bool places) {
+    look();
+    need = bytes_of(build, [&](size_t) { return places ? SIZE_MAX / 2 : 0; });
+    return { need.begin(), need.end() };
+}
+
+void mtmd_lane_cards::look() {
     room.clear();
     for (size_t j = 0; j < n_cards(); j++) {
         room.push_back(llama_layer_pool_room_fork(dev(j)));
     }
-    std::vector<size_t> sizes(backends.size(), 0);
-    ggml_backend_sched_reset(sched.get());
-    ggml_backend_sched_reserve_size_placed_fork(sched.get(), built(build), sizes.data());
-    need.clear();
-    for (size_t j = 0; j < n_cards(); j++) {
-        need.push_back(kept[j] + llama_layer_pool_need_fork(sched.get(), dev(j), sizes[j], room[j] > kept[j] ? room[j] - kept[j] : 0));
-    }
-    ggml_backend_sched_reset(sched.get());
+}
+
+bool mtmd_lane_cards::measure(const build_t & build, bool whole) {
+    look();
+    need = bytes_of(build, [&](size_t j) { return room[j] > kept[j] ? room[j] - kept[j] : 0; });
     return has_room(whole);
 }
 
@@ -194,6 +214,7 @@ std::vector<gpu_share> mtmd_lane_cards::report() const {
     for (size_t j : active()) {
         res[j].weights = bytes + always;
         res[j].there   = (double) there(j);
+        res[j].in_ram  = always;
         res[j].state   = (double) kept[j];
         res[j].work    = (double) (need[j] - kept[j]);
     }
@@ -297,6 +318,33 @@ ggml_cgraph * mtmd_lane_cards::alloc(const build_t & build, const std::string & 
     placed_as = as;
     placed_gf = gf;
     return gf;
+}
+
+std::vector<double> mtmd_lane_cards::time(ggml_cgraph * gf) const {
+    long before = 0, after = 0;
+    ggml_backend_sched_card_stats(nullptr, 0, &before);
+    ggml_backend_sched_card_stats_all(true);
+    const int64_t t0 = ggml_time_us();
+    const bool ok = ggml_backend_sched_graph_compute(sched.get(), gf) == GGML_STATUS_SUCCESS;
+    const double all = (ggml_time_us() - t0) / 1e6;
+    ggml_backend_sched_card_stats_all(false);
+    if (!ok) {
+        return {};
+    }
+    std::vector<double> res(n_cards(), 0.0);
+    if (n_cards() == 1) {
+        res[0] = all;
+        return res;
+    }
+    std::vector<sched_card_stat> stats(backends.size());
+    const int n = ggml_backend_sched_card_stats(stats.data(), (int) stats.size(), &after);
+    for (int i = 0; after != before && i < n; i++) {
+        const auto it = std::find(backends.begin(), backends.end() - 1, stats[i].backend);
+        if (it != backends.end() - 1) {
+            res[it - backends.begin()] = stats[i].dense_us / 1e6;
+        }
+    }
+    return res;
 }
 
 void mtmd_lane_cards::done() {

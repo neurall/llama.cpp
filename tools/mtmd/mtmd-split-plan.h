@@ -7,6 +7,37 @@
 // the estimators of a picture or video model for the planner (src/llama-jobplan-fork.h), as far as they are pure numbers: what each way to share a step or the decoder costs a GPU, and
 // where its pieces can be cut. seconds: of each GPU for all pieces, 0: it takes no part
 
+// Seconds of a network of `all` layers from one of a single layer and one of two: the layers are alike, so these tell what one costs and what the rest does. run(n): the seconds of each
+// GPU for n layers, 0: not known, empty: it did not run. The first run of a length loads kernels and finds the graph's places. Short ones are repeated until the GPUs have worked for
+// 0.2 s: then their clocks are up
+static inline std::vector<double> mtmd_time_by_length(int all, const std::function<std::vector<double>(int n)> & run) {
+    std::vector<double> took[2];
+    for (int k = 0; k < std::min(2, all); k++) {
+        double spent = 0.0;
+        for (int i = 0; i < 2 || spent < 0.2; i++) {
+            const auto t = run(k + 1);
+            if (t.empty() || *std::max_element(t.begin(), t.end()) <= 0.0) {
+                return t;
+            }
+            if (i == 0) {
+                continue;
+            }
+            took[k].resize(t.size(), INFINITY);
+            for (size_t j = 0; j < t.size(); j++) {
+                took[k][j] = std::min(took[k][j], t[j]);
+            }
+            spent += *std::max_element(t.begin(), t.end());
+        }
+    }
+    if (all < 2) {
+        return took[0];
+    }
+    for (size_t j = 0; j < took[1].size(); j++) {
+        took[1][j] += (took[1][j] - took[0][j]) * (all - 2);
+    }
+    return took[1];
+}
+
 // the first GPU does all of it
 static inline std::vector<dsb_card> mtmd_costs_one(const std::vector<double> & seconds) {
     std::vector<dsb_card> res(seconds.size());

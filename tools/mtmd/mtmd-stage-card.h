@@ -40,6 +40,7 @@ struct mtmd_stage_card : mtmd_stage_memory {
     bool lay(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds, bool & whole);
     // bytes of the stage's weights that such a layout leaves in RAM: each graph reads them from there. SIZE_MAX: no room for it in this size
     size_t sent(const mtmd_model & model, const std::vector<std::vector<std::string>> & prefixes, size_t i, const std::vector<std::function<ggml_cgraph * ()>> & builds);
+    size_t waiting(const mtmd_model & model, const std::string & prefix) const; // bytes of `ahead` with such names
     // all weights of these names lie on the card, and the stage has room in front of them: lay() has nothing to do
     bool stands(const mtmd_model & model, const std::vector<std::string> & prefixes, const std::vector<std::function<ggml_cgraph * ()>> & builds);
     // the same card laid out by mtmd_lane_cards, which leaves `bytes` free at the front of its pool; 0: no longer. Its owner closes it
@@ -56,8 +57,10 @@ struct mtmd_stage_card : mtmd_stage_memory {
 
     size_t bytes(const std::string & name) const;
 
-    // bytes of work memory of the largest of these graphs, as if all parts had their places
+    // bytes of work memory of the largest of these graphs, as if all parts had their places, with the places for the weights that go ahead when these have room too
     size_t measure(const std::vector<std::function<ggml_cgraph * ()>> & builds);
+    // the same with those places in any case, or without them
+    size_t measure(const std::vector<std::function<ggml_cgraph * ()>> & builds, bool places) { return measure_up_to(builds, places ? SIZE_MAX / 2 : 0); }
 
     bool fits(size_t bytes) override;
     bool take(const std::string & name) override;
@@ -83,6 +86,7 @@ private:
     // the layout for a stage with these weights and its part "kept"; the weights are in RAM. false: no room
     bool plan(const std::vector<ggml_tensor *> & own, const std::vector<std::function<ggml_cgraph * ()>> & builds, mtmd_stage_layout & l, size_t & weights);
 
+    size_t measure_up_to(const std::vector<std::function<ggml_cgraph * ()>> & builds, size_t cap);
     ggml_backend_dev_t device() const { return ggml_backend_get_device(backends.backend); }
 };
 

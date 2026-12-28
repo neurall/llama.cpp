@@ -861,9 +861,13 @@ static gpu_job mtmd_encode_job(const std::vector<ggml_backend_dev_t> & devs, con
         job.key += std::to_string(n) + " ";
     }
     job.size = job.pieces;
-    job.time = [devs, patches, weights, n = job.pieces](size_t j) {
-        const double rate = llama_gpu_rate_fork(devs[j]);
-        return rate > 0.0 ? weights * patches * n / rate : 0.0;
+    job.time = [devs, patches, weights, n = job.pieces](const std::vector<size_t> & gpus) {
+        std::vector<double> res;
+        for (size_t j : gpus) {
+            const double rate = llama_gpu_rate_fork(devs[j]);
+            res.push_back(rate > 0.0 ? weights * patches * n / rate : 0.0);
+        }
+        return res;
     };
     job.ways = { mtmd_way_photos(tokens, weights) };
     return job;
@@ -3373,12 +3377,12 @@ void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * pa
     const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     const gen_image_end end { runner };
+    const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     if (runner.is_video()) {
-        runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch), 0);
+        runner.time_cards_video(lt * (lh / runner.n_patch) * (lw / runner.n_patch), 0, (int) n_passes);
         return;
     }
     const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(gen_image_start_text, 0), { { lh, lw } });
-    const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     runner.time_cards(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, gen_image_start_text));
 } catch (const std::exception & e) {
     LOG_WRN("%s: the cards are timed by the first request: %s\n", __func__, e.what());
@@ -3397,29 +3401,24 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     runner.n_steps = gen_image_make_plan(ctx, params, lw * lh * lt, false).n_steps;
     const std::vector<float> text((size_t) gen_image_start_text * runner.model.hparams.projection_dim, 0.0f);
+    const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     return runner.settle([&]() {
+        std::vector<std::vector<float>> v;
         if (runner.is_video()) {
             std::vector<int32_t> pos[3];
             mtmd_gen_image_video_positions(lt, lh / runner.n_patch, lw / runner.n_patch, pos);
             const std::vector<float> x(pos[0].size() * (runner.n_channels + runner.n_seen) * runner.n_patch * runner.n_patch, 0.0f);
-            std::vector<float> v;
             for (int high = runner.two_networks; high >= 0; high--) {
-                runner.begin_steps_video((int) pos[0].size(), 0, high != 0);
-                for (int i = 0; i < 1 || (i < 3 && runner.shared()); i++) {
-                    if (!runner.velocity_video(x, 0, pos, text.data(), gen_image_start_text, 0.5f, v)) {
-                        return false;
-                    }
+                runner.begin_steps_video((int) pos[0].size(), 0, high != 0, (int) n_passes);
+                if (!runner.velocity_video(x, 0, pos, { n_passes, { text.data(), gen_image_start_text } }, 0.5f, v)) {
+                    return false;
                 }
             }
         } else {
             const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(gen_image_start_text, 0), { { lh, lw } });
-            const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
-            std::vector<std::vector<float>> v;
             runner.begin_steps(std::vector<const mtmd_gen_image_layout *>(n_passes, &layout), std::vector<int>(n_passes, gen_image_start_text));
-            for (int i = 0; i < 1 || (i < 3 && runner.shared()); i++) {
-                if (!runner.velocity(std::vector<float>((size_t) lw * lh * runner.n_channels, 0.0f), std::vector<const float *>(n_passes, text.data()), 0.5f, v)) {
-                    return false;
-                }
+            if (!runner.velocity(std::vector<float>((size_t) lw * lh * runner.n_channels, 0.0f), std::vector<const float *>(n_passes, text.data()), 0.5f, v)) {
+                return false;
             }
         }
         // the first frame of a clip and the groups behind it are two graphs, all later groups are alike
@@ -3563,22 +3562,20 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     // the image model sees the pictures to edit before the noisy one, the video model has its first frame in x
     // v: with the prompt, then with the text to keep away from
     auto velocity = [&](const std::vector<float> & x, float sigma, std::vector<std::vector<float>> & v) {
+        if (is_video) {
+            std::vector<std::pair<const float *, int>> texts = { { input->text, (int) input->n_text } };
+            if (guided) {
+                texts.emplace_back(input->text_neg, (int) input->n_text_neg);
+            }
+            return runner.velocity_video(seen.empty() ? x : mtmd_gen_image_join(x, n_channels, seen, runner.n_seen), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, texts, sigma, v);
+        }
         std::vector<const float *> texts = { input->text };
         if (guided) {
             texts.push_back(input->text_neg);
         }
-        if (!is_video) {
-            std::vector<float> latent = given;
-            latent.insert(latent.end(), x.begin(), x.end());
-            return runner.velocity(latent, texts, sigma, v);
-        }
-        v.resize(texts.size());
-        for (size_t i = 0; i < texts.size(); i++) { // shortcut: a clip runs its passes one after the other, the fast models have one; one graph for both when a guided one is slow
-            if (!runner.velocity_video(seen.empty() ? x : mtmd_gen_image_join(x, n_channels, seen, runner.n_seen), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, texts[i], (int) (i == 0 ? input->n_text : input->n_text_neg), sigma, v[i])) {
-                return false;
-            }
-        }
-        return true;
+        std::vector<float> latent = given;
+        latent.insert(latent.end(), x.begin(), x.end());
+        return runner.velocity(latent, texts, sigma, v);
     };
     int32_t res = 0;
     int n_calls = 0, last_step = -1;
@@ -3592,7 +3589,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         while (step + runner.n_steps < n_steps && is_high(step + runner.n_steps) == high) {
             runner.n_steps++;
         }
-        runner.begin_steps_video((int) pos[0].size(), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), high);
+        runner.begin_steps_video((int) pos[0].size(), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), high, guided ? 2 : 1);
     };
     auto predict = [&](const std::vector<float> & x_in, float sigma, int step, std::vector<float> & v) {
         // a sampler may ask twice in a step

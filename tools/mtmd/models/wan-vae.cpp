@@ -13,8 +13,9 @@ static constexpr int GEN_IMAGE_MAX_NODES = 32768;
 
 mtmd_gen_image_graph::mtmd_gen_image_graph(const mtmd_gen_image_weights & weights) : weights(weights) { make_room(1); }
 
-void mtmd_gen_image_graph::make_room(size_t n_lanes) {
-    const size_t n = GEN_IMAGE_MAX_NODES * n_lanes;
+void mtmd_gen_image_graph::make_room(size_t n_lanes, int n_pieces) {
+    const size_t n = GEN_IMAGE_MAX_NODES * n_lanes * ((n_pieces + 3) / 4); // 40 layers in 4 pieces have 20,000 operations
+    lane_last = nullptr;
     ggml_init_params params = {
         /*.mem_size   =*/ ggml_tensor_overhead() * n + ggml_graph_overhead_custom(n, false),
         /*.mem_buffer =*/ nullptr,
@@ -43,7 +44,8 @@ void mtmd_gen_image_graph::on_lane(size_t i, const std::function<void(int from, 
     if (place) {
         while (ggml_tensor * t = next(lane_last)) {
             lane_last = t;
-            if (t->op != GGML_OP_NONE && !t->view_src) { // a view is where its source is
+            const bool computes = t->op != GGML_OP_NONE && t->op != GGML_OP_VIEW && t->op != GGML_OP_RESHAPE && t->op != GGML_OP_PERMUTE && t->op != GGML_OP_TRANSPOSE;
+            if (computes) { // a view is where its source is. An add in place or a copy into kept rows is work of this card: only then it keeps its turn before what reads the same rows
                 place(i, t);
             }
         }
@@ -61,29 +63,54 @@ ggml_tensor * mtmd_gen_image_graph::input(ggml_type type, const char * name, int
     return t;
 }
 
-void mtmd_gen_image_graph::tell_change(const std::string & name, ggml_tensor * before, ggml_tensor * now) const {
-    ggml_tensor * t = ggml_concat(ctx0, ggml_sum(ctx0, ggml_sqr(ctx0, ggml_sub(ctx0, now, before))), ggml_sum(ctx0, ggml_sqr(ctx0, now)), 0);
-    ggml_set_name(t, name.c_str());
-    ggml_set_output(t);
-    ggml_build_forward_expand(gf, t);
+void mtmd_gen_image_graph::tell_change(const std::string & name, const std::vector<ggml_tensor *> & before, const std::vector<ggml_tensor *> & now) const {
+    ggml_tensor * sum = nullptr;
+    for (size_t i = 0; i < now.size(); i++) {
+        ggml_tensor * t = ggml_concat(ctx0, ggml_sum(ctx0, ggml_sqr(ctx0, ggml_sub(ctx0, now[i], before[i]))), ggml_sum(ctx0, ggml_sqr(ctx0, now[i])), 0);
+        sum = sum ? ggml_add(ctx0, sum, t) : t;
+    }
+    ggml_set_name(sum, name.c_str());
+    ggml_set_output(sum);
+    ggml_build_forward_expand(gf, sum);
 }
 
-ggml_tensor * mtmd_gen_image_graph::middle_begins(size_t i_lane, ggml_tensor * x) const {
-    tell_change("change_in_" + std::to_string(i_lane), mid->seen[i_lane], x);
+std::vector<ggml_tensor *> mtmd_gen_image_graph::cut_as(const std::vector<ggml_tensor *> & x, ggml_tensor * kept) const {
+    std::vector<ggml_tensor *> res;
+    size_t at = 0;
+    for (auto * t : x) {
+        res.push_back(x.size() == 1 ? kept : ggml_view_2d(ctx0, kept, kept->ne[0], t->ne[1], kept->nb[1], at));
+        at += t->ne[1] * kept->nb[1];
+    }
+    return res;
+}
+
+std::vector<ggml_tensor *> mtmd_gen_image_graph::middle_begins(size_t i_lane, std::vector<ggml_tensor *> x) const {
+    const auto seen = cut_as(x, mid->seen[i_lane]);
+    tell_change("change_in_" + std::to_string(i_lane), seen, x);
+    const auto added = mid->take ? cut_as(x, mid->added[i_lane]) : x;
+    for (size_t i = 0; i < x.size(); i++) {
+        if (mid->take) {
+            x[i] = ggml_add_inplace(ctx0, x[i], added[i]);
+        } else {
+            ggml_build_forward_expand(gf, ggml_cpy(ctx0, x[i], seen[i]));
+        }
+    }
+    return x;
+}
+
+void mtmd_gen_image_graph::middle_ends(size_t i_lane, const std::vector<ggml_tensor *> & x) const {
     if (mid->take) {
-        return ggml_add(ctx0, x, mid->added[i_lane]);
+        return;
     }
-    ggml_build_forward_expand(gf, ggml_cpy(ctx0, x, mid->seen[i_lane]));
-    return x;
-}
-
-ggml_tensor * mtmd_gen_image_graph::middle_ends(size_t i_lane, ggml_tensor * x) const {
-    if (!mid->take) {
-        ggml_tensor * added = ggml_sub(ctx0, x, mid->seen[i_lane]);
-        tell_change("change_added_" + std::to_string(i_lane), mid->added[i_lane], added);
-        ggml_build_forward_expand(gf, ggml_cpy(ctx0, added, mid->added[i_lane]));
+    const auto seen = cut_as(x, mid->seen[i_lane]), kept = cut_as(x, mid->added[i_lane]);
+    std::vector<ggml_tensor *> added;
+    for (size_t i = 0; i < x.size(); i++) {
+        added.push_back(ggml_sub(ctx0, x[i], seen[i]));
     }
-    return x;
+    tell_change("change_added_" + std::to_string(i_lane), kept, added);
+    for (size_t i = 0; i < x.size(); i++) {
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, added[i], kept[i]));
+    }
 }
 
 ggml_cgraph * mtmd_gen_image_graph::finish(ggml_tensor * out) const {

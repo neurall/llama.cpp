@@ -2,6 +2,7 @@
 
 #include "mtmd-gen-image.h"
 #include "mtmd-parts.h"
+#include "mtmd-lane-card.h"
 
 #include "ggml-backend.h"
 #include "ggml-alloc.h"
@@ -15,6 +16,7 @@
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -814,17 +816,43 @@ struct small_wan {
         ggml_gallocr_reserve_n_size(alloc.get(), gf, nullptr, nullptr, &res);
         return res;
     }
-    std::vector<float> run(int n_chunks, int n_given) {
+    static int unread(ggml_cgraph * gf) { // results that nobody reads: they keep their place in VRAM to the end, and the engine reports them
+        std::set<const ggml_tensor *> read;
+        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+            for (const ggml_tensor * src : ggml_graph_node(gf, i)->src) {
+                read.insert(src);
+            }
+        }
+        int n = 0;
+        for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+            const ggml_tensor * t = ggml_graph_node(gf, i);
+            n += !(t->flags & GGML_TENSOR_FLAG_OUTPUT) && !read.count(t);
+        }
+        return n;
+    }
+    int n_unread = 0; // of the last run
+    // the passes [from, to) in one graph. borders: the row behind the last one of each GPU, none: one GPU
+    std::vector<float> run(int n_chunks, int n_given, int from = 0, int to = 1, const std::vector<int> & borders = {}) {
         ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
         mtmd_graph_wan g(model, weights);
         g.n_chunks = n_chunks;
-        ggml_cgraph * gf = g.build_velocity(n_tokens, n_given);
+        for (int b : borders) {
+            g.lanes.push_back({ &weights, b });
+        }
+        std::map<const ggml_tensor *, int> card;
+        g.place = [&](size_t i, ggml_tensor * t) { card[t] = (int) i; };
+        ggml_cgraph * gf = g.build_velocity(n_tokens, n_given, to - from);
+        n_unread = unread(gf);
+        if (!borders.empty()) { // the order that several GPUs get
+            mtmd_lane_order(gf, [&](ggml_tensor * t) { return card.count(t) ? card[t] : -1; });
+        }
         ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
         ggml_gallocr_alloc_graph(alloc.get(), gf);
         for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
             ggml_tensor * t = ggml_graph_get_tensor(gf, name);
+            const int64_t first = std::string(name) == "inp_time" ? 0 : ggml_nelements(t) / (to - from) * from; // each pass has its own numbers
             for (int64_t i = 0; i < ggml_nelements(t); i++) {
-                if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) (i * (name[8] - '0' + 1) % 7); } else { ((float *) t->data)[i] = std::cos(0.37f * i); }
+                if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (name[8] - '0' + 1) % 7); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
             }
         }
         ggml_backend_graph_compute(backend.get(), gf);
@@ -837,17 +865,33 @@ struct small_wan {
 
 static void test_video_network_in_pieces(testing & t) {
     small_wan w(48, 4, 128, 2, 30, false);
+    auto same = [&](const std::string & what, const std::vector<float> & whole, const std::vector<float> & got) {
+        double most = 0.0, largest = 0.0;
+        for (size_t i = 0; i < whole.size() && i < got.size(); i++) {
+            most    = std::max(most, (double) std::fabs(got[i] - whole[i]));
+            largest = std::max(largest, (double) std::fabs(whole[i]));
+        }
+        t.assert_true(what + ": off by " + std::to_string(most) + " of " + std::to_string(largest), got.size() == whole.size() && largest > 0.0 && most < 1e-4 * largest);
+        t.assert_equal(what + ": results that nobody reads", 0, w.n_unread);
+    };
     for (int n_given : { 0, 10 }) { // 10: inside a piece
-        const auto whole = w.run(1, n_given);
+        const std::string given = ", " + std::to_string(n_given) + " given";
+        const auto first = w.run(1, n_given), second = w.run(1, n_given, 1, 2);
         for (int n : { 4, 16 }) {
-            const auto got = w.run(n, n_given);
-            double most = 0.0, largest = 0.0;
-            for (size_t i = 0; i < whole.size() && i < got.size(); i++) {
-                most    = std::max(most, (double) std::fabs(got[i] - whole[i]));
-                largest = std::max(largest, (double) std::fabs(whole[i]));
+            same("in " + std::to_string(n) + " pieces" + given, first, w.run(n, n_given));
+        }
+        // with and without the prompt in one graph. The GPUs share the rows of both: one pass each, or a border inside one
+        auto both = first;
+        both.insert(both.end(), second.begin(), second.end());
+        t.assert_true("the passes differ", first != second);
+        for (const auto & borders : std::vector<std::vector<int>>{ {}, { 30, 60 }, { 20, 60 }, { 45, 60 }, { 12, 37, 60 } }) {
+            for (int n : { 1, 3 }) {
+                std::string on;
+                for (int b : borders) {
+                    on += " " + std::to_string(b);
+                }
+                same("two passes, GPUs up to row" + (on.empty() ? " 60" : on) + ", " + std::to_string(n) + " pieces" + given, both, w.run(n, n_given, 0, 2, borders));
             }
-            t.assert_true("the same in " + std::to_string(n) + " pieces, " + std::to_string(n_given) + " given: off by " + std::to_string(most) + " of " + std::to_string(largest),
-                          got.size() == whole.size() && largest > 0.0 && most < 1e-4 * largest);
         }
     }
     // Wan 2.2 14B, 832 x 480, 33 frames: a 2 GB card has 1506 MiB for it
@@ -857,10 +901,10 @@ static void test_video_network_in_pieces(testing & t) {
     for (int n : { 4, 16 }) {
         mtmd_graph_wan g(deep.model, deep.weights);
         g.n_chunks = n;
-        const int n_nodes = ggml_graph_n_nodes(g.build_velocity(30, 10));
-        t.assert_true("40 layers in " + std::to_string(n) + " pieces: " + std::to_string(n_nodes) + " operations", n_nodes < 32768);
+        const int n_nodes = ggml_graph_n_nodes(g.build_velocity(30, 10)); // more than its places: an assert
+        t.assert_true("40 layers in " + std::to_string(n) + " pieces: " + std::to_string(n_nodes) + " operations", n_nodes < (n == 4 ? 32768 : 131072));
     }
-    t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 1300.0 && mib[2] <= mib[1]);
+    t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 1000.0 && mib[2] <= mib[1]);
 }
 
 int main(int argc, char ** argv) {

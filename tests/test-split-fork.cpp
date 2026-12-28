@@ -1016,6 +1016,13 @@ static void test_layer_need() {
     report("unknown speeds: all stay", !even.offload(0.0, 100.0) && !even.offload(10.0, 0.0));
     const layer_need outer = { 100.0, 10, 50.0, 0.0, 0.0 };
     report("outside weights that take 5 % of a run stay", outer.bytes(10.0, 100.0) == 250.0);
+
+    gpu_share s;
+    s.weights = 11000.0; s.in_ram = 10000.0; s.work = 1000.0; s.compute = 9.0;
+    const gpu_now big = { "", 1000.0, 24000.0 }, small = { "", 1000.0, 1500.0 };
+    report("layers that wait by decision are sent, whatever room there is", s.lacks(big) == 10000.0 && s.lacks(small) == 10500.0);
+    s.sends = 0; // the decoder beside them: the network's layers are none of its weights
+    report("a job that sends nothing does not miss them", s.fits(big) && s.lacks(big) == 0.0 && !s.fits(small));
 }
 
 static void test_gpu_planner() {
@@ -1026,19 +1033,20 @@ static void test_gpu_planner() {
     auto job_of = [&](int runs, double seconds, double took, double load) {
         gpu_job j;
         j.name = "a step"; j.key = fmt("%d runs", runs); j.size = j.pieces = 1000; j.runs = runs;
-        j.time = [&, seconds, took](size_t gpu) { asked.push_back((int) gpu); now += took; return seconds; };
+        j.time = [&, seconds, took](const std::vector<size_t> & gpus) { asked.insert(asked.end(), gpus.begin(), gpus.end()); now += took; return std::vector<double>(gpus.size(), seconds); };
         j.ways = { one_gpu(6.27, 0.1), pieces_of(6.27, 0, 0.1) };
         j.ways[1].once = load;
         return j;
     };
     const std::vector<gpu_now> two(2, { "", 26.7, 24 });
     // measured on 2026-12-27: 1.2 s to time a GPU, 0.24 s to load the picture network
-    auto timed = [&](int runs, double seconds, double took, double load, bool waits, std::vector<gpu_now> gpus) { auto p = planner(); asked.clear(); p.plan(job_of(runs, seconds, took, load), gpus, true, waits); return asked.size(); };
+    auto timed = [&](int runs, double seconds, double took, double load, bool waits, std::vector<gpu_now> gpus) { auto p = planner(); asked.clear(); now = 0.0; p.plan(job_of(runs, seconds, took, load), gpus, true, waits); return asked.size(); };
     report("20 steps of a picture: the second GPU is timed", timed(20, 0.49, 1.2, 0.24, true, two) == 2);
     report("4 steps: over before that", timed(4, 0.49, 1.2, 0.24, true, two) == 1);
     report("... at the start no request waits: timed", timed(4, 0.49, 1.2, 0.24, false, two) == 2);
+    report("... all of them at the same time", now == 1.2, fmt("%.1f s", now));
     report("4 steps on slow links, the weights sent in each: timed", timed(4, 0.49, 1.2, 0.05, true, std::vector<gpu_now>(2, { "", 4, 1.8 })) == 2);
-    report("eight GPUs: seven to time are worth 100 steps", timed(100, 0.49, 1.2, 0.24, true, std::vector<gpu_now>(8, { "", 26.7, 24 })) == 8);
+    report("eight GPUs: the seven others are timed at once, that is worth 10 steps", timed(10, 0.49, 1.2, 0.24, true, std::vector<gpu_now>(8, { "", 26.7, 24 })) == 8);
     {
         auto p = planner(); asked.clear();
         const auto & a = p.plan(job_of(20, 0.49, 1.2, 0.24), two, true, true);
@@ -1073,7 +1081,7 @@ static void test_gpu_planner() {
     {
         auto p = planner();
         auto j = job_of(20, 0.49, 0, 0);
-        j.time = [](size_t gpu) { return gpu == 0 ? 0.5 : gpu == 1 ? 0.0 : 0.25; };
+        j.time = [](const std::vector<size_t> &) { return std::vector<double>{ 0.5, 0.0, 0.25 }; };
         const auto & a = p.plan(j, { { "", 26, 24 }, { "", 26, 24 }, { "", 26, 24 } }, true, false);
         report("three GPUs, one cannot run it, one is twice as fast: 1/3, 0, 2/3", a.way == 1 && a.taken().pieces(0) == 333 && a.taken().pieces(1) == 0 && a.taken().pieces(2) == 667, pieces_say(a.taken()));
     }

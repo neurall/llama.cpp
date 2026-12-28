@@ -92,6 +92,7 @@ gpu_share mtmd_split_cards::report(size_t j) const {
     gpu_share res;
     res.crosses = 2.0 * sums;
     res.weights = (double) cards[j].whole;
+    res.in_ram  = (double) cards[j].in_ram;
     res.work    = (double) cards[j].taken;
     res.sends   = (int) graphs.size();
     return res;
@@ -110,7 +111,7 @@ ggml_msplit_state mtmd_split_cards::cut_of(const ggml_tensor * t) const {
     return mtmd_split_state(rule, rule.axis < 0 ? 0 : t->ne[rule.axis], shares);
 }
 
-bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds) {
+bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds, bool places) {
     close();
     this->d_head = d_head;
     block = 1;
@@ -142,6 +143,10 @@ bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weig
             return false;
         }
         goes_ahead = goes_ahead && ggml_msplit_short(split) < 0;
+        if (places && ahead() && !goes_ahead) {
+            close();
+            return false;
+        }
         sums += (double) ggml_msplit_sum_bytes(split);
         for (size_t j = 0; j < cards.size(); j++) {
             scratch[j] = std::max(scratch[j], ggml_msplit_scratch(split, j));
@@ -193,12 +198,13 @@ void mtmd_split_cards::keep(size_t j, size_t bytes) {
     c.parts.clear();
     c.ctx.reset(ggml_init(params));
     ggml_context_ptr shapes(ggml_init(params));
-    c.here = c.whole = 0;
+    c.here = c.whole = c.in_ram = 0;
     for (ggml_tensor * t : all) {
         const auto    st = cut_of(t);
         ggml_tensor * p  = ggml_msplit_part_shape(shapes.get(), t, &st, cards.size(), j);
         const size_t  n  = GGML_PAD(ggml_backend_buft_get_alloc_size(buft, p), align);
         c.whole += n;
+        c.in_ram += waits.count(t) ? n : 0;
         if (waits.count(t) || c.here + n > bytes) {
             continue;
         }

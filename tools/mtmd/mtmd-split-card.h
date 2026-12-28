@@ -38,8 +38,8 @@ struct mtmd_split_cards {
     ~mtmd_split_cards();
 
     // weights: those of the network in RAM, whole. builds: its largest graphs. false: a card has no room for its part of a graph
-    // nothing is sent before place()
-    bool prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds);
+    // nothing is sent before place(). places: false too when a card has no room for the parts that go ahead
+    bool prepare(const std::map<std::string, ggml_tensor *> & weights, const std::string & prefix, int64_t d_head, const std::vector<build_t> & builds, bool places = false);
     std::set<const ggml_tensor *> waits; // set before prepare(): weights whose parts are sent in any case
     static bool ahead(); // the next weights are sent while the card computes with these
     gpu_share report(size_t card) const; // for the planner: what the graphs of prepare() ask of this card, without its seconds
@@ -58,6 +58,7 @@ private:
         ggml_backend_buffer_ptr buf, scratch, work; // the parts that stay, what the kernels take beside the graph, and the graph's own place
         std::map<const ggml_tensor *, ggml_tensor *> parts;
         size_t here = 0, whole = 0; // bytes of its parts that stay, and of all of them
+        size_t in_ram = 0;          // of those of `waits`
         size_t taken = 0;           // bytes of the graphs of prepare()
     };
     std::vector<card> cards;

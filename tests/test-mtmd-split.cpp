@@ -395,11 +395,15 @@ int main(int argc, char ** argv) {
                 mtmd_graph_qwen_image q(model, n.weights);
                 mtmd_gen_image_graph & g = video ? (mtmd_gen_image_graph &) w : q;
                 g.mid = mid;
+                std::map<const ggml_tensor *, int> card;
                 if (lanes) {
                     g.lanes = { { &n.weights, 150 }, { &n.weights, video ? n_tokens : n_tokens + n_text } };
-                    g.place = [](size_t, ggml_tensor *) {};
+                    g.place = [&](size_t i, ggml_tensor * t) { card[t] = (int) i; };
                 }
                 ggml_cgraph * gf = video ? w.build_velocity(n_tokens, 0) : q.build_velocity({ { &layout, n_text, nullptr } });
+                if (lanes) { // the order that several cards get
+                    mtmd_lane_order(gf, [&](ggml_tensor * t) { return card.count(t) ? card[t] : -1; });
+                }
                 ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
                 GGML_ASSERT(ggml_gallocr_alloc_graph(alloc.get(), gf));
                 set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));
@@ -596,6 +600,29 @@ int main(int argc, char ** argv) {
         ggml_backend_sched_reserve_size_placed_fork(sched.get(), gf, sizes);
         t.assert_true("the second card has the work", sizes[1] >= ggml_nbytes(b) && sizes[0] < ggml_nbytes(b));
     });
+    t.test("the time of all layers from one layer and from two", [](testing & t) {
+        int n_runs = 0;
+        // two GPUs, seconds of a layer and of the rest of the network. The first run of a length is slower
+        auto time = [&](int all, double a, double b, double rest) {
+            n_runs = 0;
+            int before = 0;
+            return mtmd_time_by_length(all, [&, before](int n) mutable {
+                const double cold = n == before ? 0.0 : 5.0;
+                before = n;
+                n_runs++;
+                return std::vector<double>{ cold + n * a + rest, cold + n * b + rest };
+            });
+        };
+        const auto big = time(40, 0.213, 0.426, 0.01);
+        t.assert_true("40 long layers", std::fabs(big[0] - 40 * 0.213 - 0.01) < 1e-9 && std::fabs(big[1] - 40 * 0.426 - 0.01) < 1e-9);
+        t.assert_true("... from four runs, not one more", n_runs == 4);
+        const auto small = time(32, 0.008, 0.004, 0.002);
+        t.assert_true("32 short layers", std::fabs(small[0] - 32 * 0.008 - 0.002) < 1e-9 && std::fabs(small[1] - 32 * 0.004 - 0.002) < 1e-9);
+        t.assert_true("... until the clocks are up", n_runs > 2 + 20 + 11 && n_runs < 2 + 22 + 14);
+        t.assert_true("one layer is the network", std::fabs(time(1, 0.213, 0.426, 0.01)[0] - 0.223) < 1e-9);
+        t.assert_true("it cannot run", mtmd_time_by_length(40, [](int) { return std::vector<double>(); }).empty());
+        t.assert_true("no stamps: asked once", mtmd_time_by_length(40, [&](int) { n_runs++; return std::vector<double>{ 0.0, 0.0 }; }) == std::vector<double>({ 0.0, 0.0 }));
+    });
     // GB and seconds; the first ones are the 6 GB picture network on 2 GB GPUs as measured on 2026-12-27: 0.26 s a pass with all weights there, 1.3 GB of room
     t.test("what each way to share a step costs a GPU", [](testing & t) {
         static constexpr double weights = 6.27;
@@ -678,7 +705,7 @@ int main(int argc, char ** argv) {
                 job.key += std::to_string(n) + " ";
             }
             job.size = job.pieces;
-            job.time = [seconds](size_t j) { return seconds[j]; };
+            job.time = [seconds](const std::vector<size_t> &) { return seconds; }; // the start: all at once
             job.ways = { mtmd_way_photos(tokens, 1e9) };
             gpu_planner planner;
             planner.clock = []() { return 0.0; };
