@@ -7882,8 +7882,8 @@ void server_routes::init_routes() {
         }
         json j = json::parse(buf.data());
         // what the server runs with (settings chosen at start, auto or given): the status line of run.py shows them next to the engine's numbers
-        llama_context * lc = ctx_server.moe_ctx();   // every value is read from the running context (the tuners change them), the start settings only before it exists
-        j["server"] = { {"n_ctx_slot", lc ? (int) llama_n_ctx_seq(lc) : meta->slot_n_ctx}, {"threads", lc ? llama_n_threads(lc) : params.cpuparams.n_threads}, {"threads_batch", lc ? llama_n_threads_batch(lc) : params.cpuparams_batch.n_threads},
+        llama_context * lc = ctx_server.moe_ctx();   // every value is read from the running context (the tuners change them), the start settings only before it exists; a router has neither
+        j["server"] = { {"n_ctx_slot", lc ? (int) llama_n_ctx_seq(lc) : meta ? meta->slot_n_ctx : 0}, {"threads", lc ? llama_n_threads(lc) : params.cpuparams.n_threads}, {"threads_batch", lc ? llama_n_threads_batch(lc) : params.cpuparams_batch.n_threads},
                         {"n_batch", lc ? (int) llama_n_batch(lc) : params.n_batch}, {"n_ubatch", lc ? (int) llama_n_ubatch(lc) : params.n_ubatch}, {"n_parallel", params.n_parallel} };
         res->ok(j);
         return res;
