@@ -149,6 +149,61 @@ ggml_tensor * mtmd_gen_image_graph::rope(ggml_tensor * x, ggml_tensor * const po
 // VAE, x: [width, height, channels, frames]
 //
 
+// n frames from `first` on, each `step`-th one; the convolutions need them contiguous
+ggml_tensor * mtmd_graph_vae::frames_of(ggml_tensor * x, int64_t first, int64_t n, int64_t step) const {
+    x = ggml_view_4d(ctx0, x, x->ne[0], x->ne[1], x->ne[2], n, x->nb[1], x->nb[2], x->nb[3] * step, first * x->nb[3]);
+    return step == 1 ? x : ggml_cont(ctx0, x);
+}
+
+ggml_tensor * mtmd_graph_vae::kept(const std::string & name, const ggml_tensor * like, int64_t n_past) const {
+    ggml_tensor *& t = history->frames[{ lane_now, name }];
+    if (!t) {
+        t = ggml_new_tensor_4d(history->ctx.at(lane_now), GGML_TYPE_F16, like->ne[0], like->ne[1], like->ne[2], n_past);
+    }
+    return t;
+}
+
+// the pixels of a square and the frames of a group become channels, whose neighbours are averaged
+ggml_tensor * mtmd_graph_vae::avg_down(ggml_tensor * x, int64_t n_out, int factor_t, int factor_s) const {
+    const int64_t f = factor_s, w = x->ne[0] / f, h = x->ne[1] / f, c = x->ne[2], t = (x->ne[3] + factor_t - 1) / factor_t;
+    if (t * factor_t > x->ne[3]) {
+        x = ggml_pad_ext(ctx0, x, 0, 0, 0, 0, 0, 0, t * factor_t - x->ne[3], 0); // empty frames in front
+    }
+    const int64_t n = x->ne[3];
+    if (f > 1) {
+        x = ggml_reshape_4d(ctx0, x, f, w, f, h * c * n);
+        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [f, f, w, h * c * n]
+        x = ggml_reshape_3d(ctx0, x, f * f, w * h, c * n);
+        x = ggml_cont(ctx0, ggml_transpose(ctx0, x));           // [w * h, f * f, c * n]
+    }
+    if (factor_t > 1) {
+        x = ggml_reshape_4d(ctx0, x, w * h * f * f, c, factor_t, t);
+        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [w * h * f * f, factor_t, c, t]
+    }
+    x = ggml_reshape_4d(ctx0, x, w * h, f * f * factor_t * c / n_out, n_out, t);
+    x = ggml_mean(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)));
+    return ggml_reshape_4d(ctx0, x, w, h, n_out, t);
+}
+
+// the other way, x: [cells * factor_s * factor_s, factor_t, n_out, frames], the values of a cell row by row
+ggml_tensor * mtmd_graph_vae::spread(ggml_tensor * x, int64_t w, int64_t h, int factor_s, bool first) const {
+    const int64_t f = factor_s, factor_t = x->ne[1], n_out = x->ne[2], t = x->ne[3];
+    if (factor_t > 1) {
+        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3));
+    }
+    const int64_t n_drop = first ? factor_t - 1 : 0; // the first frame is the last one of its group
+    const int64_t n      = factor_t * t - n_drop;
+    x = ggml_reshape_3d(ctx0, x, w * h * f * f, n_out, factor_t * t);
+    x = ggml_view_3d(ctx0, x, x->ne[0], n_out, n, x->nb[1], x->nb[2], n_drop * x->nb[2]);
+    if (f > 1) {
+        x = ggml_reshape_4d(ctx0, x, w * h, f, f, n_out * n);
+        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3)); // [f, w * h, f, n_out * n]
+        x = ggml_reshape_4d(ctx0, x, f * w, h, f, n_out * n);
+        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [f * w, f, h, n_out * n]
+    }
+    return ggml_reshape_4d(ctx0, x, f * w, f * h, n_out, n);
+}
+
 int mtmd_graph_wan_vae::n_channels() const {
     return (int) weight("vae.latent_mean")->ne[0];
 }
@@ -181,12 +236,6 @@ int mtmd_graph_wan_vae::n_downscale() const {
     return n_patch() << (n_levels("vae.encoder.down_blocks") - 1);
 }
 
-// n frames from `first` on, each `step`-th one; the convolutions need them contiguous
-static ggml_tensor * frames_of(ggml_context * ctx, ggml_tensor * x, int64_t first, int64_t n, int64_t step = 1) {
-    x = ggml_view_4d(ctx, x, x->ne[0], x->ne[1], x->ne[2], n, x->nb[1], x->nb[2], x->nb[3] * step, first * x->nb[3]);
-    return step == 1 ? x : ggml_cont(ctx, x);
-}
-
 // n columns (side 0) or rows (side 1) of x from `first` on
 static ggml_tensor * cells_of(ggml_context * ctx, ggml_tensor * x, int side, int64_t first, int64_t n) {
     if (n == x->ne[side]) {
@@ -195,21 +244,10 @@ static ggml_tensor * cells_of(ggml_context * ctx, ggml_tensor * x, int side, int
     return ggml_cont(ctx, ggml_view_4d(ctx, x, side == 0 ? n : x->ne[0], side == 1 ? n : x->ne[1], x->ne[2], x->ne[3], x->nb[1], x->nb[2], x->nb[3], first * x->nb[side]));
 }
 
-// the convolutions read their input in F16, whose range the large activations of this model exceed
-static constexpr float conv_range = 128.0f;
-
 ggml_tensor * mtmd_gen_image_graph::conv(ggml_tensor * x, const std::string & name, int stride, int pad) const {
     ggml_tensor * b = weight(name + ".bias");
     x = ggml_conv_2d_direct(ctx0, weight(name + ".weight"), ggml_scale(ctx0, x, 1.0f / conv_range), stride, stride, pad, pad, 1, 1);
     return ggml_add(ctx0, ggml_scale(ctx0, x, conv_range), ggml_reshape_3d(ctx0, b, 1, 1, b->ne[0]));
-}
-
-ggml_tensor * mtmd_graph_wan_vae::kept(const std::string & name, const ggml_tensor * like, int64_t n_past) const {
-    ggml_tensor *& t = history->frames[{ lane_now, name }];
-    if (!t) {
-        t = ggml_new_tensor_4d(history->ctx.at(lane_now), GGML_TYPE_F16, like->ne[0], like->ne[1], like->ne[2], n_past);
-    }
-    return t;
 }
 
 // each output frame reads its own input frame and the two before it, with one kernel for each; what lies before the clip is zero
@@ -230,11 +268,11 @@ ggml_tensor * mtmd_graph_wan_vae::conv_time(ggml_tensor * x, const std::string &
     }
     if (past) {
         const int64_t n_keep = first ? 1 : n_past;
-        ggml_tensor * last = frames_of(ctx0, inp, inp->ne[3] - n_keep, n_keep);
+        ggml_tensor * last = frames_of(inp, inp->ne[3] - n_keep, n_keep);
         if (history->in_ram) {
             last = ggml_cast(ctx0, last, GGML_TYPE_F16); // on the card: half as much goes over the link
         }
-        ggml_build_forward_expand(gf, ggml_cpy(ctx0, last, frames_of(ctx0, past, n_past - n_keep, n_keep)));
+        ggml_build_forward_expand(gf, ggml_cpy(ctx0, last, frames_of(past, n_past - n_keep, n_keep)));
     }
     if (first && stride_t > 1) {
         return x; // the first frame has nothing to join
@@ -244,7 +282,7 @@ ggml_tensor * mtmd_graph_wan_vae::conv_time(ggml_tensor * x, const std::string &
     ggml_tensor * out = nullptr;
     for (int k = first ? n_kernel - 1 : 0; k < n_kernel; k++) {
         ggml_tensor * part = ggml_conv_2d_direct(ctx0, weight(name + ".weight." + std::to_string(k)),
-                first ? inp : frames_of(ctx0, inp, k, n_out, stride_t), 1, 1, pad, pad, 1, 1);
+                first ? inp : frames_of(inp, k, n_out, stride_t), 1, 1, pad, pad, 1, 1);
         out = out ? ggml_add(ctx0, out, part) : part;
     }
     ggml_tensor * b = weight(name + ".bias");
@@ -285,46 +323,14 @@ ggml_tensor * mtmd_graph_wan_vae::middle(ggml_tensor * x, const std::string & na
     return resnet(x, name + ".resnets.1", first);
 }
 
-// shortcut of a level that shrinks the clip: the pixels of a 2 x 2 square and the frames of a group become channels, whose neighbours are averaged
-ggml_tensor * mtmd_graph_wan_vae::avg_down(ggml_tensor * x, int64_t n_out, int factor_t) const {
-    const int64_t w = x->ne[0] / 2, h = x->ne[1] / 2, c = x->ne[2], t = (x->ne[3] + factor_t - 1) / factor_t;
-    if (t * factor_t > x->ne[3]) {
-        x = ggml_pad_ext(ctx0, x, 0, 0, 0, 0, 0, 0, t * factor_t - x->ne[3], 0); // empty frames in front
-    }
-    const int64_t n = x->ne[3];
-    x = ggml_reshape_4d(ctx0, x, 2, w, 2, h * c * n);
-    x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [2, 2, w, h * c * n]
-    x = ggml_reshape_3d(ctx0, x, 4, w * h, c * n);
-    x = ggml_cont(ctx0, ggml_transpose(ctx0, x));           // [w * h, 4, c * n]
-    if (factor_t > 1) {
-        x = ggml_reshape_4d(ctx0, x, w * h * 4, c, factor_t, t);
-        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [w * h * 4, factor_t, c, t]
-    }
-    x = ggml_reshape_4d(ctx0, x, w * h, 4 * factor_t * c / n_out, n_out, t);
-    x = ggml_mean(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, x)));
-    return ggml_reshape_4d(ctx0, x, w, h, n_out, t);
-}
-
 // shortcut of a level that doubles the clip: the channels are repeated and spread over the pixels of a 2 x 2 square and the frames of a group
 ggml_tensor * mtmd_graph_wan_vae::dup_up(ggml_tensor * x, int64_t n_out, int factor_t, bool first) const {
     const int64_t w = x->ne[0], h = x->ne[1], c = x->ne[2], t = x->ne[3];
     x = ggml_repeat_4d(ctx0, ggml_reshape_4d(ctx0, x, w * h, 1, c, t), w * h, n_out * factor_t * 4 / c, c, t);
-    x = ggml_reshape_4d(ctx0, x, w * h * 4, factor_t, n_out, t);
-    if (factor_t > 1) {
-        x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3));
-    }
-    const int64_t n_drop = first ? factor_t - 1 : 0; // the first frame is the last one of its group
-    const int64_t n      = factor_t * t - n_drop;
-    x = ggml_reshape_3d(ctx0, x, w * h * 4, n_out, factor_t * t);
-    x = ggml_view_3d(ctx0, x, x->ne[0], n_out, n, x->nb[1], x->nb[2], n_drop * x->nb[2]);
-    x = ggml_reshape_4d(ctx0, x, w * h, 2, 2, n_out * n);
-    x = ggml_cont(ctx0, ggml_permute(ctx0, x, 1, 0, 2, 3)); // [2, w * h, 2, n_out * n]
-    x = ggml_reshape_4d(ctx0, x, 2 * w, h, 2, n_out * n);
-    x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3)); // [2 * w, 2, h, n_out * n]
-    return ggml_reshape_4d(ctx0, x, 2 * w, 2 * h, n_out, n);
+    return spread(ggml_reshape_4d(ctx0, x, w * h * 4, factor_t, n_out, t), w, h, 2, first);
 }
 
-ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_frames, bool first) {
+ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_frames, bool first, int) {
     const int p = n_patch(), n_down = n_levels("vae.encoder.down_blocks") - 1;
     // The lanes divide the longer side as in build_decode: each card also computes the cells beyond its border that its later convolutions read.
     // The attention behind the levels reads all cells: the first card joins the parts and computes the rest, which has the size of the latent
@@ -392,7 +398,7 @@ ggml_cgraph * mtmd_graph_wan_vae::build_encode(int width, int height, int n_fram
     return finish(res);
 }
 
-ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_frames, bool first) {
+ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_frames, bool first, int) {
     const int w = width / n_downscale(), h = height / n_downscale(), c = n_channels(), n_up = n_levels("vae.decoder.up_blocks") - 1;
     // The lanes divide the longer side. A card also computes what the convolutions behind it read beyond its border: each of the six of a level reads one cell more on
     // both sides, as the last one and the one behind each doubling do. So its part has the values of the whole picture and no card waits for another. Only the
@@ -451,7 +457,7 @@ ggml_cgraph * mtmd_graph_wan_vae::build_decode(int width, int height, int n_fram
             std::vector<ggml_tensor *> done;
             for (int64_t t = 0; t < x->ne[3]; t++) {
                 begin = begin_all;
-                ggml_tensor * y = level(frames_of(ctx0, x, t, 1), n_up - 1);
+                ggml_tensor * y = level(frames_of(x, t, 1), n_up - 1);
                 y = level(narrow(y, n_up, beyond[n_up]), n_up);
                 y = conv_time(ggml_silu(ctx0, norm(y, "vae.decoder.norm_out")), "vae.decoder.conv_out", first);
                 done.push_back(narrow(y, n_up, 0));

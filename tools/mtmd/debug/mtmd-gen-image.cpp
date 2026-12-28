@@ -178,7 +178,7 @@ static const std::vector<option> & all_options() {
         { "-i", "--init-img",        "FILE",    "picture to start from, for a video its first frame",        [](options & o, const std::string & v) { o.init_img = v; } },
         { "",   "--strength",        "F",       "how far the picture to start from is changed, 0 to 1; default: 0.75", [](options & o, const std::string & v) { o.strength = (float) parse_number(v, 0, 1); } },
         { "-r", "--ref-image",       "FILE",    "picture to edit, can be given several times",               [](options & o, const std::string & v) { o.ref_images.push_back(v); } },
-        { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video",                               [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
+        { "-f", "--video-frames",    "N",       "4 * n + 1 frames of a video, LTX 8 * n + 1",                 [](options & o, const std::string & v) { o.n_frames = parse_int(v, 1, 100001); } },
         { "",   "--fps",             "N",       "frames per second of a video; default: 24",                 [](options & o, const std::string & v) { o.fps = parse_int(v, 1, 1000); } },
         { "",   "--requests",        "N",       "the whole request so many times in one start, each timed: what a server's later requests take", [](options & o, const std::string & v) { o.n_requests = parse_int(v, 1, 100); } },
         { "-b", "--batch-count",     "N",       "results to make, each with the next seed",                  [](options & o, const std::string & v) { o.n_batch = parse_int(v, 1, 1000); } },

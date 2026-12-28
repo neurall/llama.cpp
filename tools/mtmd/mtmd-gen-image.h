@@ -99,6 +99,11 @@ float mtmd_gen_image_tile_share(int n, int tile, int overlap, int start, int i);
 
 // frames that go through the VAE together: the first one alone, then groups of 4
 std::vector<int> mtmd_gen_image_frame_groups(int n_frames);
+// latent frames for each run of the decoder, which reads n_ahead of the next run beside them: all but the last one have n_group
+std::vector<int> mtmd_gen_image_latent_groups(int n_frames, int n_group, int n_ahead);
+// LTX turns its heads by the time in seconds and the pixels: [3, tokens] and, for the values of a row, [3, width / 2]
+std::vector<float> mtmd_gen_image_ltx_places(const std::vector<int32_t> pos[3]);
+std::vector<float> mtmd_gen_image_ltx_freqs(int n_dims, int width);
 
 // rope positions of the tokens of a clip: time, row, column
 void mtmd_gen_image_video_positions(int n_frames, int rows, int cols, std::vector<int32_t> pos[3]);
@@ -161,6 +166,7 @@ struct mtmd_gen_image_history {
 
 // what the graphs share, the weights are looked up by name
 struct mtmd_gen_image_graph {
+    static constexpr float conv_range = 128.0f; // the convolutions of a VAE read their input in F16, whose range its large activations exceed
     const mtmd_gen_image_weights & weights;
     ggml_context_ptr ctx0_ptr;
     ggml_context * ctx0;
@@ -218,22 +224,32 @@ protected:
 
 // what turns pixels into the latent and back; sizes and levels come from the weights
 struct mtmd_graph_vae : mtmd_gen_image_graph {
-    using mtmd_gen_image_graph::mtmd_gen_image_graph;
+    mtmd_gen_image_history * history; // nullptr: the first group is the only one
+
+    mtmd_graph_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history = nullptr) : mtmd_gen_image_graph(weights), history(history) {}
 
     virtual int  n_channels()  const = 0; // values of a latent cell
     virtual int  n_colors()    const = 0; // 3, or 4 with an alpha channel
     virtual int  n_patch()     const = 0; // side of the pixel square that is one input cell
     virtual int  n_downscale() const = 0; // pixels per latent cell in each direction
     virtual bool by_cells()    const = 0; // lanes can divide the cells
-    virtual ggml_cgraph * build_encode(int width, int height, int n_frames, bool first) = 0;
-    virtual ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) = 0;
+    virtual int  n_time()      const { return 4; } // frames per latent frame; the first one is alone
+    virtual int  n_group()     const { return 1; } // latent frames that the decoder makes at once
+    virtual int  n_ahead()     const { return 0; } // of the next group, which it reads beside them
+    // n_ahead: of n_frames, the last ones
+    virtual ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) = 0;
+    virtual ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) = 0;
+
+protected:
+    ggml_tensor * kept(const std::string & name, const ggml_tensor * like, int64_t n_past) const;
+    ggml_tensor * frames_of(ggml_tensor * x, int64_t first, int64_t n, int64_t step = 1) const;
+    ggml_tensor * avg_down(ggml_tensor * x, int64_t n_out, int factor_t, int factor_s = 2) const;
+    ggml_tensor * spread(ggml_tensor * x, int64_t w, int64_t h, int factor_s, bool first) const;
 };
 
 // the picture and video VAE of the Wan 2.2 family
 struct mtmd_graph_wan_vae : mtmd_graph_vae {
-    mtmd_gen_image_history * history; // nullptr: the first group is the only one
-
-    mtmd_graph_wan_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) : mtmd_graph_vae(weights), history(history) {}
+    using mtmd_graph_vae::mtmd_graph_vae;
 
     int  n_channels()  const override;
     int  n_colors()    const override;
@@ -244,18 +260,16 @@ struct mtmd_graph_wan_vae : mtmd_graph_vae {
 
     // "inp_pixels" [width / n_patch, height / n_patch, n_colors * n_patch * n_patch, frames] in [-1, 1] to "out" [n_channels, cells, latent frames]
     // first: the group holds the first frame alone, else a multiple of 4 frames, and one latent frame for each 4 of them
-    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first) override;
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
     // the other way, n_frames: latent frames. The lanes divide the cells of the longer side, no card reads what another one computes
-    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) override;
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
 
 private:
     int n_levels(const std::string & name) const;
-    ggml_tensor * kept(const std::string & name, const ggml_tensor * like, int64_t n_past) const;
     ggml_tensor * conv_time(ggml_tensor * x, const std::string & name, bool first, int pad = 1, int stride_t = 1) const;
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * resnet(ggml_tensor * x, const std::string & name, bool first) const;
     ggml_tensor * middle(ggml_tensor * x, const std::string & name, bool first) const;
-    ggml_tensor * avg_down(ggml_tensor * x, int64_t n_out, int factor_t) const;
     ggml_tensor * dup_up(ggml_tensor * x, int64_t n_out, int factor_t, bool first) const;
 };
 
@@ -269,8 +283,8 @@ struct mtmd_graph_flux_vae : mtmd_graph_vae {
     int  n_patch()     const override { return 1; }
     int  n_downscale() const override;
     bool by_cells()    const override { return false; }
-    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first) override;
-    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first) override;
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
 
 private:
     int side() const; // cells of a token in each direction
@@ -278,6 +292,32 @@ private:
     ggml_tensor * norm(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * resnet(ggml_tensor * x, const std::string & name) const;
     ggml_tensor * middle(ggml_tensor * x, const std::string & name) const;
+};
+
+// the video VAE of LTX 2.3
+// shortcut: one GPU, each side of a cut would compute 23 of 24 cells again at 768 pixels; share them when larger clips come
+struct mtmd_graph_ltx_vae : mtmd_graph_vae {
+    using mtmd_graph_vae::mtmd_graph_vae;
+
+    int  n_channels()  const override;
+    int  n_colors()    const override { return 3; }
+    int  n_patch()     const override { return 4; }
+    int  n_downscale() const override { return 32; }
+    bool by_cells()    const override { return false; }
+    int  n_time()      const override { return 8; }
+    int  n_group()     const override { return 3; }
+    int  n_ahead()     const override { return 1; }
+    ggml_cgraph * build_encode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
+    ggml_cgraph * build_decode(int width, int height, int n_frames, bool first, int n_ahead = 0) override;
+
+private:
+    using conv_t = std::function<ggml_tensor * (ggml_tensor *, const std::string &)>;
+    ggml_tensor * conv_time(ggml_tensor * x, const std::string & name, bool first, int n_ahead) const;
+    ggml_tensor * conv_still(ggml_tensor * x, const std::string & name) const;
+    ggml_tensor * kernels(const std::string & name, const std::function<ggml_tensor * (int)> & frames) const; // frames(k): what kernel k reads
+    ggml_tensor * norm(ggml_tensor * x, float eps) const;
+    // the blocks of the encoder or decoder; resize(x, name of its convolution, factor of the frames, of the sides)
+    ggml_tensor * levels(ggml_tensor * x, const std::string & part, const conv_t & conv, const std::function<ggml_tensor * (ggml_tensor *, const std::string &, int, int)> & resize) const;
 };
 
 // a pass of the image model: the picture with one text
@@ -404,6 +444,33 @@ struct mtmd_graph_wan : mtmd_gen_image_graph {
     ggml_cgraph * build_velocity(int n_tokens, int n_given, int n_passes = 1);
 };
 
+// the video model of LTX 2.3
+struct mtmd_graph_ltx : mtmd_graph_rows {
+    static constexpr int n_text = 1024; // rows of the prompt the network reads
+    static constexpr int d_head = 128;
+
+    using mtmd_graph_rows::mtmd_graph_rows;
+
+    std::string net = "dit";
+
+    // once for each prompt: "inp_text" [the states of all layers of the text model behind each other, n_tokens], "inp_freq" and "inp_pos" to "out" [width, n_text]
+    ggml_cgraph * build_text(int n_tokens, int n_states);
+    // as mtmd_graph_wan. "inp_freq" [3, width / 2]: a frequency for each two values, in the column of its direction; "inp_pos" [3, tokens]: time, row and column of a token
+    ggml_cgraph * build_velocity(int n_image, int n_given, int n_passes = 1);
+
+private:
+    struct turn_t { ggml_tensor * cos, * sin; }; // [half a head, heads, rows]
+    turn_t        turns(ggml_tensor * freq, ggml_tensor * pos) const;
+    ggml_tensor * turned(ggml_tensor * x, const turn_t & t, int64_t from) const;
+    ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * heads(ggml_tensor * x) const;
+    ggml_tensor * normed(const std::string & name, const char * proj, const char * norm, ggml_tensor * x) const;
+    ggml_tensor * gate(const std::string & name, ggml_tensor * x) const;
+    ggml_tensor * gated(const std::string & name, ggml_tensor * out, ggml_tensor * gate) const;
+    ggml_tensor * attention(ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) const;
+    ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;
+};
+
 // the stages of a picture or video model behind the text encoder, in their order
 struct mtmd_gen_image_part {
     const char * name;
@@ -424,19 +491,24 @@ struct mtmd_gen_image_runner {
     int n_vae_patch; // side of the pixel square that is one input cell of the VAE
     int n_downscale; // pixels per latent cell in each direction
     int n_patch;     // side of the square of latent cells that is one token
+    int n_time;      // frames per latent frame, the first one is alone
     int n_seen;      // values of a latent cell that a video network reads beside the noisy ones: a mask, then the latent of the start picture
     bool two_networks; // one for the high noise levels, one for the others
 
     mtmd_gen_image_runner(const mtmd_model & model, mtmd_backends & backends, int n_threads);
 
-    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN; }
+    bool is_ltx()   const { return model.proj_type == PROJECTOR_TYPE_LTX; }
+    bool is_video() const { return model.proj_type == PROJECTOR_TYPE_WAN || is_ltx(); }
+    int  latent_frames(int n_frames) const { return 1 + (n_frames - 1) / n_time; }
+    int  text_most() const { return is_ltx() ? mtmd_graph_ltx::n_text : mtmd_graph_wan::n_text; } // rows of a prompt that a video model reads
+    int  text_width() const { return is_ltx() ? model.hparams.n_embd : model.hparams.projection_dim; } // of the rows that the network reads
     bool is_flux()  const { return model.proj_type == PROJECTOR_TYPE_FLUX2; }
     bool is_krea()  const { return model.proj_type == PROJECTOR_TYPE_KREA2; }
     bool is_sd()    const { return model.proj_type == PROJECTOR_TYPE_STABLE_DIFFUSION; }
     bool text_changes() const { return is_flux() || is_krea() || is_sd(); } // its rows see the noise level, nothing of them is alike in two steps
     // of a pass: slots and sizes as for mtmd_gen_image_layout_build
     mtmd_gen_image_layout layout_of(const std::vector<int32_t> & slots, const std::vector<std::pair<int, int>> & sizes) const;
-    int start_text() const { return is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : 64; } // rows, for a start that knows no prompt: times and places depend little on them
+    int start_text() const { return is_flux() ? mtmd_graph_flux::n_text_least : is_sd() ? mtmd_graph_clip::n_places + (model.cbx_tensors.count("v.gen.dit.label_emb.0.0.weight") ? 2 : 0) : is_ltx() ? text_most() : 64; } // rows, for a start that knows no prompt: times and places depend little on them
     // both sides of a picture are a multiple of it
     int  size_multiple() const { return is_sd() ? 64 : is_video() || text_changes() ? n_downscale * n_patch : 32; }
 
@@ -445,6 +517,8 @@ struct mtmd_gen_image_runner {
     bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey = 0);
     // Stable Diffusion has its text encoder in its file. rows: what the network reads for this prompt and size
     bool encode_text(const std::string & prompt, bool negative, int width, int height, std::vector<float> & rows);
+    // LTX: the states of the text model for a prompt to the rows that its network reads
+    bool encode_states(const float * states, int n_tokens, int n_states, std::vector<float> & rows);
     bool decode(const std::vector<float> & latent, int width, int height, int n_frames, uint8_t * rgba);
 
     int  n_steps = 1; // of the picture to make: the planner compares what all of them take. Set before begin_steps
@@ -633,11 +707,14 @@ private:
     bool step(size_t n_passes, const std::function<bool(size_t from, size_t to, bool & no_room)> & run);
     std::unique_ptr<mtmd_graph_vae> make_vae(const mtmd_gen_image_weights & weights, mtmd_gen_image_history * history) const;
     bool vae_by_cells = true; // several GPUs can share it
-    ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
+    ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first, int n_ahead);
+    // a graph of the text stage, on the card or else on the CPU
+    bool run_text(const std::string & shape, const std::function<ggml_cgraph * ()> & build, const std::vector<std::pair<std::string, std::pair<const void *, size_t>>> & inp, std::vector<float> & rows);
 
     // runs a clip through the VAE: in one piece, else in the tiles with the least work that have room, else on the CPU
     bool run_vae(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out);
-    // runs its groups one after the other, `inp` and `out` hold all frames; the history stays on the card
+    // runs its groups one after the other, `inp` and `out` hold all frames; the history stays on the card. The decoder reads n_group_ahead latent frames of the next group too
+    int n_group = 1, n_group_ahead = 0;
     // no_room: the card has none for this size
     bool run_groups(bool encode, int width, int height, const std::vector<int> & groups, const std::vector<float> & inp, std::vector<float> & out, bool cpu, bool & no_room);
 

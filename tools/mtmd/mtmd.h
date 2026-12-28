@@ -489,7 +489,7 @@ enum mtmd_gen_image_noise {
 struct mtmd_gen_image_params {
     int32_t  width;      // in pixels, a multiple of mtmd_gen_image_size_multiple()
     int32_t  height;
-    int32_t  n_frames;   // 1 for a picture; a video has 4 * n + 1 frames
+    int32_t  n_frames;   // 1 for a picture; a video has 4 * n + 1 frames, one of LTX 8 * n + 1
     int32_t  n_batch;    // pictures or videos to make, each has the seed of the one before it + 1
     int32_t  n_steps;    // 0 = not given
     float    cfg_scale;  // classifier-free guidance scale, 1 = off; below 0 = not given

@@ -3180,9 +3180,10 @@ mtmd_gen_image_params mtmd_gen_image_params_default(const mtmd_context * ctx) {
     const bool is_video = mtmd_support_gen_video(ctx);
     mtmd_gen_image_params res;
     const int own = ctx->gen_image ? ctx->gen_image->model.hparams.gen_image_size : 0;
-    res.width      = own > 0 ? own : is_video ? 832 : 1024;
-    res.height     = own > 0 ? own : is_video ? 480 : 1024;
-    res.n_frames   = is_video ? 33 : 1;
+    const bool is_ltx = is_video && ctx->gen_image->is_ltx();
+    res.width      = own > 0 ? own : is_ltx ? 768 : is_video ? 832 : 1024;
+    res.height     = own > 0 ? own : is_ltx ? 512 : is_video ? 480 : 1024;
+    res.n_frames   = is_ltx ? 121 : is_video ? 33 : 1;
     res.n_batch    = 1;
     res.n_steps    = 0;
     res.cfg_scale  = -1.0f;
@@ -3384,8 +3385,10 @@ size_t mtmd_gen_image_encode_text(mtmd_context * ctx, const char * prompt, bool 
     return 0;
 }
 
+static constexpr int32_t LTX_STATES = 49; // of Gemma 3 12B: what goes into each of its layers, and what comes out behind the last norm
+
 int32_t mtmd_gen_image_reads_layers(const mtmd_context * ctx) {
-    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : 0;
+    return !ctx->gen_image ? 0 : ctx->gen_image->is_flux() ? 3 : ctx->gen_image->is_krea() ? (int32_t) ctx->gen_image->model.cbx_tensors.at("v.gen.dit.txtfusion.projector.weight")->ne[0] : ctx->gen_image->is_ltx() ? LTX_STATES : 0;
 }
 
 static bool gen_image_size_ok(const mtmd_gen_image_runner & runner, const mtmd_gen_image_params * params) {
@@ -3398,7 +3401,7 @@ void mtmd_gen_image_prepare(mtmd_context * ctx, const mtmd_gen_image_params * pa
         return;
     }
     auto & runner = *ctx->gen_image;
-    const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
+    const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = runner.latent_frames(params->n_frames);
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     const gen_image_end end { runner };
     const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
@@ -3421,10 +3424,10 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
         return false;
     }
     auto & runner = *ctx->gen_image;
-    const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = 1 + (params->n_frames - 1) / 4;
+    const int lw = params->width / runner.n_downscale, lh = params->height / runner.n_downscale, lt = runner.latent_frames(params->n_frames);
     std::lock_guard<std::mutex> lock(ctx->compute_mutex);
     runner.n_steps = gen_image_make_plan(ctx, params, lw * lh * lt / (runner.n_patch * runner.n_patch), false).n_steps;
-    const std::vector<float> text((size_t) runner.start_text() * runner.model.hparams.projection_dim, 0.0f);
+    const std::vector<float> text((size_t) runner.start_text() * runner.text_width(), 0.0f);
     const size_t n_passes = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f ? 2 : 1;
     return runner.settle([&]() {
         std::vector<std::vector<float>> v;
@@ -3446,13 +3449,13 @@ bool mtmd_gen_image_settle(mtmd_context * ctx, const mtmd_gen_image_params * par
             }
         }
         // the first frame of a clip and the groups behind it are two graphs, all later groups are alike
-        const int n_frames = std::min(params->n_frames, 9);
+        const int n_frames = std::min(params->n_frames, 1 + (runner.is_ltx() ? 7 : 2) * runner.n_time); // LTX: also the last group
         std::vector<uint8_t> rgba((size_t) params->width * params->height * 4 * n_frames);
         std::vector<float> latent;
         if (runner.n_seen > 0 && !runner.encode(rgba.data(), params->width, params->height, n_frames, latent)) { // each request has a start picture
             return false;
         }
-        return runner.decode(std::vector<float>((size_t) lw * lh * runner.n_channels * (1 + (n_frames - 1) / 4), 0.0f), params->width, params->height, n_frames, rgba.data());
+        return runner.decode(std::vector<float>((size_t) lw * lh * runner.n_channels * runner.latent_frames(n_frames), 0.0f), params->width, params->height, n_frames, rgba.data());
     });
 } catch (const std::exception & e) {
     LOG_WRN("%s: each request brings the weights: %s\n", __func__, e.what());
@@ -3472,8 +3475,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: %d x %d pixels, %d times: both sides must be a multiple of %d, with a prompt and at least one time\n", __func__, w, h, params->n_batch, multiple);
         return 1;
     }
-    if (params->n_frames < 1 || params->n_frames % 4 != 1 || (!is_video && params->n_frames != 1)) {
-        LOG_ERR("%s: %d frames: %s\n", __func__, params->n_frames, is_video ? "a video has 4 * n + 1 frames" : "this model makes single pictures");
+    if (params->n_frames < 1 || params->n_frames % runner.n_time != 1 || (!is_video && params->n_frames != 1)) {
+        LOG_ERR("%s: %d frames: %s\n", __func__, params->n_frames, is_video ? ("a video of this model has " + std::to_string(runner.n_time) + " * n + 1 frames").c_str() : "this model makes single pictures");
         return 1;
     }
     const bool guided = mtmd_gen_image_cfg_scale(ctx, params) != 1.0f;
@@ -3481,8 +3484,8 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         LOG_ERR("%s: guidance needs the encoded negative prompt\n", __func__);
         return 1;
     }
-    if (is_video && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) mtmd_graph_wan::n_text) {
-        LOG_ERR("%s: the model reads at most %d rows of text\n", __func__, mtmd_graph_wan::n_text);
+    if (is_video && std::max(input->n_text, guided ? input->n_text_neg : 0) > (size_t) runner.text_most()) {
+        LOG_ERR("%s: the model reads at most %d rows of text\n", __func__, runner.text_most());
         return 1;
     }
     if (is_video && input->n_images > 0) {
@@ -3503,7 +3506,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     }
 
     const int n_channels = runner.n_channels, n_downscale = runner.n_downscale;
-    const int lw = w / n_downscale, lh = h / n_downscale, lt = 1 + (params->n_frames - 1) / 4; // latent cells and frames
+    const int lw = w / n_downscale, lh = h / n_downscale, lt = runner.latent_frames(params->n_frames); // latent cells and frames
     const size_t n_noise = (size_t) lw * lh * lt * n_channels;
 
     gen_image_plan plan;
@@ -3557,6 +3560,19 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         latent.insert(latent.end(), part.begin(), part.end());
         return true;
     };
+    std::vector<float> text_rows[2]; // LTX: what its network reads, from the states of the text model
+    const float * texts_in[2] = { input->text, input->text_neg };
+    int           n_texts_in[2] = { (int) input->n_text, (int) input->n_text_neg };
+    for (int i = 0; runner.is_ltx() && i < (guided ? 2 : 1); i++) {
+        const int64_t t_start = ggml_time_ms();
+        if (!runner.encode_states(texts_in[i], n_texts_in[i], LTX_STATES, text_rows[i])) {
+            LOG_ERR("%s: the text part of the model failed on the prompt\n", __func__);
+            return 2;
+        }
+        texts_in[i]   = text_rows[i].data();
+        n_texts_in[i] = mtmd_graph_ltx::n_text;
+        LOG_INF("%s: the prompt's rows in %d ms\n", __func__, (int) (ggml_time_ms() - t_start));
+    }
     std::vector<float> given; // latents of the pictures to edit
     for (size_t i = 0; i < input->n_images; i++) {
         if (!encode(input->images[i], given)) {
@@ -3591,9 +3607,9 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     // v: with the prompt, then with the text to keep away from
     auto velocity = [&](const std::vector<float> & x, float sigma, std::vector<std::vector<float>> & v) {
         if (is_video) {
-            std::vector<std::pair<const float *, int>> texts = { { input->text, (int) input->n_text } };
+            std::vector<std::pair<const float *, int>> texts = { { texts_in[0], n_texts_in[0] } };
             if (guided) {
-                texts.emplace_back(input->text_neg, (int) input->n_text_neg);
+                texts.emplace_back(texts_in[1], n_texts_in[1]);
             }
             return runner.velocity_video(seen.empty() ? x : mtmd_gen_image_join(x, n_channels, seen, runner.n_seen), (int) (n_fixed / (n_channels * runner.n_patch * runner.n_patch)), pos, texts, sigma, v);
         }
@@ -3707,7 +3723,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
 }
 
 int32_t mtmd_gen_image_roundtrip(mtmd_context * ctx, int32_t width, int32_t height, int32_t n_frames, const unsigned char * rgba, unsigned char * out) try {
-    if (!ctx->gen_image || width <= 0 || height <= 0 || n_frames < 1 || n_frames % 4 != 1 || (n_frames > 1 && !ctx->gen_image->is_video()) ||
+    if (!ctx->gen_image || width <= 0 || height <= 0 || n_frames < 1 || n_frames % ctx->gen_image->n_time != 1 || (n_frames > 1 && !ctx->gen_image->is_video()) ||
             width % ctx->gen_image->n_downscale != 0 || height % ctx->gen_image->n_downscale != 0) {
         return 1;
     }

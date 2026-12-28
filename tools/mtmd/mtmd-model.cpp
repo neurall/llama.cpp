@@ -1325,6 +1325,7 @@ struct mtmd_model_loader {
                 case PROJECTOR_TYPE_WAN:
                 case PROJECTOR_TYPE_FLUX2:
                 case PROJECTOR_TYPE_KREA2:
+                case PROJECTOR_TYPE_LTX:
                 case PROJECTOR_TYPE_STABLE_DIFFUSION:
                     break;
                 case PROJECTOR_TYPE_KOKORO:
@@ -1852,6 +1853,7 @@ struct mtmd_model_loader {
             model.proj_type != PROJECTOR_TYPE_WAN &&
             model.proj_type != PROJECTOR_TYPE_FLUX2 &&
             model.proj_type != PROJECTOR_TYPE_KREA2 &&
+            model.proj_type != PROJECTOR_TYPE_LTX &&
             model.proj_type != PROJECTOR_TYPE_STABLE_DIFFUSION &&
             model.proj_type != PROJECTOR_TYPE_TINY_VOCA &&
             model.proj_type != PROJECTOR_TYPE_MUSE_SPARK_AUDIO &&
@@ -4055,9 +4057,10 @@ struct mtmd_model_loader {
             case PROJECTOR_TYPE_WAN:
             case PROJECTOR_TYPE_FLUX2:
             case PROJECTOR_TYPE_KREA2:
+            case PROJECTOR_TYPE_LTX:
             case PROJECTOR_TYPE_STABLE_DIFFUSION:
                 {
-                    // the graphs look the tensors up by name, see models/qwen-image.cpp, models/wan.cpp, models/flux.cpp and models/krea.cpp
+                    // the graphs look the tensors up by name, see models/qwen-image.cpp, models/wan.cpp, models/flux.cpp, models/krea.cpp and models/ltx.cpp
                     for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta.get()); t; t = ggml_get_next_tensor(ctx_meta.get(), t)) {
                         const std::string name = t->name;
                         if (name.rfind("v.gen.", 0) == 0) {
@@ -5829,6 +5832,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_WAN:
         case PROJECTOR_TYPE_FLUX2:
         case PROJECTOR_TYPE_KREA2:
+        case PROJECTOR_TYPE_LTX:
         case PROJECTOR_TYPE_STABLE_DIFFUSION:
             return hparams.projection_dim;
         case PROJECTOR_TYPE_PARAKEET:

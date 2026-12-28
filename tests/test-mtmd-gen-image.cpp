@@ -122,6 +122,27 @@ static void test_frames(testing & t) {
     t.assert_true("column", pos[2] == std::vector<int32_t>({ 0, 1, 2, 0, 1, 2 }));
 }
 
+static void test_ltx(testing & t) {
+    t.assert_true("one latent frame",      mtmd_gen_image_latent_groups(1, 3, 1)  == std::vector<int>({ 1 }));
+    t.assert_true("33 frames in 5",        mtmd_gen_image_latent_groups(5, 3, 1)  == std::vector<int>({ 3, 2 }));
+    t.assert_true("121 frames in 16",      mtmd_gen_image_latent_groups(16, 3, 1) == std::vector<int>({ 3, 3, 3, 3, 4 }));
+    t.assert_true("one by one, none ahead", mtmd_gen_image_latent_groups(3, 1, 0) == std::vector<int>({ 1, 1, 1 }));
+
+    // the first latent frame is one frame of 1/24 s, each other one is 8 of them; a cell has 32 pixels
+    const std::vector<int32_t> pos[3] = { { 0, 1 }, { 0, 2 }, { 0, 31 } };
+    const auto at = mtmd_gen_image_ltx_places(pos);
+    const std::vector<double> want = { 0.5 * (0 + 1) / 24 / 20 * 2 - 1, 16.0 / 2048 * 2 - 1, 16.0 / 2048 * 2 - 1, 0.5 * (1 + 9) / 24 / 20 * 2 - 1, 80.0 / 2048 * 2 - 1, 1008.0 / 2048 * 2 - 1 };
+    for (size_t i = 0; i < want.size(); i++) {
+        t.assert_true("place " + std::to_string(i) + ": " + std::to_string(at[i]) + ", not " + std::to_string(want[i]), at.size() == want.size() && std::fabs(at[i] - want[i]) < 1e-6);
+    }
+    // 4096 values: 2 pairs stay, then 682 speeds for time, row and column in turn
+    const auto f = mtmd_gen_image_ltx_freqs(3, 4096);
+    const double half_pi = 1.5707963267948966;
+    t.assert_true("the first values are not turned", f.size() == 3 * 2048 && std::all_of(f.begin(), f.begin() + 6, [](float v) { return v == 0.0f; }));
+    t.assert_true("the slowest speeds", std::fabs(f[2 * 3 + 0] - half_pi) < 1e-5 && std::fabs(f[3 * 3 + 1] - half_pi) < 1e-5 && std::fabs(f[4 * 3 + 2] - half_pi) < 1e-5 && f[2 * 3 + 1] == 0.0f);
+    t.assert_true("the fastest speed", std::fabs(f[2047 * 3 + 2] - 1e4 * half_pi) < 0.1);
+}
+
 static void test_tiles(testing & t) {
     t.assert_true("one tile",       mtmd_gen_image_tiles(8, 8, 2)   == std::vector<int>({ 0 }));
     t.assert_true("two",            mtmd_gen_image_tiles(10, 6, 2)  == std::vector<int>({ 0, 4 }));
@@ -1561,6 +1582,57 @@ static void test_long_names(testing & t) {
     std::remove(again.c_str());
 }
 
+// LTX as it is published: its network with the names of the file, its VAE and the first matrix behind the text model
+static void test_separate_files_ltx(testing & t) {
+    const std::string net = "test-mtmd-parts-ltx.gguf", vae = "test-mtmd-parts-ltx-vae.safetensors", rows = "test-mtmd-parts-ltx-connectors.safetensors";
+    const std::string all = net + "," + vae + "," + rows;
+    const std::vector<small_tensor> tensors = {
+        { "patchify_proj.weight", { 128, 64 } },
+        { "transformer_blocks.0.ff.net.2.weight", { 256, 64 } }, { "transformer_blocks.1.ff.net.2.weight", { 256, 64 } },
+        { "transformer_blocks.0.attn1.to_gate_logits.weight", { 64, 2 } },
+        { "transformer_blocks.0.audio_to_video_attn.to_q.weight", { 64, 2 } }, { "av_ca_video_scale_shift_adaln_single.emb.timestep_embedder.linear_1.weight", { 256, 64 } },
+        { "adaln_single.emb.timestep_embedder.linear_1.weight", { 256, 64 } },
+        { "audio_embeddings_connector.transformer_1d_blocks.0.attn1.to_gate_logits.weight", { 16, 2 } },
+        { "video_embeddings_connector.transformer_1d_blocks.0.attn1.to_gate_logits.weight", { 32, 2 } },
+        { "video_embeddings_connector.learnable_registers", { 32, 4 } },
+    };
+    std::vector<float> values(8 * 16 + 16);
+    for (size_t i = 0; i < values.size(); i++) { values[i] = (float) i; }
+    t.assert_true("network and matrix written", write_long_names(net, tensors) && write_safetensors(rows,
+        R"({"text_embedding_projection.video_aggregate_embed.weight":{"dtype":"F32","shape":[16,8],"data_offsets":[0,512]},)"
+        R"("text_embedding_projection.video_aggregate_embed.bias":{"dtype":"F32","shape":[16],"data_offsets":[512,576]}})", values));
+    values.resize(2 * 4 * 3 + 8);
+    t.assert_true("VAE written", write_safetensors(vae,
+        R"({"decoder.up_blocks.0.res_blocks.0.conv1.conv.weight":{"dtype":"F32","shape":[2,4,3,1,1],"data_offsets":[0,96]},)"
+        R"("per_channel_statistics.mean-of-means":{"dtype":"F32","shape":[4],"data_offsets":[96,112]},)"
+        R"("per_channel_statistics.std-of-means":{"dtype":"F32","shape":[4],"data_offsets":[112,128]}})", values));
+
+    const auto given = mtmd_models_sort(vae + "," + net + "," + rows);
+    t.assert_true("none of them is a text model", given.text.empty());
+    const auto parts = mtmd_parts_open(all);
+    gguf_context * g = parts.gguf.get();
+    auto number = [&](const char * key) { return (int) gguf_get_val_u32(g, gguf_find_key(g, (std::string("clip.gen.image.") + key).c_str())); };
+    t.assert_equal("kind", std::string("ltx"), std::string(gguf_get_val_str(g, gguf_find_key(g, "clip.gen.image.projector_type"))));
+    alike(t, "width, blocks, heads, steps, states of the text", std::vector<int>({ 64, 2, 2, 8, 8 }),
+        { number("embedding_length"), number("block_count"), number("attention.head_count"), number("sampling.steps"), number("projection_dim") });
+    int n_sound = 0;
+    for (const auto & [name, offset] : parts.offsets) {
+        n_sound += name.find("audio") != std::string::npos || name.find("av_ca") != std::string::npos;
+    }
+    t.assert_equal("the half that makes sound stays out", 0, n_sound);
+    const auto gate = values_of(parts, "v.gen.text.connector.blocks.0.attn1.to_gate_logits.weight"), time = values_of(parts, "v.gen.dit.adaln_single.emb.linear_1.weight");
+    t.assert_true("the longest name has its own values", gate.size() == 64 && gate[0] == 0.0f && gate[63] == 63.0f);
+    t.assert_true("and the one of the noise level", time.size() == 256 * 64 && time[101] == 1.0f);
+    const auto to_rows = values_of(parts, "v.gen.text.to_rows.weight"), bias = values_of(parts, "v.gen.text.to_rows.bias");
+    t.assert_true("the matrix behind the text model", to_rows.size() == 128 && to_rows[127] == 127.0f && bias.size() == 16 && bias[0] == 128.0f);
+    alike(t, "a kernel for each frame", std::vector<float>({ 1, 4, 7, 10, 13, 16, 19, 22 }), values_of(parts, "v.gen.vae.decoder.up_blocks.0.resnets.0.conv1.conv.weight.1"));
+    alike(t, "mean of the latent", std::vector<float>({ 24, 25, 26, 27 }), values_of(parts, "v.gen.vae.latent_mean"));
+    t.assert_true("one file short is refused", parts_refused(net + "," + vae));
+    for (const auto & path : { net, vae, rows }) {
+        std::remove(path.c_str());
+    }
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -1569,6 +1641,7 @@ int main(int argc, char ** argv) {
     ggml_backend_load_all();
     t.test("separate files", test_separate_files);
     t.test("separate files of FLUX.2", test_separate_files_flux);
+    t.test("separate files of LTX", test_separate_files_ltx);
     t.test("names of any length", test_long_names);
     t.test("noise levels", test_sigmas);
     t.test("sequence layout", test_layout);
@@ -1595,6 +1668,7 @@ int main(int argc, char ** argv) {
     t.test("the Krea 2 network in pieces", test_krea_network_in_pieces);
     t.test("the network of Stable Diffusion", test_sd_network);
     t.test("the attention of Stable Diffusion", test_sd_attention);
+    t.test("the groups and the places of LTX", test_ltx);
     t.test("the noise of Stable Diffusion", test_sd_levels);
     t.test("the tokens of CLIP", test_clip_tokens);
     t.test("one file of Stable Diffusion", test_one_file_sd);

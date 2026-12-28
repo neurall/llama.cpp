@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -155,34 +156,45 @@ bool encode_video_prompt(llama_context * lctx, const char * prompt, std::vector<
 struct layers_recipe {
     std::string      head, tail; // around the prompt
     bool             with_head;  // its rows belong to the result
+    bool             with_start; // the first token of the text model's own texts goes in front
     size_t           n_least;    // rows: those behind the prompt are padding that sees the prompt, which the model reads
     std::vector<int> layers;
     const char *     needs;
 };
 
 const layers_recipe & recipe_of(int n_layers) {
-    static const layers_recipe flux = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true, 512, { 9, 18, 27 }, "FLUX.2 klein 4B reads Qwen3 4B" };
+    static const layers_recipe flux = { "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", true, false, 512, { 9, 18, 27 }, "FLUX.2 klein 4B reads Qwen3 4B" };
     static const layers_recipe krea = {
         "<|im_start|>system\nDescribe the image by detailing the color, shape, size, texture, quantity, text, spatial relationships of the objects and background:<|im_end|>\n<|im_start|>user\n",
-        "<|im_end|>\n<|im_start|>assistant\n", false, 0, { 2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35 }, "Krea 2 reads Qwen3-VL 4B" };
-    return n_layers == (int) flux.layers.size() ? flux : krea;
+        "<|im_end|>\n<|im_start|>assistant\n", false, false, 0, { 2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35 }, "Krea 2 reads Qwen3-VL 4B" };
+    static const layers_recipe ltx = [] {
+        layers_recipe res = { "", "", true, true, 0, std::vector<int>(49), "LTX 2.3 reads Gemma 3 12B" };
+        std::iota(res.layers.begin(), res.layers.end(), 0); // the last one is what comes out of the text model
+        return res;
+    }();
+    for (const auto * r : { &flux, &krea, &ltx }) {
+        if (n_layers == (int) r->layers.size()) {
+            return *r;
+        }
+    }
+    GGML_ABORT("a picture model that reads %d layers of its text model", n_layers);
 }
 
 bool encode_prompt_layers(llama_context * lctx, llama_seq_id seq_id, const layers_recipe & recipe, const char * prompt, std::vector<float> & rows) {
     const llama_model * model  = llama_get_model(lctx);
     const llama_vocab * vocab  = llama_model_get_vocab(model);
     const size_t        n_embd = llama_model_n_embd(model), n_layers = recipe.layers.size();
-    if (llama_model_n_layer(model) <= recipe.layers.back()) {
+    if (llama_model_n_layer(model) < recipe.layers.back() + (recipe.with_start ? 0 : 1)) {
         LOG_ERR("%s: the text model has %d layers, %s\n", __func__, llama_model_n_layer(model), recipe.needs);
         return false;
     }
     auto tokenize = [&](const std::string & text, bool special) {
         std::vector<llama_token> res(text.size() + 2);
-        res.resize(std::max(0, llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), res.data(), (int32_t) res.size(), /* add_special */ false, special)));
+        res.resize(std::max(0, llama_tokenize(vocab, text.c_str(), (int32_t) text.size(), res.data(), (int32_t) res.size(), /* add_special */ recipe.with_start, special)));
         return res;
     };
-    std::vector<llama_token> tokens = tokenize(recipe.head + (prompt ? prompt : "") + recipe.tail, true);
-    const auto pad = tokenize("<|endoftext|>", true);
+    std::vector<llama_token> tokens = tokenize(recipe.head + (prompt ? prompt : "") + recipe.tail, !recipe.with_start);
+    const auto pad = recipe.n_least > 0 ? tokenize("<|endoftext|>", true) : std::vector<llama_token>(1);
     if (tokens.empty() || pad.size() != 1) {
         LOG_ERR("%s: failed to tokenize the prompt, %s\n", __func__, recipe.needs);
         return false;
@@ -238,12 +250,12 @@ bool mtmd_helper_gen_image_settle(mtmd_context * ctx, llama_context * lctx, llam
     bool ok = false;
     if (mtmd_gen_image_has_text_encoder(ctx)) {
         ok = true; // no text model
-    } else if (mtmd_support_gen_video(ctx)) {
-        std::vector<float> rows;
-        ok = encode_video_prompt(lctx, "a", rows);
     } else if (const int n_layers = mtmd_gen_image_reads_layers(ctx)) {
         std::vector<float> rows;
         ok = encode_prompt_layers(lctx, seq_id, recipe_of(n_layers), "a", rows);
+    } else if (mtmd_support_gen_video(ctx)) {
+        std::vector<float> rows;
+        ok = encode_video_prompt(lctx, "a", rows);
     } else {
         llama_set_embeddings_nextn(lctx, true, false);
         const mtmd_input_text word = { "a", 1, /* add_special */ false, /* parse_special */ true };

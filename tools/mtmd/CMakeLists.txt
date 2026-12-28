@@ -119,6 +119,8 @@ add_library(mtmd
             models/wan.cpp
             models/flux.cpp
             models/krea.cpp
+            models/ltx.cpp
+            models/ltx-vae.cpp
             models/stable-diffusion.cpp
             models/clip-text.cpp
             models/wan-vae.cpp

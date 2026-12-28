@@ -378,7 +378,7 @@ ggml_tensor * mtmd_graph_flux_vae::middle(ggml_tensor * x, const std::string & n
     return resnet(x, name + ".block_2");
 }
 
-ggml_cgraph * mtmd_graph_flux_vae::build_encode(int width, int height, int n_frames, bool first) {
+ggml_cgraph * mtmd_graph_flux_vae::build_encode(int width, int height, int n_frames, bool first, int) {
     GGML_ASSERT(n_frames == 1 && first && lanes.empty());
     const int n_down = n_levels("vae.encoder.down") - 1;
     ggml_tensor * x = conv(input(GGML_TYPE_F32, "inp_pixels", width, height, 3), "vae.encoder.conv_in");
@@ -407,7 +407,7 @@ ggml_cgraph * mtmd_graph_flux_vae::build_encode(int width, int height, int n_fra
     return finish(ggml_div(ctx0, ggml_sub(ctx0, x, weight("vae.latent_mean")), weight("vae.latent_std")));
 }
 
-ggml_cgraph * mtmd_graph_flux_vae::build_decode(int width, int height, int n_frames, bool first) {
+ggml_cgraph * mtmd_graph_flux_vae::build_decode(int width, int height, int n_frames, bool first, int) {
     GGML_ASSERT(n_frames == 1 && first && lanes.empty());
     const int s = side(), w = width / n_downscale(), h = height / n_downscale(), c = n_channels() / (s * s), n_up = n_levels("vae.decoder.up") - 1;
     ggml_tensor * x = input(GGML_TYPE_F32, "inp_latent", n_channels(), w * h);

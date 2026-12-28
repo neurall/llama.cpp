@@ -141,13 +141,81 @@ static std::string wan_vae_name(std::string name) {
     return name;
 }
 
+static const char * const LTX_TO_ROWS = "text_embedding_projection.video_aggregate_embed.weight"; // a file of LTX beside its network and its VAE has it
+
+// a name of LTX without what makes it too long for a tensor
+static std::string ltx_name(std::string name) {
+    static const std::vector<std::pair<std::string, std::string>> names = {
+        { "text_embedding_projection.video_aggregate_embed.",  "to_rows." },
+        { "video_embeddings_connector.transformer_1d_blocks.", "connector.blocks." },
+        { "video_embeddings_connector.",                       "connector." },
+        { ".timestep_embedder.",                               "." },
+        { ".res_blocks.",                                      ".resnets." },
+        { "per_channel_statistics.mean-of-means",              "latent_mean" },
+        { "per_channel_statistics.std-of-means",               "latent_std" },
+    };
+    for (const auto & [from, to] : names) {
+        if (const size_t at = name.find(from); at != std::string::npos) {
+            name.replace(at, from.size(), to);
+        }
+    }
+    return name;
+}
+
+// the half of LTX that makes the sound of a clip
+static bool ltx_sound(const std::string & name) {
+    return name.find("audio") != std::string::npos || name.find("a2v_ca") != std::string::npos || name.find("av_ca") != std::string::npos;
+}
+
+struct safetensors {
+    std::string path;
+    size_t size = 0, data = 0; // of the file, and where its tensors begin
+    nlohmann::json tensors;
+
+    explicit safetensors(const std::string & path) : path(path), size(std::filesystem::file_size(std::filesystem::u8path(path))) {
+        std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+        uint64_t n_header = 0;
+        if (size < 8 || !f.read((char *) &n_header, 8) || n_header > size - 8) {
+            throw std::runtime_error(path + " is not a safetensors file");
+        }
+        std::string header(n_header, 0);
+        f.read(&header[0], n_header);
+        tensors = nlohmann::json::parse(header, nullptr, false);
+        if (!f || !tensors.is_object()) {
+            throw std::runtime_error(path + " is not a safetensors file");
+        }
+        tensors.erase("__metadata__");
+        data = 8 + n_header;
+    }
+    mtmd_parts::made at(const std::string & key) const {
+        const auto & info = tensors.at(key);
+        const std::string dtype = info.at("dtype");
+        if (dtype != "BF16" && dtype != "F16" && dtype != "F32") {
+            throw std::runtime_error(path + ": " + key + " has the unexpected type " + dtype);
+        }
+        mtmd_parts::made m;
+        m.path  = path;
+        m.from  = data + info.at("data_offsets")[0].get<size_t>();
+        m.shape = info.at("shape").get<std::vector<int64_t>>();
+        m.type  = dtype == "BF16" ? GGML_TYPE_BF16 : dtype == "F16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        int64_t n = 1;
+        for (int64_t d : m.shape) {
+            n *= d;
+        }
+        if (m.from + n * ggml_type_size(m.type) > size) {
+            throw std::runtime_error(path + " ends before " + key);
+        }
+        return m;
+    }
+};
+
 //
 // what a file is
 //
 
 static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
 
-enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED };
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
@@ -165,7 +233,8 @@ static part_kind kind_of(const std::string & path) {
         throw std::runtime_error("failed to read " + path);
     }
     if (std::memcmp(magic, "GGUF", 4) != 0) {
-        return PART_VAE;
+        f.close();
+        return safetensors(path).tensors.contains(LTX_TO_ROWS) ? PART_TO_ROWS : PART_VAE;
     }
     f.close();
     gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
@@ -174,7 +243,7 @@ static part_kind kind_of(const std::string & path) {
     }
     for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()); i++) {
         const std::string name = no_prefix(gguf_get_tensor_name(gguf.get(), i));
-        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight" || name == SD_FIRST) {
+        if (name == "patch_embedding.weight" || name == "img_in.weight" || name == "txtfusion.projector.weight" || name == "patchify_proj.weight" || name == SD_FIRST) {
             return PART_NETWORK;
         }
     }
@@ -495,7 +564,7 @@ static mtmd_parts open_stable_diffusion(const std::string & path) {
 
 mtmd_parts mtmd_parts_open(const std::string & list) {
     mtmd_parts res;
-    std::vector<std::string> networks, vaes, packed;
+    std::vector<std::string> networks, vaes, packed, to_rows;
     const auto paths = split_list(list);
     if (paths.size() == 1 && kind_of(paths[0]) == PART_NETWORK) {
         const network net(paths[0]);
@@ -505,7 +574,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     }
     for (const auto & path : paths) {
         const part_kind kind = paths.size() == 1 ? PART_PACKED : kind_of(path);
-        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : packed).push_back(path);
+        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : kind == PART_TO_ROWS ? to_rows : packed).push_back(path);
     }
     if (packed.size() == 1 && paths.size() == 1) {
         open_gguf(packed[0], res.gguf, res.meta);
@@ -524,6 +593,10 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     const bool is_wan  = net.tensors.count("patch_embedding.weight") > 0;
     const bool is_flux = net.tensors.count("double_blocks.0.img_attn.qkv.weight") > 0;
     const bool is_krea = net.tensors.count("txtfusion.projector.weight") > 0;
+    const bool is_ltx  = net.tensors.count("patchify_proj.weight") > 0;
+    if (is_ltx != (to_rows.size() == 1)) {
+        throw std::runtime_error("LTX is three files: its network, its VAE and its embeddings connectors (safetensors): " + list);
+    }
     const bool is_wan_vae = is_wan || is_krea; // Krea 2 makes its pictures in the latent of Wan 2.1
     if (is_flux && (net.tensors.count("double_stream_modulation_img.lin.weight") == 0 || net.tensors.count("guidance_in.in_layer.weight") > 0)) {
         throw std::runtime_error(net.path + ": of the Flux models only FLUX.2 klein is supported");
@@ -535,11 +608,11 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ltx ? "LTX 2.3" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea ? 1e-5f : 1e-6f);
-    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : "qwen_image_2.1");
-    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : net.size_of(is_krea ? "first.weight" : "img_in.weight", 1);
+    gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ltx ? "ltx" : "qwen_image_2.1");
+    const int64_t n_embd = is_wan ? net.size_of("patch_embedding.bias", 0) : is_ltx ? net.size_of("patchify_proj.weight", 1) : net.size_of(is_krea ? "first.weight" : "img_in.weight", 1);
     set("clip.gen.image.embedding_length", n_embd);
     if (is_wan) {
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 5.0f);
@@ -555,6 +628,15 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         set("clip.gen.image.block_count",          net.blocks("double_blocks.") + net.blocks("single_blocks."));
         set("clip.gen.image.attention.head_count", n_embd / net.size_of("double_blocks.0.img_attn.norm.key_norm.scale", 0));
         set("clip.gen.image.projection_dim",       net.size_of("txt_in.weight", 0));
+    } else if (is_ltx) { // the distilled model
+        static const std::vector<float> sigmas = { 1.0f, 0.99375f, 0.9875f, 0.98125f, 0.975f, 0.909375f, 0.725f, 0.421875f };
+        gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
+        gguf_set_arr_data(g, KEY_GEN_IMAGE_SIGMAS, GGUF_TYPE_FLOAT32, sigmas.data(), sigmas.size());
+        set("clip.gen.image.sampling.steps",       sigmas.size());
+        set("clip.gen.image.feed_forward_length",  net.size_of("transformer_blocks.0.ff.net.2.weight", 0));
+        set("clip.gen.image.block_count",          net.blocks("transformer_blocks."));
+        set("clip.gen.image.attention.head_count", net.size_of("transformer_blocks.0.attn1.to_gate_logits.weight", 1));
+        set("clip.gen.image.projection_dim",       safetensors(to_rows[0]).at(LTX_TO_ROWS).shape.at(1));
     } else if (is_krea) {
         // "Raw" and "Turbo" have the same tensors, only the name of the file tells them apart
         std::string name = net.path.substr(net.path.find_last_of("/\\") + 1);
@@ -580,25 +662,14 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     }
 
     // the VAE's table of contents
-    std::ifstream f(std::filesystem::u8path(vaes[0]), std::ios::binary);
-    const size_t n_vae = file_size(vaes[0]);
-    uint64_t n_header = 0;
-    if (!f.read((char *) &n_header, 8) || n_header > n_vae - 8) {
-        throw std::runtime_error(vaes[0] + " is not a safetensors file");
-    }
-    std::string header(n_header, 0);
-    f.read(&header[0], n_header);
-    const auto vae = nlohmann::json::parse(header, nullptr, false);
-    if (!f || !vae.is_object()) {
-        throw std::runtime_error(vaes[0] + " is not a safetensors file");
-    }
+    const safetensors vae(vaes[0]);
 
-    size_t n_tensors = 2;
+    size_t n_tensors = 4;
     for (const auto & n : nets) {
         n_tensors += n.tensors.size();
     }
-    for (const auto & [name, info] : vae.items()) {
-        n_tensors += name == "__metadata__" || info.at("shape").size() != 5 ? 1 : info.at("shape")[2].get<size_t>();
+    for (const auto & [name, info] : vae.tensors.items()) {
+        n_tensors += info.at("shape").size() != 5 ? 1 : info.at("shape")[2].get<size_t>();
     }
     res.meta.reset(ggml_init({ ggml_tensor_overhead() * n_tensors, nullptr, true }));
     auto add = [&](const std::string & name, ggml_type type, const std::vector<int64_t> & ne, size_t offset) {
@@ -622,11 +693,15 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     };
 
     for (size_t i = 0; i < nets.size(); i++) {
-        const std::string prefix = i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
-        for (const auto & [name, t] : nets[i].tensors) {
-            const size_t from = nets[i].offsets.at(name);
+        for (const auto & [key, t] : nets[i].tensors) {
+            if (is_ltx && ltx_sound(key)) {
+                continue;
+            }
+            const std::string name   = is_ltx ? ltx_name(key) : key;
+            const std::string prefix = name.rfind("connector.", 0) == 0 ? "v.gen.text." : i == 0 ? "v.gen.dit." : "v.gen.dit_high.";
+            const size_t from = nets[i].offsets.at(key);
             const std::vector<int64_t> ne(t->ne, t->ne + ggml_n_dims(t));
-            auto ends = [&, &name = name](const std::string & end) { return name.size() >= end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0; };
+            auto ends = [&](const std::string & end) { return name.size() >= end.size() && name.compare(name.size() - end.size(), end.size(), end) == 0; };
             mtmd_parts::made m;
             m.path  = nets[i].path;
             m.from  = from;
@@ -649,31 +724,30 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         }
     }
 
+    for (const std::string key : { LTX_TO_ROWS, "text_embedding_projection.video_aggregate_embed.bias" }) { // the first matrix that the states of the text model go through
+        if (is_ltx) {
+            mtmd_parts::made m = safetensors(to_rows[0]).at(key);
+            m.to = m.shape.size() > 1 ? GGML_TYPE_F16 : GGML_TYPE_F32;
+            const std::vector<int64_t> ne(m.shape.rbegin(), m.shape.rend());
+            convert("v.gen.text." + ltx_name(key), ne, std::move(m));
+        }
+    }
+
     // the VAE as 2D convolutions: one over time is split into a kernel for each frame that it reads
     int64_t n_channels = 0;
     std::vector<float> std_flux;
-    for (const auto & [key, info] : vae.items()) {
+    for (const auto & [key, info] : vae.tensors.items()) {
         if (is_flux && key == "bn.num_batches_tracked") {
             continue;
         }
-        if (key == "__metadata__" || (!is_wan_vae && key.find(".time_conv.") != std::string::npos)) {
+        if (!is_wan_vae && key.find(".time_conv.") != std::string::npos) {
             continue; // time_conv joins the frames of a video, a single picture never runs it
         }
-        const std::string name = is_wan_vae ? wan_vae_name(key) : key, dtype = info.at("dtype");
-        mtmd_parts::made m;
-        m.path  = vaes[0];
-        m.from  = 8 + n_header + info.at("data_offsets")[0].get<size_t>();
-        m.shape = info.at("shape").get<std::vector<int64_t>>();
-        if (dtype != "BF16" && dtype != "F16" && dtype != "F32") {
-            throw std::runtime_error(vaes[0] + ": " + key + " has the unexpected type " + dtype);
-        }
-        m.type  = dtype == "BF16" ? GGML_TYPE_BF16 : dtype == "F16" ? GGML_TYPE_F16 : GGML_TYPE_F32;
+        const std::string name = is_wan_vae ? wan_vae_name(key) : is_ltx ? ltx_name(key) : key;
+        mtmd_parts::made m = vae.at(key);
         int64_t n = 1;
         for (int64_t d : m.shape) {
             n *= d;
-        }
-        if (m.from + n * ggml_type_size(m.type) > n_vae) {
-            throw std::runtime_error(vaes[0] + " ends before " + key);
         }
         const std::vector<int64_t> s = m.shape;
         if (is_flux && name == "bn.running_mean") { // its file holds the statistics of the latent
@@ -721,6 +795,9 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
             throw std::runtime_error(vaes[0] + " is not the VAE of FLUX.2: it has no statistics of the latent");
         }
         known("latent_std", std_flux);
+        return res;
+    }
+    if (is_ltx) { // its file has them too
         return res;
     }
     known("latent_mean", !is_wan_vae ? QWEN_IMAGE_MEAN : n_channels == 16 ? WAN_21_MEAN : WAN_MEAN);

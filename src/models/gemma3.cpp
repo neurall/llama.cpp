@@ -103,8 +103,11 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
     }
 
     ggml_tensor * inp_out_ids = build_inp_out_ids();
+    const bool all_rows = cparams.embeddings_layer_inp[n_layer]; // what comes out behind the last norm, of every token (LTX reads it)
 
     for (int il = 0; il < n_layer; ++il) {
+        res->t_layer_inp[il] = inpL;
+
         // norm
         cur = build_norm(inpL, model.layers[il].attn_norm, NULL, LLM_NORM_RMS, il);
         cb(cur, "attn_norm", il);
@@ -136,7 +139,7 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
                     model.layers[il].wo, NULL,
                     Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f, il);
         }
-        if (il == n_layer - 1 && inp_out_ids) {
+        if (il == n_layer - 1 && inp_out_ids && !all_rows) {
             cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
         }
@@ -181,6 +184,13 @@ llama_model_gemma3::graph<iswa>::graph(const llm_graph_params & params) : llm_gr
     cur = build_norm(cur,
             model.output_norm, NULL,
             LLM_NORM_RMS, -1);
+
+    if (all_rows) {
+        res->t_layer_inp[n_layer] = cur;
+        if (inp_out_ids) {
+            cur = ggml_get_rows(ctx0, cur, inp_out_ids);
+        }
+    }
 
     cb(cur, "result_norm", -1);
     res->t_embd = cur;
