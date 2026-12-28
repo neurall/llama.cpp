@@ -1363,9 +1363,6 @@ gpu_job mtmd_gen_image_runner::cells_job(const std::vector<gpu_now> & now) {
     job.share  = true;
     auto beyond = std::make_shared<double>(-1.0);
     for (bool one : { true, false }) {
-        if (!one && !vae_by_cells) {
-            continue;
-        }
         job_way w;
         w.name   = one ? "one GPU" : "a part of every frame on each GPU";
         w.costs  = [this, now, one, beyond](std::vector<double> seconds) {
@@ -1426,7 +1423,7 @@ bool mtmd_gen_image_runner::enter_plan(int n_before) {
     const bool   cells   = by_cells();
     const char * o       = llama_moe_get_opt(cells ? "media-frames" : "media-split");
     const int    hand    = o ? atoi(o) : -1;
-    if (one_wins || stage.one_card || hand == 0 || !card.layered() || (cells && stage.choices[0].cpu) || bytes_in_ram(stage.part) == 0.0) {
+    if (one_wins || stage.one_card || hand == 0 || !card.layered() || (cells && (stage.choices[0].cpu || !vae_by_cells)) || bytes_in_ram(stage.part) == 0.0) {
         return false;
     }
     if (!home && (settled || (stays && cells))) {
