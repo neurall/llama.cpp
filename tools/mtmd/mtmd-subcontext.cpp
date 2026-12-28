@@ -275,6 +275,11 @@ ggml_cgraph * mtmd_pool_alloc(ggml_backend_sched_t sched, const std::function<gg
         ggml_cgraph * gf = mtmd_mark_output(build());
         for (int i = 0; !lent && i < ggml_graph_n_nodes(gf); i++) {
             ggml_backend_sched_set_tensor_backend(sched, ggml_graph_node(gf, i), ggml_backend_sched_get_backend(sched, n_backends - 1));
+            for (ggml_tensor * t : ggml_graph_node(gf, i)->src) {
+                if (t && (t->flags & GGML_TENSOR_FLAG_INPUT)) { // the builder may have put it on the card
+                    ggml_backend_sched_set_tensor_backend(sched, t, ggml_backend_sched_get_backend(sched, n_backends - 1));
+                }
+            }
         }
         return gf;
     };

@@ -508,7 +508,9 @@ private:
     std::unique_ptr<mtmd_pool_lease> placed;
     std::string   placed_as;
     ggml_cgraph * placed_gf = nullptr;
-    void unplace() { placed.reset(); placed_as.clear(); }
+    bool          text_lies = false; // in placed_gf, of the request that runs
+    void unplace() { placed.reset(); placed_as.clear(); text_lies = false; }
+    ggml_cgraph * inputs_on_card(ggml_cgraph * gf);
 
     // brings the stage to the card with the first choice that has room; false: none has
     bool enter(running next);

@@ -14,6 +14,7 @@ LLAMA_API size_t llama_layer_pool_front_fork(ggml_backend_dev_t dev);
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <future>
 #include <limits>
 #include <map>
@@ -420,6 +421,9 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     for (const auto & [name, data] : inp) {
         ggml_tensor * t = ggml_graph_get_tensor(gf, name.c_str());
         GGML_ASSERT(t != nullptr && ggml_nbytes(t) == data.second);
+        if (name == "inp_text" && text_lies && as == placed_as) {
+            continue; // of an earlier step
+        }
         ggml_backend_tensor_set(t, data.first, 0, data.second);
     }
     mtmd_backend_cpu_set_n_threads(backends.backend_cpu, n_threads);
@@ -440,6 +444,7 @@ bool mtmd_gen_image_runner::compute(const std::function<ggml_cgraph * ()> & buil
     if (keep) {
         placed_as = as;
         placed_gf = gf;
+        text_lies = true;
         end.r     = nullptr;
     }
     return true;
@@ -1672,6 +1677,25 @@ ggml_cgraph * mtmd_gen_image_runner::build_vae(bool encode, int width, int heigh
     return gf;
 }
 
+// The inputs of a graph on one card lie there, not in RAM from where every step read all of them again. The text is the same in all steps and keeps its place
+ggml_cgraph * mtmd_gen_image_runner::inputs_on_card(ggml_cgraph * gf) {
+    if (lanes || split || card.on_cpu) {
+        return gf;
+    }
+    for (int i = 0; i < ggml_graph_n_nodes(gf); i++) {
+        for (ggml_tensor * t : ggml_graph_node(gf, i)->src) {
+            t = t && t->view_src ? t->view_src : t;
+            if (t && (t->flags & GGML_TENSOR_FLAG_INPUT)) {
+                ggml_backend_sched_set_tensor_backend(backends.sched.get(), t, backends.backend);
+                if (std::strcmp(t->name, "inp_text") == 0) {
+                    ggml_set_output(t);
+                }
+            }
+        }
+    }
+    return gf;
+}
+
 ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & which) {
     if (is_flux()) {
         const auto & layout = *layouts[which[0]];
@@ -1680,7 +1704,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
         g->n_layers = n_layers;
         g->mid = mid;
         set_lanes(*g);
-        ggml_cgraph * gf = g->build_velocity(layout.n_prefix, layout.n_tokens() - layout.n_prefix, (int) which.size());
+        ggml_cgraph * gf = inputs_on_card(g->build_velocity(layout.n_prefix, layout.n_tokens() - layout.n_prefix, (int) which.size()));
         count_ops(gf);
         graph = std::move(g);
         return gf;
@@ -1694,7 +1718,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network(const std::vector<size_t> & w
     for (size_t i : which) {
         passes.push_back({ layouts[i], n_text[i], prefixes.empty() ? nullptr : &prefixes[i] });
     }
-    ggml_cgraph * gf = g->build_velocity(passes);
+    ggml_cgraph * gf = inputs_on_card(g->build_velocity(passes));
     count_ops(gf);
     graph = std::move(g);
     return gf;
@@ -1708,7 +1732,7 @@ ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_giv
     g->net      = stage.part == NETWORK_HIGH ? "dit_high" : "dit";
     g->mid = mid;
     set_lanes(*g);
-    ggml_cgraph * gf = g->build_velocity(n_tokens, n_given, n_passes);
+    ggml_cgraph * gf = inputs_on_card(g->build_velocity(n_tokens, n_given, n_passes));
     count_ops(gf);
     graph = std::move(g);
     return gf;
@@ -1745,8 +1769,8 @@ mtmd_gen_image_runner::running mtmd_gen_image_runner::steps_of(const std::vector
     return next;
 }
 
-void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { enter(steps_of(layouts, n_text)); }
-void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given, bool high, int n_passes) { enter(steps_of_video(n_tokens, n_given, high, n_passes)); }
+void mtmd_gen_image_runner::begin_steps(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { text_lies = false; enter(steps_of(layouts, n_text)); }
+void mtmd_gen_image_runner::begin_steps_video(int n_tokens, int n_given, bool high, int n_passes) { text_lies = false; enter(steps_of_video(n_tokens, n_given, high, n_passes)); }
 void mtmd_gen_image_runner::time_cards(const std::vector<const mtmd_gen_image_layout *> & layouts, const std::vector<int> & n_text) { time_cards(steps_of(layouts, n_text)); }
 void mtmd_gen_image_runner::time_cards_video(int n_tokens, int n_given, int n_passes) { time_cards(steps_of_video(n_tokens, n_given, false, n_passes)); } // both networks have the same size
 
@@ -1918,7 +1942,9 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
             masks.emplace_back("inp_mask_" + std::to_string(base + s.start), std::move(mask));
         }
         if (!reuse) {
-            rows.insert(rows.end(), texts[p], texts[p] + (size_t) n_text[p] * model.hparams.projection_dim);
+            if (to - from > 1) {
+                rows.insert(rows.end(), texts[p], texts[p] + (size_t) n_text[p] * model.hparams.projection_dim);
+            }
         }
         base += layout.n_tokens() - first;
     }
@@ -1927,7 +1953,7 @@ bool mtmd_gen_image_runner::run_passes(size_t from, size_t to, const std::vector
         inp.push_back({ "inp_pos_" + std::to_string(i), bytes_of(pos[i]) });
     }
     if (!reuse) {
-        inp.push_back({ "inp_text", bytes_of(rows) });
+        inp.push_back({ "inp_text", to - from > 1 ? bytes_of(rows) : std::pair<const void *, size_t>(texts[from], (size_t) n_text[from] * model.hparams.projection_dim * sizeof(float)) });
     }
     for (const auto & [name, mask] : masks) {
         inp.push_back({ name, bytes_of(mask) });
