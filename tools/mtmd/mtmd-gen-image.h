@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mtmd-step-reuse.h"
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "mtmd-model.h"
@@ -145,6 +146,10 @@ struct mtmd_gen_image_graph {
     // > 0: the network has only so many of its layers, to time them
     int n_layers = 0;
     int layers_of(int all) const { return n_layers > 0 ? std::min(n_layers, all) : all; }
+
+    // a part of the network: the layers from `first` up to `last`, 0: to the end. The first part reads "inp_latent" (and the text of a picture model), the others
+    // "inp_rows" [n_embd, tokens]; the last one gives the velocity, the others the rows of the tokens behind their layers
+    struct part { int first = 0, last = 0; } layers;
 
     // the rows of tokens that a card computes: from the one before up to `to`, with its own tensors of the weights. Empty: one card computes all
     struct lane { const mtmd_gen_image_weights * weights; int to; };
@@ -366,9 +371,9 @@ private:
     void read_to_ram(const std::string & prefix);
 
     // the passes [from, to) in one graph
-    ggml_cgraph * build_network(size_t from, size_t to);
+    ggml_cgraph * build_network(size_t from, size_t to, mtmd_gen_image_graph::part layers = {});
     bool run_passes(size_t from, size_t to, const std::vector<float> & latent, const std::vector<const float *> & texts, float time, std::vector<std::vector<float>> & out, bool & no_room);
-    ggml_cgraph * build_network_video(int n_tokens, int n_given);
+    ggml_cgraph * build_network_video(int n_tokens, int n_given, mtmd_gen_image_graph::part layers = {});
     ggml_cgraph * build_vae(bool encode, int width, int height, int n_frames, bool first);
 
     // runs a clip through the VAE: in one piece, else in the tiles with the least work that have room, else on the CPU
@@ -380,4 +385,10 @@ private:
     using inputs = std::vector<std::pair<std::string, std::pair<const void *, size_t>>>;
     // no_room: set when the pool holds something for the stage but has no room for the graph, which did not run then
     bool compute(const std::function<ggml_cgraph * ()> & build, const inputs & inp, std::vector<float> & out, bool & no_room, const std::string & as = "");
+
+    // a pass of the network; with --moe stepreuse in three parts, the middle one is left out when it would hardly add anything else than before
+    // first: inputs that only the first layer reads; key: of the pass in each step; filled: false when the pass also writes what later steps read
+    bool compute_network(const std::function<ggml_cgraph * (mtmd_gen_image_graph::part)> & build, const inputs & first, const inputs & all, const void * key, bool filled,
+                         std::vector<float> & out, bool & no_room, const std::string & as);
+    std::map<const void *, mtmd_step_reuse> reuse;
 };

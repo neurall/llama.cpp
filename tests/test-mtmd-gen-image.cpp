@@ -585,6 +585,23 @@ static void test_read_from_drive(testing & t) {
     t.assert_true("a missing file is an error", thrown);
 }
 
+// what the middle of the network added is taken again only while its estimated change is small
+static void test_step_reuse(testing & t) {
+    mtmd_step_reuse r;
+    const std::vector<float> a = { 1.0f, 1.0f }, b = { 1.1f, 1.1f }, near = { 1.11f, 1.11f }, far = { 1.5f, 1.5f };
+    t.assert_true("nothing is known before the first step", std::isinf(r.error(a)));
+    r.computed(a, { 10.0f, 10.0f });
+    t.assert_true("one step does not show how the middle follows", std::isinf(r.error(a)));
+    r.computed(b, { 12.0f, 12.0f }); // its input moved by 1/11, what it added by 1/6
+    t.assert_true("the same input", r.error(b) == 0.0);
+    t.assert_true("an error in proportion", std::fabs(r.error(near) - (0.01 / 1.11) * (1.0 / 6.0) / (1.0 / 11.0)) < 1e-5);
+    t.assert_true("grows with the distance from the last computed step", r.error(far) > r.error(near));
+    t.assert_true("another number of tokens", std::isinf(r.error({ 1.0f })));
+    r.computed({ 1.0f }, { 1.0f });
+    t.assert_true("starts again behind it", std::isinf(r.error({ 1.0f })));
+    t.assert_true("off without the switch", mtmd_step_reuse_allowed() == 0.0);
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -602,6 +619,7 @@ int main(int argc, char ** argv) {
     t.test("pixels to bytes", test_to_rgba);
     t.test("schedules", test_schedule);
     t.test("samplers", test_sampler);
+    t.test("parts of a step used again", test_step_reuse);
     t.test("VAE in groups of frames", test_vae_groups);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();

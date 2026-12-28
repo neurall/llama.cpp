@@ -4460,7 +4460,16 @@ static int32_t mtmd_gen_flow_yue2(mtmd_context * ctx, mtmd_gen_state * state, co
     llama_batch_ext_ptr batch(llama_batch_ext_init(lctx.get()));
     std::vector<float> x_rows((size_t) (n_rows * g::n_latent), 0.0f);
     std::vector<float> embd, hidden, vel;
+    // the layers run in a context of their own, so a step is reused whole here
+    mtmd_step_reuse reuse;
+    const double reuse_allowed = mtmd_step_reuse_allowed();
     auto velocity = [&](const std::vector<float> & x, double t, std::vector<float> & v) -> bool {
+        reuse.n_steps++;
+        if (reuse.error(x) < reuse_allowed) {
+            reuse.n_reused++;
+            v = reuse.added;
+            return true;
+        }
         std::copy(x.begin(), x.end(), x_rows.begin() + g::n_latent); // the start and end rows stay 0
         if (!encode_rows(MTMD_SUBCTX_GEN_PROCESS_LATENT_IN, x_rows, embd)) {
             return false;
@@ -4492,6 +4501,9 @@ static int32_t mtmd_gen_flow_yue2(mtmd_context * ctx, mtmd_gen_state * state, co
             return false;
         }
         v.assign(vel.begin() + g::n_latent, vel.end() - g::n_latent);
+        if (reuse_allowed > 0.0) {
+            reuse.computed(x, v);
+        }
         return true;
     };
 
@@ -4519,6 +4531,9 @@ static int32_t mtmd_gen_flow_yue2(mtmd_context * ctx, mtmd_gen_state * state, co
     }
     if (!ok) {
         return 1;
+    }
+    if (reuse_allowed > 0.0) {
+        LOG_INF("%s: DECISION stepreuse: %d of %d passes took the result of an earlier one\n", __func__, reuse.n_reused, reuse.n_steps);
     }
 
     state->out_feats = std::move(x);
@@ -5064,6 +5079,8 @@ static int32_t mtmd_gen_wav_music3(mtmd_context * ctx, mtmd_gen_state * state, c
     }
 
     std::vector<float> vel;
+    mtmd_step_reuse reuse; // of a whole step
+    const double reuse_allowed = mtmd_step_reuse_allowed();
     for (int i = 0; i < n_steps; i++) {
         const float t = ts[i];
         for (size_t j = 0; j < n_ov * n_lc; j++) {
@@ -5079,14 +5096,26 @@ static int32_t mtmd_gen_wav_music3(mtmd_context * ctx, mtmd_gen_state * state, c
         params.flow_t      = t;
         params.cfg_scale   = g::dit_cfg;
         params.out_feats   = &vel;
-        if (!music3_encode(ctx, state, params, dit_in) || vel.size() != x.size()) {
-            LOG_ERR("%s: encode failed (flow step %d)\n", __func__, i);
-            return 1;
+        reuse.n_steps++;
+        if (reuse.error(x) < reuse_allowed) {
+            reuse.n_reused++;
+            vel = reuse.added;
+        } else {
+            if (!music3_encode(ctx, state, params, dit_in) || vel.size() != x.size()) {
+                LOG_ERR("%s: encode failed (flow step %d)\n", __func__, i);
+                return 1;
+            }
+            if (reuse_allowed > 0.0) {
+                reuse.computed(x, vel);
+            }
         }
         const float dt = ts[i + 1] - ts[i];
         for (size_t j = 0; j < x.size(); j++) {
             x[j] += dt * vel[j];
         }
+    }
+    if (reuse_allowed > 0.0) {
+        LOG_INF("%s: DECISION stepreuse: %d of %d steps took the result of an earlier one\n", __func__, reuse.n_reused, n_steps);
     }
     std::copy(prev_lat.begin(), prev_lat.begin() + n_ov * n_lc, x.begin());
 

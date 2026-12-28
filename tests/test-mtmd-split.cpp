@@ -373,6 +373,64 @@ int main(int argc, char ** argv) {
             return graphs[0]->build_velocity({ { &layout, n_text, nullptr } });
         });
     });
+    // the layers in parts, each with the rows of the one before (--moe stepreuse), alone and on several cards: the bits of the network in one piece
+    t.test("networks in parts", [&](testing & t) {
+        for (bool video : { true, false }) {
+            network n;
+            video ? make_wan(n) : make_qwen(n);
+            n.fill(cards[0]);
+            static constexpr int n_tokens = 384, n_text = 8;
+            const auto layout = mtmd_gen_image_layout_build(std::vector<int32_t>(n_text, 0), { { 16, 24 } });
+            const auto latent = mtmd_gen_image_philox(1, n_tokens * n_values), text = mtmd_gen_image_philox(2, n_text_embd * mtmd_graph_wan::n_text);
+            std::vector<int32_t> pos[3];
+            mtmd_gen_image_video_positions(2, 12, 16, pos);
+            const float times[2] = { 700.0f, 0.0f };
+            std::vector<ggml_fp16_t> mask(n_text * n_text, ggml_fp32_to_fp16(0.0f));
+            for (int q = 0; q < n_text; q++) {
+                std::fill(mask.begin() + q * n_text + q + 1, mask.begin() + (q + 1) * n_text, ggml_fp32_to_fp16(-INFINITY));
+            }
+            auto run = [&](mtmd_gen_image_graph::part layers, const std::vector<float> & rows, bool lanes) {
+                mtmd_graph_wan w(model, n.weights);
+                mtmd_graph_qwen_image q(model, n.weights);
+                mtmd_gen_image_graph & g = video ? (mtmd_gen_image_graph &) w : q;
+                g.layers = layers;
+                if (lanes) {
+                    g.lanes = { { &n.weights, 150 }, { &n.weights, video ? n_tokens : n_tokens + n_text } };
+                    g.place = [](size_t, ggml_tensor *) {};
+                }
+                ggml_cgraph * gf = video ? w.build_velocity(n_tokens, 0) : q.build_velocity({ { &layout, n_text, nullptr } });
+                ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(cards[0])));
+                GGML_ASSERT(ggml_gallocr_alloc_graph(alloc.get(), gf));
+                if (layers.first > 0) {
+                    set_input(gf, "inp_rows", rows.data(), rows.size() * sizeof(float));
+                } else {
+                    set_input(gf, "inp_latent", latent.data(), latent.size() * sizeof(float));
+                }
+                if (video || layers.first == 0) {
+                    set_input(gf, "inp_text", text.data(), n_text_embd * (video ? mtmd_graph_wan::n_text : n_text) * sizeof(float));
+                }
+                if (!video) {
+                    set_input(gf, "inp_mask_0", mask.data(), mask.size() * sizeof(ggml_fp16_t));
+                }
+                set_input(gf, "inp_time", times, (video ? 1 : 2) * sizeof(float));
+                for (int i = 0; i < 3; i++) {
+                    const auto & p = video ? pos[i] : layout.pos[i];
+                    set_input(gf, "inp_pos_" + std::to_string(i), p.data(), p.size() * sizeof(int32_t));
+                }
+                GGML_ASSERT(ggml_backend_graph_compute(cards[0], gf) == GGML_STATUS_SUCCESS);
+                const ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+                std::vector<float> res(ggml_nelements(out));
+                ggml_backend_tensor_get(out, res.data(), 0, ggml_nbytes(out));
+                return res;
+            };
+            for (bool lanes : { false, true }) {
+                const std::string what = std::string(video ? "video" : "picture") + (lanes ? ", rows of two cards" : "");
+                const auto whole = run({}, {}, lanes), rows = run({ 0, 1 }, {}, lanes);
+                t.assert_true(what + ": all rows between the parts", rows.size() == (size_t) n_embd * (video ? n_tokens : n_tokens + n_text));
+                t.assert_true(what + ": the same bits", run({ 1, 0 }, rows, lanes) == whole);
+            }
+        }
+    });
     // the passes of a step in one graph: what each gives alone, first with its text, then from the kept keys and values
     t.test("picture network, two passes in one graph", [&](testing & t) {
         network n;

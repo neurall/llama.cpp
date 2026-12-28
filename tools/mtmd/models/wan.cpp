@@ -26,7 +26,8 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
 
     // the first row belongs to the clip, the second to a given first frame
     const int n_times = n_given > 0 ? 2 : 1;
-    ggml_tensor * inp_latent = input(GGML_TYPE_F32, "inp_latent", weight("dit.patch_embedding.weight")->ne[0], n_tokens);
+    // the first part of the network embeds the latent, the others go on with the rows of the one before
+    ggml_tensor * inp_x      = layers.first > 0 ? input(GGML_TYPE_F32, "inp_rows", n_embd, n_tokens) : input(GGML_TYPE_F32, "inp_latent", weight("dit.patch_embedding.weight")->ne[0], n_tokens);
     ggml_tensor * inp_text   = input(GGML_TYPE_F32, "inp_text", model.hparams.projection_dim, n_text);
     ggml_tensor * inp_time   = input(GGML_TYPE_F32, "inp_time", n_times);
     ggml_tensor * inp_pos[3];
@@ -39,7 +40,8 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
             const bool all = from == 0 && to == n_tokens;
             l.from = from;
             l.to   = to;
-            l.x    = linear("patch_embedding", all ? inp_latent : ggml_view_2d(ctx0, inp_latent, inp_latent->ne[0], to - from, inp_latent->nb[1], from * inp_latent->nb[1]));
+            l.x    = all ? inp_x : ggml_view_2d(ctx0, inp_x, inp_x->ne[0], to - from, inp_x->nb[1], from * inp_x->nb[1]);
+            l.x    = layers.first > 0 ? l.x : linear("patch_embedding", l.x);
             l.text = linear("text_embedding.0", inp_text);
             l.text = linear("text_embedding.2", ggml_gelu(ctx0, l.text));
             l.time = ggml_timestep_embedding(ctx0, inp_time, (int) weight("dit.time_embedding.0.weight")->ne[0], 10000);
@@ -109,7 +111,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         });
     };
 
-    for (int il = 0; il < layers_of(model.hparams.n_layer); il++) {
+    for (int il = layers.first; il < (layers.last > 0 ? layers.last : layers_of(model.hparams.n_layer)); il++) {
         const std::string name = "blocks." + std::to_string(il);
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int, int) {
@@ -159,7 +161,7 @@ ggml_cgraph * mtmd_graph_wan::build_velocity(int n_tokens, int n_given) {
         }
     }
 
-    for (size_t j = 0; j < ls.size(); j++) {
+    for (size_t j = 0; layers.last == 0 && j < ls.size(); j++) {
         on_lane(j, [&](int, int) {
             lane_t & l = ls[j];
             // both rows of the head take the same time row
