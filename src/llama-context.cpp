@@ -5215,6 +5215,13 @@ bool llama_embeddings_nextn_fork(const llama_context * ctx) {
     return ctx->get_cparams().embeddings_nextn;
 }
 
+// fork: the same question for the input of a layer
+LLAMA_API bool llama_embeddings_layer_inp_fork(const llama_context * ctx, uint32_t lid);
+bool llama_embeddings_layer_inp_fork(const llama_context * ctx, uint32_t lid) {
+    const auto & on = ctx->get_cparams().embeddings_layer_inp;
+    return lid < on.size() && on[lid];
+}
+
 void llama_context::set_embeddings_nextn(bool value, bool masked) {
     LLAMA_LOG_DEBUG("%s: value = %d, masked = %d\n", __func__, value, masked);
 
