@@ -3011,37 +3011,46 @@ static bool ggml_backend_buft_is_cuda_host(ggml_backend_buffer_type_t buft) {
     return buft->iface.get_name == ggml_backend_cuda_host_buffer_type_name;
 }
 
-// fork: pinned host buffers come from the process's heap (the pool heap, ggml-malloc-track-fork.cpp; user 2026-12-05: every allocation in the pool) and are
-// registered in place; inside the RAM pool's chunks they are pinned already. ptr -> registered by us (false: the pool's registration covers it)
-static std::mutex g_cuda_heap_pin_mu;
-static std::unordered_map<void *, size_t> g_cuda_heap_pins;   // bytes we registered (in 64 MiB pieces), 0: covered by the pool
-static void * ggml_cuda_heap_pinned(size_t size) {
+// fork: pinned host memory lies in the RAM pool's range (ggml-malloc-track-fork.cpp; user 2026-12-28: nothing outside the pools), an area a buffer, registered with
+// the driver as one piece: a copy across two registrations fails with "invalid argument"
+extern "C" void * ggml_pheap_area_map_fork(size_t bytes, size_t align, size_t used);
+extern "C" bool   ggml_pheap_area_unmap_fork(void * p);
+extern "C" void   ggml_pheap_areas_fork(size_t * now, size_t * most);
+extern "C" void   ggml_pheap_stats_fork(size_t * heap, size_t * used, size_t * fallback_n, size_t * fallback_b);
+#ifdef __linux__
+static void ggml_cuda_area_say(void) {   // the harness compares it with what the process holds (fork/poolcheck.py)
+    size_t now, most, heap, used, fn, fb;
+    ggml_pheap_areas_fork(&now, &most);
+    ggml_pheap_stats_fork(&heap, &used, &fn, &fb);
+    fprintf(stderr, "ram pool: %.1f MiB of pinned buffers, %.1f MiB of heap\n", now / 1048576.0, heap / 1048576.0);
+}
+static void * ggml_cuda_area_map(size_t bytes, size_t align, size_t used) {
+    void * p = ggml_pheap_area_map_fork(bytes, align, used);
+    if (p && used >= (size_t) 16 << 20) { ggml_cuda_area_say(); }
+    return p;
+}
+static void ggml_cuda_area_unmap(void * p) {
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true)) { ggml_cuda_area_say(); }   // the first buffer to go: the most the pool held before it
+    GGML_ASSERT(ggml_pheap_area_unmap_fork(p));
+}
+#endif
+static std::mutex g_cuda_pin_area_mu;
+static std::unordered_set<void *> g_cuda_pin_areas;   // of ggml_cuda_pin_area
+static void * ggml_cuda_pin_area(size_t size) {
 #if defined(__linux__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
-    const size_t n = (size + 4095) & ~(size_t) 4095;
-    void * ptr = aligned_alloc(4096, n);
-    if (!ptr) { return nullptr; }
-    // in 64 MiB pieces: from a 2 MiB page array on (~56 B a 4 KiB page, nv_register_user_pages) the kernel compacts and reclaims for huge pages
-    constexpr size_t PIECE = (size_t) 64 << 20;
-    cudaError_t err = cudaSuccess;
-    size_t done = 0;
-    for (; done < n && err == cudaSuccess; done += PIECE) { err = cudaHostRegister((char *) ptr + done, std::min(PIECE, n - done), cudaHostRegisterDefault); }
-    if (err != cudaSuccess && err != cudaErrorHostMemoryAlreadyRegistered) {
-        for (size_t o = 0; o + PIECE < done; o += PIECE) { (void) cudaHostUnregister((char *) ptr + o); }
-    }
-    bool ours = err == cudaSuccess;
-    if (err == cudaErrorHostMemoryAlreadyRegistered) {   // inside the pool's pinned chunks: both ends must be pinned host memory
+    void * p = ggml_cuda_area_map(size, size >= (size_t) 2 << 20 ? (size_t) 2 << 20 : 4096, size);
+    if (!p) { return nullptr; }
+    const size_t n = GGML_PAD(size, (size_t) 4096);
+    // not filled first: the register faults the pages in and pins them in one step, outside the kernel's movable blocks
+    if (cudaHostRegister(p, n, cudaHostRegisterPortable | cudaHostRegisterMapped) != cudaSuccess) {
         (void) cudaGetLastError();
-        cudaPointerAttributes a0 = {}, a1 = {};
-        // shortcut: a buffer across two of the pool's chunks has two registrations; seen as pinned, the copies are assumed to take it
-        if (cudaPointerGetAttributes(&a0, ptr) == cudaSuccess && cudaPointerGetAttributes(&a1, (char *) ptr + n - 1) == cudaSuccess &&
-            a0.type == cudaMemoryTypeHost && a1.type == cudaMemoryTypeHost) {
-            err = cudaSuccess;
-        }
+        ggml_cuda_area_unmap(p);
+        return nullptr;
     }
-    if (err != cudaSuccess) { (void) cudaGetLastError(); free(ptr); return nullptr; }
-    std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
-    g_cuda_heap_pins[ptr] = ours ? n : 0;
-    return ptr;
+    std::lock_guard<std::mutex> lk(g_cuda_pin_area_mu);
+    g_cuda_pin_areas.insert(p);
+    return p;
 #else
     GGML_UNUSED(size);
     return nullptr;
@@ -3064,16 +3073,16 @@ cudaError_t ggml_cuda_host_alloc_mapped_fork(void ** p, size_t bytes, size_t * p
     return err;
 }
 static void ggml_backend_cuda_host_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+#ifdef __linux__
     {
-        std::lock_guard<std::mutex> lk(g_cuda_heap_pin_mu);
-        auto it = g_cuda_heap_pins.find(buffer->context);
-        if (it != g_cuda_heap_pins.end()) {
-            for (size_t o = 0; o < it->second; o += (size_t) 64 << 20) { (void) cudaHostUnregister((char *) buffer->context + o); }
-            g_cuda_heap_pins.erase(it);
-            free(buffer->context);
+        std::lock_guard<std::mutex> lk(g_cuda_pin_area_mu);
+        if (g_cuda_pin_areas.erase(buffer->context)) {
+            CUDA_CHECK(cudaHostUnregister(buffer->context));
+            ggml_cuda_area_unmap(buffer->context);
             return;
         }
     }
+#endif
     ggml_pheap_outside_note_fork(buffer->context, 0);
     CUDA_CHECK(cudaFreeHost(buffer->context));
 }
@@ -3087,9 +3096,7 @@ static void * ggml_cuda_host_malloc(size_t size) {
         return nullptr;
     }
 
-    // shortcut: pinned host buffers stay outside the pool heap: inside it the pool's chunks are registered in 64 MiB pieces and a copy across two of them fails
-    // ("invalid argument", Ergo rel_q4zc load 2026-12-05); a heap buffer needs its copies split at registration edges first. ggml_cuda_heap_pinned kept for that.
-    if (getenv("GGML_CUDA_HEAP_PINNED")) { if (void * hp = ggml_cuda_heap_pinned(size)) { return hp; } }
+    if (void * area = ggml_cuda_pin_area(size)) { return area; }
     void * ptr = nullptr;
     cudaError_t err = cudaMallocHost((void **) &ptr, size);
     if (err != cudaSuccess) {
@@ -3264,9 +3271,8 @@ static void ggml_backend_cuda_host_buffer_free_registered(ggml_backend_buffer_t 
             if (!st->warm && !st->committed) { unlink(st->part.c_str()); } // a fill that never finished leaves nothing behind
             return;
         }
-        if (st->map_len > 0) { munmap(buffer->context, st->map_len); return; }   // the anonymous range, rounded up to whole 1 GiB pages
     }
-    munmap(buffer->context, buffer->size);
+    ggml_cuda_area_unmap(buffer->context);
 }
 
 // Memory numbers logged with every big pin (no root needed): free, available, free pages inside CMA page blocks, free 2 MiB blocks. A long-term pin
@@ -3498,9 +3504,7 @@ static char * ggml_cuda_hugefs_map(size_t size, const std::string & key, std::un
     return (char *) p;
 }
 
-extern "C" bool ggml_pheap_on_fork(void);   // ggml-malloc-track-fork.cpp
 static void * ggml_cuda_host_malloc_registered(size_t size) {
-    if (getenv("GGML_CUDA_HEAP_PINNED") && ggml_pheap_on_fork()) { return nullptr; }   // the pool heap serves it (ggml_cuda_host_malloc: heap + register in place)
     if (size < (1ull << 30) || getenv("GGML_CUDA_NO_PINNED") != nullptr || getenv("GGML_CUDA_NO_REGISTERED") != nullptr || g_cuda_pin_gave_up) {   // NO_REGISTERED: plain cudaMallocHost (experiment)
         return nullptr;
     }
@@ -3518,19 +3522,16 @@ static void * ggml_cuda_host_malloc_registered(size_t size) {
         }
     }
     if (g_cuda_pin_gave_up) { return nullptr; }   // a pin was refused: pageable memory (see ggml_cuda_register_chunked)
-    // the base is 1 GiB aligned so the whole buffer can sit on 1 GiB pages: map 1 GiB more, give back the slack on both sides (unused address space)
+    // the base is 1 GiB aligned so the whole buffer can sit on 1 GiB pages
     // The address range is rounded up to whole 1 GiB pages, so the pool can cover the tail of the buffer too (below). Before 2026-10-17 the pool part was
     // rounded DOWN: a 2.5 GiB attention-mask buffer got 2 pool pages and 0.5 GiB of transparent huge pages, and pinning that half GiB stalled for 180 s
     // (PIN_STALL) with 5 pool pages free. The free path unmaps the whole range (st->map_len).
     const size_t gib = (size_t) 1 << 30;
     const size_t size_r = (size + gib - 1) & ~(gib - 1);
-    char * raw = (char *) mmap(nullptr, size_r + gib, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (raw == MAP_FAILED) {
+    char * ptr = (char *) ggml_cuda_area_map(size_r, gib, size);
+    if (!ptr) {
         return nullptr;
     }
-    char * ptr = (char *) (((uintptr_t) raw + gib - 1) & ~(uintptr_t) (gib - 1));
-    if (ptr > raw) { munmap(raw, (size_t) (ptr - raw)); }
-    if (raw + size_r + gib > ptr + size_r) { munmap(ptr + size_r, (size_t) (raw + size_r + gib - (ptr + size_r))); }
     const size_t two_mb = 2u << 20;
     // the loader's weights (ggml_backend_cuda_pin_defer): handed out unpopulated and unpinned, pinned in place after the reads. Reserved huge pages populate
     // without faults (15 GiB/s), so a buffer they can cover keeps the path below.
@@ -3602,7 +3603,7 @@ static void * ggml_cuda_host_malloc_registered(size_t size) {
         fprintf(stderr, "%s: %.1f GiB: %.2f GiB of it landed in CMA page blocks (more than 1/8), pages given back, the register faults them in outside CMA\n",
                 __func__, size / 1073741824.0, cma_landed / 1073741824.0);
     }
-    if (!ggml_cuda_register_chunked(ptr, size, st, t_pop, [ptr, size_r] { munmap(ptr, size_r); }, cma_landed, !fault_in_register)) {
+    if (!ggml_cuda_register_chunked(ptr, size, st, t_pop, [ptr] { ggml_cuda_area_unmap(ptr); }, cma_landed, !fault_in_register)) {
         return nullptr;
     }
     return ptr;
@@ -4876,8 +4877,8 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
         // pin several times faster (see ggml_cuda_host_malloc_registered). cudaHostAlloc stays the fallback and the path for small blocks.
         if (!small) {
             const int64_t t0 = ggml_time_us();
-            void * p = mmap(nullptr, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (p != MAP_FAILED) {
+            void * p = ggml_cuda_area_map(cap, (size_t) 2 << 20, cap);
+            if (p) {
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
                 // huge pages only while free 2 MiB blocks cover the block: past them every huge page needs compaction, which stalls beside the pinned weights
                 (void) madvise(p, cap, ggml_cuda_free_huge_bytes() >= 2 * cap ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
@@ -4893,7 +4894,7 @@ static bool ggml_cuda_xstage_copy1(ggml_backend_cuda_context * ctx_src, ggml_bac
                     if (locked) { munlock(p, cap); }
                 } else {
                     (void) cudaGetLastError();
-                    munmap(p, cap);
+                    ggml_cuda_area_unmap(p);
                 }
             }
             // one line per new big block (a handful per process): a slow pin here is the mid-request stall above, visible in the server log
@@ -5237,7 +5238,7 @@ static void ggml_cuda_xstage_reap(int restore_device) {
                 }
                 if (!done) { ++i; continue; }
 #ifdef __linux__
-                if (e.mapped) { CUDA_CHECK(cudaHostUnregister(e.host)); munmap(e.host, e.cap); } else
+                if (e.mapped) { CUDA_CHECK(cudaHostUnregister(e.host)); ggml_cuda_area_unmap(e.host); } else
 #endif
                 { ggml_pheap_outside_note_fork(e.host, 0); CUDA_CHECK(cudaFreeHost(e.host)); }
                 ggml_cuda_set_device(s); CUDA_CHECK(cudaEventDestroy(e.d2h_done));

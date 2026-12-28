@@ -1,6 +1,8 @@
 // The hooks of ggml-malloc-track-fork.cpp feeding the ledger of memory outside the RAM pool (bug-log 30), in a real process: anonymous mappings and their
 // partial unmaps, a tmpfs (memfd) mapping, mremap, the GPU driver's pinned pages as ggml-cuda tells them, and the asked-first switch. The pure ledger has
 // its own test (test-outside-fork); this one checks that the interposed mmap / munmap / mremap of libggml-base really see the process's calls.
+#include "ggml.h"   // needs the library: its hooks are what is tested
+#include <cstdint>
 #include <cstdio>
 #include <cstddef>
 #include <cstring>
@@ -17,6 +19,9 @@ void ggml_pheap_outside_note_fork(void * p, size_t bytes);
 void ggml_pheap_outside_fork(size_t * live_b, size_t * live_n, size_t * req_peak_b, size_t * min_b);
 void ggml_pheap_outside_report_fork(void (*out)(const char * line), bool new_request);
 bool ggml_pheap_on_fork(void);
+void * ggml_pheap_area_map_fork(size_t bytes, size_t align, size_t used);
+bool ggml_pheap_area_unmap_fork(void * p);
+void ggml_pheap_areas_fork(size_t * now, size_t * most);
 }
 
 static int g_fail = 0;
@@ -30,6 +35,22 @@ int main() {
     const size_t MiB = (size_t) 1 << 20;
     ggml_pheap_outside_on_fork(MiB);   // as after a pool fill whose smallest block is 1 MiB
     const size_t base = live();
+    {   // areas of pinned buffers: aligned, apart, zeroed, inside the pool's account; a freed place is used again, and the heap still serves
+        const auto now = [] { size_t n, m; ggml_pheap_areas_fork(&n, &m); return n; };
+        const size_t gib = (size_t) 1 << 30;
+        char * x = (char *) ggml_pheap_area_map_fork(gib, gib, 3 * MiB), * y = (char *) ggml_pheap_area_map_fork(5000, 4096, 5000), * z = (char *) ggml_pheap_area_map_fork(4 * MiB, 2 * MiB, 4 * MiB);
+        CHECK(x && y && z && (uintptr_t) x % gib == 0 && (uintptr_t) z % (2 * MiB) == 0);
+        CHECK((y + 8192 <= x || y >= x + gib) && (z + 4 * MiB <= x || z >= x + gib) && (y + 8192 <= z || y >= z + 4 * MiB));
+        CHECK(now() == 7 * MiB + 5000 && live() == base);
+        memset(x, 1, 3 * MiB); memset(y, 2, 5000); memset(z, 3, 4 * MiB);
+        CHECK(ggml_pheap_area_unmap_fork(x) && !ggml_pheap_area_unmap_fork(x) && !ggml_pheap_area_unmap_fork(y + 4096));
+        char * w = (char *) ggml_pheap_area_map_fork(gib, gib, gib);
+        CHECK(w == x && w[0] == 0 && w[3 * MiB - 1] == 0 && y[4999] == 2 && z[4 * MiB - 1] == 3);
+        CHECK(ggml_pheap_area_map_fork(SIZE_MAX, 4096, 1) == nullptr && ggml_pheap_area_map_fork(0, 4096, 0) == nullptr);
+        CHECK(ggml_pheap_area_unmap_fork(w) && ggml_pheap_area_unmap_fork(y) && ggml_pheap_area_unmap_fork(z) && now() == 0 && live() == base);
+        std::vector<char> h(64 * MiB, 1);
+        CHECK(live() == base);
+    }
     // an anonymous mapping, trimmed at its head, then unmapped
     char * a = (char *) mmap(nullptr, 8 * MiB, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(a != MAP_FAILED);

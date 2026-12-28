@@ -114,12 +114,19 @@ int               g_n_chunks = 0;
 std::pair<size_t, size_t> g_holes[1024];   // (offset, bytes) of given-back chunk places
 int               g_n_holes = 0;
 size_t            g_va_top = 0;          // the chunk cursor (offset from g_va)
+// the areas: pinned buffers (weights of a picture model, compute buffers, copies between cards), each registered with the driver as one piece, so no copy crosses
+// two registrations. They lie in the range's second half, as large as RAM again (addresses only), where neither the heap nor a chunk grows into them
+constexpr int     N_AREAS = 4096;
+struct ph_area { char * p; size_t n, used; };
+ph_area           g_areas[N_AREAS];      // sorted by address
+int               g_n_areas = 0;
+size_t            g_area_b = 0, g_area_most = 0;   // bytes now, the most so far
 inline size_t r2m(size_t n) { return (n + ((size_t) 2 << 20) - 1) & ~(((size_t) 2 << 20) - 1); }
 
 bool va_setup() {   // under g_ph_mu
     if (g_va) { return true; }
     const size_t sz = r2m((size_t) sysconf(_SC_PHYS_PAGES) * (size_t) sysconf(_SC_PAGE_SIZE) + ((size_t) 4 << 20));
-    void * r = sys_mmap(nullptr, sz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void * r = sys_mmap(nullptr, 2 * sz, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (r == MAP_FAILED) { return false; }
     g_va = (char *) r2m((uintptr_t) r); g_va_size = sz - (size_t) (g_va - (char *) r) - ((size_t) 2 << 20);
     g_fence = g_va + g_va_size;
@@ -517,6 +524,50 @@ MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t bytes) {
     pthread_mutex_unlock(&g_ph_mu);
     return ok;
 }
+// an area of the pool's range for one pinned buffer, `align` a power of two; nullptr: no room, or `bytes` is 0. used: the bytes the buffer fills (the rest is
+// address room for a last huge page), what the totals count
+MT_EXP void * ggml_pheap_area_map_fork(size_t bytes, size_t align, size_t used) {
+    const size_t n = (bytes + 4095) & ~(size_t) 4095;
+    align = align < 4096 ? 4096 : align;
+    pthread_mutex_lock(&g_ph_mu);
+    t_ph = true;
+    ph_on();
+    void * r = nullptr;
+    if (g_va && n > 0 && n >= bytes && g_n_areas < N_AREAS) {
+        const auto up = [&](const char * p) { return (char *) (((uintptr_t) p + align - 1) & ~(uintptr_t) (align - 1)); };
+        char * const end = g_va + 2 * g_va_size;
+        char * at = up(g_va + g_va_size);
+        int i = 0;
+        for (; i < g_n_areas && (at > g_areas[i].p || (size_t) (g_areas[i].p - at) < n); ++i) { at = up(g_areas[i].p + g_areas[i].n); }   // the first gap that holds it
+        if (at < end && (size_t) (end - at) >= n && fresh(at, n)) {
+            memmove(g_areas + i + 1, g_areas + i, (size_t) (g_n_areas - i) * sizeof g_areas[0]);
+            g_areas[i] = { at, n, used };
+            ++g_n_areas;
+            g_area_b += used;
+            if (g_area_b > g_area_most) { g_area_most = g_area_b; }
+            r = at;
+        }
+    }
+    t_ph = false;
+    pthread_mutex_unlock(&g_ph_mu);
+    return r;
+}
+// the memory goes back to the system, the range stays reserved; false: p is no area
+MT_EXP bool ggml_pheap_area_unmap_fork(void * p) {
+    pthread_mutex_lock(&g_ph_mu);
+    int i = 0;
+    while (i < g_n_areas && g_areas[i].p != p) { ++i; }
+    const bool ok = i < g_n_areas;
+    if (ok) {
+        (void) sys_mmap(p, g_areas[i].n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+        g_area_b -= g_areas[i].used;
+        memmove(g_areas + i, g_areas + i + 1, (size_t) (g_n_areas - i - 1) * sizeof g_areas[0]);
+        --g_n_areas;
+    }
+    pthread_mutex_unlock(&g_ph_mu);
+    return ok;
+}
+MT_EXP void ggml_pheap_areas_fork(size_t * now, size_t * most) { pthread_mutex_lock(&g_ph_mu); *now = g_area_b; *most = g_area_most; pthread_mutex_unlock(&g_ph_mu); }
 MT_EXP void ggml_pheap_limit_fork(void * lim) { pthread_mutex_lock(&g_ph_mu); g_ph_limit = (char *) lim; pthread_mutex_unlock(&g_ph_mu); }
 MT_EXP void * ggml_pheap_fence_fork(void) { pthread_mutex_lock(&g_ph_mu); void * f = g_fence; pthread_mutex_unlock(&g_ph_mu); return f; }
 MT_EXP bool ggml_pheap_on_fork(void) { pthread_mutex_lock(&g_ph_mu); const bool on = ph_on(); pthread_mutex_unlock(&g_ph_mu); return on; }
@@ -684,6 +735,9 @@ extern "C" {
 MT_EXP void ggml_malloc_track_report_fork(void (*)(const char *)) {}
 MT_EXP void * ggml_pheap_chunk_map_fork(size_t bytes) { return malloc(bytes); }   // shortcut: no range on other systems, a plain allocation
 MT_EXP bool ggml_pheap_chunk_unmap_fork(void * p, size_t) { free(p); return true; }
+MT_EXP void * ggml_pheap_area_map_fork(size_t, size_t, size_t) { return nullptr; }   // the caller takes the driver's own pinned memory
+MT_EXP bool ggml_pheap_area_unmap_fork(void *) { return false; }
+MT_EXP void ggml_pheap_areas_fork(size_t * now, size_t * most) { *now = *most = 0; }
 MT_EXP void ggml_pheap_take_fn_fork(size_t (*)(char *, size_t, int *)) {}
 MT_EXP void ggml_pheap_outside_on_fork(size_t) {}
 MT_EXP void ggml_pheap_lent_fork(bool) {}

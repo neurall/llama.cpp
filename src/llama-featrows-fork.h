@@ -36,7 +36,6 @@ static inline const std::vector<fb_feature> & fb_rows() {
         { "F21", "GGML_CUDA_FATTN_KQ_I4EMU",   FB_BIDS,     FB_AT_START, 1, 1, nullptr, nullptr, "4-bit integer Q.K on 8-bit instructions: its accuracy and speed are not measured" },
         { "F22", "GGML_VK_IGPU_HOST_IMPORT",   FB_BIDS,     FB_AT_START, 1, 0, nullptr, nullptr, "an iGPU reads the host RAM it shares in place: needs a machine with one" },
         { "F23", "GGML_CUDA_INK_FUSE",         FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "the fork's Inkling fusions before upstream's: never measured" },
-        { "F24", "GGML_CUDA_HEAP_PINNED",      FB_BUG_OFF,  FB_AT_START, 1, 0, nullptr, nullptr, "a copy across two 64 MiB registration pieces failed" },
         { "F27", "GGML_CPU_GPU_SHAPE",         FB_ALGO_OFF, FB_AT_START, 1, 0, nullptr, nullptr, "the CPU's dots in the card's order of sums, for bit-equal checks: no speed" },
         { "F28", "lm-carry-pin",               FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "layer-major's carried rows in pinned memory: never measured" },
         { "F29", "lm-hold-class",              FB_NO_PAIR,  FB_AT_START, 1, 0, nullptr, nullptr, "the ring's class keeps a whole layer in front of the tail: never measured in decode" },
