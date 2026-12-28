@@ -115,6 +115,7 @@
 #define KEY_GEN_IMAGE_BOUNDARY     "clip.gen.image.sampling.boundary"   // noise level from which on the second network runs
 #define KEY_GEN_IMAGE_SIZE         "clip.gen.image.sampling.size"       // width and height of the pictures it learned
 #define KEY_GEN_IMAGE_V_PREDICTION "clip.gen.image.sampling.v_prediction"
+#define KEY_GEN_IMAGE_SAMPLER      "clip.gen.image.sampling.sampler"    // the default one
 #define KEY_GEN_IMAGE_SIGMAS       "clip.gen.image.sampling.sigmas"     // fixed noise levels without the last 0
 
 #define KEY_GEN_AUDIO_PROJ_TYPE    "clip.gen.audio.projector_type" // for models with mixed modalities

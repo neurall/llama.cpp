@@ -142,7 +142,7 @@ static std::string wan_vae_name(std::string name) {
     return name;
 }
 
-static const char * const LTX_TO_ROWS = "text_embedding_projection.video_aggregate_embed.weight"; // a file of LTX beside its network and its VAE has it
+static const char * const LTX_TO_ROWS = "text_embedding_projection.video_aggregate_embed.weight"; // a file of LTX beside its network and its VAE has it, with LTX 2.5 the text model
 
 // a name of LTX without what makes it too long for a tensor
 static std::string ltx_name(std::string name) {
@@ -216,7 +216,7 @@ struct safetensors {
 
 static const char * const SD_FIRST = "input_blocks.0.0.weight"; // a file of Stable Diffusion has it
 
-enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_SOUND };
+enum part_kind { PART_TEXT, PART_NETWORK, PART_VAE, PART_PACKED, PART_TO_ROWS, PART_TEXT_TO_ROWS, PART_SOUND };
 
 static void open_gguf(const std::string & path, gguf_context_ptr & gguf, ggml_context_ptr & meta) {
     ggml_context * ctx = nullptr;
@@ -236,7 +236,7 @@ static part_kind kind_of(const std::string & path) {
     if (std::memcmp(magic, "GGUF", 4) != 0) {
         f.close();
         const safetensors file(path);
-        return file.tensors.contains(LTX_TO_ROWS) ? PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
+        return file.tensors.contains(LTX_TO_ROWS) ? file.tensors.contains("model.embed_tokens.weight") ? PART_TEXT_TO_ROWS : PART_TO_ROWS : file.tensors.contains("decoder.conv_pre.weight") ? PART_SOUND : PART_VAE;
     }
     f.close();
     gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
@@ -271,9 +271,14 @@ static std::vector<std::string> split_list(const std::string & list) {
 mtmd_models_given mtmd_models_sort(const std::string & list) {
     mtmd_models_given res;
     for (const auto & path : split_list(list)) {
-        if (kind_of(path) != PART_TEXT) {
+        const part_kind kind = kind_of(path);
+        if (kind != PART_TEXT) {
             res.media += (res.media.empty() ? "" : ",") + path;
-        } else if (res.text.empty()) {
+        }
+        if (kind != PART_TEXT && kind != PART_TEXT_TO_ROWS) {
+            continue;
+        }
+        if (res.text.empty()) {
             res.text = path;
         } else {
             throw std::runtime_error("two text models: " + res.text + " and " + path);
@@ -584,7 +589,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     }
     for (const auto & path : paths) {
         const part_kind kind = paths.size() == 1 ? PART_PACKED : kind_of(path);
-        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : kind == PART_TO_ROWS ? to_rows : kind == PART_SOUND ? sounds : packed).push_back(path);
+        (kind == PART_NETWORK ? networks : kind == PART_VAE ? vaes : kind == PART_TO_ROWS || kind == PART_TEXT_TO_ROWS ? to_rows : kind == PART_SOUND ? sounds : packed).push_back(path);
     }
     if (packed.size() == 1 && paths.size() == 1) {
         open_gguf(packed[0], res.gguf, res.meta);
@@ -606,7 +611,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     const bool is_ltx  = net.tensors.count("patchify_proj.weight") > 0;
     const bool is_h3   = net.tensors.count("video_patch_proj.weight") > 0;
     if (is_ltx != (to_rows.size() == 1)) {
-        throw std::runtime_error("LTX is three files: its network, its VAE and its embeddings connectors (safetensors): " + list);
+        throw std::runtime_error("LTX is its network, its VAE and its embeddings connectors (2.3) or its text model (2.5), both safetensors: " + list);
     }
     const bool is_wan_vae = is_wan || is_krea; // Krea 2 makes its pictures in the latent of Wan 2.1
     if (is_flux && (net.tensors.count("double_stream_modulation_img.lin.weight") == 0 || net.tensors.count("guidance_in.in_layer.weight") > 0)) {
@@ -623,7 +628,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
     auto set = [&](const char * key, int64_t value) { gguf_set_val_u32(g, key, (uint32_t) value); };
     gguf_set_val_str (g, "general.architecture", "clip");
     gguf_set_val_str (g, "general.type", "mmproj");
-    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ltx ? "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
+    gguf_set_val_str (g, "general.name", is_wan ? "Wan" : is_flux ? "FLUX.2 klein" : is_krea ? "Krea 2" : is_ltx ? net.tensors.count("keyframes_abs_pos_embedding") > 0 ? "LTX 2.5" : "LTX 2.3" : is_h3 ? "MiniMax H3" : "Qwen-Image-2.1");
     gguf_set_val_bool(g, "clip.has_gen_image_encoder", true);
     gguf_set_val_f32 (g, "clip.gen.image.attention.layer_norm_epsilon", is_krea || is_h3 ? 1e-5f : 1e-6f);
     gguf_set_val_str (g, "clip.gen.image.projector_type", is_wan ? "wan" : is_flux ? "flux2" : is_krea ? "krea2" : is_ltx ? "ltx" : is_h3 ? "minimax_h3" : "qwen_image_2.1");
@@ -647,6 +652,9 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
         static const std::vector<float> sigmas = { 1.0f, 0.99375f, 0.9875f, 0.98125f, 0.975f, 0.909375f, 0.725f, 0.421875f };
         gguf_set_val_f32(g, "clip.gen.image.sampling.cfg_scale", 1.0f);
         gguf_set_arr_data(g, KEY_GEN_IMAGE_SIGMAS, GGUF_TYPE_FLOAT32, sigmas.data(), sigmas.size());
+        if (net.tensors.count("keyframes_abs_pos_embedding") > 0) {
+            gguf_set_val_str(g, KEY_GEN_IMAGE_SAMPLER, "euler_a");
+        }
         set("clip.gen.image.sampling.steps",       sigmas.size());
         set("clip.gen.image.feed_forward_length",  net.size_of("transformer_blocks.0.ff.net.2.weight", 0));
         set("clip.gen.image.block_count",          net.blocks("transformer_blocks."));

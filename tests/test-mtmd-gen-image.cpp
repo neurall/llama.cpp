@@ -1002,7 +1002,7 @@ struct small_network {
         }
         ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
         ggml_gallocr_alloc_graph(alloc.get(), gf);
-        for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_time_next", "inp_pos", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
+        for (const char * name : { "inp_latent", "inp_text", "inp_freq", "inp_time", "inp_time_next", "inp_pos", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
             ggml_tensor * t = ggml_graph_get_tensor(gf, name);
             if (!t) { // Krea 2 has two axes
                 continue;
@@ -1282,7 +1282,65 @@ struct small_h3 : small_network {
     }
 };
 
-// its sound decoder with few channels
+// the picture half of LTX 2.5: no biases in the feed-forward, and the rows of the first frame get a learned vector
+struct small_ltx : small_network {
+    int n_image, n_given, n_first;
+
+    small_ltx(int n_embd, int n_layer, int n_image, int n_given, int n_first) : small_network(n_embd, n_embd / 128, n_layer, false), n_image(n_image), n_given(n_given), n_first(n_first) {
+        auto linear = [&](const std::string & name, int n_in, int n_out, bool bias = true) { add(name + ".weight", n_in, n_out); if (bias) { add(name + ".bias", n_out); } };
+        linear("patchify_proj", 128, n_embd);
+        linear("proj_out", n_embd, 128);
+        add("keyframes_abs_pos_embedding", n_embd);
+        add("scale_shift_table", n_embd, 2);
+        for (const auto & [name, n] : std::map<std::string, int>{ { "adaln_single", 9 }, { "prompt_adaln_single", 2 } }) {
+            linear(name + ".emb.linear_1", 256, n_embd);
+            linear(name + ".emb.linear_2", n_embd, n_embd);
+            linear(name + ".linear", n_embd, n * n_embd);
+        }
+        for (int il = 0; il < n_layer; il++) {
+            const std::string name = "transformer_blocks." + std::to_string(il);
+            for (const std::string attn : { name + ".attn1", name + ".attn2" }) {
+                for (const char * x : { ".to_q", ".to_k", ".to_v", ".to_out.0" }) { linear(attn + x, n_embd, n_embd); }
+                linear(attn + ".to_gate_logits", n_embd, n_embd / 128);
+                add(attn + ".q_norm.weight", n_embd); add(attn + ".k_norm.weight", n_embd);
+            }
+            linear(name + ".ff.net.0.proj", n_embd, 96, false);
+            linear(name + ".ff.net.2", 96, n_embd, false);
+            add(name + ".scale_shift_table", n_embd, 9);
+            add(name + ".prompt_scale_shift_table", n_embd, 2);
+        }
+    }
+    std::vector<float> run(int n_chunks, const std::vector<int> & borders = {}) {
+        mtmd_graph_ltx g(model, weights);
+        g.n_chunks = n_chunks;
+        g.n_first  = n_first;
+        return compute(g, [&] { return g.build_velocity(n_image, n_given); }, 0, 1, borders);
+    }
+};
+
+static void test_ltx_network_in_pieces(testing & t) {
+    small_ltx w(256, 2, 24, 0, 8);
+    const auto first = w.run(1);
+    t.assert_equal("values: the clip", (size_t) 128 * 24, first.size());
+    for (int n : { 2, 3, 4, 16 }) { // pieces that end in the first frame, with it and behind it
+        w.same(t, "in " + std::to_string(n) + " pieces", first, w.run(n));
+    }
+    for (const auto & borders : std::vector<std::vector<int>>{ { 12, 24 }, { 8, 24 }, { 5, 24 }, { 4, 13, 24 } }) {
+        for (int n : { 1, 3 }) {
+            w.same(t, std::to_string(borders.size()) + " GPUs, the first one up to row " + std::to_string(borders[0]) + ", " + std::to_string(n) + " pieces", first, w.run(n, borders));
+        }
+    }
+    // the bias of the matrix before it, given as the vector of all rows, makes the same clip
+    w.n_first = 0;
+    const auto without = w.run(1);
+    t.assert_true("the rows of the first frame are told that they are", first != without);
+    ggml_tensor * v = w.weights.at("v.gen.dit.keyframes_abs_pos_embedding"), * bias = w.weights.at("v.gen.dit.patchify_proj.bias");
+    for (int64_t i = 0; i < ggml_nelements(v); i++) { ((float *) v->data)[i] = ((float *) bias->data)[i]; ((float *) bias->data)[i] = 0.0f; }
+    w.n_first = 24;
+    w.same(t, "the learned vector is added to a row", without, w.run(1));
+}
+
+// the sound decoder of MiniMax H3 with few channels
 static void test_h3_sound(testing & t) {
     small_network w(128, 1, 0, false);
     auto add = [&](const std::string & name, int64_t ne0, int64_t ne1 = 1, int64_t ne2 = 1) {
@@ -1850,7 +1908,24 @@ static void test_separate_files_ltx(testing & t) {
     t.assert_true("the matrix behind the text model", to_rows.size() == 128 && to_rows[127] == 127.0f && bias.size() == 16 && bias[0] == 128.0f);
     alike(t, "a kernel for each frame", std::vector<float>({ 1, 4, 7, 10, 13, 16, 19, 22 }), values_of(parts, "v.gen.vae.decoder.up_blocks.0.resnets.0.conv1.conv.weight.1"));
     alike(t, "mean of the latent", std::vector<float>({ 24, 25, 26, 27 }), values_of(parts, "v.gen.vae.latent_mean"));
+    t.assert_true("LTX 2.3 leaves the sampler open", gguf_find_key(g, "clip.gen.image.sampling.sampler") < 0);
     t.assert_true("one file short is refused", parts_refused(net + "," + vae));
+
+    // LTX 2.5: the matrix lies in the file of the text model, which is given once and serves as both
+    auto newer = tensors;
+    newer.push_back({ "keyframes_abs_pos_embedding", { 64, 1 } });
+    values.resize(128 + 16 + 4);
+    t.assert_true("LTX 2.5 written", write_long_names(net, newer) && write_safetensors(rows,
+        R"({"text_embedding_projection.video_aggregate_embed.weight":{"dtype":"F32","shape":[16,8],"data_offsets":[0,512]},)"
+        R"("text_embedding_projection.video_aggregate_embed.bias":{"dtype":"F32","shape":[16],"data_offsets":[512,576]},)"
+        R"("model.embed_tokens.weight":{"dtype":"F32","shape":[2,2],"data_offsets":[576,592]}})", values));
+    const auto sorted = mtmd_models_sort(all);
+    t.assert_equal("the text model of LTX 2.5", rows, sorted.text);
+    const auto parts25 = mtmd_parts_open(all);
+    gguf_context * g25 = parts25.gguf.get();
+    t.assert_equal("its sampler", std::string("euler_a"), std::string(gguf_get_val_str(g25, gguf_find_key(g25, "clip.gen.image.sampling.sampler"))));
+    t.assert_equal("the matrix behind its text model", (size_t) 128, values_of(parts25, "v.gen.text.to_rows.weight").size());
+    t.assert_equal("the vector of the first frame", (size_t) 64, values_of(parts25, "v.gen.dit.keyframes_abs_pos_embedding").size());
     for (const auto & path : { net, vae, rows }) {
         std::remove(path.c_str());
     }
@@ -1931,6 +2006,7 @@ int main(int argc, char ** argv) {
     t.test("the FLUX.2 VAE", test_flux_vae);
     t.test("separate files of Krea 2", test_separate_files_krea);
     t.test("the Krea 2 network in pieces", test_krea_network_in_pieces);
+    t.test("the LTX network in pieces", test_ltx_network_in_pieces);
     t.test("the network of Stable Diffusion", test_sd_network);
     t.test("the attention of Stable Diffusion", test_sd_attention);
     t.test("the groups and the places of LTX", test_ltx);

@@ -52,6 +52,7 @@ set(LLAMA_CORE_SOURCES
     llama-rowread-fork.cpp
     llama-nextlayer-pred-fork.cpp
     llama-qwen2-merges-fork.cpp
+    llama-tokenizer-json-fork.cpp
     llama-quant.cpp
     llama-sampler.cpp
     llama-vocab.cpp
@@ -94,7 +95,7 @@ if (CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     endif()
 endif()
 
-target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR} ../vendor)
 target_include_directories(llama PUBLIC ../include)
 target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
 

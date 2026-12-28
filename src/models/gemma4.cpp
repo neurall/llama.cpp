@@ -102,7 +102,7 @@ void llama_model_gemma4::load_arch_tensors(llama_model_loader &) {
 
         if (!hparams.is_swa(i)) {
             // full_attention layers use rope_freqs for proportional rope
-            layer.rope_freqs = create_tensor(tn(LLM_TENSOR_ROPE_FREQS, "weight", i), {n_embd_head/2}, rope_freqs_flag);
+            layer.rope_freqs = create_tensor(tn(LLM_TENSOR_ROPE_FREQS, "weight", i), {n_embd_head/2}, rope_freqs_flag | TENSOR_NOT_REQUIRED); // the graph makes it when a file has none
             rope_freqs_flag = TENSOR_DUPLICATED;
         }
 
@@ -230,6 +230,8 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         prune_shared = !cparams.embeddings_layer_inp[il];
     }
 
+    const bool all_rows = cparams.embeddings_layer_inp[n_layer]; // what comes out behind the last norm, of every token (LTX reads it)
+
     int64_t n_rows = n_tokens;
 
     ggml_tensor * inp_prune_ids = nullptr;
@@ -240,7 +242,22 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     // Every card computes its token range of every layer with its copies of the weights, writes its K / V and attends over the whole cache with its rows of the
     // mask (ds_attn_kv). Models with experts, per-layer embeddings or layers that read another layer's KV have no ranges (llama_dsplit_gemma4_ranges_fork).
     bool ds_done = false;
-    if (cparams.flash_attn && llama_dsplit_gemma4_ranges_fork(hparams.n_expert, hparams.n_embd_per_layer, hparams.n_layer_kv_from_start, n_layer) && ds_plan(64)) {
+    // a file with the weights alone has no table for the layers without a window: a quarter of a head turns there and the rest stands still (generate_extra_tensors in conversion/gemma.py)
+    ggml_tensor * turns = nullptr;
+    for (int il = 0; il < n_layer && !turns; ++il) {
+        if (!hparams.is_swa(il) && !model.layers[il].rope_freqs) {
+            const int64_t n = hparams.n_embd_head_k(il) / 2;
+            turns = ggml_scale_bias(ctx0, ggml_step(ctx0, ggml_arange(ctx0, 0.5f - n / 4, 0.5f - n / 4 + n, 1.0f)), 1e30f, 1.0f); // 1 for the first n / 4 pairs, then 1e30
+        }
+    }
+    auto turned = [&](ggml_tensor * x, ggml_tensor * pos, int il) {
+        if (hparams.is_swa(il) || !turns) {
+            return build_rope(x, pos, il);
+        }
+        const auto rp = model.get_rope_params(cparams, il);
+        return ggml_rope_ext(ctx0, x, pos, turns, rp.n_rot, rp.type, rp.n_ctx_orig, rp.freq_base, rp.freq_scale, rp.ext_factor, rp.attn_factor, rp.beta_fast, rp.beta_slow);
+    };
+    if (cparams.flash_attn && !turns && llama_dsplit_gemma4_ranges_fork(hparams.n_expert, hparams.n_embd_per_layer, hparams.n_layer_kv_from_start, n_layer) && ds_plan(64)) {
         const size_t NR = ds_r.size();
         std::vector<ggml_tensor *> x(NR), q(NR), k(NR), v(NR);
         const auto pos_r = ds_pos(inp_pos);
@@ -298,7 +315,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             }
         }
         inpL = ds_join(x, 1, ds_backend(model.dev_output()));
-        if (crop_before_nextn(inp_out_ids)) { inpL = ggml_get_rows(ctx0, inpL, inp_out_ids); }
+        if (!all_rows && crop_before_nextn(inp_out_ids)) { inpL = ggml_get_rows(ctx0, inpL, inp_out_ids); }
         ds_done = true;
     }
 
@@ -370,7 +387,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, nullptr, LLM_NORM_RMS, il);
             cb(Qcur, "Qcur_normed", il);
 
-            Qcur = build_rope(Qcur, inp_pos, il);
+            Qcur = turned(Qcur, inp_pos, il);
             cb(Qcur, "Qcur_pos", il);
         }
 
@@ -403,7 +420,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
             cb(Kcur, "Kcur_normed", il);
             cb(Vcur, "Vcur_normed", il);
 
-            Kcur = build_rope(Kcur, inp_pos, il);
+            Kcur = turned(Kcur, inp_pos, il);
 
             cb(Kcur, "Kcur_pos", il);
 
@@ -429,7 +446,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
         }
 
         // keep all rows when extracting unmasked nextn embeddings (MTP target needs the hidden state for every token)
-        if (!prune_shared && il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+        if (!prune_shared && !all_rows && il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
             cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
             inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
         }
@@ -527,7 +544,7 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
 
             if (prune_shared && !hparams.has_kv(il)) {
                 inp_this_layer = ggml_get_rows(ctx0, inp_this_layer, inp_prune_ids);
-            } else if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+            } else if (!all_rows && il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
                 inp_this_layer = ggml_get_rows(ctx0, inp_this_layer, inp_out_ids);
             }
 
@@ -568,7 +585,10 @@ llama_model_gemma4::graph::graph(const llm_graph_params & params) :
     cb(cur, "h_nextn", -1);
     res->t_h_nextn = cur;
 
-    if (crop_after_nextn(inp_out_ids)) {
+    if (all_rows) {
+        res->t_layer_inp[n_layer] = cur;
+    }
+    if (all_rows ? inp_out_ids != nullptr : crop_after_nextn(inp_out_ids)) {
         cur = ggml_get_rows(ctx0, cur, inp_out_ids);
     }
 

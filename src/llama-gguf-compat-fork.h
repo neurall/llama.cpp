@@ -12,20 +12,75 @@
 #include <vector>
 
 std::string gguf_compat_qwen2_merges(); // llama-qwen2-merges-fork.cpp
+void gguf_compat_tokenizer_json(gguf_context * g, const std::string & json, size_t n_vocab); // llama-tokenizer-json-fork.cpp
 
 // Qwen3-VL as the picture models publish it: weights alone, by the names of Hugging Face, often without the last layers and the output norm (MiniMax H3)
 static constexpr const char * GGUF_COMPAT_QWEN3VL = "Qwen3-VL, weights alone";
 
+// Gemma 4 as LTX 2.5 publishes it: a safetensors file with its tokenizer.json as a tensor and the matrix that turns its states into rows for the picture network
+static constexpr const char * GGUF_COMPAT_GEMMA4 = "Gemma 4, weights and tokenizer.json";
+
 // a file without settings: which model it is by its tensors, "" when unknown
 static inline std::string gguf_compat_bare_fork(const gguf_context * g) {
-    const bool bare = gguf_find_key(g, "general.architecture") < 0 && gguf_find_tensor(g, "model.layers.0.self_attn.q_norm.weight") >= 0 && gguf_find_tensor(g, "visual.pos_embed.weight") >= 0;
-    return bare ? GGUF_COMPAT_QWEN3VL : "";
+    if (gguf_find_key(g, "general.architecture") >= 0 || gguf_find_tensor(g, "model.layers.0.self_attn.q_norm.weight") < 0) { return ""; }
+    if (gguf_find_tensor(g, "model.layers.0.layer_scalar") >= 0 && gguf_find_tensor(g, "tokenizer_json") >= 0) { return GGUF_COMPAT_GEMMA4; }
+    return gguf_find_tensor(g, "visual.pos_embed.weight") >= 0 ? GGUF_COMPAT_QWEN3VL : "";
 }
 
-// the settings and the tokenizer of such a file: sizes from its tensors, the rest is the same in all sizes of the model. size_of(name, dim): of a tensor
-template <typename F> static inline void gguf_compat_bare_kv_fork(gguf_context * g, F && size_of) {
+// the settings of Gemma 4 without experts and without embeddings per layer
+template <typename F> static inline void gguf_compat_gemma4_kv_fork(gguf_context * g, uint32_t n_layer, F && size_of) {
+    const std::string o = "gemma4.";
+    auto of  = [&](uint32_t il, const char * name, int dim) { return size_of("model.layers." + std::to_string(il) + "." + name + ".weight", dim); };
+    auto set = [&](const char * key, int64_t v) { gguf_set_val_u32(g, (o + key).c_str(), (uint32_t) v); };
+    const int64_t head = of(0, "self_attn.q_norm", 0); // of a layer with a window: the whole ones have other heads and no values of their own
+    std::vector<int8_t>  windowed(n_layer);
+    std::vector<int32_t> n_kv(n_layer);
+    int64_t whole = head;
+    for (uint32_t il = 0; il < n_layer; il++) {
+        const int64_t h = of(il, "self_attn.q_norm", 0);
+        windowed[il] = h == head;
+        n_kv[il]     = (int32_t) (of(il, "self_attn.k_proj", 1) / h);
+        whole        = std::max(whole, h);
+    }
+    gguf_set_val_str(g, "general.architecture", "gemma4");
+    set("block_count",                         n_layer);
+    set("context_length",                      262144);
+    set("embedding_length",                    of(0, "input_layernorm", 0));
+    set("embedding_length_per_layer_input",    0);
+    set("feed_forward_length",                 of(0, "mlp.gate_proj", 1));
+    set("attention.head_count",                of(0, "self_attn.q_proj", 1) / head);
+    set("attention.key_length",                whole);
+    set("attention.value_length",              whole);
+    set("attention.key_length_swa",            head);
+    set("attention.value_length_swa",          head);
+    set("attention.sliding_window",            1024);
+    set("attention.shared_kv_layers",          0);
+    set("rope.dimension_count",                whole);
+    set("rope.dimension_count_swa",            head);
+    gguf_set_val_f32(g, (o + "rope.freq_base").c_str(),     1000000.0f);
+    gguf_set_val_f32(g, (o + "rope.freq_base_swa").c_str(), 10000.0f);
+    gguf_set_val_f32(g, (o + "attention.layer_norm_rms_epsilon").c_str(), 1e-6f);
+    gguf_set_val_f32(g, (o + "final_logit_softcapping").c_str(), 30.0f);
+    gguf_set_arr_data(g, (o + "attention.head_count_kv").c_str(), GGUF_TYPE_INT32, n_kv.data(), n_kv.size());
+    gguf_set_arr_data(g, (o + "attention.sliding_window_pattern").c_str(), GGUF_TYPE_BOOL, windowed.data(), windowed.size());
+    gguf_set_val_str (g, "tokenizer.ggml.model", "gemma4");
+    gguf_set_val_u32 (g, "tokenizer.ggml.bos_token_id", 2);
+    gguf_set_val_u32 (g, "tokenizer.ggml.eos_token_id", 1);
+    gguf_set_val_u32 (g, "tokenizer.ggml.unknown_token_id", 3);
+    gguf_set_val_u32 (g, "tokenizer.ggml.padding_token_id", 0);
+    gguf_set_val_bool(g, "tokenizer.ggml.add_bos_token", true);
+    gguf_set_val_bool(g, "tokenizer.ggml.add_space_prefix", false);
+}
+
+// the settings and the tokenizer of such a file: sizes from its tensors, the rest is the same in all sizes of the model. size_of(name, dim): of a tensor. bytes_of(name): its data
+template <typename F, typename B> static inline void gguf_compat_bare_kv_fork(gguf_context * g, F && size_of, B && bytes_of) {
     uint32_t n_layer = 0;
     while (gguf_find_tensor(g, ("model.layers." + std::to_string(n_layer) + ".input_layernorm.weight").c_str()) >= 0) { n_layer++; }
+    if (gguf_compat_bare_fork(g) == GGUF_COMPAT_GEMMA4) {
+        gguf_compat_gemma4_kv_fork(g, n_layer, size_of);
+        gguf_compat_tokenizer_json(g, bytes_of("tokenizer_json"), (size_t) size_of("model.embed_tokens.weight", 1));
+        return;
+    }
     const std::string l = "model.layers.0.", o = "qwen3vl.";
     const uint32_t head = (uint32_t) size_of(l + "self_attn.q_norm.weight", 0);
     auto set = [&](const char * key, int64_t v) { gguf_set_val_u32(g, (o + key).c_str(), (uint32_t) v); };
@@ -95,7 +150,7 @@ static inline const char * gguf_compat_arch_fork(const std::string & arch) {
 
 // our name of one of its tensors
 static inline std::string gguf_compat_tensor_fork(const std::string & arch, const std::string & name) {
-    if (arch == GGUF_COMPAT_QWEN3VL) {
+    if (arch == GGUF_COMPAT_QWEN3VL || arch == GGUF_COMPAT_GEMMA4) {
         static const struct { const char * from, * to; } whole[] = { { "model.embed_tokens.weight", "token_embd.weight" }, { "model.norm.weight", "output_norm.weight" }, { "lm_head.weight", "output.weight" } };
         for (const auto & r : whole) { if (name == r.from) { return r.to; } }
         static const struct { const char * from, * to; } of_layer[] = {
@@ -103,9 +158,14 @@ static inline std::string gguf_compat_tensor_fork(const std::string & arch, cons
             { "self_attn.o_proj", "attn_output" }, { "self_attn.q_norm", "attn_q_norm" }, { "self_attn.k_norm", "attn_k_norm" },
             { "mlp.gate_proj", "ffn_gate" }, { "mlp.up_proj", "ffn_up" }, { "mlp.down_proj", "ffn_down" },
         };
+        static const struct { const char * from, * to; } of_gemma4[] = { // the same name means another norm there
+            { "post_attention_layernorm.weight", "post_attention_norm.weight" }, { "pre_feedforward_layernorm.weight", "ffn_norm.weight" }, { "post_feedforward_layernorm.weight", "post_ffw_norm.weight" },
+            { "layer_scalar", "layer_output_scale.weight" },
+        };
         const std::string begin = "model.layers.";
         const size_t dot = name.find('.', begin.size());
         if (name.compare(0, begin.size(), begin) == 0 && dot != std::string::npos) {
+            for (const auto & r : of_gemma4) { if (arch == GGUF_COMPAT_GEMMA4 && name.substr(dot + 1) == r.from) { return "blk." + name.substr(begin.size(), dot - begin.size()) + "." + r.to; } }
             for (const auto & r : of_layer) { if (name.substr(dot + 1) == std::string(r.from) + ".weight") { return "blk." + name.substr(begin.size(), dot - begin.size()) + "." + r.to + ".weight"; } }
         }
         return name;
@@ -205,7 +265,8 @@ static inline void gguf_compat_kv_fork(gguf_context * g, const std::string & fro
 
 // tensors of such a file that hold metadata, not weights (read into keys by fork/ernie55_sidecar.py): left out of the model's tensors
 static inline bool gguf_compat_skip_tensor_fork(const std::string & arch, const std::string & name) {
-    return (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0); // shortcut: a bare file reads no pictures
+    return (arch == "ernie55" && name.compare(0, 16, "output.multimax_") == 0) || (arch == GGUF_COMPAT_QWEN3VL && name.compare(0, 7, "visual.") == 0) ||
+        (arch == GGUF_COMPAT_GEMMA4 && name.compare(0, 6, "model.") != 0); // shortcut: a bare file reads no pictures and no sound
 }
 
 // a file without a tokenizer: the keys of tokenizer.gguf beside it (fork/ernie55_sidecar.py makes it from the release's tokenizer.json) added to its keys

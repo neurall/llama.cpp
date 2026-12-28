@@ -25,7 +25,7 @@ static void test_bare(const char * vocab) {
     add("visual.pos_embed.weight", 1152, 2304);
     const std::string arch = gguf_compat_bare_fork(g);
     assert(!arch.empty());
-    gguf_compat_bare_kv_fork(g, [&](const std::string & name, int dim) { return ggml_get_tensor(ctx, name.c_str())->ne[dim]; });
+    gguf_compat_bare_kv_fork(g, [&](const std::string & name, int dim) { return ggml_get_tensor(ctx, name.c_str())->ne[dim]; }, [](const std::string &) { return std::string(); });
     assert(gguf_compat_bare_fork(g).empty()); // it has settings now
     const std::pair<const char *, int64_t> want[] = { { "block_count", 2 }, { "embedding_length", 5120 }, { "feed_forward_length", 25600 }, { "attention.head_count", 64 }, { "attention.head_count_kv", 8 } };
     for (const auto & w : want) { assert(gguf_compat_int(g, std::string("qwen3vl.") + w.first, 0) == w.second); }
@@ -49,7 +49,94 @@ static void test_bare(const char * vocab) {
     ggml_free(ctx);
 }
 
+// a safetensors file: tensors whose data lie at any place, no settings. false: it is refused
+static bool read_safetensors(const std::string & header, size_t n_data, size_t claimed = 0, gguf_context ** out = nullptr, ggml_context ** ctx = nullptr) {
+    const char * path = "test-gguf-compat.safetensors";
+    FILE * f = fopen(path, "wb");
+    const uint64_t n = claimed ? claimed : header.size();
+    for (int i = 0; i < 8; i++) { fputc((int) (n >> 8 * i & 255), f); }
+    fwrite(header.data(), 1, header.size(), f);
+    for (size_t i = 0; i < n_data; i++) { fputc((int) i, f); }
+    fclose(f);
+    ggml_context * own = nullptr;
+    gguf_context * g = gguf_init_from_file(path, { true, ctx ? ctx : &own });
+    std::remove(path);
+    const bool ok = g != nullptr;
+    if (own) { ggml_free(own); }
+    if (out) { *out = g; } else { gguf_free(g); }
+    return ok;
+}
+
+static void test_safetensors() {
+    const std::string a = R"("a.weight":{"dtype":"BF16","shape":[2,3],"data_offsets":[5,17]})", text = R"("text":{"dtype":"U8","shape":[5],"data_offsets":[0,5]})";
+    const std::string good = R"({"__metadata__":{"format":"pt","x":"{\"y\": [1]}"}, )" + a + "," + text + "}  ";
+    gguf_context * g = nullptr;
+    ggml_context * ctx = nullptr;
+    assert(read_safetensors(good, 17, 0, &g, &ctx));
+    assert(gguf_get_n_tensors(g) == 2 && gguf_get_n_kv(g) == 0 && gguf_get_data_offset(g) == 8 + good.size());
+    const ggml_tensor * t = ggml_get_tensor(ctx, "a.weight");
+    assert(t->type == GGML_TYPE_BF16 && t->ne[0] == 3 && t->ne[1] == 2 && gguf_get_tensor_offset(g, gguf_find_tensor(g, "a.weight")) == 5);
+    assert(ggml_nbytes(ggml_get_tensor(ctx, "text")) == 5);
+    gguf_free(g);
+    ggml_free(ctx);
+    assert(!read_safetensors(good, 16)); // cut
+    assert(!read_safetensors(good, 17, 1 << 30)); // a header longer than the file
+    assert(!read_safetensors("{" + a.substr(0, a.size() - 5), 17));
+    assert(!read_safetensors(R"({"a":{"dtype":"BF16","shape":[2,3],"data_offsets":[5,16]}})", 17)); // the place does not fit the shape
+    assert(!read_safetensors(R"({"a":{"dtype":"BF16","shape":[4611686018427387904,4],"data_offsets":[0,0]}})", 17));
+    assert(!read_safetensors(R"({"a":{"dtype":"C64","shape":[1],"data_offsets":[0,8]}})", 17));
+}
+
+// Gemma 4 with its tokenizer.json: two layers with a window and one without
+static void test_gemma4() {
+    ggml_context * ctx = ggml_init({ 1 << 20, nullptr, true });
+    gguf_context * g = gguf_init_empty();
+    auto add = [&](const std::string & name, int64_t a, int64_t b) {
+        ggml_tensor * t = ggml_new_tensor_2d(ctx, GGML_TYPE_BF16, a, b);
+        ggml_set_name(t, name.c_str());
+        gguf_add_tensor(g, t);
+    };
+    add("model.embed_tokens.weight", 3840, 8);
+    for (int il = 0; il < 3; il++) {
+        const std::string l = "model.layers." + std::to_string(il) + ".";
+        const int64_t head = il == 2 ? 512 : 256;
+        add(l + "input_layernorm.weight", 3840, 1);
+        add(l + "layer_scalar", 1, 1);
+        add(l + "mlp.gate_proj.weight", 3840, 15360);
+        add(l + "self_attn.q_norm.weight", head, 1);
+        add(l + "self_attn.q_proj.weight", 3840, 16 * head);
+        add(l + "self_attn.k_proj.weight", 3840, il == 2 ? head : 8 * head);
+    }
+    assert(gguf_compat_bare_fork(g).empty()); // not known without its tokenizer
+    add("tokenizer_json", 1, 1);
+    const std::string arch = gguf_compat_bare_fork(g);
+    assert(!arch.empty());
+    gguf_compat_bare_kv_fork(g, [&](const std::string & name, int dim) { return ggml_get_tensor(ctx, name.c_str())->ne[dim]; }, [](const std::string &) {
+        return std::string(R"({"model":{"vocab":{"<pad>":0,"<eos>":1,"<bos>":2,"a":3,"b":4,"<0x41>":5,"<|channel>":6},"merges":[["a","b c"],"b a"]},"added_tokens":[{"id":0,"content":"<pad>","special":true},{"id":6,"content":"<|channel>","special":true}]})");
+    });
+    const std::pair<const char *, int64_t> want[] = { { "block_count", 3 }, { "embedding_length", 3840 }, { "feed_forward_length", 15360 }, { "attention.head_count", 16 }, { "attention.key_length", 512 },
+        { "attention.key_length_swa", 256 }, { "rope.dimension_count", 512 }, { "rope.dimension_count_swa", 256 } };
+    for (const auto & w : want) { assert(gguf_compat_int(g, std::string("gemma4.") + w.first, -1) == w.second); }
+    const int32_t * kv = (const int32_t *) gguf_get_arr_data(g, gguf_find_key(g, "gemma4.attention.head_count_kv"));
+    const int8_t * windowed = (const int8_t *) gguf_get_arr_data(g, gguf_find_key(g, "gemma4.attention.sliding_window_pattern"));
+    assert(kv[0] == 8 && kv[1] == 8 && kv[2] == 1 && windowed[0] && windowed[1] && !windowed[2]);
+    const int64_t tokens = gguf_find_key(g, "tokenizer.ggml.tokens"), merges = gguf_find_key(g, "tokenizer.ggml.merges");
+    const int32_t * types = (const int32_t *) gguf_get_arr_data(g, gguf_find_key(g, "tokenizer.ggml.token_type"));
+    assert(gguf_get_arr_n(g, tokens) == 8 && std::string(gguf_get_arr_str(g, tokens, 4)) == "b" && std::string(gguf_get_arr_str(g, tokens, 7)) == "[PAD7]");
+    assert(types[0] == 3 && types[3] == 1 && types[5] == 6 && types[6] == 4 && types[7] == 5);
+    assert(std::string(gguf_get_arr_str(g, merges, 0)) == "a b\xC4\xA0" "c" && std::string(gguf_get_arr_str(g, merges, 1)) == "b a");
+    assert(gguf_compat_tensor_fork(arch, "model.layers.12.post_attention_layernorm.weight") == "blk.12.post_attention_norm.weight");
+    assert(gguf_compat_tensor_fork(arch, "model.layers.12.pre_feedforward_layernorm.weight") == "blk.12.ffn_norm.weight");
+    assert(gguf_compat_tensor_fork(arch, "model.layers.1.layer_scalar") == "blk.1.layer_output_scale.weight");
+    assert(gguf_compat_skip_tensor_fork(arch, "tokenizer_json") && gguf_compat_skip_tensor_fork(arch, "text_embedding_projection.video_aggregate_embed.weight"));
+    assert(!gguf_compat_skip_tensor_fork(arch, "model.norm.weight"));
+    gguf_free(g);
+    ggml_free(ctx);
+}
+
 int main(int argc, char ** argv) {
+    test_safetensors();
+    test_gemma4();
     test_bare(argc > 1 ? argv[1] : VOCAB_QWEN2);
     const std::string target = "test-gguf-compat-target.gguf";
     gguf_context * t = gguf_init_empty();

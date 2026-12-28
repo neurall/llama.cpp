@@ -3324,8 +3324,8 @@ static gen_image_plan gen_image_make_plan(const mtmd_context * ctx, const mtmd_g
         }
     }
 
-    plan.sampler = &mtmd_gen_image_sampler_get(params->sampler ? params->sampler : "euler");
-    say("sampling-method", plan.sampler->name, origin(params->sampler != nullptr, false));
+    plan.sampler = &mtmd_gen_image_sampler_get(params->sampler ? params->sampler : hparams.gen_image_sampler);
+    say("sampling-method", plan.sampler->name, origin(params->sampler != nullptr, hparams.gen_image_sampler != "euler"));
     if (plan.sampler->noisy) {
         plan.eta = params->eta >= 0.0f ? params->eta : plan.sampler->eta;
         say("eta", number(plan.eta), origin(params->eta >= 0.0f, false));
@@ -3516,7 +3516,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     const int n_channels = runner.n_channels, n_downscale = runner.n_downscale;
     const int lw = w / n_downscale, lh = h / n_downscale, lt = runner.latent_frames(params->n_frames); // latent cells and frames
     const size_t n_noise = (size_t) lw * lh * lt * n_channels;
-    if (runner.is_h3()) {
+    if (runner.is_h3() || runner.is_ltx()) {
         runner.h3_begin((int) input->n_text, params->n_frames, lh / runner.n_patch, lw / runner.n_patch);
     }
     const size_t n_sound = (size_t) runner.h3_sound_rows() * n_channels * runner.n_patch * runner.n_patch; // values of x before the clip

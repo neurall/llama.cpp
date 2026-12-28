@@ -2,13 +2,14 @@
 
 #include <cmath>
 
-// The video model of LTX 2.3: one transformer over the tokens of all frames, which reads the prompt through cross attention. The prompt comes as the states of all layers of the text
+// The video model of LTX 2.3 and 2.5: one transformer over the tokens of all frames, which reads the prompt through cross attention. The prompt comes as the states of all layers of the text
 // model, which a small transformer in the same file turns into the rows the network reads. The sound half of the network is left out. Ported from stable-diffusion.cpp.
 
 static constexpr float LTX_EPS = 1e-6f, LTX_EPS_QK = 1e-5f;
 
 ggml_tensor * mtmd_graph_ltx::linear(const std::string & name, ggml_tensor * x) const {
-    return ggml_add(ctx0, product(weight(net + "." + name + ".weight"), x), weight(net + "." + name + ".bias"));
+    x = product(weight(net + "." + name + ".weight"), x);
+    return has(net + "." + name + ".bias") ? ggml_add(ctx0, x, weight(net + "." + name + ".bias")) : x;
 }
 
 mtmd_graph_ltx::turn_t mtmd_graph_ltx::turns(ggml_tensor * freq, ggml_tensor * pos) const {
@@ -128,6 +129,13 @@ ggml_cgraph * mtmd_graph_ltx::build_velocity(int n_image, int n_given, int n_pas
             ggml_tensor * x = linear("patchify_proj", rows(inp_x, from, to));
             for (auto & c : l.pieces) {
                 c.x = rows(x, c.from, c.to);
+                const std::string first = net + ".keyframes_abs_pos_embedding"; // of LTX 2.5: the rows of the first latent frame are told that they are
+                const int n = std::min(c.to - c.from, n_first - (l.from + c.from - c.pass * n_tokens));
+                if (has(first) && n > 0) {
+                    ggml_tensor * w = weight(first);
+                    ggml_tensor * y = ggml_add(ctx0, rows(c.x, 0, n), w->type == GGML_TYPE_F32 ? w : ggml_cast(ctx0, w, GGML_TYPE_F32));
+                    c.x = n < c.to - c.from ? ggml_concat(ctx0, y, rows(c.x, n, c.to - c.from), 1) : y;
+                }
             }
             in_new_pieces(l, false);
             m.time   = embedded("adaln_single", inp_time);

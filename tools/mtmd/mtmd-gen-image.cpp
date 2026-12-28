@@ -2123,7 +2123,9 @@ ggml_cgraph * mtmd_gen_image_runner::build_network_video(int n_tokens, int n_giv
         return gf;
     };
     if (is_ltx()) {
-        return of_clip(std::make_unique<mtmd_graph_ltx>(model, weights));
+        auto g = std::make_unique<mtmd_graph_ltx>(model, weights);
+        g->n_first = h3.rows * h3.cols;
+        return of_clip(std::move(g));
     }
     if (is_h3()) {
         auto g = std::make_unique<mtmd_graph_h3>(model, weights);

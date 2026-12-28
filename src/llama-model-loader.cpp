@@ -730,6 +730,13 @@ llama_model_loader::llama_model_loader(
                 const ggml_tensor * t = ggml_get_tensor(ctx, name.c_str());
                 if (!t) { throw std::runtime_error(format("%s: a file without settings lacks the tensor %s", fname.c_str(), name.c_str())); }
                 return t->ne[dim];
+            }, [&](const std::string & name) {
+                const ggml_tensor * t = ggml_get_tensor(ctx, name.c_str());
+                std::string bytes(ggml_nbytes(t), 0);
+                llama_file f(fname.c_str(), "rb");
+                f.seek(gguf_get_data_offset(metadata) + gguf_get_tensor_offset(metadata, gguf_find_tensor(metadata, name.c_str())), SEEK_SET);
+                f.read_raw(&bytes[0], bytes.size());
+                return bytes;
             });
             get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name);
             LLAMA_LOG_INFO("%s: %s: settings and tokenizer are the ones built in\n", __func__, bare.c_str());

@@ -441,6 +441,131 @@ bool gguf_read_emplace_helper(const struct gguf_reader & gr, std::vector<struct 
     return true;
 }
 
+// fork: the tensors for a context whose `info` is complete, without their data
+static bool gguf_make_tensors(struct gguf_context * ctx, struct ggml_context ** out) {
+    *out = ggml_init({ ctx->info.size() * ggml_tensor_overhead(), nullptr, /*.no_alloc =*/ true });
+    for (const auto & info : ctx->info) {
+        struct ggml_tensor * cur = *out ? ggml_new_tensor(*out, info.t.type, GGML_MAX_DIMS, info.t.ne) : nullptr;
+        if (cur == nullptr) {
+            return false;
+        }
+        ggml_set_name(cur, info.t.name);
+    }
+    return true;
+}
+
+// fork: a safetensors file is a list of tensors like a GGUF one, in JSON and without settings. It is read as a GGUF file that has tensors and no keys
+struct gguf_safetensors_header {
+    const char * at, * end;
+    bool ok = true;
+
+    void space() {
+        while (at < end && isspace((unsigned char) *at)) { at++; }
+    }
+    bool next(char c) { // skips c when it comes next
+        space();
+        if (at < end && *at == c) { at++; return true; }
+        return false;
+    }
+    void want(char c) {
+        ok = next(c) && ok;
+    }
+    std::string text() { // names and types have no escapes that matter: they are kept as they are
+        std::string res;
+        want('"');
+        while (at < end && *at != '"') {
+            if (*at == '\\' && at + 1 < end) { res += *at++; }
+            res += *at++;
+        }
+        want('"');
+        return res;
+    }
+    int64_t number() {
+        space();
+        int64_t res = 0;
+        const char * from = at;
+        for (; at < end && isdigit((unsigned char) *at); at++) {
+            if (res > (INT64_MAX - 9) / 10) { ok = false; return 0; }
+            res = res * 10 + (*at - '0');
+        }
+        ok = ok && at > from;
+        return res;
+    }
+    std::vector<int64_t> numbers() {
+        std::vector<int64_t> res;
+        want('[');
+        while (ok && !next(']')) {
+            if (!res.empty()) { want(','); }
+            res.push_back(number());
+        }
+        return res;
+    }
+};
+
+static struct gguf_context * gguf_init_from_safetensors(FILE * file, uint64_t n_header, struct gguf_init_params params) {
+    const uint64_t n_file = 8 + gguf_reader::file_remain(file); // the 8 bytes of n_header are read
+    std::string header;
+    if (n_header <= n_file - 8 && params.no_alloc) {
+        header.resize(n_header);
+        if (fread(&header[0], 1, n_header, file) != n_header) { header.clear(); }
+    }
+    static const struct { const char * name; enum ggml_type type; } types[] = {
+        { "F32", GGML_TYPE_F32 }, { "F16", GGML_TYPE_F16 }, { "BF16", GGML_TYPE_BF16 }, { "F64", GGML_TYPE_F64 }, { "I64", GGML_TYPE_I64 }, { "I32", GGML_TYPE_I32 }, { "I16", GGML_TYPE_I16 },
+        { "I8", GGML_TYPE_I8 }, { "U8", GGML_TYPE_I8 }, { "BOOL", GGML_TYPE_I8 },
+    };
+    struct gguf_context * ctx = new gguf_context;
+    ctx->offset = 8 + n_header;
+    ctx->size   = n_file > ctx->offset ? n_file - ctx->offset : 0;
+    gguf_safetensors_header h = { header.data(), header.data() + header.size() };
+    std::string name;
+    h.want('{');
+    for (bool first = true; h.ok && !h.next('}'); first = false) {
+        if (!first) { h.want(','); }
+        name = h.text();
+        h.want(':');
+        h.want('{');
+        const bool about = name == "__metadata__"; // text with a name each
+        std::string type;
+        std::vector<int64_t> shape, bytes;
+        for (bool first_key = true; h.ok && !h.next('}'); first_key = false) {
+            if (!first_key) { h.want(','); }
+            const std::string key = h.text();
+            h.want(':');
+            if (about) { h.text(); } else if (key == "dtype") { type = h.text(); } else if (key == "shape") { shape = h.numbers(); } else if (key == "data_offsets") { bytes = h.numbers(); } else { h.ok = false; }
+        }
+        if (about || !h.ok) {
+            continue;
+        }
+        gguf_tensor_info info = {};
+        info.t.type = GGML_TYPE_COUNT;
+        for (const auto & t : types) { if (type == t.name) { info.t.type = t.type; } }
+        h.ok = info.t.type != GGML_TYPE_COUNT && name.size() < GGML_MAX_NAME && shape.size() <= GGML_MAX_DIMS && bytes.size() == 2;
+        if (!h.ok) {
+            break;
+        }
+        int64_t n = (int64_t) ggml_type_size(info.t.type);
+        for (size_t i = 0; i < GGML_MAX_DIMS; i++) { // the last dimension comes first here
+            info.t.ne[i] = i < shape.size() ? shape[shape.size() - 1 - i] : 1;
+            info.t.nb[i] = (size_t) n;
+            h.ok = h.ok && (info.t.ne[i] == 0 || n <= INT64_MAX / info.t.ne[i]);
+            n = h.ok ? n * info.t.ne[i] : 0;
+        }
+        h.ok = h.ok && bytes[1] - bytes[0] == n && (uint64_t) bytes[1] <= ctx->size;
+        ggml_set_name(&info.t, name.c_str());
+        info.offset = (uint64_t) bytes[0];
+        info.name   = name;
+        ctx->info.push_back(info);
+    }
+    if (!h.ok) {
+        GGML_LOG_ERROR("%s: this safetensors file cannot be read (at '%s')\n", __func__, name.c_str());
+    }
+    if (!h.ok || (params.ctx != nullptr && !gguf_make_tensors(ctx, params.ctx))) {
+        gguf_free(ctx);
+        return nullptr;
+    }
+    return ctx;
+}
+
 static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr, struct gguf_init_params params, bool long_names = false) {
     struct gguf_context * ctx = new gguf_context;
 
@@ -983,6 +1108,19 @@ struct gguf_context * gguf_init_from_file_ptr(FILE * file, struct gguf_init_para
     const int64_t cur = gguf_ftell(file);
     if (cur < 0) {
         return nullptr;
+    }
+
+    { // fork: a safetensors file begins with the size of its header
+        unsigned char begin[9] = {};
+        const bool other = fread(begin, 1, 9, file) == 9 && memcmp(begin, GGUF_MAGIC, 4) != 0 && begin[8] == '{';
+        if (gguf_fseek(file, cur + (other ? 8 : 0), SEEK_SET) != 0) {
+            return nullptr;
+        }
+        if (other) {
+            uint64_t n_header = 0;
+            for (int i = 7; i >= 0; i--) { n_header = n_header << 8 | begin[i]; }
+            return gguf_init_from_safetensors(file, n_header, params);
+        }
     }
 
     gguf_file_reader reader = {

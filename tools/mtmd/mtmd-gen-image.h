@@ -525,6 +525,7 @@ struct mtmd_graph_ltx : mtmd_graph_rows {
     using mtmd_graph_rows::mtmd_graph_rows;
 
     std::string net = "dit";
+    int n_first = 0; // rows of the first latent frame
 
     // once for each prompt: "inp_text" [the states of all layers of the text model behind each other, n_tokens], "inp_freq" and "inp_pos" to "out" [width, n_text]
     ggml_cgraph * build_text(int n_tokens, int n_states);
@@ -591,7 +592,7 @@ struct mtmd_gen_image_runner {
     // n_grey: of the frames, the last ones, which are not in rgba
     bool encode(const uint8_t * rgba, int width, int height, int n_frames, std::vector<float> & latent, int n_grey = 0);
     // MiniMax H3: what a step of a clip knows beside its rows. Its x is the sound, one row of a token for each step of a channel, then the clip
-    struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; }; // next: the noise at the end of the step
+    struct h3_clip { int n_text = 0, n_sound_steps = 0, n_latent = 0, rows = 0, cols = 0; float next = 0.0f; }; // LTX reads rows and cols too. next: the noise at the end of the step
     h3_clip h3;
     bool has_sound() const { return model.cbx_tensors.count("v.gen.sound.dec_in_proj.weight") > 0; }
     std::vector<std::vector<float>> sounds; // of the last request, for each time: a value of the left and one of the right channel, and so on

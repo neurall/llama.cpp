@@ -222,6 +222,7 @@ struct mtmd_hparams {
     float              gen_image_flow_shift = 0.0f; // 0 = computed from the size of the picture
     std::string        gen_image_schedule;          // empty = the one of the model family
     std::vector<float> gen_image_sigmas;
+    std::string gen_image_sampler = "euler";
     int32_t            gen_image_size         = 0;     // of a side in pixels, 0 = the default of all models
     bool               gen_image_v_prediction = false; // Stable Diffusion: the network gives a velocity, else the noise
     float              gen_image_boundary = 0.0f;   // the network for high noise runs from this noise level on
