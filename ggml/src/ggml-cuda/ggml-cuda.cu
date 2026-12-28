@@ -6821,7 +6821,7 @@ static enum ggml_status ggml_backend_cuda_graph_compute_body(ggml_backend_t back
 #endif // USE_CUDA_GRAPH
 
 #ifdef USE_CUDA_GRAPH
-    if (!use_cuda_graph || cuda_graph_update_required) {   // before the capture: it waits for the stream
+    if ((!use_cuda_graph || cuda_graph_update_required) && !ggml_cuda_no_recording_fork(cuda_ctx)) {   // before the capture: it waits for the stream
         const bool may = ggml_cuda_graphs_trim_fork(cuda_ctx, graph_key);
         if (!may && use_cuda_graph && cuda_ctx->cuda_graph(graph_key)->instances.empty()) {   // runs unrecorded
             use_cuda_graph = false;

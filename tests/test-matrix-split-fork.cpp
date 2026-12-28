@@ -408,8 +408,10 @@ void run_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards
     if (gaps) {
         ggml_msplit_place(m, 0, pool[0].get(), off, need[0] - 1);
         if (ggml_msplit_cut(m, cut.gf)) { printf("  %s: a graph larger than its place was not refused\n", of.c_str()); fails++; }
+        if (ggml_msplit_short(m) != 0) { printf("  %s: card %d is named as the one without room, not card 0\n", of.c_str(), ggml_msplit_short(m)); fails++; }
         ggml_msplit_place(m, 0, pool[0].get(), off, need[0]);
         if (!ggml_msplit_cut(m, cut.gf)) { printf("  %s: the cut failed in a place of the size it asked for\n", of.c_str()); fails++; ggml_msplit_free(m); return; }
+        if (ggml_msplit_short(m) != -1) { printf("  %s: a cut with room names card %d as short\n", of.c_str(), ggml_msplit_short(m)); fails++; }
     }
     const int n_sums = ggml_msplit_n_sums(m), want_sums = 2 * N_LAYER;
     if (n_sums != want_sums) { printf("  %s: %d sums, %d expected (one behind each attention and each feed-forward)\n", of.c_str(), n_sums, want_sums); fails++; }

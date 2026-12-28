@@ -942,6 +942,7 @@ struct ggml_msplit {
     std::vector<std::vector<late_t>>                          late;       // per card: its parts of weights that wait in host memory
     std::vector<std::vector<std::vector<size_t>>>             late_at;    // per card, per piece: the ones it is the first to read
     bool                                                      ahead_on = true;    // ggml_msplit_late_ahead
+    int                                                       short_card = -1;    // ggml_msplit_short
     bool                                                      ahead = false;      // of the graph cut last: they are sent while the piece before computes
     struct side_t { ggml_backend_ptr queue; ggml_backend_event_ptr room, sent; }; // room: the piece before last has ended, its memory can be written
     std::vector<side_t>                                       side;               // per card: what sends them
@@ -1236,6 +1237,7 @@ void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backend_buffer_
 
 void ggml_msplit_late(struct ggml_msplit * m, bool on) { m->late_on = on; }
 void ggml_msplit_late_ahead(struct ggml_msplit * m, bool on) { m->ahead_on = on; }
+int  ggml_msplit_short(const struct ggml_msplit * m) { return m->short_card; }
 
 // a second queue and two events for every card. A CPU computes at once and needs none: there only the places are those of sending ahead (the unit test)
 static bool msplit_side_ready(ggml_msplit & m) {
@@ -1814,6 +1816,7 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
         m.gctx.reset(ggml_init(ip));
     }
     m.ahead = m.ahead_on && max_late > 0 && msplit_side_ready(m);
+    m.short_card = -1;
     for (size_t j = 0; j < m.n; j++) {
         ggml_cgraph * full = m.full[j] = ggml_new_graph_custom(m.gctx.get(), full_cap, false);
         // a part from host memory takes its place where the piece begins that reads it first, or the piece before it (m.ahead): it is sent before or beside that
@@ -1857,9 +1860,11 @@ bool ggml_msplit_cut(struct ggml_msplit * mp, struct ggml_cgraph * gf) {
             m.ahead_on = false;
             const bool ok = ggml_msplit_cut(mp, gf);
             m.ahead_on = true;
+            if (ok) { m.short_card = (int) j; }
             return ok;
         }
         if (!fits) {
+            m.short_card = (int) j;
             GGML_LOG_ERROR("%s: card %zu (%s) has no memory for its part of the graph\n", __func__, j, ggml_backend_name(m.cards[j]));
             return false;
         }

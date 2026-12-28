@@ -52,7 +52,7 @@ private:
         ggml_backend_t backend = nullptr;
         ggml_backend_ptr owned;
         ggml_context_ptr ctx;
-        ggml_backend_buffer_ptr buf, scratch; // the parts that stay, and what the kernels take beside the graph
+        ggml_backend_buffer_ptr buf, scratch, work; // the parts that stay, what the kernels take beside the graph, and the graph's own place
         std::map<const ggml_tensor *, ggml_tensor *> parts;
         size_t here = 0, whole = 0; // bytes of its parts that stay, and of all of them
     };
@@ -68,4 +68,9 @@ private:
     ggml_msplit_state cut_of(const ggml_tensor * t) const;
 
     void lend_scratch(card & c, bool on);
+    void open();                          // the split of all cards, its graphs in memory of its own
+    void keep(size_t j, size_t bytes);    // which parts of card j stay there: the small ones first, bytes at most
+    std::vector<ggml_tensor *> all;       // the network's weights, the small ones first
+    std::vector<build_t> graphs;          // those of prepare()
+    bool goes_ahead = false;              // the cards have room for the parts of two pieces
 };

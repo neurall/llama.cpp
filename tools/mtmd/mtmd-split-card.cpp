@@ -66,6 +66,7 @@ void mtmd_split_cards::close() {
         c.parts.clear();
         c.buf.reset();
         c.scratch.reset();
+        c.work.reset();
         c.ctx.reset();
     }
 }
@@ -119,7 +120,7 @@ double mtmd_split_cards::seconds(size_t n_passes) const {
         sent.push_back((double) (c.whole - c.here) * n_passes);
         part.push_back(c.whole > 0 ? (double) (c.whole - c.here) / c.whole : 0.0);
     }
-    return mtmd_plan_split(speeds, shares, sent, part, sums, ahead());
+    return mtmd_plan_split(speeds, shares, sent, part, sums, goes_ahead);
 }
 
 size_t mtmd_split_cards::sent() const {
@@ -139,7 +140,8 @@ bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weig
     close();
     this->d_head = d_head;
     block = 1;
-    std::vector<ggml_tensor *> all;
+    all.clear();
+    graphs = builds;
     for (const auto & [name, t] : weights) {
         if (name.rfind(prefix, 0) == 0) {
             GGML_ASSERT(ggml_backend_buffer_is_host(t->buffer) && ggml_backend_buffer_get_usage(t->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
@@ -162,22 +164,11 @@ bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weig
         shares = mtmd_plan_shares(per_pass, bytes);
     }
 
-    std::vector<ggml_backend_t> used;
     for (auto & c : cards) {
         llama_layer_pool_room_fork(ggml_backend_get_device(c.backend)); // opens the pool of a card that no model has used
-        used.push_back(c.backend);
     }
-    auto leaf = [](const ggml_tensor * t, void * ud) {
-        return ((const mtmd_split_cards *) ud)->cut_of(t);
-    };
-    auto part = [](const ggml_tensor * t, size_t j, void * ud) -> ggml_tensor * {
-        const auto & parts = ((const mtmd_split_cards *) ud)->cards[j].parts;
-        const auto it = parts.find(t);
-        return it == parts.end() ? nullptr : it->second;
-    };
-    split = ggml_msplit_new(used.data(), used.size(), host, leaf, part, this);
-    ggml_msplit_late(split, true);
-    ggml_msplit_late_ahead(split, ahead());
+    goes_ahead = ahead();
+    open();
 
     // the graphs take their room first, with every part on its way through it; the rest of the pools holds parts that stay
     std::vector<size_t> scratch(cards.size(), 0);
@@ -187,6 +178,7 @@ bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weig
             close();
             return false;
         }
+        goes_ahead = goes_ahead && ggml_msplit_short(split) < 0;
         sums += (double) ggml_msplit_sum_bytes(split);
         for (size_t j = 0; j < cards.size(); j++) {
             scratch[j] = std::max(scratch[j], ggml_msplit_scratch(split, j));
@@ -204,45 +196,119 @@ bool mtmd_split_cards::prepare(const std::map<std::string, ggml_tensor *> & weig
             }
         }
         lend_scratch(c, true);
-        ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * (all.size() + 1), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
-        c.ctx.reset(ggml_init(params));
-        ggml_context_ptr shapes(ggml_init(params));
-        const size_t left = ggml_backend_pool_left_fork(dev), align = ggml_backend_buft_get_alignment(buft);
-        c.here = c.whole = 0;
-        for (ggml_tensor * t : all) {
-            const auto     st = cut_of(t);
-            ggml_tensor *  p  = ggml_msplit_part_shape(shapes.get(), t, &st, cards.size(), j);
-            const size_t   n  = GGML_PAD(ggml_backend_buft_get_alloc_size(buft, p), align);
-            c.whole += n;
-            if (c.here + n > left) {
-                continue;
-            }
-            c.here += n;
-            p = ggml_msplit_part_shape(c.ctx.get(), t, &st, cards.size(), j);
-            ggml_set_name(p, t->name);
-            c.parts[t] = p;
-        }
+        keep(j, ggml_backend_pool_left_fork(dev));
     }
     return true;
 }
 
+void mtmd_split_cards::open() {
+    std::vector<ggml_backend_t> used;
+    for (auto & c : cards) {
+        used.push_back(c.backend);
+    }
+    auto leaf = [](const ggml_tensor * t, void * ud) {
+        return ((const mtmd_split_cards *) ud)->cut_of(t);
+    };
+    auto part = [](const ggml_tensor * t, size_t j, void * ud) -> ggml_tensor * {
+        const auto & parts = ((const mtmd_split_cards *) ud)->cards[j].parts;
+        const auto it = parts.find(t);
+        return it == parts.end() ? nullptr : it->second;
+    };
+    ggml_msplit_free(split);
+    split = ggml_msplit_new(used.data(), used.size(), host, leaf, part, this);
+    ggml_msplit_late(split, true);
+    ggml_msplit_late_ahead(split, goes_ahead);
+}
+
+void mtmd_split_cards::keep(size_t j, size_t bytes) {
+    card & c = cards[j];
+    ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(c.backend);
+    const size_t align = ggml_backend_buft_get_alignment(buft);
+    ggml_init_params params = { /*.mem_size =*/ ggml_tensor_overhead() * (all.size() + 1), /*.mem_buffer =*/ nullptr, /*.no_alloc =*/ true };
+    c.parts.clear();
+    c.ctx.reset(ggml_init(params));
+    ggml_context_ptr shapes(ggml_init(params));
+    c.here = c.whole = 0;
+    for (ggml_tensor * t : all) {
+        const auto    st = cut_of(t);
+        ggml_tensor * p  = ggml_msplit_part_shape(shapes.get(), t, &st, cards.size(), j);
+        const size_t  n  = GGML_PAD(ggml_backend_buft_get_alloc_size(buft, p), align);
+        c.whole += n;
+        if (c.here + n > bytes) {
+            continue;
+        }
+        c.here += n;
+        p = ggml_msplit_part_shape(c.ctx.get(), t, &st, cards.size(), j);
+        ggml_set_name(p, t->name);
+        c.parts[t] = p;
+    }
+}
+
+// The graphs were measured with every part on its way. With parts that stay the others lie differently, and that may take more: 356 instead of 350 MiB, the split
+// was given up in its first step (Wan 2.2 on two 2 GB cards, 2026-12-28). So the parts take their place first, each graph is cut in what they leave, and a card that
+// has too little for one keeps a part less
 bool mtmd_split_cards::place() {
-    for (size_t j = 0; j < cards.size(); j++) {
-        card & c = cards[j];
-        if (!c.parts.empty()) {
-            ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(c.backend);
-            c.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(c.ctx.get(), buft));
-            if (!c.buf) {
+    open(); // the memory of the measured graphs goes back to the pools
+    for (auto & c : cards) {
+        if (c.scratch) { // it lay behind those graphs: to the front, so that the rest is one piece
+            const size_t n = ggml_backend_buffer_get_size(c.scratch.get());
+            lend_scratch(c, false);
+            c.scratch.reset();
+            c.scratch.reset(ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(c.backend), n));
+            if (!c.scratch) {
                 close();
                 return false;
             }
-            ggml_backend_buffer_set_usage(c.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-            for (auto & [t, p] : c.parts) {
-                const auto st = cut_of(t);
-                ggml_msplit_send_part(split, j, t, p, &st);
-            }
-            ggml_backend_synchronize(c.backend);
         }
+    }
+    auto lay = [&](size_t j) {
+        card & c = cards[j];
+        ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(c.backend);
+        c.work.reset();
+        c.buf.reset();
+        if (!c.parts.empty()) {
+            c.buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(c.ctx.get(), buft));
+            if (!c.buf) {
+                return false;
+            }
+            ggml_backend_buffer_set_usage(c.buf.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+        }
+        const size_t room = ggml_backend_pool_left_fork(ggml_backend_get_device(c.backend));
+        c.work.reset(room > 0 ? ggml_backend_buft_alloc_buffer(buft, room) : nullptr);
+        if (!c.work) {
+            return false;
+        }
+        ggml_msplit_place(split, j, c.work.get(), 0, room);
+        return true;
+    };
+    for (size_t j = 0; j < cards.size(); j++) {
+        if (!lay(j)) {
+            close();
+            return false;
+        }
+    }
+    for (size_t i = 0; i < graphs.size(); i++) {
+        while (!ggml_msplit_cut(split, graphs[i]()) || (goes_ahead && ggml_msplit_short(split) >= 0)) {
+            const int j = ggml_msplit_short(split);
+            if (j < 0 || cards[j].parts.empty()) {
+                close();
+                return false;
+            }
+            keep(j, cards[j].here - 1);
+            if (!lay(j)) {
+                close();
+                return false;
+            }
+            i = 0; // the graphs before this one lie differently now
+        }
+    }
+    for (size_t j = 0; j < cards.size(); j++) {
+        card & c = cards[j];
+        for (auto & [t, p] : c.parts) {
+            const auto st = cut_of(t);
+            ggml_msplit_send_part(split, j, t, p, &st);
+        }
+        ggml_backend_synchronize(c.backend);
         LOG_INF("%s: matrix split: %s computes %.0f %% of every matrix: %.1f of the %.1f MiB of its parts stay there, %.1f MiB of work, %.1f MiB for the kernels\n", __func__,
                 ggml_backend_dev_name(ggml_backend_get_device(c.backend)), 100.0 * shares[j] / std::accumulate(shares.begin(), shares.end(), 0.0f), c.here / MIB, c.whole / MIB, ggml_msplit_peak(split, j) / MIB, (c.scratch ? ggml_backend_buffer_get_size(c.scratch.get()) : 0) / MIB);
     }

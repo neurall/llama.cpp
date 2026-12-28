@@ -43,6 +43,8 @@ GGML_API void ggml_msplit_place(struct ggml_msplit * m, size_t card, ggml_backen
 GGML_API void   ggml_msplit_late(struct ggml_msplit * m, bool on);
 // on (the default): such parts go up on a queue of their own while the piece before theirs computes, where the cards have events. From the next cut on
 GGML_API void   ggml_msplit_late_ahead(struct ggml_msplit * m, bool on);
+// the card whose memory did not hold the graph cut last, or held it only without the parts that go up ahead; -1: none
+GGML_API int    ggml_msplit_short(const struct ggml_msplit * m);
 // fills card j's part p of the whole tensor t in host memory, cut as st says; the card's queue does it
 GGML_API void   ggml_msplit_send_part(struct ggml_msplit * m, size_t card, const struct ggml_tensor * t, struct ggml_tensor * p, const ggml_msplit_state * st);
 GGML_API size_t ggml_msplit_late_bytes(const struct ggml_msplit * m, size_t card);   // sent to the card at each run of the graph cut last
