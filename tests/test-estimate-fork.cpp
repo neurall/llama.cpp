@@ -593,6 +593,12 @@ int main() {
               dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2.5 * G) && dense_pool_cap((size_t) (2 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2 * G) &&
               dense_pool_cap((size_t) (20 * G), true, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (20 * G) && dense_pool_cap((size_t) (20 * G), false, (size_t) G, 0, 131072, 4096, 0) == (size_t) (20 * G) &&
               dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, (size_t) G) == (size_t) (3.5 * G));
+        check("one card for one-pass requests: equal cards the first, a card at night's limit is passed over whichever it is",
+              one_pass_card(8e8, { 23e9, 23e9 }, { 1.0, 1.01 }) == 0 && one_pass_card(8e8, { 23e9, 23e9 }, { 1.0, 0.4 }) == 0 && one_pass_card(8e8, { 23e9, 23e9 }, { 0.4, 1.0 }) == 1);
+        check("one card for one-pass requests: the fast card is full, three cards, no speed measured",
+              one_pass_card(8e8, { 5e8, 23e9 }, { 3.0, 1.0 }) == 1 && one_pass_card(8e8, { 23e9, 23e9, 23e9 }, { 1.0, 2.0, 1.5 }) == 1 && one_pass_card(8e8, { 23e9, 23e9 }, { 0.0, 0.0 }) == 0);
+        check("one card for one-pass requests: no card holds it, one card, no size known: no pick",
+              one_pass_card(8e8, { 5e8, 6e8 }, { 1.0, 1.0 }) == -1 && one_pass_card(8e8, { 23e9 }, { 1.0 }) == -1 && one_pass_card(0.0, { 23e9, 23e9 }, { 1.0, 1.0 }) == -1);
         {   // two cards, a dense model: whole layers per card or every matrix halved over both. us of one layer from the measured rows of 2026-12-25 (two RTX 3090, 1024-token
             // answers, no draft): an answer's token whole = 1e6 / (o/s) / layers, halved the same; a prompt token whole on one card from the one-card rows (i/s)
             struct row { const char * name; int layers; double one_ps, half_ps, whole_os, half_os; };   // i/s on one card, i/s halved, o/s with whole layers, o/s halved

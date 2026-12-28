@@ -143,6 +143,17 @@ static inline const char * cut_refused(const cut_gate & g) {
 static inline double cut_read_bytes(double bytes, double experts, uint32_t used, uint32_t count) {
     return count > 0 && used > 0 && used < count ? bytes - experts * (1.0 - (double) used / count) : bytes;
 }
+// The one card a model runs on whose requests are a single pass (a sentence spoken, a recording written down): the passes of several cards overlap only when one follows another, so a
+// second card adds the hand-over of every pass and token and wins nothing (Qwen3-ASR 0.21 s a request on one card, 0.29 on two; Cohere 0.42 and 0.56; 2026-12-28). The fastest card that
+// holds the weights; of cards within 3 % the first. -1: none holds them, or there is no choice. rate: 0 where nothing was measured
+static inline int one_pass_card(double need_b, const std::vector<double> & free_b, const std::vector<double> & rate) {
+    if (free_b.size() < 2 || rate.size() != free_b.size() || !(need_b > 0.0)) { return -1; }
+    int best = -1;
+    for (size_t i = 0; i < free_b.size(); ++i) {
+        if (need_b < free_b[i] && (best < 0 || rate[i] > 1.03 * rate[best])) { best = (int) i; }
+    }
+    return best;
+}
 struct cut_in { int n_layer = 0; std::vector<int> toks; std::vector<std::vector<double>> card; std::vector<double> cut, placed; };
 // move_ms >= 0: the prompt on whole layers, the answer with the layers cut that have a twin on every card (src/llama-matrix-split-fork.h: as many as the slowest card holds, times
 // the cards), the faster cards' other layers whole; move_ms: what all the matrices and the KV would take to their parts and back (cut_move_ms). < 0: both on the cut

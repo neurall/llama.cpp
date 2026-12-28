@@ -3127,6 +3127,40 @@ static int common_dense_ram_way(const common_params & params, int n_layer, int n
     return way;
 }
 
+// a model that hears or speaks and does not see: its second file says so. No such file: not one
+static bool common_sound_only(const std::string & mmproj) {
+    if (mmproj.empty()) { return false; }
+    gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+    gguf_context * g = gguf_init_from_file(mmproj.c_str(), gp);
+    if (!g) { return false; }
+    bool sound = false, sight = false;
+    for (int64_t i = 0; i < gguf_get_n_kv(g); ++i) {
+        const std::string k = gguf_get_key(g, i);
+        if (k.compare(0, 9, "clip.has_") != 0 || gguf_get_kv_type(g, i) != GGUF_TYPE_BOOL || !gguf_get_val_bool(g, i)) { continue; }
+        (k.find("audio") != std::string::npos ? sound : sight) = true;
+    }
+    gguf_free(g);
+    return sound && !sight;
+}
+// such a model goes whole on one card (one_pass_card); cards or a split given by hand stay. --moe sound-one-card=0: its layers over all cards, as before
+static bool common_sound_card(common_params & params) {
+    const char * o = llama_moe_get_opt("sound-one-card");
+    const bool own = !params.devices.empty() || params.split_mode != LLAMA_SPLIT_MODE_LAYER ||
+                     std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });
+    if ((o && atoi(o) == 0) || params.fork_off || own || g_gpu_used.size() < 2 || !common_sound_only(params.mmproj.path)) { return false; }
+    std::vector<double> free_b, rate;
+    for (ggml_backend_dev_t d : g_gpu_used) {
+        size_t f = 0, t = 0; ggml_backend_dev_memory(d, &f, &t);
+        free_b.push_back((double) f); rate.push_back(llama_gpu_rate_fork(d));
+    }
+    // shortcut: the weights of both files count, the KV does not: it grows in the pool with the requests, and a recording's is a few MiB
+    const int k = one_pass_card((double) common_model_file_size(params.model.path) + (double) common_model_file_size(params.mmproj.path), free_b, rate);
+    if (k < 0) { return false; }
+    params.devices = { g_gpu_used[k], nullptr };
+    decide_fork("sound_card", ggml_backend_dev_name(g_gpu_used[k]), "a request of a model that only hears or speaks is one pass: several cards have nothing to do at the same time (--moe sound-one-card=0: all cards)");
+    return true;
+}
+
 static bool common_dense_halves(common_params & params, const std::string & arch, int n_layer, uint32_t n_embd, bool plain, bool prefer_in, bool prefer_out, bool pool) {
     const char * o = llama_moe_get_opt("dense-halves");
     const bool given = o && atoi(o) != 0;
@@ -3355,6 +3389,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         size_t vf = 0, vm = 0;
         int    ng = 0;
         common_gpu_free(vf, vm, ng, params.devices);
+        if (common_sound_card(params)) { common_gpu_free(vf, vm, ng, params.devices); }
         const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
         const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
         g_dense_src_fork.arch = arch; g_dense_src_fork.n_embd = n_embd; g_dense_src_fork.plain = loop_n <= 1 && !folded;
