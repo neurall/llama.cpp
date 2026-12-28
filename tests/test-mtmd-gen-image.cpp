@@ -1001,6 +1001,53 @@ static void test_loras(testing & t) {
     const std::string gguf = dir + "third.gguf";
     t.assert_true("LoRA as GGUF written", write_gguf(gguf, "llama", { { "blocks.0.cross_attn.o.weight.lora_a", { 128, 1 }, GGML_TYPE_BF16 }, { "blocks.0.cross_attn.o.weight.lora_b", { 1, 64 }, GGML_TYPE_BF16 } }, 0.0f));
     check("a LoRA as GGUF, without its ending", mtmd_parts_open(model + "," + dir + "third:0.5"), "v.gen.dit.blocks.0.cross_attn.o.weight", 0.0f, 128, 0.5f);
+    // most of a LoRA's changes are smaller than a level of a packed type: what counts is that their sum arrives
+    for (const ggml_type type : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0, GGML_TYPE_BF16, GGML_TYPE_F16, GGML_TYPE_F32 }) {
+        const int64_t n_in = 1024, n_out = 256;
+        std::vector<float> w(n_in * n_out), down(n_in), up(n_out);
+        std::mt19937 rng(7);
+        std::normal_distribution<float> normal(0.0f, 0.02f);
+        for (auto * v : { &w, &down, &up }) {
+            for (auto & x : *v) {
+                x = normal(rng);
+            }
+        }
+        std::vector<uint8_t> before(ggml_row_size(type, n_in) * n_out);
+        ggml_quantize_chunk(type, w.data(), before.data(), 0, n_out, n_in, nullptr);
+        auto floats = [&](const std::vector<uint8_t> & data) {
+            std::vector<float> v(w.size());
+            if (type == GGML_TYPE_F32) {
+                std::memcpy(v.data(), data.data(), data.size());
+            } else {
+                ggml_get_type_traits(type)->to_float(data.data(), v.data(), v.size());
+            }
+            return v;
+        };
+        w = floats(before);
+        auto part = [&](const std::vector<float> & values, std::vector<int64_t> shape) {
+            mtmd_parts::made m;
+            m.values = values, m.shape = shape;
+            return m;
+        };
+        for (const float size : { 0.0f, 0.0005f, 0.01f, 0.5f, 20.0f }) { // of the change against the weights
+            const mtmd_parts::mixed m = { type, n_in, n_out, { { part(down, { 1, n_in }), part(up, { n_out, 1 }), size / 0.02f } } };
+            auto after = before;
+            m.add_to(after);
+            const std::string what = std::string(ggml_type_name(type)) + ", LoRA of " + std::to_string(size) + " of the weights";
+            if (size == 0.0f) {
+                t.assert_true(what + ": nothing changes", after == before);
+                continue;
+            }
+            const auto v = floats(after);
+            double sum = 0.0, all = 0.0;
+            for (size_t k = 0; k < w.size(); k++) {
+                const double d = (double) m.of[0].strength * up[k / n_in] * down[k % n_in];
+                sum += (v[k] - (double) w[k]) * d;
+                all += d * d;
+            }
+            t.assert_true(what + ": " + std::to_string(100.0 * sum / all) + " % arrive", std::fabs(sum / all - 1.0) < 0.1);
+        }
+    }
     t.assert_true("a LoRA of another model is refused", parts_refused(model + "," + other));
     t.assert_true("other sizes are refused", write_lora(other, { { "blocks.0.ffn.0.", 64, 256, 1.0f, 1.0f, 0, "lora_A.weight", "lora_B.weight" } }) && parts_refused(model + "," + other));
     t.assert_true("other kinds are refused", write_lora(other, { { "blocks.0.ffn.0.", 128, 256, 1.0f, 1.0f, 0, "hada_w1_a", "hada_w1_b" } }) && parts_refused(model + "," + other));

@@ -403,6 +403,100 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
     return res;
 }
 
+// A LoRA changes most weights by less than a level of their type, and the weights lie exactly on levels: rounded to the nearest one, Wan 14B in Q4_K kept
+// 0 % of a LoRA. So a value goes up or down by chance, as often as it is near to each: no single weight has the exact value, their sums have it.
+static float chance(uint32_t i) { // 0 to 1, the same in every run
+    i = (i ^ i >> 16) * 0x85ebca6bu;
+    i = (i ^ i >> 13) * 0xc2b2ae35u;
+    return (float) ((i ^ i >> 16) >> 8) * (1.0f / (1 << 24));
+}
+
+// the levels of a block of a type: value = step * level + base, for each group of n_group values
+struct levels {
+    int n_block = 0, n_group = 0, lo = 0, hi = 0;
+    float step[16], base[16];
+};
+
+static float half_at(const uint8_t * p) {
+    ggml_fp16_t h;
+    std::memcpy(&h, p, sizeof(h));
+    return ggml_fp16_to_fp32(h);
+}
+
+static levels levels_of(ggml_type type, const uint8_t * block) {
+    levels res;
+    if (type == GGML_TYPE_Q8_0) {
+        res.n_block = res.n_group = 32, res.lo = -127, res.hi = 127, res.step[0] = half_at(block), res.base[0] = 0.0f;
+    } else if (type == GGML_TYPE_Q6_K) {
+        res.n_block = 256, res.n_group = 16, res.lo = -32, res.hi = 31;
+        for (int j = 0; j < 16; j++) {
+            res.step[j] = half_at(block + 208) * (int8_t) block[192 + j], res.base[j] = 0.0f;
+        }
+    } else if (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) {
+        res.n_block = 256, res.n_group = 32, res.hi = type == GGML_TYPE_Q4_K ? 15 : 31;
+        const uint8_t * s = block + 4;
+        for (int j = 0; j < 8; j++) {
+            res.step[j] =  half_at(block)     * (j < 4 ? s[j] & 63     : (s[j + 4] & 15) | (s[j - 4] >> 6) << 4);
+            res.base[j] = -half_at(block + 2) * (j < 4 ? s[j + 4] & 63 : (s[j + 4] >> 4) | (s[j] >> 6) << 4);
+        }
+    }
+    return res;
+}
+
+static void write_levels(ggml_type type, uint8_t * block, const int * level) {
+    if (type == GGML_TYPE_Q8_0) {
+        for (int i = 0; i < 32; i++) {
+            block[2 + i] = (uint8_t) (int8_t) level[i];
+        }
+    } else if (type == GGML_TYPE_Q6_K) {
+        for (int i = 0; i < 256; i++) {
+            const int part = i / 128, row = i % 128 / 32, col = i % 32, v = level[i] + 32;
+            uint8_t & low = block[64 * part + 32 * (row % 2) + col], & high = block[128 + 32 * part + col];
+            low  = row < 2  ? v & 15 : low | (v & 15) << 4;
+            high = row == 0 ? v >> 4 : high | (v >> 4) << 2 * row;
+        }
+    } else {
+        const int at = type == GGML_TYPE_Q4_K ? 16 : 48; // Q5_K has the fifth bits before the others
+        if (type == GGML_TYPE_Q5_K) {
+            std::memset(block + 16, 0, 32);
+        }
+        for (int i = 0; i < 256; i++) {
+            const int half = i / 32, col = i % 32;
+            uint8_t & low = block[at + 32 * (half / 2) + col];
+            low = half % 2 == 0 ? level[i] & 15 : low | (level[i] & 15) << 4;
+            if (type == GGML_TYPE_Q5_K) {
+                block[16 + col] |= (level[i] >> 4) << half;
+            }
+        }
+    }
+}
+
+// the block keeps its scales: the search for new ones took 83 s for the 28 billion values of Wan 14B. It gets new ones when its values are outside of them
+static void pack_by_chance(ggml_type type, const float * w, uint8_t * block, uint32_t first) {
+    int level[256];
+    for (const bool new_scales : { false, true }) {
+        if (new_scales) {
+            ggml_quantize_chunk(type, w, block, 0, 1, ggml_blck_size(type), nullptr);
+        }
+        const levels all = levels_of(type, block);
+        float outside = 0.0f, rounding = 0.0f; // squares of what the ends of the levels cut off, and of what rounding to the nearest level loses
+        for (int g = 0; g < all.n_block / all.n_group; g++) {
+            const float step = all.step[g];
+            for (int i = g * all.n_group; i < (g + 1) * all.n_group; i++) {
+                const float at = step == 0.0f ? 0.0f : (w[i] - all.base[g]) / step, in = std::min(std::max(at, (float) all.lo), (float) all.hi);
+                const float cut = step == 0.0f ? w[i] - all.base[g] : (at - in) * step;
+                level[i] = std::min((int) std::floor(in + chance(first + i)), all.hi);
+                outside += cut * cut;
+            }
+            rounding += all.n_group * step * step / 12.0f;
+        }
+        if (outside <= rounding) {
+            break;
+        }
+    }
+    write_levels(type, block, level);
+}
+
 void mtmd_parts::mixed::add_to(std::vector<uint8_t> & data) const {
     const int64_t n = n_row * n_rows;
     std::vector<float> w(n);
@@ -428,6 +522,28 @@ void mtmd_parts::mixed::add_to(std::vector<uint8_t> & data) const {
                     to[i] += f * d[i];
                 }
             }
+        }
+    }
+    const levels all = levels_of(type, data.data());
+    if (all.n_block) {
+        for (int64_t i = 0; i < n / all.n_block; i++) {
+            pack_by_chance(type, w.data() + i * all.n_block, data.data() + i * ggml_type_size(type), (uint32_t) (i * all.n_block));
+        }
+        return;
+    }
+    if (type == GGML_TYPE_BF16) {
+        for (int64_t i = 0; i < n; i++) {
+            uint32_t bits;
+            std::memcpy(&bits, &w[i], sizeof(bits));
+            const uint16_t v = (uint16_t) ((bits + (uint32_t) (chance((uint32_t) i) * 65536.0f)) >> 16);
+            std::memcpy(data.data() + 2 * i, &v, sizeof(v));
+        }
+        return;
+    }
+    if (ggml_is_quantized(type)) { // shortcut: add the levels of a type when a model with LoRAs uses it
+        static std::atomic<bool> said { false };
+        if (!said.exchange(true)) {
+            LOG_WRN("%s: a LoRA goes into weights of type %s rounded to the nearest level: a weak one may be lost. Q4_K, Q5_K, Q6_K, Q8_0 and unpacked weights keep it\n", __func__, ggml_type_name(type));
         }
     }
     ggml_quantize_chunk(type, w.data(), data.data(), 0, n_rows, n_row, nullptr);
