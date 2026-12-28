@@ -523,6 +523,15 @@ static constexpr __host__ __device__ int ggml_cuda_fattn_tile_get_ncols2(
     return 1;
 }
 
+// DV padded to 2, 4, 8 ... * warp_size: a thread copies 1, 2 or 4 values at once
+static constexpr __host__ __device__ int ggml_cuda_fattn_tile_pad_DV(const int DV, const int warp_size) {
+    int res = 2*warp_size;
+    while (res < DV) {
+        res *= 2;
+    }
+    return res;
+}
+
 static constexpr __host__ __device__ int ggml_cuda_fattn_tile_get_cols_per_block(
         const int DKQ, const int ncols2, const int ncols2_eff, const int64_t ne01) {
 #ifdef GGML_USE_HIP
@@ -800,7 +809,7 @@ static __device__ __forceinline__ void flash_attn_tile_iter(
     constexpr int np    = nwarps > ncols ? nwarps/ncols : 1; // number of parallel warps per Q column
     constexpr bool is_quant_kv = type_K != GGML_TYPE_F16 || type_V != GGML_TYPE_F16;
 
-    constexpr int DVp = (DV + 2*warp_size - 1) & ~(2*warp_size - 1); // DV padded to multiple of 2*warp_size.
+    constexpr int DVp = ggml_cuda_fattn_tile_pad_DV(DV, warp_size);
 
     // KQ_cs == KQ chunk size, number of KQ values in j direction to store as one contiguous chunk in memory.
     // KQ is originally 2D but uses a Z-shaped 3D memory pattern like KQ[ncols/KQ_cs][DVp][KQ_cs].
@@ -1161,7 +1170,7 @@ static __global__ void flash_attn_tile(
     static_assert(nbatch_fa % (np*warp_size) == 0, "nbatch_fa % (np*warp_size) != 0");
 
     constexpr int DKQp = (DKQ + 2*warp_size - 1) & ~(2*warp_size - 1); // DKQ padded to multiple of 2*warp_size.
-    constexpr int DVp  = (DV  + 2*warp_size - 1) & ~(2*warp_size - 1); // DV  padded to multiple of 2*warp_size.
+    constexpr int DVp  = ggml_cuda_fattn_tile_pad_DV(DV, warp_size);
 
     // Q_tmp == SRAM buffer to hold Q data for the entire lifetime of the kernel.
     // KV_tmp == SRAM buffer to hold fragments of K/V data while iterating over ne11.
