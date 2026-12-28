@@ -1009,7 +1009,7 @@ struct small_network {
             }
             const int64_t first = std::string(name) == "inp_time" ? 0 : ggml_nelements(t) / (to - from) * from; // each pass has its own numbers
             for (int64_t i = 0; i < ggml_nelements(t); i++) {
-                if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (name[8] - '0' + 1) % 7); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
+                if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) ((first + i) * (std::strlen(name) > 8 ? name[8] - '0' + 1 : 911) % (std::strlen(name) > 8 ? 7 : 4099)); } else { ((float *) t->data)[i] = std::cos(0.37f * (first + i)); }
             }
         }
         ggml_backend_graph_compute(backend.get(), gf);
@@ -1021,7 +1021,9 @@ struct small_network {
     void same(testing & t, const std::string & what, const std::vector<float> & whole, const std::vector<float> & got) const {
         double most = 0.0, largest = 0.0;
         for (size_t i = 0; i < whole.size() && i < got.size(); i++) {
-            most    = std::max(most, (double) std::fabs(got[i] - whole[i]));
+            const double off = std::fabs(got[i] - whole[i]);
+            most    = std::isfinite(off) ? std::max(most, off) : INFINITY; // std::max passes over a NaN
+            if (std::isinf(most)) { break; }
             largest = std::max(largest, (double) std::fabs(whole[i]));
         }
         t.assert_true(what + ": off by " + std::to_string(most) + " of " + std::to_string(largest), got.size() == whole.size() && largest > 0.0 && most < 1e-4 * largest);
@@ -1371,7 +1373,20 @@ static void test_h3_network_in_pieces(testing & t) {
         }
     }
     mtmd_graph_h3 text(w.model, w.weights);
-    t.assert_equal("values of the text part", (size_t) 192 * 5, w.compute(text, [&] { return text.build_text(5); }, 0, 1, {}).size());
+    auto run_text = [&] { return w.compute(text, [&] { return text.build_text(5); }, 0, 1, {}); };
+    const auto rows = run_text();
+    t.assert_equal("values of the text part", (size_t) 192 * 5, rows.size());
+
+    // some values that attention reads are larger than half precision holds. Larger ones and as much smaller weights behind them give the same rows
+    for (const std::string name : { "v.gen.dit.blocks.0.attn.", "v.gen.dit.token_refiner.blocks.0.attn." }) {
+        const std::string there = w.weights.count(name + "qkv_proj.weight") > 0 ? name : std::string(name).replace(name.find("dit."), 4, "text.");
+        ggml_tensor * qkv = w.weights.at(there + "qkv_proj.weight"), * out = w.weights.at(there + "out_proj.weight");
+        const int64_t n = ggml_nelements(qkv);
+        for (int64_t i = n / 3 * 2; i < n; i++) { ((float *) qkv->data)[i] *= 1e6f; }
+        for (int64_t i = 0; i < ggml_nelements(out); i++) { ((float *) out->data)[i] *= 1e-6f; }
+    }
+    w.same(t, "with values beyond half precision", first, w.run(1));
+    w.same(t, "the text part with such values", rows, run_text());
 }
 
 static void test_krea_network_in_pieces(testing & t) {

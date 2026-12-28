@@ -112,6 +112,7 @@ int mtmd_gen_image_h3_sound_steps(int n_frames); // latent sound: 40 a second at
 // the sound follows its own noise levels, both come from one schedule with a shift of 12 for the clip and 3 for the sound
 float mtmd_gen_image_h3_sound_level(float sigma);
 // time, row and column of all rows, each direction behind the other: the prompt, a given first frame if there is one, the sound of both channels, the clip of rows x cols tokens
+constexpr float mtmd_gen_image_h3_fine = 4096.0f; // the kernels take whole numbers: at the highest speed a place is off by 1 / 8192 of a radian at most
 std::vector<float> mtmd_gen_image_h3_places(int n_text, bool given, int n_sound_steps, int n_latent_frames, int rows, int cols);
 static constexpr size_t mtmd_gen_image_h3_sound_values = 32; // of a row of sound
 // the sampler carries the sound on the levels of the clip, where its way is straight too. In front of the network the first n values of x change to the level of the sound, behind it the velocity
@@ -473,12 +474,12 @@ struct mtmd_graph_h3 : mtmd_graph_rows {
     // once for each prompt: "inp_text" [text width, n_tokens] to "out" [width, n_tokens]
     ggml_cgraph * build_text(int n_tokens);
     // passes at one noise level, each of n_text rows of build_text(), then in "inp_latent" the rows of given frames (free of noise), of the sound (its values first, zeros behind them) and of
-    // the clip. "inp_time" and "inp_time_next": how much of the clip, the sound, the given frames and a given sound is there (0 to 1) at the start and the end of the step. "inp_pos" [rows, 3]:
-    // time, row and column. "out": the velocity of all rows behind the text, of which the given ones mean nothing
+    // the clip. "inp_time" and "inp_time_next": how much of the clip, the sound, the given frames and a given sound is there (0 to 1) at the start and the end of the step. "inp_pos" [rows, 4]:
+    // time, row, column and 0, times mtmd_gen_image_h3_fine. "out": the velocity of all rows behind the text, of which the given ones mean nothing
     ggml_cgraph * build_velocity(int n_text, int n_given, int n_sound, int n_clip, int n_passes = 1);
 
 private:
-    struct turn_t { ggml_tensor * cos, * sin; }; // [half of what turns, 1, rows]
+    struct turn_t { ggml_tensor * pos, * wait; }; // of the rows of a lane; 1 / speed of each value
     ggml_tensor * linear(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * normed(const std::string & name, ggml_tensor * x) const;
     ggml_tensor * mlp(const std::string & name, ggml_tensor * x) const;

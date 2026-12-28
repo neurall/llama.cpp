@@ -23,12 +23,15 @@ static ggml_tensor * h3_turned(ggml_context * ctx0, ggml_tensor * x, ggml_tensor
     return rest > 0 ? ggml_concat(ctx0, out, values(2 * half, rest), 0) : out;
 }
 
+// the values of some rows are larger than half precision holds, and attention reads them in it: they go through it as this part of them
+static constexpr float H3_PART = 1.0f / 128.0f;
+
 // all rows see each other. q, k, v: [head size, heads, rows]
 static ggml_tensor * h3_attention(ggml_context * ctx0, ggml_tensor * q, ggml_tensor * k, ggml_tensor * v) {
     ggml_tensor * a = ggml_flash_attn_ext(ctx0, ggml_permute(ctx0, q, 0, 2, 1, 3), ggml_permute(ctx0, ggml_cast(ctx0, k, GGML_TYPE_F16), 0, 2, 1, 3),
-            ggml_permute(ctx0, ggml_cast(ctx0, v, GGML_TYPE_F16), 0, 2, 1, 3), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
+            ggml_permute(ctx0, ggml_cast(ctx0, ggml_scale(ctx0, v, H3_PART), GGML_TYPE_F16), 0, 2, 1, 3), nullptr, 1.0f / std::sqrt((float) q->ne[0]), 0.0f, 0.0f);
     ggml_prec_set_acc(a, GGML_PREC_F32);
-    return ggml_reshape_2d(ctx0, a, a->ne[0] * a->ne[1], q->ne[2]);
+    return ggml_reshape_2d(ctx0, ggml_scale(ctx0, a, 1.0f / H3_PART), a->ne[0] * a->ne[1], q->ne[2]);
 }
 
 // many matrices of the pruned model are the product of two narrow ones
@@ -65,9 +68,15 @@ std::array<ggml_tensor *, 3> mtmd_graph_h3::heads(const std::string & name, ggml
     return res;
 }
 
+// the values j and j + 48 of a head turn together, by one of three places each
 ggml_tensor * mtmd_graph_h3::turned(ggml_tensor * x, const turn_t & t, int64_t from) const {
-    auto part = [&](ggml_tensor * y) { return y->ne[2] == x->ne[2] ? y : ggml_view_3d(ctx0, y, y->ne[0], y->ne[1], x->ne[2], y->nb[1], y->nb[2], from * y->nb[2]); };
-    return h3_turned(ctx0, x, part(t.cos), part(t.sin));
+    const int n = (int) t.wait->ne[0];
+    int parts[GGML_MROPE_SECTIONS] = { n / 3, n / 3, n / 3, 0 };
+    ggml_tensor * pos = t.pos;
+    if (pos->ne[0] != x->ne[2] || !ggml_is_contiguous(pos)) {
+        pos = ggml_cont(ctx0, ggml_view_2d(ctx0, pos, x->ne[2], pos->ne[1], pos->nb[1], from * pos->nb[0]));
+    }
+    return ggml_rope_multi(ctx0, x, ggml_reshape_1d(ctx0, pos, ggml_nelements(pos)), t.wait, 2 * n, parts, GGML_ROPE_TYPE_MROPE, 0, 1.0f, 1.0f / mtmd_gen_image_h3_fine, 0.0f, 1.0f, 0.0f, 0.0f);
 }
 
 ggml_cgraph * mtmd_graph_h3::build_text(int n_tokens) {
@@ -96,18 +105,31 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
     // the kinds of rows in a pass, one behind the other. Each reads a row of the values: 3 for each time (clip, sound, given frames, given sound), of the video, the text and the sound
     struct kind_t { int to, row; bool sound; };
     const kind_t kinds[4] = { { n_text, 0 * 3 + 1, false }, { n_text + n_given, 2 * 3 + 0, false }, { n_text + n_given + n_sound, 1 * 3 + 2, true }, { n_tokens, 0 * 3 + 0, false } };
-    // calls fn(from, to, kind) for each run of one kind in a piece, counted from its first row, and joins the results
-    auto by_kind = [&](const lane_t & l, const piece_t & c, auto fn) {
+    // calls fn(from, to, kind) for each run of one kind in a piece, counted from its first row, and joins the results.
+    // alike: fn is the same but for the values it reads. The longest run's goes over all rows then and the others are written over it: that copies a few rows and not all of them
+    auto by_kind = [&](const lane_t & l, const piece_t & c, bool alike, auto fn) {
         ggml_tensor * out = nullptr;
         const int first = l.from + c.from - c.pass * n_tokens, end = l.from + c.to - c.pass * n_tokens; // of the pass
+        struct run_t { int a, b; const kind_t * k; };
+        std::vector<run_t> runs;
         int from = 0;
         for (const auto & k : kinds) {
             const int a = std::max(first, from), b = std::min(end, k.to);
             if (a < b) {
-                ggml_tensor * y = fn(a - first, b - first, k);
-                out = out ? ggml_concat(ctx0, out, y, 1) : y;
+                runs.push_back({ a - first, b - first, &k });
             }
             from = k.to;
+        }
+        const auto most = std::max_element(runs.begin(), runs.end(), [](const run_t & x, const run_t & y) { return x.b - x.a < y.b - y.a; });
+        if (alike) {
+            out = fn(0, end - first, *most->k);
+        }
+        for (auto r = runs.begin(); r != runs.end(); r++) {
+            if (alike && r == most) {
+                continue;
+            }
+            ggml_tensor * y = fn(r->a, r->b, *r->k);
+            out = !out ? y : alike ? ggml_set_2d_inplace(ctx0, out, y, out->nb[1], r->a * out->nb[1]) : ggml_concat(ctx0, out, y, 1);
         }
         return out;
     };
@@ -125,7 +147,7 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
     ggml_tensor * inp_text = input(GGML_TYPE_F32, "inp_text", n_embd, n_passes * n_text);
     ggml_tensor * inp_time = input(GGML_TYPE_F32, "inp_time", n_times);
     ggml_tensor * inp_next = has("dit.endpoint_time_embedder.proj_in.weight") ? input(GGML_TYPE_F32, "inp_time_next", n_times) : nullptr;
-    ggml_tensor * inp_pos  = input(GGML_TYPE_F32, "inp_pos", lane_rows, 3);
+    ggml_tensor * inp_pos  = input(GGML_TYPE_I32, "inp_pos", lane_rows, 4);
     ggml_tensor * no_pos[3] = {};
 
     struct mods_t {
@@ -149,7 +171,7 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
                     c.x = rows(inp_text, at, at + n);
                     continue;
                 }
-                c.x = by_kind(l, c, [&](int a, int b, const kind_t & k) {
+                c.x = by_kind(l, c, false, [&](int a, int b, const kind_t & k) {
                     ggml_tensor * x = rows(inp_x, at + a, at + b);
                     if (!k.sound) {
                         return linear("video_patch_proj", by_cell(x, false));
@@ -164,16 +186,10 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
             }
             m.time = ggml_silu(ctx0, m.time);
             ggml_build_forward_expand(gf, m.time);
-            ggml_tensor * inv = weight("dit.rope.inv_freq"), * angle = nullptr;
-            inv = ggml_reshape_2d(ctx0, inv, 1, inv->ne[0]);
-            for (int i = 0; i < 3; i++) {
-                ggml_tensor * a = ggml_mul_mat(ctx0, inv, ggml_view_2d(ctx0, inp_pos, 1, to - from, sizeof(float), i * inp_pos->nb[1] + from * sizeof(float)));
-                angle = angle ? ggml_concat(ctx0, angle, a, 0) : a;
-            }
-            angle  = ggml_reshape_3d(ctx0, angle, angle->ne[0], 1, angle->ne[1]);
-            m.turn = { ggml_cos(ctx0, angle), ggml_sin(ctx0, angle) };
-            ggml_build_forward_expand(gf, m.turn.cos);
-            ggml_build_forward_expand(gf, m.turn.sin);
+            ggml_tensor * speed = weight("dit.rope.inv_freq");
+            speed  = ggml_repeat_4d(ctx0, speed, 3 * speed->ne[0], 1, 1, 1);
+            m.turn = { ggml_view_2d(ctx0, inp_pos, to - from, 4, inp_pos->nb[1], from * inp_pos->nb[0]), ggml_div(ctx0, ggml_fill(ctx0, speed, 1.0f), speed) };
+            ggml_build_forward_expand(gf, m.turn.wait);
         });
     }
 
@@ -195,10 +211,10 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
         const std::string name = "blocks." + std::to_string(il);
         auto begins = [&](size_t j, const piece_t & c, const char * norm, int i_shift) { // of the attention, then of the MLP
             ggml_tensor * w = weight("dit." + name + norm);
-            return by_kind(ls[j], c, [&](int a, int b, const kind_t & k) { return modulated(rows(c.x, a, b), w, ms[j].m, k.row, i_shift, i_shift + 1); });
+            return by_kind(ls[j], c, true, [&](int a, int b, const kind_t & k) { return modulated(rows(c.x, a, b), w, ms[j].m, k.row, i_shift, i_shift + 1); });
         };
         auto gated = [&](size_t j, const piece_t & c, ggml_tensor * y, int i) {
-            return by_kind(ls[j], c, [&](int a, int b, const kind_t & k) { return ggml_mul(ctx0, rows(y, a, b), part(ms[j].m, k.row, i)); });
+            return by_kind(ls[j], c, true, [&](int a, int b, const kind_t & k) { return ggml_mul(ctx0, rows(y, a, b), part(ms[j].m, k.row, i)); });
         };
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int, int) { // all cards compute this part before one reads what the others made
@@ -211,14 +227,14 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
                 l.k = l.v = nullptr;
                 for (auto & c : l.pieces) {
                     const auto h = heads(name + ".attn", begins(j, c, ".norm1.weight", 0));
-                    keep(l, c, alone && !c.image ? nullptr : turned(h[0], m.turn, c.from), turned(h[1], m.turn, c.from), h[2]);
+                    keep(l, c, alone && !c.image ? nullptr : turned(h[0], m.turn, c.from), turned(h[1], m.turn, c.from), ggml_scale(ctx0, h[2], H3_PART));
                 }
             });
         }
         for (size_t j = 0; j < ls.size(); j++) {
             on_lane(j, [&](int, int) {
                 attend(ls[j], [&](piece_t & c, ggml_tensor * out) {
-                    add(c, gated(j, c, linear(name + ".attn.out_proj", out), 2));
+                    add(c, gated(j, c, linear(name + ".attn.out_proj", ggml_scale(ctx0, out, 1.0f / H3_PART)), 2));
                     add(c, gated(j, c, mlp(name, begins(j, c, ".norm2.weight", 3)), 5));
                 });
                 middle(j, il, last);
@@ -236,7 +252,7 @@ ggml_cgraph * mtmd_graph_h3::build_velocity(int n_text, int n_given, int n_sound
             at[j]++;
         }
         ggml_tensor * w = weight("dit.final_layer.norm.weight");
-        ggml_tensor * out = by_kind(l, l.pieces[at[j]++], [&](int a, int b, const kind_t & k) {
+        ggml_tensor * out = by_kind(l, l.pieces[at[j]++], false, [&](int a, int b, const kind_t & k) {
             ggml_tensor * h = modulated(rows(x, a, b), w, ms[j].m, k.row / 3, 0, 1);
             return k.sound ? ggml_pad(ctx0, linear("final_layer.audio_out", h), (int) (n_cell - weight("dit.final_layer.audio_out.weight")->ne[1]), 0, 0, 0) : by_cell(linear("final_layer.video_out", h), true);
         });

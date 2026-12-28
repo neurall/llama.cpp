@@ -2463,6 +2463,7 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
             { "inp_text",   bytes_of(rows) },
             { "inp_time",   { is_h3() ? there[0] : times, sizeof(float) * (is_h3() ? 4 : n_given > 0 ? 2 : 1) } },
         };
+        std::vector<int32_t> fine;
         const auto places = is_ltx() ? mtmd_gen_image_ltx_places(at) : is_h3() ? mtmd_gen_image_h3_places(h3.n_text, false, h3.n_sound_steps, h3.n_latent, h3.rows, h3.cols) : std::vector<float>();
         if (is_ltx()) {
             inp.push_back({ "inp_freq", bytes_of(freqs) });
@@ -2474,7 +2475,9 @@ bool mtmd_gen_image_runner::velocity_video(const std::vector<float> & latent, in
         if (is_h3()) {
             mtmd_gen_image_h3_sound_in(latents, n_sound, time);
             inp.push_back({ "inp_time_next", { there[1], sizeof(there[1]) } });
-            inp.push_back({ "inp_pos",       bytes_of(places) });
+            fine.assign(places.size() / 3 * 4, 0);
+            std::transform(places.begin(), places.end(), fine.begin(), [](float x) { return (int32_t) std::lround(x * mtmd_gen_image_h3_fine); });
+            inp.push_back({ "inp_pos",       bytes_of(fine) });
         }
         const int n = (int) (to - from);
         const std::string as = std::to_string(n) + " passes of a clip of " + std::to_string(n_tokens) + ", " + std::to_string(n_given) + " given, in " + std::to_string(n_chunks) + ", " +
