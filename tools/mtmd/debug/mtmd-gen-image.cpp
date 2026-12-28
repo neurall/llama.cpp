@@ -313,6 +313,9 @@ int main(int argc, char ** argv) {
     const bool own_text = is_gen && args[2].empty(); // Stable Diffusion: the text encoder is in its file
     if (own_text) {
         common_init();
+        if (const char * level = std::getenv("LLAMA_ARG_LOG_VERBOSITY")) { // read with the arguments of a text model, which this run has not
+            common_log_set_verbosity_thold(std::atoi(level));
+        }
         mtmd_helper_log_set(common_log_default_callback, nullptr);
         if (!load_mmproj(nullptr)) {
             return 1;
