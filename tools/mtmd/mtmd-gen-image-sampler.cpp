@@ -417,7 +417,7 @@ static bool sample_dpmpp_sde(vec & x, const mtmd_gen_image_run & run) {
         auto step = [&](const vec & from, double to, const vec & fresh) {
             const double r = noise_ratio(to), old = r / noise_ratio(s);
             const double up   = std::min(r, run.eta * r * std::sqrt(1.0 - old * old));
-            const double down = std::sqrt(r * r - up * up);
+            const double down = std::sqrt((r - up) * (r + up)); // not r * r - up * up: below zero by a bit when both are equal and the compiler joins the operations
             vec res = from;
             mix(res, (1.0 - to) * down / s, (1.0 - to) * (1.0 - down / noise_ratio(s)), picture);
             if (up > 0.0) {
