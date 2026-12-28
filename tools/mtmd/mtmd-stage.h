@@ -48,13 +48,13 @@ struct mtmd_stage_plan {
 template <typename F>
 static inline mtmd_stage_plan mtmd_stage_decide(const mtmd_stage & s, F && fits, size_t draft, size_t held) {
     const size_t all = s.all_weights();
-    for (bool small : { false, true }) {
-        if (small && s.work_min == 0) {
+    for (bool use_min : { false, true }) {
+        if (use_min && s.work_min == 0) {
             break;
         }
         mtmd_stage_plan res;
-        res.small_work = small;
-        const size_t fixed = (small ? s.work_min : s.work) + s.kept;
+        res.small_work = use_min;
+        const size_t fixed = (use_min ? s.work_min : s.work) + s.kept;
         for (bool leaves : { false, true }) {
             if (leaves && draft == 0) {
                 break;

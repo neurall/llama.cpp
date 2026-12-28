@@ -645,9 +645,9 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
         for (size_t t = 0; t < n_f; t++) {
             for (size_t y = 0; y < h1; y++) {
                 for (size_t x = 0; x < w1; x++) {
-                    const size_t big = (y0 * s + y) * w + x0 * s + x, small = y * w1 + x;
+                    const size_t big = (y0 * s + y) * w + x0 * s + x, tile_at = y * w1 + x;
                     for (size_t c = 0; c < n_c; c++) {
-                        f(pixels ? (t * n_c + c) * n + big : (t * n + big) * n_c + c, pixels ? (t * n_c + c) * n1 + small : (t * n1 + small) * n_c + c, (int) x, (int) y);
+                        f(pixels ? (t * n_c + c) * n + big : (t * n + big) * n_c + c, pixels ? (t * n_c + c) * n1 + tile_at : (t * n1 + tile_at) * n_c + c, (int) x, (int) y);
                     }
                 }
             }
@@ -669,14 +669,14 @@ bool mtmd_gen_image_runner::run_vae(bool encode, int width, int height, const st
                 if (!ok) {
                     break;
                 }
-                each(encode, tw, th, x0, y0, [&](size_t big, size_t small, int, int) { part_in[small] = inp[big]; });
+                each(encode, tw, th, x0, y0, [&](size_t big, size_t tile_at, int, int) { part_in[tile_at] = inp[big]; });
                 ok = run_groups(encode, tw * n_downscale, th * n_downscale, groups, part_in, part_out, /* cpu */ false, no_room);
                 if (ok) {
                     sum.resize(n_cell_out * lw * lh, 0.0f);
                     share.resize(sum.size(), 0.0f);
-                    each(!encode, tw, th, x0, y0, [&](size_t big, size_t small, int x, int y) {
+                    each(!encode, tw, th, x0, y0, [&](size_t big, size_t tile_at, int x, int y) {
                         const float s = mtmd_gen_image_tile_share(lw * so, tw * so, ox * so, x0 * so, x) * mtmd_gen_image_tile_share(lh * so, th * so, oy * so, y0 * so, y);
-                        sum[big]   += s * part_out[small];
+                        sum[big]   += s * part_out[tile_at];
                         share[big] += s;
                     });
                 }
