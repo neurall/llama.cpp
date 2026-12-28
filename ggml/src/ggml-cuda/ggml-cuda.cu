@@ -5128,13 +5128,16 @@ static void ggml_cuda_stream_behind(ggml_backend_cuda_context * ctx, cudaStream_
     CUDA_CHECK(cudaEventRecord(ctx->copy_event, ctx->stream()));
     CUDA_CHECK(cudaStreamWaitEvent(later, ctx->copy_event, 0));
 }
+static void ggml_cuda_xcopy_forget() {
+    std::lock_guard<std::mutex> lk(g_xstage_mu);
+    for (auto & row : g_xstage) { for (auto & R : row) { for (auto & b : R.big) {
+        if (b.early) { CUDA_CHECK(cudaEventSynchronize(b.landed ? b.h2d_done : b.d2h_done)); }   // the block, and the memory it lands in, are free again
+        b.early = nullptr; b.landed = nullptr;
+    } } }
+}
 static bool ggml_backend_cuda_xcopy_ahead(ggml_backend_t src, ggml_backend_t dst, const ggml_tensor * t, ggml_tensor * cpy) {
     if (!t) {
-        std::lock_guard<std::mutex> lk(g_xstage_mu);
-        for (auto & row : g_xstage) { for (auto & R : row) { for (auto & b : R.big) {
-            if (b.early) { CUDA_CHECK(cudaEventSynchronize(b.landed ? b.h2d_done : b.d2h_done)); }   // the block, and the memory it lands in, are free again
-            b.early = nullptr; b.landed = nullptr;
-        } } }
+        ggml_cuda_xcopy_forget();
         return true;
     }
     const ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
@@ -5142,6 +5145,7 @@ static bool ggml_backend_cuda_xcopy_ahead(ggml_backend_t src, ggml_backend_t dst
     if (n <= GGML_CUDA_XSTAGE_SMALL || !buf || !ggml_backend_buffer_is_cuda(buf) || !ggml_backend_cuda_xcopy_dst_ordered(src, dst)) { return false; }
     ggml_backend_cuda_context * s = (ggml_backend_cuda_context *) src->context, * d = (ggml_backend_cuda_context *) dst->context;
     if (((ggml_backend_cuda_buffer_context *) buf->context)->device != s->device) { return false; }
+    ggml_cuda_set_device(cpy ? d->device : s->device);
     // shortcut: the two last of the 8 streams a card can have. A graph's stream plan uses them only with GGML_CUDA_STREAMS=7 or 8 (4 unless set): what crosses then waits for its launches too
     cudaStream_t out = s->stream(s->device, GGML_CUDA_MAX_STREAMS - 1), in = d->stream(d->device, GGML_CUDA_MAX_STREAMS - 2);
     std::lock_guard<std::mutex> lk(g_xstage_mu);
