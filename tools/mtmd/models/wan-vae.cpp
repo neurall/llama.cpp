@@ -5,7 +5,7 @@
 // The causal video VAE of the Wan 2.2 family. A single picture is a clip of one frame: Qwen-Image-2.1 uses the same graph
 // with files that lack the convolutions over time. Ported from stable-diffusion.cpp.
 
-static constexpr int GEN_IMAGE_MAX_NODES = 16384;
+static constexpr int GEN_IMAGE_MAX_NODES = 32768;
 
 //
 // mtmd_gen_image_graph

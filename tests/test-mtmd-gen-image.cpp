@@ -761,6 +761,108 @@ static void test_separate_files(testing & t) {
     }
 }
 
+// a video network of random weights
+struct small_wan {
+    int n_embd, n_head, n_ff, n_tokens;
+    ggml_context_ptr ctx;
+    mtmd_gen_image_weights weights;
+    mtmd_model model;
+
+    small_wan(int n_embd, int n_head, int n_ff, int n_layer, int n_tokens, bool no_alloc) : n_embd(n_embd), n_head(n_head), n_ff(n_ff), n_tokens(n_tokens),
+            ctx(ggml_init({ no_alloc ? (size_t) 1 << 21 : (size_t) 1 << 26, nullptr, no_alloc })) {
+        model.hparams.n_embd = n_embd; model.hparams.n_head = n_head; model.hparams.n_layer = n_layer; model.hparams.projection_dim = 8; model.hparams.eps = 1e-6f;
+        auto linear = [&](const std::string & name, int n_in, int n_out) { add(name + ".weight", n_in, n_out); add(name + ".bias", n_out); };
+        linear("patch_embedding", 64, n_embd);
+        linear("text_embedding.0", 8, n_embd);
+        linear("text_embedding.2", n_embd, n_embd);
+        linear("time_embedding.0", 256, n_embd);
+        linear("time_embedding.2", n_embd, n_embd);
+        linear("time_projection.1", n_embd, 6 * n_embd);
+        linear("head.head", n_embd, 64);
+        add("head.modulation", n_embd, 2);
+        for (int il = 0; il < n_layer; il++) {
+            const std::string name = "blocks." + std::to_string(il);
+            for (const char * attn : { ".self_attn", ".cross_attn" }) {
+                for (const char * m : { ".q", ".k", ".v", ".o" }) {
+                    linear(name + attn + m, n_embd, n_embd);
+                }
+                add(name + attn + ".norm_q.weight", n_embd);
+                add(name + attn + ".norm_k.weight", n_embd);
+            }
+            linear(name + ".ffn.0", n_embd, n_ff);
+            linear(name + ".ffn.2", n_ff, n_embd);
+            linear(name + ".norm3", n_embd, 1);
+            add(name + ".norm3.bias", n_embd);
+            add(name + ".modulation", n_embd, 6);
+        }
+    }
+    void add(const std::string & name, int64_t ne0, int64_t ne1 = 1) {
+        ggml_tensor * t = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, ne0, ne1);
+        if (!t->data) {
+            t->data = (void *) 64; // it has its place elsewhere: not a part of the work memory, and nothing computes
+        } else for (int64_t i = 0; i < ggml_nelements(t); i++) {
+            ((float *) t->data)[i] = 0.2f * std::sin(0.7f * i + 1.3f * weights.size());
+        }
+        weights["v.gen.dit." + name] = t;
+    }
+    size_t bytes(int n_chunks, int n_given) { // of work memory
+        mtmd_graph_wan g(model, weights);
+        g.n_chunks = n_chunks;
+        ggml_cgraph * gf = g.build_velocity(n_tokens, n_given);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_cpu_buffer_type()));
+        size_t res = 0;
+        ggml_gallocr_reserve_n_size(alloc.get(), gf, nullptr, nullptr, &res);
+        return res;
+    }
+    std::vector<float> run(int n_chunks, int n_given) {
+        ggml_backend_ptr backend(ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr));
+        mtmd_graph_wan g(model, weights);
+        g.n_chunks = n_chunks;
+        ggml_cgraph * gf = g.build_velocity(n_tokens, n_given);
+        ggml_gallocr_ptr alloc(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend.get())));
+        ggml_gallocr_alloc_graph(alloc.get(), gf);
+        for (const char * name : { "inp_latent", "inp_text", "inp_time", "inp_pos_0", "inp_pos_1", "inp_pos_2" }) {
+            ggml_tensor * t = ggml_graph_get_tensor(gf, name);
+            for (int64_t i = 0; i < ggml_nelements(t); i++) {
+                if (t->type == GGML_TYPE_I32) { ((int32_t *) t->data)[i] = (int32_t) (i * (name[8] - '0' + 1) % 7); } else { ((float *) t->data)[i] = std::cos(0.37f * i); }
+            }
+        }
+        ggml_backend_graph_compute(backend.get(), gf);
+        ggml_tensor * out = ggml_graph_get_tensor(gf, "out");
+        std::vector<float> res(ggml_nelements(out));
+        ggml_backend_tensor_get(out, res.data(), 0, ggml_nbytes(out));
+        return res;
+    }
+};
+
+static void test_video_network_in_pieces(testing & t) {
+    small_wan w(48, 4, 128, 2, 30, false);
+    for (int n_given : { 0, 10 }) { // 10: inside a piece
+        const auto whole = w.run(1, n_given);
+        for (int n : { 4, 16 }) {
+            const auto got = w.run(n, n_given);
+            double most = 0.0, largest = 0.0;
+            for (size_t i = 0; i < whole.size() && i < got.size(); i++) {
+                most    = std::max(most, (double) std::fabs(got[i] - whole[i]));
+                largest = std::max(largest, (double) std::fabs(whole[i]));
+            }
+            t.assert_true("the same in " + std::to_string(n) + " pieces, " + std::to_string(n_given) + " given: off by " + std::to_string(most) + " of " + std::to_string(largest),
+                          got.size() == whole.size() && largest > 0.0 && most < 1e-4 * largest);
+        }
+    }
+    // Wan 2.2 14B, 832 x 480, 33 frames: a 2 GB card has 1506 MiB for it
+    small_wan big(5120, 40, 13824, 2, 14040, true);
+    const double mib[3] = { big.bytes(1, 0) / 1048576.0, big.bytes(4, 0) / 1048576.0, big.bytes(16, 0) / 1048576.0 };
+    small_wan deep(64, 4, 128, 40, 30, true); // as many layers as Wan 2.2 14B, its graph has to find room
+    for (int n : { 4, 16 }) {
+        mtmd_graph_wan g(deep.model, deep.weights);
+        g.n_chunks = n;
+        const int n_nodes = ggml_graph_n_nodes(g.build_velocity(30, 10));
+        t.assert_true("40 layers in " + std::to_string(n) + " pieces: " + std::to_string(n_nodes) + " operations", n_nodes < 32768);
+    }
+    t.assert_true("work memory in 1, 4, 16 pieces: " + std::to_string(mib[0]) + ", " + std::to_string(mib[1]) + ", " + std::to_string(mib[2]) + " MiB", mib[1] < 1300.0 && mib[2] <= mib[1]);
+}
+
 int main(int argc, char ** argv) {
     testing t(std::cout);
     if (argc > 1) {
@@ -785,6 +887,7 @@ int main(int argc, char ** argv) {
         t.test("VAE in groups of frames" + of, [&](testing & t) { test_vae_groups(t, older); });
         t.test("VAE on several GPUs" + of, [&](testing & t) { test_vae_parts(t, older); });
     }
+    t.test("a video network in pieces", test_video_network_in_pieces);
     t.test("weights straight from the drive", test_read_from_drive);
     return t.summary();
 }
