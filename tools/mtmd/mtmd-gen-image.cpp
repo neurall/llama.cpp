@@ -2109,13 +2109,15 @@ bool mtmd_gen_image_runner::velocity(const std::vector<float> & latent, const st
         for (float & v : x) {
             v *= level.scale;
         }
-        if (!step(layouts.size(), [&](size_t from, size_t to, bool & no_room) { return run_passes(from, to, x, texts, level.time / 1000.0f, out, no_room); })) {
-            return false;
-        }
-        for (auto & v : out) {
-            mtmd_gen_image_sd_velocity(level, model.hparams.gen_image_v_prediction, x, v);
-        }
-        return true;
+        return step(layouts.size(), [&](size_t from, size_t to, bool & no_room) { // the start runs only the first pass
+            if (!run_passes(from, to, x, texts, level.time / 1000.0f, out, no_room)) {
+                return false;
+            }
+            for (size_t p = from; p < to; p++) {
+                mtmd_gen_image_sd_velocity(level, model.hparams.gen_image_v_prediction, x, out[p]);
+            }
+            return true;
+        });
     }
     return step(layouts.size(), [&](size_t from, size_t to, bool & no_room) { return run_passes(from, to, latent, texts, time, out, no_room); });
 }
