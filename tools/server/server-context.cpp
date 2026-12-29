@@ -2178,7 +2178,8 @@ private:
             const auto is_exact = [](common_context_seq_rm_type type) {
                 return type != COMMON_CONTEXT_SEQ_RM_TYPE_PART;
             };
-            share_prompt_exact = is_exact(ctx_tgt_seq_rm_type) || (ctx_dft && is_exact(ctx_dft_seq_rm_type));
+            share_prompt_exact = is_exact(ctx_tgt_seq_rm_type) || (ctx_dft && is_exact(ctx_dft_seq_rm_type))
+                || n_swa > 0;   // fork: a sliding window keeps only the cells before the donor's last token
 
             // TODO: test the memory with a bounded rollback (RS), then enable it
             const auto is_supported = [](common_context_seq_rm_type type) {
@@ -2194,9 +2195,6 @@ private:
                 reason = "not compatible with --context-shift";
             } else if (params_base.n_cache_reuse > 0) {
                 reason = "not compatible with --cache-reuse";
-            } else if (n_swa > 0) {
-                // TODO: the SWA cache reuses a cell only if it has 1 sequence, so the shared cells fill it up
-                reason = "not supported with a sliding window, it needs --swa-full";
             } else if (!is_supported(ctx_tgt_seq_rm_type)) {
                 reason = "not supported by the memory of this model";
             } else if (ctx_dft && !is_supported(ctx_dft_seq_rm_type)) {

@@ -1689,8 +1689,8 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
         if (!cont && n_stream == 1 && n_seqs == 1 && n_swa > 0 && swa_type == LLAMA_SWA_TYPE_STANDARD && n_tokens > n_swa && !g_kv_restoring && kv_ring_low_fork()) {
             std::vector<bool> usable(csize);
             for (uint32_t idx = 0; idx < csize; ++idx) {
-                usable[idx] = cells.is_empty(idx) || (cells.seq_count(idx) == 1 &&
-                        llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), cells.seq_pos_max(cells.seq_get(idx)) + 1));
+                usable[idx] = cells.is_empty(idx) || kvz_behind_windows(cells, idx, LLAMA_MAX_SEQ, 0,
+                        [this](llama_pos p0, llama_pos p1) { return llama_hparams::is_masked_swa(n_swa, swa_type, p0, p1); });
             }
             uint32_t h_body = 0, h_tail = 0;
             if (llama_kv_ring_place_fork(usable, n_tokens, n_swa, h_body, h_tail)) {
@@ -1819,8 +1819,7 @@ void llama_kv_cache::ring_trim_fork() {
     const llama_pos back = (llama_pos) llama_kv_take_back_fork(n_last_call);   // a rejected draft takes its positions back (seq_rm) and moves the window with them: those cells stay
     auto & cells = v_cells[0];
     for (uint32_t idx = 0, e = cells.used_max_p1(); idx < e; ++idx) {
-        if (!cells.is_empty(idx) && cells.seq_count(idx) == 1 &&
-                llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(idx), std::max(cells.seq_pos_max(cells.seq_get(idx)) + 1 - back, 0))) {
+        if (kvz_behind_windows(cells, idx, LLAMA_MAX_SEQ, back, [this](llama_pos p0, llama_pos p1) { return llama_hparams::is_masked_swa(n_swa, swa_type, p0, p1); })) {
             cells.rm(idx);
         }
     }

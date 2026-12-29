@@ -1,6 +1,7 @@
 // How many cells a decode graph reads (src/llama-kvpad-fork.h). Standalone: clang++ -std=c++17 -O1 -I src tests/test-kvpad-fork.cpp -o tkp && ./tkp
 #include "../src/llama-kvpad-fork.h"
 #include "../src/llama-kvzone-fork.h"
+#include "../src/llama-kv-cells.h"
 #include "../src/llama-touch-fork.h"
 
 #include <algorithm>
@@ -579,6 +580,28 @@ int main() {
         CHECK(llama_kpool_graph_fork(255, 1024, 4) == llama_kpool_graph_fork(0, 1024, 4));
         CHECK(llama_kpool_graph_fork(63, 0, 4) == 64 && llama_kpool_graph_fork(64, 0, 4) == 128);   // the pools in use alone
         CHECK(llama_kpool_graph_fork(700, 1024, 4) == 704);    // two sequences sharing cells: more pools than the cells hold once
+    }
+    {   // two users share the first 100 tokens in a cache with a window of 16: a shared cell is free once it is behind both windows, and the ring's size holds
+        const uint32_t nsw = 16, pass = 8, size = 2 * (nsw + 1) + pass;
+        const auto masked = [&](llama_pos p0, llama_pos p1) { return p1 - p0 >= (llama_pos) nsw; };
+        llama_kv_cells cells; cells.resize(size);
+        const auto put = [&](llama_seq_id s, llama_pos from) {   // one pass of user s
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < size && n < pass; ++i) {
+                if (!cells.is_empty(i)) { if (!kvz_behind_windows(cells, i, 4, 0, masked)) { continue; } cells.rm(i); }
+                cells.pos_set(i, from + (llama_pos) n++); cells.seq_add(i, s);
+            }
+            return n == pass;
+        };
+        const auto window_whole = [&](llama_seq_id s) {
+            uint32_t n = 0;
+            for (uint32_t i = 0; i < size; ++i) { n += !cells.is_empty(i) && cells.seq_has(i, s) && !masked(cells.pos_get(i), cells.seq_pos_max(s) + 1); }
+            return n >= nsw - 1;
+        };
+        for (llama_pos p = 0; p < 96; p += pass) { CHECK(put(0, p)); }
+        for (uint32_t i = 0; i < size; ++i) { if (!cells.is_empty(i)) { cells.seq_add(i, 1); } }   // user 1 takes over the shared start
+        for (llama_pos p = 96; p < 200; p += pass) { CHECK(put(0, p)); CHECK(window_whole(1)); CHECK(window_whole(0)); }   // user 0 runs ahead: user 1's window stays
+        for (llama_pos p = 96; p < 400; p += pass) { CHECK(put(1, p)); CHECK(window_whole(0)); CHECK(window_whole(1)); }   // user 1 follows: the shared cells come free
     }
     printf("ok: a query's window cells, pools of a sparse layer, decode pad, cells of a decode graph, mask start, mask start under a relative bias, decode pad samples\n");
     return 0;

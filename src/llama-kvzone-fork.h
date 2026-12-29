@@ -15,6 +15,17 @@ template <class P> static size_t kvz_bmax(const P & ap) {
     return b;
 }
 
+// Is an occupied cell of a sliding-window cache free again? Only behind the window of ALL its users: users who share the start of a prompt share its cells
+// (llama_memory_seq_cp), and one of them may still stand at the start while another is far ahead. masked(cell's position, next position of the user)
+template <class CELLS, class MASKED> static bool kvz_behind_windows(const CELLS & cells, uint32_t idx, uint32_t n_seq, int32_t back, MASKED masked) {
+    if (cells.is_empty(idx)) { return false; }
+    const auto & set = cells.seq_get_all(idx);
+    for (uint32_t s = 0; s < n_seq; ++s) {
+        if (set.test(s) && !masked(cells.pos_get(idx), std::max(cells.seq_pos_max(s) + 1 - back, 0))) { return false; }
+    }
+    return true;
+}
+
 // The zone's bytes, one place for every caller. Until 2026-10-28 about 15 places worked out kv_start + kv_fixed + cells x kv_row or the padded cells by
 // hand; a rule fixed in one copy and missed in the next is how layout bugs got in.
 // bytes of a zone that backs `cells` growing cells: the fixed records first, then one combined row per cell

@@ -1079,7 +1079,7 @@ llama_context::llama_context(
         const char * LLAMA_KV_ROWS_DISABLE = getenv("LLAMA_KV_ROWS_DISABLE");
         const char * kv_rows_opt = llama_moe_get_opt("kv-rows");
         const char * reversed = llama_moe_get_opt("kv-token-major"), * parts = llama_moe_get_opt("attn-split");
-        const bool rows_auto = cparams.n_seq_max > 1 && !params.ctx_other && !(reversed && atoi(reversed) == 2) && !(parts && atoi(parts) != 0);
+        const bool rows_auto = cparams.n_seq_max > 1 && !(reversed && atoi(reversed) == 2) && !(parts && atoi(parts) != 0);
         if (!LLAMA_KV_ROWS_DISABLE && (kv_rows_opt ? atoi(kv_rows_opt) != 0 : rows_auto)) {
             // a unified cache attends to the cells of each sequence only
             // the k-pool (QSA) selection attends through row lists whenever the cache has a single stream
