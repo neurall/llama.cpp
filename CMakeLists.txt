@@ -227,6 +227,12 @@ if (NOT TARGET ggml AND NOT LLAMA_USE_SYSTEM_GGML)
     # ... otherwise assume ggml is added by a parent CMakeLists.txt
 endif()
 
+# fork: all but ggml goes into the programs, so no library of another build can get between them. ggml stays shared: the backends are loaded at run time and use it
+option(LLAMA_STATIC_PARTS "llama: link llama, common, mtmd and the tools into the programs" OFF)
+if (LLAMA_STATIC_PARTS)
+    set(BUILD_SHARED_LIBS OFF)
+endif()
+
 #
 # build the library
 #

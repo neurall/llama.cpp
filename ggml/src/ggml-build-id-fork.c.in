@@ -1,0 +1,7 @@
+// fork: which build this backend file belongs to, read when it is loaded (ggml-backend-reg.cpp)
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+const char * ggml_backend_build_id_fork(void) { return "@GGML_BUILD_COMMIT@"; }

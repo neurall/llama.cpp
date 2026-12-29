@@ -396,6 +396,8 @@ function(ggml_add_backend_library backend)
         # write the shared library to the output directory
         set_target_properties(${backend} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
         target_compile_definitions(${backend} PRIVATE GGML_BACKEND_DL)
+        configure_file(${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ggml-build-id-fork.c.in ${CMAKE_CURRENT_BINARY_DIR}/${backend}-build-id.c @ONLY) # fork
+        target_sources(${backend} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/${backend}-build-id.c)
         add_dependencies(ggml ${backend})
         if (GGML_BACKEND_DIR)
             install(TARGETS ${backend} LIBRARY DESTINATION ${GGML_BACKEND_DIR})

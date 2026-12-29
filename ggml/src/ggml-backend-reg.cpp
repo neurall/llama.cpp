@@ -117,6 +117,15 @@ struct ggml_backend_reg_entry {
     dl_handle_ptr handle;
 };
 
+// fork: two commit ids of one build: git shortens them to different lengths, a build without git has "unknown"
+static bool same_build_fork(std::string a, std::string b) {
+    a = a.substr(0, a.find('-')); // "-dirty"
+    b = b.substr(0, b.find('-'));
+    if (a == "unknown" || b == "unknown") { return true; }
+    const size_t n = std::min(a.size(), b.size());
+    return n > 0 && a.compare(0, n, b, 0, n) == 0;
+}
+
 struct ggml_backend_registry {
     std::vector<ggml_backend_reg_entry> backends;
     std::vector<ggml_backend_dev_t> devices;
@@ -242,6 +251,13 @@ struct ggml_backend_registry {
             if (!silent) {
                 GGML_LOG_ERROR("%s: failed to load %s: %s\n", __func__, path_str(path).c_str(), dl_error());
             }
+            return nullptr;
+        }
+
+        // fork: a file that an older or newer package left here passes the version check below and then crashes or answers wrong
+        auto build_fn = (const char * (*)(void)) dl_get_sym(handle.get(), "ggml_backend_build_id_fork");
+        if (!same_build_fork(build_fn ? build_fn() : "", ggml_commit()) && !getenv("GGML_BACKEND_ANY_BUILD")) {
+            GGML_LOG_ERROR("%s: %s is from another build (%s, this program is %s) and is not used: unpack the package into an empty folder\n", __func__, path_str(path).c_str(), build_fn ? build_fn() : "no id", ggml_commit());
             return nullptr;
         }
 
