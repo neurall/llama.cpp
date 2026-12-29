@@ -314,18 +314,26 @@ static inline std::vector<double> dsb_expert_target(const std::vector<double> & 
     return out;
 }
 
-// The experts' shares of the pass after a measured one: f the shares it ran with, m and up each card's ms on its experts and waiting for their uploads. From the cards' own compute alone: a
-// wait for uploads is no cost an expert, it falls whole on the card with the larger share, and a rule that counted it threw the share from card to card (GLM 5.3, 1024 tokens: 59, 22, 76%).
-// Empty, the plan's shares stay (they hold the links' speeds): the uploads cost more than the compute, or a card without experts or time
-static inline std::vector<double> dsb_expert_shares_after_pass(const std::vector<double> & f, const std::vector<double> & m, const std::vector<double> & up) {
-    if (f.empty() || m.size() != f.size() || up.size() != f.size()) { return {}; }
-    double waits = 0.0, work = 0.0;
-    for (size_t i = 0; i < f.size(); ++i) {
+// The experts' shares of the pass after a measured one, for the earliest end of the slowest card. f: the shares it ran with, m: each card's ms on its experts, up_all: each card's ms to load
+// every expert over its own link, front: the dense parts' ms. The uploads run beside all the compute, so card i takes max(share x up_all[i], front + share x m[i] / f[i]).
+// Compute alone gave a card at 100 W a quarter of the experts in passes the uploads bound: GLM 5.3, 1010 tokens, 82 GB over one link and 27 over the other, 3.7 s against 2.8 at even shares.
+// Empty, the plan's shares stay: a card without experts or time
+static inline std::vector<double> dsb_expert_shares_after_pass(const std::vector<double> & f, const std::vector<double> & m, const std::vector<double> & up_all, double front) {
+    const size_t n = f.size();
+    if (n == 0 || m.size() != n || up_all.size() != n) { return {}; }
+    double hi = 0.0;
+    for (size_t i = 0; i < n; ++i) {
         if (!(f[i] > 0.0) || !(m[i] > 0.0)) { return {}; }
-        waits += up[i]; work += m[i];
+        hi = std::max({ hi, up_all[i], front + m[i] / f[i] });
     }
-    if (waits > work) { return {}; }
-    return dsb_expert_target(f, m);
+    const auto share = [&](size_t i, double t) { return std::max(0.0, std::min(up_all[i] > 0.0 ? t / up_all[i] : 1e9, (t - front) * f[i] / m[i])); };   // what card i finishes in t ms
+    const auto sum = [&](double t) { double a = 0.0; for (size_t i = 0; i < n; ++i) { a += share(i, t); } return a; };
+    double lo = 0.0;
+    for (int k = 0; k < 60; ++k) { const double t = 0.5 * (lo + hi); (sum(t) < 1.0 ? lo : hi) = t; }
+    std::vector<double> out(n, 0.0);
+    const double all = sum(hi);
+    for (size_t i = 0; i < n; ++i) { out[i] = share(i, hi) / all; }
+    return out;
 }
 
 // The planner's model of a split pass over N cards (the dense split alone: x computes the experts of every layer for all tokens). Per layer, the cards'

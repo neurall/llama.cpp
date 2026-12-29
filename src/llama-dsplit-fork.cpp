@@ -4529,12 +4529,22 @@ bool llama_dsplit_decide_fork(const llama_model & model, int64_t n_tokens) {
         const size_t n = g_cards.size();
         std::vector<double> fh(n >= 1 ? n - 1 : 0, 0.0);
         if (fx.size() == n) { for (size_t i = 0; i + 1 < n; ++i) { fh[i] = fx[i]; if (fx[i] > 0.0) { xp = 1; } } }
-        // The plan's shares are an estimate (Flash-Next: 52:48 took the cards 1567 and 1245 ms). A measured pass gives the shares that end the cards' experts together, merge included, unless the
-        // uploads cost more than the compute. --moe experts-live=0: the plan's shares stay
+        // The plan's shares are an estimate (Flash-Next: 52:48 took the cards 1567 and 1245 ms). A measured pass gives the shares with the earliest end, compute and
+        // uploads of each card weighed. --moe experts-live=0: the plan's shares stay
         const bool live = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("experts-live"); return !e || atoi(e) != 0; });
         if (const auto it = g_bal.find(g_bal_last); xp == 1 && live && it != g_bal.end() && it->second.dev == g_cards && it->second.uw.size() == n) {
             const dsplit_bal & B = it->second;
-            const std::vector<double> t = dsb_expert_shares_after_pass(B.f_run, B.m, B.uw);
+            std::vector<double> up_all(n, 0.0);   // ms: every expert the card does not hold, over its own link (the plan's bytes and rates)
+            for (size_t i = 0; i < n && g_sched_in.B.size() == n && g_sched_in.held.size() == n; ++i) {
+                for (int il = 0; il < g_sched_in.L; ++il) { up_all[i] += g_sched_in.E[il] * (1.0 - g_sched_in.held[i][il]) / (g_sched_in.B[i] * 1e6); }
+            }
+            // the measured pass's times are taken to this pass's tokens: its uploads do not grow with them, the compute does
+            int64_t T_b = 0;
+            for (int64_t k : B.tok) { T_b += k; }
+            const double grow = T_b > 0 ? (double) n_tokens / (double) T_b : 1.0;
+            std::vector<double> m = B.m;
+            for (double & v : m) { v *= grow; }
+            const std::vector<double> t = dsb_expert_shares_after_pass(B.f_run, m, up_all, B.d.empty() ? 0.0 : grow * *std::max_element(B.d.begin(), B.d.end()));
             if (t.size() == n) { for (size_t i = 0; i + 1 < n; ++i) { fh[i] = t[i]; } }
         }
         if (K > 0 && n == 2 && !g_layer_order.empty()) { fh[0] = std::min(1.0, (double) K / (double) g_layer_order.size()); xp = 2; }   // K whole layers (llama_dsplit_card_f_fork)

@@ -739,13 +739,26 @@ static void test_ratio_search() {
 // the experts' shares after a measured pass end the cards' experts together (Flash-Next: 48% took 1245 ms, 52% 1567)
 static void test_expert_shares_after_pass() {
     const std::vector<double> f = { 0.48, 0.52 }, m = { 1245.0, 1567.0 };
-    const auto t = dsb_expert_shares_after_pass(f, m, { 0.0, 0.0 });
-    bool ok = t.size() == 2 && std::fabs(t[0] + t[1] - 1.0) < 1e-9 && std::fabs(t[0] * m[0] / f[0] - t[1] * m[1] / f[1]) < 1e-6 && t[0] > f[0];
-    ok &= dsb_expert_shares_after_pass(f, m, { 322.0, 0.0 }) == t;   // a wait for uploads does not move them
-    // GLM 5.3, 1024 tokens a pass: the uploads cost more than the compute, the plan's shares stay
-    ok &= dsb_expert_shares_after_pass({ 0.59, 0.41 }, { 353.0, 232.0 }, { 794.0, 1.0 }).empty() && dsb_expert_shares_after_pass({ 0.22, 0.78 }, { 148.0, 387.0 }, { 52.0, 1834.0 }).empty();
-    ok &= dsb_expert_shares_after_pass({ 0.0, 1.0 }, m, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, { 0.0, 5.0 }, { 0.0, 0.0 }).empty() && dsb_expert_shares_after_pass(f, m, {}).empty();
-    report("the experts' shares after a pass end them together", ok);
+    const auto t = dsb_expert_shares_after_pass(f, m, { 0.0, 0.0 }, 500.0);
+    bool ok = t.size() == 2 && std::fabs(t[0] + t[1] - 1.0) < 1e-9 && std::fabs(t[0] * m[0] / f[0] - t[1] * m[1] / f[1]) < 1e-3 && t[0] > f[0];   // no uploads: the compute ends together
+    // GLM 5.3, 1012 and 2317 tokens, one card at 100 W: the uploads bound the pass, both links load as much (compute alone gave 25 %: 3.7 s against 2.8)
+    const auto g = dsb_expert_shares_after_pass({ 0.51, 0.49 }, { 960.0, 314.0 }, { 4100.0, 4100.0 }, 396.0), h = dsb_expert_shares_after_pass({ 0.50, 0.50 }, { 1454.0, 490.0 }, { 4100.0, 4100.0 }, 876.0);
+    ok &= g.size() == 2 && std::fabs(g[0] - 0.5) < 0.01 && h.size() == 2 && h[0] > 0.38 && h[0] <= 0.5;
+    const auto l = dsb_expert_shares_after_pass({ 0.5, 0.5 }, { 100.0, 100.0 }, { 8000.0, 2000.0 }, 100.0);   // a link four times slower: a fifth of the experts
+    ok &= l.size() == 2 && std::fabs(l[0] - 0.2) < 0.01;
+    // never worse than any other cut
+    std::mt19937 rng(5);
+    for (int it = 0; it < 300; ++it) {
+        const std::vector<double> a = { 0.3, 0.7 }, w = { 50.0 + rng() % 3000, 50.0 + rng() % 3000 }, u = { (double) (rng() % 5000), (double) (rng() % 5000) };
+        const double d = rng() % 2000;
+        const auto end = [&](double x) { return std::max({ x * u[0], (1.0 - x) * u[1], d + x * w[0] / a[0], d + (1.0 - x) * w[1] / a[1] }); };
+        const auto r = dsb_expert_shares_after_pass(a, w, u, d);
+        double best = 1e99;
+        for (int k = 0; k <= 1000; ++k) { best = std::min(best, end(k / 1000.0)); }
+        ok &= r.size() == 2 && end(r[0]) <= best * 1.001;
+    }
+    ok &= dsb_expert_shares_after_pass({ 0.0, 1.0 }, m, { 0.0, 0.0 }, 0.0).empty() && dsb_expert_shares_after_pass(f, { 0.0, 5.0 }, { 0.0, 0.0 }, 0.0).empty() && dsb_expert_shares_after_pass(f, m, {}, 0.0).empty();
+    report("the experts' shares after a pass end the slowest card first, uploads and compute weighed", ok);
 }
 // the passes after the first request follow the cards' speeds and stay near equal finish, whatever share a pass had (64 of 13696 tokens)
 static void test_shares_after_pass() {
