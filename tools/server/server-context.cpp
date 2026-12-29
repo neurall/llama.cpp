@@ -1085,6 +1085,11 @@ struct server_slot {
 
             state = SLOT_STATE_IDLE;
 
+            if (spec) {   // fork: before the prompt is cleared below
+                void common_speculative_remember_fork(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & text);
+                common_speculative_remember_fork(spec, id, prompt.tokens.get_text_tokens());
+            }
+
             // do not keep context of the child slots - the parent's context is enough
             // nor of the stateless slots - no task ever reuses it
             if (task->is_child() || task->is_stateless() || audio_stream || task->type == SERVER_TASK_TYPE_REALTIME) {

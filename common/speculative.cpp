@@ -3803,6 +3803,14 @@ struct common_speculative {
     llama_context * ctx_tgt = nullptr, * ctx_dft = nullptr;   // fork: for spec_prompt_timer_fork
 };
 
+// fork: a request ended: the copier takes the whole text. It reads the text only when asked for a proposal, so what was written while copying rested was
+// never kept: the same answer again had 99 of its 480 tokens to copy from, 19.8 o/s against 45.5 (DeepSeek V4.1, 2026-12-29)
+void common_speculative_remember_fork(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & text) {
+    for (auto & impl : spec->impls) {
+        if (auto * m = dynamic_cast<common_speculative_impl_ngram_mod *>(impl.get()); m && m->longest) { m->lookup[seq_id].sync(text.data(), text.size()); }
+    }
+}
+
 // fork: 0 no lookup drafter, 1 only lookup drafters, 2 lookup and model drafters (the server's lookup gate: with lookups only, a closed gate skips the round's drafting)
 int common_speculative_lookup_kind_fork(const common_speculative * spec) {
     if (!spec) { return 0; }

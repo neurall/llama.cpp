@@ -254,6 +254,30 @@ int main() {
         c.sync(r1.data(), r1.size()); c.sync(r2.data(), r2.size());
         assert(c.propose(26, 16, out, &m) == 0);
     }
+    // copying rested from token 99 of the first answer on: the text goes in at the request's end all the same (common_speculative_remember_fork), so the
+    // same answer again is copied to its end and not only to token 99
+    for (const bool remembered : { false, true }) {
+        spec_nprev_fork past, older, x;
+        past.older = &older; x.past = &past; x.others = { &past, &older };
+        std::vector<int32_t> prompt, answer;
+        for (int i = 0; i < 1000; ++i) { prompt.push_back(10000 + i); }
+        for (int i = 0; i < 480; ++i) { answer.push_back(20000 + i); }
+        auto t = prompt;
+        t.insert(t.end(), answer.begin(), answer.begin() + 99);
+        x.sync(t.data(), t.size());
+        t.insert(t.end(), answer.begin() + 99, answer.end());
+        if (remembered) { x.sync(t.data(), t.size()); }
+        auto t2 = prompt;   // the next request: the same prompt, the same answer
+        x.sync(t2.data(), t2.size());
+        int copied = 0;
+        for (int i = 0; i < 479; ++i) {
+            x.sync(t2.data(), t2.size());
+            copied += x.propose(answer[i], 1, out, &m) == 1 && out[0] == answer[i + 1];
+            t2.push_back(answer[i]);
+        }
+        printf("the same answer again, text %s at rest: %d of 479 tokens copied\n", remembered ? "kept" : "lost", copied);
+        assert(remembered ? copied >= 470 : copied < 99);
+    }
     // random texts of few distinct tokens (many repeats), grown token by token with cuts now and then: every proposal equals the search of the whole history
     std::mt19937 rng(7);
     long n_prop = 0, n_tok = 0;
