@@ -256,9 +256,9 @@ if (CUDAToolkit_FOUND)
         file(MD5 ${_kf_hdr} _kf_hdr_md5)
         list(APPEND CUDA_FLAGS -DGGML_KF_HDR=${_kf_hdr_md5})   # the header's content on the command line: ccache does not see a header forced in through -Xcompiler
         if (MSVC)
-            list(APPEND CUDA_FLAGS -Xcompiler=/FI${_kf_hdr})   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
+            list(APPEND CUDA_FLAGS -Xcompiler=/FIkf-host-archs.h)   # one token: CMake drops a repeated -Xcompiler, the next host flag would stand alone
         else()
-            list(APPEND CUDA_FLAGS -Xcompiler=-include,${_kf_hdr})
+            list(APPEND CUDA_FLAGS -Xcompiler=-include,kf-host-archs.h)   # by name, found through -I: a full path kept every new worktree from the compiler cache
         endif()
     endif()
     if (GGML_SHARED_KERNELS AND NOT CMAKE_CUDA_FLAGS MATCHES "-Xcicc")   # libnvvm rejects an option given twice
