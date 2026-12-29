@@ -109,6 +109,7 @@ bool llama_gate_up_split_fork(const ggml_tensor * gu, ggml_tensor ** g, ggml_ten
 
 int32_t llama_dsplit_sparse_min_pass_fork(int64_t n_kv, int64_t n_q);   // llama-dsplit-fork.cpp: the same for one prompt pass, priced at the cells its queries see
 int32_t llama_dsplit_sparse_min_fork();   // llama-dsplit-fork.cpp: the measured K/V length from which the sparse attention gather runs (0: backend rule)
+int64_t llama_dsplit_att_block_layer_fork(const llama_model & model, int il);   // the same for a layer: 0 in RAM
 int64_t llama_dsplit_att_block_fork();    // llama-dsplit-fork.cpp: queries per block of a sliding-window layer that attends in blocks (0: none)
 
 // fork (llama-dsplit-fork.cpp): the cards of a dense split pass and their shares, declared here so that no shared header changes
@@ -6309,7 +6310,7 @@ static ggml_tensor * build_attn_iswa_impl(
         if (!mask_block && is_swa && kq_mask && !kv_rows && bias_ok && !v_mla && !use_kv_cur && cparams.flash_attn && inp->blk_run_swa.h >= 0 &&
                 hparams.swa_type == LLAMA_SWA_TYPE_STANDARD && kq_mask->type == GGML_TYPE_F16 && kq_mask->ne[1] == n_q && kq_mask->ne[2] == 1 && kq_mask->ne[3] == 1 &&
                 kq_mask->ne[0] == k->ne[2] && v->nb[1] <= v->nb[2]) {
-            const int64_t b = llama_dsplit_att_block_fork();
+            const int64_t b = llama_dsplit_att_block_layer_fork(gctx.model, il);
             // a block counts its queries as the pass's tokens: Gemma 4's layers that read another layer's KV run the output rows only and got the wrong cells (2026-12-26)
             if (b > 0 && n_q >= 2 * b && n_q == gctx.n_tokens) {
                 n_block = b;

@@ -1423,6 +1423,11 @@ int64_t llama_dsplit_att_block_fork() {
     const int64_t fix = llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("swa-block"); return e ? (int64_t) atoll(e) : (int64_t) -1; });
     return fix >= 0 ? fix : g_att_block.load(std::memory_order_relaxed);
 }
+// ... of layer il: none for a layer in RAM. Its cells are sent to the card for a long pass, and every block would send its window's part again (Gemma 4 31B on an 8 GB card,
+// 42 of 60 layers in RAM: 2304 tokens 8.9 s in blocks, 8.1 without, 2026-12-29)
+int64_t llama_dsplit_att_block_layer_fork(const llama_model & model, int il) {
+    return ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU ? 0 : llama_dsplit_att_block_fork();
+}
 // --moe window-blocks=0: the window layers of DeepSeek V4's graph (ERNIE 5.5 too) attend over their whole pass, as until 2026-12-25; the graph and the pass planner ask here
 bool llama_window_blocks_fork() {
     const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("window-blocks"); return !e || atoi(e) != 0; });
@@ -1716,12 +1721,15 @@ static void dsplit_att_bench_shape(const llama_model & model, ggml_backend_dev_t
         for (int k = 0; k < 3; ++k) {
             for (int r = 0; r < 2; ++r) { ggml_backend_graph_compute(be, g[k]); }   // warm (the card is at its sustained clocks from the matmul loop)
             ggml_backend_synchronize(be);
-            for (int r = 0; r < 5; ++r) {
+            double v[5];
+            for (double & x : v) {
                 const int64_t t0 = ggml_time_us();
                 ggml_backend_graph_compute(be, g[k]);
                 ggml_backend_synchronize(be);
-                t[k] = std::min(t[k], (double) (ggml_time_us() - t0));
+                x = (double) (ggml_time_us() - t0);
             }
+            std::sort(v, v + 5);
+            t[k] = v[2];   // the median: a card at its power limit runs one of five at full clock now and then (100 W: 32k cells 10.2 ms once, 41.7 else, less than 8k), and the fastest gave no block at all
         }
         ggml_backend_buffer_free(buf);
     }

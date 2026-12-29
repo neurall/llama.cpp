@@ -92,13 +92,13 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
     double  llama_dsplit_att_layer_us_fork(const llama_model & model, int il, bool q8);   // llama-dsplit-fork.cpp (no header edit)
     int     llama_dsplit_att_skip_fork(const llama_model & model, int il);
     bool    llama_dsplit_att_curve_fork(const llama_model & model, int il, bool q8, ppx_att_kind & a);
-    int64_t llama_dsplit_att_block_fork();
+    int64_t llama_dsplit_att_block_layer_fork(const llama_model & model, int il);
     bool    llama_window_blocks_fork();
     int32_t llama_dsplit_sparse_min_fork();
     void    llama_moe_cache_pass_att_fork(const ppx_att_kind * a, int n);   // llama-moecache-fork.cpp
     const auto & hp = model.hparams;
     const bool   rows = model.arch == LLM_ARCH_DEEPSEEK4 || model.arch == LLM_ARCH_ERNIE5_5, sparse = hp.indexer_top_k > 0;
-    const double gate = sparse ? (double) llama_dsplit_sparse_min_fork() : 0.0, blk = (double) llama_dsplit_att_block_fork();
+    const double gate = sparse ? (double) llama_dsplit_sparse_min_fork() : 0.0;
     void    llama_planmod_att_fork(const ppx_att_kind * a, int n);   // llama-moestate-fork.cpp
     std::vector<ppx_att_kind> k, kl;   // kl: the same kinds weighed by their layers, for the planner module's attention type (a probe's times differ by machine, the layers do not)
     bool probed = true;
@@ -108,6 +108,7 @@ static void pass_att_set(const llama_model & model, ggml_type type_k) {
         a.until = gate;
         if (hp.is_swa(i) && !(rows && hp.dsv4_compress_ratios[i] == 4)) {
             a.until = (double) hp.n_swa;
+            const double blk = (double) llama_dsplit_att_block_layer_fork(model, (int) i);
             a.block = blk > 0.0 && (rows ? llama_window_blocks_fork() : !sparse) ? blk : 1e18;
         }
         const auto same_l = std::find_if(kl.begin(), kl.end(), [&](const ppx_att_kind & b) { return b.until == a.until && b.block == a.block; });

@@ -7,7 +7,7 @@ bool llama_lm_split_fork();   // fork: --moe lm-split (llama-graph.cpp)
 #include <unordered_map>
 extern std::unordered_map<const ggml_tensor *, ggml_tensor *> g_head_mix_v_fork;   // fork: src/models/ernie5-5.cpp
 #include "../llama-dsplit-fork.h"
-int64_t      llama_dsplit_att_block_fork();          // llama-dsplit-fork.cpp: queries per block of a window layer that attends in blocks (0: none)
+int64_t      llama_dsplit_att_block_layer_fork(const llama_model & model, int il);   // llama-dsplit-fork.cpp: queries per block of a window layer that attends in blocks (0: none)
 bool         llama_window_blocks_fork();             // there too: --moe window-blocks
 bool         llama_attn_ranges_fork();               // there too: --moe attn-ranges
 std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);
@@ -860,7 +860,7 @@ ggml_tensor * llama_model_deepseek4::graph::build_window_attention(
 
     ggml_tensor * raw_mask = aq.r >= 0 ? ds_rows(inp_attn->self_attn_mask.raw, aq.r) : inp_attn->self_attn_mask.raw;
     const int64_t n_kv     = raw_mask->ne[0];
-    const int64_t b        = aq.cut && cparams.flash_attn && raw_mask->ne[3] == 1 && llama_window_blocks_fork() ? llama_dsplit_att_block_fork() : 0;
+    const int64_t b        = aq.cut && cparams.flash_attn && raw_mask->ne[3] == 1 && llama_window_blocks_fork() ? llama_dsplit_att_block_layer_fork(model, il) : 0;
     const bool    blocks   = b > 0 && aq.nt >= 2*b;
 
     ggml_tensor * k_rot = inp_attn->self_k_rot[il];   // a quantized K cache stores its rows rotated
