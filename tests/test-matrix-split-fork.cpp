@@ -693,6 +693,47 @@ void input_table_case(ggml_backend_t host, std::vector<ggml_backend_t> cards) {
     ggml_msplit_free(m);
 }
 
+// a layer whose KV lies whole on card 0: the other card's part has no elements and no memory. The part serves every cut, so a cut must not give it an address inside its
+// own memory: that cut went, and the next one made a view of memory that was gone (Gemma 4 31B with its draft and two users, rows 58947, 58950 and 58958, 2026-12-29)
+void empty_part_case(ggml_backend_t host, const std::vector<ggml_backend_t> & all_cards) {
+    std::vector<ggml_backend_t> cards(all_cards.begin(), all_cards.begin() + 2);
+    ggml_init_params ip = { 32 * ggml_tensor_overhead() + 2 * ggml_graph_overhead(), nullptr, true };
+    ggml_context_ptr ck(ggml_init(ip)), cp(ggml_init(ip));
+    struct one { ggml_tensor * kv; ggml_tensor * part[2]; ggml_msplit_state st; } o = {};
+    o.kv = ggml_new_tensor_2d(ck.get(), GGML_TYPE_F32, 8, 4);
+    ggml_set_name(o.kv, "kv");
+    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ck.get(), cards[0]));
+    o.st.axis = GGML_BACKEND_SPLIT_AXIS_0; o.st.ne[0] = 8; o.st.ne[1] = 0; o.st.nr[0] = 1; o.st.n_segments = 1;
+    for (size_t j = 0; j < 2; j++) { o.part[j] = ggml_msplit_part_shape(cp.get(), o.kv, &o.st, 2, j); }
+    o.part[0]->buffer = o.kv->buffer; o.part[0]->data = o.kv->data;
+    std::vector<float> v(32);
+    for (size_t i = 0; i < v.size(); i++) { v[i] = 0.5f + (float) i; }
+    ggml_backend_tensor_set(o.kv, v.data(), 0, ggml_nbytes(o.kv));
+    for (int round = 0; round < 2; round++) {
+        ggml_context_ptr c(ggml_init(ip));
+        ggml_tensor * add = ggml_new_tensor_1d(c.get(), GGML_TYPE_F32, 1);
+        ggml_set_name(add, "add"); ggml_set_input(add);
+        ggml_tensor * out = ggml_mul(c.get(), ggml_view_2d(c.get(), o.kv, 8, 2, o.kv->nb[1], o.kv->nb[1]), add);
+        ggml_set_output(out);
+        ggml_cgraph * gf = ggml_new_graph(c.get());
+        ggml_build_forward_expand(gf, out);
+        ggml_msplit * m = ggml_msplit_new(cards.data(), cards.size(), host,
+            [](const ggml_tensor * t, void * ud) {
+                if (t == ((one *) ud)->kv) { return ((one *) ud)->st; }
+                ggml_msplit_state s = {}; s.axis = GGML_BACKEND_SPLIT_AXIS_UNKNOWN; s.nr[0] = 1; s.n_segments = 1; return s; },
+            [](const ggml_tensor * t, size_t j, void * ud) -> ggml_tensor * { return t == ((one *) ud)->kv ? ((one *) ud)->part[j] : nullptr; }, &o);
+        if (!ggml_msplit_cut(m, gf)) { printf("  an empty part: the cut failed\n"); fails++; ggml_msplit_free(m); return; }
+        const float two = 2.0f;
+        ggml_backend_tensor_set(add, &two, 0, sizeof two);
+        if (ggml_msplit_run(m) != GGML_STATUS_SUCCESS) { printf("  an empty part: it did not run\n"); fails++; }
+        std::vector<float> want(16);
+        for (size_t i = 0; i < want.size(); i++) { want[i] = 2.0f * v[8 + i]; }
+        check("rows", want, out, "a KV whole on one card");
+        if (o.part[1]->buffer || o.part[1]->data) { printf("  an empty part: the cut gave the shared part an address of its own memory\n"); fails++; ggml_msplit_free(m); return; }
+        ggml_msplit_free(m);
+    }
+}
+
 int main(int argc, char ** argv) {
     for (size_t n : { 2, 3, 4 }) { for (size_t most : { 100, 5000 }) { for (bool late : { false, true }) { halves_case(n, most, late); } } }
     for (size_t n : { 2, 3 }) { for (size_t most : { 10, 100, 5000 }) { blocks_case(n, n - 1, most); } }
@@ -721,6 +762,7 @@ int main(int argc, char ** argv) {
     }
     if (!host || !cards.back()) { printf("no backend\n"); return 1; }
     const weights w = make_weights(host.get());
+    if (cards.size() > 1) { empty_part_case(host.get(), cards); }
 
     printf("matrix split of our own against the whole graph, %zu cards (%s):\n", cards.size(), argc > 1 ? argv[1] : "CPU backends");
     run_case(host.get(), cards, w, { 4 },          { 64 },             { 40 });

@@ -1010,6 +1010,13 @@ static ggml_tensor * msplit_card_tensor(ggml_msplit & m, const ggml_tensor * ten
     if (leaf) { base = nullptr; }
     if (msplit_memory(tensor) && m.part != nullptr) {
         if (ggml_tensor * p = m.part(tensor, j, m.R.ud)) {
+            if (p->buffer == nullptr && p->data == nullptr && ggml_nbytes(p) == 0) {   // nothing of it on this card and no memory: this cut would give it an address inside its own
+                // memory, and the planner's part outlives the cut. A tensor of the cut's own in its place
+                ggml_tensor * own = ggml_dup_tensor(m.tctx[j].get(), p);
+                std::copy(p->nb, p->nb + GGML_MAX_DIMS, own->nb);
+                ggml_set_name(own, p->name);
+                p = own;
+            }
             of[tensor] = p;
             m.leafs[j].push_back(p);
             return p;
