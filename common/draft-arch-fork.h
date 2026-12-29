@@ -4,7 +4,7 @@
 #include <string>
 
 inline bool common_arch_draft_only_fork(const std::string & arch) {
-    return arch == "dflash" || arch == "eagle3" || arch == "gemma4-assistant";
+    return arch == "dflash" || arch == "eagle3" || arch == "gemma4-assistant" || arch == "hy_v4_next_dfly";
 }
 
 // A draft without a KV of its own: every layer reads the KV of one of the target's last layers, so all of it belongs on the card that holds those. Split over

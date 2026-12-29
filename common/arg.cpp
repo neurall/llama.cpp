@@ -794,6 +794,26 @@ void common_models_handler_apply(common_models_handler & handler, common_params 
         }
     }
     common_models_split_fork(params);
+
+    const auto & types = params.speculative.types;
+    if (std::find(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLY) != types.end()) {
+        // copies of earlier text (ngram types) are weighed against the draft every round, a second draft model is not
+        if (std::any_of(types.begin(), types.end(), [](common_speculative_type type) {
+                return type >= COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE && type <= COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR && type != COMMON_SPECULATIVE_TYPE_DRAFT_DFLY;
+            }) || params.speculative.draft.probabilistic) {
+            throw std::invalid_argument("draft-dfly requires greedy drafting and a dedicated draft model");
+        }
+        if (!params.speculative.has_dft() || !params.mmproj.path.empty()) {
+            throw std::invalid_argument("draft-dfly requires a text-only target and -md");
+        }
+        auto & draft = params.speculative.draft;
+        if (!draft.n_max_user) {
+            draft.n_max = 5;
+        }
+        if (draft.n_min < 0 || draft.n_min > draft.n_max) {
+            throw std::invalid_argument("draft-dfly requires 0 <= n_min <= n_max");
+        }
+    }
 }
 
 //

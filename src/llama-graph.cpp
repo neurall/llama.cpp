@@ -2221,6 +2221,10 @@ void llm_graph_result::reset() {
     t_mtp_dsa_sel  = nullptr;
     t_mtp_dsa_mask = nullptr;
 
+    t_dfly_cells.clear();
+    t_dfly_tokens = nullptr;
+    t_dfly_conf   = nullptr;
+
     t_layer_inp.resize(LLAMA_MAX_LAYERS + 1);
     std::fill(t_layer_inp.begin(), t_layer_inp.end(), nullptr);
 
