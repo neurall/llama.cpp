@@ -3,6 +3,9 @@
 // weighed: the tokens all of them got, by its time, against rounds in which the model draft rests, timed with the same number of users. Per user the check saw a plain round of
 // 19.1 ms where it takes 8.2 (the other user's drafts were in it) and kept a draft that cost 29 % (Qwen3.6 35B, two users). Copies are not asked: their guesses cost nothing to
 // make, and a round with one of them says nothing about the draft.
+// How long the drafts are: every user as long as pays when the others draft as long (wide), or counting the others as waiting for it. Gemma 4 31B with two users makes 6.9 tokens
+// in 58 ms the first way and 3.0 in 35.6 the second, no more than without a draft; Qwen3.6 35B loses the first way and wins the second. So both are tried, wide first; when both lose, the next
+// trials are of the better one alone.
 // Plain rounds first (a few), then the draft on trial. It stays while it wins; when it loses it rests, each time twice as long, and is tried again: the text may have changed.
 // shortcut: plain rounds are timed again only at a rest and every AGAIN rounds of a win under CLOSE; by context length once a long answer shows the difference
 #include <algorithm>
@@ -20,7 +23,8 @@ struct spec_joint_fork {
         double rate() const { return us > 0.0 ? tok / us : 0.0; }
     };
     struct side {
-        bool draft = false, won = false;
+        bool draft = false, won = false, wide = true;
+        double lost_wide = 0.0;                         // what long drafts made of the plain speed when they lost, 0: not tried since a draft won
         int  n = 0;                                     // rounds since the last change
         int  rest = 0, next = REST;                     // rounds the draft still rests; the next rest
         sum  plain, with;
@@ -38,6 +42,9 @@ struct spec_joint_fork {
         const sum & s = it->second.draft ? it->second.with : it->second.plain;
         return s.w > 0.0 ? std::max(1.0, s.tok / s.w / users) : 1.0;
     }
+
+    // tokens the others get in a user's round, for the length of its draft: 0 when all draft alike, for then every user's gain is the same share of the round
+    double waits(int users) { return by[users].wide ? 0.0 : (users - 1) * tokens_each(users); }
 
     // a round of all these users has ended: its time and the tokens all of them got. odd: a prompt, a copy or a user who came or went was in it, it is no measure.
     // built_us: its time for plans of a size not seen before. Paid once a size, so a trial is not charged for it; a draft in use that keeps building is
@@ -60,15 +67,20 @@ struct spec_joint_fork {
         const bool lost = with <= plain;
         if (lost || !s.won) {
             char what[40];
-            snprintf(what, sizeof(what), lost ? "rests for %d rounds" : "stays", s.next);
+            snprintf(what, sizeof(what), !lost ? "stays" : s.wide && s.lost_wide == 0.0 ? "gets shorter" : "rests for %d rounds", s.next);
             snprintf(why, sizeof(why), "the draft %s: %d users get %.1f tokens/s with it, %.1f without (%.2f tokens a round of %.1f ms, without it %.2f of %.1f ms)", what,
                      users, with * 1e6, plain * 1e6, s.with.tok / s.with.w, s.with.us / s.with.w / 1e3, s.plain.tok / s.plain.w, s.plain.us / s.plain.w / 1e3);
         }
-        if (lost) {
+        if (lost && s.wide && s.lost_wide == 0.0) {
+            s.lost_wide = with / plain;
+            s.wide = s.won = false;
+            turn(s, true);
+        } else if (lost) {
+            s.wide = s.wide || s.lost_wide >= with / plain;
             s.rest = s.next; s.next = std::min(2 * s.next, REST_MAX); s.won = false;
             turn(s, false);
         } else if (!s.won) {
-            s.won = true; s.next = REST;
+            s.won = true; s.next = REST; s.lost_wide = 0.0;
         } else if (s.n > AGAIN && with < CLOSE * plain) {
             turn(s, false);                             // plain rounds timed again: the context has grown
         }

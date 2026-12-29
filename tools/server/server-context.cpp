@@ -4592,7 +4592,7 @@ private:
         if (joint_t > 0) { joint.round(users, (double) (now - joint_t), tok - joint_tok, busy || joint_busy || who != joint_who, (double) (built - joint_built)); }
         joint_t = now; joint_built = built; joint_tok = tok; joint_who = who; joint_busy = busy;
         if (joint.why[0]) { SRV_WRN("DECISION joint_draft: %s\n", joint.why); joint.why[0] = 0; }
-        for (auto & s : slots) { if (s.state == SLOT_STATE_GENERATING) { s.spec_win_users(users > 1, (users - 1) * joint.tokens_each(users)); } }
+        for (auto & s : slots) { if (s.state == SLOT_STATE_GENERATING) { s.spec_win_users(users > 1, joint.waits(users)); } }
         const bool rests = users > 1 && !joint.on(users);
         common_speculative_rest_fork(spec.get(), rests, !busy);
         return rests;
