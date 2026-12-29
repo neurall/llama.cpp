@@ -113,6 +113,9 @@ struct mtmd_model_loader {
                 const size_t offset = gguf_get_tensor_offset(ctx_gguf.get(), i);
                 enum ggml_type type = gguf_get_tensor_type(ctx_gguf.get(), i);
                 ggml_tensor * cur = ggml_get_tensor(meta, name);
+                if (cur == nullptr) { // a name longer than ggml keeps: a picture network by itself, mtmd_parts_open() gives short names when its other files are there
+                    throw std::runtime_error(std::string(fname) + ": this file needs its text encoder and VAE beside it in -m");
+                }
                 size_t tensor_size = ggml_nbytes(cur);
                 model_size += tensor_size;
                 LOG_DBG("%s: tensor[%d]: n_dims = %d, name = %s, tensor_size=%zu, offset=%zu, shape:[%" PRIu64 ", %" PRIu64 ", %" PRIu64 ", %" PRIu64 "], type = %s\n",
