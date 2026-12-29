@@ -6176,6 +6176,10 @@ static bool pipe_plan_set(const llama_model & model, const llama_cparams & cp) {
     llama_moe_cache_pass_pipe_fork(g_pipe_toks, g_pipe_us, on ? (int) layer_cards_fork(model).size() : 0, llama_pass_step_fork());
     return on;
 }
+
+// fork: does a prompt call run as a pipeline over several cards? Its plan knows tokens, not users: the server puts the long prompts of several users in one call
+LLAMA_API bool llama_prompts_share_call_fork(const llama_context * ctx);
+bool llama_prompts_share_call_fork(const llama_context * ctx) { return pipe_plan_set(ctx->get_model(), ctx->get_cparams()); }
 static void pipe_matrices_measure_fork(const llama_model & model, uint32_t n_ubatch) {
     bool llama_gpu_matrices_us_fork(ggml_backend_dev_t dev, const llama_mat_shape_fork * m, int n_mat, const std::vector<int> & toks, std::vector<double> & us);   // llama-gpu-probe-fork.cpp
     const char * e = llama_moe_get_opt("pipe-matrices");

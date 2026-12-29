@@ -14,9 +14,9 @@ static std::vector<tok> runs(std::initializer_list<std::pair<int, int>> r) {
     for (const auto & [slot, n] : r) { v.insert(v.end(), n, tok{ slot }); }
     return v;
 }
-static std::vector<int32_t> calls(const std::vector<tok> & v, int32_t n_batch) {
+static std::vector<int32_t> calls(const std::vector<tok> & v, int32_t n_batch, bool together = false) {
     std::vector<int32_t> c;
-    for (int32_t off = 0; off < (int32_t) v.size(); off += c.back()) { c.push_back(server_call_len_fork(v, off, n_batch)); assert(c.back() > 0 && c.back() <= n_batch); }
+    for (int32_t off = 0; off < (int32_t) v.size(); off += c.back()) { c.push_back(server_call_len_fork(v, off, n_batch, together)); assert(c.back() > 0 && c.back() <= n_batch); }
     return c;
 }
 
@@ -31,6 +31,11 @@ int main() {
     assert(calls(runs({ { 0, 1 }, { 1, 200 }, { 2, 300 }, { 3, 5000 }, { 4, 100 } }), 16384) == (V{ 501, 5000, 100 }));   // short prompts share a call
     assert(calls(runs({ { 0, 1 }, { 1, 3000 } }), 2048) == (V{ 1, 2048, 952 }));              // a batch cut in half after a refusal: pieces of the same prompt
     assert(calls(runs({ { 0, 9 }, { 1, 1023 } }), 2048) == V{ 1032 });
+    // the pipeline over several cards: long prompts share a call, never with answers
+    assert(calls(runs({ { 0, 13742 }, { 1, 13742 } }), 32768, true) == V{ 27484 });
+    assert(calls(runs({ { 0, 1 }, { 1, 9000 }, { 2, 7000 }, { 3, 1 } }), 32768, true) == (V{ 1, 16000, 1 }));
+    assert(calls(runs({ { 0, 9000 }, { 1, 9000 } }), 16384, true) == (V{ 16384, 1616 }));   // the batch's limit cuts the second
+    assert(calls(runs({ { 0, 1 }, { 1, 300 } }), 2048, true) == V{ 301 });
     // every token once, a long run never shares a call
     std::mt19937 rnd(7);
     for (int t = 0; t < 2000; ++t) {

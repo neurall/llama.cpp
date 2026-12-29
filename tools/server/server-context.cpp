@@ -72,6 +72,7 @@ void common_speculative_overlap_join_fork(common_speculative * spec);
 
 LLAMA_API void llama_kv_fit_out_fork(uint32_t n_out);   // fork: llama-context.cpp (no header edit), the answer tokens of the next llama_kv_fit_select
 
+LLAMA_API bool llama_prompts_share_call_fork(const llama_context * ctx);   // fork: llama-context.cpp (no header edit)
 LLAMA_API int64_t llama_graph_built_us_fork();   // fork: llama-context.cpp (no header edit), time spent building the targets' graphs so far
 LLAMA_API void llama_dsplit_request_cells_fork(int64_t n);   // llama-dsplit-fork.cpp (no header edit)
 
@@ -4966,7 +4967,7 @@ private:
         int32_t off_next = 0;
         int32_t n_batch = llama_n_batch(ctx_tgt);
         for (int32_t off = 0; off < batch.size(); off = off_next) {
-            const int32_t n_tokens = params_base.fork_off ? std::min(n_batch, batch.size() - off) : server_call_len_fork(batch.tokens, off, n_batch);   // fork: a long prompt runs alone
+            const int32_t n_tokens = params_base.fork_off ? std::min(n_batch, batch.size() - off) : server_call_len_fork(batch.tokens, off, n_batch, llama_prompts_share_call_fork(ctx_tgt));   // fork: a long prompt runs alone
             try {
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
