@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../src/llama-drafthealth-fork.h"
 #include "common.h"
 #include "llama-fork.h"   // fork API
 #include "log.h"
@@ -646,6 +647,7 @@ struct server_metrics {
     uint64_t n_draft_accepted    = 0; // Draft tokens actually accepted
     uint64_t n_draft_verif_steps = 0; // Total draft token verification steps by the target model
     std::vector<uint64_t> n_accepted_per_pos; // Accepted tokens per draft position
+    draft_health_fork draft_health[2];         // fork: the model draft and the copies apart
 
     void init() {
         t_start = ggml_time_us();

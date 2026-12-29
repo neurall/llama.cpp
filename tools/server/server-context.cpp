@@ -767,6 +767,8 @@ struct server_slot {
     // accepted tokens per draft position
     // not in server_slot_stats to avoid copying to every task result
     std::vector<uint64_t> n_accepted_per_pos;
+    draft_health_fork draft_health[2];   // fork: of the answer so far: the model draft, the copies
+    int               draft_kind = 0;    // whose draft is being verified
 
     std::function<void(int /* id_slot */)>   callback_on_release;
     std::function<void(const server_slot &)> callback_on_reset; // called before reset()
@@ -828,6 +830,7 @@ struct server_slot {
         // note: callback_on_reset() must have run before this, see release()
         stats = {};
         n_accepted_per_pos.clear();
+        for (auto & h : draft_health) { h = {}; }
 
         n_predict_max = -1;
 
@@ -1325,6 +1328,7 @@ struct server_slot {
                     draft_ratio, n_draft_accepted, n_draft_total, mean_acc_len);
             SLT_TRC(*this,
                     "     acc per pos = (%s)\n", acceptance_rates_per_pos.c_str());
+            if (ctx_dft) { SLT_WRN(*this, "draft health: the model draft: %s; copies: %s\n", draft_health[0].text().c_str(), draft_health[1].text().c_str()); }
             // fork: what the window policy measured, so a row's log shows why it drafted (or not): rounds and round time per window size
             for (const auto * w : { &spec_win, &spec_win_mtp }) {
                 std::string t;
@@ -1375,6 +1379,13 @@ struct server_slot {
             {"speculative",   can_speculate()},
             {"is_processing", is_processing()},
         };
+        for (int i = 0; i < 2; ++i) {   // fork: live, of the answer being written
+            const auto & h = draft_health[i];
+            if (!h.drafted) { continue; }
+            json at = json::array();
+            for (int p = 0; p < draft_health_fork::N && h.asked_at[p]; ++p) { at.push_back(h.share_at(p)); }
+            res["acceptance"][i ? "copies" : "draft"] = { {"drafted", h.drafted}, {"accepted", h.held}, {"share", h.share()}, {"share_per_position", at} };
+        }
 
         const auto & ptask = task ? task : task_prev;
 
@@ -4698,7 +4709,7 @@ private:
     // The model draft against no draft, once at every start (so no request pays for the choice; not stored, the
     // hardware changes). A fixed text of prose and code is fed, so the experts change as in an answer: rounds of 2..4 rows with the draft's own calls, then
     // single tokens with its weights out of the pool, where they stay until an answer starts. The text's own tokens are the "accepted" ones, the share accepted is counted beside it (spec_start_accept_fork). The check on real
-    // answers (spec_unload_fork) stays. --moe draft-start-check=0: off, 2 (debug): dropped in any case
+    // answers (spec_unload_fork) stays. --moe draft-start-check=0: off, 2 (debug): dropped in any case, 3 (debug): kept in any case
     void spec_start_check_fork() {
         const char * o = llama_moe_get_opt("draft-start-check");
         bool llama_draft_no_room_fork();   // src/llama-context.cpp
@@ -4743,6 +4754,7 @@ private:
         const int n_sizes = std::min(3, (int) params_base.speculative.draft.n_max);
         const int reps    = 5;   // of a size, its first round (a new graph) left out; 3 on a slow machine
         int n_first = 0, n_held = 0;   // first drafts the model itself would have written
+        draft_health_fork seen;        // the later words too, each as long as the ones before it were kept and the text goes the same way
         const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model_tgt));
         llama_tokens before(toks.begin(), toks.begin() + n_head), got;
         common_speculative_begin(spec.get(), 0, before);
@@ -4772,9 +4784,39 @@ private:
                 ok = feed(k + 1, true);
                 if (ok && !got.empty()) { common_speculative_accept(spec.get(), 0, (uint16_t) std::min(k, (int) got.size())); }
                 if (i > 0) { r.push_back((ggml_time_us() - t0) / 1e3); }
-                if (ok && own && !got.empty()) { n_first++; n_held += pick(0) == got[0]; }
+                if (ok && own && !got.empty()) {
+                    n_first++; n_held += pick(0) == got[0];
+                    const int from = pos - k - 1;   // the round's first row
+                    int asked = 0, held = 0;
+                    while (asked < std::min(k, (int) got.size())) {
+                        const bool same = pick(asked) == got[asked];
+                        asked++; held += same;
+                        if (!same || toks[from + asked] != got[asked - 1]) { break; }   // the text goes another way: the next row says nothing
+                    }
+                    seen.round(asked, held);
+                }
             }
             t[k - 1] = median(r);
+        }
+        // one more round, untimed, with the numbers of the draft's attention read
+        draft_att_max_fork llama_draft_att_max_fork(llama_context * ctx, bool on);   // src/llama-context.cpp
+        draft_att_max_fork att;
+        if (ok && pos + 2 < (int) toks.size() - n_one - n_text) {
+            llama_draft_att_max_fork(ctx_dft, true);
+            got.clear();
+            before.assign(toks.begin(), toks.begin() + pos);
+            auto & dp = common_speculative_get_draft_params(spec.get(), 0);
+            dp = {};
+            dp.drafting = true; dp.n_max = n_sizes; dp.n_max_model = n_sizes; dp.pos0 = pos; dp.id_last = toks[pos]; dp.prompt = &before; dp.result = &got;
+            common_speculative_draft(spec.get());
+            dp.drafting = false;
+            llama_memory_seq_rm(llama_get_memory(ctx_dft), 0, pos, -1);
+            ok = feed(1, true);
+            llama_synchronize(ctx_dft);
+            att = llama_draft_att_max_fork(ctx_dft, false);
+            SRV_WRN("draft health at start: %s (each place: when the words before it were kept); largest numbers in its attention: queries %.4g, keys %.4g, values %.4g, scores at most %.4g, read from the model %.4g (16 bits hold 65504), %llu not finite, %llu tensors read%s\n",
+                    seen.text().c_str(), att.q, att.k, att.v, att.q_row * att.k_row, att.in, (unsigned long long) att.bad, (unsigned long long) att.n,
+                    att.overflow() ? ": TOO LARGE FOR 16 BITS, the draft is broken" : att.n ? "" : ": this draft's numbers could not be read");
         }
         // then without it: its weights leave the pool, the experts still missing take their place, and the first request finds the pool as if no draft had been here.
         // The single tokens read on where the rounds stopped: the same words again found their experts on the card already (MiMo V2.6 Flash + MTP:
@@ -4805,7 +4847,7 @@ private:
         const bool replay = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
                            (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_sizes > (int) llama_n_rs_seq(ctx_tgt));   // as in the verify step
         const bool drop = o && atoi(o) == 2;   // debug: measured and dropped whatever it says; the server must then run as one that never had a draft
-        const bool pays = !drop && spec_start_pays_fork(base, t, n_sizes, q, replay);
+        const bool pays = (o && atoi(o) == 3) || (!drop && spec_start_pays_fork(base, t, n_sizes, q, replay));
         SRV_WRN("DECISION draft_start: a token without the draft %.1f ms%s; rounds of 2, 3, 4 rows with it %.1f, %.1f, %.1f ms%s; %d of %d first drafts right after a word of its own: at %.0f%% accepted the draft %s (%.1f s)\n",
                 base, out ? "" : " (its weights still on the card)", t[0], t[1], t[2], replay ? ", twice after a rejected draft" : "", n_held, n_first, 100.0 * q, pays ? "pays, kept" : "does not pay, unloaded before the first request", (ggml_time_us() - t_all) / 1e6);
         if (!pays) { spec_drop_fork(); }
@@ -5426,6 +5468,7 @@ private:
             }
 
             slot.stats.n_draft_tokens += draft.size();
+            slot.draft_kind = common_speculative_is_lookup_fork((common_speculative_type) common_speculative_get_draft_params(spec.get(), slot.id).drafted_by) ? 1 : 0;
 
             {   // fork: which source drafted this round, from which generated token on (logged once per change)
                 const int by = common_speculative_get_draft_params(spec.get(), slot.id).drafted_by;
@@ -6913,6 +6956,7 @@ private:
                         }
 
                         // partial acceptance is not supported by the context -> truncate the draft and restore the state
+                        slot.draft_health[slot.draft_kind].round((int) n_draft, (int) accepted.size() - 1);   // the replay decodes the kept words only
                         slot.spec_is_replay = true;
                         slot.spec_draft = std::move(accepted);
 
@@ -6948,6 +6992,7 @@ private:
             const auto ids = std::move(slot.spec_draft);
 
             size_t n_accepted = ids.size() - 1;
+            if (!slot.spec_is_replay) { slot.draft_health[slot.draft_kind].round((int) n_draft, (int) n_accepted); }
             if (slot.spec_is_replay && n_accepted > 0) {
                 n_accepted--;
             }
@@ -7123,6 +7168,8 @@ private:
         metrics.n_draft_tokens      += slot.stats.n_draft_tokens;
         metrics.n_draft_accepted    += slot.stats.n_draft_accepted;
         metrics.n_draft_verif_steps += slot.stats.n_draft_verif_steps;
+
+        for (int i = 0; i < 2; ++i) { metrics.draft_health[i].add(slot.draft_health[i]); }
 
         auto & dst = metrics.n_accepted_per_pos;
         const auto & src = slot.n_accepted_per_pos;

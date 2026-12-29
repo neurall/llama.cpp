@@ -1815,6 +1815,21 @@ std::string server_task_result_metrics::to_metrics() {
         }
     }
 
+    // fork: the model draft and the copies apart
+    const char * const by[2] = { "draft", "copies" };
+    if (metrics.draft_health[0].drafted + metrics.draft_health[1].drafted > 0) {
+        prometheus << "# HELP llamacpp:draft_acceptance_ratio Share of the drafted tokens the model kept, by drafter and place in the draft (position all: every place)\n"
+                   << "# TYPE llamacpp:draft_acceptance_ratio gauge\n";
+        for (int i = 0; i < 2; ++i) {
+            const auto & h = metrics.draft_health[i];
+            if (!h.drafted) { continue; }
+            prometheus << "llamacpp:draft_acceptance_ratio{by=\"" << by[i] << "\",position=\"all\"} " << h.share() << "\n";
+            for (int p = 0; p < draft_health_fork::N && h.asked_at[p]; ++p) {
+                prometheus << "llamacpp:draft_acceptance_ratio{by=\"" << by[i] << "\",position=\"" << p << "\"} " << h.share_at(p) << "\n";
+            }
+        }
+    }
+
     return prometheus.str();
 }
 

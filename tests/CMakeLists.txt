@@ -238,6 +238,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-room-fork.cpp)            # CUDA's room grows before a lend's scratch plan loads kernels (src/llama-room-fork.h), no GPU
     llama_build_and_test(test-spec-start-text-fork.cpp)   # the draft start check asks through the chat template (common/spec-start-text-fork.h), no GPU
     llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
+    llama_build_and_test(test-draft-health-fork.cpp)    # kept words of a draft by place, the 16-bit limit of its attention (src/llama-drafthealth-fork.h), no GPU
     llama_build_and_test(test-spec-pad-fork.cpp)        # joint draft rounds: when a shorter draft is filled up (common/spec-pad-fork.h), no GPU
     llama_build_and_test(test-spec-joint-fork.cpp)      # several users and a model draft: weighed by whole rounds (common/spec-joint-fork.h), no GPU
     llama_build_and_test(test-sparky-fork.cpp)          # one program: chat or server by its options (app/sparky-fork.h), no GPU

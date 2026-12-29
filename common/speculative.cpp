@@ -3502,7 +3502,7 @@ void common_speculative_set_keep_fork(bool (*f)(void *, llama_seq_id, int, int),
 static bool (*g_spec_lookup_gate_fork)(void * ud, llama_seq_id seq_id) = nullptr;
 static void * g_spec_lookup_gate_ud = nullptr;
 void common_speculative_set_lookup_gate_fork(bool (*f)(void *, llama_seq_id), void * ud) { g_spec_lookup_gate_fork = f; g_spec_lookup_gate_ud = ud; }
-static bool common_speculative_is_lookup_fork(common_speculative_type t) {
+bool common_speculative_is_lookup_fork(common_speculative_type t) {
     return t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K || t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V ||
            t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD || t == COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
 }

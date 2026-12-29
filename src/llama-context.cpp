@@ -222,6 +222,7 @@ static std::string joint_cards_note(ggml_backend_sched_t sched, std::vector<doub
 #include "llama-ext.h"
 #include "llama-sampler.h"
 #include "llama-graphcheck-fork.h"
+#include "llama-drafthealth-fork.h"
 #include "llama-layerinp-fork.h"
 #include "llama-splitplan-fork.h"
 #include "llama-kvzone-fork.h"   // KVZ_LEAST_PASS: the least pass when the pool caps fit none
@@ -1719,7 +1720,43 @@ bool node_sums_cb(struct ggml_tensor * t, bool ask, void * ud) {
 }
 }  // namespace
 
+// fork: the server's draft check reads the largest attention numbers of a draft's calls (llama-drafthealth-fork.h)
+namespace {
+struct { const llama_context * ctx = nullptr; draft_att_max_fork m; } g_draft_att;
+bool draft_att_cb(struct ggml_tensor * t, bool ask, void * ud) {
+    GGML_UNUSED(ud);
+    const auto is = [&](const char * p) { return strncmp(t->name, p, strlen(p)) == 0; };
+    const bool q = is("Qcur"), k = is("Kcur"), v = is("Vcur"), in = is("inp_target_features");
+    const bool mine = (q || k || v || in) && (t->type == GGML_TYPE_F32 || t->type == GGML_TYPE_F16) && ggml_is_contiguous(t);
+    if (ask || !mine) { return ask ? mine : true; }
+    std::vector<float> x(ggml_nelements(t));
+    if (t->type == GGML_TYPE_F16) {
+        std::vector<ggml_fp16_t> h(x.size());
+        ggml_backend_tensor_get(t, h.data(), 0, h.size() * sizeof(ggml_fp16_t));
+        ggml_fp16_to_fp32_row(h.data(), x.data(), (int64_t) h.size());
+    } else {
+        ggml_backend_tensor_get(t, x.data(), 0, x.size() * sizeof(float));
+    }
+    auto & m = g_draft_att.m;
+    double & top = q ? m.q : k ? m.k : v ? m.v : m.in;
+    double row = 0, len = 0;
+    for (size_t i = 0; i < x.size(); ++i) {
+        if (!std::isfinite(x[i])) { m.bad++; continue; }
+        top = std::max(top, (double) std::fabs(x[i]));
+        row += (double) x[i] * x[i];
+        if ((i + 1) % t->ne[0] == 0) { len = std::max(len, row); row = 0; }
+    }
+    if (q) { m.q_row = std::max(m.q_row, std::sqrt(len)); }
+    if (k) { m.k_row = std::max(m.k_row, std::sqrt(len)); }
+    m.n++;
+    return true;
+}
+}  // namespace
 void llama_context::set_eval_cb() {
+    if (g_draft_att.ctx == this) {
+        ggml_backend_sched_set_eval_callback(sched.get(), draft_att_cb, nullptr);
+        return;
+    }
     if (cparams.ctx_other && g_node_sums().left > 0) {
         g_node_sums().left--; g_node_sums().graph++;
         ggml_backend_sched_set_eval_callback(sched.get(), node_sums_cb, nullptr);
@@ -1764,6 +1801,22 @@ struct draft_park { int cur = -1, cur_o = 0; std::map<int, draft_park_slot> slot
 static std::map<const void *, draft_park> g_draft_park;   // per context; the draft's calls come from one thread
 void llama_moe_cache_graph_forget_fork(const void * ctx);
 static bool draft_park_on() { static const bool on = [] { const char * e = getenv("LLAMA_DRAFT_PARK"); return !e || atoi(e) != 0; }(); return on; }
+// reads the largest attention numbers of this draft context's calls until it is called with on = false, which returns them. The callback is hung on the schedulers
+// here and taken off again, the parked ones too: the answers' calls have no check for it
+LLAMA_API draft_att_max_fork llama_draft_att_max_fork(llama_context * ctx, bool on) {
+    const draft_att_max_fork seen = g_draft_att.m;
+    g_draft_att.ctx = on ? ctx : nullptr;
+    g_draft_att.m   = {};
+    ctx->synchronize();
+    if (ctx->get_sched()) { ctx->set_eval_cb(); }
+    if (const auto it = g_draft_park.find(ctx); it != g_draft_park.end()) {
+        const auto & cp = ctx->get_cparams();
+        for (auto & [k, s] : it->second.slots) {
+            if (s.sched) { ggml_backend_sched_set_eval_callback(s.sched.get(), on ? draft_att_cb : cp.cb_eval, on ? nullptr : cp.cb_eval_user_data); }
+        }
+    }
+    return seen;
+}
 // every graph and scheduler parked beside the current one is dropped (a reset scheduler, a new one, a memory change: what they hold is no longer valid)
 static void draft_park_drop(const void * ctx, bool all) {
     auto it = g_draft_park.find(ctx);
