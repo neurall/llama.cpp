@@ -31,8 +31,9 @@ inline std::string picture_prompt_of(const json & body) {
             continue;
         }
         for (const auto & part : content) {
+            if (json_value(part, "type", std::string()) == "image_url" || json_value(part, "of_chat", false)) { continue; } // picture_inputs_of, and the names of files
             if (json_value(part, "type", std::string()) != "text") {
-                throw std::invalid_argument("a picture model reads text, not " + json_value(part, "type", std::string()));
+                throw std::invalid_argument("a picture model reads text and pictures, not " + json_value(part, "type", std::string()));
             }
             res += part.at("text").get<std::string>();
         }
@@ -236,6 +237,24 @@ inline std::pair<std::string, bool> media_last_clip(const json & body) {
 // Gives a model the files of a chat: what was made here (its name stands in the text) and what --image, --audio and --video of a message named (field "media_fork",
 // written by chat_commands_of alone). Each file once, with the user's message that named it or came after it.
 // takes: the kinds the model reads. read: the file, empty when it is not there or not allowed
+// the pictures that media_feed or a program put into a request to a picture model. One that changes pictures takes those of the last message, else the last one of
+// the chat. The others start only from what the last message gives
+inline std::vector<std::string> picture_inputs_of(const json & body, bool changes) {
+    std::vector<std::string> given;
+    std::string before;
+    const json messages = json_value(body, "messages", json::array());
+    for (size_t i = 0; i < messages.size(); i++) {
+        const json content = json_value(messages[i], "content", json());
+        if (!content.is_array()) { continue; }
+        for (const auto & part : content) {
+            const std::string url = json_value(json_value(part, "image_url", json::object()), "url", std::string());
+            if (url.empty()) { continue; }
+            if (i + 1 == messages.size() && !json_value(part, "of_chat", false)) { given.push_back(url); } else { before = url; }
+        }
+    }
+    return given.empty() && changes && !before.empty() ? std::vector<std::string> { before } : given;
+}
+
 inline void media_feed(json & body, const std::vector<std::string> & takes, const std::function<std::string(const std::string & file, bool made_here)> & read,
         const std::function<std::vector<clip_frame>(const std::string & file, bool made_here, const std::string & spec)> & frames = nullptr) {
     if (!body.contains("messages") || !body["messages"].is_array()) {
@@ -256,12 +275,12 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         json now = json::array();
         for (size_t i = 0; i < waiting.size(); i++) { if (i < clip_from || i >= clip_to) { now.push_back(waiting[i]); } } // the frames instead of the clip
         clip_from = now.size();
-        now.push_back({ {"type", "text"}, {"text", clip.substr(clip.find_last_of("/\\") + 1) + ", " + std::to_string(pictures.size()) + (pictures.size() == 1 ? " frame:" : " frames in order, a frame is called frame and its number:")} });
+        now.push_back({ {"type", "text"}, {"text", clip.substr(clip.find_last_of("/\\") + 1) + ", " + std::to_string(pictures.size()) + (pictures.size() == 1 ? " frame:" : " frames in order, a frame is called frame and its number:")}, {"of_chat", true} });
         for (const auto & [number, data] : pictures) { // its number, so that the model can name one
-            now.push_back({ {"type", "text"}, {"text", "\nframe " + std::to_string(number) + ":\n"} });
-            now.push_back({ {"type", "image_url"}, {"image_url", { {"url", "data:image/any;base64," + base64::encode(data)} }} });
+            now.push_back({ {"type", "text"}, {"text", "\nframe " + std::to_string(number) + ":\n"}, {"of_chat", true} });
+            now.push_back({ {"type", "image_url"}, {"image_url", { {"url", "data:image/any;base64," + base64::encode(data)} }}, {"of_chat", true} });
         }
-        now.push_back({ {"type", "text"}, {"text", "\n"} });
+        now.push_back({ {"type", "text"}, {"text", "\n"}, {"of_chat", true} });
         clip_to = now.size();
         waiting = std::move(now);
     };
@@ -280,14 +299,14 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         if (data.empty() && must) { throw std::invalid_argument(can ? "there is no file " + file : "this model does not read " + kind + " files"); }
         seen.push_back(file);
         const std::string name = file.substr(file.find_last_of("/\\") + 1);
-        waiting.push_back({ {"type", "text"}, {"text", name + (!can ? " (" + kind + ", this model cannot read it)" : data.empty() ? " (the file is gone)" : ":") + "\n"} });
+        waiting.push_back({ {"type", "text"}, {"text", name + (!can ? " (" + kind + ", this model cannot read it)" : data.empty() ? " (the file is gone)" : ":") + "\n"}, {"of_chat", true} });
         if (kind == "video") { clip_to = clip_from + 1; }
         if (data.empty()) { return; }
         const std::string uri = "data:" + kind + "/any;base64," + base64::encode(data);
-        if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }} }); }
+        if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }}, {"of_chat", !must} }); }
         else if (kind == "audio") { waiting.push_back({ {"type", "input_audio"}, {"input_audio", { {"data", uri} }} }); }
         else                      { waiting.push_back({ {"type", "input_video"}, {"input_video", { {"data", uri} }} }); }
-        waiting.push_back({ {"type", "text"}, {"text", "\n"} });
+        waiting.push_back({ {"type", "text"}, {"text", "\n"}, {"of_chat", true} });
         if (kind == "video") { clip_to = waiting.size(); }
     };
     for (size_t i = 0; i < body["messages"].size(); i++) {

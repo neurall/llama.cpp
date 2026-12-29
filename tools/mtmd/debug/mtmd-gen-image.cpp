@@ -97,6 +97,7 @@ static const std::vector<option> & all_options() {
             }
             o.std_noise = v == "std_default";
         } },
+        { "",   "--image",           "FILE",    "picture for the model: one that edits changes it as the prompt says, the others start from it (a video: its first frame). Can be given several times", [](options & o, const std::string & v) { o.images.push_back(v); } },
         { "-i", "--init-img",        "FILE",    "picture to start from, for a video its first frame",        [](options & o, const std::string & v) { o.init_img = v; } },
         { "",   "--strength",        "F",       "how far the picture to start from is changed, 0 to 1; default: 0.75", [](options & o, const std::string & v) { o.strength = (float) parse_number(v, 0, 1); } },
         { "-r", "--ref-image",       "FILE",    "picture to edit, can be given several times. Needs the vision file (mmproj) of the text encoder in -m",               [](options & o, const std::string & v) { o.ref_images.push_back(v); } },
@@ -219,6 +220,7 @@ int llama_pictures(int argc, char ** argv) {
             res = write_result(args[3], w, h, n_frames, o.fps, out.data()) ? 0 : 1;
         }
     } else {
+        run.place_images();
         const mtmd_gen_image_params gp = run.make_params();
         if (o.fps > 0 && gp.n_frames == 1) {
             std::printf("warning: --fps has no effect on a picture\n");

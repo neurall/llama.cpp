@@ -19,6 +19,14 @@ std::vector<std::string> model_folders(const std::string & list);
 // every model under the folders, by type and then by size. What was read once is kept until the file changes
 std::vector<listed_model> models_find(const std::vector<std::string> & folders);
 
+// how well a projector fits a text model, 0 = not: it names the model itself, lies beside it, or its file or folder has the same name. Always of the same width
+struct model_side {
+    std::string name, folder;
+    long long width;
+    std::string of; // the model that the projector's file names
+};
+int eyes_points(const model_side & text, const model_side & eyes);
+
 // gives each that has none its acronym
 void models_name(std::vector<listed_model> & models);
 
@@ -40,8 +48,29 @@ void models_ini_add(const std::string & folder, const named_model & entry);
 // a name for a file that comes, beside those that are there
 std::string models_new_name(std::vector<listed_model> there, const std::string & file, bool lora);
 
+// what a list of files and of whole models (their files behind commas) loads: several text models, or one network with all that is beside it. The LoRAs apart
+struct models_given {
+    std::vector<std::string> models, loras;
+};
+models_given models_group(const std::vector<std::string> & items);
+
+// the files of a text model without the projector it sees with, "" when it has none
+std::string models_blind(const std::string & files);
+
+// entries of a list whose files are here now: a LoRA among them gets an entry by itself
+std::vector<named_model> models_entries(const std::vector<named_model> & entries, const std::vector<listed_model> & there);
+
 // the place of an address in the folder: where it was loaded to before, else the name of the file, with a number when another address has that one
 std::string models_place(const std::string & folder, const std::vector<named_model> & known, const std::string & url, const std::string & file);
+
+struct card_memory {
+    std::string name;
+    double free, all; // GiB
+    std::string device, bus, slot; // CUDA0, 0000:41:00.0, x16g4
+    double gbs = 0; // GB/s measured by a model that runs
+};
+std::string link_name(const std::string & slot, double gbs); // "PCIe 4.0 x16, 31.5 GB/s, 26.4 measured"
+std::vector<card_memory> cards_of(const std::string & said); // what --list-devices prints; a card once, by the first backend that has it
 
 // one line for each: type as a heading, then size, acronym and path
 std::string models_table(const std::vector<listed_model> & models);

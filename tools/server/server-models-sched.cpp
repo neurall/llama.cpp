@@ -337,11 +337,12 @@ void server_models_sched::on_spawned(std::unique_lock<std::mutex> & lk, const st
 
 void server_models_sched::on_ready(std::unique_lock<std::mutex> & lk, const std::string & name, const std::optional<server_model_memory> & memory) {
     check_lock(lk);
-    if (!memory_enabled()) {
-        return;
-    }
     auto it = models.mapping.find(name);
     if (it == models.mapping.end()) {
+        return;
+    }
+    if (!memory_enabled()) {
+        it->second.meta.memory.effective = memory; // fork: .. stats .. shows it
         return;
     }
     if (!memory.has_value()) {

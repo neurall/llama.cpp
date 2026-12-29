@@ -149,6 +149,8 @@ struct gen_image_options {
     bool        negative_given = false;
     std::vector<float>       sigmas;
     std::vector<std::string> ref_images;
+    std::vector<std::string> images; // --image: the model decides what they are to it (place_images)
+    size_t ref_room = 0; // of a server: input pictures of 2048 x 2048 that the text context has room for
 };
 
 struct gen_image_run {
@@ -185,6 +187,30 @@ struct gen_image_run {
             return false;
         }
         return true;
+    }
+
+    // changes a picture as the prompt says. The others take one to start from (mtmd_helper_gen_image)
+    bool edits() const {
+        return !mtmd_support_gen_video(ctx.get()) && mtmd_gen_image_reads_layers(ctx.get()) == 0 && !mtmd_gen_image_has_text_encoder(ctx.get()) && mtmd_support_vision(ctx.get());
+    }
+
+    // --image means the same for every model: one that edits changes them, the others start from the first one. Before make_params: an edited picture keeps its size
+    void place_images() {
+        if (edits()) {
+            o.ref_images.insert(o.ref_images.end(), o.images.begin(), o.images.end());
+            if (!o.images.empty() && o.width <= 0 && o.height <= 0) {
+                const mtmd::bitmap first(mtmd_helper_bitmap_init_from_file(ctx.get(), o.images[0].c_str(), false, mtmd_helper_init_opt_default()).bitmap);
+                if (!first.ptr) { throw std::runtime_error("the picture " + o.images[0] + " cannot be read"); }
+                const double w = mtmd_bitmap_get_nx(first.ptr.get()), h = mtmd_bitmap_get_ny(first.ptr.get()), scale = std::min(1.0, 2048 / std::max(w, h));
+                const int step = mtmd_gen_image_size_multiple(ctx.get());
+                o.width  = std::max(1, (int) std::lround(w * scale / step)) * step;
+                o.height = std::max(1, (int) std::lround(h * scale / step)) * step;
+            }
+        } else if (!o.images.empty() && o.init_img.empty()) {
+            o.init_img = o.images[0];
+        }
+        if (!o.images.empty()) { LOG_INF("%s %s\n", edits() ? "changes" : "starts from", o.images[0].c_str()); }
+        o.images.clear();
     }
 
     mtmd_gen_image_params make_params() const {
@@ -246,7 +272,7 @@ struct gen_image_run {
                 settled = mtmd_helper_gen_image_settle(ctx.get(), nullptr, 0, &gp);
             }
         } else {
-            std::vector<std::string> cargs = { "llama", "-m", o.pool.empty() ? text : o.pool, "-c", std::to_string(2048 + 4096 * o.ref_images.size()), "-np", "1" };
+            std::vector<std::string> cargs = { "llama", "-m", o.pool.empty() ? text : o.pool, "-c", std::to_string(2048 + 4096 * (o.ref_images.size() + o.images.size())), "-np", "1" };
             std::vector<char *> cargv;
             for (auto & a : cargs) {
                 cargv.push_back(a.data());
@@ -284,6 +310,7 @@ struct gen_image_run {
                 }
                 const mtmd_gen_image_params gp = make_params();
                 mtmd_gen_image_prepare(ctx.get(), &gp);
+                if (edits()) { cp.n_ctx += 4096 * o.ref_room; }
             }
             if (o.pool.empty() && !cp.devices.empty()) {
                 // the vocabulary's load has opened the pool. What the card has beside it is CUDA's: counted as room, 5757 MiB of weights were sent into 5636 (6 GB card, 2026-12-28)
@@ -344,7 +371,7 @@ struct gen_image_run {
             mp.devices = no_devices; // the pool has the card, an encoder of its own runs on the CPU
             model = llama_model_load_from_file(text.c_str(), mp);
             llama_context_params cp = llama_context_default_params();
-            cp.n_ctx = 2048 + 4096 * o.ref_images.size(); // a picture takes one token per 32 x 32 pixels
+            cp.n_ctx = 2048 + 4096 * (o.ref_images.size() + o.images.size()); // a picture takes one token per 32 x 32 pixels
             if (model && llama_model_has_encoder(model)) {
                 cp.n_ctx = cp.n_batch = cp.n_ubatch = 512;
                 cp.embeddings   = true;

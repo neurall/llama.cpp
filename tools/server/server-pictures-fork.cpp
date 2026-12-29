@@ -82,7 +82,7 @@ std::string media_new_name(const char * start, const char * end) {
 }
 
 // runs a program of ffmpeg; its output
-static bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said) {
+bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said) {
     common_subproc proc;
     if (!proc.create(cmd, subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr | subprocess_option_no_window)) {
         return false;
@@ -193,6 +193,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     // the requests are computed one after the other on this thread, as those of a text model
     struct work {
         std::string prompt, id, url;
+        std::vector<std::string> pictures; // it changes or starts from
         gen_image_options o;
         std::string file, error;
         bool done = false;
@@ -200,7 +201,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<std::shared_ptr<work>> queue;
-    std::atomic<bool> stopping { false };
+    std::atomic<bool> stopping { false }, changes { false };
 
     shutdown_handler = [&](int) {
         stopping.store(true);
@@ -221,6 +222,15 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         auto job = std::make_shared<work>();
         job->prompt = picture_prompt_of(body);
         job->o      = picture_options_of(body, g_defaults);
+        for (const auto & url : picture_inputs_of(body, changes.load())) {
+            const size_t data = url.find(";base64,");
+            if (url.compare(0, 5, "data:") != 0 || data == std::string::npos) { throw std::invalid_argument("a picture comes as data:, not by its address"); }
+            const std::string file = params.media_path + media_new_name("picture-", ".png");
+            std::ofstream out(std::filesystem::u8path(file), std::ios::binary);
+            out << base64::decode(url.substr(data + 8));
+            if (!out) { throw std::runtime_error("failed to write " + file); }
+            job->pictures.push_back(file);
+        }
         job->id     = gen_chatcmplid();
         job->url    = managed && body.contains("media_url") ? body.at("media_url").get<std::string>() : media_url_fork(params, req);
         {
@@ -261,6 +271,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         const auto given = mtmd_models_sort(files_of(params));
         run.media = given.media;
         run.text  = given.text;
+        run.o.ref_room = 1;
         bool started = false;
         try {
             started = run.start();
@@ -268,6 +279,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             SRV_ERR("%s\n", e.what());
         }
         if (started) {
+            changes = run.edits();
             http.is_ready.store(true);
             install_signals();
             for (const auto & address : http.listening_addresses) {
@@ -275,7 +287,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             }
             if (managed) {
                 monitor = role.setup(shutdown_handler);
-                role.notify_to_router(server_state_to_str(SERVER_STATE_READY), { {"output_modalities", json::array({ "image" })} });
+                role.notify_to_router(server_state_to_str(SERVER_STATE_READY), { {"architecture", { {"input_modalities", json::array({ "text", "image" })}, {"output_modalities", json::array({ "image" })} }} });
             }
         } else {
             res = 1;
@@ -300,6 +312,8 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             bool preview = false;
             try {
                 run.o = job->o;
+                run.o.images = job->pictures;
+                run.place_images();
                 const auto gp = run.make_params();
                 std::vector<unsigned char> out;
                 file = gp.n_frames > 1 ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png");

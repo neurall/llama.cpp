@@ -1475,7 +1475,7 @@ static size_t g_gpu_total_max = 0; // fallback identity when the backend has no 
 
 // the slot of a GPU, "x16g4": negotiated link width (idle cards keep their width, only the speed drops) and the highest speed the card and its parent port
 // both support (the card alone says x16 in an x4 slot). Linux sysfs; empty: unknown
-static std::string common_pci_slot(const char * bus_id) {
+std::string common_pci_slot(const char * bus_id) {
 #ifdef __linux__
     if (!bus_id || strlen(bus_id) < 12) { return ""; }
     std::string id = bus_id + (strlen(bus_id) - 12);   // "0000:01:00.0" whether the backend wrote 4 or 8 domain digits
@@ -1639,6 +1639,9 @@ static size_t common_ram_available(bool with_pool = false) {
     return 0;
 #endif
 }
+
+// fork: { free, all } bytes of RAM, for the .. stats .. of a chat
+std::pair<size_t, size_t> common_ram_fork() { return { common_ram_available(), common_ram_total() }; }
 
 // bytes swapped out since boot (Linux), to notice when pinning the weights pushed the system into swap
 static size_t common_swap_out_bytes() {

@@ -1266,23 +1266,108 @@ struct chat_downloads {
     std::vector<file> files;         // that are not here yet
     std::string folder;
     std::vector<named_model> entries; // for models.ini when all are here
+    std::vector<listed_model> there;
 };
 
+std::pair<size_t, size_t> common_ram_fork(); // common.cpp
+
+// the short name of a model that runs, else its own name
+static std::string chat_name_of(const server_model_meta & meta, const std::vector<listed_model> & there) {
+    std::string files;
+    meta.preset.get_option("LLAMA_ARG_MODEL", files);
+    for (const auto & m : there) { if (!files.empty() && (m.path == files || m.path.substr(0, m.path.find(',')) == files.substr(0, files.find(',')))) { return m.acronym; } }
+    return meta.name;
+}
+
+static std::string chat_stats(server_models & models, const std::string & program, const std::vector<listed_model> & there) {
+    const auto gib = [](double n) { return string_format("%.1f GiB", n); };
+    constexpr double GIB = 1024.0 * 1024 * 1024;
+    std::string said, rows;
+    run_ffmpeg({ program, "--list-devices" }, said); // the router itself touches no card
+    auto cards = cards_of(said);
+#ifdef _WIN32
+    if (run_ffmpeg({ "nvidia-smi", "--query-gpu=pci.bus_id,pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader" }, said)) {
+        for (const auto & line : string_split<std::string>(said, '\n')) {
+            char bus[32] = {};
+            int gen = 0, width = 0;
+            if (sscanf(line.c_str(), "%31[^,], %d, %d", bus, &gen, &width) != 3) { continue; }
+            for (auto & c : cards) { if (c.bus.size() >= 12 && std::string(bus).size() >= 12 && !_stricmp(c.bus.c_str() + c.bus.size() - 12, bus + strlen(bus) - 12)) { c.slot = string_format("x%dg%d", width, gen); } }
+        }
+    }
+#endif
+    auto [ram_free, ram_all] = common_ram_fork();
+    double ram_kept = 0;
+    std::vector<server_model_meta> running;
+    for (const auto & meta : models.get_all_meta()) { if (meta.is_running()) { running.push_back(meta); } }
+    for (const auto & meta : running) {
+        std::map<std::string, double> held;
+        if (meta.memory.effective) { for (const auto & d : meta.memory.effective->devices) { held[d.is_device() ? d.name : "RAM"] += d.self() / GIB; } }
+        json now;
+        httplib::Client cli(CHILD_ADDR, meta.port);
+        cli.set_connection_timeout(2);
+        cli.set_read_timeout(2);
+        if (const auto r = cli.Get("/moe/stats"); r && r->status == 200) { try { now = json::parse(r->body); } catch (const std::exception &) {} }
+        if (now.is_object() && now.contains("map") && now["map"].is_object()) { // its pools take whole cards: their free blocks do not count
+            const auto & map = now["map"];
+            for (const auto & c : map["cards"]) {
+                const std::string dev = c["dev"].get<std::string>();
+                const double free = c["gb"]["f"].get<double>();
+                held[dev] = std::max(0.0, std::max(held[dev], c["gib"].get<double>()) - free);
+                for (auto & card : cards) { if (card.device == dev) { card.free += free; } }
+            }
+            if (map.contains("ram")) {
+                const double free = map["ram"]["gb"]["f"].get<double>();
+                held["RAM"] = std::max(0.0, std::max(held["RAM"], map["ram"]["gib"].get<double>()) - free);
+                ram_kept += free;
+            }
+        }
+        if (now.is_object() && now.contains("bandwidth") && now["bandwidth"].is_object()) {
+            for (const auto & l : now["bandwidth"]["links"]) { for (auto & card : cards) { if (card.device == l["dev"].get<std::string>()) { card.gbs = std::max(card.gbs, l["max_gbs"].get<double>()); } } }
+        }
+        if (running.size() == 1) { for (const auto & card : cards) { held[card.device] = card.all - card.free; } } // all that is not free is its
+        std::string where;
+        for (const auto & [name, n] : held) { if (n >= 0.05) { where += (where.empty() ? "" : ", ") + name + " " + gib(n); } }
+        rows += "| `" + chat_name_of(meta, there) + "` | " + server_model_status_to_string(meta.status) + " | " + (where.empty() ? "not told" : where) + " |\n";
+    }
+    std::string res = "| memory | free | of | link |\n|---|---:|---:|---|\n";
+    for (const auto & c : cards) { res += "| " + c.device + ", " + c.name + " | " + gib(c.free) + " | " + gib(c.all) + " | " + link_name(c.slot, c.gbs) + " |\n"; }
+    res += "| RAM | " + gib(ram_free / GIB + ram_kept) + " | " + gib(ram_all / GIB) + " | |\n";
+    return res + (rows.empty() ? "\nNo model is loaded." : "\n| model | state | takes |\n|---|---|---|\n" + rows);
+}
+
+static std::string chat_unload(server_models & models, const std::vector<listed_model> & there, const std::vector<std::string> & names) {
+    std::string res;
+    for (const auto & word : names) {
+        const auto meant = models_meant(there, word, false);
+        bool found = false;
+        for (const auto & meta : models.get_all_meta()) {
+            const std::string name = chat_name_of(meta, there);
+            if (!meta.is_running() || (word != "all" && meta.name != word && std::none_of(meant.begin(), meant.end(), [&](const listed_model & m) { return m.acronym == name; }))) { continue; }
+            models.unload(meta.name);
+            models.wait(meta.name, [](const server_model_meta & m) { return !m.is_running(); });
+            res += (res.empty() ? "" : "\n\n") + ("`" + name + "` is unloaded.");
+            found = true;
+        }
+        if (!found) { res += (res.empty() ? "" : "\n\n") + (word + " is not loaded."); }
+    }
+    return res;
+}
+
 // fork: a chat with -sint: carries out its commands and names the model in body. An answer: the server's own, the request goes to no model
-static server_http_res_ptr chat_commands_run(server_models & models, const common_params & params, const server_http_req & req, json & body, std::function<std::string(const std::string &)> & more, chat_downloads & wanted) {
+static server_http_res_ptr chat_commands_run(server_models & models, const std::string & program, const common_params & params, const server_http_req & req, json & body, std::function<std::string(const std::string &)> & more, chat_downloads & wanted) {
     auto res = std::make_unique<server_http_res>();
     std::string name = json_value(body, "model", std::string());
     const std::string shown = name.empty() ? "sparky" : name;
     auto say = [&](const std::string & text) { chat_answer(*res, body, shown, CHAT_OWN + text); return std::move(res); };
     const std::string sep = common_chat_separator_fork();
-    const auto cmd = [&](const std::string & options, const std::string & text = "") { return "`" + sep + (sep == "|" ? "" : " ") + options + (sep == "|" ? "" : " ") + sep + (text.empty() ? "" : " " + text) + "`"; };
+    const auto cmd = [&](const std::string & options, const std::string & text = "") { return "`" + sep + " " + options + " " + sep + (text.empty() ? "" : " " + text) + "`"; };
     const std::string help =
         "Begin a message with options between two `" + sep + "`, the text comes behind them:\n\n" +
         cmd("-m /models/qwen.gguf", "Hello") + "\n\n" +
         cmd("-m /models/network.gguf,/models/text-encoder.gguf,/models/vae.safetensors --steps 8", "a red fox") + "\n\n" +
         cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("reload") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
-        cmd("--image /pictures/a.png", "What is this?") + " gives a file to a model that sees or hears, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself. " + cmd("extract 1") + " gives it the first frame alone of the last clip, " + cmd("extract 3") + " the first, middle and last, " + cmd("extract 25%") + " every fourth; without it all frames. " + cmd("frame 45") + " shows one frame of it, " + cmd("s") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
-        cmd("models") + " shows the models, " + cmd("loras") + " the LoRAs, " + cmd("models /models,/more") + " those of other folders. The names there do for `-m` and `--lora`: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
+        cmd("--image /pictures/a.png", "What is this?") + " gives a file to any model that reads it, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself: one that edits changes the last picture as you say, one that sees tells about it when a message says describe. " + cmd("extract 1") + " gives it the first frame alone of the last clip, " + cmd("extract 3") + " the first, middle and last, " + cmd("extract 25%") + " every fourth; without it all frames. " + cmd("frame 45") + " shows one frame of it, " + cmd("s") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
+        cmd("models") + " shows the models, " + cmd("loras") + " the LoRAs, " + cmd("models /models,/more") + " those of other folders. " + cmd("stats") + " tells the free memory and what is loaded, " + cmd("unload NAME") + " unloads it. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
     chat_commands c;
     std::vector<listed_model> found;
@@ -1323,7 +1408,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
     try {
         const bool open = chat_reached_from_elsewhere(params.hostnames);
         // folders that the chat named before hold for the names of its later messages
-        const auto words = [&](const std::string & word) { return !models_meant(look(), word, false).empty() || models.get_meta(word).has_value(); };
+        const auto words = [&](const std::string & word) { return !models_meant(look(), word, false).empty() || models.get_meta(word).has_value() ? 1 : !models_meant(look(), word, true).empty() ? 2 : 0; };
         json first = body;
         for (const auto & f : chat_commands_of(first, {}, sep, [](const std::string &) { return true; }).folders) {
             if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so a chat sees the files of --models-dir only."); }
@@ -1332,7 +1417,9 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
         c = chat_commands_of(body, {}, sep, words);
         if (c.any && !chat_from_own_page(req.headers)) { return say(std::string(CHAT_NOT_DONE) + "the commands of a chat are taken from the page of this server and from programs, not from another web page."); }
         const bool local = !open;
-        if (!c.list.empty()) { return say(table(c.list == "loras") + cmd("NAME", "Hello") + " loads a model by its name, " + cmd("--lora NAME") + " a LoRA."); }
+        if (c.list == "stats")  { return say(chat_stats(models, program, look())); }
+        if (c.list == "unload") { return say(chat_unload(models, look(), c.asked)); }
+        if (!c.list.empty()) { return say(table(c.list == "loras") + cmd("stats") + " tells what is loaded, " + cmd("NAME", "Hello") + " loads a model by its name, " + cmd("--lora NAME") + " a LoRA."); }
         std::vector<std::string> readable = model_folders(params.models_dir);
         readable.push_back(params.media_path);
         const auto frames = [&params, local, readable](const std::string & file, bool made_here, const std::string & spec) {
@@ -1366,8 +1453,8 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
                 c.state.model["-m"] += "," + c.state.model["--mmproj"];
                 c.state.model.erase("--mmproj");
             }
-            const auto own = model_folders(params.models_dir);
-            wanted.folder = own.empty() ? (fs_get_cache_directory() / "models").u8string() : own[0];
+            const auto mine = model_folders(params.models_dir);
+            wanted.folder = mine.empty() ? (fs_get_cache_directory() / "models").u8string() : mine[0];
             auto known = models_ini_read(wanted.folder);
             auto there = look();
             for (const char * key : { "-m", "--mmproj", "-md", "--lora", "--lora-scaled" }) {
@@ -1393,12 +1480,13 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
                     if (chat_is_url(one)) {
                         const auto [url, name] = chat_url_file(one);
                         entry.urls.back() = url;
-                        if (entry.acronym.empty()) { entry.acronym = models_new_name(there, name, lora); }
+                        const std::string own = models_new_name(there, name, lora);
+                        if (entry.acronym.empty()) { entry.acronym = own; }
                         one = models_place(wanted.folder, known, url, name);
                         const std::string first = one.substr(0, one.size() - name.size());
                         for (const auto & part : common_download_get_all_parts(url)) {
                             const std::string path = first + chat_url_file(part).second;
-                            if (!std::filesystem::exists(std::filesystem::u8path(path))) { wanted.files.push_back({ entry.acronym, part, path }); }
+                            if (!std::filesystem::exists(std::filesystem::u8path(path))) { wanted.files.push_back({ own, part, path }); }
                         }
                     }
                     entry.files.push_back(one);
@@ -1408,10 +1496,24 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
                 if (!lora) { finish(); }
                 c.state.model[key] = all;
             }
+            wanted.there = look();
             if (!wanted.files.empty()) { return nullptr; }
-            for (const auto & entry : wanted.entries) { models_ini_add(wanted.folder, entry); } // they were here
+            for (const auto & entry : models_entries(wanted.entries, look())) { models_ini_add(wanted.folder, entry); } // they were here
         }
-        if (const auto it = c.state.model.find("-m"); it != c.state.model.end()) { it->second = files_of(it->second, false); }
+        if (const auto it = c.state.model.find("-m"); it != c.state.model.end()) {
+            std::vector<std::string> items;
+            for (const auto & one : string_split<std::string>(it->second, ',')) { items.push_back(files_of(one, false)); }
+            if (items.size() == 1) {
+                it->second = items[0];
+            } else {
+                const auto given = models_group(items);
+                if (given.models.empty()) { c.state.model.erase("-m"); } else { it->second = given.models[0]; }
+                if (!given.loras.empty()) {
+                    std::string & all = c.state.model["--lora"];
+                    all += (all.empty() ? "" : ",") + string_join(given.loras, ",");
+                }
+            }
+        }
         if (const auto it = c.state.model.find("--lora"); it != c.state.model.end()) {
             std::string all;
             for (const auto & one : string_split<std::string>(it->second, ',')) { all += (all.empty() ? "" : ",") + files_of(one, true); }
@@ -1444,6 +1546,13 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
             server_models::spawn_options opts;
             opts.args = chat_model_args(c.state);
             opts.name = string_join(opts.args, " ");
+            if (const auto blind = c.state.model.count("-m") ? models_blind(c.state.model.at("-m")) : ""; !blind.empty() && !chat_looks(body)) { // the projector comes when it is needed
+                if (const auto seeing = models.get_meta(opts.name); !seeing.has_value() || !seeing->is_running()) {
+                    c.state.model["-m"] = blind;
+                    opts.args = chat_model_args(c.state);
+                    opts.name = string_join(opts.args, " ");
+                }
+            }
             name = opts.name;
             if (!models.get_meta(name).has_value()) { models.spawn(opts); }
         }
@@ -1470,10 +1579,10 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
                         return res;
                     };
                 }
-                media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), [&](const std::string & file, bool made_here) {
-                    return made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
-                }, frames);
             }
+            media_feed(body, json_value(meta->architecture, "input_modalities", std::vector<std::string>()), [&](const std::string & file, bool made_here) {
+                return made_here ? media_read(params.media_path + file) : chat_media_allowed(file, local, readable) ? media_read(file) : "";
+            }, frames);
         }
         if (!c.only) { return nullptr; }
         char took[32];
@@ -1567,7 +1676,7 @@ static server_http_res_ptr chat_download(const chat_downloads & wanted, const js
         }
         if (s->error.empty()) {
             try {
-                for (const auto & e : wanted.entries) {
+                for (const auto & e : models_entries(wanted.entries, wanted.there)) {
                     models_ini_add(wanted.folder, e);
                     s->tell("Next time " + common_chat_separator_fork() + " " + (e.lora ? "--lora " : "") + e.acronym + " " + common_chat_separator_fork() + " loads it.");
                 }
@@ -3094,7 +3203,7 @@ void server_models_routes::init_routes() {
         const std::string shown = json_value(body, "model", std::string("sparky"));
         std::function<std::string(const std::string & said)> more;
         chat_downloads wanted;
-        auto res = chat_commands_run(models, params, req, body, more, wanted);
+        auto res = chat_commands_run(models, models.bin_path, params, req, body, more, wanted);
         if (!wanted.files.empty()) {
             return chat_download(wanted, body, shown, req.should_stop, [this, asked = req] { return post_chat_fork(asked); });
         }

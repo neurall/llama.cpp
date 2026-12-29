@@ -32,6 +32,14 @@ int main() {
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");
+    // projectors as they lie on a real disk
+    const auto fits = [](const char * text, long long width, const char * folder, const char * name, const char * of, long long w = 0) { return eyes_points({ text, "/m/x", width, "" }, { name, folder, w ? w : width, of }); };
+    assert(fits("Qwen3.8-27B-IQ4_NL", 5120, "/p/q27", "mmproj-BF16", "Qwen3.8 27B") == 4 && fits("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS", 2048, "/p/qwen4", "mmproj-BF16", "Qwen4-35B-A3B") == 4);
+    assert(fits("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS", 2048, "/p/qwen36", "mmproj-BF16", "Qwen3.6 35B A3B") == 0 && fits("Kimi-K3.1-Pro-IQ1_S", 7168, "/p/k31", "mmproj-BF16", "Base") == 1);
+    assert(fits("gemma-4-31B-it-UD-Q4_K_XL", 5376, "/p/gemma31", "mmproj-BF16", "Gemma 4 31B It") == 4 && fits("Qwen3.8-27B-IQ4_NL", 5120, "/p/ds", "mmproj-DeepSeek-V4.1-Flash", "DeepSeek-V4.1-Flash") == 0);
+    assert(fits("GLM-5.4-GSQ-RCO-IQ2_XXS", 6144, "/p/glm", "GLM-5.3-Flash-mmproj-BF16", "Glm53Flash", 4096) == 0 && fits("OLMoE-1B-7B", 2048, "/p/qwen36", "mmproj-BF16", "Qwen3.6 35B A3B") == 0);
+    const auto cards = cards_of("Available devices:\n  CUDA0: NVIDIA GeForce RTX 3090 (24118 MiB, 12059 MiB free) at 0000:41:00.0 x16g4\n  CUDA1: X (1024 MiB, 512 MiB free)\n  Vulkan0: NVIDIA GeForce RTX 3090 (24576 MiB, 23853 MiB free)\n");
+    assert(cards.size() == 2 && cards[0].name == "NVIDIA GeForce RTX 3090" && cards[0].device == "CUDA0" && cards[0].bus == "0000:41:00.0" && link_name(cards[0].slot, 0) == "PCIe 4.0 x16, 31.5 GB/s" && link_name("", 12) == "12.0 GB/s measured" && cards[1].free == 0.5 && cards[1].all == 1.0);
     std::filesystem::remove_all(dir);
     printf("ok\n");
 }

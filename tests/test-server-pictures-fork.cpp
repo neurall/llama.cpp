@@ -153,6 +153,17 @@ int main() {
         std::printf("%s\n", hex.c_str());
         return 1;
     }
+    {   // one feed for all models: a picture model gets what the last message gives, one that changes pictures else the last one of the chat, the prompt is the user's own words
+        const auto read = [](const std::string & file, bool) { return file; };
+        const auto uri = [](const std::string & file) { return "data:image/any;base64," + base64::encode(file); };
+        json b = { {"messages", json::array({ { {"role", "user"}, {"content", "a fox"} }, { {"role", "assistant"}, {"content", media_answer("http://h/media?file=", "picture-1-a.png")} }, { {"role", "user"}, {"content", "remove the ball"} } })} };
+        json with = b;
+        with["messages"][2]["media_fork"] = json::array({ json::array({ "image", "/x/hat.png" }) });
+        media_feed(b, { "text", "image" }, read);
+        assert(picture_prompt_of(b) == "remove the ball" && picture_inputs_of(b, true) == std::vector<std::string> { uri("picture-1-a.png") } && picture_inputs_of(b, false).empty());
+        media_feed(with, { "text", "image" }, read);
+        assert(picture_prompt_of(with) == "remove the ball" && picture_inputs_of(with, true) == std::vector<std::string> { uri("/x/hat.png") } && picture_inputs_of(with, false).size() == 1);
+    }
     std::printf("ok\n");
     return 0;
 }

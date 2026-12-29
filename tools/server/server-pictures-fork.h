@@ -13,6 +13,7 @@ bool server_take_picture_flags_fork(int & argc, char ** argv);
 server_http_res_ptr media_page_fork(const common_params & params, const server_http_req & req);
 std::string media_new_name(const char * start, const char * end); // start, the time, a random number, end
 // frames of a clip as pictures (frames_share), empty when ffmpeg is not there or cannot read it
+bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said); // any program: what it printed
 struct clip_frame; // server-picture-request-fork.h
 std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec);
 std::string media_url_fork(const common_params & params, const server_http_req & req);

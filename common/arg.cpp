@@ -1268,6 +1268,8 @@ static std::vector<ggml_backend_dev_t> parse_device_list(const std::string & val
     return devices;
 }
 
+std::string common_pci_slot(const char * bus_id); // fork, common.cpp: "x16g4"
+
 void common_print_available_devices() {
     constexpr size_t MiB = 1024 * 1024;
     std::vector<ggml_backend_dev_t> devices;
@@ -1290,7 +1292,11 @@ void common_print_available_devices() {
     for (auto * dev : devices) {
         size_t free, total;
         ggml_backend_dev_memory(dev, &free, &total);
-        printf("  %s: %s (%zu MiB, %zu MiB free)\n", ggml_backend_dev_name(dev), ggml_backend_dev_description(dev), total / MiB, free / MiB);
+        ggml_backend_dev_props props;
+        ggml_backend_dev_get_props(dev, &props);
+        const std::string slot = common_pci_slot(props.device_id);
+        printf("  %s: %s (%zu MiB, %zu MiB free)%s%s%s%s\n", ggml_backend_dev_name(dev), ggml_backend_dev_description(dev), total / MiB, free / MiB,
+                props.device_id ? " at " : "", props.device_id ? props.device_id : "", slot.empty() ? "" : " ", slot.c_str());
     }
 }
 
@@ -4083,7 +4089,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
         {"-ssep", "--chat-separator"}, "TEXT",
-        "what stands before and after the options in a chat message (default: \"..\"), for example -ssep \"|\" for |-m other.gguf| text; used with -sint",
+        "what stands before and after the options in a chat message (default: \"..\"), for example -ssep \"::\" for :: -m other.gguf :: text; used with -sint",
         [](common_params &, const std::string & value) {
             const std::string sep = string_strip(value);
             if (sep.empty() || sep[0] == '-' || sep.find_first_of(" \t\r\n\"'") != std::string::npos) {

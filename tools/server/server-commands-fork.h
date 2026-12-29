@@ -27,7 +27,7 @@ struct chat_commands {
     bool any  = false; // a command stands somewhere in the chat
     bool only = false; // the last message is nothing but a command: the server answers
     long long frame = 0;              // the last message asks to see this frame of the last clip
-    std::string list;                 // "models" or "loras": the last message asks for the files
+    std::string list;                 // "models", "loras", "stats" or "unload": what the last message asks of the server
     std::vector<std::string> folders; // that the chat named behind it, in all its messages
     std::vector<std::string> asked;   // and in the last one
 };
@@ -65,7 +65,7 @@ inline std::vector<std::string> chat_words(const std::string & line) {
         if (quote ? c == quote : c == '"' || c == '\'') {
             quote = quote ? 0 : c;
             open  = true;
-        } else if (!quote && (c == ' ' || c == '\t')) {
+        } else if (!quote && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
             if (open) { res.push_back(word); }
             word.clear();
             open = false;
@@ -133,49 +133,89 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
     for (const auto & [k, v] : now.fields.items()) { state.fields[k] = v; }
 }
 
+inline bool chat_is_url(const std::string & word) { return word.compare(0, 8, "https://") == 0 || word.compare(0, 7, "http://") == 0; }
+
+// a model file by its path or address
+inline bool chat_is_file(const std::string & word) {
+    const auto ends = [&](const std::string & e) { return word.size() > e.size() && word.compare(word.size() - e.size(), e.size(), e) == 0; };
+    return chat_is_url(word) || ((ends(".gguf") || ends(".safetensors")) && word.find_first_of("/\\") != std::string::npos);
+}
+
 // a text that begins with the separator and an option: its command, and the text without it. A table, a pipe of a shell or <|im_start|> is none
 // named: a word without a switch is the short name of a model, the same as -m WORD
-inline bool chat_command_of(std::string & text, std::string & command, const std::string & sep, const std::function<bool(const std::string &)> & named = nullptr) {
+inline bool chat_command_of(std::string & text, std::string & command, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr) {
     const char * space = " \t\r\n";
     const size_t start = text.find_first_not_of(space);
     if (start == std::string::npos || text.compare(start, sep.size(), sep) != 0) { return false; }
     size_t from = start + sep.size();
-    if (sep != "|") { from = std::min(text.find_first_not_of(" \t", from), text.size()); } // "| -n | 5 |" is a table
-    if (from >= text.size()) { return false; }
+    from = std::min(text.find_first_not_of(space, from), text.size());
     // it ends at a separator with a space or nothing behind it: ../models/x.gguf holds none
     const auto ends = [&](size_t i) { return text.compare(i, sep.size(), sep) == 0 && (i + sep.size() == text.size() || strchr(space, text[i + sep.size()])); };
-    size_t word_end = from;
-    while (word_end < text.size() && !strchr(space, text[word_end]) && !ends(word_end)) { word_end++; }
-    const std::string word = text.substr(from, word_end - from);
-    bool plain = false;
-    if (word[0] != '-') { // extract 25%, models, loras or a model, with nothing but switches behind it: no other words
-        const size_t next = std::min(text.find_first_not_of(" \t", word_end), text.size());
-        const bool alone = next >= text.size() || ends(next) || text[next] == '-';
+    size_t end = from;
+    for (char quote = 0; end < text.size() && (quote || !ends(end)); end++) {
+        const char c = text[end];
+        if (quote) { quote = c == quote ? 0 : quote; } else if (c == '"' || c == '\'') { quote = c; }
+    }
+    if (end >= text.size() || end == from) { return false; }
+    std::vector<std::string> words;
+    try { words = chat_words(text.substr(from, end - from)); } catch (const std::exception &) { return false; }
+    if (words.empty() || words[0].empty()) { return false; }
+    const std::string & word = words[0];
+    bool known = false;
+    if (word[0] != '-') { // extract 25%, models, or names of models, with nothing but switches behind: no other words
+        const std::string next = words.size() > 1 ? words[1] : "";
+        const bool alone = next.empty() || next[0] == '-';
         if (word == "extract" || word == "frame") {
-            plain = frames_share(text.substr(next, text.find_first_not_of("0123456789%", next) - next)).second != 0;
-        } else {
-            plain = word == "reload" || word == "s" ? alone : word == "models" || word == "loras" ? alone || text[next] == '/' || text[next] == '"' || text.compare(next + 1, 1, ":") == 0 : alone && word.size() > 1 && named && named(word);
+            known = frames_share(next).second != 0;
+        } else if (word == "models" || word == "loras") {
+            known = alone || next[0] == '/' || next.compare(std::min<size_t>(1, next.size()), 1, ":") == 0 || text.find('"', from) < end;
+        } else if (word == "reload" || word == "s" || word == "stats" || word == "unload") {
+            known = alone;
         }
-        if (!plain) { return false; }
-    }
-    char * argv[] = { nullptr, const_cast<char *>(word.c_str()), const_cast<char *>("1"), nullptr };
-    int argc = 3;
-    bool picture = false;
-    try { picture_flags_of(argc, argv); picture = argc == 1; } catch (const std::exception &) { picture = true; }
-    if (!plain && !picture && !chat_model_option(word) && !chat_media_option(word) && !chat_number_options().count(word)) { return false; }
-    char quote = 0;
-    for (size_t i = from; i < text.size() && text[i] != '\n'; i++) {
-        const char c = text[i];
-        if (quote) { quote = c == quote ? 0 : quote; }
-        else if (c == '"' || c == '\'') { quote = c; }
-        else if (ends(i)) {
-            command = text.substr(from, i - from);
-            const size_t rest = text.find_first_not_of(space, i + sep.size());
-            text = rest == std::string::npos ? "" : text.substr(rest);
-            return true;
+        const size_t first = word == "unload" && !alone ? 1 : 0;
+        if (!known) {
+            known = true;
+            for (size_t i = first; i < words.size() && words[i][0] != '-' && known; i++) {
+                for (const auto & one : string_split<std::string>(words[i], ',')) { known = known && (one.empty() || chat_is_file(one) || (one.size() > 1 && named && named(one))); }
+            }
         }
+    } else {
+        char * argv[] = { nullptr, const_cast<char *>(word.c_str()), const_cast<char *>("1"), nullptr };
+        int argc = 3;
+        bool picture = false;
+        try { picture_flags_of(argc, argv); picture = argc == 1; } catch (const std::exception &) { picture = true; }
+        known = picture || chat_model_option(word) || chat_media_option(word) || chat_number_options().count(word);
     }
-    return false;
+    if (!known) { return false; }
+    command = text.substr(from, end - from);
+    const size_t rest = text.find_first_not_of(space, end + sep.size());
+    text = rest == std::string::npos ? "" : text.substr(rest);
+    return true;
+}
+
+// lists: what stands behind an option that takes more than one, and names in front of all options, with commas, spaces or new lines between them. "a, b" -> "a,b"
+inline std::vector<std::string> chat_lists(const std::vector<std::string> & words, const std::function<int(const std::string &)> & named) {
+    std::vector<std::string> res;
+    std::string models, loras;
+    const auto add = [](std::string & list, const std::string & word) {
+        for (const auto & one : string_split<std::string>(word, ',')) { if (!one.empty()) { list += (list.empty() ? "" : ",") + one; } }
+    };
+    size_t i = 0;
+    for (; i < words.size() && (words[i].empty() || words[i][0] != '-'); i++) {
+        for (const auto & one : string_split<std::string>(words[i], ',')) { add(named && !chat_is_file(one) && named(one) == 2 ? loras : models, one); }
+    }
+    if (!models.empty()) { res.insert(res.end(), { "-m", models }); }
+    if (!loras.empty())  { res.insert(res.end(), { "--lora", loras }); }
+    while (i < words.size()) {
+        const std::string option = words[i++];
+        res.push_back(option);
+        const char * model = chat_model_option(option);
+        const bool list = option == "--image" || option == "--audio" || option == "--video" || (model && (!strcmp(model, "-m") || !strncmp(model, "--lora", 6)));
+        std::string value;
+        while (list && i < words.size() && (words[i].empty() || words[i][0] != '-')) { add(value, words[i++]); }
+        if (!value.empty()) { res.push_back(value); }
+    }
+    return res;
 }
 
 // stands before every answer of the server itself and is not seen (U+2063): the models get neither these answers nor what was asked for them
@@ -196,8 +236,6 @@ inline std::vector<std::string> chat_frames_named(const std::string & text) {
     }
     return res;
 }
-
-inline bool chat_is_url(const std::string & word) { return word.compare(0, 8, "https://") == 0 || word.compare(0, 7, "http://") == 0; }
 
 // A model file of the web: { where to load it from, its name }. The page of a file on Hugging Face (/blob/) means the file.
 // Throws when it is no model file or its name could leave the folder
@@ -229,6 +267,26 @@ inline std::string chat_download_line(size_t done, size_t total, size_t here, do
 
 // The clip whose frames are asked about: made by the message right before the last one, and the last one says "frame". "" for none.
 // Later questions get no picture by themselves, .. s .. shows it. After chat_commands_of: a command alone in between does not count
+// a chat needs the eyes of its model: a message says describe, asks for a frame or brings a file. Once they were needed they stay
+inline std::string chat_frames_asked(const json & body);
+inline bool chat_looks(const json & body) {
+    for (const auto & m : json_value(body, "messages", json::array())) {
+        if (json_value(m, "role", std::string()) != "user") { continue; }
+        if (!json_value(m, "media_fork", json::array()).empty()) { return true; }
+        const json content = json_value(m, "content", json());
+        std::string text = content.is_string() ? content.get<std::string>() : "";
+        if (content.is_array()) {
+            for (const auto & part : content) {
+                if (json_value(part, "type", std::string()) != "text") { return true; }
+                text += json_value(part, "text", std::string()) + "\n";
+            }
+        }
+        for (char & c : text) { c = (char) std::tolower((unsigned char) c); }
+        if (text.find("describe") != std::string::npos) { return true; }
+    }
+    return !chat_frames_asked(body).empty();
+}
+
 inline std::string chat_frames_asked(const json & body) {
     const json messages = json_value(body, "messages", json::array());
     if (messages.size() < 2 || json_value(messages[messages.size() - 2], "role", std::string()) != "assistant") { return ""; }
@@ -274,7 +332,7 @@ struct chat_stream_more {
 };
 
 // reads the commands of a chat request and takes them out of it
-inline chat_commands chat_commands_of(json & body, chat_state start, const std::string & sep, const std::function<bool(const std::string &)> & named = nullptr) {
+inline chat_commands chat_commands_of(json & body, chat_state start, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr) {
     chat_commands res;
     res.state = std::move(start);
     json kept = json::array();
@@ -310,6 +368,13 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                 found = true;
                 try {
                     std::vector<std::string> words = chat_words(command);
+                    if (words[0] == "stats" || words[0] == "unload") {
+                        const auto names = chat_lists({ words.begin() + 1, words.end() }, nullptr);
+                        if (words[0] == "unload" && names.size() != 2) { throw std::invalid_argument("unload takes the names of loaded models"); }
+                        res.asked = words[0] == "unload" ? string_split<std::string>(names[1], ',') : std::vector<std::string>();
+                        res.list = i + 1 == messages.size() ? words[0] : "";
+                        continue;
+                    }
                     if (words[0] == "models" || words[0] == "loras") {
                         if (words.size() > 2) { throw std::invalid_argument(words[0] + " takes folders with commas between them"); }
                         res.asked = words.size() > 1 ? string_split<std::string>(words[1], ',') : std::vector<std::string>();
@@ -333,7 +398,10 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                     if (words[0] == "reload") { // the model as it is in its files
                         words[0] = "--lora";
                         words.insert(words.begin() + 1, "none");
-                    } else if (words[0][0] != '-' && words[0] != "extract" && words[0] != "frame") { words.insert(words.begin(), "-m"); }
+                    } else if (words[0] == "extract" || words[0] == "frame") {
+                        words[0] = "--" + words[0];
+                    }
+                    words = chat_lists(words, named);
                     chat_apply(res.state, words);
                 } catch (const std::exception &) {
                     if (i + 1 == messages.size()) { throw; } // a wrong one of before was answered then
