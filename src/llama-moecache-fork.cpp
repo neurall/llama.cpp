@@ -10158,6 +10158,7 @@ double llama_moe_cache_link_gbs_fork(ggml_backend_dev_t dev);
 // The buffer for the dense weights that the graph in sched sends to a card, behind `at` bytes of graph and scratch in a lend of at most `cap`: a text's prompt pass, the network of a
 // picture or a video, an encoder. bytes 0: none
 struct dense_ring_fork { size_t bytes = 0, send_b = 0; double rows = 0.0, wait_s = 0.0; };
+bool llama_dense_stream_fork();   // llama-context.cpp: --moe dense-stream
 static dense_ring_fork dense_ring_of(ggml_backend_sched_t sched, ggml_backend_dev_t dev, size_t at, size_t cap) {
     dense_ring_fork r;
     const auto * prb = llama_gpu_probe_find_fork(dev);
@@ -10313,11 +10314,12 @@ static bool alias_lend(ggml_backend_sched_t sched, int32_t n_tokens, const std::
             // no slots for a graph that stages nothing (--moe staging=0, or a call that streams into the cache's blocks): they were lent all the same, evicted cached
             // experts and counted in the pass's measured need, so the KV fit refused a 5056-token pass at 13720 cells (Qwen3.8 12k)
             const bool   no_stg = cut || pp_no_staging() || (n_tokens >= 64 && g_pp_cstream_call.load(std::memory_order_relaxed));
-            const dense_ring_fork dr = mc->dense_pool && !cut && n_tokens >= 64 ? dense_ring_of(sched, ap.dev, stage_off, cap_b) : dense_ring_fork();   // dense weights this pass sends (--moe dense-prefetch)
-            const int    fit    = mc->dense_pool ? (dr.bytes > 0 ? 2 : 0) :   // the pass planner asks only whether uploads hide behind the compute
+            const bool   dense  = mc->dense_pool || (n_tokens < 64 && llama_dense_stream_fork());   // an answer's call stages no experts: its buffer is the dense weights'
+            const dense_ring_fork dr = dense && !cut && (n_tokens >= 64 || !mc->dense_pool) ? dense_ring_of(sched, ap.dev, stage_off, cap_b) : dense_ring_fork();   // dense weights this pass sends (--moe dense-prefetch)
+            const int    fit    = dense ? (dr.bytes > 0 ? 2 : 0) :   // the pass planner asks only whether uploads hide behind the compute
                                   no_stg ? 0 : ppx_stage_slots(slot_b, cap_b, stage_off, n_cfg, n_tokens >= 64 ? g_pp_k.load() : -1);   // the pass planner's choice: more slots evict more cached experts
-            stage = mc->dense_pool ? dr.bytes : slot_b * (size_t) fit;
-            dense_pf_say(ap.dev, n_tokens, dr);
+            stage = dense ? dr.bytes : slot_b * (size_t) fit;
+            dense_pf_say(ap.dev, dense && !mc->dense_pool ? 64 : n_tokens, dr);
             ap.slot_b  = slot_b;
             ap.n_stage = fit;
             ap.n_cfg   = n_cfg;

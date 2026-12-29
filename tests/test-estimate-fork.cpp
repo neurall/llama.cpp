@@ -993,6 +993,15 @@ int main() {
             check("expert model, dense spill with a held layer: the layers that fit beside the ring move", expert_entries_auto(false, 0, 20) == 20);
             check("expert model, --moe spill-hold=0: the layers that fit are on the card for good, none moves", expert_entries_auto(false, 20, 20) == 0 && expert_entries_auto(false, 0, 0) == 0);
             check("expert model, --moe expert-dense-entries=0: none moves", expert_entries_auto(true, 0, 20) == 0);
+            {   // --moe dense-stream: as many layers as asked for, never the first, no two neighbours while half or fewer wait
+                bool ok = true;
+                for (int n : { 0, 1, 4, 20, 39, 40, 1000 }) {
+                    int got = 0, near = 0;
+                    for (int il = 0; il < 41; ++il) { const bool w = dense_streams(il, 41, n); got += w; near += w && dense_streams(il - 1, 41, n); }
+                    ok = ok && got == std::min(n, 40) && !dense_streams(0, 41, n) && (n > 20 || near == 0);
+                }
+                check("dense-stream: the waiting layers lie evenly, the first stays", ok && !dense_streams(1, 1, 5));
+            }
             // the walk both arms share: 45 layers of 220 MiB, 4.5 GiB of room beside the ring: 20 fit; beside a held layer no room: none
             const std::vector<double> dl(45, 220.0 * 1048576);
             check("expert model: the fit walk gives the layers for the answer", moe_spill_from(dl, 4.5 * GiB) == 20 && moe_spill_from(dl, 1.0) == 0);

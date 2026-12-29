@@ -3433,11 +3433,15 @@ static void common_moe_cache_auto_impl(common_params & params) {
     const bool     folded = gguf_find_key(gguf, "prism.hadamard.version") >= 0;   // folded weights: no half of them (llama-model.cpp refuses -sm tensor)
     gguf_free(gguf);
     // --moe split-by-pass=1 with an expert model: its answers run on every matrix's parts too, the experts cut like any other matrix, when the cards hold it all.
-    // shortcut: only on the switch and without the expert cache (a model that streams its experts needs the cache's run between the pieces); the planner's times pick it next
-    const char * by_pass = llama_moe_get_opt("split-by-pass");
-    if (n_expert > 0 && by_pass && atoi(by_pass) != 0 && !params.fork_off && common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, false, false, false)) {
-        if (!llama_moe_get_opt("pool-first")) { llama_moe_set_opt("pool-first", "1"); }
-        return;
+    // When they do not, the expert cache stays: only the matrices beside the experts are cut, and the cache's host steps run between the pieces.
+    // shortcut: only on the switch; the planner's times pick it next
+    if (const char * by_pass = llama_moe_get_opt("split-by-pass"); n_expert > 0 && by_pass && atoi(by_pass) != 0 && !params.fork_off) {
+        const std::string how = by_pass;
+        if (common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, false, false, false)) {
+            if (!llama_moe_get_opt("pool-first")) { llama_moe_set_opt("pool-first", "1"); }
+            return;
+        }
+        llama_moe_set_opt("split-by-pass", how.c_str());   // the refusal cleared it; a model or a card that has no parts says so when the first answer asks (matrix_split_fork)
     }
     if (n_expert == 0) {
         size_t vf = 0, vm = 0;
@@ -3729,6 +3733,24 @@ static void common_moe_cache_auto_impl(common_params & params) {
                             k, k_move - 1, [&] { double t = 0; for (int i = k; i < k_move; ++i) { t += dl[i]; } return t / 1073741824.0; }(), fixed / 1073741824.0,
                             ring_least / 1073741824.0));
                 }
+            }
+        }
+        if (const char * ds = llama_moe_get_opt("dense-stream"); ds && strcmp(ds, "0") != 0 && use_cache && place.cache && !shared_ram && n_gpu > 0) {
+            const std::vector<double> dl = common_model_dense_per_layer(params.model.path);
+            const int n = strcmp(ds, "all") == 0 ? (int) dl.size() : atoi(ds);
+            std::string pat, which;
+            double out_b = 0;
+            for (int il = 0; il < (int) dl.size(); ++il) {
+                if (dense_streams(il, (int) dl.size(), n)) { which += (which.empty() ? "" : "|") + std::to_string(il); out_b += dl[il]; }
+            }
+            if (!which.empty()) {
+                static std::string keep;   // the override keeps a pointer to its pattern
+                // large plain products only: a matrix a head (k_b, v_b), the small projections in front of the heads, norms and the router stay on the card
+                keep = "^blk\\.(" + which + ")\\.(attn_(q|k|v|qkv|q_b|gate|output)|ffn_((up|gate|down)(_shexp)?|routed_down|routed_up))\\.weight$";
+                auto & tbo = params.tensor_buft_overrides;
+                tbo.insert(std::find_if(tbo.begin(), tbo.end(), [](const auto & o) { return o.pattern == nullptr; }),
+                        llama_model_tensor_buft_override{ keep.c_str(), ggml_backend_cpu_buffer_type() });
+                decide_fork("dense_stream", which, string_format("the matrices beside the experts in these layers (at most %.1f GiB) wait in RAM and go to their card ahead of each product, for an answer too (--moe dense-stream=%s)", out_b / 1073741824.0, ds));
             }
         }
         llama_moe_decision_fork("stage", "placement decided", "");

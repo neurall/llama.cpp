@@ -89,6 +89,12 @@ static inline bool dense_kv_short(const std::vector<dense_kv_card> & cards, uint
 // the stream ring's least (moe_spill_from with that room; a prompt holds a whole layer of experts there instead). 0: none moves. No RAM is asked for: a weight's place
 // in RAM is its own host buffer, on the card or not. GLM 5.3 Flash, DeepSeek V4 Flash and ERNIE 5.5 on a simulated 8 GB card: answers 66, 135 and 28 %
 // faster with the first layers' dense weights on the card for good, prompts 30, 39 and 3 % slower: moving takes the first without the second
+// --moe dense-stream=n: does layer il's dense part wait in RAM. The n layers lie evenly between the others, so each upload has as much compute in front of it as the
+// others; never layer 0, which has none
+static inline bool dense_streams(int il, int n_layer, int n) {
+    const int64_t m = n_layer - 1, k = std::min<int64_t>(n, m);
+    return il > 0 && k > 0 && il * k / m > (il - 1) * k / m;
+}
 static inline int expert_entries_auto(bool opt_off, int k, int k_fit) { return !opt_off && k_fit > k ? k_fit : 0; }
 // Why a dense model's layers do not move although it is not whole on the cards (dense_entries_auto refused): said as a warning, a silent stay cost Glimmer 30B on 8 GB
 // 38 % of its prompt speed (700 against 1120 i/s). nullptr: they move, or nothing is lost (whole on the cards, no layer there to move, the user's own switch)

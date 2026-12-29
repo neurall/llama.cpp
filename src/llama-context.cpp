@@ -2280,6 +2280,9 @@ static void sched_ring_on_fork(ggml_backend_sched_t sched, int n, bool dense) {
     ggml_backend_sched_set_dense_pf_fork(sched, dense);
     ggml_backend_sched_set_prefetch_experts_slots(sched, ppx_ring_slots(n, dense));
 }
+// --moe dense-stream (an expert model): the dense weights that wait in RAM go to their card for an answer too, each ahead of its product
+bool llama_dense_stream_fork();
+bool llama_dense_stream_fork() { static const bool on = [] { const char * e = llama_moe_get_opt("dense-stream"); return e && strcmp(e, "0") != 0; }(); return on; }
 // the same for the graphs of tools/mtmd (pictures, video, sound), which hold no experts
 LLAMA_API void llama_media_ring_fork(ggml_backend_sched_t sched) { sched_ring_on_fork(sched, 0, true); }   // declared where it is called, no header edit
 void llama_context::apply_moe_alias() {
@@ -7520,6 +7523,17 @@ g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
                         ggml_build_forward_expand(gf, t);
                         ggml_backend_sched_set_tensor_backend(sched.get(), t, backend_cpu);
                     }
+                }
+            }
+
+            if (llama_dense_stream_fork() && cparams.moe_cache_started && !cparams.ctx_other && model.hparams.n_expert > 0) {
+                const bool token = ubatch.n_tokens < 64;   // a prompt's pass takes them as the dense spill does, and its rings hold experts
+                ggml_backend_sched_set_dense_pf_fork(sched.get(), token);
+                for (int i = 0; token && i < ggml_graph_n_nodes(gf); ++i) {
+                    ggml_tensor * t = ggml_graph_node(gf, i);
+                    int il = -1;
+                    if (t->op != GGML_OP_MUL_MAT || !t->src[0]->buffer || !ggml_backend_buffer_is_host(t->src[0]->buffer) || sscanf(t->src[0]->name, "blk.%d.", &il) != 1) { continue; }
+                    for (auto & be : backends) { if (ggml_backend_get_device(be.get()) == model.dev_layer(il)) { ggml_backend_sched_set_tensor_backend(sched.get(), t, be.get()); break; } }
                 }
             }
 
