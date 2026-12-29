@@ -5,6 +5,7 @@ bool llama_mtp_fold_on_fork(const llama_model * model);   // fork: src/models/qw
 extern "C" bool ggml_backend_host_ask_fork(size_t size);
 extern "C" void ggml_pheap_lent_fork(bool on);
 #include "server-call-fork.h"
+#include "server-pause-fork.h"
 #include "server-context.h"
 #include <atomic>
 #include <thread>
@@ -4429,6 +4430,9 @@ private:
 
     // @ngxson : for debugging only
     int64_t t_pre_decode  = 0;
+    server_pause_fork pause_fork;   // fork: --moe answer-pause: the rounds that held an answer and a piece of a prompt
+    int64_t t_round_fork  = 0;      // when the last such round started, 0: the last round was another kind
+    int32_t n_round_fork  = 0;      // its prompt tokens
     int64_t t_decode      = 0;
     int64_t t_post_decode = 0;
     int64_t t_sampl       = 0;
@@ -5383,12 +5387,27 @@ private:
         auto & alora_scale       = batch.alora_scale;
         auto & alora_disabled_id = batch.alora_disabled_id;
 
+        // fork: --moe answer-pause=MS: a prompt is read in pieces while other users' answers run (server-pause-fork.h); 0: whole
+        static const double pause_ms = [] { const char * e = llama_moe_get_opt("answer-pause"); return e ? atof(e) : 0.0; }();
+        const int32_t n_answers = batch.size();
+        size_t round_cap = n_batch;
+        if (pause_ms > 0.0) {
+            const int64_t now = ggml_time_us();
+            if (t_round_fork != 0) { pause_fork.add(n_round_fork, (now - t_round_fork) / 1e3); }
+            t_round_fork = 0;
+            int32_t left = 0;
+            for (const auto & slot : slots) {
+                if (n_answers > 0 && slot.task && (slot.state == SLOT_STATE_STARTED || slot.state == SLOT_STATE_PROCESSING_PROMPT)) { left += std::max(0, slot.task->n_tokens() - slot.prompt.n_tokens()); }
+            }
+            if (left > 0) { round_cap = std::min<size_t>(n_batch, n_answers + pause_fork.piece(pause_ms, left)); t_round_fork = now; }
+        }
+
         // next, batch any pending prompts without exceeding n_batch
         if (params_base.cont_batching || batch.size() == 0) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
 
             iterate(slots, [&](server_slot & slot) {
-                if (!add_ok || batch.size() >= n_batch) {
+                if (!add_ok || batch.size() >= (int32_t) round_cap) {
                     return; // batch is full, skip remaining slots
                 }
 
@@ -6023,6 +6042,7 @@ private:
                             batch_cap = std::min<size_t>(n_batch, batch.size() + (size_t) size);
                         }
                     }
+                    batch_cap = std::min(batch_cap, round_cap);
                     {   // fork: the token debugger (POST /moe/debug): a prompt waits here on a breakpoint, before its next call is put together; that call then ends
                         // on the next breakpoint (set during the wait), so the call after it starts there. Without the cut a prompt call of thousands of tokens
                         // would run through the breakpoint
@@ -6269,6 +6289,7 @@ private:
                     slot_batched = &slot;
                 }
             });
+            n_round_fork = batch.size() - n_answers;   // fork: --moe answer-pause
         }
     }
 

@@ -1070,15 +1070,17 @@ llama_context::llama_context(
     }
 
     // resolved after flash attention, see resolve_fused_ops()
-    // fork: off unless --moe kv-rows=1. kv_rows (upstream #29510) attends each sequence of a unified cache to its own cells only: it pays with several
-    // sequences, the fork serves one. Its gather takes cell c as row c of one K/V tensor, which the reversed record (kv-token-major=2) and the
-    // attention parts over cards (attn-split) do not keep (both assert); the dense mask path (mask tail k0) stays the tested one
+    // fork: on with several users in one store, off with one (--moe kv-rows=0|1). kv_rows (upstream #29510) attends each sequence of a unified cache to its
+    // own cells only, and the server computes the shared start of several prompts once through them. Its gather takes cell c as row c of one K/V tensor, which the reversed record (kv-token-major=2) and the
+    // attention parts over cards (attn-split) do not keep (both assert); one user keeps the dense mask path (mask tail k0)
     {
         cparams.fused_kv_rows = false;
 
         const char * LLAMA_KV_ROWS_DISABLE = getenv("LLAMA_KV_ROWS_DISABLE");
         const char * kv_rows_opt = llama_moe_get_opt("kv-rows");
-        if (!LLAMA_KV_ROWS_DISABLE && kv_rows_opt && atoi(kv_rows_opt) != 0) {
+        const char * reversed = llama_moe_get_opt("kv-token-major"), * parts = llama_moe_get_opt("attn-split");
+        const bool rows_auto = cparams.n_seq_max > 1 && !params.ctx_other && !(reversed && atoi(reversed) == 2) && !(parts && atoi(parts) != 0);
+        if (!LLAMA_KV_ROWS_DISABLE && (kv_rows_opt ? atoi(kv_rows_opt) != 0 : rows_auto)) {
             // a unified cache attends to the cells of each sequence only
             // the k-pool (QSA) selection attends through row lists whenever the cache has a single stream
             cparams.auto_fkvr = (cparams.kv_unified && model.arch != LLM_ARCH_NEMOCHONK) ||
