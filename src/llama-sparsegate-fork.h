@@ -1,10 +1,23 @@
 #pragma once
 // fork: the sparse attention gate from the load-time probe and the measured overlap of a prompt's gather lists (llama-dsplit-fork.cpp dsplit_sparse_bench).
-// The probe times, per context length C, the masked pass (td) and the gather (ts) over lists of lp cells on average (its queries' selections are disjoint, so
-// an 8-query list covers min(C, 8 x top-k)). A prompt pass counts the cells its real lists hold (the CUDA backend sums the compaction's counts); the overlap
+// The probe times, per context length C, the masked pass (td) and the gather (ts) over lists of lp cells on average (its queries'
+// selections are scattered, llama_sparse_probe_cell_fork). A prompt pass counts the cells its real lists hold (the CUDA backend sums the compaction's counts); the overlap
 // is that mean over the selection size. The gather at C then reads min(C, overlap x selection) cells a list: its time scales by that against the probe's lp.
 #include <algorithm>
 #include <cstdint>
+
+// the probe's selections: cell j of query r's n_sel cells among C, one from each of equal stretches of the context, in runs of `run` neighbours (a model that
+// picks pools of cells). Real selections are scattered like this, and the gather's reads with them: with each query's cells side by side GLM 5.4's gather took
+// 12 us a query in the probe and 46 in a prompt (8k cells, RTX 3090), so the halves of a divided pass gathered where reading every visible cell takes 18
+static inline int64_t llama_sparse_probe_cell_fork(int64_t r, int64_t j, int64_t n_sel, int64_t C, int64_t run) {
+    run = std::max<int64_t>(1, run);
+    const int64_t np = (n_sel + run - 1) / run, nb = C / run;   // runs picked, runs there are
+    if (np >= nb) { return j % C; }
+    const int64_t p = j / run, lo = p * nb / np, hi = (p + 1) * nb / np;
+    uint64_t h = (uint64_t) r * 0x9E3779B97F4A7C15ull + (uint64_t) p * 0xC2B2AE3D27D4EB4Full;
+    h ^= h >> 29; h *= 0xBF58476D1CE4E5B9ull; h ^= h >> 32;
+    return (lo + (int64_t) (h % (uint64_t) (hi - lo))) * run + j % run;
+}
 
 // the overlap of the lists: mean cells a list (cells / lists) over the selection size; 0 with nothing counted
 static inline double llama_sparse_overlap_fork(uint64_t cells, uint64_t lists, int64_t n_sel) {

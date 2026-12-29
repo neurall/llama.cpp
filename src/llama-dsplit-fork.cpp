@@ -1460,9 +1460,9 @@ static double dsplit_mm_rate(ggml_backend_dev_t d) {
 // rule fixes (max(4096, 2 x queries per tile x selection): ~33k cells for GLM-5.3-Flash prompt passes). Below that it attends to every cell with a mask, and
 // the cost per token grows with the context: GLM 3.0 on an RTX 3090, 1302 us per token at 24-33k cells on the masked path, 924 at 33-42k on the gather.
 // Here both paths are timed at load for the model's attention (its heads and head sizes) at 4k, 8k, 16k and 32k cells, over a mask that gives every
-// query a DIFFERENT selection (the union the gather collects per tile is then the largest it gets: the gate found is where the gather wins even so), and
+// query its own scattered selection, as a prompt's are (llama_sparse_probe_cell_fork), and
 // the gate is set where the gather starts to win (interpolated), the largest over the cards. --moe sparse-gate=0: the kernel's own rule.
-// The probe's selections are disjoint, the real ones of neighbouring queries overlap: every prompt pass counts the cells of its 8-query lists (the CUDA
+// The probe's selections overlap by chance only, the real ones of neighbouring queries more: every prompt pass counts the cells of its 8-query lists (the CUDA
 // backend sums the counts of the gather's compaction, or of a count-only pass over the mask on the masked path, into host memory: no sync), and the gate is
 // picked again from the probe's times with the gather scaled to the measured lists (llama-sparsegate-fork.h). Until a pass measured them (the state file
 // holds the last value of this model, cards and build when --moe planner-state=1) the probe's own lists decide, as before.
@@ -1590,7 +1590,7 @@ static void dsplit_sparse_bench(const llama_model & model, ggml_backend_dev_t d,
             ggml_backend_buffer_clear(buf, 0);
             std::vector<ggml_fp16_t> mh((size_t) C[k] * ATT_T, ggml_fp32_to_fp16(-INFINITY));
             for (int64_t r = 0; r < ATT_T; ++r) {
-                for (int64_t j = 0; j < n_sel; ++j) { mh[(size_t) r * C[k] + (size_t) ((r * n_sel + j) % C[k])] = ggml_fp32_to_fp16(0.0f); }
+                for (int64_t j = 0; j < n_sel; ++j) { mh[(size_t) (r * C[k] + llama_sparse_probe_cell_fork(r, j, n_sel, C[k], kpool))] = ggml_fp32_to_fp16(0.0f); }
             }
             ggml_backend_tensor_set(m, mh.data(), 0, mh.size() * sizeof(ggml_fp16_t));
             ggml_cgraph * g2[2] = { gd, gs };

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 static int g_fail = 0;
 static void report(const char * what, bool ok, const std::string & d = "") { printf("%s  %s%s%s\n", ok ? "OK  " : "FAIL", what, d.empty() ? "" : ": ", d.c_str()); g_fail += !ok; }
@@ -34,6 +35,37 @@ int main() {
     const double ts3[2] = { 300, 300 };
     report("never wins: 0", llama_sparse_gate_pick_fork(C2, td2, ts3, lp2, 2, 0.0, 1) == 0);
     report("no lengths measured: 0", llama_sparse_gate_pick_fork(C2, td2, ts2, lp2, 0, 1.0, 1) == 0);
+
+    // the probe's selections: distinct cells inside the context, scattered over all of it, whole runs for a model that picks pools
+    for (const int64_t run : { 1, 4 }) {
+        for (const int64_t c : { 2048, 4096, 8192, 32768 }) {
+            const int64_t n = 2048;
+            bool distinct = true, inside = true, whole = true;
+            int64_t next = 0, lo = c, hi = 0;
+            std::vector<char> seen(c, 0);
+            for (int64_t j = 0, last = -2; j < n; ++j) {
+                const int64_t x = llama_sparse_probe_cell_fork(7, j, n, c, run);
+                inside = inside && x >= 0 && x < c;
+                if (!inside) { break; }
+                distinct = distinct && !seen[x];
+                seen[x] = 1;
+                next += x == last + 1;
+                whole = whole && (j % run == 0 || x == last + 1);
+                last = x; lo = std::min(lo, x); hi = std::max(hi, x);
+            }
+            const std::string at = " (runs of " + std::to_string(run) + ", " + std::to_string(c) + " cells)";
+            report(("probe selection: distinct cells inside the context, whole runs" + at).c_str(), distinct && inside && whole);
+            report(("probe selection: spread over the whole context" + at).c_str(), lo < c / 16 && hi >= c - c / 16);
+            if (c >= 8192) { report(("probe selection: not side by side" + at).c_str(), next < n * (run - 1) / run + n / 2, std::to_string(next)); }
+        }
+    }
+    report("probe selection: a pool more than the context has stays inside", llama_sparse_probe_cell_fork(3, 4098, 4099, 4096, 4) < 4096);
+    // GLM 5.4 at 8k cells, us for 512 queries: masked 11181; the gather 6211 with cells side by side, 23800 as measured in a prompt. The later half of a
+    // divided pass: 2944 queries over 8192 cells
+    const int64_t Cg[2] = { 4096, 8192 };
+    const double tg[2] = { 5709, 11181 }, sg_old[2] = { 6191, 6211 }, sg[2] = { 19000, 23800 }, lg[2] = { 0, 0 };
+    report("GLM 5.4's later half: cells side by side picked the gather", llama_sparse_gather_wins_fork(Cg, tg, sg_old, lg, 2, 1.24, 2048, 8192, 2944));
+    report("GLM 5.4's later half: scattered cells pick the masked pass", !llama_sparse_gather_wins_fork(Cg, tg, sg, lg, 2, 1.24, 2048, 8192, 2944));
 
     // one pass priced at the cells its queries see
     report("decode sees every cell", llama_sparse_visible_share_fork(16384, 1) == 1.0);
