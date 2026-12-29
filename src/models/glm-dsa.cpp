@@ -3,6 +3,11 @@
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-dsa.h"
 #include "llama-kv-cache-dsa-iswa.h"
+#include "../llama-dsplit-fork.h"
+
+size_t              llama_ds_xr_fork(const std::vector<llm_graph_context::ds_range_fork> & r);   // llama-graph.cpp
+uint32_t            llama_dsplit_max_pass_fork(const llama_model * model, uint32_t n_ubatch);   // llama-dsplit-fork.cpp
+std::vector<size_t> llama_dsplit_attn_order_fork(const std::vector<ggml_backend_dev_t> & range_devs, const ggml_tensor * cache);   // llama-dsplit-fork.cpp
 
 #include <limits>
 
@@ -258,7 +263,7 @@ llama_memory_i * llama_model_glm_dsa::create_memory(const llama_memory_params & 
         return new llama_kv_cache_dsa_iswa(
                 *this, params.no_alloc, params.type_k, params.type_v, !cparams.flash_attn,
                 cparams.offload_kqv, params.swa_full, cparams.kv_unified,
-                cparams.n_ctx_seq, cparams.n_seq_max, cparams.n_ubatch,
+                cparams.n_ctx_seq, cparams.n_seq_max, llama_dsplit_max_pass_fork(this, cparams.n_ubatch),
                 filter_mla, filter_lid, nullptr,
                 cparams.kv_offload_dir.empty() ? nullptr : cparams.kv_offload_dir.c_str());
     }
@@ -363,7 +368,162 @@ llama_model_glm_dsa::graph::graph(const llm_graph_params & params) :
     // Difference vs Deepseek 3.2: shared indexer layers reuse the top_k from the previous full indexer layers
     // See https://huggingface.co/zai-org/GLM-5.2/blob/main/config.json#L30
     ggml_tensor * prev_top_k = nullptr;
-    for (int visit = 0; visit < n_layer; ++visit) {
+
+    // ---- fork: dense split (token ranges, one per card; the shared kit in llama-graph.cpp, the reasoning in llama-dsplit-fork.cpp) ---------------------------
+    // Every card computes its token range of every layer with its own copies of the dense weights: norms, projections, the indexer's scores and picks, the
+    // attention, router, shared expert and the loop's gate. All ranges write their rows to the layer's caches before any range reads them; a range attends over
+    // the whole cache with its rows of the masks. A repeated layer reuses the picks its range made on the first visit. The routed experts stay shared by id range.
+    // Not with a KV file: its rows are gathered on the host for the whole pass (build_attn).
+    bool ds_done = false;
+    if (cparams.flash_attn && cparams.kv_offload_dir.empty() && ds_plan(64)) {
+        typedef std::vector<ggml_tensor *> per_range;
+        const size_t NR = ds_r.size();
+        const auto * mla = inp_attn_dsa->mctx->get_mla();
+        const auto * lid = inp_attn_dsa->mctx->get_lid();
+        const auto * swa = loop_attn ? loop_attn->get_swa() : nullptr;
+        ggml_tensor * mask_mla = inp_attn_dsa->self_attn_mask_mla.raw;
+        ggml_tensor * mask_lid = inp_attn_dsa->self_attn_mask_lid.raw;
+        ggml_tensor * mask_sel = mask_lid->type == mask_mla->type ? mask_lid : mask_mla;   // as build_attn: the unread mask is not allocated
+        std::vector<ggml_backend_dev_t> rdev;
+        for (const auto & r : ds_r) { rdev.push_back(r.dev); }
+
+        per_range x(NR), first(NR), gate(NR), sel(NR), q(NR), k(NR), iq(NR), ik(NR), iw(NR), att(NR), ffn_inp(NR), pn(NR), f(NR);
+        std::vector<per_range> loop_sel(width, per_range(NR));
+        const per_range pos = ds_pos(inp_pos);
+        for (size_t r = 0; r < NR; ++r) { ds_skip(); x[r] = ggml_cont(ctx0, ds_rows(inpL, r)); ds_pin(ds_r[r].b); }
+
+        for (int visit = 0; visit < n_layer; ++visit) {
+            const bool second = visit >= end && visit < end + width;
+            const int  il     = second ? (int) glm.n_phys + visit - end : visit < end ? visit : visit - width;
+            const int  il_kv  = second ? visit - width : il;   // the layer whose cache the attention reads: of a repeated layer the first visit's
+            const auto & layer = model.layers[il];
+            const bool full = !second && hparams.is_indexer_full(il);
+            std::vector<llama_layer> L;
+            for (size_t r = 0; r < NR; ++r) { L.push_back(llama_dsplit_layer_fork(model, layer, ds_r[r].dev)); }
+
+            if (cparams.embeddings_layer_inp[visit]) {   // a draft reads this layer's input
+                res->t_layer_inp[visit] = ds_join(x, 1, ds_backend(model.dev_layer(il)));
+                ggml_build_forward_expand(gf, res->t_layer_inp[visit]);
+            }
+
+            // 1. per range: the loop's gate, the projections
+            ggml_tensor * k_rot = nullptr;
+            for (size_t r = 0; r < NR; ++r) {
+                const int64_t nr = ds_r[r].t1 - ds_r[r].t0;
+                ds_skip();
+                if (loop_attn && (visit == start || visit == end)) {
+                    const int cycle = second ? 1 : 0;
+                    first[r] = x[r];
+                    gate[r]  = build_lora_mm(glm.loop_gate[cycle], ggml_rms_norm(ctx0, x[r], std::numeric_limits<float>::epsilon()));
+                    gate[r]  = ggml_sigmoid(ctx0, ggml_add(ctx0, gate[r], glm.loop_gate_b[cycle]));
+                }
+                ggml_tensor * c  = build_norm(x[r], L[r].attn_norm, NULL, LLM_NORM_RMS, il);
+                ggml_tensor * qr = build_norm(build_lora_mm(L[r].wq_a, c), L[r].attn_q_a_norm, nullptr, LLM_NORM_RMS, il);
+                if (full) {
+                    iq[r] = ggml_reshape_3d(ctx0, build_lora_mm(L[r].indexer_attn_q_b, qr), n_embd_indexer_head, n_indexer_head, nr);
+                    iq[r] = llama_mul_mat_hadamard(ctx0, build_rope_indexer(iq[r], pos[r], il), inp_attn_dsa->self_k_rot_lid[il]);
+                    ik[r] = build_norm(build_lora_mm(L[r].indexer_attn_k, c), L[r].indexer_k_norm, L[r].indexer_k_norm_b, LLM_NORM, il);
+                    ik[r] = ggml_reshape_3d(ctx0, ik[r], n_embd_indexer_head, 1, nr);
+                    ik[r] = llama_mul_mat_hadamard(ctx0, build_rope_indexer(ik[r], pos[r], il), inp_attn_dsa->self_k_rot_lid[il]);
+                    iw[r] = ggml_scale(ctx0, build_lora_mm(L[r].indexer_proj, c), 1.0f / sqrtf(float(n_embd_indexer_head * n_indexer_head)));
+                }
+                ggml_tensor * qa = build_lora_mm(L[r].wq_b, qr);
+                const size_t row = ggml_row_size(qa->type, n_embd_head_k);
+                ggml_tensor * q_nope = ggml_view_3d(ctx0, qa, n_embd_head_qk_nope, n_head, nr, row, row * n_head, 0);
+                ggml_tensor * q_pe   = ggml_view_3d(ctx0, qa, n_embd_head_qk_rope, n_head, nr, row, row * n_head, ggml_row_size(qa->type, n_embd_head_qk_nope));
+                ggml_tensor * kv     = build_lora_mm(L[r].wkv_a_mqa, c);
+                const size_t row_kv = ggml_row_size(kv->type, kv_lora_rank + n_embd_head_qk_rope);
+                ggml_tensor * kv_cmpr = ggml_view_2d(ctx0, kv, kv_lora_rank, nr, row_kv, 0);
+                ggml_tensor * k_pe    = ggml_view_3d(ctx0, kv, n_embd_head_qk_rope, 1, nr, row_kv, row_kv, ggml_row_size(kv->type, kv_lora_rank));
+                kv_cmpr = build_norm(kv_cmpr, L[r].attn_kv_a_norm, nullptr, LLM_NORM_RMS, il);
+                q_nope  = ggml_permute(ctx0, build_lora_mm(L[r].wk_b, ggml_permute(ctx0, q_nope, 0, 2, 1, 3)), 0, 2, 1, 3);
+                q[r] = ggml_concat(ctx0, q_nope, build_rope(q_pe, pos[r], il), 0);
+                k[r] = ggml_concat(ctx0, ggml_reshape_3d(ctx0, kv_cmpr, kv_lora_rank, 1, nr), build_rope(k_pe, pos[r], il), 0);
+                k_rot = build_attn_k_rotate(mla, &q[r], &k[r], il_kv);
+                ds_pin(ds_r[r].b);
+            }
+            GGML_ASSERT(!second || (swa->mctx->get_k_rot()[il] != nullptr) == (k_rot != nullptr));
+
+            // 2. every range's rows into the caches (these writes run where the cache is), behind all projections, so that no card waits for the other's rows first
+            for (size_t r = 0; r < NR; ++r) { for (ggml_tensor * t : { q[r], k[r] }) { ggml_build_forward_expand(gf, t); } }
+            for (size_t r = 0; r < NR && full; ++r) { for (ggml_tensor * t : { iq[r], ik[r], iw[r] }) { ggml_build_forward_expand(gf, t); } }
+            for (size_t r = 0; r < NR; ++r) {
+                if (full) { ggml_build_forward_expand(gf, lid->cpy_k(ctx0, ik[r], ds_rows(inp_attn_dsa->get_k_idxs_lid(), r), il)); }
+                ggml_build_forward_expand(gf, second ? swa->mctx->cpy_k(ctx0, k[r], ds_rows(swa->get_k_idxs(), r), il) : mla->cpy_k(ctx0, k[r], ds_rows(inp_attn_dsa->get_k_idxs_mla(), r), il));
+            }
+            ds_skip();
+
+            // 3. per range: the picks and the attention over the whole cache
+            for (size_t r : llama_dsplit_attn_order_fork(rdev, mla->get_k(ctx0, il_kv))) {   // the range on the cache's own card last (see there)
+                ds_skip();
+                if (full) {
+                    ggml_tensor * score = ggml_lightning_indexer(ctx0, iq[r], lid->get_k(ctx0, il), iw[r], ds_rows(mask_lid, r));
+                    sel[r] = ggml_cont(ctx0, ggml_top_k(ctx0, score, (int) std::min<int64_t>(score->ne[0], n_indexer_top_k)));
+                }
+                ggml_tensor * picks = second ? loop_sel[visit - end][r] : sel[r];
+                GGML_ASSERT(picks != nullptr && "shared indexer layer must follow a full indexer layer");
+                if (visit >= start && visit < end) { loop_sel[visit - start][r] = picks; }
+                ggml_tensor * kc   = mla->get_k(ctx0, il_kv);
+                ggml_tensor * mask = build_top_k_mask(ds_rows(second ? mask_mla : mask_sel, r), picks, il);
+                if (second) {   // one softmax over the picked cells of the first visit and the window of the second
+                    kc   = ggml_concat(ctx0, kc, swa->mctx->get_k(ctx0, il), 2);
+                    mask = ggml_concat(ctx0, mask, ds_rows(swa->self_attn_mask.raw, r), 0);
+                }
+                att[r] = build_attn_k_out(kc, q[r], k_rot, mask, nullptr, nullptr, nullptr, L[r].wv_b, kv_lora_rank, second ? 0 : picks->ne[0], kq_scale, il);
+                att[r] = build_lora_mm(L[r].wo, att[r]);
+                ds_pin(ds_r[r].b);
+            }
+
+            // 4. per range: the feed-forward; the routed experts for all ranges together
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                ffn_inp[r] = ggml_add(ctx0, att[r], x[r]);
+                pn[r]      = build_norm(ffn_inp[r], L[r].ffn_norm, NULL, LLM_NORM_RMS, il);
+                if ((uint32_t) il < hparams.n_layer_dense_lead) {
+                    f[r] = build_ffn(pn[r], L[r].ffn_up, NULL, L[r].ffn_gate, NULL, L[r].ffn_down, NULL, NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+                }
+                ds_pin(ds_r[r].b);
+            }
+            if ((uint32_t) il >= hparams.n_layer_dense_lead) {
+                const auto & xr = ds_r[llama_ds_xr_fork(ds_r)];
+                per_range lg(NR);
+                for (size_t r = 0; r < NR; ++r) { ds_skip(); lg[r] = build_lora_mm(L[r].ffn_gate_inp, pn[r]); ds_pin(ds_r[r].b); }
+                ggml_tensor * logits = ds_join(lg, 1, xr.b);
+                ggml_tensor * call   = ds_join(pn, 1, xr.b);   // the shape of the whole pass; computed only if a path of build_moe_ffn reads it
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) { moe_ranges.push_back({ ds_r[r].b, ds_r[r].t0, ds_r[r].t1, pn[r], nullptr }); }
+                build_moe_ffn(call, llama_dsplit_mirror_fork(model, layer.ffn_gate_inp, xr.dev), layer.ffn_up_exps, layer.ffn_gate_exps, layer.ffn_down_exps,
+                        llama_dsplit_mirror_fork(model, layer.ffn_exp_probs_b, xr.dev), n_expert, n_expert_used, LLM_FFN_SILU, hparams.expert_weights_norm,
+                        hparams.expert_weights_scale, (llama_expert_gating_func_type) hparams.expert_gating_func, il, logits, layer.ffn_gate_up_exps);
+                for (size_t r = 0; r < NR; ++r) { f[r] = moe_ranges[r].out; }
+                moe_ranges.clear();
+                for (size_t r = 0; r < NR; ++r) {
+                    ds_skip();   // the expert chains are pinned inside
+                    f[r] = ggml_add(ctx0, f[r], build_ffn(pn[r], L[r].ffn_up_shexp, NULL, L[r].ffn_gate_shexp, NULL, L[r].ffn_down_shexp, NULL,
+                            NULL, LLM_FFN_SILU, LLM_FFN_PAR, il));
+                    ds_pin(ds_r[r].b);
+                }
+            }
+            for (size_t r = 0; r < NR; ++r) {
+                ds_skip();
+                x[r] = ggml_add(ctx0, f[r], ffn_inp[r]);
+                if (loop_attn && (visit + 1 == end || visit + 1 == end + width)) {
+                    x[r] = ggml_add(ctx0, first[r], ggml_mul(ctx0, ggml_sub(ctx0, x[r], first[r]), gate[r]));
+                }
+                x[r] = build_cvec(x[r], il);
+                ds_pin(ds_r[r].b);
+                ggml_build_forward_expand(gf, x[r]);
+            }
+        }
+        // the ranges back together for the output head, on the output card; the output rows are taken here
+        inpL = ds_join(x, 1, ds_backend(model.dev_output()));
+        if (!draft_reads_end && crop_before_nextn(inp_out_ids)) {
+            inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
+        }
+        ds_done = true;
+    }
+
+    for (int visit = 0; visit < n_layer && !ds_done; ++visit) {
         const bool second = visit >= end && visit < end + width;
         const int il = second ? (int) glm.n_phys + visit - end : visit < end ? visit : visit - width;
         res->t_layer_inp[visit] = inpL; // a draft counts the layers in the order they run, the repeated ones too
