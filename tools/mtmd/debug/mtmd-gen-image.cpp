@@ -61,7 +61,7 @@ static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
         { "",   "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
         { "-m", "--model",           "A,B,...", "all files of the model in any order: text encoder, network, VAE. Of two networks (high noise, low noise) one is enough, the other one is found by its name", [](options & o, const std::string & v) { o.models = v; } },
-        { "",   "--lora",            "A,B,...", "LoRAs (safetensors or GGUF, the ending may be left out), mixed into the weights while these are read; of two files for high and low noise one is enough", [](options & o, const std::string & v) { o.loras += "," + v; } },
+        { "",   "--lora",            "A,B,...", "LoRAs (safetensors or GGUF, the ending may be left out), mixed into the weights while these are read; of two files for high and low noise one is enough. Too weak in a small packed network: --moe lora-bits=8 (or 16) keeps the weights it changes in 8 (16) bits, slower and with more memory", [](options & o, const std::string & v) { o.loras += "," + v; } },
         { "-lora-s", "--lora-scaled", "A:S,...", "the same with a strength for each",                          [](options & o, const std::string & v) { o.loras += "," + v; } },
         { "",   "--pool",            "MODEL",   "text model of a chat whose memory pool on the card the picture model shares; the text encoder itself when it is the same file", [](options & o, const std::string & v) { o.pool = v; } },
         { "",   "--moe",             "K=V,...", "options of the memory pool, as of the server",              [](options &, const std::string & v) {

@@ -3,6 +3,7 @@
 
 #include "mtmd-impl.h"
 #include "mtmd-stage-card.h"
+#include "llama-fork.h"
 
 #include <nlohmann/json.hpp>
 
@@ -347,7 +348,7 @@ size_t mtmd_parts::made::size() const {
     for (int64_t d : shape) {
         n *= d;
     }
-    return n / (how == FRAME ? shape[2] : 1) * ggml_type_size(to);
+    return ggml_row_size(to, n / (how == FRAME ? shape[2] : 1));
 }
 
 std::vector<uint8_t> mtmd_parts::made::bytes() const {
@@ -374,8 +375,11 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
             case GGML_TYPE_F32:  std::memcpy(data.data(), raw.data(), n * sizeof(float)); break;
             case GGML_TYPE_F16:  ggml_fp16_to_fp32_row((const ggml_fp16_t *) raw.data(), data.data(), n); break;
             case GGML_TYPE_BF16: ggml_bf16_to_fp32_row((const ggml_bf16_t *) raw.data(), data.data(), n); break;
-            case GGML_TYPE_Q8_0: ggml_get_type_traits(type)->to_float(raw.data(), data.data(), n); break;
-            default: throw std::runtime_error(path + ": a tensor of type " + ggml_type_name(type) + " cannot be converted");
+            default:
+                if (!ggml_get_type_traits(type)->to_float) {
+                    throw std::runtime_error(path + ": a tensor of type " + ggml_type_name(type) + " cannot be converted");
+                }
+                ggml_get_type_traits(type)->to_float(raw.data(), data.data(), n);
         }
     }
     if (how == PATCHES) { // a matrix over the values of a token, in the order that the model gives them out: row, column, channel
@@ -391,9 +395,13 @@ std::vector<uint8_t> mtmd_parts::made::bytes() const {
         }
         data = std::move(res);
     }
-    std::vector<uint8_t> res(data.size() * ggml_type_size(to));
+    std::vector<uint8_t> res(ggml_row_size(to, data.size()));
     if (to == GGML_TYPE_F32) {
         std::memcpy(res.data(), data.data(), res.size());
+        return res;
+    }
+    if (to == GGML_TYPE_Q8_0) {
+        ggml_quantize_chunk(to, data.data(), res.data(), 0, 1, (int64_t) data.size(), nullptr);
         return res;
     }
     ggml_fp32_to_fp16_row(data.data(), (ggml_fp16_t *) res.data(), data.size());
@@ -543,7 +551,7 @@ void mtmd_parts::mixed::add_to(std::vector<uint8_t> & data) const {
     if (ggml_is_quantized(type)) { // shortcut: add the levels of a type when a model with LoRAs uses it
         static std::atomic<bool> said { false };
         if (!said.exchange(true)) {
-            LOG_WRN("%s: a LoRA goes into weights of type %s rounded to the nearest level: a weak one may be lost. Q4_K, Q5_K, Q6_K, Q8_0 and unpacked weights keep it\n", __func__, ggml_type_name(type));
+            LOG_WRN("%s: a LoRA goes into weights of type %s rounded to the nearest level: a weak one may be lost. --moe lora-bits=8 keeps it, with more memory\n", __func__, ggml_type_name(type));
         }
     }
     ggml_quantize_chunk(type, w.data(), data.data(), 0, n_rows, n_row, nullptr);
@@ -954,6 +962,60 @@ static void mix_in(mtmd_parts & parts, const std::string & path, float strength)
     }
 }
 
+// --moe lora-bits=8 (or 16): the weights that a LoRA changes are not packed again as small as they were, they stay in 8 (16) bits. More memory and slower
+// steps, for a LoRA that is too weak in the packed ones. They are read as converted tensors are, and mixed after it
+static void unpack_mixed(mtmd_parts & parts) {
+    const char * o = llama_moe_get_opt("lora-bits");
+    const int bits = o ? std::atoi(o) : 0;
+    if (bits == 0 || parts.mixes.empty()) {
+        return;
+    }
+    if (bits != 8 && bits != 16) {
+        throw std::runtime_error("lora-bits is 8 or 16, not " + std::string(o));
+    }
+    size_t n = 0, before = 0, after = 0;
+    for (auto & [name, offset] : parts.offsets) {
+        const auto it = parts.mixes.find(offset);
+        ggml_tensor * t = ggml_get_tensor(parts.meta.get(), name.c_str());
+        if (it == parts.mixes.end() || !ggml_is_quantized(t->type) || parts.converted.count(offset)) {
+            continue;
+        }
+        const ggml_type to = bits == 8 && t->ne[0] % ggml_blck_size(GGML_TYPE_Q8_0) == 0 ? GGML_TYPE_Q8_0 : GGML_TYPE_F16;
+        if (ggml_row_size(to, t->ne[0]) <= ggml_row_size(t->type, t->ne[0])) {
+            continue;
+        }
+        auto file = parts.files.rbegin();
+        while (file->at > offset) {
+            ++file;
+        }
+        mtmd_parts::made m;
+        m.path  = file->path;
+        m.from  = offset - file->at;
+        m.type  = t->type;
+        m.to    = to;
+        m.shape = { ggml_nelements(t) };
+        before += ggml_nbytes(t);
+        gguf_set_tensor_type(parts.gguf.get(), name.c_str(), to);
+        t->type  = to;
+        t->nb[0] = ggml_type_size(to);
+        t->nb[1] = ggml_row_size(to, t->ne[0]);
+        for (int d = 2; d < GGML_MAX_DIMS; d++) {
+            t->nb[d] = t->nb[d - 1] * t->ne[d - 1];
+        }
+        const size_t at = GGML_PAD(parts.size, 64);
+        after += ggml_nbytes(t);
+        parts.size = at + ggml_nbytes(t);
+        parts.converted[at] = std::move(m);
+        auto mix = std::move(it->second);
+        mix.type = to;
+        parts.mixes.erase(it);
+        parts.mixes[at] = std::move(mix);
+        offset = at;
+        n++;
+    }
+    LOG_INF("%s: %zu weights with a LoRA stay in %d bits: %.1f MiB, packed they are %.1f MiB\n", __func__, n, bits, after / 1048576.0, before / 1048576.0);
+}
+
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list);
 
 mtmd_parts mtmd_parts_open(const std::string & list) {
@@ -974,6 +1036,7 @@ mtmd_parts mtmd_parts_open(const std::string & list) {
             mix_in(res, other, strength);
         }
     }
+    unpack_mixed(res);
     return res;
 }
 

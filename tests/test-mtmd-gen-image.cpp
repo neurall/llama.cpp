@@ -3,6 +3,7 @@
 #include "mtmd-gen-image.h"
 #include "mtmd-parts.h"
 #include "mtmd-lane-card.h"
+#include "llama-fork.h"
 
 #include "ggml-backend.h"
 #include "ggml-alloc.h"
@@ -1047,6 +1048,41 @@ static void test_loras(testing & t) {
             }
             t.assert_true(what + ": " + std::to_string(100.0 * sum / all) + " % arrive", std::fabs(sum / all - 1.0) < 0.1);
         }
+    }
+    {   // a type whose levels are too coarse for a weak LoRA: with lora-bits the weight stays in more bits and has it as it is. Two networks, so the second file's places count too
+        auto small = network;
+        for (auto & w : small) {
+            if (w.type == GGML_TYPE_Q8_0) { w.type = GGML_TYPE_Q4_0; }
+        }
+        t.assert_true("model with 4-bit weights written", write_gguf(low, "wan", small, 0.0f) && write_gguf(high, "wan", small, 0.5f));
+        const auto before = mtmd_parts_open(model);
+        const size_t packed = before.size;
+        for (const char * bits : { "0", "8", "16" }) {
+            llama_moe_set_opt("lora-bits", bits);
+            const auto parts = mtmd_parts_open(model + "," + dir + "first:0.01");
+            for (const std::string net : { "v.gen.dit.", "v.gen.dit_high." }) {
+                const std::string name = net + "blocks.0.ffn.0.weight";
+                const auto w = values_of(before, name), v = values_of(parts, name);
+                double sum = 0.0, all = 0.0;
+                for (size_t k = 0; k < w.size(); k++) {
+                    const double d = 0.01 * 0.5 * 0.25 * 5 * (double) (k / 128) * (double) (k % 128);
+                    sum += ((double) v[k] - w[k]) * d;
+                    all += d * d;
+                }
+                const ggml_type type = ggml_get_tensor(parts.meta.get(), name.c_str())->type;
+                const std::string what = std::string("lora-bits=") + bits + ", " + net + " " + ggml_type_name(type) + ": " + std::to_string(100.0 * sum / all) + " % arrive";
+                if (bits[0] == '0') {
+                    t.assert_true(what, type == GGML_TYPE_Q4_0 && std::fabs(sum / all - 1.0) > 0.1 && parts.size == packed);
+                } else {
+                    t.assert_true(what, type == (bits[0] == '8' ? GGML_TYPE_Q8_0 : GGML_TYPE_F16) && std::fabs(sum / all - 1.0) < 0.03 && parts.size > packed);
+                    t.assert_true("the header has the same type", gguf_get_tensor_type(parts.gguf.get(), gguf_find_tensor(parts.gguf.get(), name.c_str())) == type);
+                }
+            }
+            t.assert_true("a weight without a LoRA stays as it is", parts.offsets.at("v.gen.dit.blocks.0.cross_attn.o.weight") == before.offsets.at("v.gen.dit.blocks.0.cross_attn.o.weight"));
+        }
+        llama_moe_set_opt("lora-bits", "4");
+        t.assert_true("4 bits are refused", parts_refused(model + "," + first));
+        llama_moe_set_opt("lora-bits", "0");
     }
     t.assert_true("a LoRA of another model is refused", parts_refused(model + "," + other));
     t.assert_true("other sizes are refused", write_lora(other, { { "blocks.0.ffn.0.", 64, 256, 1.0f, 1.0f, 0, "lora_A.weight", "lora_B.weight" } }) && parts_refused(model + "," + other));
