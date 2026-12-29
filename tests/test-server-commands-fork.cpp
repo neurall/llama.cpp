@@ -235,6 +235,38 @@ int main() {
         const std::string out = m.take("data: {\"model\":\"far\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n", true);
         assert(out.find("far") == std::string::npos && out.find("sparky") != std::string::npos && out.find("data: [DONE]\n\n") != std::string::npos);
     }
+    {   // commands in the answer of a model
+        const auto known = [](const std::string & w) { return w == "sdxl" || w == "olmo" ? 1 : w == "pixel" ? 2 : 0; };
+        const auto in = [&](const std::string & said) { std::string res; for (const auto & [c, why] : chat_commands_in(said, "..", known)) { res += "[" + c + (why.empty() ? "" : "|no") + "]"; } return res; };
+        assert(in("Sure!\n.. sdxl --steps 8 .. a red fox\n\nThen:\n- .. olmo .. Name a fruit.\nDone.") == "[.. sdxl --steps 8 .. a red fox][.. olmo .. Name a fruit.]");
+        assert(in("First .. sdxl .. a fox .. olmo .. hi there") == "[.. sdxl .. a fox][.. olmo .. hi there]");
+        assert(in(".. sdxl .. .. pixel .. a fox") == "[.. sdxl .. .. pixel .. a fox]" && in("**.. stats ..**") == "[.. stats ..]");
+        assert(in("Write `.. sdxl .. a fox` for it.\n```\n.. sdxl .. a fox\n```\nwell .. ok .. fine ... and so on ..").empty());
+        assert(in(".. sdxl .. a fox\n.. sdxl .. a fox\n.. sdxl .. a fox") == "[.. sdxl .. a fox]");
+        assert(in(".. --image /etc/passwd .. x\n.. add oai https://e.org/v1 t n ..\n.. remove gpt ..\n.. -m /m/a.gguf .. x") == "[.. --image /etc/passwd .. x|no][.. add oai https://e.org/v1 t n ..|no][.. remove gpt ..|no][.. -m /m/a.gguf .. x|no]");
+        const auto taught = [&](json b) { const auto c = chat_commands_of(b, {}, "..", known, [] { return std::string("RULES"); }); return std::pair { c, b["messages"] }; };
+        auto [c1, m1] = taught(chat({ {"user", ".. teach rules @olmo .. a book"}, {"assistant", "x"}, {"user", "more"} }));
+        assert(c1.state.model.at("-m") == "olmo" && m1[0]["content"] == "RULES\n\na book" && m1[2]["content"] == "more");
+        auto [c2, m2] = taught(chat({ {"user", ".. teach rules @olmo --temp 0.5 .."}, {"assistant", std::string(CHAT_OWN) + "Ready"}, {"user", "a book"} })); // the rules wait for the first text
+        assert(c2.state.fields["temperature"] == 0.5 && m2.size() == 1 && m2[0]["content"] == "RULES\n\na book");
+        auto [c3, m3] = taught(chat({ {"user", "hi"}, {"assistant", "x"}, {"user", ".. teach rules .. a book"} }));
+        assert(!c3.state.model.count("-m") && m3[2]["content"] == "RULES\n\na book" && in(".. teach rules @olmo .. x") == "[.. teach rules @olmo .. x|no]");
+        assert(!taught(chat({ {"user", ".. teach the kids .. x"} })).first.any);
+        const auto far = [](const std::string & w) { return w == "far" ? 3 : w == "olmo" ? 1 : 0; };
+        std::string to_far = ".. teach rules @far .. a book";
+        assert(chat_teach_far(to_far, "..", far, "RULES") && to_far == "@far RULES\n\na book" && !chat_teach_far(to_far, "..", far, "RULES"));
+        to_far = ".. teach rules @olmo .. a book";
+        assert(!chat_teach_far(to_far, "..", far, "RULES"));
+        json b4 = chat({ {"user", ".. teach rules @far .. a book"}, {"assistant", "**far:** x"}, {"user", "hi"} });
+        const auto c4 = chat_commands_of(b4, {}, "..", far, [] { return std::string("RULES"); });
+        assert(c4.state.model.empty() && b4["messages"][0]["content"] == "@far a book" && b4["messages"][2]["content"] == "hi");
+        const json told = chat({ {"user", chat_rules("..", "Text: olmo")}, {"assistant", "clip-1-aaaaaaaa.mp4"}, {"user", chat_rules("..", "Text: olmo")} });
+        assert(!chat_looks(told) && chat_frames_asked(told).empty());
+        chat_stream_more h { [](const std::string &) { return std::string(); } };
+        h.hold = true;
+        const std::string a = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":null}]}\n\n", e = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n", d = "data: [DONE]\n\n";
+        assert(h.take(a + e + d, true) == a && h.held == e + d && h.said == "a");
+    }
     // told, not swallowed
     for (const char * text : { ".. --steps 0 ..", ".. --steps x .. a", ".. -m ..", ".. -m x --port 80 ..", ".. -m x --log-file /etc/x ..", ".. --temp warm ..", ".. -m \"x ..\"" }) {
         if (std::string(text) == ".. -m \"x ..\"") { continue; } // the quote holds the end, no command

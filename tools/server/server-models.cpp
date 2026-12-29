@@ -1516,6 +1516,20 @@ static std::vector<named_model> chat_remotes(const common_params & params) {
     return res;
 }
 
+static std::string chat_rules_here(const std::vector<listed_model> & there) {
+    std::map<std::string, std::string> names;
+    for (const auto & m : there) { if (m.missing.empty()) { std::string & all = names[m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
+    std::string res;
+    for (const auto & [type, all] : names) { res += type + ": " + all + "\n"; }
+    return chat_rules(common_chat_separator_fork(), res);
+}
+
+// what a word of a chat names: 1 a model, 2 a LoRA, 3 a model of another server, 0 nothing
+static int chat_named(const std::string & word, const std::vector<listed_model> & there, const std::vector<named_model> & remotes) {
+    if (std::any_of(remotes.begin(), remotes.end(), [&](const named_model & e) { return e.acronym == word; })) { return 3; }
+    return !models_meant(there, word, false).empty() ? 1 : !models_meant(there, word, true).empty() ? 2 : 0;
+}
+
 // .. add oai ADDRESS TOKEN NAME MODEL .. and .. remove NAME ..; what the chat is told
 static std::string chat_remote_change(const common_params & params, const std::vector<std::string> & words, const std::function<bool(const std::string &)> & here, const std::function<bool()> & should_stop) {
     const auto folders = chat_ini_folders(params);
@@ -1576,7 +1590,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         cmd("--image /pictures/a.png", "What is this?") + " gives a file to any model that reads it, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself: one that edits changes the last picture as you say, one that sees tells about it when a message says describe. " + cmd("extract 1") + " gives it the first frame alone of the last clip, " + cmd("extract 3") + " the first, middle and last, " + cmd("extract 25%") + " every fourth; without it all frames. " + cmd("frame 45") + " shows one frame of it, " + cmd("s") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
         cmd("--mask 40%,5%,75%,40%", "a green hat") + " draws only this box of the last picture anew (left, top, right, bottom; pixels too), " + cmd("--mask name.png") + " the white parts of a picture. " + cmd("--mask auto", "remove the ball") + " lets an editing model change what it wants and puts everything else back exactly.\n\n" +
         cmd("set audio") + " puts the last sound of the chat on its last clip, " + cmd("append audio") + " mixes it with the clip's own. Both make a new clip.\n\n" +
-        cmd("models") + " shows the models, " + cmd("loras") + " the LoRAs, " + cmd("models /models,/more") + " those of other folders. " + cmd("stats") + " tells the free memory and what is loaded, " + cmd("unload NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("add oai https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
+        cmd("models") + " shows the models, " + cmd("loras") + " the LoRAs, " + cmd("models /models,/more") + " those of other folders. " + cmd("stats") + " tells the free memory and what is loaded, " + cmd("unload NAME") + " unloads it. `@NAME Hello` talks to another model, `ask @NAME how much is 1+1` lets the model of this chat ask it. " + cmd("add oai https://api.example.com/v1 TOKEN NAME") + " adds a model of another server under a name. " + cmd("teach rules @NAME", "make a picture book of three pages") + " tells a text model how it uses the others; the commands it writes run in their order, with names of models and settings only. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
     chat_commands c;
     std::vector<listed_model> found;
@@ -1619,13 +1633,19 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
     try {
         const bool open = chat_reached_from_elsewhere(params.hostnames);
         // folders that the chat named before hold for the names of its later messages
-        const auto words = [&](const std::string & word) { return !models_meant(look(), word, false).empty() || models.get_meta(word).has_value() ? 1 : !models_meant(look(), word, true).empty() ? 2 : 0; };
+        const auto remotes = chat_remotes(params);
+        const auto words = [&](const std::string & word) { const int n = chat_named(word, look(), remotes); return n != 3 && models.get_meta(word).has_value() ? 1 : n; };
         json first = body;
         for (const auto & f : chat_commands_of(first, {}, sep, [](const std::string &) { return true; }).folders) {
             if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so a chat sees the files of --models-dir only."); }
             folders.push_back(f);
         }
-        c = chat_commands_of(body, {}, sep, words);
+        const auto rules = [&] { return chat_rules_here(look()); };
+        const bool of_model = json_value(body, "of_model", false); // what a taught model asks of another one: that one is not taught
+        c = chat_commands_of(body, {}, sep, words, of_model ? std::function<std::string()>() : rules);
+        if (const auto it = c.state.model.find("-m"); it != c.state.model.end()) {
+            for (const auto & e : remotes) { if (e.acronym == it->second) { throw std::invalid_argument(e.acronym + " is a model of another server: @" + e.acronym + " Hello talks to it"); } }
+        }
         if (c.any && !chat_from_own_page(req.headers)) { return say(std::string(CHAT_NOT_DONE) + "the commands of a chat are taken from the page of this server and from programs, not from another web page."); }
         const bool local = !open;
         if (c.list == "stats")  { return say(chat_stats(models, program, look())); }
@@ -1787,7 +1807,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             server_models::spawn_options opts;
             opts.args = chat_model_args(c.state);
             opts.name = string_join(opts.args, " ");
-            if (const auto blind = c.state.model.count("-m") ? models_blind(c.state.model.at("-m")) : ""; !blind.empty() && !chat_looks(body)) { // the projector comes when it is needed
+            if (const auto blind = c.state.model.count("-m") ? models_blind(c.state.model.at("-m")) : ""; !blind.empty() && !chat_looks(body) && !(of_model && !(media_last(body, "image").first + media_last(body, "video").first).empty())) { // the projector comes when it is needed
                 if (const auto seeing = models.get_meta(opts.name); !seeing.has_value() || !seeing->is_running()) {
                     c.state.model["-m"] = blind;
                     opts.args = chat_model_args(c.state);
@@ -2017,9 +2037,73 @@ static server_http_res_ptr chat_more(server_http_res_ptr from, bool stream, std:
     return res;
 }
 
+// fork: the commands in the answer of a text model run one after the other when it is complete, what they give stands below it. find: the commands in an answer. run: one
+// of them, with the answer so far
+static server_http_res_ptr chat_act(server_http_res_ptr from, bool stream, const std::string & shown, std::function<std::vector<std::pair<std::string, std::string>>(const std::string &)> find,
+        std::function<std::string(const std::string & command, const std::string & said)> run) {
+    struct acting : server_http_res {
+        server_http_res_ptr from;
+        chat_stream_more add;
+        std::vector<std::pair<std::string, std::string>> todo;
+        size_t at = 0;
+        bool told = false;
+        void on_complete() override { if (from) { from->on_complete(); } }
+    };
+    const auto one = [run](const std::pair<std::string, std::string> & c, const std::string & said) { return c.second.empty() ? run(c.first, said) : CHAT_NOT_DONE + c.second + "."; };
+    const auto head = [](const std::string & command) { return "\n\n`" + command + "`\n\n"; };
+    auto res = std::make_unique<acting>();
+    res->content_type = from->content_type;
+    res->headers      = from->headers;
+    res->add.more     = [](const std::string &) { return std::string(); };
+    res->add.hold     = true;
+    res->from         = std::move(from);
+    if (stream && res->from->is_stream()) {
+        res->next = [r = res.get(), find, one, head, shown](std::string & out) {
+            while (r->from) {
+                std::string piece;
+                const bool go = r->from->next(piece);
+                out = r->add.take(piece, !go);
+                if (!go) { // the model is free now: another one may need its place
+                    r->from->on_complete();
+                    r->from.reset();
+                    if (r->add.done) { r->todo = find(r->add.said); }
+                }
+                if (!out.empty()) { return true; }
+            }
+            if (r->at == r->todo.size()) {
+                out = std::exchange(r->add.held, "");
+                return false;
+            }
+            const auto & c = r->todo[r->at];
+            const std::string text = r->told ? one(c, r->add.said) : head(c.first);
+            if (r->told) { r->at++; }
+            r->told = !r->told;
+            r->add.said += text;
+            out = chat_event(shown, { {"content", text} });
+            return true;
+        };
+        return res;
+    }
+    res->data = chat_all_of(*res->from);
+    res->from->on_complete();
+    res->from.reset();
+    json answer = json::parse_no_throw(res->data);
+    if (answer.is_object() && answer.contains("choices") && !answer["choices"].empty() && answer["choices"][0].contains("message") && json_value(answer["choices"][0]["message"], "content", json()).is_string()) {
+        std::string said = answer["choices"][0]["message"]["content"];
+        for (const auto & c : find(said)) {
+            said += head(c.first);
+            said += one(c, said);
+        }
+        answer["choices"][0]["message"]["content"] = said;
+        res->data = safe_json_to_str(answer);
+    }
+    return res;
+}
+
 // fork: "@olmo how much is 1+1" is answered by that model alone, "ask @olmo how much is 1+1" by the model of the chat, which reads what the other one said. nullptr: the chat's
 // model is to answer. others: what stands above its answer. here: a request to this server
-static server_http_res_ptr chat_others(server_models & models, const common_params & params, const server_http_req & req, json & body, const std::string & shown, std::string & others,
+// taught: the answer is from a model that was told how to write commands
+static server_http_res_ptr chat_others(server_models & models, const common_params & params, const server_http_req & req, json & body, const std::string & shown, std::string & others, bool & taught,
         const std::function<server_http_res_ptr(const server_http_req &)> & here) {
     json * text = chat_last_text(body);
     if (!text || text->get<std::string>().find('@') == std::string::npos) { return nullptr; }
@@ -2028,17 +2112,31 @@ static server_http_res_ptr chat_others(server_models & models, const common_para
     const auto remotes = chat_remotes(params);
     const auto remote  = [&](const std::string & w) { return std::find_if(remotes.begin(), remotes.end(), [&](const named_model & e) { return e.acronym == w; }); };
     const std::string sep = common_chat_separator_fork();
-    std::string said_by_user = text->get<std::string>(), command;
-    while (chat_command_of(said_by_user, command, sep, [&](const std::string & w) { return !models_meant(there, w, false).empty() ? 1 : !models_meant(there, w, true).empty() ? 2 : 0; })) {}
+    const auto named = [&](const std::string & w) { return chat_named(w, there, remotes); };
+    json told_to = body; // with the rules in it, for the one they were meant for
+    std::string pupil;
+    for (auto & m : told_to["messages"]) {
+        json one = { {"messages", json::array({ m })} };
+        json * t = chat_last_text(one);
+        if (!t) { continue; }
+        std::string words = t->get<std::string>();
+        if (!chat_teach_far(words, sep, named, chat_rules_here(there))) { continue; }
+        pupil += words.substr(0, words.find(' ')) + " ";
+        *t = words;
+        m = one["messages"][0];
+    }
+    std::string said_by_user = chat_last_text(told_to)->get<std::string>(), command;
+    while (chat_command_of(said_by_user, command, sep, named)) {}
     const auto asks = chat_asks_of(said_by_user, [&](const std::string & w) { return remote(w) != remotes.end() || (w.size() > 2 && (models.get_meta(w).has_value() || !models_meant(there, w, false).empty())); });
     if (asks.empty()) { return nullptr; }
     const auto not_done = [&](const std::string & why) { auto res = std::make_unique<server_http_res>(); chat_answer(*res, body, shown, std::string(CHAT_OWN) + CHAT_NOT_DONE + why + "."); return res; };
     if (!chat_from_own_page(req.headers)) { return not_done("other models are asked from the page of this server and from programs, not from another web page"); }
     const std::string start = said_by_user.substr(said_by_user.find_first_not_of(" \t\r\n"));
     const bool direct = command.empty() && start.rfind("@" + asks[0].first, 0) == 0, stream = direct && asks.size() == 1 && json_value(body, "stream", false);
+    taught = direct && asks.size() == 1 && pupil.find("@" + asks[0].first + " ") != std::string::npos;
     std::string told;
     for (const auto & [name, question] : asks) {
-        json messages = direct ? chat_thread_of(body["messages"], name) : json::array();
+        json messages = direct ? chat_thread_of(told_to["messages"], name) : json::array();
         messages.push_back({ {"role", "user"}, {"content", question} });
         server_http_res_ptr got;
         if (const auto to = remote(name); to != remotes.end()) {
@@ -2062,7 +2160,7 @@ static server_http_res_ptr chat_others(server_models & models, const common_para
         said.erase(0, std::min(said.find_first_not_of(" \t\r\n"), said.size()));
         if (said.empty()) { return not_done(name + " gave an empty answer"); }
         others += (others.empty() ? "" : "\n\n") + before + said;
-        told   += "\n\n(" + name + " was asked and answered: " + said + ")";
+        told   += "\n\n(This chat reaches @" + name + ": it was asked already and the user sees its answer above yours. It said: " + said + ")";
     }
     if (direct) {
         auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: the models of this chat read it later
@@ -3510,8 +3608,36 @@ void server_models_routes::init_routes() {
         json body = json::parse(req.body);
         // the answer comes under the name that was asked for: a page sends no message to a model that is not in its list
         const std::string shown = json_value(body, "model", std::string("sparky"));
+        const bool of_model = json_value(body, "of_model", false); // a command that a model wrote: it asks no others, and commands in its answer are text
+        const auto find = [this](const std::string & said) {
+            if (said.find(common_chat_separator_fork()) == std::string::npos) { return std::vector<std::pair<std::string, std::string>>(); }
+            const auto folders = model_folders(params.models_dir);
+            const auto there = models_find(folders.empty() ? std::vector<std::string> { "." } : folders);
+            return chat_commands_in(said, common_chat_separator_fork(), [&](const std::string & w) { return chat_named(w, there, {}); });
+        };
+        const auto run = [this, req](const std::string & command, const std::string & said) -> std::string {
+            if (req.should_stop && req.should_stop()) { return ""; }
+            server_http_req one = req;
+            json asks = json::parse(req.body);
+            asks["messages"].push_back({ {"role", "assistant"}, {"content", said} });
+            asks["messages"].push_back({ {"role", "user"}, {"content", command} });
+            asks["stream"]   = false;
+            asks["of_model"] = true;
+            one.body = safe_json_to_str(asks);
+            const auto res = post_chat_fork(one);
+            const std::string data = chat_all_of(*res);
+            const json answer = json::parse_no_throw(data);
+            if (res->status != 200 || !answer.is_object() || !answer.contains("choices") || answer["choices"].empty()) { return CHAT_NOT_DONE + chat_refusal("the model", res->status, data) + "."; }
+            std::string text = json_value(json_value(answer["choices"][0], "message", json::object()), "content", std::string());
+            string_replace_all(text, CHAT_OWN, "");
+            if (text.rfind(CHAT_NOT_DONE, 0) == 0) { text = text.substr(0, text.find("\n\n")); } // the help behind it is for the user
+            return text;
+        };
         std::string others;
-        if (auto res = chat_others(models, params, req, body, shown, others, [this](const server_http_req & r) { return post_chat_fork(r); })) { return res; }
+        bool taught = false;
+        if (auto res = of_model ? nullptr : chat_others(models, params, req, body, shown, others, taught, [this](const server_http_req & r) { return post_chat_fork(r); })) {
+            return taught && res->status == 200 ? chat_act(std::move(res), json_value(body, "stream", false), shown, find, run) : std::move(res);
+        }
         std::function<std::string(const std::string & said)> more;
         chat_downloads wanted;
         auto res = chat_commands_run(models, models.bin_path, params, req, body, more, wanted);
@@ -3530,7 +3656,9 @@ void server_models_routes::init_routes() {
             return chat_speak(params, asked, body, [&](const server_http_req & r) { return proxy_post(r); });
         }
         auto got = proxy_post(asked);
-        return (more || !others.empty()) && got->status == 200 ? chat_more(std::move(got), json_value(body, "stream", false), std::move(more), others, shown) : std::move(got);
+        got = (more || !others.empty()) && got->status == 200 ? chat_more(std::move(got), json_value(body, "stream", false), std::move(more), others, shown) : std::move(got);
+        if (got->status != 200 || body.contains("media_url") || of_model) { return got; }
+        return chat_act(std::move(got), json_value(body, "stream", false), shown, find, run);
     };
 
     this->proxy_post = [this](const server_http_req & req) {

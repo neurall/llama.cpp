@@ -174,6 +174,8 @@ inline bool chat_command_of(std::string & text, std::string & command, const std
             known = alone || next[0] == '/' || next.compare(std::min<size_t>(1, next.size()), 1, ":") == 0 || text.find('"', from) < end;
         } else if (word == "reload" || word == "s" || word == "stats" || word == "unload") {
             known = alone;
+        } else if (word == "teach") {
+            known = alone || next == "rules" || next[0] == '@';
         } else if (word == "add") {
             known = next == "oai";
         } else if (word == "remove") { // nothing behind it: "remove hats" may be a wish for a picture
@@ -311,6 +313,8 @@ struct chat_stream_more {
     std::string rest, said;
     bool done = false;
     std::string shown; // the name the answer goes under, "" as it came
+    bool hold = false; // the events from the one that ends the answer on stay in held
+    std::string held;
 
     std::string take(const std::string & piece, bool last) {
         std::copy_if(piece.begin(), piece.end(), std::back_inserter(rest), [](char c) { return c != '\r'; }); // some servers end their lines with it
@@ -338,12 +342,45 @@ struct chat_stream_more {
                     }
                 }
             }
-            out += event;
+            (hold && done ? held : out) += event;
         }
-        if (last) { out += std::exchange(rest, ""); }
+        if (last) { (hold && done ? held : out) += std::exchange(rest, ""); }
         return out;
     }
 };
+
+// What a text model writes as a command, ".. sdxl .. a red fox", in the order it stands there: { the command with the text behind it, why it is not done or "" }.
+// The text ends with the line or at the next command. In backticks it is an example. A model says what it read somewhere, so it gets names and settings only: no file
+// or folder, no address, no add and no remove. One that repeats itself is heard once
+inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const std::string & said, const std::string & sep, const std::function<int(const std::string &)> & named) {
+    std::vector<std::pair<std::string, std::string>> res;
+    bool fence = false;
+    for (std::string line : string_split<std::string>(said, '\n')) {
+        if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && line.compare(at, 3, "```") == 0) { fence = !fence; continue; }
+        if (fence) { continue; }
+        string_replace_all(line, "**", ""); // bold
+        const auto begins = [&](size_t i) { // a command stands here, not in backticks
+            std::string text = line.substr(i), command;
+            return line.compare(i, sep.size(), sep) == 0 && (i == 0 || strchr(" \t*_:(>-", line[i - 1])) && std::count(line.begin(), line.begin() + i, '`') % 2 == 0 && chat_command_of(text, command, sep, named);
+        };
+        for (size_t i = 0; i < line.size(); i++) {
+            if (!begins(i)) { continue; }
+            std::string text = line.substr(i), command, why;
+            while (chat_command_of(text, command, sep, named)) { // several in front of one text
+                const auto words = chat_words(command);
+                for (const auto & one : words) { if (one.find_first_of("/\\") != std::string::npos) { why = "a model may not name a file or an address"; } }
+                if (words[0] == "add" || words[0] == "remove" || words[0] == "teach") { why = "a model may not " + words[0] + " models"; }
+            }
+            size_t end = line.size() - text.size();
+            while (end < line.size() && !(end > i && begins(end))) { end++; }
+            std::string whole = line.substr(i, end - i);
+            whole.erase(whole.find_last_not_of(" \t\r*_") + 1);
+            if (std::none_of(res.begin(), res.end(), [&](const auto & r) { return r.first == whole; })) { res.push_back({ whole, why }); }
+            i = end - 1;
+        }
+    }
+    return res;
+}
 
 // add oai ADDRESS [TOKEN] NAME [MODEL] -> add, ADDRESS up to /v1, TOKEN or "", NAME, MODEL or ""; remove NAME
 inline std::vector<std::string> chat_remote_of(std::vector<std::string> words) {
@@ -427,12 +464,40 @@ inline json * chat_last_text(json & body) {
     return nullptr;
 }
 
-// reads the commands of a chat request and takes them out of it
-inline chat_commands chat_commands_of(json & body, chat_state start, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr) {
+// What a model is told by .. teach rules @NAME ..: how it uses the others. models: lines with their names. The words that load a projector or ask for a part of a clip
+// (chat_looks, chat_frames_asked) do not stand here
+inline std::string chat_rules(const std::string & sep, const std::string & models) {
+    const auto line = [&](const std::string & options, const std::string & text) { return sep + " " + options + " " + sep + (text.empty() ? "" : " " + text) + "\n"; };
+    return "You can use the other models of this computer. Write a command on a line of its own, without backticks or quotes. The commands of your answer run when it is complete, one after the "
+        "other in the order of their lines. The user sees what each one gives below your answer; you see it with the next message.\n\n" +
+        line("NAME", "TEXT") +
+        "gives TEXT to the model NAME. A model for pictures or clips draws TEXT, so say in it all that is to be seen; it knows nothing else of your answer. A text model answers TEXT.\n" +
+        line("NAME --steps 20 --seed 7 -W 1024 -H 768", "TEXT") + "with settings, all of them optional.\n" +
+        line("NAME LORA", "TEXT") + "with a LoRA.\n" +
+        line("NAME", "What is in the picture?") + "asks a model that reads pictures about the last picture; it may stand right behind the command that makes it.\n" +
+        line("set audio", "") + "puts the last sound on the last clip.\n\n"
+        "Write only the commands that the task needs, with names from this list, and never an example of one.\n\n" + models;
+}
+
+// .. teach rules @far .. text for a model of another server: "@far RULES text", so it stands in what is said to that model. false: something else
+inline bool chat_teach_far(std::string & text, const std::string & sep, const std::function<int(const std::string &)> & named, const std::string & rules) {
+    std::string rest = text, command;
+    if (!chat_command_of(rest, command, sep, named)) { return false; }
+    auto words = chat_words(command);
+    if (words[0] != "teach") { return false; }
+    std::string name = words.back();
+    if (words.size() < 2 || words.size() > 3 || named(name[0] == '@' ? name.erase(0, 1) : name) != 3) { return false; }
+    text = "@" + name + " " + rules + "\n\n" + rest;
+    return true;
+}
+
+// reads the commands of a chat request and takes them out of it. named: 1 a model, 2 a LoRA, 3 a model of another server. rules: stands in front of the text behind .. teach rules @NAME ..
+inline chat_commands chat_commands_of(json & body, chat_state start, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr, const std::function<std::string()> & rules = nullptr) {
     chat_commands res;
     res.state = std::move(start);
     json kept = json::array();
     const json messages = json_value(body, "messages", json::array());
+    bool teach = false;    // the next text of the user gets the rules
     bool answered = false; // the message before was nothing but commands: the server's own answer follows it
     for (size_t i = 0; i < messages.size(); i++) {
         json m = messages[i];
@@ -476,6 +541,19 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                         if (i + 1 == messages.size()) { res.sound = words; }
                         sound = true;
                         continue;
+                    }
+                    if (words[0] == "teach") { // the rest is the model
+                        teach = true;
+                        words.erase(words.begin());
+                        if (!words.empty() && words[0] == "rules") { words.erase(words.begin()); }
+                        if (words.empty()) { continue; }
+                        if (words[0][0] == '@') { words[0].erase(0, 1); }
+                        if (words[0].empty()) { throw std::invalid_argument("teach rules takes the name of a model"); }
+                        if (named && named(words[0]) == 3) { // chat_teach_far told it; the models here see who was spoken to
+                            teach = false;
+                            if (!text.empty()) { text = "@" + words[0] + " " + text; }
+                            continue;
+                        }
                     }
                     if (words[0] == "add" || words[0] == "remove") {
                         if (i + 1 == messages.size()) { res.remote = chat_remote_of(words); }
@@ -530,6 +608,10 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
             if (own) {
                 answered = true;
                 continue;
+            }
+            if (teach && !text.empty()) {
+                teach = false;
+                if (rules) { text = rules() + "\n\n" + text; found = true; }
             }
             if (found && place) { *place = text; }
             if (!res.state.media.empty()) { m["media_fork"] = res.state.media; } // last: a new field moves the others, place too
