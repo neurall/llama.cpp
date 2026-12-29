@@ -3,7 +3,6 @@
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
-#include "ggml-cpu.h"
 #include "llama.h"
 
 #include <cstdio>
@@ -22,7 +21,8 @@ static ggml_tensor * build(ggml_context * ctx, llama_sampler * smpl) {
 }
 
 int main() {
-    ggml_backend_t cpu = ggml_backend_cpu_init();
+    ggml_backend_load_all();
+    ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     llama_sampler * smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(1234));
     if (!smpl->iface->backend_init(smpl, ggml_backend_get_default_buffer_type(cpu), 1)) { printf("FAIL: no backend sampling on the CPU\n"); return 1; }
