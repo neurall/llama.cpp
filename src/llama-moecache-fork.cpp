@@ -4752,6 +4752,8 @@ static void tokdump_layer(moe_cache * mc, const layer_state & ls, size_t li, con
 // The preheat's calls (common_context_preheat_fork) feed token 0 at every position: every token routes to the same experts, and their counts became the heat
 // that eviction, the RAM pool and the stream keep by (qni4 12k: MoE time per card 950 -> 3250 ms, 2690 -> 1705 i/s on both requests). They are not observed.
 static std::atomic<bool> g_preheat_quiet{false};
+static std::atomic<bool> g_preheat_timed{false};   // the passes now running before the first request are of mixed tokens, a prompt's size and way: their times teach the planner, their experts are still not counted as used
+static bool preheat_untimed() { return g_preheat_quiet.load(std::memory_order_relaxed) && !g_preheat_timed.load(std::memory_order_relaxed); }
 void moe_obs_cb(const char * name, const struct ggml_tensor * ids, const struct ggml_tensor * op, void * ud) {
     moe_cache * mc = (moe_cache *) ud;
     if (g_preheat_quiet.load(std::memory_order_relaxed)) {
@@ -10091,7 +10093,8 @@ static std::vector<int64_t> g_room_preheat;   // the preheat's shape classes: th
 extern "C" GGML_API void ggml_backend_dry_set_fork(bool on);   // ggml-backend.cpp: the preheat's calls are dry (GPU: captured, not run; CPU: nothing)
 LLAMA_API void llama_moe_preheat_quiet_fork(bool on) { g_preheat_quiet.store(on); ggml_backend_dry_set_fork(on); }   // declared where it is used (common.cpp), no header edit
 LLAMA_API void llama_moe_heat_quiet_fork(bool on) { g_preheat_quiet.store(on); }   // the same without the dry calls: the kernels run (common.cpp, the card ratio's search)
-bool llama_moe_preheat_quiet_get_fork() { return g_preheat_quiet.load(std::memory_order_relaxed); }   // llama-dsplit-fork.cpp: a preheat pass teaches the split nothing
+void llama_moe_preheat_timed_fork(bool on) { g_preheat_timed.store(on); }   // llama-dsplit-fork.cpp, the card ratio's search
+bool llama_moe_preheat_quiet_get_fork() { return preheat_untimed(); }   // llama-dsplit-fork.cpp: a preheat pass teaches the split nothing
 // Off by default: on qni4 12k (two cards) every build that ran the preheat lost 37-50% of the prompt (MoE time per card 950 -> 3250 ms, uploads 3.55 ->
 // 4.39 MiB a token at 4.1 against 5.3 GB/s, the same misses), with or without its routing counted; --moe preheat=1 runs it until the cause is known
 LLAMA_API int32_t llama_moe_preheat_sizes_fork(uint32_t n_ubatch, int32_t * out, int32_t cap) {
@@ -25737,7 +25740,7 @@ static void pp_learn_ssd_rate(int path, double P, double us, bool by_pass) {
 void llama_moe_cache_pp_pass_learn_fork(uint32_t n, double us) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     g_pp_ran.n += n; g_pp_ran.P++; g_pp_ran.ub = std::max(g_pp_ran.ub, n); g_pp_ran.Usum += g_pp_U_us;   // every pass, before the cases that teach nothing
-    if (g_preheat_quiet.load(std::memory_order_relaxed)) { return; }   // the preheat's passes: no trace, no crossover time, nothing learned
+    if (preheat_untimed()) { return; }   // the preheat's passes: no trace, no crossover time, nothing learned
     if (pp_trace_on() && g_tr_kept && g_cache && us > 0.0) { pp_trace_pass(n, us); }
     if (us > 0.0) { llama_xo_add_us_fork("prompt_path", us); }
     if (g_chk_on() && us > 0.0) { pp_check_pass_done(n, us, (double) (g_tr_c0 + g_tr_done)); }   // --moe pp-check: the test's pass times (llama_moe_cache_pp_check_pass_fork)   // before the cases that teach nothing: a pipeline pass is traced too (its flag says its time is host time)
@@ -25860,7 +25863,7 @@ void llama_moe_cache_prefill_report_fork(uint32_t n_tokens, int64_t us) {
     // Without it such a call read as one pass (OLMoE 2761 tokens on the prompt chain: "predicted 197 ms per pass, took 1105"), so neither its time per size nor the router's wait was ever learned
     const int path = g_pp_pass_split > 0 ? PP_DENSE : pp_cur_path();
     g_pp_pass_split = 0;
-    if (g_preheat_quiet.load(std::memory_order_relaxed)) {   // the preheat's calls (token 0 everywhere, few experts) teach no path its time
+    if (preheat_untimed()) {   // the preheat's calls (token 0 everywhere, few experts) teach no path its time
         return;
     }
     const double phi_n = path >= 0 && path < PP_PATHS ? g_pp_phi[path][1] : 0.0;

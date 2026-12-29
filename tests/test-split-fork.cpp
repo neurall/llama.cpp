@@ -726,6 +726,14 @@ static void test_ratio_search() {
     dsb_ratio_search q;   // a cut that stands: two lengths, the second twice
     q.T = 1024; q.T_max = 16384;
     ok &= q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.T == 2048 && !q.step({ 0.5, 0.5 }, { 0.5, 0.5 }) && q.passes == 3;
+    // GLM 5.4: 8192 tokens asked for, the pools took 4096 at a time: that pass's times stand and the search ends
+    dsb_ratio_search c;
+    c.T = 4096; c.T_max = 8192;
+    ok &= c.step({ 0.5, 0.5 }, { 0.4, 0.6 }) && c.T == 8192;
+    c.ran(4096);
+    ok &= c.T == 4096 && !c.step({ 0.4, 0.6 }, { 0.39, 0.61 }) && c.passes == 2;
+    c.ran(8192);
+    ok &= c.T == 4096;
     report("the ratio search ends near equal finish in a few passes", ok);
 }
 // the experts' shares after a measured pass end the cards' experts together (Flash-Next: 48% took 1245 ms, 52% 1567)

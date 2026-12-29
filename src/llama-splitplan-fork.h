@@ -268,6 +268,8 @@ struct dsb_ratio_search {
     int     passes = 0;
     double  moved = -1.0;
     bool    last = false;
+    // the tokens of the pass that ran. Fewer than asked for (the pools took the length in several passes): no longer pass fits, so this one's times stand
+    void ran(int64_t n) { if (n > 0 && n < T) { T = T_max = n; last = true; } }
     // the pass of T tokens ran with the shares s and asks for next. false: the search is done
     bool step(const std::vector<double> & s, const std::vector<double> & next) {
         ++passes;

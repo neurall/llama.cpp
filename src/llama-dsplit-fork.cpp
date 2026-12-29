@@ -2824,6 +2824,7 @@ dsplit_zw g_zw;
 std::vector<ggml_backend_dev_t> g_found;   // the cards whose ratio was found before the first request (llama_dsplit_ratio_next_fork), under g_plan_mu
 dsb_ratio_search g_search;           // under g_plan_mu
 bool             g_searching = false;
+bool             g_search_one = false;   // the search's last pass, on one card
 bool dsplit_zw_pieces() {   // --moe split-pieces=1: each range's experts as their own op, the expert card's own range first
     const bool on = llama_live_opt([]() -> bool { const char * e = llama_moe_get_opt("split-pieces"); return e && atoi(e) != 0; });
     return on;
@@ -3345,6 +3346,7 @@ void llama_dsplit_pass_done_fork() {
 }
 
 void llama_dsplit_rot_set_fork(int choice);   // below
+void llama_moe_preheat_timed_fork(bool on);   // llama-moecache-fork.cpp
 // The cards' ratio before the first request: called before the first pass (first) and after each one; the tokens of the pass to run next, 0: done. n_max: the longest pass
 // the context takes, min_tok: the shortest range of a card
 int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok, bool failed) {
@@ -3352,22 +3354,25 @@ int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok,
     llama_dsplit_cards_fork(dev);
     std::lock_guard<llama_checked_mutex> pk(g_plan_mu);
     const size_t n = dev.size();
-    const auto stop = [&]() -> int64_t { g_searching = false; llama_dsplit_rot_set_fork(-1); g_tune_changed = true; return 0; };
+    const auto stop = [&]() -> int64_t { g_searching = g_search_one = false; llama_moe_preheat_timed_fork(false); llama_dsplit_rot_set_fork(-1); g_tune_changed = true; return 0; };
     if (first) {
         if (n < 2 || n_max < (int64_t) n * min_tok) { return 0; }
         g_found  = {};
         g_search = {};
         g_search.T = (int64_t) n * min_tok; g_search.T_max = n_max;
         g_searching = true;
+        llama_moe_preheat_timed_fork(true);
         llama_dsplit_rot_set_fork(1);
         g_tune_changed = true;
         return g_search.T;
     }
     if (!g_searching) { return 0; }
+    if (g_search_one) { return stop(); }   // the one-card pass ran: its time is in the planner's model
     dsplit_pass_step_locked();
     const dsplit_bal * B = g_bal_last >= 0 ? &g_bal[g_bal_last] : nullptr;
     int64_t T = 0;
     if (B) { for (int64_t t : B->tok) { T += t; } }
+    if (!failed && B && T > 0) { g_search.ran(T); }
     if (failed || !B || B->dev != dev || T != g_search.T || B->xw.size() != n || dsb_shares_after_pass(B->c, B->hop).empty()) {
         LLAMA_LOG_WARN("DECISION card_ratio: not found before the first request: %s; the calculated shares stand until a pass is measured\n",
                 failed ? "the pass failed" : "the pass left no times for every card (it did not run in token ranges)");
@@ -3388,7 +3393,13 @@ int64_t llama_dsplit_ratio_next_fork(bool first, int64_t n_max, int64_t min_tok,
     g_zw.dev = dev; g_zw.k = next; g_zw.measured = true; g_zw.src = "the passes before the first request";
     for (double & k : g_zw.k) { k /= next.back(); }
     LLAMA_LOG_WARN("DECISION card_ratio: %s of a prompt pass's tokens, found in %d passes of up to %lld tokens before the first request; corrected after every pass\n", txt.c_str(), g_search.passes, (long long) g_search.T);
-    return stop();
+    if (!dsplit_opt_auto()) { return stop(); }
+    // the same length once on one card in turn with the others: request 1 weighs two measured times, not two estimates (GLM 5.4, 8188 tokens: the split was
+    // predicted at 8.6 s and took 29.8, one card at 16.1 s and took 30.4)
+    g_search_one = true;
+    llama_dsplit_rot_set_fork(0);
+    g_tune_changed = true;
+    return g_search.T;
 }
 
 // a split pass with experts on the helpers did not fit (llama_context::process_ubatch): the experts go back to the expert card for passes of this size (the
