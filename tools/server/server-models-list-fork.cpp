@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <regex>
@@ -234,7 +235,79 @@ std::vector<listed_model> models_find(const std::vector<std::string> & folders) 
         const auto rank = [](const listed_model & m) { return std::find(TYPES.begin(), TYPES.end(), m.type) - TYPES.begin(); };
         return rank(a) != rank(b) ? rank(a) < rank(b) : a.size < b.size;
     });
+    for (const auto & folder : folders) {
+        for (const auto & entry : models_ini_read(folder)) {
+            for (auto & m : res) {
+                if (!entry.files.empty() && (m.type == TYPES[4]) == entry.lora && m.path.substr(0, m.path.find(',')) == entry.files[0]) {
+                    m.acronym = entry.acronym;
+                    if (entry.files.size() > 1) {
+                        m.path = string_join(entry.files, ",");
+                        m.missing.clear();
+                    }
+                }
+            }
+        }
+    }
     models_name(res);
+    return res;
+}
+
+static std::string trimmed(const std::string & s) {
+    const size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+std::vector<named_model> models_ini_read(const std::string & folder) {
+    std::vector<named_model> res;
+    std::ifstream in(fs::u8path(folder) / "models.ini");
+    for (std::string line; std::getline(in, line);) {
+        line = trimmed(line);
+        if (line.size() > 2 && line[0] == '[' && line.back() == ']') {
+            res.push_back({ line.substr(1, line.size() - 2) });
+            continue;
+        }
+        const size_t is = line.find('=');
+        if (is == std::string::npos || res.empty()) { continue; }
+        const std::string key = trimmed(line.substr(0, is));
+        const auto values = string_split<std::string>(trimmed(line.substr(is + 1)), ',');
+        if (key == "; url") { res.back().urls = values; }
+        if (key == "model" || key == "lora") {
+            res.back().files = values;
+            res.back().lora  = key == "lora";
+        }
+    }
+    return res;
+}
+
+void models_ini_add(const std::string & folder, const named_model & entry) {
+    std::ofstream out(fs::u8path(folder) / "models.ini", std::ios::app);
+    out << "\n[" << entry.acronym << "]\n" << (entry.lora ? "lora" : "model") << " = " << string_join(entry.files, ",") << "\n; url = " << string_join(entry.urls, ",") << "\n";
+    out.close();
+    if (!out) { throw std::runtime_error("failed to write models.ini in " + folder); }
+}
+
+std::string models_new_name(std::vector<listed_model> there, const std::string & file, bool lora) {
+    static const std::regex shard("(.*)-[0-9]{5}-of-[0-9]{5}");
+    std::string name = fs::u8path(file).stem().u8string();
+    std::smatch m;
+    if (std::regex_match(name, m, shard))    { name = m[1].str(); }
+    if (lower(name).rfind("mmproj-", 0) == 0) { name = name.substr(7); }
+    there.push_back({ TYPES[lora ? 4 : 0], name });
+    models_name(there);
+    return there.back().acronym;
+}
+
+std::string models_place(const std::string & folder, const std::vector<named_model> & known, const std::string & url, const std::string & file) {
+    std::set<std::string> taken;
+    for (const auto & k : known) {
+        for (size_t i = 0; i < k.files.size(); i++) {
+            const std::string from = i < k.urls.size() ? k.urls[i] : "";
+            if (from == url) { return k.files[i]; }
+            if (!from.empty()) { taken.insert(k.files[i]); }
+        }
+    }
+    std::string res = (fs::u8path(folder) / fs::u8path(file)).u8string();
+    for (int n = 2; taken.count(res); n++) { res = (fs::u8path(folder) / fs::u8path(std::to_string(n) + "-" + file)).u8string(); } // in front: the end of a shard's name has a meaning
     return res;
 }
 
@@ -255,11 +328,13 @@ void models_name(std::vector<listed_model> & models) {
         for (const auto & b : begins(m.name)) { used[b]++; }
     }
     std::map<std::string, int> given;
+    for (const auto & m : models) { if (!m.acronym.empty()) { given[m.acronym]++; } }
     for (auto & m : models) {
+        if (!m.acronym.empty()) { continue; }
         const auto all = begins(m.name);
         m.acronym = all.back();
         for (const auto & b : all) {
-            if (used[b] == 1 && b.size() > 2) {
+            if (used[b] == 1 && b.size() > 2 && !given.count(b)) {
                 m.acronym = b;
                 break;
             }

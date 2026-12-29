@@ -1260,8 +1260,16 @@ void server_models::load_startup_models() {
     }
 }
 
+// files a chat named by their address
+struct chat_downloads {
+    struct file { std::string name, url, path; }; // the short name it will have
+    std::vector<file> files;         // that are not here yet
+    std::string folder;
+    std::vector<named_model> entries; // for models.ini when all are here
+};
+
 // fork: a chat with -sint: carries out its commands and names the model in body. An answer: the server's own, the request goes to no model
-static server_http_res_ptr chat_commands_run(server_models & models, const common_params & params, const server_http_req & req, json & body, std::function<std::string(const std::string &)> & more) {
+static server_http_res_ptr chat_commands_run(server_models & models, const common_params & params, const server_http_req & req, json & body, std::function<std::string(const std::string &)> & more, chat_downloads & wanted) {
     auto res = std::make_unique<server_http_res>();
     std::string name = json_value(body, "model", std::string());
     const std::string shown = name.empty() ? "sparky" : name;
@@ -1272,7 +1280,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
         "Begin a message with options between two `" + sep + "`, the text comes behind them:\n\n" +
         cmd("-m /models/qwen.gguf", "Hello") + "\n\n" +
         cmd("-m /models/network.gguf,/models/text-encoder.gguf,/models/vae.safetensors --steps 8", "a red fox") + "\n\n" +
-        cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, " + cmd("reload") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
+        cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("reload") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
         cmd("--image /pictures/a.png", "What is this?") + " gives a file to a model that sees or hears, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself. " + cmd("extract 1") + " gives it the first frame alone of the last clip, " + cmd("extract 3") + " the first, middle and last, " + cmd("extract 25%") + " every fourth; without it all frames. " + cmd("frame 45") + " shows one frame of it, " + cmd("s") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
         cmd("models") + " shows the models, " + cmd("loras") + " the LoRAs, " + cmd("models /models,/more") + " those of other folders. The names there do for `-m` and `--lora`: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
@@ -1351,6 +1359,58 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
             chat_answer(*res, body, shown, shows + "\n\nFrame " + number + " of " + clip.substr(clip.find_last_of("/\\") + 1));
             return res;
         }
+        const auto web = [&](const char * key) { const auto it = c.state.model.find(key); return it != c.state.model.end() && it->second.find("://") != std::string::npos; };
+        if (web("-m") || web("--mmproj") || web("-md") || web("--lora") || web("--lora-scaled")) {
+            if (open) { return say(std::string(CHAT_NOT_DONE) + "this server is open to other computers, so a chat downloads nothing."); }
+            if (web("--mmproj") && c.state.model.count("-m")) { // one entry that loads both the next time
+                c.state.model["-m"] += "," + c.state.model["--mmproj"];
+                c.state.model.erase("--mmproj");
+            }
+            const auto own = model_folders(params.models_dir);
+            wanted.folder = own.empty() ? (fs_get_cache_directory() / "models").u8string() : own[0];
+            auto known = models_ini_read(wanted.folder);
+            auto there = look();
+            for (const char * key : { "-m", "--mmproj", "-md", "--lora", "--lora-scaled" }) {
+                if (!web(key)) { continue; }
+                std::string all;
+                named_model entry;
+                const bool lora = std::string(key).rfind("--lora", 0) == 0, named = lora || !strcmp(key, "-m");
+                const auto finish = [&] { // a model is all its files, each LoRA is one by itself
+                    const bool has = std::any_of(known.begin(), known.end(), [&](const named_model & k) { return k.files == entry.files; });
+                    if (named && !has && std::any_of(entry.urls.begin(), entry.urls.end(), [](const std::string & u) { return !u.empty(); })) {
+                        known.push_back(entry);
+                        wanted.entries.push_back(entry);
+                        there.push_back({ lora ? "LoRA" : "Text", entry.acronym, entry.acronym, entry.files[0] });
+                    }
+                    entry = {};
+                };
+                for (std::string one : string_split<std::string>(c.state.model[key], ',')) {
+                    const size_t colon = !strcmp(key, "--lora-scaled") ? one.rfind(':') : std::string::npos;
+                    const std::string scale = colon == std::string::npos || one[colon + 1] == '/' ? "" : one.substr(colon);
+                    one = one.substr(0, one.size() - scale.size());
+                    entry.lora = lora;
+                    entry.urls.push_back("");
+                    if (chat_is_url(one)) {
+                        const auto [url, name] = chat_url_file(one);
+                        entry.urls.back() = url;
+                        if (entry.acronym.empty()) { entry.acronym = models_new_name(there, name, lora); }
+                        one = models_place(wanted.folder, known, url, name);
+                        const std::string first = one.substr(0, one.size() - name.size());
+                        for (const auto & part : common_download_get_all_parts(url)) {
+                            const std::string path = first + chat_url_file(part).second;
+                            if (!std::filesystem::exists(std::filesystem::u8path(path))) { wanted.files.push_back({ entry.acronym, part, path }); }
+                        }
+                    }
+                    entry.files.push_back(one);
+                    if (lora) { finish(); }
+                    all += (all.empty() ? "" : ",") + one + scale;
+                }
+                if (!lora) { finish(); }
+                c.state.model[key] = all;
+            }
+            if (!wanted.files.empty()) { return nullptr; }
+            for (const auto & entry : wanted.entries) { models_ini_add(wanted.folder, entry); } // they were here
+        }
         if (const auto it = c.state.model.find("-m"); it != c.state.model.end()) { it->second = files_of(it->second, false); }
         if (const auto it = c.state.model.find("--lora"); it != c.state.model.end()) {
             std::string all;
@@ -1422,6 +1482,145 @@ static server_http_res_ptr chat_commands_run(server_models & models, const commo
     } catch (const std::exception & e) {
         return say(std::string(CHAT_NOT_DONE) + e.what() + ".\n\n" + help);
     }
+}
+
+// fork: loads the files a chat named by their address and tells how far it is, then the request runs as if they had been there
+static server_http_res_ptr chat_download(const chat_downloads & wanted, const json & body, const std::string & shown, const std::function<bool()> & should_stop, std::function<server_http_res_ptr()> go_on) {
+    struct state : common_download_callback {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::string text, error;
+        bool done = false;
+        std::atomic<bool> stop { false };
+        // of the file that comes now
+        std::string name, path;
+        size_t first = 0;
+        int told = -1;
+        std::chrono::steady_clock::time_point t0;
+        double said = 0; // seconds
+
+        void tell(const std::string & line) {
+            std::lock_guard<std::mutex> lock(mutex);
+            text += line + "\n";
+            changed.notify_all();
+        }
+        void on_start(const common_download_progress &) override { told = -1; }
+        void on_update(const common_download_progress & p) override {
+            if (p.total == 0) { return; }
+            if (told < 0) {
+                first = p.downloaded;
+                t0    = std::chrono::steady_clock::now();
+                said  = 0;
+                std::error_code ec;
+                const auto room = std::filesystem::space(std::filesystem::u8path(path).parent_path(), ec);
+                if (!ec && room.available < p.total - p.downloaded) {
+                    error = string_format("it has %.1f GiB, the disk of %s has %.1f GiB free", p.total / 1024.0 / 1024 / 1024, path.c_str(), room.available / 1024.0 / 1024 / 1024);
+                    stop  = true;
+                    return;
+                }
+            }
+            const int step = (int) (p.downloaded * 20 / p.total); // a line every 5 % or 10 s, one a second at most
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (told < 0 || p.downloaded == p.total || (now > said + 1 && (step > told || now > said + 10))) {
+                told = step;
+                said = now;
+                tell(name + " " + chat_download_line(p.downloaded, p.total, p.downloaded - first, now));
+            }
+        }
+        void on_done(const common_download_progress &, bool) override {}
+        bool is_cancelled() const override { return stop; }
+    };
+    struct answer : server_http_res {
+        std::shared_ptr<state> s = std::make_shared<state>();
+        std::thread thread;
+        server_http_res_ptr then;
+        void on_complete() override { if (then) { then->on_complete(); } }
+        ~answer() override {
+            s->stop = true;
+            if (thread.joinable()) { thread.join(); }
+        }
+    };
+    auto res = std::make_unique<answer>();
+    res->thread = std::thread([s = res->s, wanted] {
+        for (const auto & [name, url, path] : wanted.files) {
+            s->name = name;
+            s->path = path;
+            s->tell(name + ": downloading " + url + " to " + path);
+            common_download_opts opts;
+            opts.callback = s.get();
+            int status = -1;
+            try {
+                std::filesystem::create_directories(std::filesystem::u8path(path).parent_path());
+                status = common_download_file_single(url, path, opts);
+                std::string magic(4, 0);
+                std::ifstream(std::filesystem::u8path(path), std::ios::binary).read(magic.data(), 4);
+                if (status >= 200 && status < 400 && path.size() > 5 && path.compare(path.size() - 5, 5, ".gguf") == 0 && magic != "GGUF") {
+                    std::filesystem::remove(std::filesystem::u8path(path));
+                    s->error = "it is not a GGUF file";
+                }
+            } catch (const std::exception & e) { s->error = e.what(); }
+            if (!s->error.empty() || status < 200 || status >= 400) {
+                std::lock_guard<std::mutex> lock(s->mutex);
+                s->error = url + " was not loaded: " + (!s->error.empty() ? s->error : status > 0 ? "the server there answers " + std::to_string(status) : "no connection, or it was cut");
+                break;
+            }
+        }
+        if (s->error.empty()) {
+            try {
+                for (const auto & e : wanted.entries) {
+                    models_ini_add(wanted.folder, e);
+                    s->tell("Next time " + common_chat_separator_fork() + " " + (e.lora ? "--lora " : "") + e.acronym + " " + common_chat_separator_fork() + " loads it.");
+                }
+            } catch (const std::exception & e) { SRV_WRN("%s\n", e.what()); }
+        }
+        std::lock_guard<std::mutex> lock(s->mutex);
+        s->done = true;
+        s->changed.notify_all();
+    });
+    // text that came since the last call; false when all is there
+    auto wait = [s = res->s, &should_stop](std::string & text) {
+        std::unique_lock<std::mutex> lock(s->mutex);
+        while (!s->changed.wait_for(lock, std::chrono::milliseconds(500), [&] { return s->done || !s->text.empty(); })) {
+            if (should_stop()) { s->stop = true; }
+        }
+        text = std::exchange(s->text, "");
+        return !s->done || !text.empty();
+    };
+    auto finish = [r = res.get(), body, shown, go_on]() {
+        if (r->s->error.empty()) { return go_on(); }
+        auto told = std::make_unique<server_http_res>();
+        chat_answer(*told, body, shown, std::string(CHAT_OWN) + CHAT_NOT_DONE + r->s->error + ".");
+        return server_http_res_ptr(std::move(told));
+    };
+    if (!json_value(body, "stream", false)) {
+        for (std::string text; wait(text);) {}
+        res->thread.join();
+        return finish();
+    }
+    res->content_type = "text/event-stream";
+    res->next = [r = res.get(), wait, finish, shown](std::string & out) {
+        out.clear();
+        if (!r->then) {
+            std::string text;
+            if (wait(text)) {
+                out = chat_event(shown, { {"reasoning_content", text} }); // seen while it runs, no part of the answer
+                return true;
+            }
+            r->then = finish();
+            if (r->then->status != 200) { // the stream has begun: told in it
+                server_http_res told;
+                chat_answer(told, { {"stream", true} }, shown, std::string(CHAT_OWN) + CHAT_NOT_DONE + r->then->data);
+                out = told.data;
+                return false;
+            }
+            if (!r->then->is_stream()) {
+                out = r->then->data;
+                return false;
+            }
+        }
+        return r->then->next(out);
+    };
+    return res;
 }
 
 // fork: an answer with text behind it that depends on the answer
@@ -2894,7 +3093,12 @@ void server_models_routes::init_routes() {
         // the answer comes under the name that was asked for: a page sends no message to a model that is not in its list
         const std::string shown = json_value(body, "model", std::string("sparky"));
         std::function<std::string(const std::string & said)> more;
-        if (auto res = chat_commands_run(models, params, req, body, more)) {
+        chat_downloads wanted;
+        auto res = chat_commands_run(models, params, req, body, more, wanted);
+        if (!wanted.files.empty()) {
+            return chat_download(wanted, body, shown, req.should_stop, [this, asked = req] { return post_chat_fork(asked); });
+        }
+        if (res) {
             return res;
         }
         server_http_req asked = req;

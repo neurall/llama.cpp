@@ -197,6 +197,36 @@ inline std::vector<std::string> chat_frames_named(const std::string & text) {
     return res;
 }
 
+inline bool chat_is_url(const std::string & word) { return word.compare(0, 8, "https://") == 0 || word.compare(0, 7, "http://") == 0; }
+
+// A model file of the web: { where to load it from, its name }. The page of a file on Hugging Face (/blob/) means the file.
+// Throws when it is no model file or its name could leave the folder
+inline std::pair<std::string, std::string> chat_url_file(std::string url) {
+    url = url.substr(0, url.find_first_of("?#"));
+    if (const size_t at = url.find("/blob/"); at != std::string::npos && url.compare(0, 23, "https://huggingface.co/") == 0) { url.replace(at, 6, "/resolve/"); }
+    const size_t end = url.rfind('/');
+    const std::string name = end == std::string::npos || end < url.find("://") + 3 ? "" : url.substr(end + 1);
+    const auto ends = [&](const std::string & e) { return name.size() > e.size() && name.compare(name.size() - e.size(), e.size(), e) == 0; };
+    if ((!ends(".gguf") && !ends(".safetensors")) || name[0] == '.' || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+") != std::string::npos) {
+        throw std::invalid_argument(url + " is not the address of a .gguf or .safetensors file");
+    }
+    return { url, name };
+}
+
+// "███████░░░░░░░░░░░░░ 35 % of 5.1 GiB, 62 MB/s, 1:20 left". here: bytes that came in these seconds, the rest was there from a download that was stopped
+inline std::string chat_download_line(size_t done, size_t total, size_t here, double seconds) {
+    const double share = (double) done / std::max<size_t>(total, 1), gib = total / 1024.0 / 1024 / 1024;
+    std::string res;
+    for (int i = 0; i < 20; i++) { res += i < (int) (share * 20) ? "\xe2\x96\x88" : "\xe2\x96\x91"; }
+    char text[80];
+    snprintf(text, sizeof(text), gib < 1 ? " %d %% of %.0f MiB" : " %d %% of %.1f GiB", (int) (share * 100), gib < 1 ? gib * 1024 : gib);
+    res += text;
+    if (here == 0 || seconds <= 0) { return res; }
+    const int left = (int) ((total - done) / (here / seconds) + 0.5);
+    snprintf(text, sizeof(text), ", %.0f MB/s, %d:%02d left", here / seconds / 1e6, left / 60, left % 60);
+    return res + text;
+}
+
 // The clip whose frames are asked about: made by the message right before the last one, and the last one says "frame". "" for none.
 // Later questions get no picture by themselves, .. s .. shows it. After chat_commands_of: a command alone in between does not count
 inline std::string chat_frames_asked(const json & body) {
@@ -412,6 +442,11 @@ inline void chat_fill(chat_state & state, const std::map<std::string, std::strin
 }
 
 // the answer of the server itself, for a request with and without "stream"
+inline std::string chat_event(const std::string & model, const json & delta) {
+    return "data: " + safe_json_to_str({ {"id", "chatcmpl-sparky"}, {"object", "chat.completion.chunk"}, {"created", std::time(nullptr)}, {"model", model},
+        {"choices", json::array({ { {"index", 0}, {"finish_reason", nullptr}, {"delta", delta} } })} }) + "\n\n";
+}
+
 inline void chat_answer(server_http_res & res, const json & body, const std::string & model, const std::string & text) {
     const bool stream = json_value(body, "stream", false);
     json choice = { {"index", 0}, {"finish_reason", "stop"} };

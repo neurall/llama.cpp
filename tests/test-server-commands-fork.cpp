@@ -81,6 +81,18 @@ int main() {
         assert(chat_frames_asked(chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "In which Frame is it largest?"} })) == "clip-1-a.mp4");
         for (const json & no : { chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "What happens?"} }), chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "how many frames?"} }),
                 chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "which frame?"}, {"assistant", "9"}, {"user", "and the worst frame?"} }), chat({ {"user", "which frame?"} }) }) { assert(chat_frames_asked(no).empty()); }
+        using pair = std::pair<std::string, std::string>;
+        assert(chat_url_file("https://huggingface.co/a-b/c.d-GGUF/blob/main/x-Q4_K_M.gguf?download=true") == pair("https://huggingface.co/a-b/c.d-GGUF/resolve/main/x-Q4_K_M.gguf", "x-Q4_K_M.gguf"));
+        assert(chat_url_file("http://h.org:80/x.safetensors").second == "x.safetensors");
+        for (const char * bad : { "https://h.org", "https://h.org/", "https://h.org/x.exe", "https://h.org/.gguf", "https://h.org/a/..%2Fx.gguf", "https://x.gguf", "https://h.org/a b.gguf" }) {
+            bool told = false;
+            try { chat_url_file(bad); } catch (const std::invalid_argument &) { told = true; }
+            assert(told);
+        }
+        const std::string full = "\xe2\x96\x88", none = "\xe2\x96\x91", half = string_repeat(full, 10) + string_repeat(none, 10);
+        assert(chat_download_line(1ull << 29, 1ull << 30, 1ull << 28, 4) == half + " 50 % of 1.0 GiB, 67 MB/s, 0:08 left" && chat_download_line(0, 1ull << 28, 0, 0) == string_repeat(none, 20) + " 0 % of 256 MiB");
+        json web = chat({ {"user", ".. -m https://h.org/a/x.gguf .. hi"} });
+        assert(read(web, {}, "..").state.model.at("-m") == "https://h.org/a/x.gguf" && web["messages"][0]["content"] == "hi");
         // a streamed answer cut anywhere: the text goes before the event that ends it, the rest stays as it is
         const std::string a1 = "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"content\":\"fra\"}}],\"id\":\"1\"}\n\n", b1 = "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"content\":\"me 9\"}}]}\n\n",
             e = "data: {\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"delta\":{}}],\"timings\":{\"x\":1}}\n\ndata: [DONE]\n\n", all = a1 + b1 + e;
