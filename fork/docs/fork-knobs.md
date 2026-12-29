@@ -43,7 +43,7 @@ all the sizes are taken from the free memory, and the fork measures token speeds
 
 ## Command-line flags
 
-All flags of llama.cpp are there too. Without a command, `--port` or `--host` starts the server and anything else the command line; see [features.md](features.md#one-program).
+All flags of llama.cpp are there too. Without a command, `--port`, `--host`, `--models-dir`, `--models-preset` or `-sint` starts the server and anything else the command line; see [features.md](features.md#one-program).
 
 ### Server and chat
 
@@ -57,7 +57,7 @@ All flags of llama.cpp are there too. Without a command, `--port` or `--host` st
 | `--media-path DIR` | off | folder for pictures, clips and sounds that the server makes, and for files that requests name |
 | `-np N`, `--parallel` | 1 | requests served at the same time |
 | `--no-kv-unified` | shared | every user gets a fixed part of the context instead of one shared KV cache that grows |
-| `-cram N`, `--cache-ram` | automatic: RAM that nothing else needs | limit in MiB for stored prompts; `0` = none are stored, `-1` = no limit. (`--help` still names 8192) |
+| `-cram N`, `--cache-ram` | automatic: RAM that nothing else needs | limit in MiB for stored prompts; `0` = none are stored, `-1` = no limit. |
 | `-cdisk DIR`, `--cache-disk` | off | experimental: prompts that leave the RAM are saved here and loaded again, also after a restart |
 | `--cache-disk-max-size N`, `--cache-disk-min-tokens N` | no limit, 1024 | limit of that folder in MiB; the shortest prompt that is saved, in tokens |
 

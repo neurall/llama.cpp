@@ -30,7 +30,7 @@ sparky -m model.gguf -p "hello"             # an answer in the terminal
 sparky -sint --models-dir /models --port 9931   # a server for a folder of models, with chat commands
 ```
 
-- **`--port` or `--host` makes it a server.** Without one of them, and without the word `serve`, options start the command line. With no
+- **`--port`, `--host`, `--models-dir`, `--models-preset` or `-sint` makes it a server.** Without one of them, and without the word `serve`, options start the command line. With no
   options at all it is a server.
 - The default address is `127.0.0.1`, port 9931. Only your own computer reaches it. `--host 0.0.0.0` opens it to others.
 - **`-m` takes several files** with commas between them: a text model and the file that lets it see or hear, or all files of a picture
