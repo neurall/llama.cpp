@@ -1,53 +1,60 @@
-# CPU dot-product kernels: where the speed is
+# CPU kernels
 
-Measured 2026-10-16 on an AMD Ryzen 5 3600 (Zen 2, AVX2, clang 21, dual-channel DDR4-3200), one thread unless noted. Tools: `fork/tests/dotbench.cpp`
-(speed), `dotcheck.cpp` (accuracy against a double-precision reference), `tilebench.cpp` (weight reuse across tokens), `dotmt.cpp` (threads).  
-The figure that matters for a kernel is **in-cache nanoseconds per 256 weights** (working set 0.25 MB: no memory limit); the RAM-bound figure is a property of the machine.
+An expert that is not on a card is computed by the CPU. Most of that time goes into one operation: the dot product of a packed row of weights with a row of the input. This page says
+which kernels exist and how one is picked.
 
-| Type | ns / 256 w in cache | ns / 256 w from RAM (96 MB) | Note |
-|---|---|---|---|
-| Q2_K | 6.4 | 7.7 | |
-| Q4_K | 7.7 | 10.7 | |
-| Q6_K | 7.8 | 14.4 | |
-| Q3_K | 9.0 | 10.6 | |
-| Q5_K | 9.7 | 13.2 | |
-| Q8_0 | 10.1 -> **8.4** | 17.7 | four independent float accumulators (this branch): 19% faster in cache, sums differ in the last float bits only |
-| IQ4_XS | 10.1 | 12.3 | |
-| MXFP4 | 10.4 | 12.5 | |
-| IQ4_NL | 10.5 | 13.0 | one 256-bit table lookup + four accumulators: 10.70 -> 10.66, **no gain, reverted** |
-| Q4_0 | 11.0 | 13.8 | |
-| IQ2_S | 17.5 | 18.7 | scalar grid loads |
-| IQ2_XXS | 19.1 | 19.6 | scalar grid + sign loads |
-| IQ2_XS | 23.6 | 24.0 | |
-| IQ3_XXS | 25.6 | 26.6 | |
-| IQ3_S | 40.0 -> **29.2** | 30.3 | contributor's index computation (on by default since 2026-10-16) |
+## Which kernels there are
 
-* Aggregate throughput with 4-6 threads hits about 40 GB/s on this machine (its RAM limit) for every common type; on a machine with more bandwidth
-  (DDR5, workstation, server) the per-thread compute figure above is what limits, so kernel speed matters there.
-* Batches already reuse weights: the MUL_MAT_ID tile (16 weight rows x 16 tokens, `ggml-cpu.c`) keeps the weight rows in L1/L2 across the tokens.
-  Q4_K: 169 ns per (row x token) at 1 token (RAM-bound), 134 at 4, 126 at 16: with 4+ tokens the kernel is compute-bound again, so a faster kernel
-  helps most for CPU prompt processing and parallel requests. The tile size (4..32 rows) makes no difference.
-* The IQ2/IQ3 family is limited by scalar table loads (about 24 loads per 64 weights for IQ2_XXS against two load ports: a floor near 13 ns per 256 weights,
-  1.4x better than now). More needs gather instructions (cheap on recent Intel / Zen 4) or AVX-512 permutes in the ISA-specific backends.
-* Not worth it: compiler unrolling (`-funroll-loops`: no change for any type).
-
-## Zen 4 (Ryzen 9 8945HS laptop, Windows, clang 20, native build; 2026-10-16)
-
-In cache, ns per 256 weights, Zen 2 -> Zen 4: Q2_K 6.4 -> 4.5, Q3_K 9.0 -> 6.8, **Q4_K 7.7 -> 9.3 (slower)**, Q5_K 9.6 -> 6.7, Q6_K 7.8 -> 5.3, Q8_0 8.4 -> 5.7, Q4_0 11.0 -> 7.4,
-IQ4_NL 10.5 -> 8.4, IQ4_XS 10.1 -> 6.9, **MXFP4 10.4 -> 12.3 (slower)**, IQ3_S 29 -> 21, IQ3_XXS 25.6 -> 16.7, IQ2_S 17.5 -> 13.5, IQ2_XS 23.6 -> 18.5, IQ2_XXS 19.1 -> 17.6, Q2_0 12.7 -> 8.0.
-Single-thread memory read 40.6 GB/s (Zen 2 box: 24). No x86 dot product has an AVX-512 path; VNNI (`dpbusd`) is reached only through the shared helper used by Q4_0/Q4_1/Q5_x/Q8_0/MXFP4/NVFP4/IQ4_NL/IQ4_XS/IQ1_x;
-the K-quants and the IQ2/IQ3 kernels call `maddubs` + `madd` directly. Q4_K and MXFP4 are slower on Zen 4 than on Zen 2: the first targets (compiler version differs, to be checked).
-
-## IQ3_XXS ablation (Zen 2, 2026-10-16; fork/tests/iq3xxs_ablation.cpp)
-
-Where the time of the AVX2 IQ3_XXS dot product goes, ns per 256 weights in cache (same on a Ryzen 7 3700X and a Ryzen 5 3600):
-
-| Variant | ns | Share |
+| kernel | for | where |
 |---|---|---|
-| original (set_epi32 lookups + 8-byte sign table) | 25.2-26.6 | 100% |
-| lookups through a stack array | 25.0-26.3 | no change |
-| sign step removed | 18.2-18.9 | sign = 28% |
-| lookups removed (constant grid) | 13.7-14.4 | lookups = 46% |
-| sign by byte table + broadcast + shuffle (IQ3_S style) | 27.2-27.8 | slower, same sums |
+| the ones of llama.cpp | every type | `ggml/src/ggml-cpu/arch/x86/quants.c` |
+| the same source compiled for AVX2, AVX-512, VNNI and VBMI | every type | `quants-*-form.c` beside it |
+| AVX2 dot products with fewer instructions | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS, MXFP4, Q2_0, Q2_K, Q3_K, Q4_K, Q8_0 | `src/llama-*-avx2-fork.h` |
+| AVX-512 dot product | IQ4_XS | `src/llama-iq4-avx512-fork.h` |
+| lookup tables, AVX2: many rows at once for one token | IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS | `ggml/src/ggml-cpu/lut-matvec-fork.h` |
+| lookup tables, AVX-512 | IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S | `ggml/src/ggml-cpu/lut-matvec512-fork.h` |
+| packing the input to 8 bits, AVX2 | all K and IQ types | `ggml/src/ggml-cpu/arch/x86/q8k-avx2-fork.h` |
 
-Lookups already cost about 0.66 cycle each (about one insert per cycle), so AVX2 has little left there. Two AVX-512 attempts that cut the number of loads (IQ3_S gather, IQ2_XXS scalar lookups + mask sign + vpdpbusd) were slower on Zen 4. A real gain needs a different data flow (vpermb register lookups on AVX-512 VBMI CPUs, or decoding the 3-bit grid fields), not fewer loads.
+**Same result.** The kernels in use give bit for bit the same number as the one of llama.cpp that they replace: the same sums of integers and the same order of the float additions. The tests compare them. (The lookup-table file also has rounded forms, which are not exact; only the tests use them.)
+
+**Lookup tables.** The input of one token is the same for all rows of a matrix. So the sums that rows need are computed once per token and put into tables, and a row only looks its values up. The weights are kept in a second,
+rearranged copy for that, which takes RAM.
+
+**A pool of its own.** While the card computes the experts that it holds, a small group of CPU threads computes the missing ones of the same layer (`src/llama-bellpool-fork.h`). The threads
+stay awake during a token, because waking them would take longer than the work.
+
+## How one is picked
+
+No kernel is the fastest on every processor. At the start the program times the candidates on real rows, for each type of weights in the model, and keeps the fastest. Lookup tables must also show during the first
+answers that a whole token is faster with them. The log names the choice.
+
+## What limits the speed
+
+Zen 2 (Ryzen 5 3600, DDR4-3200 in two channels) and Zen 4 (Ryzen 9 8945HS), one thread, kernels of llama.cpp, nanoseconds per 256 weights. *In cache* measures the kernel, *from RAM* the memory:
+
+| type | Zen 2, in cache | Zen 2, from RAM | Zen 4, in cache |
+|---|---|---|---|
+| Q2_K | 6.4 | 7.7 | 4.5 |
+| Q4_K | 7.7 | 10.7 | 9.3 |
+| Q6_K | 7.8 | 14.4 | 5.3 |
+| Q3_K | 9.0 | 10.6 | 6.8 |
+| Q5_K | 9.7 | 13.2 | 6.7 |
+| Q8_0 | 8.4 | 17.7 | 5.7 |
+| IQ4_XS | 10.1 | 12.3 | 6.9 |
+| MXFP4 | 10.4 | 12.5 | 12.3 |
+| IQ4_NL | 10.5 | 13.0 | 8.4 |
+| Q4_0 | 11.0 | 13.8 | 7.4 |
+| IQ2_S | 17.5 | 18.7 | 13.5 |
+| IQ2_XXS | 19.1 | 19.6 | 17.6 |
+| IQ2_XS | 23.6 | 24.0 | 18.5 |
+| IQ3_XXS | 25.6 | 26.6 | 16.7 |
+| IQ3_S | 29.2 | 30.3 | 21 |
+
+* With 4 to 6 threads the common types reach the limit of this memory, about 40 GB/s. Then only faster RAM helps. With more memory channels the kernel is the limit.
+* The IQ2 and IQ3 types are limited by table reads: in IQ3_XXS 46% of the time goes into reading the grid and 28% into the signs. Lookup tables avoid both.
+* Several tokens at once use the same weights while they are in the cache, so prompts depend on the kernel more than answers do.
+
+## How they are tested
+
+`test-iq1-avx2-fork`, `test-iq2s-avx2-fork`, `test-iq2x-avx2-fork`, `test-iq3-avx2-fork`, `test-iq4-avx2-fork`, `test-iq4-avx512-fork`, `test-kq-avx2-fork`, `test-lut-matvec-fork` and `test-q8k-avx2-fork`
+compare each kernel with the one of llama.cpp on random and extreme rows. They need no model.
