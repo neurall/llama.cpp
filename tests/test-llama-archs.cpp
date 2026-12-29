@@ -1348,16 +1348,15 @@ static bool check_causal_attn_toggle(
 
 // speculative decoding: each step decodes a token and 0 to n_draft_max drafts, then rejects the drafts
 // the logits of the token must match a decode without drafts
-static double check_draft_rollback(llama_model * model, const std::vector<llama_token> & tokens, const std::vector<float> & logits_ref) {
+static double check_draft_rollback(llama_model * model, const std::vector<llama_token> & tokens, const std::vector<float> & logits_ref, const uint32_t n_draft_max = 2) {
     const uint32_t n_vocab     = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const uint32_t n_tokens    = tokens.size();
-    const uint32_t n_draft_max = 2;
 
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx           = 0;
     ctx_params.n_threads       = 4;
     ctx_params.n_threads_batch = 4;
-    ctx_params.n_ubatch        = 16; // fork: several long passes, those after the first leave the pending rows out (llama_rs_plain_pass_fork)
+    ctx_params.n_ubatch        = std::max<uint32_t>(16, n_draft_max + 2); // fork: several long passes, those after the first leave the pending rows out (llama_rs_plain_pass_fork)
     ctx_params.n_rs_seq        = n_draft_max;
 
     llama_context_ptr lctx(llama_init_from_model(model, ctx_params));
@@ -1409,7 +1408,7 @@ static double check_draft_rollback(llama_model * model, const std::vector<llama_
         ref.insert(ref.end(), logits_ref.begin() + (size_t) pos*n_vocab, logits_ref.begin() + (size_t) (pos + 1)*n_vocab);
 
         if (!llama_memory_seq_rm(llama_get_memory(lctx.get()), 0, pos + 1, -1)) {
-            throw std::runtime_error("failed to reject the drafts");
+            return -1.0;   // fork: this memory takes no rows back; the server then gives it no drafts
         }
     }
 
@@ -1904,14 +1903,19 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
 
                         // the k-pool layout is updated in place when drafts are rejected
                         // TODO: the meta backend aborts with n_rs_seq > 0 (view of permuted tensor not implemented)
-                        if ((arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_GLM_LOOP ||
-                                 arch == LLM_ARCH_NEMOCHONK) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR) {
-                            const double nmse_rollback = check_draft_rollback(model_and_ctx_dev.first.get(), tokens, logits_dev);
-                            if (!(nmse_rollback <= 1e-4)) {
-                                if (test_ok) {
-                                    status_nmse = "\033[1;31mFAIL\033[0m (rollback)";
+                        // fork: every architecture, with a model draft's few guesses and with the 16 of a copied text (a sliding window
+                        // must keep the cells it reaches again when the guesses are taken back)
+                        if (!encode && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR) {
+                            for (const uint32_t n_draft : { 2u, 16u }) {
+                                const double nmse_rollback = check_draft_rollback(model_and_ctx_dev.first.get(), tokens, logits_dev, n_draft);
+                                const bool   must = arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_GLM_LOOP || arch == LLM_ARCH_NEMOCHONK;
+                                if (!(nmse_rollback <= 1e-4) || (must && nmse_rollback < 0)) {
+                                    LOG_ERR("%s: %u rejected drafts a step: nmse %.3e\n", llm_arch_name(arch), n_draft, nmse_rollback);
+                                    if (test_ok) {
+                                        status_nmse = "\033[1;31mFAIL\033[0m (rollback)";
+                                    }
+                                    test_ok = false;
                                 }
-                                test_ok = false;
                             }
                         }
                     }
