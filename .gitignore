@@ -173,3 +173,11 @@ fork/local.toml
 .fork/
 fork/bench/machines.csv
 fork/iobench/streambench
+
+# test data and logs stay on the machine that made them
+fork/runs.*.db
+fork/bench/gpulog/
+fork/bench/logs/
+fork/bench/state-snapshots/
+fork/bench/pool-*
+fork/bench/run-history.csv*

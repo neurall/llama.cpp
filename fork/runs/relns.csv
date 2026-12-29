@@ -1,2 +1,0 @@
-name,model,n,test,tokens,args,extra
-qni4-ns,qn_iq4xs,2,pf12k4k,4096,,--env PERF_LEDGER=0

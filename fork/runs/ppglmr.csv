@@ -1,2 +1,0 @@
-name,model,n,test,tokens,args,extra
-glm-rr-5000,glm,5,pf128k,1,"--moe pp-only=1",--clamp 5000 --vary --ctx 20992 --env GGML_PF_STATS=1

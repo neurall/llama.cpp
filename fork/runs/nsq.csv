@@ -1,3 +1,0 @@
-name,model,n,test,tokens,args,extra
-nsq-st,qn_iq4xs,2,pf12k4k,8,"--moe staging=1","--env PERF_LEDGER=0 --wrap 'nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none -o /p/bw/data/nsys/nsq-st --force-overwrite=true'"
-nsq-ns,qn_iq4xs,2,pf12k4k,8,,"--env PERF_LEDGER=0 --wrap 'nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none -o /p/bw/data/nsys/nsq-ns --force-overwrite=true'"
