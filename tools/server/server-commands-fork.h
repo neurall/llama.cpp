@@ -382,6 +382,15 @@ inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const s
     return res;
 }
 
+// an answer without the commands in it, and without the copies of them that stand above what each gave
+inline std::string chat_without_commands(std::string said, const std::vector<std::pair<std::string, std::string>> & commands) {
+    for (const auto & [command, why] : commands) {
+        string_replace_all(said, "`" + command + "`", "");
+        string_replace_all(said, command, "");
+    }
+    return said;
+}
+
 // add oai ADDRESS [TOKEN] NAME [MODEL] -> add, ADDRESS up to /v1, TOKEN or "", NAME, MODEL or ""; remove NAME
 inline std::vector<std::string> chat_remote_of(std::vector<std::string> words) {
     for (const auto & w : words) {

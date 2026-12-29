@@ -3623,11 +3623,15 @@ void server_models_routes::init_routes() {
             const auto there = models_find(folders.empty() ? std::vector<std::string> { "." } : folders);
             return chat_commands_in(said, common_chat_separator_fork(), [&](const std::string & w) { return chat_named(w, there, {}); });
         };
-        const auto run = [this, req](const std::string & command, const std::string & said) -> std::string {
+        const auto run = [this, req, find](const std::string & command, const std::string & said) -> std::string {
             if (req.should_stop && req.should_stop()) { return ""; }
             server_http_req one = req;
             json asks = json::parse(req.body);
             asks["messages"].push_back({ {"role", "assistant"}, {"content", said} });
+            for (auto & m : asks["messages"]) { // the one that is asked would write the commands it sees
+                if (json_value(m, "role", std::string()) != "assistant" || !m.contains("content") || !m["content"].is_string()) { continue; }
+                m["content"] = chat_without_commands(m["content"], find(m["content"]));
+            }
             asks["messages"].push_back({ {"role", "user"}, {"content", command} });
             asks["stream"]   = false;
             asks["of_model"] = true;

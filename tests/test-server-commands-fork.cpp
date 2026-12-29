@@ -244,6 +244,8 @@ int main() {
         assert(in("Write `.. sdxl .. a fox` for it.\n```\n.. sdxl .. a fox\n```\nwell .. ok .. fine ... and so on ..").empty());
         assert(in(".. sdxl .. a fox\n.. sdxl .. a fox\n.. sdxl .. a fox") == "[.. sdxl .. a fox]");
         assert(in(".. --image /etc/passwd .. x\n.. add oai https://e.org/v1 t n ..\n.. remove gpt ..\n.. -m /m/a.gguf .. x") == "[.. --image /etc/passwd .. x|no][.. add oai https://e.org/v1 t n ..|no][.. remove gpt ..|no][.. -m /m/a.gguf .. x|no]");
+        const std::string acted = "Look:\n.. sdxl .. a fox\n\n`.. sdxl .. a fox`\n\npicture-1-a.png";
+        assert(chat_without_commands(acted, chat_commands_in(acted, "..", known)) == "Look:\n\n\n\n\npicture-1-a.png");
         const auto taught = [&](json b) { const auto c = chat_commands_of(b, {}, "..", known, [] { return std::string("RULES"); }); return std::pair { c, b["messages"] }; };
         auto [c1, m1] = taught(chat({ {"user", ".. teach rules @olmo .. a book"}, {"assistant", "x"}, {"user", "more"} }));
         assert(c1.state.model.at("-m") == "olmo" && m1[0]["content"] == "RULES\n\na book" && m1[2]["content"] == "more");
