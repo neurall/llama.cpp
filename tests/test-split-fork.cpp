@@ -739,7 +739,8 @@ static void test_ratio_search() {
 // the experts' shares after a measured pass end the cards' experts together (Flash-Next: 48% took 1245 ms, 52% 1567)
 static void test_own_one_card() {
     const bool ok = !rls_own_one_card(3.31e6, 0.28e12, 37e12, 12450.0, 4096.0) && rls_own_one_card(3.5e6, 0.02e12, 4e12, 3205.0, 4096.0) &&
-                    !rls_own_one_card(3.5e6, 5e12, 4e12, 3205.0, 4096.0) && !rls_own_one_card(12.6e6, 0.3e12, 340e12, 12450.0, 0.0);
+                    !rls_own_one_card(3.5e6, 5e12, 4e12, 3205.0, 4096.0) && !rls_own_one_card(12.6e6, 0.3e12, 340e12, 12450.0, 0.0) &&
+                    rls_untaught_floor(4.89e6, 9.66e6, 12450.0, 4096.0) == 9.66e6 && rls_untaught_floor(3.3e6, 9.9e6, 3207.0, 4096.0) == 3.3e6 && rls_untaught_floor(11.7e6, 9.66e6, 12450.0, 4096.0) == 11.7e6 && rls_untaught_floor(-1.0, 6e6, 12450.0, 4096.0) == -1.0;
     report("the one-card model of short passes does not price a longer one", ok);
 }
 static void test_expert_shares_after_pass() {

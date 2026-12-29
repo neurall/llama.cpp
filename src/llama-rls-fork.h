@@ -240,6 +240,10 @@ static inline bool rls_known(const dsf_rls & r, double mu, double var) { return 
 // Its times of short passes are upload times, flat in the tokens: MiMo V2.6, taught on 4096 tokens and less, 12450 priced 3.3 +- 0.5 s, took 9.6, and the split was not taken
 static inline bool rls_own_one_card(double mu, double var, double var_path, double T, double T_seen) { return mu > 0.0 && var < var_path && T <= T_seen; }
 
+// The time of a pass longer than any its arm (one card, or a way to split) ran in this process: never under its calculation. The models learn from short passes the uploads bound and read
+// too low past them (12450 tokens of MiMo V2.6: one card 4.8 s from the model, 9.7 calculated, 9.6 taken; the dense split alone 4.1, 6.0, 6.5)
+static inline double rls_untaught_floor(double mu, double calc, double T, double T_seen) { return mu > 0.0 && T > T_seen ? std::max(mu, calc) : mu; }
+
 // The arms that never ran (n_samples 0) priced by what a prior missed by where one ran at this size (cal = took / its prior's estimate; 0: none yet): the
 // priors share their inputs (SSD rate, resident bytes, link rates), so one measured miss is every prior's.
 // K3 1k prompt: the stream's k x1 arm estimated 45.9 s on its prior and took 70.4 s; only its own model learned it, the untried arms kept the same 35%-low

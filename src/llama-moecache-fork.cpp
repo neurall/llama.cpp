@@ -24431,6 +24431,7 @@ static double   g_pp_raw[PP_PATHS] = {};          // per path: the learned predi
 static double   g_pp_lo_r[PP_PATHS] = {};         // per path: the smallest measured time / calculated upload so far (pp_floor_time)
 static double   g_pp_pmu[PP_PATHS] = {}, g_pp_var[PP_PATHS] = {}, g_pp_drw[PP_PATHS] = {};   // the call's predicted mean, variance and draw per candidate
 static int      g_pp_pick = -1;                   // the path the draws picked for this call (-1: not decided by the draws)
+static double   g_pp_comp_n = 0.0, g_pp_comp_t = 0.0;   // the tokens of the call's pass and its calculated one-card compute (us)
 static int      g_pp_one  = -1;                   // the call's one-card path (pp_one_card_pick): the split planner's one-card side
 static uint64_t g_pp_seed = 0;                    // the draws of the running request (logged only since planner-simple)
 static std::map<uint32_t, int> g_pp_size_seen;    // calls per pass size in this process: how often a pick recurs (the trial's R)
@@ -26597,6 +26598,7 @@ void llama_moe_cache_pp_decide_fork(uint32_t n_tokens, uint32_t ub_max) {
     if (const double t = pp_took_us(PP_LP, n); t > 0.0) { ks += format(", layer parallel %.0f ms", t / 1e3); }
     const std::string sname = format("stream%s%s%s", mix ? ", mix" : "", lp ? ", layer parallel" : "", m > 0.0 ? format(", k x%.0f", m).c_str() : "");
     // every stream layout's calculated time per pass beside each other (each planner option has its estimator, consulted on every call)
+    g_pp_comp_n = n; g_pp_comp_t = comp_at(n);
     const std::string est = format("calculated per pass: stream %.0f ms, mix %.0f ms, layer parallel %s", std::max(Ts, comp_at(n)) / 1e3, estimate_mix_time_per_token(pm) * n / 1e3,
             lp_us > 0.0 ? format("%.0f ms", lp_us / 1e3).c_str() : "-");
     std::string links;
@@ -26674,6 +26676,11 @@ std::string llama_moe_cache_pp_path_name_fork(int p) { return p >= 0 && p < PP_P
 bool llama_moe_cache_pp_dec_pass_fork() { return g_pp_dec_built; }
 bool llama_moe_cache_pp_no_dense_fork() { return g_pp_no_dense.load(std::memory_order_relaxed); }
 double llama_moe_cache_pp_saving_us_fork() { return g_pp_save_us.load(std::memory_order_relaxed); }
+// the calculated compute of a pass of n_tokens on one card (us), 0: this call has none
+double llama_moe_cache_pp_comp_us_fork(int64_t n_tokens) {
+    std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
+    return g_pp_comp_n > 0.0 ? g_pp_comp_t * (double) n_tokens / g_pp_comp_n : 0.0;
+}
 double llama_moe_cache_pp_path_us_fork(int64_t n_tokens) {
     std::lock_guard<llama_checked_mutex> lk(g_pp_mu);
     return pp_took_us(g_pp_path_call.load(std::memory_order_relaxed), (double) n_tokens);

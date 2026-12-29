@@ -909,6 +909,7 @@ int    llama_lm_phase_fork();                                   // llama-graph.c
 bool   llama_moe_cache_pp_chain_pass_fork();   // llama-moecache-fork.cpp: the graph that ran has layers on the prompt chain
 bool   llama_moe_cache_pp_chain_takes_fork(int64_t n_tokens);   // llama-moecache-fork.cpp: a pass of this size of this call goes on the prompt chain
 bool   llama_moe_cache_pp_dec_pass_fork();                      // llama-moecache-fork.cpp: the graph that ran was the decode chain
+double llama_moe_cache_pp_comp_us_fork(int64_t n_tokens);      // llama-moecache-fork.cpp: the calculated compute of a pass on one card (us)
 double llama_moe_cache_pp_path_us_fork(int64_t n_tokens);      // llama-moecache-fork.cpp: the call's one-card path measured at this pass size (us), 0 = not yet
 double llama_moe_cache_pp_saving_us_fork();                     // llama-moecache-fork.cpp: what the call's path is calculated to save over the stream (us)
 double llama_moe_cache_pp_best_one_us_fork(int64_t n_tokens);  // llama-moecache-fork.cpp: the fastest one-card path measured at this pass size (us), 0 = none
@@ -928,6 +929,7 @@ static dsf_rls  g_rls_splitl;              // the split as "dense split + expert
 static std::atomic<int> g_dsf_xl_K{0};     // the whole-layer mode's K for the pass decided last (0: not that mode), applied by llama_dsplit_card_f_fork
 static std::atomic<bool> g_xl_on{false};   // the pass running now gives the helpers whole layers (the whole-layer mode or --moe split-experts-layers=1)
 static std::vector<double> g_dsf_fx;       // the experts mode's shares for the pass decided last (empty: the dense split alone), set by dsf_plan, applied by its caller
+static double   g_split_T_seen[3] = {};    // the longest pass each split mode ran in this process (dense alone, a fraction of the experts, whole layers)
 static double   g_one_T_seen = 0.0;        // the longest pass g_rls_one was taught in this process
 static dsf_rls  g_rls_one;                 // one card where the moe-cache plans no candidate (a model without the cache, chain off, a fixed pass size)
 static std::atomic<double>  g_dsf_split_mu_pass{-1.0};   // the split's predicted mean for the pass decided last (us), -1: none
@@ -3896,9 +3898,11 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
     { auto it = g_sets.find(&model); ranges = it != g_sets.end() && !it->second.copies.empty(); }   // the caller holds g_mu (std::mutex: a second lock here deadlocks)
     double rx = -1.0, rl = -1.0; // "dense split + experts" (a fraction of every layer / whole layers) against the dense split alone: the plan's ratios (-1: not modelled)
     int    xl_K = 0;             // the whole-layer mode's K
+    double calc_us = 0.0;        // the dense split alone, calculated and calibrated, a token (us)
     std::vector<double> fx;      // the fraction mode's expert shares per card
     {
         const llama_dsplit_plan_fork plan = llama_dsplit_plan_get_fork(model, n_tokens);
+        calc_us = plan.valid ? std::max(0.0, plan.t_split_ms - plan.t_add_ms) * 1e3 / (double) n_tokens : 0.0;
         if (plan.valid && plan.t_raw_ms > 0.0 && plan.t_rawx_ms > 0.0) { rx = plan.t_rawx_ms / plan.t_raw_ms; fx = plan.fx; }
         if (plan.valid && plan.t_raw_ms > 0.0 && plan.t_rawl_ms > 0.0) { rl = plan.t_rawl_ms / plan.t_raw_ms; xl_K = plan.xl_K; }
         c_one_bench = plan.valid && plan.t_one_ms > 0.0 ? plan.t_one_ms * 1e3 / (double) n_tokens : 0.0;
@@ -3983,6 +3987,7 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
             const double mo = rls_pred(g_rls_one, phi, &vo);
             if (rls_own_one_card(mo, vo, q.v1, (double) T, g_one_T_seen)) { q.mu1 = mo; q.v1 = vo; q.kn1 = rls_known(g_rls_one, mo, vo); q.n1 = g_rls_one.n; }
         }
+        { q.mu1 = rls_untaught_floor(q.mu1, llama_moe_cache_pp_comp_us_fork(T), (double) T, g_one_T_seen); }
         {   // a one-card pass of a model that prunes its prompt (DeepSeek 4.1, llama-dsv41-prune-fork.h) runs its upper layers only on the rows near the
             // output, a split pass keeps every row: the one-card time is the full pass's compute times the work share, never below its upload.
             // shortcut: assumes one sequence whose output is the request's last cell, add the slot count when -np > 1 prompts are planned together
@@ -4015,10 +4020,11 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
         }
         {   // the split arm: whichever split mode this call picked at its first pass (dsf_split_mode over the combinations)
             double v0 = 0.0, v1 = 0.0, v2 = 0.0;
+            const auto   fl = [&](double m, int mode, double r) { return rls_untaught_floor(m, calc_us * (double) T * std::max(0.0, r), (double) T, g_split_T_seen[mode]); };
             const double m0 = g_rls_split.n > 0 || g_rls_split_loaded ? rls_pred(g_rls_split, phi, &v0) : -1.0;
             const double m1 = g_rls_splitx.n > 0 ? rls_pred(g_rls_splitx, phi, &v1) : -1.0;
             const double m2 = g_rls_splitl.n > 0 ? rls_pred(g_rls_splitl, phi, &v2) : -1.0;
-            const dsf_xmode xm = dsf_split_mode({ m0, m1, m2 }, { v0, v1, v2 }, { 1.0, rx, rl }, { true, xmode_ok, lmode_ok });
+            const dsf_xmode xm = dsf_split_mode({ fl(m0, 0, 1.0), fl(m1, 1, rx), fl(m2, 2, rl) }, { v0, v1, v2 }, { 1.0, rx, rl }, { true, xmode_ok, lmode_ok });
             if (c == pos0) { xmode = xm.mode; xmu = xm.mu; }
             if (!split_prior && xm.mu[xmode] > 0.0) { q.mu2 = xm.mu[xmode]; q.v2 = xm.v[xmode]; }
         }
@@ -4171,6 +4177,7 @@ static void dsplit_pass_end_locked() {
         dsf_rls & R = p.xm == 1 ? g_rls_splitx : p.xm == 2 ? g_rls_splitl : g_rls_split;   // each split mode learns its own model
         const double mu = p.mu >= 0.0 ? p.mu : rls_pred(R, phi, &v);
         const double sd = p.mu >= 0.0 ? p.sd : std::sqrt(std::max(0.0, v));
+        { double & seen = g_split_T_seen[p.xm == 1 || p.xm == 2 ? p.xm : 0]; seen = std::max(seen, phi[1]); }
         const double nis = rls_update(R, phi, us);
         if (nis > 1.0) { g_dsf_redraw = true; }   // the posterior moved more than it expected: the next pass draws again
         if (p.xm == 0 && p.U_us > 0.0) { g_dsf_urat = std::min(g_dsf_urat, std::max(0.2, us / p.U_us)); }   // the floor's calibration (dsf_pick u_share)
