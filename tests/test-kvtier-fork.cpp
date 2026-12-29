@@ -214,6 +214,8 @@ static void test_capacity_and_host() {
         const size_t g = kvx_host_grow(n);
         grow_ok = grow_ok && g >= n && g >= 4096 && (g <= 4096 || g < 2 * n);
     }
+    report("recurrent snapshots: a one-token call gets a pass longer than the kept tail", rs_pass_least_fork(1, 16, 4096) == 18 && rs_pass_least_fork(2048, 16, 4096) == 2048 &&
+            rs_pass_least_fork(1, 0, 4096) == 1 && rs_pass_least_fork(8, 16, 12) == 12);
     report("host buffer growth: holds the request, at least 4096, under 2x past it", grow_ok);
     report("size alarm: the old 67.5 GB buffer for 1085 cells rings", size_unreasonable(kvx_host_size(old_hc, r_all, n_seg), kvx_host_size(need, r_all, n_seg), budget));
     report("size alarm: the new buffer does not ring", !size_unreasonable(kvx_host_size(new_hc, r_all, n_seg), kvx_host_size(need, r_all, n_seg), budget));

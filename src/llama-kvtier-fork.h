@@ -410,6 +410,11 @@ static inline double probe_predict_fork(uint32_t u0, size_t s0, uint32_t u1, siz
     const double b = s1 > s0 ? (double) (s1 - s0) / (double) (u1 - u0) : 0.0;
     return (double) s1 + b * ((double) u - (double) u1);
 }
+// the pass length a memory with recurrent snapshots splits a call by: longer than the tokens it keeps together at a sequence's end (n_rs_seq + 1, split_equal asserts it).
+// A call of one token on every card's parts named itself as the length: Qwen3.8 27B with draft, copying and two users aborted at the start (2026-12-29)
+static inline uint32_t rs_pass_least_fork(uint32_t pass, uint32_t n_rs_seq, uint32_t most) {
+    return n_rs_seq == 0 ? pass : std::max(pass, std::min(most, n_rs_seq + 2));
+}
 static inline bool size_unreasonable(size_t asked, size_t need, size_t cap) {
     return (cap > 0 && asked > cap) || asked > 4 * need + ((size_t) 64 << 20);
 }

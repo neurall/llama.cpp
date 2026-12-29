@@ -9633,7 +9633,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
             void llama_batch_pass_lens_fork(const std::vector<uint32_t> * lens);   // llama-batch.cpp (no header edit)
             as_planned = !pipe_lens.empty() && n_ubatch_call == *std::max_element(pipe_lens.begin(), pipe_lens.end());   // a cap, a bias or a forced length came after the plan: one length
             llama_batch_pass_lens_fork(as_planned ? &pipe_lens : nullptr);
-            mctx = memory->init_batch(*balloc, n_ubatch_call, embd_all);
+            mctx = memory->init_batch(*balloc, rs_pass_least_fork(n_ubatch_call, cparams.n_rs_seq, n_ubatch_lim), embd_all);
             llama_batch_pass_lens_fork(nullptr);
         }
         if (!mctx) {
