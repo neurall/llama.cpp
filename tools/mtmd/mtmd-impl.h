@@ -22,6 +22,9 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN   // windows.h leaves out the old winsock.h, which clashes with the winsock2.h of the http library
+#endif
 #include <windows.h>
 #endif
 
