@@ -497,6 +497,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
     const bool is_dsv4 = ud->model->arch == LLM_ARCH_DEEPSEEK4 || ud->model->arch == LLM_ARCH_DEEPSEEK41 ||
         (ud->model->arch == LLM_ARCH_DFLASH && hparams.dsv4_hc_mult > 0);
     const bool is_glm5_next = ud->model->arch == LLM_ARCH_GLM5_NEXT;
+    const bool is_mla_heads = is_glm5_next || ud->model->arch == LLM_ARCH_HY_V4_FLASH;   // fork: latent attention whose heads are cut, one latent row a token for all of them
 
     // a per-output-channel scale indexes the weight's ne[1], so it splits on ne[0] to match
     if (tensor_name.size() >= 6 && tensor_name.compare(tensor_name.size() - 6, 6, ".scale") == 0) {
@@ -676,7 +677,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0);
             }
         }
-        if (is_glm5_next) {
+        if (is_mla_heads) {
             // split the KDA and MLA heads, the MLA latent cache and the indexer stay mirrored
             if (std::regex_match(tensor_name, pattern_kv_cache)) {
                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
@@ -695,7 +696,7 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "attn_output.weight");
             }
         }
-        if (is_dsv4 || is_glm5_next) {
+        if (is_dsv4 || is_mla_heads) {
             if (std::regex_match(tensor_name, pattern_ffn_up_shexp_weight) ||
                     std::regex_match(tensor_name, pattern_ffn_gate_shexp_weight)) {
                 return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "ffn_down_shexp.weight");
@@ -979,17 +980,17 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
             if (std::regex_match(tensor_name, pattern_s_cache)) {
                 return {granularity_qkv * head_dim};
             }
-        } else if (is_glm5_next) {
+        } else if (is_mla_heads) {
             // MLA, each device holds whole heads
             // an even number of heads per device, the HIP tile FA kernel for D=512 needs an even GQA ratio
             const int64_t granularity_head = std::lcm(std::lcm(hparams.n_embd_head_v_mla(), blck_size) / hparams.n_embd_head_v_mla(), int64_t(2));
             if (std::regex_match(tensor_name, pattern_attn_q_b_weight)) {
                 return {granularity_head * hparams.n_embd_head_k_mla()};
             }
-            if (std::regex_match(tensor_name, pattern_attn_kv_b_weight)) {
+            if (std::regex_match(tensor_name, pattern_attn_kv_b_weight) || std::regex_match(tensor_name, pattern_attn_sinks)) {
                 return {granularity_head};
             }
-            if (std::regex_match(tensor_name, pattern_attn_out_weight)) {
+            if (std::regex_match(tensor_name, pattern_attn_out_weight) || std::regex_match(tensor_name, pattern_attn_gate_weight)) {
                 return {granularity_head * hparams.n_embd_head_v_mla()};
             }
         } else if (hparams.is_recr(il)) {

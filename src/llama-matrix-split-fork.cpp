@@ -8,6 +8,8 @@
 #include "llama-kv-cache-iswa.h"
 #include "llama-memory-hybrid.h"
 #include "llama-memory-hybrid-iswa.h"
+#include "llama-memory-idx-iswa.h"
+#include "llama-kv-cache-kpool.h"
 #include "llama-memory-recurrent.h"
 #include "llama-model.h"
 #include "ggml-backend.h"
@@ -124,6 +126,8 @@ void chains_drop(state & s, const llm_graph_result * r) {
 }
 
 bool one_axis(const ggml_msplit_state & st) { return st.axis >= 0 && st.axis < GGML_MAX_DIMS; }
+bool copied(const ggml_msplit_state & st) { return st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED; }
+size_t row_bytes(const ggml_tensor * t);   // below
 // all of a cut tensor lies on its home card h, and its part there is the tensor itself: nothing to move
 bool stays(const placed & p, size_t h) {
     return p.st.axis >= 0 && p.st.axis < GGML_MAX_DIMS && p.st.ne[h] == p.t->ne[p.st.axis] && p.part[h]->buffer == p.t->buffer;
@@ -199,13 +203,17 @@ void copy_rows(state & s, const std::vector<std::vector<chunk>> & jobs, bool to_
                 }
                 a += q->ne[1];
             } else if (!in_place && (p.st.axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED || p.st.ne[j] != 0)) {   // a copy on every card, or all of it on one
-                if (set) { ggml_backend_tensor_set_async(be, q, at, (size_t) c.r0 * row, (size_t) (c.r1 - c.r0) * row); }
+                if (const size_t w = row_bytes(p.t); p.kv && w != row) {   // the rows of a KV in the pool lie apart, those of its copies do not: they land packed (whole_do)
+                    ggml_backend_tensor_set_2d_async(be, q, at, (size_t) c.r0 * q->nb[1], w, (size_t) (c.r1 - c.r0), q->nb[1], w);
+                }
+                else if (set) { ggml_backend_tensor_set_async(be, q, at, (size_t) c.r0 * row, (size_t) (c.r1 - c.r0) * row); }
                 else     { ggml_backend_tensor_get_async(be, q, at, (size_t) c.r0 * row, (size_t) (c.r1 - c.r0) * row); return; }
             }
         }
     };
     const auto whole_do = [&](size_t h, const chunk & c, char * at, bool set) {
         const size_t row = c.p->t->nb[1];
+        if (const size_t w = row_bytes(c.p->t); c.p->kv && copied(c.p->st) && w != row) { ggml_backend_tensor_get_2d_async(s.cards[h], c.p->t, at, (size_t) c.r0 * row, w, (size_t) (c.r1 - c.r0), row, w); return; }
         if (set) { ggml_backend_tensor_set_async(s.cards[h], c.p->t, at, (size_t) c.r0 * row, (size_t) (c.r1 - c.r0) * row); }
         else     { ggml_backend_tensor_get_async(s.cards[h], c.p->t, at, (size_t) c.r0 * row, (size_t) (c.r1 - c.r0) * row); }
     };
@@ -249,7 +257,8 @@ void gather(const state & s, const placed & p, bool in_parts, std::vector<uint8_
     const size_t row = row_bytes(p.t), n = (size_t) rows_in_use(p), streams = (size_t) (p.t->ne[2] * p.t->ne[3]);
     all.assign(streams * n * row, 0);
     size_t off = 0;   // of card j's columns in a row
-    for (size_t j = 0; j < (in_parts ? s.n : 1) && n > 0; ++j) {
+    const bool one = in_parts && copied(p.st);   // copies: the one that is not the whole place itself
+    for (size_t j = one && p.home == 0 ? 1 : 0; j < (in_parts ? s.n : 1) && n > 0; j = one ? s.n : j + 1) {
         const ggml_tensor * q = in_parts ? p.part[j] : p.t;
         if (ggml_nelements(q) == 0) { continue; }
         for (size_t st = 0; st < streams; ++st) { ggml_backend_tensor_get_2d(q, all.data() + st * n * row + off, st * q->nb[2], row_bytes(q), n, q->nb[1], row); }
@@ -302,8 +311,8 @@ void follow(parts & ps) {
             }
         }
     }
-    for (placed & p : ps.t) {   // a KV that is whole on its card
-        if (!p.kv || p.swapped || p.st.ne[p.home] != p.t->ne[p.st.axis]) { continue; }
+    for (placed & p : ps.t) {   // a KV that is whole on its card, alone or with copies on the others
+        if (!p.kv || p.swapped || (!copied(p.st) && p.st.ne[p.home] != p.t->ne[p.st.axis])) { continue; }
         ggml_tensor * q = p.part[p.home];
         std::copy(p.t->nb, p.t->nb + GGML_MAX_DIMS, q->nb);
         q->buffer = p.t->buffer;
@@ -385,7 +394,8 @@ size_t move(state & s, parts & ps, bool to_parts, int which = BESIDE | SWAPPED) 
         const size_t h = p.home;
         if (h >= s.n) { GGML_ABORT("matrix split: '%s' lies in a buffer of no card of this context", p.t->name); }
         if (stays(p, h)) { continue; }
-        const int64_t rows = ggml_nrows(p.t), step = std::max<int64_t>(1, (int64_t) (LAND / (2 * s.n) / p.t->nb[1])), n = rows_in_use(p), per = p.kv ? p.t->ne[1] : rows;
+        if (!to_parts && p.kv && copied(p.st)) { continue; }   // every card wrote the answer's rows, its own among them: nothing comes back
+        const int64_t rows = ggml_nrows(p.t), step = std::max<int64_t>(1, (int64_t) (LAND / (2 * s.n) / (p.kv && copied(p.st) ? row_bytes(p.t) : p.t->nb[1]))), n = rows_in_use(p), per = p.kv ? p.t->ne[1] : rows;
         for (int64_t st = 0; st < rows && n > 0; st += per) {
             for (int64_t r = 0; r < n; r += step) { jobs[h].push_back({ &p, st + r, st + std::min(n, r + step) }); }
             bytes += (size_t) n * p.t->nb[1];
@@ -511,7 +521,7 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
     for (const auto & [t, kv] : ts) {   // how each is cut
         const size_t home = std::find(s.bufts.begin(), s.bufts.end(), ggml_backend_buffer_get_type(t->buffer)) - s.bufts.begin();
         placed p = { t, rule_of(s, c.model, t), std::vector<ggml_tensor *>(s.n, nullptr), kv, home };
-        if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || (kv && (p.st.axis != GGML_BACKEND_SPLIT_AXIS_0 || home >= s.n))) {
+        if (p.st.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL || (kv && ((p.st.axis != GGML_BACKEND_SPLIT_AXIS_0 && !copied(p.st)) || home >= s.n))) {
             LLAMA_LOG_WARN("matrix split: this mode has no parts for %s\n", t->name);
             ps = parts();
             return false;
@@ -526,7 +536,8 @@ bool make_parts(state & s, const matrix_split_ctx & c, const tensor_list & ts, p
     halves_sort(ps.halves);
     for (const halves_group & g : ps.halves) { for (const int i : g.t) { ps.t[i].swapped = true; } }
     for (const placed & p : ps.t) {   // a layer's KV in the pool: parts beside it would take the rows of the longest context
-        if (!p.kv || !p.t->view_src || p.swapped || p.st.ne[p.home] == p.t->ne[p.st.axis]) { continue; }
+        // shortcut: copies of a latent KV (one row a token for all heads) are as long as the context: a context given by hand, until they grow with the pool's zone
+        if (!p.kv || !p.t->view_src || p.swapped || copied(p.st) || p.st.ne[p.home] == p.t->ne[p.st.axis]) { continue; }
         LLAMA_LOG_WARN("matrix split: %s has no twin on every other card\n", p.t->name);
         ps = parts();
         return false;
@@ -737,6 +748,11 @@ std::vector<const llama_kv_cache *> caches_of(const llama_memory_i * m) {
     if (const auto * k = dynamic_cast<const llama_kv_cache *>(m))      { return { k }; }
     if (const auto * w = dynamic_cast<const llama_kv_cache_iswa *>(m)) { return { w->get_base(), w->get_swa() }; }
     if (const auto * h = dynamic_cast<const llama_memory_hybrid *>(m))      { return caches_of(h->get_mem_attn()); }
+    if (const auto * x = dynamic_cast<const llama_memory_idx_iswa *>(m)) {   // sparse attention: the indexer's keys lie beside the KV
+        auto r = caches_of(x->get_mem_attn());
+        if (x->get_mem_idx()) { r.push_back(x->get_mem_idx()->get_cache()); }
+        return r;
+    }
     if (const auto * h = dynamic_cast<const llama_memory_hybrid_iswa *>(m)) { return caches_of(h->get_mem_attn()); }
     return {};
 }
@@ -834,9 +850,12 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     const char * way = llama_moe_get_opt("dense-ram");
     s.ram = way && strcmp(way, "cut") == 0;
     tensor_list ts;
+    // experts in RAM: the cache runs them on their layer's card, so the router and the projections into and out of them stay whole there too (lone_card), without a copy on the others
+    const bool streams = std::any_of(c.model.tensors_by_name.begin(), c.model.tensors_by_name.end(), [](const auto & o) {
+        return o.second && o.second->buffer && strstr(o.second->name, "_exps") && ggml_backend_buffer_is_host(o.second->buffer); });
     for (const auto & one : c.model.tensors_by_name) {
         ggml_tensor * t = one.second;
-        if (!t || !t->buffer || s.ram) { continue; }
+        if (!t || !t->buffer || s.ram || (streams && (strstr(t->name, ".ffn_routed_") || strstr(t->name, ".ffn_gate_inp")))) { continue; }
         if (!ggml_backend_buffer_is_host(t->buffer)) { ts.push_back({ t, nullptr }); continue; }
         int il = -1;
         if (sscanf(t->name, "blk.%d.", &il) == 1 && !strstr(t->name, "_exps") && ggml_backend_dev_is_gpu(c.model.dev_layer(il))) { return refuse(s, "a layer's matrices lie in RAM"); }   // the layer comes and goes
