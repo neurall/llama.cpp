@@ -30,6 +30,24 @@ bool server_makes_pictures_fork(const common_params & params) {
     return mtmd_models_make(params.model.path) == MTMD_MAKES_PICTURES;
 }
 
+static gen_image_options g_defaults; // of the requests
+
+bool server_take_picture_flags_fork(int & argc, char ** argv) {
+    for (int i = 1; i + 1 < argc; i++) {
+        const std::string arg = argv[i];
+        if ((arg == "-m" || arg == "--model") && mtmd_models_make(argv[i + 1]) == MTMD_MAKES_PICTURES) {
+            try {
+                g_defaults = picture_options_of(picture_flags_of(argc, argv), {});
+            } catch (const std::exception & e) {
+                fprintf(stderr, "error: %s\n", e.what());
+                return false;
+            }
+            return true;
+        }
+    }
+    return true;
+}
+
 static json answer_of(const std::string & model, const std::string & id, const std::string & text, bool chunk) {
     json choice = { {"index", 0}, {"finish_reason", "stop"} };
     choice[chunk ? "delta" : "message"] = { {"role", "assistant"}, {"content", text} };
@@ -42,6 +60,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     if (!http.init(params)) {
         return 1;
     }
+    g_defaults.seed = params.sampling.seed;
     const bool managed = role.is_managed_by_router();
     const std::string name = !params.model_alias.empty() ? *params.model_alias.begin() : params.model.path;
 
@@ -75,7 +94,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         const json body = json::parse(req.body);
         auto job = std::make_shared<work>();
         job->prompt = picture_prompt_of(body);
-        job->o      = picture_options_of(body, {});
+        job->o      = picture_options_of(body, g_defaults);
         job->id     = gen_chatcmplid();
         {
             std::unique_lock<std::mutex> lock(mutex);

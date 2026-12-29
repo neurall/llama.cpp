@@ -1084,7 +1084,7 @@ int llama_server(int argc, char ** argv) {
     // touch it. lifecycle is symmetric, stop_gc() runs in clean_up() before backend free
     server_stream_session_manager_start();
 
-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
+    if (!server_take_picture_flags_fork(argc, argv) || !common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
         return 1;
     }
     // fork: -c is ignored. The server sizes the context itself (KV grows in the pool up to the model's maximum, or the fit picks it); a fixed -c only

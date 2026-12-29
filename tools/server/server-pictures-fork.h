@@ -6,6 +6,9 @@
 
 #include <functional>
 
+// a picture model in -m: takes --steps and the other picture options out of the arguments, they are the defaults of the requests. false: one is wrong, told
+bool server_take_picture_flags_fork(int & argc, char ** argv);
+
 // -m names a picture or video model
 bool server_makes_pictures_fork(const common_params & params);
 

@@ -27,6 +27,29 @@ int main() {
     assert(o.width == 640 && o.height == 368 && o.n_steps == 4 && o.seed == 7);
     assert(o.negative_given && o.negative_prompt.empty()); // an empty one is not the model's own
 
+    // options at the start are what a request without that field gets
+    {
+        std::vector<std::string> args = { "server", "-m", "a,b", "--steps", "8", "-W", "512", "--cfg-scale", "1.5", "--negative-prompt", "--blur", "--port", "8080" };
+        std::vector<char *> argv;
+        for (auto & a : args) { argv.push_back(a.data()); }
+        argv.push_back(nullptr);
+        int argc = (int) args.size();
+        const auto start = picture_options_of(picture_flags_of(argc, argv.data()), {});
+        assert(argc == 5 && std::string(argv[1]) == "-m" && std::string(argv[4]) == "8080" && !argv[5]);
+        assert(start.n_steps == 8 && start.width == 512 && start.cfg_scale == 1.5f && start.negative_given && start.negative_prompt == "--blur");
+        const auto asked = picture_options_of(json::parse(R"({"messages":[],"steps":4})"), start);
+        assert(asked.n_steps == 4 && asked.width == 512);
+        for (std::vector<std::string> bad : std::vector<std::vector<std::string>> { { "s", "--steps" }, { "s", "--steps", "x" }, { "s", "--steps", "4.5" }, { "s", "--steps", "0" }, { "s", "--cfg-scale", "nan" } }) {
+            std::vector<char *> v;
+            for (auto & a : bad) { v.push_back(a.data()); }
+            v.push_back(nullptr);
+            int n = (int) bad.size();
+            bool threw = false;
+            try { picture_options_of(picture_flags_of(n, v.data()), {}); } catch (const std::exception &) { threw = true; }
+            assert(threw);
+        }
+    }
+
     const gen_image_options own;
     const auto same = picture_options_of(json::parse(R"({"messages":[]})"), own);
     assert(same.width == own.width && same.n_steps == own.n_steps && same.n_frames == own.n_frames && !same.negative_given);
