@@ -3,7 +3,20 @@
 
 #include "base64.hpp"
 #include "server-common.h"
+// the picture library names its own log macros the same: the server keeps those of common/log.h
+#pragma push_macro("LOG_DBG")
+#undef LOG_DBG
+#pragma push_macro("LOG_INF")
+#undef LOG_INF
+#pragma push_macro("LOG_WRN")
+#undef LOG_WRN
+#pragma push_macro("LOG_ERR")
+#undef LOG_ERR
 #include "gen-image-run-fork.h"
+#pragma pop_macro("LOG_DBG")
+#pragma pop_macro("LOG_INF")
+#pragma pop_macro("LOG_WRN")
+#pragma pop_macro("LOG_ERR")
 
 #include <cmath>
 #include <algorithm>

@@ -16,7 +16,13 @@ static bool refused(const std::string & text) {
     return false;
 }
 
+#define AS_TEXT(...) #__VA_ARGS__
+#define EXPANDED(...) AS_TEXT(__VA_ARGS__)
+
 int main() {
+    // the picture library names its own log macros the same: a server file that sees them prints nothing at the normal level
+    assert(std::string(EXPANDED(LOG_INF("a"))).find("common_log_add") != std::string::npos && std::string(EXPANDED(LOG_WRN("a"))).find("common_log_add") != std::string::npos);
+
     {   // a command before the text: taken out, the settings go into the request
         json b = chat({ {"user", ".. -m \"/a b/x.gguf\" --lora style --steps 8 --temp 0.5 .. a red fox"} });
         const auto c = read(b);
