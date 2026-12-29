@@ -510,11 +510,16 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         for (const auto & p : pools) {
             if (p.dev == kv.first) { pb = &p; }
         }
-        // at most half of what the pool lends: the graph, its scratch and the staging slots of a split pass go behind the copies
+        // the graph, its scratch and the KV of a split pass go behind the copies (split_copies_fit_fork)
         // (--moe staging=0: of what it lends beside a stream pass's ring of whole layers, llama_moe_cache_split_room_fork)
         // a dense model has no experts to leave room for: one pass with its KV behind the copies is enough (Qwen3.8 27B, 7 GiB of copies in a 12 GiB pool: never split)
         size_t llama_moe_cache_dense_pass_fork(ggml_backend_dev_t dev);   // llama-moecache-fork.cpp
-        if (pb != nullptr && split_copies_fit_fork(c.bytes, std::min(pb->capacity, llama_moe_cache_split_room_fork(kv.first)), model.hparams.n_expert == 0, llama_moe_cache_dense_pass_fork(kv.first))) {
+        const size_t room_b = pb ? std::min(pb->capacity, llama_moe_cache_split_room_fork(kv.first)) : 0, pass_b = llama_moe_cache_dense_pass_fork(kv.first);
+        if (pb != nullptr) {
+            LLAMA_LOG_WARN("%s: dense split: %s: copies %.1f MiB, room %.1f MiB, the largest pass with its KV %.1f MiB\n", __func__, ggml_backend_dev_name(kv.first),
+                    c.bytes / 1048576.0, room_b / 1048576.0, pass_b / 1048576.0);
+        }
+        if (pb != nullptr && split_copies_fit_fork(c.bytes, room_b, model.hparams.n_expert == 0, pass_b)) {
             // behind the draft's area: its weights are there already (llama_dsplit_mirror_shift_fork moves the copies when the area changes)
             uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(pb->buf) + llama_moe_cache_draft_area_fork(kv.first, 0, nullptr);
             for (size_t i = 0; i < c.pairs.size(); ++i) {
@@ -539,7 +544,7 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         if (ggml_backend_vram_guard_mode_fork() > 0) {   // fork: the pool owns the cards (no VRAM outside it): no buffer of their own. Inkling 2 Mini on two cards at
             // 8 GB limits (rc3c rows 43218/43219): 616 MiB of copies for CUDA1 outside the pool ("no expert pool on the card"), the guard's error, then the run died
             LLAMA_LOG_WARN("%s: %.1f MiB of dense weights for %s: %s, and the pool owns the cards: %s takes no token range, the other cards split\n", __func__,
-                    c.bytes / 1048576.0, ggml_backend_dev_name(kv.first), pb ? "more than half of its pool" : "no expert pool on the card", ggml_backend_dev_name(kv.first));
+                    c.bytes / 1048576.0, ggml_backend_dev_name(kv.first), pb ? "no room for the largest pass behind them in its pool" : "no expert pool on the card", ggml_backend_dev_name(kv.first));
             S.bad.insert(kv.first);
             continue;
         }
@@ -566,7 +571,7 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         c.pooled = false;
         c.valid  = true;
         LLAMA_LOG_WARN("%s: dense split: %.1f MiB of copies for %s in a buffer of their own (%s)\n", __func__, c.bytes / 1048576.0, ggml_backend_dev_name(kv.first),
-                pb ? "more than half of the pool" : "no expert pool on the card");
+                pb ? "no room for the largest pass behind them in the pool" : "no expert pool on the card");
     }
     // A split needs two cards with copies, the expert card among them (g_cards). Without that no pass ever splits, but the pass planner went on keeping room for
     // the copies placed in the other cards' pools: Qwen3.8 on 2 x 8 GiB with --moe staging=0, CUDA1's copies refused, CUDA0 kept 1878 MiB for its own, room for

@@ -3820,7 +3820,7 @@ void llama_context::sched_reserve() {
         if (!moe_alias_bufs.empty()) { llama_moe_cache_measure_stream_fork(true); }
         // a draft in its area: the prompt reserve only measures (the area grows to a graph when it runs)
         extern std::map<ggml_backend_dev_t, size_t> g_dense_graph_b_fork;   // llama-moecache-fork.cpp: the pool of a dense model is sized with it (dense_pool_start)
-        const bool dense_sz = pre_pool && model.hparams.n_expert == 0;
+        const bool dense_sz = pre_pool;   // with experts: the room behind the dense split's copies (split_copies_fit_fork)
         std::vector<size_t> pp_sz(backend_ptrs.size(), 0);
         auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(),
                 model.no_alloc() || draft_in_area || pre_pool, model.no_alloc() ? backend_buf_exp_size.data() : dense_sz ? pp_sz.data() : nullptr);

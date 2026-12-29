@@ -28,9 +28,12 @@ struct dsx_in {
 };
 struct dsx_out { double t_one = 0.0, best_split = -1.0, best_s = 0.55; std::vector<double> best_f; };
 
-// may the split's weight copies (bytes) lie in a card's pool (cap)? Beside cached experts at most half of it; a dense model needs only its largest pass behind them
+// may the split's weight copies (bytes) lie in a card's pool (cap)? Yes when the largest pass (graph and the KV it writes) fits behind them: a prompt pass streams the
+// experts, so the cached ones give way. Without a measured pass (0) beside experts, or where only smaller passes fit there: at most half of the pool.
+// GLM 5.4, two 24 GB cards: 6.7 and 7.5 GiB of copies, a pass of 8192 tokens takes 4.4 of the 6.5 GiB left; by the half alone it never split
 static inline bool split_copies_fit_fork(size_t bytes, size_t cap, bool dense, size_t pass_b) {
-    return dense ? bytes <= cap && cap - bytes >= pass_b : bytes <= cap / 2;
+    const bool whole = bytes <= cap && cap - bytes >= pass_b;
+    return dense ? whole : bytes <= cap / 2 || (pass_b > 0 && whole);
 }
 
 // One split layer, as the graph runs it (build_moe_ffn, range mode). Times in us from the start of the layer:

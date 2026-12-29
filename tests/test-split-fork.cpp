@@ -670,6 +670,9 @@ static void test_arch_caps() {
     const size_t G = (size_t) 1 << 30;
     report("copies of 7 in a pool of 12 GiB: beside experts no, a dense model with a pass of 2 yes, with one of 6 no",
            !split_copies_fit_fork(7*G, 12*G, false, 0) && split_copies_fit_fork(7*G, 12*G, true, 2*G) && !split_copies_fit_fork(7*G, 12*G, true, 6*G) && split_copies_fit_fork(6*G, 12*G, false, 9*G));
+    report("copies over half of the pool beside experts (GLM 5.4, 7722 of 14000 MiB): yes when the measured pass fits behind them, no when it does not or is not measured",
+           split_copies_fit_fork(7722, 14000, false, 4700) && !split_copies_fit_fork(7722, 14000, false, 6500) && !split_copies_fit_fork(7722, 14000, false, 0) &&
+           !split_copies_fit_fork(15000, 14000, false, 1));
     report("a rotated weight's copy gets its rotation (Bonsai 27B: wrong answers without)", dsp.find("model.hdmd.rot[pr.second] = t;") != std::string::npos);
     report("a model without the code is told so at load", dsp.find("the two-card split is not implemented for") != std::string::npos);
 }
