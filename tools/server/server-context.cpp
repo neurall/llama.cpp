@@ -2181,9 +2181,9 @@ private:
             share_prompt_exact = is_exact(ctx_tgt_seq_rm_type) || (ctx_dft && is_exact(ctx_dft_seq_rm_type))
                 || n_swa > 0;   // fork: a sliding window keeps only the cells before the donor's last token
 
-            // TODO: test the memory with a bounded rollback (RS), then enable it
+            // fork: RS too (a recurrent model with its draft): seq_cp takes a pending rollback along
             const auto is_supported = [](common_context_seq_rm_type type) {
-                return type == COMMON_CONTEXT_SEQ_RM_TYPE_PART || type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
+                return type == COMMON_CONTEXT_SEQ_RM_TYPE_PART || type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL || type == COMMON_CONTEXT_SEQ_RM_TYPE_RS;
             };
 
             const char * reason = nullptr;
