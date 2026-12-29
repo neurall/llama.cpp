@@ -70,6 +70,16 @@ int main() {
         assert(frames_filter("5", 33) == "select='eq(n,0)+gt(floor(n*4/32),floor((n-1)*4/32))'");
         for (const int total : { 2, 3, 33, 121 }) { assert(frame_taken("3", 0, total) && frame_taken("3", total - 1, total) && !frame_taken("1", total - 1, total)); }
         assert(frame_taken("#33", 32, 33) && !frame_taken("#33", 31, 33) && !frame_taken("#34", 32, 33) && frames_filter("#450", 0) == "select='eq(n,449)'");
+        // --mask: a name of the chat, a box or a word goes with the last message alone, a mask is no picture of the chat
+        for (const auto & [given, sent] : { std::pair { "mask-1-a.png", "data:image/any;base64,TQ==" }, { "10,20,30,40", "10,20,30,40" }, { "12.5%,0,50%,100%", "12.5%,0,50%,100%" }, { "auto", "auto" } }) {
+            json b = { {"messages", json::array({ { {"role", "user"}, {"content", "a hat"}, {"media_fork", json::array({ json::array({ "mask", given }) })} } })} };
+            media_feed(b, { "text", "image" }, [](const std::string &, bool here) { return std::string(here ? "M" : ""); });
+            assert(b["mask"] == sent && b["messages"][0]["content"] == "a hat");
+        }
+        assert(media_names("mask: mask-1-a.png").empty());
+        assert(media_next_name("clip-20261229-1a2b3c4d.mp4", [](const std::string &) { return false; }) == "clip-20261229-1a2b3c4d-2.mp4");
+        assert(media_next_name("clip-20261229-1a2b3c4d-2.mp4", [](const std::string & n) { return n == "clip-20261229-1a2b3c4d-2.mp4"; }) == "clip-20261229-1a2b3c4d-3.mp4");
+        assert(media_last({ {"messages", json::array({ { {"role", "assistant"}, {"content", "[sound-1-a.wav](/media?file=sound-1-a.wav), clip-2-b.mp4"} } })} }, "audio") == std::make_pair(std::string("sound-1-a.wav"), true));
         assert(media_last_clip({ {"messages", json::array({ { {"role", "assistant"}, {"content", "[clip-1-a.mp4](/media?file=clip-1-a.mp4) and clip-2-b.mp4."} } })} }) == std::make_pair(std::string("clip-2-b.mp4"), true));
         assert(frame_taken("3", 16, 33) && !frame_taken("3", 15, 33) && !frame_taken("3", 17, 33));
         const auto cut = [](const std::string & file, bool, const std::string & spec) { return file == "clip-1-a.mp4" && spec == "2" ? std::vector<clip_frame> { { 1, "A" }, { 33, "B" } } : std::vector<clip_frame>(); };
@@ -136,6 +146,8 @@ int main() {
     // the bytes zlib and Pillow read as 2x1, red and half transparent blue
     const unsigned char rgba[] = { 255, 0, 0, 255, 0, 0, 255, 128 };
     const std::string path = "test-server-pictures-fork.png";
+    assert(write_png(path, 2, 1, rgba, "a fox\nSeed: 7"));
+    assert(media_read(path).find(std::string("iTXtparameters\0\0\0\0\0a fox\nSeed: 7", 32)) != std::string::npos);
     assert(write_png(path, 2, 1, rgba));
     std::string file;
     {

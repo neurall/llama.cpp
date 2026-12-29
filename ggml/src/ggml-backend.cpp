@@ -127,6 +127,16 @@ static size_t ggml_backend_sim_own_vram(ggml_backend_dev_t dev) {
 #endif
 }
 
+// "8000": every card, "8000,16000": card 0 and card 1, the last one for those behind it
+GGML_FORK_API double ggml_sim_vram_mb_fork(ggml_backend_dev_t dev) {
+    const char * e = getenv("GGML_SIM_VRAM_MB");
+    if (!e) { return 0.0; }
+    const std::string name = dev->iface.get_name(dev);
+    const size_t digits = name.find_last_not_of("0123456789") + 1;
+    for (int i = digits < name.size() ? atoi(name.c_str() + digits) : 0; i > 0 && strchr(e, ','); i--) { e = strchr(e, ',') + 1; }
+    return atof(e);
+}
+
 static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now) {
     const char * e = getenv("GGML_SIM_VRAM_MB");
     if (!e || (dev->iface.get_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU && dev->iface.get_type(dev) != GGML_BACKEND_DEVICE_TYPE_IGPU)) {
@@ -139,7 +149,7 @@ static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now)
     if (ggml_sim_shared_fork()) {
         const size_t own = ggml_backend_sim_own_vram(dev);
         if (own != SIZE_MAX) {
-            const size_t keep = (size_t) (atof(e) * 1048576.0);
+            const size_t keep = (size_t) (ggml_sim_vram_mb_fork(dev) * 1048576.0);
             auto o = own0.find(dev);
             if (o == own0.end()) { o = own0.emplace(dev, own).first; }
             return free_now - ggml_sim_shared_free_fork(keep, o->second, own, free_now);
@@ -147,7 +157,7 @@ static size_t ggml_backend_sim_vram_off(ggml_backend_dev_t dev, size_t free_now)
     }
     auto it = off.find(dev);
     if (it == off.end()) {
-        const size_t keep = (size_t) (atof(e) * 1048576.0);
+        const size_t keep = (size_t) (ggml_sim_vram_mb_fork(dev) * 1048576.0);
         it = off.emplace(dev, free_now > keep ? free_now - keep : 0).first;
     }
     return it->second;

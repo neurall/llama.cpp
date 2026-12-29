@@ -27,6 +27,7 @@ struct chat_commands {
     bool any  = false; // a command stands somewhere in the chat
     bool only = false; // the last message is nothing but a command: the server answers
     long long frame = 0;              // the last message asks to see this frame of the last clip
+    std::vector<std::string> sound;   // the last message puts a sound on a clip: "set" or "append", and the names behind it
     std::string list;                 // "models", "loras", "stats" or "unload": what the last message asks of the server
     std::vector<std::string> folders; // that the chat named behind it, in all its messages
     std::vector<std::string> asked;   // and in the last one
@@ -44,7 +45,7 @@ inline const char * chat_model_option(const std::string & arg) {
 
 // files for a model that sees or hears, as llama-cli takes them, and the frames of the last clip as pictures
 inline bool chat_media_option(const std::string & arg) {
-    return arg == "--image" || arg == "--audio" || arg == "--video" || arg == "--extract" || arg == "extract" || arg == "--frame" || arg == "frame";
+    return arg == "--image" || arg == "--audio" || arg == "--video" || arg == "--mask" || arg == "--extract" || arg == "extract" || arg == "--frame" || arg == "frame";
 }
 
 inline const std::map<std::string, std::string> & chat_number_options() {
@@ -103,6 +104,7 @@ inline void chat_apply(chat_state & state, std::vector<std::string> words) {
                 now.media.push_back(json::array({ "extract", argv[i + 1] }));
                 continue;
             }
+            if (arg == "--mask") { now.media.push_back(json::array({ "mask", argv[i + 1] })); continue; } // a box has commas
             for (const auto & file : string_split<std::string>(argv[i + 1], ',')) { now.media.push_back(json::array({ arg.substr(2), file })); }
             continue;
         }
@@ -171,6 +173,8 @@ inline bool chat_command_of(std::string & text, std::string & command, const std
             known = alone || next[0] == '/' || next.compare(std::min<size_t>(1, next.size()), 1, ":") == 0 || text.find('"', from) < end;
         } else if (word == "reload" || word == "s" || word == "stats" || word == "unload") {
             known = alone;
+        } else if ((word == "set" || word == "append") && next == "audio") {
+            known = std::all_of(words.begin() + 2, words.end(), [](const std::string & w) { const size_t dot = w.rfind('.'); return dot != std::string::npos && dot + 1 < w.size(); });
         }
         const size_t first = word == "unload" && !alone ? 1 : 0;
         if (!known) {
@@ -363,7 +367,7 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                 }
             }
             std::string text = place && place->is_string() ? place->get<std::string>() : "", command;
-            bool found = false;
+            bool found = false, sound = false;
             while (chat_command_of(text, command, sep, named)) {
                 found = true;
                 try {
@@ -373,6 +377,12 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                         if (words[0] == "unload" && names.size() != 2) { throw std::invalid_argument("unload takes the names of loaded models"); }
                         res.asked = words[0] == "unload" ? string_split<std::string>(names[1], ',') : std::vector<std::string>();
                         res.list = i + 1 == messages.size() ? words[0] : "";
+                        continue;
+                    }
+                    if ((words[0] == "set" || words[0] == "append") && words.size() > 1 && words[1] == "audio") {
+                        words.erase(words.begin() + 1);
+                        if (i + 1 == messages.size()) { res.sound = words; }
+                        sound = true;
                         continue;
                     }
                     if (words[0] == "models" || words[0] == "loras") {
@@ -408,6 +418,7 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                 }
             }
             res.any = res.any || found;
+            if (sound && text.empty()) { text = "Put the sound on the clip."; } // the models see the new clip below it
             if (found && text.empty() && res.state.media.empty() && (m["content"].is_string() || m["content"].size() == 1)) {
                 answered = true;
                 res.only = i + 1 == messages.size();

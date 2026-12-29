@@ -125,6 +125,16 @@ int main() {
             chat_stream_more nothing { [](const std::string &) { return ""; } };
             assert(nothing.take(all.substr(0, cut), false) + nothing.take(all.substr(cut), true) == all);
         }
+        // the last sound of the chat, or a named one, goes on its last clip
+        for (const auto & [text, asks] : { std::pair { ".. set audio ..", std::vector<std::string> { "set" } }, std::pair { ".. append audio sound-1-a.wav clip-2-b.mp4 ..", std::vector<std::string> { "append", "sound-1-a.wav", "clip-2-b.mp4" } } }) {
+            json b = chat({ {"user", text} });
+            const auto c = read(b, {}, "..");
+            assert(c.sound == asks && !c.only && b["messages"][0]["content"] == "Put the sound on the clip.");
+            b = chat({ {"user", text}, {"assistant", "clip-2-b-2.mp4"}, {"user", "and now?"} }); // done then, seen now
+            assert(read(b, {}, "..").sound.empty() && b["messages"].size() == 3);
+        }
+        { json b = chat({ {"user", ".. set audio \"/my music/a b.mp3\" .."} }); assert(read(b, {}, "..").sound == (std::vector<std::string> { "set", "/my music/a b.mp3" })); }
+        for (const char * text : { ".. set audio louder please ..", ".. set the table ..", ".. append .." }) { json b = chat({ {"user", text} }); assert(!read(b, {}, "..").any); }
         json best = chat({ {"user", "which is best?"}, {"assistant", "17"}, {"user", ".. s .."} });
         assert(read(best, {}, "..").frame == 17 && best["messages"][2]["content"] == "Show frame 17 of the clip.");
         best = chat({ {"user", "which is best?"}, {"assistant", "17"}, {"user", ".. s .."}, {"assistant", "![picture](http://h/media?file=picture-1-a.jpg)"}, {"user", ".. s .. what is good in it?"} });

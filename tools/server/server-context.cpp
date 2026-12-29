@@ -1,3 +1,4 @@
+#include "server-pictures-fork.h"
 #include "../../ggml/src/ggml-evlog-fork.h"
 #include "llama-fork.h"   // fork API
 bool llama_mtp_fold_on_fork(const llama_model * model);   // fork: src/models/qwen4exp.cpp (the MTP layer folded into the target graph)
@@ -8,6 +9,11 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "server-call-fork.h"
 #include "server-pause-fork.h"
 #include "server-context.h"
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <atomic>
 #include <thread>
 #include "base64.hpp"
@@ -7715,6 +7721,23 @@ static json parse_tts_body(const server_http_req & req) {
     return body;
 }
 
+json server_moe_stats_fork() {
+    // the length first, with slack, and again when the answer filled the buffer: the decisions list changes between the two calls (the thread search
+    // rewrites its entry every few tokens), and a cut-off JSON would fail to parse and blank the status line during decode
+    std::vector<char> buf;
+    for (int tries = 0; tries < 4; ++tries) {
+        buf.assign(llama_moe_stats_json_fork(nullptr, 0) + 2048 * (tries + 1), 0);
+        if (llama_moe_stats_json_fork(buf.data(), (int) buf.size()) < (int) buf.size() - 1) { break; }
+    }
+    json res = json::parse(buf.data());
+#ifdef _WIN32
+    res["pid"] = _getpid();
+#else
+    res["pid"] = getpid(); // the driver tells the memory of each process
+#endif
+    return res;
+}
+
 void server_routes::init_routes() {
     // IMPORTANT: all lambda functions must start with create_response()
     // this is to ensure that the server_res_generator can handle sleeping case correctly
@@ -8004,14 +8027,7 @@ void server_routes::init_routes() {
 
     this->get_moe_stats = [this](const server_http_req &) {
         auto res = create_response(true);
-        // the length first, with slack, and again when the answer filled the buffer: the decisions list changes between the two calls (the thread search
-        // rewrites its entry every few tokens), and a cut-off JSON would fail to parse and blank the status line during decode
-        std::vector<char> buf;
-        for (int tries = 0; tries < 4; ++tries) {
-            buf.assign(llama_moe_stats_json_fork(nullptr, 0) + 2048 * (tries + 1), 0);
-            if (llama_moe_stats_json_fork(buf.data(), (int) buf.size()) < (int) buf.size() - 1) { break; }
-        }
-        json j = json::parse(buf.data());
+        json j = server_moe_stats_fork();
         // what the server runs with (settings chosen at start, auto or given): the status line of run.py shows them next to the engine's numbers
         llama_context * lc = ctx_server.moe_ctx();   // every value is read from the running context (the tuners change them), the start settings only before it exists; a router has neither
         j["server"] = { {"n_ctx_slot", lc ? (int) llama_n_ctx_seq(lc) : meta ? meta->slot_n_ctx : 0}, {"threads", lc ? llama_n_threads(lc) : params.cpuparams.n_threads}, {"threads_batch", lc ? llama_n_threads_batch(lc) : params.cpuparams_batch.n_threads},

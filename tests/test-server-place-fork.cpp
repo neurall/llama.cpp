@@ -1,0 +1,60 @@
+// several models of a chat server at once: which go, and with what share a new one starts
+#include "server-place-fork.h"
+#undef NDEBUG
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+
+int main() {
+    const std::vector<double> cards = { 24, 24 };
+    const auto sum = [](const std::vector<double> & v) { double s = 0; for (double x : v) { s += x; } return s; };
+    // nothing runs: all of the cards
+    assert(place_for(cards, {}, { 20, 20, 0 }).share.empty() && place_for(cards, {}, { 20, 20, 0 }).unload.empty());
+    // the first change: both fit, the first one held the cards alone and goes once more, the new one leaves it its place
+    place_model gemma { "gemma", 1, false, { 11, 12 }, {} };
+    auto p = place_for(cards, { gemma }, { 7, 7, 0 });
+    assert(p.unload == std::vector<std::string> { "gemma" } && sum(p.share) > 7 && 48 - sum(p.share) > 23 && p.share[0] <= 13 && p.share[1] <= 12);
+    // back: the first one fits beside it, nobody goes
+    place_model sdxl { "sdxl", 2, false, { 7, 0 }, p.share };
+    auto q = place_for(cards, { sdxl }, { 23, 23, 0 });
+    assert(q.unload.empty() && q.share.empty());
+    // a third that does not fit beside both: the oldest goes
+    gemma.last_used = 1;
+    q = place_for(cards, { gemma, sdxl }, { 30, 30, 0 });
+    assert(q.unload[0] == "gemma");
+    // too large for company: everything goes, all of the cards for it. A busy one stays
+    q = place_for(cards, { gemma, sdxl }, { 100, 100, 0 });
+    assert(q.unload.size() == 2 && q.share.empty());
+    gemma.busy = true;
+    q = place_for(cards, { gemma }, { 100, 100, 0 });
+    assert(q.unload.empty());
+    // --models-max 1: one at a time
+    gemma.busy = false;
+    q = place_for(cards, { gemma }, { 7, 7, 0 }, 1e9, 0);
+    assert(q.unload.size() == 1 && q.share.empty());
+    // a clip model streams its layers: it finds its place beside a model that leaves little, and gets more than it must have where there is room
+    place_model large { "large", 1, false, { 21, 20 }, {}, 30 };
+    q = place_for(cards, { large }, { PLACE_STREAMED, 15, 28 }, 100);
+    assert(q.unload == std::vector<std::string> { "large" } && sum(q.share) > PLACE_STREAMED && 48 - sum(q.share) >= 41); // it comes back beside it
+    // a model that fills the cards has none left for it: it goes
+    large.need = { 23, 24 };
+    q = place_for(cards, { large }, { PLACE_STREAMED, 15, 28 }, 100);
+    assert(q.unload.size() == 1 && q.share.empty());
+    // room on the cards but none in the RAM
+    gemma.share = { 12, 12 };
+    gemma.ram   = 60;
+    q = place_for(cards, { gemma }, { 7, 7, 50 }, 20);
+    assert(q.unload.size() == 1 && q.share.empty());
+    q = place_for(cards, { gemma }, { 7, 7, 50 }, 80);
+    assert(q.unload.empty());
+    // measured 2026-12-29: Gemma 4 31B holds the rest beside SD XL's share, a small model comes: only Gemma goes, and finds its place again
+    const std::vector<double> two = { 23.6, 23.6 };
+    place_model g { "gemma", 2, false, { 10.9, 11.8 }, {}, 1.7 }, x { "sd-xl", 1, false, { 1.5, 1.5 }, { 4, 4 }, 0 };
+    q = place_for(two, { g, x }, { 4.3, 4.3, 0 }, 220);
+    assert(q.unload == std::vector<std::string> { "gemma" } && sum(q.share) >= 4.3 && 47.2 - 8 - sum(q.share) >= 22.7);
+    // no room beside what SD XL holds: it goes too and comes back smaller
+    x.share = { 11, 11 };
+    q = place_for(two, { g, x }, { 4.3, 4.3, 0 }, 220);
+    assert(q.unload.size() == 2 && sum(q.share) >= 4.3);
+    printf("ok\n");
+}

@@ -132,6 +132,7 @@ void llama_moe_decision_fork(const char * name, const char * value, const char *
 void llama_moe_ssd_max_fork(double gbs);   // llama-moestate-fork.cpp: the drive's measured maximum, for the share logged on SSD spans
 double llama_moe_ssd_max_get_fork();        // the same, read: the call planner's SSD rate until a stream pass measured its own
 void llama_moe_span_fork(const char * what, double t0, double t1, uint64_t bytes, const char * where);
+extern "C" GGML_API double ggml_sim_vram_mb_fork(ggml_backend_dev_t dev);   // ggml-backend.cpp: --moe sim-vram for this card, 0 = not set
 void llama_moe_stats_emit_at_fork(const char * kind, const char * text, double at);   // llama-moestate-fork.cpp: a line of stats.log with the time of the event
 void llama_moe_cache_fill_fork(uint64_t * filled, uint64_t * total);
    // llama-moestate-fork.cpp: one line of stats.log for one big operation
@@ -8675,7 +8676,7 @@ int32_t llama_moe_cache_kv_start_tier_fork(void) {
         if (!kv_records_as(ap.kvt, 0, v, F, R, q)) { continue; }   // tier 0: the types the records were created with; the rings at q cells
         size_t fr = 0, total = 0;
         ggml_backend_dev_memory(ap.dev, &fr, &total);
-        if (const char * e = getenv("GGML_SIM_VRAM_MB")) { const size_t mb = (size_t) atoll(e); if (mb > 0) { total = std::min(total, mb << 20); } }
+        { const size_t mb = (size_t) ggml_sim_vram_mb_fork(ap.dev); if (mb > 0) { total = std::min(total, mb << 20); } }
         const size_t kv = F + q * R;
         const int t = kvx_start_tier(kv, total);
         tier = std::max(tier, t);

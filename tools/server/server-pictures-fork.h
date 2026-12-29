@@ -11,9 +11,11 @@ bool server_take_picture_flags_fork(int & argc, char ** argv);
 
 // GET /media?file=NAME: a picture or clip that was made here, and the address a chat gets for it
 server_http_res_ptr media_page_fork(const common_params & params, const server_http_req & req);
+json server_moe_stats_fork(); // what the memory cache of this process tells, and its process id
 std::string media_new_name(const char * start, const char * end); // start, the time, a random number, end
 // frames of a clip as pictures (frames_share), empty when ffmpeg is not there or cannot read it
 bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said); // any program: what it printed
+std::string media_with_sound(const std::string & clip, const std::string & sound, const std::string & to, bool mix); // mix: with the clip's own, half and half. "" or what went wrong
 struct clip_frame; // server-picture-request-fork.h
 std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec);
 std::string media_url_fork(const common_params & params, const server_http_req & req);

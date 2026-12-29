@@ -16,6 +16,9 @@ struct listed_model {
 // folders with commas between them, also a folder that has one in its name
 std::vector<std::string> model_folders(const std::string & list);
 
+// bytes of a file with all its shards
+unsigned long long models_file_size(const std::string & path);
+
 // every model under the folders, by type and then by size. What was read once is kept until the file changes
 std::vector<listed_model> models_find(const std::vector<std::string> & folders);
 

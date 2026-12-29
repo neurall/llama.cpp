@@ -2,6 +2,7 @@
 #include "http.h"
 #include "server-commands-fork.h"
 #include "server-models-list-fork.h"
+#include "server-place-fork.h"
 #include "server-pictures-fork.h"
 #include "mtmd-parts.h"
 #include "base64.hpp"
@@ -1279,27 +1280,65 @@ static std::string chat_name_of(const server_model_meta & meta, const std::vecto
     return meta.name;
 }
 
-static std::string chat_stats(server_models & models, const std::string & program, const std::vector<listed_model> & there) {
-    const auto gib = [](double n) { return string_format("%.1f GiB", n); };
+// the cards, the RAM and what each model that runs takes of them, in GiB
+struct chat_memory {
+    std::vector<card_memory> cards;
+    double ram_free = 0, ram_all = 0;
+    std::vector<std::pair<server_model_meta, std::map<std::string, double>>> models; // "CUDA0", "RAM"
+};
+// 0000:41:00.0 and 00000000:41:00.0
+static bool same_bus(const std::string & a, const std::string & b) {
+    const auto same = [](char x, char y) { return std::tolower((unsigned char) x) == std::tolower((unsigned char) y); };
+    return a.size() >= 12 && b.size() >= 12 && std::equal(a.end() - 12, a.end(), b.end() - 12, same);
+}
+static chat_memory chat_memory_now(const std::vector<server_model_meta> & all, const std::string & program) {
     constexpr double GIB = 1024.0 * 1024 * 1024;
-    std::string said, rows;
+    chat_memory res;
+    std::string said;
     run_ffmpeg({ program, "--list-devices" }, said); // the router itself touches no card
-    auto cards = cards_of(said);
-#ifdef _WIN32
-    if (run_ffmpeg({ "nvidia-smi", "--query-gpu=pci.bus_id,pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader" }, said)) {
-        for (const auto & line : string_split<std::string>(said, '\n')) {
-            char bus[32] = {};
-            int gen = 0, width = 0;
-            if (sscanf(line.c_str(), "%31[^,], %d, %d", bus, &gen, &width) != 3) { continue; }
-            for (auto & c : cards) { if (c.bus.size() >= 12 && std::string(bus).size() >= 12 && !_stricmp(c.bus.c_str() + c.bus.size() - 12, bus + strlen(bus) - 12)) { c.slot = string_format("x%dg%d", width, gen); } }
+    res.cards = cards_of(said);
+    // a full card has no room for the program that lists it: what the cards are is known from the first time, before a model ran
+    static std::mutex known_mutex;
+    static std::vector<card_memory> known;
+    {
+        std::lock_guard<std::mutex> lock(known_mutex);
+        if (known.empty() && std::all_of(res.cards.begin(), res.cards.end(), [](const card_memory & c) { return c.all > 0; })) { known = res.cards; }
+        for (auto k : known) {
+            const auto it = std::find_if(res.cards.begin(), res.cards.end(), [&](const card_memory & c) { return c.device == k.device; });
+            k.free = it != res.cards.end() && it->all > 0 ? it->free : 0;
+            if (it == res.cards.end()) { res.cards.push_back(k); } else { *it = k; }
         }
     }
-#endif
-    auto [ram_free, ram_all] = common_ram_fork();
-    double ram_kept = 0;
-    std::vector<server_model_meta> running;
-    for (const auto & meta : models.get_all_meta()) { if (meta.is_running()) { running.push_back(meta); } }
-    for (const auto & meta : running) {
+    said.clear();
+    if (run_ffmpeg({ "nvidia-smi", "--query-gpu=pci.bus_id,memory.free,pcie.link.gen.max,pcie.link.width.max", "--format=csv,noheader,nounits" }, said)) {
+        for (const auto & line : string_split<std::string>(said, '\n')) {
+            char bus[32] = {};
+            double free = 0;
+            int gen = 0, width = 0;
+            if (sscanf(line.c_str(), "%31[^,], %lf, %d, %d", bus, &free, &gen, &width) != 4 || strlen(bus) < 12) { continue; }
+            for (auto & c : res.cards) {
+                if (!same_bus(c.bus, bus)) { continue; }
+                c.free = free / 1024;
+                if (c.slot.empty()) { c.slot = string_format("x%dg%d", width, gen); } // Windows does not tell it
+            }
+        }
+    }
+    const auto [ram_free, ram_all] = common_ram_fork();
+    res.ram_free = ram_free / GIB;
+    res.ram_all  = ram_all / GIB;
+    std::map<std::pair<int, std::string>, double> used; // GiB by process and card, not on Windows
+    said.clear();
+    if (run_ffmpeg({ "nvidia-smi", "--query-compute-apps=pid,gpu_bus_id,used_memory", "--format=csv,noheader,nounits" }, said)) {
+        for (const auto & line : string_split<std::string>(said, '\n')) {
+            int pid = 0;
+            char bus[32] = {};
+            double mib = 0;
+            if (sscanf(line.c_str(), "%d, %31[^,], %lf", &pid, bus, &mib) != 3 || strlen(bus) < 12) { continue; }
+            for (const auto & c : res.cards) { if (same_bus(c.bus, bus)) { used[{ pid, c.device }] += mib / 1024; } }
+        }
+    }
+    for (const auto & meta : all) {
+        if (!meta.is_running()) { continue; }
         std::map<std::string, double> held;
         if (meta.memory.effective) { for (const auto & d : meta.memory.effective->devices) { held[d.is_device() ? d.name : "RAM"] += d.self() / GIB; } }
         json now;
@@ -1307,32 +1346,112 @@ static std::string chat_stats(server_models & models, const std::string & progra
         cli.set_connection_timeout(2);
         cli.set_read_timeout(2);
         if (const auto r = cli.Get("/moe/stats"); r && r->status == 200) { try { now = json::parse(r->body); } catch (const std::exception &) {} }
+        const int pid = now.is_object() ? json_value(now, "pid", 0) : 0;
+        for (const auto & c : res.cards) { if (const auto it = used.find({ pid, c.device }); it != used.end()) { held[c.device] = it->second; } }
         if (now.is_object() && now.contains("map") && now["map"].is_object()) { // its pools take whole cards: their free blocks do not count
             const auto & map = now["map"];
             for (const auto & c : map["cards"]) {
                 const std::string dev = c["dev"].get<std::string>();
                 const double free = c["gb"]["f"].get<double>();
                 held[dev] = std::max(0.0, std::max(held[dev], c["gib"].get<double>()) - free);
-                for (auto & card : cards) { if (card.device == dev) { card.free += free; } }
+                for (auto & card : res.cards) { if (card.device == dev) { card.free += free; } }
             }
             if (map.contains("ram")) {
                 const double free = map["ram"]["gb"]["f"].get<double>();
                 held["RAM"] = std::max(0.0, std::max(held["RAM"], map["ram"]["gib"].get<double>()) - free);
-                ram_kept += free;
+                res.ram_free += free;
             }
         }
         if (now.is_object() && now.contains("bandwidth") && now["bandwidth"].is_object()) {
-            for (const auto & l : now["bandwidth"]["links"]) { for (auto & card : cards) { if (card.device == l["dev"].get<std::string>()) { card.gbs = std::max(card.gbs, l["max_gbs"].get<double>()); } } }
+            for (const auto & l : now["bandwidth"]["links"]) { for (auto & card : res.cards) { if (card.device == l["dev"].get<std::string>()) { card.gbs = std::max(card.gbs, l["max_gbs"].get<double>()); } } }
         }
-        if (running.size() == 1) { for (const auto & card : cards) { held[card.device] = card.all - card.free; } } // all that is not free is its
+        res.models.push_back({ meta, held });
+    }
+    // what is not free and no model told of: of the only one, else of those that run, by what they told
+    for (const auto & card : res.cards) {
+        double told = 0;
+        for (auto & [meta, held] : res.models) { told += held[card.device]; }
+        const double more = card.all - card.free - told;
+        for (auto & [meta, held] : res.models) { if (more > 0) { held[card.device] += told > 0 ? more * held[card.device] / told : more / res.models.size(); } }
+    }
+    return res;
+}
+
+static std::string chat_stats(server_models & models, const std::string & program, const std::vector<listed_model> & there) {
+    const auto gib = [](double n) { return string_format("%.1f GiB", n); };
+    const auto now = chat_memory_now(models.get_all_meta(), program);
+    std::string rows;
+    for (const auto & [meta, held] : now.models) {
         std::string where;
         for (const auto & [name, n] : held) { if (n >= 0.05) { where += (where.empty() ? "" : ", ") + name + " " + gib(n); } }
         rows += "| `" + chat_name_of(meta, there) + "` | " + server_model_status_to_string(meta.status) + " | " + (where.empty() ? "not told" : where) + " |\n";
     }
     std::string res = "| memory | free | of | link |\n|---|---:|---:|---|\n";
-    for (const auto & c : cards) { res += "| " + c.device + ", " + c.name + " | " + gib(c.free) + " | " + gib(c.all) + " | " + link_name(c.slot, c.gbs) + " |\n"; }
-    res += "| RAM | " + gib(ram_free / GIB + ram_kept) + " | " + gib(ram_all / GIB) + " | |\n";
+    for (const auto & c : now.cards) { res += "| " + c.device + ", " + c.name + " | " + gib(c.free) + " | " + gib(c.all) + " | " + link_name(c.slot, c.gbs) + " |\n"; }
+    res += "| RAM | " + gib(now.ram_free) + " | " + gib(now.ram_all) + " | |\n";
     return res + (rows.empty() ? "\nNo model is loaded." : "\n| model | state | takes |\n|---|---|---|\n" + rows);
+}
+
+// makes a place for a model that is loaded next: which others go, and what it may take of each card
+void server_models::place_fork(const std::string & name) {
+    std::lock_guard<std::mutex> one(place_mutex);
+    const auto all = get_all_meta();
+    place_share.erase(name);
+    static const auto cards_known = chat_memory_now({}, bin_path); // while they are empty
+    if (std::none_of(all.begin(), all.end(), [&](const server_model_meta & m) { return m.is_running() && m.name != name; })) { return; }
+    const auto now = chat_memory_now(all, bin_path);
+    std::vector<double> cards;
+    for (const auto & c : now.cards) { cards.push_back(c.all); }
+    std::vector<place_model> running;
+    for (const auto & [meta, held] : now.models) {
+        place_model m { meta.name, meta.last_used };
+        {
+            std::lock_guard<std::mutex> lk(mutex);
+            m.busy = !mapping[meta.name].can_evict();
+        }
+        for (const auto & c : now.cards) { const auto it = held.find(c.device); m.need.push_back(it == held.end() ? 0 : it->second); }
+        m.share = place_share[meta.name];
+        double sum = 0;
+        for (const double n : m.need) { sum += n; }
+        if (const auto it = held.find("RAM"); it != held.end()) { m.ram = it->second; }
+        // with a share of the cards it took what it got, not what it needs
+        if (auto & took = place_took[meta.name]; m.share.empty() || sum > took.first) { took = { sum, m.ram }; }
+        if (json_value(meta.architecture, "output_modalities", std::vector<std::string>()) == std::vector<std::string> { "image" } && sum > PLACE_STREAMED) {
+            for (double & n : m.need) { n *= PLACE_STREAMED / sum; }
+        }
+        running.push_back(m);
+    }
+    std::string files, more;
+    if (const auto meta = get_meta(name)) {
+        meta->preset.get_option("LLAMA_ARG_MODEL", files);
+        if (meta->preset.get_option("LLAMA_ARG_MMPROJ", more)) { files += "," + more; }
+    }
+    double size = 0;
+    for (const auto & f : string_split<std::string>(files, ',')) { size += models_file_size(f) / 1024.0 / 1024 / 1024; }
+    place_need need { size, size, 0 };
+    if (mtmd_models_make(files) == MTMD_MAKES_PICTURES) {
+        need.vram = std::min(size, PLACE_STREAMED);
+        need.ram  = size;
+    } else if (const auto it = place_took.find(name); it != place_took.end() && it->second.first > 0) {
+        need = { it->second.first, it->second.first, it->second.second };
+    } else {
+        double all_cards = 0;
+        for (const double c : cards) { all_cards += c; }
+        need.ram = std::max(0.0, size - all_cards);
+    }
+    const auto plan = place_for(cards, running, need, now.ram_free, base_params.models_max > 0 ? base_params.models_max - 1 : -1);
+    for (const auto & other : plan.unload) {
+        SRV_INF("%s goes, %s needs %.1f GiB of the cards and %.1f GiB of RAM, %.1f GiB of RAM are free\n", other.c_str(), name.c_str(), need.vram, need.ram, now.ram_free);
+        unload(other);
+        wait(other, [](const server_model_meta & m) { return !m.is_running(); });
+        place_share.erase(other);
+    }
+    if (!plan.share.empty()) {
+        std::string told;
+        for (const double s : plan.share) { told += (told.empty() ? "" : ", ") + string_format("%.1f", s); }
+        SRV_INF("%s starts with %s GiB of the cards, the rest stays for the others\n", name.c_str(), told.c_str());
+        place_share[name] = plan.share;
+    }
 }
 
 static std::string chat_unload(server_models & models, const std::vector<listed_model> & there, const std::vector<std::string> & names) {
@@ -1367,6 +1486,8 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         cmd("-m /models/network.gguf,/models/text-encoder.gguf,/models/vae.safetensors --steps 8", "a red fox") + "\n\n" +
         cmd("--lora /models/pixel-art.safetensors") + " adds a LoRA, an address (https://...) does for both, " + cmd("reload") + " loads the model without LoRAs. " + cmd("--temp 0.2") + ", " + cmd("--seed 7") + ", " + cmd("-n 500") + " set how it answers.\n\n" +
         cmd("--image /pictures/a.png", "What is this?") + " gives a file to any model that reads it, " + "`--audio` and `--video` too. What a model made in this chat reaches the next model by itself: one that edits changes the last picture as you say, one that sees tells about it when a message says describe. " + cmd("extract 1") + " gives it the first frame alone of the last clip, " + cmd("extract 3") + " the first, middle and last, " + cmd("extract 25%") + " every fourth; without it all frames. " + cmd("frame 45") + " shows one frame of it, " + cmd("s") + " the one that the last answer names. Ask about frames right after a clip was made, and those that the answer names are shown below it.\n\n" +
+        cmd("--mask 40%,5%,75%,40%", "a green hat") + " draws only this box of the last picture anew (left, top, right, bottom; pixels too), " + cmd("--mask name.png") + " the white parts of a picture. " + cmd("--mask auto", "remove the ball") + " lets an editing model change what it wants and puts everything else back exactly.\n\n" +
+        cmd("set audio") + " puts the last sound of the chat on its last clip, " + cmd("append audio") + " mixes it with the clip's own. Both make a new clip.\n\n" +
         cmd("models") + " shows the models, " + cmd("loras") + " the LoRAs, " + cmd("models /models,/more") + " those of other folders. " + cmd("stats") + " tells the free memory and what is loaded, " + cmd("unload NAME") + " unloads it. The names there do for `-m` and `--lora`, several with spaces or commas between them: " + cmd("olmoe --temp 0.2", "Hello") + ".\n\n"
         "What a chat has set stays for that chat. A path with spaces stands in quotes.";
     chat_commands c;
@@ -1436,6 +1557,32 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
             if (!out) { throw std::invalid_argument("failed to write " + params.media_path + file); }
             return media_answer(url, file);
         };
+        if (!c.sound.empty()) {
+            auto [clip, clip_here]   = media_last_clip(body);
+            auto [sound, sound_here] = media_last(body, "audio");
+            for (size_t i = 1; i < c.sound.size(); i++) {
+                const std::string & name = c.sound[i];
+                const char * kind = media_kind(name);
+                const std::string end = name.size() > 4 ? name.substr(name.size() - 4) : "";
+                if (kind ? !strcmp(kind, "video") : end == ".mp4" || end == ".mkv" || end == ".mov" || end == "webm") { clip = name; clip_here = kind; } else { sound = name; sound_here = kind; }
+            }
+            if (clip.empty())  { throw std::invalid_argument("there is no clip in this chat to put a sound on"); }
+            if (sound.empty()) { throw std::invalid_argument("there is no sound in this chat yet: make one, or name a file"); }
+            for (const auto & [file, here] : { std::pair { clip, clip_here }, std::pair { sound, sound_here } }) {
+                if (!here && !chat_media_allowed(file, local, readable)) { throw std::invalid_argument("this server may not read " + file); }
+            }
+            namespace fs = std::filesystem;
+            const auto there = [&](const std::string & name) { std::error_code ec; return fs::exists(fs::u8path(params.media_path + name), ec); };
+            const std::string made = clip_here ? media_next_name(clip, there) : media_new_name("clip-", ".mp4");
+            const std::string wrong = media_with_sound(clip_here ? params.media_path + clip : clip, sound_here ? params.media_path + sound : sound, params.media_path + made, c.sound[0] == "append");
+            if (!wrong.empty()) { throw std::invalid_argument("the sound did not get on the clip: " + wrong); }
+            const auto gif = [](const std::string & name) { return name.substr(0, name.size() - 4) + ".gif"; };
+            std::error_code ec;
+            const bool preview = clip_here && fs::copy_file(fs::u8path(params.media_path + gif(clip)), fs::u8path(params.media_path + gif(made)), ec);
+            auto res = std::make_unique<server_http_res>(); // without CHAT_OWN: it is the last clip of the chat now
+            chat_answer(*res, body, shown, media_answer(media_url_fork(params, req), made, preview));
+            return res;
+        }
         if (c.frame) { // no model is needed for it
             const auto [clip, made_here] = media_last_clip(body);
             if (clip.empty()) { throw std::invalid_argument("there is no clip in this chat to take frames from"); }
@@ -1872,7 +2019,7 @@ void server_models::load(const std::string & name, const load_options & opts) {
             throw std::runtime_error("model name=" + name + " is not found");
         }
         if (opts.role == SERVER_ROLE_INSTANCE) {
-            sched->make_room(name);
+            if (common_chat_commands_fork()) { place_fork(name); } else { sched->make_room(name); }
         }
     }
 
@@ -1959,6 +2106,12 @@ void server_models::load(const std::string & name, const load_options & opts) {
             set_child_env(child_env, kv.substr(0, eq), eq == std::string::npos ? "" : kv.substr(eq + 1));
         }
         child_env.push_back(std::string(SERVER_ENV_ROUTER_PORT) + "=" + std::to_string(base_params.port));
+        if (const auto it = place_share.find(name); it != place_share.end() && opts.role == SERVER_ROLE_INSTANCE && !it->second.empty()) {
+            std::string mib;
+            for (const double s : it->second) { mib += (mib.empty() ? "" : ",") + std::to_string((long long) (s * 1024)); }
+            set_child_env(child_env, "GGML_SIM_VRAM_MB", mib);
+            set_child_env(child_env, "GGML_SIM_SHARED", "1"); // its own use counts, not that of the others
+        }
 
         if (opts.role == SERVER_ROLE_DOWNLOAD) {
             inst.meta.status = SERVER_MODEL_STATUS_DOWNLOADING;

@@ -4084,7 +4084,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "while it goes on; off by default. Files outside --models-dir only when no other computer reaches the server",
         [](common_params & params) {
             g_chat_commands_fork = true;
-            params.models_max = 1; // a model takes the whole card
+            params.models_max = 0; // as many as fit (tools/server/server-place-fork.h)
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(

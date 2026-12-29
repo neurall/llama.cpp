@@ -309,6 +309,7 @@ struct mtmd_helper_gen_image_input {
     // called when the text model has read the prompt: lctx is not used after it and may be freed there, so that the card is empty for the picture. NULL for none
     void (*encoded)(void * user_data);
     void * encoded_user_data;
+    const unsigned char * mask; // of mtmd_gen_image_input, NULL for none
 };
 
 // mtmd_gen_image_settle() for a text model that serves nothing but the pictures: it does its one-time work too

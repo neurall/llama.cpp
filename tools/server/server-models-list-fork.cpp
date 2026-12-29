@@ -168,6 +168,19 @@ static const found_file * eyes_of(const found_file & text, const std::vector<fou
     return best;
 }
 
+unsigned long long models_file_size(const std::string & path) {
+    static const std::regex first("(.*-)00001(-of-([0-9]{5})\\.gguf)");
+    unsigned long long res = 0;
+    std::smatch m;
+    const int n = std::regex_match(path, m, first) ? std::stoi(m[3]) : 1;
+    for (int i = 1; i <= n; i++) {
+        std::error_code ec;
+        const auto size = fs::file_size(fs::u8path(n == 1 ? path : m[1].str() + string_format("%05d", i) + m[2].str()), ec);
+        res += ec ? 0 : size;
+    }
+    return res;
+}
+
 std::vector<listed_model> models_find(const std::vector<std::string> & folders) {
     static const std::regex shard("(.*)-([0-9]{5})-of-[0-9]{5}");
     std::vector<found_file> files;

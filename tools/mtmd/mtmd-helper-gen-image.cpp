@@ -312,6 +312,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
     if (own_text) {
         mtmd_gen_image_input inp = {};
         inp.init_image = init.ptr.get();
+        inp.mask       = input->mask;
         inp.n_text     = mtmd_gen_image_encode_text(ctx, input->prompt, false, params->width, params->height, &inp.text);
         inp.n_text_neg = guided ? mtmd_gen_image_encode_text(ctx, input->negative_prompt, true, params->width, params->height, &inp.text_neg) : 0;
         if (inp.n_text == 0 || (guided && inp.n_text_neg == 0)) {
@@ -330,7 +331,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         }
         const size_t n = mtmd_gen_image_n_embd(ctx);
         const mtmd_gen_image_input inp = {
-            text.data(), text.size() / n, text_neg.data(), text_neg.size() / n, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0,
+            text.data(), text.size() / n, text_neg.data(), text_neg.size() / n, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0, input->mask,
         };
         if (input->encoded) {
             input->encoded(input->encoded_user_data);
@@ -348,7 +349,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         }
         const size_t n_embd = llama_model_n_embd(llama_get_model(lctx));
         const mtmd_gen_image_input inp = {
-            text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0,
+            text.data(), text.size() / n_embd, text_neg.data(), text_neg.size() / n_embd, init.ptr.get(), /* images */ nullptr, 0, /* slots */ nullptr, 0, input->mask,
         };
         if (input->encoded) {
             input->encoded(input->encoded_user_data);
@@ -428,6 +429,7 @@ int32_t mtmd_helper_gen_image(mtmd_context * ctx, llama_context * lctx, llama_se
         /*.n_images   =*/ image_ptrs.size(),
         /*.slots      =*/ slots.data(),
         /*.n_slots    =*/ slots.size(),
+        /*.mask       =*/ input->mask,
     };
     if (input->encoded) {
         input->encoded(input->encoded_user_data);

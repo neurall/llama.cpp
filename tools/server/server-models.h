@@ -348,6 +348,12 @@ private:
 
     common_params base_params;
     std::string bin_path;
+
+    // fork: several models at once (server-place-fork.h)
+    std::mutex place_mutex;
+    std::map<std::string, std::vector<double>> place_share; // GiB of each card that a model was started with
+    std::map<std::string, std::pair<double, double>> place_took; // GiB of the cards and of the RAM it took when it ran
+    void place_fork(const std::string & name);
     std::vector<std::string> base_env;
     common_preset base_preset; // base preset from llama-server CLI args
 

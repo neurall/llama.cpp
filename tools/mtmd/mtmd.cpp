@@ -6,6 +6,7 @@
 #include "mtmd-audio.h"
 #include "mtmd-image.h"
 #include "mtmd-gen-image.h"
+#include "mtmd-picture-mask.h"
 #include "mtmd-split-plan.h"
 #include "debug/mtmd-debug.h"
 
@@ -3513,6 +3514,11 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         return 1;
     }
 
+    if (input->mask && (is_video || !input->init_image)) {
+        LOG_ERR("%s: a mask is for a picture and needs the one that it belongs to\n", __func__);
+        return 1;
+    }
+
     const int n_channels = runner.n_channels, n_downscale = runner.n_downscale;
     const int lw = w / n_downscale, lh = h / n_downscale, lt = runner.latent_frames(params->n_frames); // latent cells and frames
     const size_t n_noise = (size_t) lw * lh * lt * n_channels;
@@ -3610,6 +3616,12 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
     }
     const size_t n_fixed = is_video ? init.size() : 0; // known values at the start of x: the steps leave them as they are
 
+    std::vector<float> anew, first_noise; // of each value of x: 1 = drawn, 0 = the noise falls from it along the straight way to init, whatever the sampler does
+    if (input->mask) {
+        for (const uint8_t cell : picture_mask_cells(picture_mask(input->mask, input->mask + (size_t) w * h), w, h, n_downscale)) { anew.insert(anew.end(), n_channels, cell); }
+        if (runner.n_patch > 1) { anew = mtmd_gen_image_patchify(anew, n_channels, lw, lh, runner.n_patch); }
+    }
+
     std::vector<const mtmd_gen_image_layout *> layouts;
     if (!is_video) {
         layouts.push_back(&layout);
@@ -3664,6 +3676,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         std::vector<float> x = x_in;
         runner.h3.next = plan.sigmas[plan.first_step + step + 1];
         std::copy(init.begin(), init.begin() + n_fixed, x.begin()); // a sampler may have added noise to it
+        for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { x[j] = (1 - sigma) * init[j] + sigma * first_noise[j]; } }
         if (!velocity(x, sigma, vs)) {
             res = 2;
             return false;
@@ -3672,6 +3685,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
         for (size_t j = 0; guided && j < v.size(); j++) {
             v[j] = vs[1][j] + plan.cfg_scale * (v[j] - vs[1][j]);
         }
+        for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { v[j] = first_noise[j] - init[j]; } }
         n_calls++;
         LOG_INF("%s: step %d of %d, noise %.4f, %d ms\n", "mtmd_gen_image", step + 1, n_steps, sigma, (int) (ggml_time_ms() - t_start));
         return true;
@@ -3714,6 +3728,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
 
         std::vector<float> x;
         run.noise(x);
+        if (input->mask) { first_noise = x; }
         mtmd_gen_image_start(x, is_video ? std::vector<float>() : init, run.sigmas[0]);
 
         const int64_t t_steps = ggml_time_ms();
@@ -3730,6 +3745,7 @@ int32_t mtmd_gen_image(mtmd_context * ctx, const mtmd_gen_image_params * params,
             return res;
         }
         std::copy(init.begin(), init.begin() + n_fixed, x.begin());
+        for (size_t j = 0; j < anew.size(); j++) { if (anew[j] == 0) { x[j] = init[j]; } }
         LOG_INF("%s: seed %u: %d steps with %d model calls in %d ms\n", __func__, seed, n_steps, n_calls, (int) (ggml_time_ms() - t_steps));
 
         if (n_sound > 0 && runner.has_sound()) {

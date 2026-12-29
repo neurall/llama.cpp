@@ -387,6 +387,12 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     target_include_directories(test-server-pictures-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd)
     target_link_libraries(test-server-pictures-fork PRIVATE server-context mtmd)
 
+    llama_build_and_test(test-mtmd-picture-mask.cpp        LABEL behavior) # inpainting
+    target_include_directories(test-mtmd-picture-mask PRIVATE ${PROJECT_SOURCE_DIR}/tools/mtmd)
+
+    llama_build_and_test(test-server-place-fork.cpp        LABEL behavior) # several models of a chat server at once
+    target_include_directories(test-server-place-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server)
+
     llama_build_and_test(test-server-models-list-fork.cpp  LABEL behavior) # short names of the models in a chat
     target_include_directories(test-server-models-list-fork PRIVATE ${PROJECT_SOURCE_DIR}/tools/server ${PROJECT_SOURCE_DIR}/tools/mtmd)
     target_link_libraries(test-server-models-list-fork PRIVATE server-context mtmd)

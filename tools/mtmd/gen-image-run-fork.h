@@ -2,6 +2,7 @@
 
 // A picture or video model with its text encoder: loaded once, it answers requests. The picture program and the server use it.
 
+#include "mtmd-picture-mask.h"
 #include "arg.h"
 #include "common.h"
 #include "ggml-fork-api.h"
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -41,7 +43,8 @@ inline bool write_pam(const char * path, int w, int h, const unsigned char * rgb
 }
 
 // shortcut: a PNG without compression, 4 bytes a pixel; with zlib in the tree it could be a third of that
-inline bool write_png(const std::string & path, int w, int h, const unsigned char * rgba) {
+// about: how it was made, for programs that show the "parameters" of a picture
+inline bool write_png(const std::string & path, int w, int h, const unsigned char * rgba, const std::string & about = "") {
     static const auto table = [] {
         std::array<uint32_t, 256> t{};
         for (uint32_t i = 0; i < 256; i++) {
@@ -62,6 +65,7 @@ inline bool write_png(const std::string & path, int w, int h, const unsigned cha
         file += big((uint32_t) data.size()) + name + data + big(~crc);
     };
     chunk("IHDR", big(w) + big(h) + std::string("\x08\x06\0\0\0", 5));
+    if (!about.empty()) { chunk("iTXt", std::string("parameters\0\0\0\0\0", 15) + about); } // UTF-8, not compressed
     std::string rows;
     for (int y = 0; y < h; y++) {
         rows += '\0'; // no filter
@@ -87,10 +91,10 @@ inline bool write_png(const std::string & path, int w, int h, const unsigned cha
 }
 
 inline bool write_result(const std::string & path, int w, int h, int n_frames, int fps, const unsigned char * rgba,
-        const float * sound = nullptr, size_t n_samples = 0, int sample_rate = 0) {
+        const float * sound = nullptr, size_t n_samples = 0, int sample_rate = 0, const std::string & about = "") {
     const std::string rate = std::to_string(fps > 0 ? fps : 24);
     if (n_frames == 1) {
-        return path.size() > 4 && path.compare(path.size() - 4, 4, ".png") == 0 ? write_png(path, w, h, rgba) : write_pam(path.c_str(), w, h, rgba);
+        return path.size() > 4 && path.compare(path.size() - 4, 4, ".png") == 0 ? write_png(path, w, h, rgba, about) : write_pam(path.c_str(), w, h, rgba);
     }
     for (int i = 0; i < n_frames; i++) {
         char number[16];
@@ -149,6 +153,7 @@ struct gen_image_options {
     bool        negative_given = false;
     std::vector<float>       sigmas;
     std::vector<std::string> ref_images;
+    std::string mask; // what of the picture is drawn anew: a file, white = anew, a box "left,top,right,bottom", or "auto": what an edit changed
     std::vector<std::string> images; // --image: the model decides what they are to it (place_images)
     size_t ref_room = 0; // of a server: input pictures of 2048 x 2048 that the text context has room for
 };
@@ -194,24 +199,35 @@ struct gen_image_run {
         return !mtmd_support_gen_video(ctx.get()) && mtmd_gen_image_reads_layers(ctx.get()) == 0 && !mtmd_gen_image_has_text_encoder(ctx.get()) && mtmd_support_vision(ctx.get());
     }
 
-    // --image means the same for every model: one that edits changes them, the others start from the first one. Before make_params: an edited picture keeps its size
+    // --image means the same for every model: one that edits changes them, the others start from the first one. Before make_params: an edited picture keeps its size,
+    // one with a mask too
     void place_images() {
+        const std::string first = !o.images.empty() ? o.images[0] : !o.ref_images.empty() ? o.ref_images[0] : o.init_img;
+        if (!o.mask.empty() && first.empty())                       { throw std::invalid_argument("a mask needs the picture that it belongs to"); }
+        if (!o.mask.empty() && mtmd_support_gen_video(ctx.get()))   { throw std::invalid_argument("a mask is for pictures, this model makes clips"); }
+        if (o.mask == "auto" && !edits())                           { throw std::invalid_argument("--mask auto needs a model that edits pictures: it keeps what the edit did not change"); }
         if (edits()) {
             o.ref_images.insert(o.ref_images.end(), o.images.begin(), o.images.end());
-            if (!o.images.empty() && o.width <= 0 && o.height <= 0) {
-                const mtmd::bitmap first(mtmd_helper_bitmap_init_from_file(ctx.get(), o.images[0].c_str(), false, mtmd_helper_init_opt_default()).bitmap);
-                if (!first.ptr) { throw std::runtime_error("the picture " + o.images[0] + " cannot be read"); }
-                const double w = mtmd_bitmap_get_nx(first.ptr.get()), h = mtmd_bitmap_get_ny(first.ptr.get()), scale = std::min(1.0, 2048 / std::max(w, h));
-                const int step = mtmd_gen_image_size_multiple(ctx.get());
-                o.width  = std::max(1, (int) std::lround(w * scale / step)) * step;
-                o.height = std::max(1, (int) std::lround(h * scale / step)) * step;
-            }
         } else if (!o.images.empty() && o.init_img.empty()) {
             o.init_img = o.images[0];
         }
+        if (!first.empty() && (edits() ? !o.images.empty() : !o.mask.empty()) && o.width <= 0 && o.height <= 0) {
+            const mtmd::bitmap picture(mtmd_helper_bitmap_init_from_file(ctx.get(), first.c_str(), false, mtmd_helper_init_opt_default()).bitmap);
+            if (!picture.ptr) { throw std::runtime_error("the picture " + first + " cannot be read"); }
+            const auto usual = mtmd_gen_image_params_default(ctx.get()); // a model that does not edit makes good pictures of about its own size alone
+            const double w = mtmd_bitmap_get_nx(picture.ptr.get()), h = mtmd_bitmap_get_ny(picture.ptr.get());
+            const double scale = edits() ? std::min(1.0, 2048 / std::max(w, h)) : std::min(1.0, std::sqrt((double) usual.width * usual.height / (w * h)));
+            const int step = mtmd_gen_image_size_multiple(ctx.get());
+            o.width  = std::max(1, (int) std::lround(w * scale / step)) * step;
+            o.height = std::max(1, (int) std::lround(h * scale / step)) * step;
+        }
+        if (!o.mask.empty() && o.init_img.empty() && o.mask != "auto") { o.init_img = first; }
+        if (!o.mask.empty() && o.strength < 0) { o.strength = 1.0f; } // nothing of what was there shows through
         if (!o.images.empty()) { LOG_INF("%s %s\n", edits() ? "changes" : "starts from", o.images[0].c_str()); }
         o.images.clear();
     }
+
+    picture_mask mask; // of the last picture, for a program that shows it
 
     mtmd_gen_image_params make_params() const {
         mtmd_gen_image_params gp = mtmd_gen_image_params_default(ctx.get());
@@ -390,8 +406,13 @@ struct gen_image_run {
     }
 
     // out: the pictures or frames, one after the other, 4 bytes a pixel
-    bool make(const std::string & prompt, std::vector<unsigned char> & out) {
-        const mtmd_gen_image_params gp = make_params();
+    // step: of how many, false ends it
+    bool make(const std::string & prompt, std::vector<unsigned char> & out, const std::function<bool(int, int)> & step = nullptr) {
+        mtmd_gen_image_params gp = make_params();
+        if (step) {
+            gp.step_callback = [](int32_t i, int32_t n, void * data) { return (*(const std::function<bool(int, int)> *) data)(i, n); };
+            gp.step_callback_user_data = (void *) &step;
+        }
 
         std::vector<mtmd::bitmap> pictures;
         auto load = [&](const std::string & path) {
@@ -408,9 +429,26 @@ struct gen_image_run {
                 return false;
             }
         }
+        mtmd::bitmap original; // of the size of the result
+        mask.clear();
+        const bool changed = o.mask == "auto";
+        if (!o.mask.empty()) {
+            original.ptr.reset(mtmd_gen_image_fit(changed ? refs.at(0) : init, gp.width, gp.height, true));
+            mask = picture_mask_box(o.mask, gp.width, gp.height);
+            if (!changed && mask.empty()) {
+                const mtmd::bitmap file(mtmd_helper_bitmap_init_from_file(ctx.get(), o.mask.c_str(), false, mtmd_helper_init_opt_default()).bitmap);
+                if (!file.ptr) { throw std::invalid_argument("the mask " + o.mask + " is no picture and no box left,top,right,bottom in the picture"); }
+                const mtmd::bitmap fit(mtmd_gen_image_fit(file.ptr.get(), gp.width, gp.height, true));
+                if (!fit.ptr) { throw std::invalid_argument("the mask " + o.mask + " cannot be used"); }
+                const unsigned char * d = mtmd_bitmap_get_data(fit.ptr.get());
+                for (size_t i = 0; i < (size_t) gp.width * gp.height; i++) { mask.push_back(d[i * 3] + d[i * 3 + 1] + d[i * 3 + 2] > 3 * 127 ? 255 : 0); }
+            }
+            if (!original.ptr) { return false; }
+            if (!changed && std::none_of(mask.begin(), mask.end(), [](uint8_t v) { return v != 0; })) { throw std::invalid_argument("the mask is black: white is what is drawn anew"); }
+        }
         void (*leave)(void *) = [](void * data) { ((common_init_result_ptr *) data)->reset(); };
         const mtmd_helper_gen_image_input inp = {
-            prompt.c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() && !settled ? leave : nullptr, &chat,
+            prompt.c_str(), o.negative_given ? o.negative_prompt.c_str() : nullptr, init, refs.data(), refs.size(), o.pool.empty() && !settled ? leave : nullptr, &chat, mask.empty() ? nullptr : mask.data(),
         };
         if (shared && !chat) { // it left the card to the picture model
             chat = common_init_from_params(cp);
@@ -420,6 +458,13 @@ struct gen_image_run {
             lctx = chat->context();
         }
         out.assign((size_t) gp.width * gp.height * 4 * gp.n_frames * gp.n_batch, 0);
-        return mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data()) == 0;
+        if (mtmd_helper_gen_image(ctx.get(), lctx, 0, &inp, &gp, out.data()) != 0) { return false; }
+        for (int b = 0; original.ptr && b < gp.n_batch; b++) {
+            unsigned char * rgba = &out[(size_t) b * gp.width * gp.height * 4];
+            if (changed) { mask = picture_mask_changed(rgba, mtmd_bitmap_get_data(original.ptr.get()), gp.width, gp.height); }
+            if (mask.empty()) { LOG_WRN("the edit changed all of the picture or nothing: it stays as the model made it\n"); continue; }
+            picture_mask_apply(rgba, mtmd_bitmap_get_data(original.ptr.get()), mask, gp.width, gp.height, 16);
+        }
+        return true;
     }
 };

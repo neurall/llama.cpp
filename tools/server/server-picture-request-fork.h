@@ -127,7 +127,7 @@ static constexpr const char * MEDIA_PAGE = "/media?file=";
 // "image", "audio" or "video" for a name that was made here, nullptr for every other: no folder, no other file. The random end keeps the names from being
 // guessed, the page asks for no key
 inline const char * media_kind(const std::string & name) {
-    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" } };
+    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" }, { "mask-", ".png", "mask" } };
     for (const auto & [start, end, kind] : known) {
         const size_t a = std::strlen(start), b = std::strlen(end);
         if (name.size() > a + b && name.compare(0, a, start) == 0 && name.compare(name.size() - b, b, end) == 0 &&
@@ -177,7 +177,7 @@ inline std::vector<std::string> media_names(const std::string & text) {
         const size_t end = std::min(text.find_first_not_of(in, at), text.size());
         std::string word = text.substr(at, end - at);
         while (!word.empty() && word.back() == '.') { word.pop_back(); } // end of a sentence
-        if (media_kind(word) && std::strcmp(media_kind(word), "preview") != 0) { res.push_back(word); }
+        if (media_kind(word) && std::strcmp(media_kind(word), "preview") != 0 && std::strcmp(media_kind(word), "mask") != 0) { res.push_back(word); }
         at = end;
     }
     return res;
@@ -217,21 +217,34 @@ struct clip_frame {
     std::string data;
 };
 
-// the last clip of a chat and whether it was made here. Before media_feed, which takes the links out
-inline std::pair<std::string, bool> media_last_clip(const json & body) {
+// the last clip ("video") or sound ("audio") of a chat and whether it was made here. Before media_feed, which takes the links out
+inline std::pair<std::string, bool> media_last(const json & body, const char * kind) {
     std::pair<std::string, bool> res;
     for (const auto & m : json_value(body, "messages", json::array())) {
         for (const auto & given : json_value(m, "media_fork", json::array())) {
-            if (given.at(0) == "video") { res = { given.at(1).get<std::string>(), false }; }
+            if (given.at(0) == kind) { res = { given.at(1).get<std::string>(), false }; }
         }
         const json content = json_value(m, "content", json());
         const auto look = [&](const std::string & text) {
-            for (const auto & name : media_names(text)) { if (std::strcmp(media_kind(name), "video") == 0) { res = { name, true }; } }
+            for (const auto & name : media_names(text)) { if (std::strcmp(media_kind(name), kind) == 0) { res = { name, true }; } }
         };
         if (content.is_string()) { look(content.get<std::string>()); }
         if (content.is_array())  { for (const auto & part : content) { look(json_value(part, "text", std::string())); } }
     }
     return res;
+}
+
+inline std::pair<std::string, bool> media_last_clip(const json & body) { return media_last(body, "video"); }
+
+// what is made from clip-X.mp4 or from clip-X-2.mp4: the next number that is not there
+inline std::string media_next_name(const std::string & name, const std::function<bool(const std::string &)> & there) {
+    const size_t dot = name.rfind('.'), dash = name.rfind('-', dot);
+    const bool counted = dash != std::string::npos && dot - dash < 6; // the random end has 8 digits
+    const std::string start = name.substr(0, counted ? dash : dot);
+    for (int n = 2;; n++) {
+        const std::string next = start + "-" + std::to_string(n) + name.substr(dot);
+        if (!there(next)) { return next; }
+    }
 }
 
 // Gives a model the files of a chat: what was made here (its name stands in the text) and what --image, --audio and --video of a message named (field "media_fork",
@@ -316,6 +329,15 @@ inline void media_feed(json & body, const std::vector<std::string> & takes, cons
         m.erase("media_fork");
         for (const auto & given : own) {
             const std::string kind = given.at(0).get<std::string>(), file = given.at(1).get<std::string>();
+            if (kind == "mask") { // a file, a box or a word: of this message alone
+                if (!last) { continue; }
+                if (std::find(takes.begin(), takes.end(), "image") == takes.end()) { throw std::invalid_argument("--mask is for a model that makes pictures"); }
+                const bool here = media_kind(file) != nullptr, name = here || file.find_first_of("./\\") != std::string::npos;
+                const std::string data = !name || file.find('%') != std::string::npos || file.find(',') != std::string::npos ? "" : read(file, here);
+                if (data.empty() && name && file.find(',') == std::string::npos) { throw std::invalid_argument("there is no file " + file); }
+                body["mask"] = data.empty() ? file : "data:image/any;base64," + base64::encode(data);
+                continue;
+            }
             if (kind != "extract") {
                 const bool taken_apart = kind == "video" && own.back().at(0).get<std::string>() == "extract"; // its frames are read, the clip need not be
                 add(file, kind, media_kind(file) != nullptr, last && !taken_apart);

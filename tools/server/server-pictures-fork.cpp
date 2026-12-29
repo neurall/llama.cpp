@@ -123,6 +123,20 @@ static void keep_frames(const std::string & clip, int n_frames) {
     for (int i = 1; i <= n_frames; i++) { fs::remove(fs::u8path(clip + string_format(".%04d.pam", i)), ec); }
 }
 
+std::string media_with_sound(const std::string & clip, const std::string & sound, const std::string & to, bool mix) {
+    std::string said;
+    if (mix) { // a clip without sound has nothing to mix with
+        run_ffmpeg({ "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", "file:" + clip }, said);
+        mix = said.find("audio") != std::string::npos;
+        said.clear();
+    }
+    // as long as the clip: silence behind a short sound, a long one is cut
+    const bool fine = run_ffmpeg({ "ffmpeg", "-y", "-loglevel", "error", "-i", "file:" + clip, "-i", "file:" + sound, "-filter_complex",
+        mix ? "[0:a:0]volume=0.5[a];[1:a:0]volume=0.5[b];[a][b]amix=inputs=2:duration=longest:normalize=0,apad[s]" : "[1:a:0]apad[s]",
+        "-map", "0:v:0", "-map", "[s]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-fflags", "+shortest", "-max_interleave_delta", "100M", "file:" + to }, said);
+    return fine ? "" : said.empty() ? "ffmpeg is not installed" : said;
+}
+
 std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec) {
     namespace fs = std::filesystem;
     std::vector<clip_frame> res;
@@ -174,6 +188,13 @@ static bool write_preview(const std::string & clip) {
     return ok;
 }
 
+// "step 3 of 20, 12 s left": the first step is slower than the others and does not count for the time
+static std::string step_line(int step, int n_steps, double since_second) {
+    std::string res = "step " + std::to_string(step + 1) + " of " + std::to_string(n_steps);
+    if (step > 1) { res += string_format(", %.0f s left", std::ceil(since_second / (step - 1) * (n_steps - step))); }
+    return res + "\n";
+}
+
 static json answer_of(const std::string & model, const std::string & id, const std::string & text, bool chunk) {
     json choice = { {"index", 0}, {"finish_reason", "stop"} };
     choice[chunk ? "delta" : "message"] = { {"role", "assistant"}, {"content", text} };
@@ -194,8 +215,11 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
     struct work {
         std::string prompt, id, url;
         std::vector<std::string> pictures; // it changes or starts from
+        std::string mask, mask_file;       // --mask, and its file when one came with the request
         gen_image_options o;
         std::string file, error;
+        std::string told; // how far it is, since it was last read
+        std::atomic<bool> stop { false }; // nobody waits for it any more
         bool done = false;
     };
     std::mutex mutex;
@@ -222,34 +246,63 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         auto job = std::make_shared<work>();
         job->prompt = picture_prompt_of(body);
         job->o      = picture_options_of(body, g_defaults);
-        for (const auto & url : picture_inputs_of(body, changes.load())) {
+        job->mask   = json_value(body, "mask", std::string());
+        const auto keep = [&](const std::string & url) {
             const size_t data = url.find(";base64,");
             if (url.compare(0, 5, "data:") != 0 || data == std::string::npos) { throw std::invalid_argument("a picture comes as data:, not by its address"); }
             const std::string file = params.media_path + media_new_name("picture-", ".png");
             std::ofstream out(std::filesystem::u8path(file), std::ios::binary);
             out << base64::decode(url.substr(data + 8));
             if (!out) { throw std::runtime_error("failed to write " + file); }
-            job->pictures.push_back(file);
-        }
+            return file;
+        };
+        for (const auto & url : picture_inputs_of(body, changes.load() || !job->mask.empty())) { job->pictures.push_back(keep(url)); }
+        if (job->mask.compare(0, 5, "data:") == 0) { job->mask = job->mask_file = keep(job->mask); }
+        else if (job->mask.find_first_not_of("0123456789.,%") != std::string::npos && job->mask != "auto") { throw std::invalid_argument("--mask takes a picture, a box left,top,right,bottom or auto"); }
         job->id     = gen_chatcmplid();
         job->url    = managed && body.contains("media_url") ? body.at("media_url").get<std::string>() : media_url_fork(params, req);
         {
             std::unique_lock<std::mutex> lock(mutex);
             queue.push_back(job);
             changed.notify_all();
-            changed.wait(lock, [&] { return job->done || stopping.load(); });
         }
-        if (!job->error.empty() || !job->done) {
-            throw std::runtime_error(job->done ? job->error : "the server stops");
-        }
+        // what was told since the last call; false when it is done
+        const auto wait = [&mutex, &changed, &stopping, job, gone = req.should_stop](std::string & told) {
+            std::unique_lock<std::mutex> lock(mutex);
+            while (!changed.wait_for(lock, std::chrono::milliseconds(300), [&] { return job->done || stopping.load() || !job->told.empty(); })) {
+                if (gone && gone()) { job->stop = true; }
+            }
+            told = std::exchange(job->told, "");
+            return !job->done && !stopping.load();
+        };
+        const auto failed = [job] { return job->done ? job->error : std::string("the server stops"); };
+        const std::string shown = json_value(body, "model_shown", name);
         if (!json_value(body, "stream", false)) {
-            return ok(answer_of(json_value(body, "model_shown", name), job->id, job->file, false));
+            for (std::string told; wait(told);) {}
+            if (!failed().empty()) { throw std::runtime_error(failed()); }
+            return ok(answer_of(shown, job->id, job->file, false));
         }
+        std::string first; // an error before the first step has its own status
+        bool runs = wait(first);
+        if (!runs && !failed().empty()) { throw std::runtime_error(failed()); }
         auto res = std::make_unique<server_http_res>();
         res->content_type = "text/event-stream";
-        res->data = "data: " + safe_json_to_str(answer_of(json_value(body, "model_shown", name), job->id, job->file, true)) + "\n\ndata: [DONE]\n\n";
+        res->next = [wait, failed, job, shown, first, runs](std::string & out) mutable {
+            std::string told = std::exchange(first, "");
+            if (told.empty() && runs) { runs = wait(told); }
+            if (runs || !told.empty()) { // seen while it runs, no part of the answer
+                json event = answer_of(shown, job->id, "", true);
+                event["choices"][0]["delta"] = { {"reasoning_content", told} };
+                event["choices"][0]["finish_reason"] = nullptr;
+                out = "data: " + safe_json_to_str(event) + "\n\n";
+                return true;
+            }
+            out = "data: " + safe_json_to_str(failed().empty() ? answer_of(shown, job->id, job->file, true) : json { {"error", format_error_response(failed(), ERROR_TYPE_SERVER)} }) + "\n\ndata: [DONE]\n\n";
+            return false;
+        };
         return res;
     });
+    http.get("/moe/stats", wrap([ok](const server_http_req &) { return ok(server_moe_stats_fork()); })); // .. stats .. of a chat
     http.get("/media", wrap([&params](const server_http_req & req) { return media_page_fork(params, req); }));
     for (const char * path : { "/health", "/v1/health" }) {
         http.get(path, health);
@@ -308,24 +361,47 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 queue.pop_front();
             }
             const auto t0 = std::chrono::steady_clock::now();
-            std::string file, error;
+            std::string file, error, mask, about;
             bool preview = false;
             try {
                 run.o = job->o;
+                if (job->stop) { throw std::runtime_error("stopped"); }
+                if (run.o.seed == UINT32_MAX) { run.o.seed = std::random_device{}(); } // told below the picture: the same one can be made again
                 run.o.images = job->pictures;
+                run.o.mask   = job->mask;
                 run.place_images();
                 const auto gp = run.make_params();
                 std::vector<unsigned char> out;
                 file = gp.n_frames > 1 ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png");
-                if (!run.make(job->prompt, out)) {
-                    error = "the picture was not made, the server's log says why";
+                std::chrono::steady_clock::time_point second;
+                int n_steps = 0;
+                const auto step = [&](int i, int n) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (i == 1) { second = now; }
+                    n_steps = n;
+                    std::lock_guard<std::mutex> lock(mutex);
+                    job->told += step_line(i, n, std::chrono::duration<double>(now - second).count());
+                    changed.notify_all();
+                    return !job->stop && !stopping.load();
+                };
+                const bool made = run.make(job->prompt, out, step);
+                about = "seed " + std::to_string(run.o.seed) + ", " + std::to_string(n_steps) + " steps";
+                if (!made) {
+                    error = job->stop ? "stopped" : "the picture was not made, the server's log says why";
                 } else {
                     size_t n_samples = 0;
                     int32_t rate = 0;
                     const float * sound = mtmd_gen_image_sound(run.ctx.get(), 0, &n_samples, &rate);
-                    if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps, out.data(), sound, n_samples, rate) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
+                    const std::string made_so = job->prompt + "\nSteps: " + std::to_string(n_steps) + ", Seed: " + std::to_string(run.o.seed) + string_format(", Size: %dx%d", gp.width, gp.height) + ", Model: " + name;
+                    if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps, out.data(), sound, n_samples, rate, made_so) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
                         error = "failed to write " + params.media_path + file + (gp.n_frames > 1 ? " (a clip needs ffmpeg)" : "");
                     } else {
+                        if (!run.mask.empty()) { // can be given again: --mask mask-X.png
+                            std::vector<unsigned char> grey;
+                            for (const uint8_t v : run.mask) { grey.insert(grey.end(), { v, v, v, 255 }); }
+                            const std::string name = media_new_name("mask-", ".png");
+                            if (write_png(params.media_path + name, gp.width, gp.height, grey.data())) { mask = "\n\nmask: " + media_answer(job->url, name); }
+                        }
                         preview = gp.n_frames > 1 && write_preview(params.media_path + file);
                         if (gp.n_frames > 1) { keep_frames(params.media_path + file, gp.n_frames); }
                     }
@@ -334,10 +410,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                 error = e.what();
             }
             run.o = own;
+            if (!job->mask_file.empty()) { job->pictures.push_back(job->mask_file); }
+            for (const auto & f : job->pictures) { std::error_code ec; std::filesystem::remove(std::filesystem::u8path(f), ec); } // copies of what came with the request
             SRV_INF("%s%s in %.2f s\n", (params.media_path + file).c_str(), error.empty() ? "" : (" FAILED: " + error).c_str(),
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
             std::lock_guard<std::mutex> lock(mutex);
-            job->file  = error.empty() ? media_answer(job->url, file, preview) : "";
+            job->file  = error.empty() ? media_answer(job->url, file, preview) + "\n\n" + about + mask : "";
             job->error = error;
             job->done  = true;
             changed.notify_all();

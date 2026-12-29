@@ -523,6 +523,8 @@ struct mtmd_gen_image_input {
     // for the first n_slots rows of both texts: 0 = text, i = a row of the i-th picture (from 1); the rows behind them are text
     const int32_t * slots;
     size_t          n_slots;
+    // a byte for each pixel of the result, 0 = it stays as in init_image, which the parts that are drawn anew fit to; NULL: all is drawn
+    const unsigned char * mask;
 };
 
 MTMD_API bool mtmd_support_gen_image(const mtmd_context * ctx);
