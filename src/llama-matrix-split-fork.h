@@ -60,7 +60,8 @@ void matrix_split_time_fork(const void * key, bool parts, double us);
 void matrix_split_call_fork(const void * key, int64_t pos);
 // The graph of the coming pass, by its shape (rows, and what else its graph was built for): a draft's rounds change their rows all the time, and every cut is kept
 // for the next round of its shape. cur is the context's current graph of this kind (o), active the one that may run again
-void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3> & shape, llm_graph_result_ptr & cur, llm_graph_result *& active);
+void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3> & shape, llm_graph_result_ptr & cur, llm_graph_result *& active,
+                            uint32_t n_users);   // whose tokens the pass holds: each brings a round of its own
 // A draft whose own graph reads the KV of layer il of the context key, on that layer's card. From the next change to the parts on, the attention of that layer lies
 // whole on its card: its KV's part is the KV itself, so the draft reads what the parts wrote. il < 0: the draft is gone
 void matrix_split_draft_reads_fork(const void * key, int il);

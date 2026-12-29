@@ -76,6 +76,7 @@ void llama_moe_set_opt(const char * key, const char * value);
 #include "llama-estimate-fork.h"   // thread_search: the decode thread search's rule
 #include "llama-threadstart-fork.h"   // thread_ladder: the thread search before the first request
 #include "llama-kvpad-fork.h"      // the pad of a decode pass from what a rebuild costs
+#include "../ggml/src/ggml-bell-fork.h"   // GGML_BELL_WIDE_TOK, the longest round of one user's draft
 #include "llama-passplan-fork.h"   // ppx_equal_pass: equal prompt passes
 #include "llama-passbalance-fork.h"   // plx_schedule: the shared pass planner
 #include "llama-io-queued-fork.h"   // a state copied in the cards' queues, between two passes of a prompt
@@ -4139,7 +4140,7 @@ void llama_context::synchronize() {
                 llama_rowread_next_fork((int) model.arch, model, memory.get(), nxt);
             }
         }
-    } else if (n_queued_tokens > 1 && !call_is_pass((int64_t) n_queued_tokens, (int64_t) n_outputs, cparams.ctx_other != nullptr, k_pass_granule)) {
+    } else if (n_queued_tokens > 1 && !call_is_pass((int64_t) n_queued_tokens, (int64_t) n_outputs, cparams.ctx_other != nullptr, k_pass_granule, (int64_t) GGML_BELL_WIDE_TOK * cparams.n_seq_max)) {
         // fork: a decode call of a few tokens (the verify call of a draft window, a draft context's catch-up): tokens evaluated, no prompt pass to report
         // or to learn from (the split's and the pass planner's reports below read the cards' prompt counters and wrote the state file on every such call)
         if (!cparams.no_perf) {
@@ -7263,7 +7264,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         bool llama_mtp_fold_req_fork();
         int  llama_lm_window_key_fork();
         const int64_t fold = llama_mtp_fold_on_fork(&model) ? (int64_t) llama_mtp_fold_req_fork() : -1;
-        matrix_split_pick_fork(this, n_outputs > 0, { (int64_t) ubatch.n_tokens, (int64_t) llama_lm_window_key_fork(), fold }, gf_res_prev[n_outputs > 0], gf_res_prev_active);
+        matrix_split_pick_fork(this, n_outputs > 0, { (int64_t) ubatch.n_tokens, (int64_t) llama_lm_window_key_fork(), fold }, gf_res_prev[n_outputs > 0], gf_res_prev_active, std::max(1u, ubatch.n_seqs_unq));
     }
 g_st_m[1] = ggml_time_us();     auto * res = get_gf_res_prev();
     auto * gf  = res->get_gf();
@@ -9020,7 +9021,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
     // take none of the prompt's pass sizing, progress lines, reports and planner samples (each was taken by every call above one token)
     size_t n_out_call = 0;
     for (const auto & t : batch_inp.tokens) { n_out_call += t.output ? 1 : 0; }
-    const bool pass_call = call_is_pass((int64_t) n_tokens_all, (int64_t) n_out_call, cparams.ctx_other != nullptr, k_pass_granule);
+    const bool pass_call = call_is_pass((int64_t) n_tokens_all, (int64_t) n_out_call, cparams.ctx_other != nullptr, k_pass_granule, (int64_t) GGML_BELL_WIDE_TOK * cparams.n_seq_max);
     const bool nested = g_decode_depth > 1;   // a draft's call inside the target's pass hook: the prompt state belongs to the target's call
     const bool pass_report = pass_call && !nested;
     if (!nested) { g_decode_pass = pass_call; }

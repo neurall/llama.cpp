@@ -50,7 +50,9 @@ int main() {
         // and so is every call above the smallest pass (granule 32)
         const bool pass_ok = !call_is_pass(1, 1, false, 32) && !call_is_pass(2, 2, false, 32) && !call_is_pass(9, 9, false, 32) && !call_is_pass(2, 0, true, 32) &&
                              !call_is_pass(32, 0, true, 32) && call_is_pass(2, 1, false, 32) && call_is_pass(20, 1, false, 32) && call_is_pass(20, 0, false, 32) &&
-                             call_is_pass(12000, 1, false, 32) && call_is_pass(12000, 0, true, 32) && call_is_pass(64, 64, false, 32) && call_is_pass(33, 33, false, 32);
+                             call_is_pass(12000, 1, false, 32) && call_is_pass(12000, 0, true, 32) && call_is_pass(64, 64, false, 32) && call_is_pass(33, 33, false, 32) &&
+                             // two users' rounds of 17 tokens in one call; a prompt beside another user's answer token stays a pass
+                             !call_is_pass(34, 34, false, 32, 34) && !call_is_pass(34, 0, true, 32, 34) && call_is_pass(35, 35, false, 32, 34) && call_is_pass(34, 2, false, 32, 34);
         if (!pass_ok) { printf("FAIL call_is_pass: a verify call of a few tokens or a draft's catch-up is booked as a prompt pass\n"); g_fail++; }
         // last_pass_waits: only the expert cache learns from the last pass's time; a dense model without it (Qwen3.8-27B, moe_cache 0) must not stall on it
         const bool wait_ok = last_pass_waits(true, true, true) && !last_pass_waits(true, true, false) && !last_pass_waits(true, false, true) &&

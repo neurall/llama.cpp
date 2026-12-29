@@ -1035,7 +1035,7 @@ void matrix_split_free_fork(matrix_split_ctx & c) {
     g_draft_reads.erase(c.key);
 }
 
-void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3> & shape, llm_graph_result_ptr & cur, llm_graph_result *& active) {
+void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3> & shape, llm_graph_result_ptr & cur, llm_graph_result *& active, uint32_t n_users) {
     state * sp = on_parts(key);
     if (!sp) { return; }
     state & s = *sp;
@@ -1049,7 +1049,7 @@ void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3
         const auto it = std::find_if(s.others.begin(), s.others.end(), [&](const state::kept & k) { return k.o == o && k.shape == shape; });
         llm_graph_result_ptr next;
         if (it != s.others.end()) { next = std::move(it->res); s.others.erase(it); }
-        if (s.shape[o][0] > GGML_BELL_WIDE_TOK) {   // longer than any round of a draft: a prompt's pass, whose length does not come again. Only its memory would stay
+        if (s.shape[o][0] > (int64_t) GGML_BELL_WIDE_TOK * n_users) {   // longer than any round of the users' drafts: a prompt's pass, whose length does not come again. Only its memory would stay
             drop(cur);
         } else {
             const uint32_t nodes = cur->get_max_nodes();
@@ -1058,8 +1058,8 @@ void matrix_split_pick_fork(const void * key, int o, const std::array<int64_t, 3
         }
         if (next) { cur = std::move(next); }
         s.shape[o] = shape;
-        // shortcut: 8 shapes, more than the lengths a draft's round takes; from the draft's own limit once a longer one is worth it
-        if (s.others.size() > 8) { drop(s.others.back().res); s.others.pop_back(); }
+        // shortcut: 8 shapes a user, more than the lengths a draft's round takes; from the draft's own limit once a longer one is worth it
+        while (s.others.size() > (size_t) 8 * n_users) { drop(s.others.back().res); s.others.pop_back(); }
     }
     active = s.cut.count(cur->get_gf()) ? cur.get() : nullptr;
     chains_in_force(s, cur.get());

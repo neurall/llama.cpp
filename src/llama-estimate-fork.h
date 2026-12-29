@@ -43,9 +43,11 @@ static inline std::string ppx_bench_file(const std::string & path, const std::fu
 // Every other call of several tokens is a pass only above the smallest pass a prompt is cut into (granule). The rule was n_tokens > 1: every verify call of
 // 2 tokens was booked as a prompt pass: a planner sample and the state file written, the cards' prompt counters read, the VRAM looked at, the pass limits
 // read from /proc and two log lines (Qwen3.8 with its MTP draft, depth 1: about 1.2 ms of a 24 ms round with the card idle, perf + spans 2026-11-29)
-inline bool call_is_pass(int64_t n_tokens, int64_t n_out, bool ctx_other, int64_t granule) {
+// round_max: the longest round of drafts of all users together (17 tokens each). Two users' round of 34 tokens was booked as a prompt pass (Gemma 4 31B 2026-12-29)
+inline bool call_is_pass(int64_t n_tokens, int64_t n_out, bool ctx_other, int64_t granule, int64_t round_max = 0) {
     if (n_tokens <= 1) { return false; }
     if (!ctx_other && n_out <= 1) { return true; }
+    if ((ctx_other || n_out == n_tokens) && n_tokens <= round_max) { return false; }
     return n_tokens > granule;
 }
 
