@@ -275,6 +275,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-spare-fork.cpp)   # the prompt cache's spare buffer: when to prepare one, when a save takes it (tools/server/server-spare-fork.h), no GPU
     llama_build_and_test(test-server-call-fork.cpp)   # several users: a long prompt is a decode call of its own (tools/server/server-call-fork.h), no GPU
     llama_build_and_test(test-server-parts-fork.cpp)  # stored prompts in parts: cut, shared start, what goes first (tools/server/server-parts-fork.h), no GPU
+    llama_build_and_test(test-sampler-kept-graphs-fork.cpp)  # several kept graphs and one sampler: each graph writes into its own inputs, no GPU
     llama_build_and_test(test-server-pause-fork.cpp)  # several users: the pieces of a long prompt while answers run (tools/server/server-pause-fork.h), no GPU
     llama_build_and_test(test-gpu-fork.cpp LINK llama)
     llama_build_and_test(test-split-fork.cpp)

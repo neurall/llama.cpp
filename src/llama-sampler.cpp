@@ -4038,6 +4038,32 @@ static struct llama_sampler_i llama_sampler_logit_bias_i = {
     /* .copy_state        = */ llama_sampler_backend_copy_state<llama_sampler_logit_bias>,
 };
 
+// fork: the input tensors a sampler made for the graph built last. A context keeps several graphs (one per length of a round, llama-matrix-split-fork.cpp): each
+// remembers its own and gives them back before it runs again. Without this the run would write into the tensors of another graph, or of one that is gone
+LLAMA_API void llama_sampler_inputs_fork(struct llama_sampler * smpl, std::vector<std::vector<ggml_tensor *>> & st, size_t & at, bool save) {
+    const auto one = [&](std::vector<ggml_tensor *> cur) {
+        if (save) { st.push_back(cur); } else { cur = st.at(at++); }
+        return cur;
+    };
+    if (smpl->iface == &llama_sampler_chain_i) {
+        for (auto & e : ((llama_sampler_chain *) smpl->ctx)->samplers) {
+            if (!e.is_backend) { break; }
+            llama_sampler_inputs_fork(e.ptr, st, at, save);
+        }
+    } else if (smpl->iface == &llama_sampler_dist_i) {
+        auto * c = (llama_sampler_dist *) smpl->ctx;
+        c->inp_uniforms = one(c->inp_uniforms);
+    } else if (smpl->iface == &llama_sampler_penalties_i) {
+        auto * c = (llama_sampler_penalties *) smpl->ctx;
+        const auto v = one({ c->inp_token_ids, c->inp_counts });
+        c->inp_token_ids = v[0]; c->inp_counts = v[1];
+    } else if (smpl->iface == &llama_sampler_logit_bias_i) {
+        auto * c = (llama_sampler_logit_bias *) smpl->ctx;
+        const auto v = one({ c->inp_logit_bias, c->inp_logit_idxs });
+        c->inp_logit_bias = v[0]; c->inp_logit_idxs = v[1];
+    }
+}
+
 struct llama_sampler * llama_sampler_init_logit_bias(
                          int32_t   n_vocab,
                          int32_t   n_logit_bias,

@@ -2139,6 +2139,17 @@ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & par
     return res;
 }
 
+void llama_sampler_inputs_fork(struct llama_sampler * smpl, std::vector<std::vector<ggml_tensor *>> & st, size_t & at, bool save);   // llama-sampler.cpp (no header edit)
+namespace {
+struct input_sampling_kept : llm_graph_input_sampling {   // fork: with the samplers' input tensors of this graph
+    using llm_graph_input_sampling::llm_graph_input_sampling;
+    std::map<llama_seq_id, std::vector<std::vector<ggml_tensor *>>> inps;
+    void set_input(const llama_ubatch * ubatch) override {
+        for (auto & [id, st] : inps) { size_t at = 0; llama_sampler_inputs_fork(samplers.at(id), st, at, false); }
+        llm_graph_input_sampling::set_input(ubatch);
+    }
+};
+}
 void llm_graph_input_sampling::set_input(const llama_ubatch * ubatch) {
     // set the inputs only for the active samplers in the current ubatch
     std::unordered_set<llama_seq_id> active_samplers;
@@ -7500,7 +7511,8 @@ void llm_graph_context::build_sampling() const {
     std::array<ggml_tensor *, 2> outs;
     outs[0] = res->t_logits;
 
-    auto inp_sampling = std::make_unique<llm_graph_input_sampling>(samplers);
+    auto inp_sampling = std::make_unique<input_sampling_kept>(samplers);
+    auto & kept_inps = inp_sampling->inps;   // the graph owns the object from here on
     res->add_input(std::move(inp_sampling));
 
     std::map<llama_seq_id, std::vector<uint32_t>> sampling_rows;
@@ -7592,6 +7604,8 @@ void llm_graph_context::build_sampling() const {
             }
         }
     }
+
+    for (const auto & [seq_id, sampler] : samplers) { size_t at = 0; llama_sampler_inputs_fork(sampler, kept_inps[seq_id], at, true); }
 
     // TODO: Call backend_accept after all samplers have been applied.
     /*
