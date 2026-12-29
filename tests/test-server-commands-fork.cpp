@@ -258,13 +258,13 @@ int main() {
         auto [c3, m3] = taught(chat({ {"user", "hi"}, {"assistant", "x"}, {"user", ".. teach rules .. a book"} }));
         assert(!c3.state.model.count("-m") && m3[2]["content"] == "RULES\n\na book" && in(".. teach rules @olmo .. x") == "[.. teach rules @olmo .. x|no]");
         assert(!taught(chat({ {"user", ".. teach the kids .. x"} })).first.any);
-        const auto far = [](const std::string & w) { return w == "far" ? 3 : w == "olmo" ? 1 : 0; };
+        const auto distant = [](const std::string & w) { return w == "far" ? 3 : w == "olmo" ? 1 : 0; };
         std::string to_far = ".. teach rules @far .. a book";
-        assert(chat_teach_far(to_far, "..", far, "RULES") && to_far == "@far RULES\n\na book" && !chat_teach_far(to_far, "..", far, "RULES"));
+        assert(chat_teach_far(to_far, "..", distant, "RULES") && to_far == "@far RULES\n\na book" && !chat_teach_far(to_far, "..", distant, "RULES"));
         to_far = ".. teach rules @olmo .. a book";
-        assert(!chat_teach_far(to_far, "..", far, "RULES"));
+        assert(!chat_teach_far(to_far, "..", distant, "RULES"));
         json b4 = chat({ {"user", ".. teach rules @far .. a book"}, {"assistant", "**far:** x"}, {"user", "hi"} });
-        const auto c4 = chat_commands_of(b4, {}, "..", far, [] { return std::string("RULES"); });
+        const auto c4 = chat_commands_of(b4, {}, "..", distant, [] { return std::string("RULES"); });
         assert(c4.state.model.empty() && b4["messages"][0]["content"] == "@far a book" && b4["messages"][2]["content"] == "hi");
         const json told = chat({ {"user", chat_rules("..", "Text: olmo")}, {"assistant", "clip-1-aaaaaaaa.mp4"}, {"user", chat_rules("..", "Text: olmo")} });
         assert(!chat_looks(told) && chat_frames_asked(told).empty());
