@@ -24,7 +24,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/neurall/llama.cpp/release/fo
 
 Single steps: `report`, `setup` (fork release binary or source build, upstream built from source at a pinned commit, `STOCK_REF`), `bench MODEL.gguf ...`, `pack`.
 Useful env: `GPUS="1 2 4"`, `TESTS="t100 pf12k"` (short decode, 12k-token prompt), `RUNS=2`, `THREADS`, `FORK_BUILD=1`, `POD_DIR` (default `/workspace/pod`).
-Both builds run the way a user would start them (no flags), cold, `-n` runs each; rows go to `results/run-history.csv` (`hw=pod-<n>gpu`, campaign `pod`), the table to `results/summary.txt`.
+Both builds run the way a user would start them (no flags), cold, `-n` runs each; the table goes to `results/summary.txt`.
 
 ## Reading `report`
 
