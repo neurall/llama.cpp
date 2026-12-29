@@ -21,6 +21,7 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 
 #include "build-info.h"
 #include "common.h"
+#include "cpu-topo-fork.h"
 #include "fit.h"
 #include "llama.h"
 #include "llama-fork-hooks.h"
@@ -1797,7 +1798,8 @@ private:
             mparams.use_gpu          = params_base.mmproj_use_gpu;
             mparams.device           = params_base.mmproj_device;
             mparams.print_timings    = false;
-            mparams.n_threads        = params_base.cpuparams.n_threads;
+            mparams.n_threads        = !params_base.cpuparams.auto_threads ? params_base.cpuparams.n_threads :   // the true cores, as an answer starts: the pool's limit counts every hardware thread
+                                       common_thread_start_fork(common_cpu_physical_count_fork(), params_base.cpuparams.n_threads);
             mparams.flash_attn_type  = params_base.flash_attn_type;
             mparams.warmup           = params_base.warmup;
             mparams.image_min_tokens = params_base.image_min_tokens;
