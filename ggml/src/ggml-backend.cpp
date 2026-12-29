@@ -2994,6 +2994,9 @@ static int ggml_backend_sched_backend_id_from_cur(ggml_backend_sched_t sched, st
                         if (ggml_backend_supports_op(sched->backends[b], tensor) && ggml_backend_offload_op(sched->backends[b], tensor)) { SET_CAUSE(tensor, "1.dgpu"); return b; }
                     }
                 }
+                // fork: a norm, bias or scale in RAM is too small to choose a backend by: the operation runs where its neighbours do. The card's rule counts rows, one token's
+                // query has a row a head: each layer in RAM sent that multiplication to the card and took it back (3-6 % of an answer on an 8 GB card, 2026-12-29)
+                if (sched->op_offload && src_backend_id == sched->n_backends - 1 && (tensor->op == GGML_OP_MUL || tensor->op == GGML_OP_ADD) && ggml_nelements(src) < ggml_nelements(tensor)) { return -1; }
                 // check if a backend with higher prio wants to offload the op
                 if (sched->op_offload && src_backend_id == sched->n_backends - 1 && ggml_backend_buffer_is_host(src->buffer)) {
                     for (int b = 0; b < src_backend_id; b++) {
