@@ -15,6 +15,7 @@
 #include "../src/llama-sidefile-fork.h"
 #include "../src/llama-densecache-fork.h"
 #include "../src/llama-estimate-fork.h"
+#include "../src/llama-kvzone-fork.h"   // kvz_grows
 #include "../src/llama-passplan-fork.h"   // settled_token_us
 #include "../src/llama-place-fork.h"
 #include "../src/llama-splitplan-fork.h"   // dsb_matrix_shares: the cards' parts of a cut matrix
@@ -1432,7 +1433,7 @@ bool common_pool_expected_fork(const common_params & params);
 bool common_pool_expected_fork(const common_params & params) {
     const char * alias = llama_moe_get_opt("alias");
     if (params.fork_off || (alias && atoi(alias) == 0)) { return false; }
-    return !common_model_dense_fork(params.model.path) || dense_pool_on(params.fork_off, 1, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding);
+    return !common_model_dense_fork(params.model.path) || dense_pool_on(params.fork_off, 1, llama_moe_get_opt("dense-pool"), params.n_parallel <= 1 || params.kv_unified, params.embedding);
 }
 
 // each layer's dense bytes (blk.N tensors that are not experts), over all splits; the vector's size is the layer count
@@ -3443,7 +3444,7 @@ static void common_moe_cache_auto_impl(common_params & params) {
         const std::string pf = std::string(",") + (llama_moe_get_opt("prefer") ? llama_moe_get_opt("prefer") : "") + ",";
         const bool pf_in = pf.find("input") != std::string::npos, pf_out = pf.find("output") != std::string::npos;
         g_dense_src_fork.arch = arch; g_dense_src_fork.n_embd = n_embd; g_dense_src_fork.plain = loop_n <= 1 && !folded;
-        const bool pool = dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel, params.embedding);
+        const bool pool = dense_pool_on(params.fork_off, ng, llama_moe_get_opt("dense-pool"), params.n_parallel <= 1 || params.kv_unified, params.embedding);
         // the joint device of -sm tensor keeps its own buffers: no pool under it (given by hand, or picked here)
         const common_params before = params;
         bool cut = params.split_mode == LLAMA_SPLIT_MODE_TENSOR || common_dense_halves(params, arch, n_phys, n_embd, loop_n <= 1 && !folded, pf_in, pf_out, pool);
@@ -4575,10 +4576,10 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         /*.shares_compute =*/ params.speculative.draft.ctx_paired,
     };
 
-    // --moe kv-tail=1 without -c: the KV memory is not reserved at load (it lives at the tail of the pool or in the arena, grown per request), so the fit must not count it
+    // --moe kv-tail=1, with a -c or without: the KV memory is not reserved at load (it lives at the tail of the pool or in the arena, grown per request), so the fit must not count it
     // for the whole trained context: it pushed the experts of a 16 GB machine to the CPU (Qwen3.6-35B on 2 x 8 GB: 57 against 150 t/s). A small context here, the real one is set per request.
     const char * kt_fit = llama_moe_get_opt("kv-tail");
-    const char * kg_fit = llama_moe_get_opt("kv-ctx-given");
+    const bool kv_grows = kt_fit && atoi(kt_fit) != 0 && kvz_grows(cparams.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_DISABLED, cparams.n_seq_max, cparams.kv_unified, cparams.type_k == cparams.type_v, cparams.offload_kqv);
     const uint32_t n_ctx_before_fit = cparams.n_ctx;
     const bool ts_before_fit = std::any_of(std::begin(params.tensor_split), std::end(params.tensor_split), [](float v) { return v != 0.0f; });
     // what a second fit starts from (dense_stay_refit): the fit refuses params it has set itself
@@ -4586,7 +4587,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
     const llama_context_params cparams_before_fit = cparams;
     const std::vector<float>   split_before_fit(std::begin(params.tensor_split), std::end(params.tensor_split));
     const auto                 tbo_before_fit = params.tensor_buft_overrides;
-    if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = std::max<uint32_t>(params.fit_params_min_ctx, 4096); }
+    if (kv_grows) { cparams.n_ctx = std::max<uint32_t>(params.fit_params_min_ctx, 4096); }
     // layers that come and go: the fit counts the layers an answer can hold, so beside a small pass's graph; a prompt's larger graph takes the room of layers that leave
     const uint32_t n_ubatch_before_fit = cparams.n_ubatch;
     if (g_dense_movable_fork > 0) { cparams.n_ubatch = std::min<uint32_t>(cparams.n_ubatch, 512); }
@@ -4597,7 +4598,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         params.fit_params_min_ctx,
         fit_counts_draft(has_draft || spec_mtp, g_dense_movable_fork) ? &extra : nullptr,
         params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
-    if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
+    if (kv_grows) { cparams.n_ctx = n_ctx_before_fit; }
     cparams.n_ubatch = n_ubatch_before_fit;
     // no --moe dense-layers given: a model that is not whole on the cards keeps this fit, and the weights of its card layers are entries of the cache (dense_entries_auto).
     // One that is whole does so when its longest context needs the layers' room. Not beside the answer on the matrices' parts, which has the weights on the cards for good
@@ -4637,7 +4638,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
         std::copy(tbo_before_fit.begin(), tbo_before_fit.end(), params.tensor_buft_overrides.begin());
         if (!params.ubatch_user) { params.n_ubatch = cparams.n_ubatch = std::min<uint32_t>(cparams.n_ubatch, g_dense_ubatch_fixed_fork); }
         if (model_dry) { cparams_dft.n_ubatch = common_speculative_draft_ubatch(model_dry.get(), std::min<uint32_t>(n_ubatch_dft_given, cparams.n_ubatch)); }
-        if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = std::max<uint32_t>(params.fit_params_min_ctx, 4096); }
+        if (kv_grows) { cparams.n_ctx = std::max<uint32_t>(params.fit_params_min_ctx, 4096); }
         common_fit_params(params.model.get_paths(), &mparams, &cparams,
             params.tensor_split,
             params.tensor_buft_overrides.data(),
@@ -4645,7 +4646,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
             params.fit_params_min_ctx,
             fit_counts_draft(has_draft || spec_mtp, 0) ? &extra : nullptr,
             params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR);
-        if (kt_fit && atoi(kt_fit) != 0 && !(kg_fit && atoi(kg_fit) != 0)) { cparams.n_ctx = n_ctx_before_fit; }
+        if (kv_grows) { cparams.n_ctx = n_ctx_before_fit; }
         LOG_WRN("dense-pool: the model is not whole on the cards (%d of %d layers and the output beside a pass of 512 tokens): its layers stay where the fit puts them, fitted "
                 "at a pass of %u tokens%s: %d on the cards\n", n_first, g_dense_movable_fork, cparams.n_ubatch, has_draft || spec_mtp ? " with the draft counted" : "", mparams.n_gpu_layers);
     }

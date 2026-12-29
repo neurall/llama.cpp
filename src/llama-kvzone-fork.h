@@ -5,6 +5,7 @@
 #include "llama-poolalloc-fork.h"   // poolx_floor: a ring floor as the reading thread sees it (a trial on its own thread)
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -38,6 +39,24 @@ static inline bool kvz_layout_changed(size_t lo, size_t lo_old, size_t h, size_t
 static inline size_t kvz_read_cells(size_t cells, size_t pad, size_t cap = (size_t) -1) {
     pad = pad > 0 ? pad : 1;
     return std::min((cells + pad - 1) / pad * pad, cap);
+}
+// Several users (sequences) share the zone when their cells are in one store (--kv-unified): the zone counts cells, not whose they are. Separate stores of a
+// fixed size each (streams) cannot grow in it
+static inline bool kvz_users_ok(uint32_t n_seq_max, bool one_store) { return n_seq_max <= 1 || one_store; }
+// The cells a call of n tokens can reach. `end`: the highest cell in use + 1, `used`: the cells in use. A user who left leaves free cells between those of the
+// others; the search takes the lowest free cells first (kvz_search_from), so a call only grows the zone by what those cannot hold
+static inline size_t kvz_call_end(size_t end, size_t used, size_t n) { return std::max(end, used + n); }
+// where that search starts: at cell 0 while a free cell lies between used ones, else behind the last one (nothing to scan for an answer token)
+static inline uint32_t kvz_search_from(uint32_t end, uint32_t used) { return used < end ? 0 : end; }
+// whether a context's KV can be the record that grows in the pool: flash attention, one store for all users, K and V of one type, the KV on the cards. The layer fit asks the
+// same before the context exists: a KV that grows is not reserved, so a -c given by the user is no reason to leave layers in RAM
+static inline bool kvz_grows(bool flash_off, uint32_t n_seq_max, bool one_store, bool same_type, bool on_cards) {
+    return !flash_off && kvz_users_ok(n_seq_max, one_store) && same_type && on_cards;
+}
+// the cells of the store without -c: each user may reach the model's maximum, all of them together what the cards' free VRAM holds (`fit`; every cell costs 52 bytes of RAM
+// whether it is used or not), and one user alone always the maximum. OLMoE's 4 users shared its 4096 cells
+static inline uint32_t kvz_store_cells(uint32_t n_ctx_train, uint32_t n_seq_max, uint64_t fit) {
+    return (uint32_t) std::max<uint64_t>(n_ctx_train, std::min<uint64_t>({ (uint64_t) n_ctx_train * std::max<uint32_t>(1, n_seq_max), fit, UINT32_MAX / 256 * 256 }));
 }
 // The cells the zone backs for an answer call. `need`: the cells the call itself needs, in whole pads; `wide`: the cells its graph reads (rounded up to the
 // answer's pad, llama-kvpad-fork.h). The wide count, whole, whenever the card can hold it: between the experts' floor and the least this graph borrows (`lend`,

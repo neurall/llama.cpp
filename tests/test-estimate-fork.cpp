@@ -584,11 +584,11 @@ int main() {
         auto need = [&](double model, double experts, int n_gpu) { return model - experts + 1.5 * G + 0.25 * G * n_gpu; };   // cache_need as common.cpp counts it
         auto check = [&](const char * what, bool ok) { if (!ok) { printf("FAIL moe place: %s\n", what); g_fail++; } };
         // a dense model in the pool: --fork off is pure stock whatever --moe says (user 2026-12-23), no GPU no pool
-        check("dense pool: --fork off wins over --moe dense-pool=1", !dense_pool_on(true, 1, "1", 1, false));
-        check("dense pool: no GPU", !dense_pool_on(false, 0, "1", 1, false));
-        check("dense pool: set by hand", dense_pool_on(false, 1, "1", 4, false) && !dense_pool_on(false, 1, "0", 1, false));
-        check("dense pool: the default for one sequence, not for several slots or embeddings",
-              dense_pool_on(false, 1, nullptr, 1, false) && !dense_pool_on(false, 1, nullptr, 4, false) && !dense_pool_on(false, 1, nullptr, 1, true));
+        check("dense pool: --fork off wins over --moe dense-pool=1", !dense_pool_on(true, 1, "1", true, false));
+        check("dense pool: no GPU", !dense_pool_on(false, 0, "1", true, false));
+        check("dense pool: set by hand", dense_pool_on(false, 1, "1", false, false) && !dense_pool_on(false, 1, "0", true, false));
+        check("dense pool: the default for one KV store, not for a KV per slot or embeddings",
+              dense_pool_on(false, 1, nullptr, true, false) && !dense_pool_on(false, 1, nullptr, false, false) && !dense_pool_on(false, 1, nullptr, true, true));
         check("dense pool: a small model takes its q8_0 KV, its graph and its mask; one that needs more or whose layers come and go takes the card; a draft adds only its own size",
               dense_pool_cap((size_t) (20 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2.5 * G) && dense_pool_cap((size_t) (2 * G), false, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (2 * G) &&
               dense_pool_cap((size_t) (20 * G), true, (size_t) G, (size_t) (0.5 * G), 131072, 4096, 0) == (size_t) (20 * G) && dense_pool_cap((size_t) (20 * G), false, (size_t) G, 0, 131072, 4096, 0) == (size_t) (20 * G) &&

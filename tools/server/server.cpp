@@ -167,6 +167,12 @@ static bool server_prepare_params(common_params & params, server_role_type role_
             params.n_parallel = 1;
             params.kv_unified = true;
         }
+        // fork: several slots share one KV store that grows with what their requests hold together (user 2026-12-29: "growing kv for several users"). A store of
+        // a fixed size each left a dense model larger than its card 4096 tokens a slot. --no-kv-unified: a KV each, as upstream
+        if (params.n_parallel > 1 && !params.kv_unified && !params.fork_off && !params.embedding && !llama_moe_get_opt("kv-unified-given")) {
+            SRV_INF("%d slots share one KV that grows with their requests (--no-kv-unified: a fixed part each)\n", params.n_parallel);
+            params.kv_unified = true;
+        }
     }
 
     // size the KV pool from --kv-unified-per-slot, unless the user pinned it with -c

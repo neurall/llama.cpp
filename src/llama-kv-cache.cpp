@@ -196,6 +196,7 @@ size_t llama_kv_cache_tail_ratio_fork(const void * kv) {   // declared where it 
     const auto it = g_tail_rows.find(kv);
     return it != g_tail_rows.end() ? it->second.ratio : 1;
 }
+uint32_t llama_kv_cache_users_fork(const void * kv) { return ((const llama_kv_cache *) kv)->get_n_seq_max(); }   // the same: a record's owner is its cache
 
 llama_kv_cache::llama_kv_cache(
         const llama_model & model,
@@ -698,6 +699,13 @@ llama_kv_cache::llama_kv_cache(
                     const size_t used = v_cells.empty() ? 0 : (size_t) v_cells[0].used_max_p1();
                     const size_t live = nsm * (nsw + 1) + n;
                     return std::min<size_t>((size_t) get_size(), std::max(used, live));
+                };
+            }
+            else if (n_seq_max > 1 && !tail_rows_get(this)) {   // several users: a call fills the free cells of those who left first; a saved prompt comes back in one piece, behind them
+                reg.need = [this](size_t n) -> size_t {
+                    if (v_cells.empty()) { return n; }
+                    const size_t end = v_cells[0].used_max_p1();
+                    return std::min<size_t>((size_t) get_size(), g_kv_restoring ? end + n : kvz_call_end(end, v_cells[0].get_used(), n));
                 };
             }
             reg.detach = [this]() {
@@ -1666,6 +1674,10 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
         // Without the pool too (ring_low_fork): the answer reads fewer cells
         if ((kv_tail_on || ring_low_fork()) && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
             head_cur = 0;
+        }
+        // several users in one growing record: the free cells of a user who left are taken before new rows (the zone is sized for that, kvz_call_end)
+        else if (kv_tail_on && n_seq_max > 1) {
+            head_cur = kvz_search_from(cells.used_max_p1(), cells.get_used());
         }
 
         if (n_tokens > csize) {

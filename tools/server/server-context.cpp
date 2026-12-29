@@ -4,6 +4,7 @@ bool llama_mtp_fold_on_fork(const llama_model * model);   // fork: src/models/qw
 // ggml-backend.cpp: host memory asks the RAM pool first (bug-log 30); declared here, no header edit
 extern "C" bool ggml_backend_host_ask_fork(size_t size);
 extern "C" void ggml_pheap_lent_fork(bool on);
+#include "server-call-fork.h"
 #include "server-context.h"
 #include <atomic>
 #include <thread>
@@ -2071,7 +2072,9 @@ private:
             const int n_ctx_capped = params_base.kv_unified_per_slot > 0 ?
                 std::min(n_ctx_seq, params_base.kv_unified_per_slot) : n_ctx_seq;
 
-            if (n_ctx_capped > n_ctx_train) {
+            // fork: several users in one store: its size is the sum of theirs, each slot is limited to the training context anyway
+            const bool shared_store = params_base.kv_unified && params_base.n_parallel > 1 && params_base.kv_unified_per_slot <= 0;
+            if (n_ctx_capped > n_ctx_train && !shared_store) {
                 SRV_WRN("the slot context (%d) exceeds the training context of the model (%d) - capping\n",
                         n_ctx_capped, n_ctx_train);
             }
@@ -4958,7 +4961,7 @@ private:
         int32_t off_next = 0;
         int32_t n_batch = llama_n_batch(ctx_tgt);
         for (int32_t off = 0; off < batch.size(); off = off_next) {
-            const int32_t n_tokens = std::min(n_batch, batch.size() - off);
+            const int32_t n_tokens = params_base.fork_off ? std::min(n_batch, batch.size() - off) : server_call_len_fork(batch.tokens, off, n_batch);   // fork: a long prompt runs alone
             try {
                 scoped_timer t(t_decode, n_decode);
                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()

@@ -494,6 +494,28 @@ int main() {
         CHECK(widths(16384, true, 256) != widths(16384, true, 1024));     // a pad changed inside request 1: request 2 reads another width from its first token on
         CHECK(kvz_answer_cells(14592, 15360, lend + rings + 15360 * row, lend, rings, row) == 14592);       // no room for the whole pad: the call's own cells
         CHECK(kvz_answer_cells(14592, 15360, lend + rings + 15360 * row + 1, lend, rings, row) == 15360);
+        // several users in one store: B's 200 cells sit behind A's freed 500; a call of 300 fits into them, one of 700 adds 200 rows, the search finds them from cell 0
+        CHECK(kvz_users_ok(1, false) && kvz_users_ok(8, true) && !kvz_users_ok(2, false));
+        CHECK(kvz_call_end(700, 200, 300) == 700 && kvz_call_end(700, 200, 700) == 900 && kvz_call_end(700, 700, 1) == 701);
+        CHECK(kvz_search_from(700, 200) == 0 && kvz_search_from(700, 700) == 700 && kvz_search_from(0, 0) == 0);
+        // which contexts grow: one user with any store, several only with one store; never without flash attention, with K and V of two types or with the KV in RAM
+        CHECK(kvz_grows(false, 1, false, true, true) && kvz_grows(false, 4, true, true, true) && !kvz_grows(false, 4, false, true, true));
+        CHECK(!kvz_grows(true, 1, true, true, true) && !kvz_grows(false, 1, true, false, true) && !kvz_grows(false, 1, true, true, false));
+        // the store without -c: one user the model's maximum whatever fits; OLMoE's 4 users 4096 each, not 4096 together; else what fits, never less than one maximum
+        CHECK(kvz_store_cells(262144, 1, 0) == 262144 && kvz_store_cells(262144, 1, 2330000) == 262144);
+        CHECK(kvz_store_cells(4096, 4, 5000000) == 16384 && kvz_store_cells(262144, 2, 299008) == 299008 && kvz_store_cells(262144, 2, 0) == 262144);
+        CHECK(kvz_store_cells(10485760, 1000, UINT64_MAX) == UINT32_MAX / 256 * 256);
+        {   // the bound holds for any mix of users: cells taken lowest first never pass kvz_call_end
+            std::vector<int> own(4096, -1); unsigned rnd = 1; bool ok = true;
+            for (int step = 0; step < 4000; ++step) {
+                rnd = rnd * 1103515245u + 12345u; const int u = (rnd >> 16) % 5, n = 1 + (rnd >> 20) % 200;
+                size_t end = 0, used = 0; for (size_t c = 0; c < own.size(); ++c) { if (own[c] >= 0) { end = c + 1; ++used; } }
+                if ((rnd >> 8) % 3 == 0 || used + n > own.size()) { for (auto & o : own) { if (o == u) { o = -1; } } continue; }
+                size_t top = 0, left = n; for (size_t c = kvz_search_from((uint32_t) end, (uint32_t) used); left > 0 && c < own.size(); ++c) { if (own[c] < 0) { own[c] = u; top = c + 1; --left; } }
+                ok = ok && left == 0 && top <= kvz_call_end(end, used, n);
+            }
+            CHECK(ok);
+        }
         CHECK(kvz_answer_cells(14592, 0, floor, lend, rings, row) == 14592);                               // a prompt call has no wide count
     }
     {   // the pad decided at the start (measured: a rebuild, a token, a cell; ms, ms, us)

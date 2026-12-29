@@ -525,7 +525,7 @@ struct moe_cache {
         size_t                fit_short = 0;    // bytes the last worst-case reserve's graph ran over what the pool lends (llama_moe_cache_alias_fit_fork), 0: it fit
         // KV zone (--moe kv-tail=1, fork/docs/kv-grow.md): the records of the caches on this card interleaved in one combined row per cell (kv_row bytes, record r at
         // byte `prefix` of it), [kv_start, kv_start + kv_h * kv_row) of the buffer, behind the compute lend and in front of the experts; blocks under it are owner -3
-        struct kvt_run { void * owner = nullptr; size_t bytes = 0, row = 0, pad = 1, prefix = 0, cells_max = 0, ratio = 1; bool fixed = false; std::function<size_t()> rows; std::function<size_t(size_t)> need; std::function<void(ggml_backend_buffer_t, uint8_t *, size_t)> attach; size_t cells = 0, plan = 0, laid = 0; float bpv = 2.0f;   // plan: the cells the prompt being planned will fill; bpv: bytes per value of the record's types
+        struct kvt_run { void * owner = nullptr; size_t bytes = 0, row = 0, pad = 1, prefix = 0, cells_max = 0, ratio = 1; bool fixed = false, users = false; std::function<size_t()> rows; std::function<size_t(size_t)> need; std::function<void(ggml_backend_buffer_t, uint8_t *, size_t)> attach; size_t cells = 0, plan = 0, laid = 0; float bpv = 2.0f;   // plan: the cells the prompt being planned will fill; bpv: bytes per value of the record's types
                          std::function<size_t(ggml_type, ggml_type, const std::vector<char> *, std::vector<llama_kv_tail_fork::seg> *)> layout;   // qkv-ram-fallback in place (llama_kv_tail_fork)
                          std::function<void(ggml_type, ggml_type, const std::vector<char> *, const std::vector<std::pair<uint8_t *, size_t>> *, ggml_backend_buffer_t)> retype;
                          std::function<ggml_tensor *(int32_t, bool)> rot;
@@ -7551,6 +7551,7 @@ static std::vector<llama_kv_tail_fork> g_kvt;
 static struct { std::atomic<size_t> claim_n{0}, release_n{0}, evicted{0}; } g_kvs;
 
 size_t llama_kv_cache_tail_ratio_fork(const void * kv);   // llama-kv-cache.cpp: the tokens one row of a record covers (declared here, no header edit)
+uint32_t llama_kv_cache_users_fork(const void * kv);   // llama-kv-cache.cpp: how many users share the record
 size_t llama_kv_cache_tail_tokens_fork(const void * kv, size_t cells);   // llama-kv-cache.cpp: the tokens a record of `cells` cells covers (declared here, no header edit)
 // Which records of a card are laid out at full size in front of the growing rows (fixed) and which grow with the zone, one combined row per cell. A record whose rows
 // cover fewer tokens than the largest is a sliding-window ring (its cells are reused): fixed. A compressed cache (DSV4: one row per `ratio` tokens, written at row
@@ -8135,11 +8136,12 @@ static bool kv_tail_plan(moe_cache * mc, size_t plan_extra, bool reset_plan, boo
             if (r.fixed) { continue; }   // the rings are sized on their own below
             pad_g = std::max<size_t>(pad_g, r.pad);
             const size_t c = r.rows ? r.rows() : 0;
+            const size_t reach = r.users && r.need ? std::min(r.need(plan_extra), c + plan_extra) : c + plan_extra;   // several users: free cells between the used ones are taken first
             if (!dry) {
                 r.cells = c;
-                if (plan_extra > 0) { r.plan = c + plan_extra; } else if (reset_plan) { r.plan = 0; }
+                if (plan_extra > 0) { r.plan = reach; } else if (reset_plan) { r.plan = 0; }
             }
-            const size_t plan = !dry ? r.plan : (plan_extra > 0 ? c + plan_extra : (reset_plan ? 0 : r.plan));
+            const size_t plan = !dry ? r.plan : (plan_extra > 0 ? reach : (reset_plan ? 0 : r.plan));
             size_t e = std::max(c, plan);
             // every decode-size call, not only a one-token one: a draft's verify call (2+ rows) planned without the decode pad and shrank the zone the draft's own
             // one-token step had just grown: 830 moves of the zone in a 1024-token answer against 10 without a draft (W10 Qwen4 + MTP, 2026-12-06)
@@ -8321,6 +8323,7 @@ static void kv_tail_bind(moe_cache * mc, moe_cache::alias_pool & ap) {
         kr.unit = r.layout ? kv_rec_unit(r.type_k, r.type_v) : 256;
         kr.cells_max = r.row ? r.bytes / r.row : 0;
         kr.ratio = llama_kv_cache_tail_ratio_fork(r.owner);
+        kr.users = llama_kv_cache_users_fork(r.owner) > 1;
         if (r.step > 0) { ap.kv_step = r.step; }
         ap.kvt.push_back(kr);
         r.attached = true;

@@ -272,6 +272,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-read-fork.cpp)   # the read wrapper's several drives (--multissd): holders, issue order as a schedule, no I/O
     llama_build_and_test(test-span-fork.cpp)   # get_n / set_n: close parts of one allocation as one span (ggml/src/ggml-span-fork.h), no GPU
     llama_build_and_test(test-spare-fork.cpp)   # the prompt cache's spare buffer: when to prepare one, when a save takes it (tools/server/server-spare-fork.h), no GPU
+    llama_build_and_test(test-server-call-fork.cpp)   # several users: a long prompt is a decode call of its own (tools/server/server-call-fork.h), no GPU
     llama_build_and_test(test-gpu-fork.cpp LINK llama)
     llama_build_and_test(test-split-fork.cpp)
     llama_build_and_test(test-denseram-fork.cpp)   # which dense weights the RAM pool owns (src/llama-denseram-fork.h), no GPU
