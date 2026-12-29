@@ -236,6 +236,10 @@ static inline double rls_ei(double mu, double var, double b) {
 // (a 137x miss of its calculation) stand as that arm's mean and posterior, and the next calls priced from it.
 static inline bool rls_known(const dsf_rls & r, double mu, double var) { return r.n > 1 && var <= 2.0 * r.s2 * mu * mu; }
 
+// The split planner's own one-card model in place of the upload planner's: the narrower of the two, and only up to the longest pass it was taught (T_seen, 0: none in this process).
+// Its times of short passes are upload times, flat in the tokens: MiMo V2.6, taught on 4096 tokens and less, 12450 priced 3.3 +- 0.5 s, took 9.6, and the split was not taken
+static inline bool rls_own_one_card(double mu, double var, double var_path, double T, double T_seen) { return mu > 0.0 && var < var_path && T <= T_seen; }
+
 // The arms that never ran (n_samples 0) priced by what a prior missed by where one ran at this size (cal = took / its prior's estimate; 0: none yet): the
 // priors share their inputs (SSD rate, resident bytes, link rates), so one measured miss is every prior's.
 // K3 1k prompt: the stream's k x1 arm estimated 45.9 s on its prior and took 70.4 s; only its own model learned it, the untried arms kept the same 35%-low

@@ -928,6 +928,7 @@ static dsf_rls  g_rls_splitl;              // the split as "dense split + expert
 static std::atomic<int> g_dsf_xl_K{0};     // the whole-layer mode's K for the pass decided last (0: not that mode), applied by llama_dsplit_card_f_fork
 static std::atomic<bool> g_xl_on{false};   // the pass running now gives the helpers whole layers (the whole-layer mode or --moe split-experts-layers=1)
 static std::vector<double> g_dsf_fx;       // the experts mode's shares for the pass decided last (empty: the dense split alone), set by dsf_plan, applied by its caller
+static double   g_one_T_seen = 0.0;        // the longest pass g_rls_one was taught in this process
 static dsf_rls  g_rls_one;                 // one card where the moe-cache plans no candidate (a model without the cache, chain off, a fixed pass size)
 static std::atomic<double>  g_dsf_split_mu_pass{-1.0};   // the split's predicted mean for the pass decided last (us), -1: none
 static std::atomic<int64_t> g_dsf_split_mu_pos0{-1};     // and that pass's first cell
@@ -3980,7 +3981,7 @@ static int dsf_plan(const llama_model & model, int64_t n_tokens, std::string & w
             // model of the passes it weighed (stored, so it holds across restarts) is taken where it is the narrower one
             double vo = 0.0;
             const double mo = rls_pred(g_rls_one, phi, &vo);
-            if (mo > 0.0 && vo < q.v1) { q.mu1 = mo; q.v1 = vo; q.kn1 = rls_known(g_rls_one, mo, vo); q.n1 = g_rls_one.n; }
+            if (rls_own_one_card(mo, vo, q.v1, (double) T, g_one_T_seen)) { q.mu1 = mo; q.v1 = vo; q.kn1 = rls_known(g_rls_one, mo, vo); q.n1 = g_rls_one.n; }
         }
         {   // a one-card pass of a model that prunes its prompt (DeepSeek 4.1, llama-dsv41-prune-fork.h) runs its upper layers only on the rows near the
             // output, a split pass keeps every row: the one-card time is the full pass's compute times the work share, never below its upload.
@@ -4156,6 +4157,7 @@ static void dsplit_pass_end_locked() {
     if (learned && p.choice != 1) {   // one card with no moe-cache candidate (C18): its own model, the same features
         const double cm = (double) p.pos0 + 0.5 * (double) p.T;
         const double phi[4] = { 1.0, (double) p.T, (double) p.T * p.att * cm, std::max(0.0, p.U_us) };
+        g_one_T_seen = std::max(g_one_T_seen, phi[1]);
         if (rls_update(g_rls_one, phi, us) > 1.0) { g_dsf_redraw = true; }
         g_rls_dirty = true;
         if (p.mu >= 0.0 && !mc_planned) { llama_dsplit_plan_book_fork(p.lo < 0.0 || p.mu <= p.lo ? 0.0 : std::max(0.0, us - p.lo), us <= p.lo + p.sd); }

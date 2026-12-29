@@ -737,6 +737,11 @@ static void test_ratio_search() {
     report("the ratio search ends near equal finish in a few passes", ok);
 }
 // the experts' shares after a measured pass end the cards' experts together (Flash-Next: 48% took 1245 ms, 52% 1567)
+static void test_own_one_card() {
+    const bool ok = !rls_own_one_card(3.31e6, 0.28e12, 37e12, 12450.0, 4096.0) && rls_own_one_card(3.5e6, 0.02e12, 4e12, 3205.0, 4096.0) &&
+                    !rls_own_one_card(3.5e6, 5e12, 4e12, 3205.0, 4096.0) && !rls_own_one_card(12.6e6, 0.3e12, 340e12, 12450.0, 0.0);
+    report("the one-card model of short passes does not price a longer one", ok);
+}
 static void test_expert_shares_after_pass() {
     const std::vector<double> f = { 0.48, 0.52 }, m = { 1245.0, 1567.0 };
     const auto t = dsb_expert_shares_after_pass(f, m, { 0.0, 0.0 }, 500.0);
@@ -1135,6 +1140,7 @@ int main(int argc, char ** argv) {
     test_ctx_can_range();
     test_arch_caps();
     test_ratio_search();
+    test_own_one_card();
     test_expert_shares_after_pass();
     test_shares_after_pass();
     test_no_start_factor();
