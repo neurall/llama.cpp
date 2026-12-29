@@ -359,6 +359,11 @@ inline std::vector<std::pair<std::string, std::string>> chat_commands_in(const s
         if (const size_t at = line.find_first_not_of(" \t"); at != std::string::npos && line.compare(at, 3, "```") == 0) { fence = !fence; continue; }
         if (fence) { continue; }
         string_replace_all(line, "**", ""); // bold
+        // a model forgets the first separator at times: "sd-v1 .. a red fox" (Qwen3.6, 2026-12-29). A line that begins with the name of a model is meant
+        if (const size_t at = line.find_first_not_of(" \t"), end = line.find_first_of(" \t", at); end != std::string::npos) {
+            const size_t next = line.find_first_not_of(" \t", end);
+            if (next != std::string::npos && line.compare(next, sep.size(), sep) == 0 && named(line.substr(at, end - at)) != 0) { line.insert(at, sep + " "); }
+        }
         const auto begins = [&](size_t i) { // a command stands here, not in backticks
             std::string text = line.substr(i), command;
             return line.compare(i, sep.size(), sep) == 0 && (i == 0 || strchr(" \t*_:(>-", line[i - 1])) && std::count(line.begin(), line.begin() + i, '`') % 2 == 0 && chat_command_of(text, command, sep, named);
@@ -387,6 +392,9 @@ inline std::string chat_without_commands(std::string said, const std::vector<std
     for (const auto & [command, why] : commands) {
         string_replace_all(said, "`" + command + "`", "");
         string_replace_all(said, command, "");
+        said.insert(0, "\n"); // a line that was written without the first separator
+        string_replace_all(said, "\n" + command.substr(command.find(' ') + 1), "\n");
+        said.erase(0, 1);
     }
     return said;
 }

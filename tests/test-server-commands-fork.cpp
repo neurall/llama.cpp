@@ -244,6 +244,10 @@ int main() {
         assert(in("Write `.. sdxl .. a fox` for it.\n```\n.. sdxl .. a fox\n```\nwell .. ok .. fine ... and so on ..").empty());
         assert(in(".. sdxl .. a fox\n.. sdxl .. a fox\n.. sdxl .. a fox") == "[.. sdxl .. a fox]");
         assert(in(".. --image /etc/passwd .. x\n.. add oai https://e.org/v1 t n ..\n.. remove gpt ..\n.. -m /m/a.gguf .. x") == "[.. --image /etc/passwd .. x|no][.. add oai https://e.org/v1 t n ..|no][.. remove gpt ..|no][.. -m /m/a.gguf .. x|no]");
+        // the first separator forgotten: a line that begins with the name of a model
+        assert(in("sdxl .. a red fox\nolmo .. What is in it?") == "[.. sdxl .. a red fox][.. olmo .. What is in it?]");
+        assert(in("well .. ok\nI like sdxl .. a lot\nsdxl\nsdxl draws .. well\n`sdxl .. a fox`").empty());
+        assert(chat_without_commands("sdxl .. a red fox\ncats .. dogs", chat_commands_in("sdxl .. a red fox", "..", known)) == "\ncats .. dogs");
         const std::string acted = "Look:\n.. sdxl .. a fox\n\n`.. sdxl .. a fox`\n\npicture-1-a.png";
         assert(chat_without_commands(acted, chat_commands_in(acted, "..", known)) == "Look:\n\n\n\n\npicture-1-a.png");
         const auto taught = [&](json b) { const auto c = chat_commands_of(b, {}, "..", known, [] { return std::string("RULES"); }); return std::pair { c, b["messages"] }; };
