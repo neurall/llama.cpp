@@ -35,6 +35,8 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "sampling.h"
 #include "speculative.h"
 #include "spec-depth-fork.h"
+#include "spec-pad-fork.h"
+void common_speculative_filled_fork(common_speculative * spec, llama_seq_id seq_id);
 #include "spec-start-text-fork.h"
 #include "spec-trigram-fork.h"
 #include "spec-auto-fork.h"
@@ -4544,6 +4546,37 @@ private:
     }
     // With other requests running the draft cannot go at once (user 2026-12-23: "unload on all req end and dont start new ones until unload"): new requests wait
     // in SLOT_STATE_STARTED, the running ones end, the draft goes at the top of update_slots, the waiting ones start
+    double pad_pass_us = 0.0, pad_row_us = 0.0;   // a pass and each of its rows, measured at the start (0: not known, no draft is filled up)
+    long   pad_rounds  = 0;
+    // joint draft rounds of users with drafts of different lengths (common/spec-pad-fork.h): called when every draft of the round is made
+    void spec_pad_round_fork(std::vector<server_slot *> & gen) {
+        if (!spec || gen.size() < 2 || pad_pass_us <= 0.0 || (params_base.kv_unified && !llama_model_is_recurrent(model_tgt) && !llama_model_is_hybrid(model_tgt)) ||
+            ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL || ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_NO || ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) { return; }
+        int most = params_base.n_batch / (int) gen.size() - 1;   // a rejected row is taken back: within what the recurrent states keep
+        if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS) { most = std::min(most, (int) llama_n_rs_seq(ctx_tgt)); }
+        if (ctx_dft && ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS) { most = std::min(most, (int) llama_n_rs_seq(ctx_dft)); }
+        std::vector<int> len, cap;
+        for (const server_slot * s : gen) {
+            const int  l    = 1 + (int) s->spec_draft.size();
+            const bool can  = s->can_speculate() && s->inp_embd.empty() && !s->spec_is_replay && s->sampled != LLAMA_TOKEN_NULL;
+            int        room = std::min(most, s->n_ctx - s->prompt.n_tokens() - 2);
+            if (s->n_remaining() > 0) { room = std::min(room, s->n_remaining() - 1); }
+            len.push_back(l);
+            cap.push_back(can ? std::max(l, 1 + room) : l);
+        }
+        const std::vector<int> to = spec_pad_fork(len, cap, pad_pass_us, pad_row_us);
+        if (to == len) { return; }
+        for (size_t i = 0; i < gen.size(); ++i) {
+            server_slot & s = *gen[i];
+            if (s.spec_draft.empty() && to[i] > 1) { common_speculative_filled_fork(spec.get(), s.id); }
+            const bool q = !s.spec_draft_q.empty();   // drafts taken by chance: a row filled in was "drawn" for certain
+            while ((int) s.spec_draft.size() + 1 < to[i]) {
+                s.spec_draft.push_back(s.sampled);
+                if (q) { s.spec_draft_q.push_back({ { s.sampled, 0.0f, 1.0f } }); }
+            }
+        }
+        if (pad_rounds++ == 0) { SRV_WRN("joint draft rounds: a shorter draft is filled up to its neighbour's length (a pass costs %.1f ms, a row %.2f ms)\n", pad_pass_us / 1e3, pad_row_us / 1e3); }
+    }
     bool draft_drain      = false;
     bool draft_drain_room = false;   // a request needs the draft's room: it goes whatever it measures then
     static bool slot_runs_fork(const server_slot & s) {
@@ -4716,6 +4749,7 @@ private:
         llama_perf_context_reset(ctx_dft);
         if (!ok || base <= 0.0 || t[0] <= 0.0) { SRV_WRN("%s", "draft start check: a call failed, the answers decide\n"); return; }
         for (auto & slot : slots) { slot.spec_win_mtp.start1_us = base * 1e3; }   // the answers' check weighs the draft against it too
+        if (pad_pass_us <= 0.0 && t[2] > 0.0) { pad_row_us = std::max(0.0, t[2] - t[0]) / 2 * 1e3; pad_pass_us = std::max(0.0, base * 1e3 - pad_row_us); }   // the draft's own steps are in it: fills less, never too much
         const double q = spec_start_accept_fork(n_held, n_first);
         const bool replay = ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
                            (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_sizes > (int) llama_n_rs_seq(ctx_tgt));   // as in the verify step
@@ -4772,6 +4806,7 @@ private:
         llama_perf_context_reset(ctx_tgt);
         if (!ok) { SRV_WRN("%s", "copying: a warm-up call failed, the answers time the sizes themselves\n"); return; }
         for (auto & slot : slots) { slot.spec_win.warmed(us); }
+        for (int r : { 17, 9, 5, 3 }) { if (us[r] > 0.0 && us[1] > 0.0) { pad_row_us = std::max(0.0, us[r] - us[1]) / (r - 1); pad_pass_us = std::max(0.0, us[1] - pad_row_us); break; } }
         SRV_WRN("copying: plans of %d step sizes made before the first request in %.2f s: 1, 2, 3, 5, 9, 17 rows %.1f, %.1f, %.1f, %.1f, %.1f, %.1f ms\n",
                 n_sizes, (ggml_time_us() - t0) / 1e6, us[1] / 1e3, us[2] / 1e3, us[3] / 1e3, us[5] / 1e3, us[9] / 1e3, us[17] / 1e3);
     }
@@ -5385,6 +5420,7 @@ private:
                 }
             }
         });
+        spec_pad_round_fork(generating);
 
         // update the batch with the sampled/drafted tokens
         iterate(generating, [&](server_slot & slot) {

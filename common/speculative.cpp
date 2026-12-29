@@ -3802,6 +3802,8 @@ struct common_speculative {
 
     llama_context * ctx_tgt = nullptr, * ctx_dft = nullptr;   // fork: for spec_prompt_timer_fork
 };
+// this user's round holds rows nobody drafted (common/spec-pad-fork.h): no drafter is told how they held
+void common_speculative_filled_fork(common_speculative * spec, llama_seq_id seq_id) { spec->impl_last[seq_id] = nullptr; }
 
 // fork: a request ended: the copier takes the whole text. It reads the text only when asked for a proposal, so what was written while copying rested was
 // never kept: the same answer again had 99 of its 480 tokens to copy from, 19.8 o/s against 45.5 (DeepSeek V4.1, 2026-12-29)
@@ -4722,7 +4724,8 @@ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, u
     common_speculative_impl * impl = spec->impl_last[seq_id];
 
     if (impl == nullptr) {
-        GGML_ASSERT(n_accepted == 0);
+        // fork: nobody drafted, the round was filled up to another user's length (common/spec-pad-fork.h): each drafter learns which row the answer goes on from
+        for (auto & o : spec->impls) { o->accept(seq_id, n_accepted, true); }
         return;
     }
 
