@@ -147,6 +147,12 @@ int main() {
         w.token(true, -1.0); assert(w.resting); w.token(true, -1.0); assert(!w.resting && w.rested == 52);
         for (int i = 0; i < 99; ++i) { w.token(false, 0.02); assert(!w.resting); }   // then it stays awake for a full window
         w.token(false, 0.02); assert(w.resting);
+        // the copies themselves count: DeepSeek V4.1 wrote 60 records out of its prompt (2026-12-29). The free guess was right for 4 of 100 tokens, a real copy held
+        // every time, and copying went to rest at token 100: 18.6 tokens/s against 45.5
+        spec_copy_rest_fork h;
+        for (int i = 0; i < 480; ++i) { if (i % 5 == 0) { h.held(4); } h.token(i % 25 == 0, i < 99 ? -1.0 : 0.04); assert(!h.resting); }
+        for (k = 0; k < 300 && !h.resting; ++k) { h.held(k % 7 == 0); h.token(false, 0.02); }   // one token held is chance
+        assert(k > 0 && k <= 100);
         spec_trigram_fork m(COST);                   // the free guess says for each token whether it held
         for (int i = 0; i < 7; ++i) { m.gen(i % 3); }
         assert(m.last_hit()); m.gen(7); assert(!m.last_hit());

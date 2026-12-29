@@ -78,6 +78,9 @@ struct spec_copy_rest_fork {
         if (resting) { rested++; if (run >= wake) { resting = false; since = 0; } }
         else if (since >= window && rate >= 0.0 && rate < rest_under) { resting = true; }
     }
+    // a copy round of which n tokens held: `wake` of them in a row keep it awake for a full window, as they would wake it. The free guess knows only the last place of
+    // three tokens; a copy goes on from the longest match, right every time where the guess was right 4 of 100 (records written out again, DeepSeek V4.1, 2026-12-29)
+    void held(int n) { if (n >= wake) { since = 0; } }
     bool resting;
     int  rested  = 0;    // answer tokens without copying so far
 private:

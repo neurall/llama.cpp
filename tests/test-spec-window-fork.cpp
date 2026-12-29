@@ -551,6 +551,27 @@ int main() {
         fprintf(stderr, "times from the start: %d of 200 rounds copied where nothing holds\n", copies);
         assert(copies >= 1 && copies <= 12);
     }
+    {   // a size timed while the experts came back after the prompt: DeepSeek V4.1, 2026-12-29, every copy right. Its second 9-row round took 591 ms, 217 later, and
+        // that one sample held the answer at 5 rows of 161 ms. Rows of 9 can not cost more than 9/5 of the 5-row round. A size that really is that dear is not tried for ever
+        double us[spec_window_fork::T_MAX + 1] = {}, real[spec_window_fork::T_MAX + 1] = {};
+        us[1] = 53900; us[2] = 94400; us[3] = 108500;
+        real[1] = 55600; real[2] = 94400; real[3] = 108500; real[5] = 161300; real[9] = 217000; real[17] = 285600;
+        for (const bool dear : { false, true }) {
+            if (dear) { real[9] = 591000; real[17] = 900000; }
+            spec_window_fork w; w.scattered = true; w.warmed(us); w.begin();
+            int64_t now = 1000; int n_gen = 1, n[spec_window_fork::T_MAX + 1] = {};
+            w.round(now, n_gen);
+            for (int i = 0; i < 6; ++i) { w.ran(4); now += 161300; n_gen += 5; w.round(now, n_gen); }
+            const int64_t t0 = now; const int g0 = n_gen;
+            while (n_gen - g0 < 480) {
+                const int j = w.pick(16, 20); w.why[0] = 0;
+                now += (int64_t) (n[j + 1]++ < 2 && j == 8 ? 591000 : real[j + 1]); n_gen += j + 1;
+                w.round(now, n_gen);
+            }
+            fprintf(stderr, "a slow first sample of 9 rows, %s: %.1f ms a token; rounds of 5, 9, 17 rows: %d, %d, %d\n", dear ? "it is that dear" : "it was the refill", (now - t0) / 1000.0 / (n_gen - g0), n[5], n[9], n[17]);
+            if (dear) { assert(n[9] <= 12 && n[5] > 50); } else { assert(n[9] + n[17] > 3 * n[5]); }
+        }
+    }
     {   // copies come scattered: one round in six has a proposal, each of another length, so no size of 2 rows and more ever runs three times in a row. Its time was
         // never booked and the size was tried again at every proposal: GLM 5.3 3.5-bit, 2026-12-27: 130 of 175 copy rounds were such trials, the answer 4 to 6 % slower
         const auto answer = [](bool scattered, int & trials) {

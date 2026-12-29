@@ -433,6 +433,7 @@ struct spec_window_fork {
     // built_us: time spent building graphs so far (llama_graph_built_us_fork). A size whose graph had to be built again is priced without that: it is paid once and
     // not a round. A 3-row copy of 22 ms read 54 (Qwen4, 2026-12-27), so copies looked dear where they were rare. A size that builds in every round keeps it
     int64_t built0 = 0;
+    bool    doubted[T_MAX + 1] = {};   // [t] the last sample of t rows was left out as too dear for its rows
     bool    built_last[T_MAX + 1] = {};
     void round(int64_t now_us, int n_gen, int64_t built_us = 0) {
         // no token yet: a model whose state cannot be cut back (recurrent layers) restores it after a rejected draft and decodes the accepted part again. That is
@@ -470,7 +471,15 @@ struct spec_window_fork {
             streak = cur_t == prev_t ? streak + 1 : 1;
             prev_t = cur_t;
             seen[cur_t]++;
-            if ((streak >= STEADY || (scattered && cur_t > 1 && seen[cur_t] > 1)) && !stall && !rebuilt) {
+            // t rows never cost more than rounds of s rows, t / s of them. A sample above that carries something else (the experts coming back after the prompt): it
+            // is left out once, the next one counts whatever it says
+            bool over = false;
+            if (scattered && !doubted[cur_t] && !measured(cur_t)) {
+                for (int s = 2; s < cur_t; ++s) { over = over || (measured(s) && dt > cost[s] / cw[s] * cur_t / s); }
+            }
+            const bool counts = (streak >= STEADY || (scattered && cur_t > 1 && seen[cur_t] > 1)) && !stall && !rebuilt;
+            if (counts) { doubted[cur_t] = over; }
+            if (counts && !over) {
                 // a size measured again starts from this sample: what is left of the old ones (a quarter of a round's weight at most) was taken in another stretch
                 // of the answer, often its cold start (decode-start refill, drive reads), and it kept the 1-row round slow for hundreds of rounds
                 if (!measured(cur_t)) {
