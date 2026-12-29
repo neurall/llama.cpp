@@ -1418,15 +1418,19 @@ struct dsplit_att_fits {
 static std::map<ggml_backend_dev_t, dsplit_att_fits> g_att_fit;   // under g_plan_mu
 static constexpr int64_t ATT_T = 512;
 static std::atomic<int64_t> g_att_block { 0 };
-// queries per block of a sliding-window layer (0: no blocks, the attention was not measured). --moe swa-block=N: N queries, 0 off
+// --moe swa-block=N: N queries per block of a sliding-window layer, 0 off; -1: not set
+static int64_t att_block_by_hand() {
+    return llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("swa-block"); return e ? (int64_t) atoll(e) : (int64_t) -1; });
+}
+// queries per block of a sliding-window layer (0: no blocks, the attention was not measured), by hand as above
 int64_t llama_dsplit_att_block_fork() {
-    const int64_t fix = llama_live_opt([]() -> int64_t { const char * e = llama_moe_get_opt("swa-block"); return e ? (int64_t) atoll(e) : (int64_t) -1; });
+    const int64_t fix = att_block_by_hand();
     return fix >= 0 ? fix : g_att_block.load(std::memory_order_relaxed);
 }
-// ... of layer il: none for a layer in RAM. Its cells are sent to the card for a long pass, and every block would send its window's part again (Gemma 4 31B on an 8 GB card,
+// ... of layer il: none for a layer in RAM, unless set by hand. Its cells are sent to the card for a long pass, and every block would send its window's part again (Gemma 4 31B on an 8 GB card,
 // 42 of 60 layers in RAM: 2304 tokens 8.9 s in blocks, 8.1 without, 2026-12-29)
 int64_t llama_dsplit_att_block_layer_fork(const llama_model & model, int il) {
-    return ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU ? 0 : llama_dsplit_att_block_fork();
+    return att_block_by_hand() < 0 && ggml_backend_dev_type(model.dev_layer(il)) == GGML_BACKEND_DEVICE_TYPE_CPU ? 0 : llama_dsplit_att_block_fork();
 }
 // --moe window-blocks=0: the window layers of DeepSeek V4's graph (ERNIE 5.5 too) attend over their whole pass, as until 2026-12-25; the graph and the pass planner ask here
 bool llama_window_blocks_fork() {
