@@ -4032,6 +4032,8 @@ void llama_context::sched_reserve() {
 // sched_reserve sync before the count (decode, below)
 static thread_local const llama_context * g_call_ctx_fork = nullptr;
 
+static int64_t g_queued_call_fork = 0;   // fork: tokens of the last decode call that n_queued_tokens holds
+
 void llama_context::synchronize() {
     if (!sched) {
         return;
@@ -4126,6 +4128,8 @@ void llama_context::synchronize() {
         }
         if (!fork_resident && g_decode_depth == 0) {   // a draft's call inside the target's call: no sample of the target's split or pass planner
             llama_dsplit_report_fork(n_queued_tokens, ggml_time_us() - t_compute_start_us);   // fork: --moe dense-split=auto learns which configuration is faster
+            // several users: calls of different lengths before one wait (3968 + 1664 + 2560) are no sample of a pass length
+            if (cparams.n_seq_max == 1 || g_queued_call_fork <= 0 || n_queued_tokens % g_queued_call_fork == 0)
             llama_moe_cache_prefill_report_fork((uint32_t) n_queued_tokens, ggml_time_us() - t_compute_start_us);   // fork: the pass planner learns the compute per token
         }
         n_p_eval += n_queued_tokens;
@@ -8942,6 +8946,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         t_compute_start_us = ggml_time_us();
     }
     n_queued_tokens += n_tokens_all;
+    g_queued_call_fork = n_tokens_all;
     struct call_mark_t { const llama_context * prev; explicit call_mark_t(const llama_context * c) : prev(g_call_ctx_fork) { g_call_ctx_fork = c; } ~call_mark_t() { g_call_ctx_fork = prev; } } call_mark(this);   // fork: synchronize books nothing until the call returns
 
     output_swaps.clear();
