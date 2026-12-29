@@ -3930,7 +3930,7 @@ void llama_context::sched_reserve() {
                 llama_kv_reserve_override_fork(k);
                 auto mc = memory->init_full();
                 std::vector<size_t> sz(backend_ptrs.size(), 0);
-                graph_reserve(u, 1, 1, mc.get(), true, sz.data());
+                graph_reserve(u, n_seqs, n_seqs, mc.get(), true, sz.data());   // every user in it, as the full memory: DeepSeek keeps a store per user
                 llama_kv_reserve_override_fork(0);
                 return (double) sz[cpu_i];
             };
@@ -3955,20 +3955,20 @@ void llama_context::sched_reserve() {
                     llama_kv_reserve_override_fork(4096);
                     auto mc = memory->init_full();
                     std::vector<size_t> sz(backend_ptrs.size(), 0);
-                    graph_reserve(512, 1, nout, mc.get(), true, sz.data());
+                    graph_reserve(512, n_seqs, nout, mc.get(), true, sz.data());
                     llama_kv_reserve_override_fork(0);
                     return sz;
                 };
-                const std::vector<size_t> s_all = all_bytes(512), s_one = all_bytes(1);
+                const std::vector<size_t> s_all = all_bytes(512), s_one = all_bytes(n_seqs);
                 double row_b = 0.0;
                 std::string per;
                 for (size_t bi = 0; bi < backend_ptrs.size(); ++bi) {
-                    const double d = s_all[bi] > s_one[bi] ? (double) (s_all[bi] - s_one[bi]) / 511.0 : 0.0;
+                    const double d = s_all[bi] > s_one[bi] ? (double) (s_all[bi] - s_one[bi]) / (512.0 - n_seqs) : 0.0;
                     per += format("%s%s %.1f / %.1f MiB", per.empty() ? "" : ", ", ggml_backend_name(backend_ptrs[bi]), s_all[bi] / 1048576.0, s_one[bi] / 1048576.0);
                     if (ggml_backend_dev_is_gpu(ggml_backend_get_device(backend_ptrs[bi]))) { row_b = std::max(row_b, d); }
                 }
                 llama_moe_cache_out_row_fork(row_b);
-                LLAMA_LOG_WARN("%s: a graph holds %.0f KiB per output token (the logits; 512 tokens with 512 outputs / with 1: %s)\n", __func__, row_b / 1024.0, per.c_str());
+                LLAMA_LOG_WARN("%s: a graph holds %.0f KiB per output token (the logits; 512 tokens with 512 outputs / with %u: %s)\n", __func__, row_b / 1024.0, n_seqs, per.c_str());
             }
             LLAMA_LOG_WARN("%s: host buffer of a pass: %.0f MiB at (%.0f tokens, %.0f cells), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f), %.0f MiB at (%.0f, %.0f) -> %.3f bytes per token per cell + %.0f bytes per token + %.3f bytes per cell + %.0f KiB\n", __func__,
                     h11 / 1048576.0, u1, k1, h21 / 1048576.0, u2, k1, h12 / 1048576.0, u1, k2, h22 / 1048576.0, u2, k2, g_host_a, g_host_b, g_host_d, g_host_c / 1024.0);
