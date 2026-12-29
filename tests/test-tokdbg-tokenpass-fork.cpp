@@ -9,10 +9,10 @@
 #include <thread>
 
 extern "C" { const char * llama_var_get(const char * name); int llama_var_set(const char * name, const char * value); }
-void    llama_tokdbg_request_fork(void);
-int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void * ud, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n), void * ud);
-bool    llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s);
-bool    llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
+LLAMA_API void    llama_tokdbg_request_fork(void);
+LLAMA_API int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void * ud, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n), void * ud);
+LLAMA_API bool    llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s);
+LLAMA_API bool    llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
 
 static std::string seen;
 

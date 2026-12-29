@@ -5199,7 +5199,7 @@ private:
             }
 
             {   // fork: the token debugger (POST /moe/debug): an answer waits here on a breakpoint, before its next token's call is put together
-                int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void *, int32_t *, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
+                LLAMA_API int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void *, int32_t *, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
                 // an answer cannot go back (its sampler has moved on): a rewind is not taken here. A token pass runs the answer's next token (POST "tokenpass")
                 struct tp_ud { server_context_impl * self; server_slot * slot; } ud = { this, &slot };
                 llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), 0, [](void * u, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
@@ -5434,7 +5434,7 @@ private:
                     if (slot.state == SLOT_STATE_STARTED) {
                         if (slots.size() > 1 && !draft_drain) { spec_unload_fork(); }   // under load the slots are never all idle
                         if (draft_drain) { return; }
-                        { void llama_tokdbg_request_fork(void); llama_tokdbg_request_fork(); }   // fork: the token debugger: a breakpoint asked for the next request is set now (src/llama-moestate-fork.cpp, no header edit)
+                        { LLAMA_API void llama_tokdbg_request_fork(void); llama_tokdbg_request_fork(); }   // fork: the token debugger: a breakpoint asked for the next request is set now (src/llama-moestate-fork.cpp, no header edit)
                         slot.stats.update_prompt_start();
                         { llama_tuning_info ti; llama_get_tuning_info(ctx_tgt, &ti); slot.stats.tuning_begin(ti); }
 
@@ -6015,8 +6015,8 @@ private:
                     {   // fork: the token debugger (POST /moe/debug): a prompt waits here on a breakpoint, before its next call is put together; that call then ends
                         // on the next breakpoint (set during the wait), so the call after it starts there. Without the cut a prompt call of thousands of tokens
                         // would run through the breakpoint
-                        int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void *, int32_t *, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
-                        int64_t llama_tokdbg_cap_fork(int64_t pos);
+                        LLAMA_API int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void *, int32_t *, int32_t, int64_t *, double *, char *, size_t), void * ud);   // src/llama-moestate-fork.cpp (no header edit)
+                        LLAMA_API int64_t llama_tokdbg_cap_fork(int64_t pos);
                         // POST "tokenpass": the prompt's next tokens run through all layers and leave the context again (text tokens only, at most one batch)
                         struct tp_ud { server_context_impl * self; server_slot * slot; } ud = { this, &slot };
                         const auto tokenpass = [](void * u, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n) {
@@ -6040,7 +6040,7 @@ private:
                         // POST "rewind": the prompt goes back to an earlier position and its tokens run again (other options, other call lengths: a sweep at one
                         // position with the same context before it). The cells from there leave the KV; a recurrent state and a window's cells come back as
                         // they were at an earlier stop, a position without a stop starts again at 0. shortcut: text prompts only (a position is a token index), the request's times count every run
-                        bool llama_tokdbg_stops_fork(int64_t pos);
+                        LLAMA_API bool llama_tokdbg_stops_fork(int64_t pos);
                         if (llama_tokdbg_stops_fork((int64_t) slot.prompt.tokens.pos_next())) { tokdbg_state_keep(slot, slot.prompt.tokens.pos_next()); }
                         for (int64_t rw; (rw = llama_tokdbg_stop_fork((int64_t) slot.prompt.tokens.pos_next(), (int64_t) slot.task->n_tokens() - slot.prompt.n_tokens(), tokenpass, &ud)) >= 0; ) {
                             if (rw == 0 || !tokdbg_state_back(slot, (llama_pos) rw)) {
@@ -7607,7 +7607,7 @@ void server_routes::init_routes() {
     // lets the waiting call go on ("continue": true) and sets how long a call waits at most ("wait_s"). Both answer the state. /moe/stats and /evlog answer
     // while a call waits, so a client reads the cards' waits, the hit rates and the drive's rate of the segment there.
     this->get_moe_debug = [](const server_http_req & req) {
-        char * llama_tokdbg_state_fork(int n_calls);   // src/llama-moestate-fork.cpp (no header edit)
+        LLAMA_API char * llama_tokdbg_state_fork(int n_calls);   // src/llama-moestate-fork.cpp (no header edit)
         auto res = std::make_unique<server_http_res>();
         if (const std::string name = req.get_param("get", ""); !name.empty()) {   // one variable by its name as text, "*": all (llama-var-fork.h)
             char * off = llama_tokdbg_state_fork(0);
@@ -7624,15 +7624,15 @@ void server_routes::init_routes() {
         return res;
     };
     this->post_moe_debug = [](const server_http_req & req) {
-        char * llama_tokdbg_state_fork(int n_calls);   // src/llama-moestate-fork.cpp (no header edit)
-        bool   llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
+        LLAMA_API char * llama_tokdbg_state_fork(int n_calls);   // src/llama-moestate-fork.cpp (no header edit)
+        LLAMA_API bool   llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
         auto res = std::make_unique<server_http_res>();
         const json body = json::parse(req.body);
         std::string set = json_value(body, "set", std::string());
-        if (body.contains("break_request")) { void llama_tokdbg_break_request_fork(int64_t at); llama_tokdbg_break_request_fork(body.at("break_request").get<int64_t>()); }
-        if (body.contains("rewind")) { void llama_tokdbg_rewind_fork(int64_t pos); llama_tokdbg_rewind_fork(body.at("rewind").get<int64_t>()); }
+        if (body.contains("break_request")) { LLAMA_API void llama_tokdbg_break_request_fork(int64_t at); llama_tokdbg_break_request_fork(body.at("break_request").get<int64_t>()); }
+        if (body.contains("rewind")) { LLAMA_API void llama_tokdbg_rewind_fork(int64_t pos); llama_tokdbg_rewind_fork(body.at("rewind").get<int64_t>()); }
         if (body.contains("tokenpass")) {   // {"tokens": N, "repeat": R}: answers when the waiting thread has run it
-            bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s);
+            LLAMA_API bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s);
             const json & tp = body.at("tokenpass");
             const std::string first = std::exchange(set, std::string());   // set before the token pass, not again behind it
             if (!llama_tokdbg_tokenpass_fork(first.c_str(), json_value(tp, "tokens", 1), json_value(tp, "repeat", 1), json_value(body, "wait_s", (int64_t) 0))) {

@@ -25,7 +25,7 @@ extern "C" GGML_API bool ggml_backend_sched_dense_known_fork(ggml_backend_sched_
 #include <stdexcept>
 #include <thread>
 
-double llama_link_gbs_fork(ggml_backend_dev_t dev); // src/llama-gpu-probe-fork.cpp
+LLAMA_API double llama_link_gbs_fork(ggml_backend_dev_t dev); // src/llama-gpu-probe-fork.cpp
 
 // on a line through 0.5 at 256 tokens and this point
 static float shift_on_line(int n_tokens, float max_tokens, float max_shift) {

@@ -833,7 +833,7 @@ std::string tokdbg_quote(const std::string & v) {
 }
 
 // the server's prompt loop, after llama_tokdbg_stop_fork: the most tokens of the call that starts at pos, so that a call starts on the breakpoint (0: no limit)
-int64_t llama_tokdbg_cap_fork(int64_t pos) {
+LLAMA_API int64_t llama_tokdbg_cap_fork(int64_t pos) {
     if (!tokdbg_on()) { return 0; }
     const char *  c    = llama_moe_get_opt("token-debug-call");   // every prompt call at most this many tokens (set through the debugger: a sweep of call lengths)
     const int64_t call = c ? std::max<int64_t>(0, atoll(c)) : 0;
@@ -845,14 +845,14 @@ int64_t llama_tokdbg_cap_fork(int64_t pos) {
 // The server begins a request's prompt: the breakpoint asked for the next request is set now (the start option's, POST "break_request"). Not before: the server's
 // warm-up calls and the start's timing passes run before the server answers any request (/moe/debug gives 503 "Loading model" until then), so a call stopped among
 // them could not be let go on; and a breakpoint for the second request must not stop the first one's answer.
-void llama_tokdbg_request_fork(void) {
+LLAMA_API void llama_tokdbg_request_fork(void) {
     if (!tokdbg_on()) { return; }
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
     if (!g_tdb.seen_request) { g_tdb.seen_request = true; g_tdb.calls.clear(); g_tdb.all0 = tokdbg_all_reads(); }   // the calls before the first request are no segment
     if (g_tdb.at_request >= 0) { g_tdb.at = g_tdb.at_request; g_tdb.at_request = -1; }
 }
 // POST "break_request": N: the next request stops at its first call at or after position N (0: before its prompt); below 0: none
-void llama_tokdbg_break_request_fork(int64_t at) {
+LLAMA_API void llama_tokdbg_break_request_fork(int64_t at) {
     if (!tokdbg_on()) { return; }
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
     g_tdb.at_request = at < 0 ? -1 : at;
@@ -866,7 +866,7 @@ void llama_tokdbg_break_request_fork(int64_t at) {
 // context after each run (the same input for every run: only the options changed between two token passes differ). It fills each run's start and time, sets
 // `tokens` to what a run had and returns the runs done; err: why it ran fewer, or what the context lost. The waiting thread calls it itself: it owns the context.
 // left: the prompt tokens still to run from pos, 0 for an answer's token (GET /moe/debug "left": a client walks a prompt to its end with it).
-int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void * ud, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n), void * ud) {
+LLAMA_API int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void * ud, int32_t * tokens, int32_t repeat, int64_t * t0_us, double * ms, char * err, size_t err_n), void * ud) {
     if (!tokdbg_on()) { return -1; }
     std::unique_lock<std::mutex> lk(g_tdb.mtx);
     if (!tdb_stops(g_tdb.at, pos)) { return -1; }
@@ -930,7 +930,7 @@ int64_t llama_tokdbg_stop_fork(int64_t pos, int64_t left, int (*tokenpass)(void 
     return rw;
 }
 // whether the call at pos will wait at a stop: the server keeps the state of a model that cannot take tokens back before it does
-bool llama_tokdbg_stops_fork(int64_t pos) {
+LLAMA_API bool llama_tokdbg_stops_fork(int64_t pos) {
     if (!tokdbg_on()) { return false; }
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
     return tdb_stops(g_tdb.at, pos);
@@ -940,8 +940,8 @@ bool llama_tokdbg_stops_fork(int64_t pos) {
 // all layers ... changing params and measure"; the name says token pass, not a prompt pass of the planner). Waits until it ran, at most wait_s seconds.
 // False: the server does not wait at a stop, or it did not finish in that time. GET /moe/debug has the runs' times under "tokenpass".
 // set: the request's options ("key=value,.."), in force before the token pass. Until 2026-12-26 they were set behind it: a sweep with one request a value measured each value one late.
-bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
-bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s) {
+LLAMA_API bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s);
+LLAMA_API bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repeat, int64_t wait_s) {
     if (!llama_tokdbg_ctl_fork(set, INT64_MIN, 0, false, 0)) { return false; }
     std::unique_lock<std::mutex> lk(g_tdb.mtx);
     if (!g_tdb.paused || tokens <= 0 || g_tdb.tp_tokens > 0 || g_tdb.tp_running) { return false; }
@@ -951,7 +951,7 @@ bool llama_tokdbg_tokenpass_fork(const char * set, int32_t tokens, int32_t repea
     return g_tdb.cv.wait_for(lk, std::chrono::seconds(wait_s > 0 ? wait_s : 600), [&] { return g_tdb.tp_seq != seq; });
 }
 // POST "rewind": N (with "continue": true): the waiting prompt goes back to position N and runs from there again
-void llama_tokdbg_rewind_fork(int64_t pos) {
+LLAMA_API void llama_tokdbg_rewind_fork(int64_t pos) {
     if (!tokdbg_on()) { return; }
     std::lock_guard<std::mutex> lk(g_tdb.mtx);
     g_tdb.rewind = pos < 0 ? -1 : pos;
@@ -977,7 +977,7 @@ void llama_tokdbg_done_fork(void) {
 // POST /moe/debug. In this order: the options ("key=value,key=value"; a name in capitals, digits and underscores is an environment variable, the rule
 // common_features_pick uses), the breakpoint (at >= 0: that position; at < 0 but not INT64_MIN: none; in > 0: that many positions after the place it
 // stands), the go-on. False when the debugger is off.
-bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s) {
+LLAMA_API bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, int64_t wait_s) {
     if (!tokdbg_on()) { return false; }
     std::vector<std::pair<std::string, std::string>> kvs;
     const std::string all = set ? set : "";
@@ -1012,7 +1012,7 @@ bool llama_tokdbg_ctl_fork(const char * set, int64_t at, int64_t in, bool go, in
 // GET /moe/debug: the state as JSON text (malloc'd: free it), NULL when the debugger is off. "seg" is what the last stop closed, "calls" its last n_calls
 // calls as [position, tokens, ms to the next call's entry, ms until the result], "reads" how often each option set through the debugger was read in it
 // (0: the code never looked, the value cannot have had an effect). Times are ggml_time_us (the event log's clock in microseconds).
-char * llama_tokdbg_state_fork(int n_calls) {
+LLAMA_API char * llama_tokdbg_state_fork(int n_calls) {
     if (!tokdbg_on()) { return nullptr; }
     std::ostringstream o;
     o << std::fixed << std::setprecision(3);

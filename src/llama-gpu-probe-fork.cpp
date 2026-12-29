@@ -432,7 +432,7 @@ uint32_t llama_gpu_layer_step_fork(const std::vector<ggml_backend_dev_t> & devs,
     return step;
 }
 
-double llama_link_gbs_fork(ggml_backend_dev_t dev) {
+LLAMA_API double llama_link_gbs_fork(ggml_backend_dev_t dev) {
     static std::mutex mu;
     static std::map<ggml_backend_dev_t, double> done;
     std::lock_guard<std::mutex> lk(mu);
