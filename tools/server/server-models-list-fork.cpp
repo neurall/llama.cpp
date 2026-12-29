@@ -304,7 +304,11 @@ std::vector<named_model> models_ini_read(const std::string & folder) {
         if (is == std::string::npos || res.empty()) { continue; }
         const std::string key = trimmed(line.substr(0, is));
         const auto values = string_split<std::string>(trimmed(line.substr(is + 1)), ',');
+        const std::string value = trimmed(line.substr(is + 1));
         if (key == "; url") { res.back().urls = values; }
+        if (key == "oai")   { res.back().oai = value; }
+        if (key == "token") { res.back().token = value; }
+        if (key == "name")  { res.back().model = value; }
         if (key == "model" || key == "lora") {
             res.back().files = values;
             res.back().lora  = key == "lora";
@@ -314,10 +318,39 @@ std::vector<named_model> models_ini_read(const std::string & folder) {
 }
 
 void models_ini_add(const std::string & folder, const named_model & entry) {
-    std::ofstream out(fs::u8path(folder) / "models.ini", std::ios::app);
-    out << "\n[" << entry.acronym << "]\n" << (entry.lora ? "lora" : "model") << " = " << string_join(entry.files, ",") << "\n; url = " << string_join(entry.urls, ",") << "\n";
+    const fs::path file = fs::u8path(folder) / "models.ini";
+    std::ofstream out(file, std::ios::app);
+    if (!entry.oai.empty()) {
+        std::error_code ec;
+        if (!entry.token.empty()) { fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write, ec); } // before the token is in it
+        out << "\n[" << entry.acronym << "]\noai = " << entry.oai << "\n" << (entry.token.empty() ? "" : "token = " + entry.token + "\n") << "name = " << entry.model << "\n";
+    } else out << "\n[" << entry.acronym << "]\n" << (entry.lora ? "lora" : "model") << " = " << string_join(entry.files, ",") << "\n; url = " << string_join(entry.urls, ",") << "\n";
     out.close();
     if (!out) { throw std::runtime_error("failed to write models.ini in " + folder); }
+}
+
+bool models_ini_drop(const std::string & folder, const std::string & acronym) {
+    const auto known = models_ini_read(folder);
+    if (std::none_of(known.begin(), known.end(), [&](const named_model & k) { return k.acronym == acronym && !k.oai.empty(); })) { return false; }
+    const fs::path file = fs::u8path(folder) / "models.ini", next = fs::u8path(folder) / "models.ini.new";
+    std::string kept;
+    {
+        std::ifstream in(file);
+        bool drop = false;
+        for (std::string line; std::getline(in, line);) {
+            const std::string t = trimmed(line);
+            if (t.size() > 2 && t[0] == '[' && t.back() == ']') { drop = t.substr(1, t.size() - 2) == acronym; }
+            if (!drop) { kept += line + "\n"; }
+        }
+    }
+    std::ofstream out(next, std::ios::trunc);
+    std::error_code ec;
+    fs::permissions(next, fs::status(file, ec).permissions(), ec); // others' tokens stand in it
+    out << kept;
+    out.close();
+    if (!out) { throw std::runtime_error("failed to write models.ini in " + folder); }
+    fs::rename(next, file);
+    return true;
 }
 
 std::string models_new_name(std::vector<listed_model> there, const std::string & file, bool lora) {

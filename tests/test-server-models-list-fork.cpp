@@ -29,6 +29,11 @@ int main() {
     assert(models_new_name({ { "Text", "muse", "muse" } }, "muse.gguf", false) == "muse-2");
     models_ini_add(d, { "muse", false, { d + "/a.gguf", d + "/v.safetensors" }, { "https://h/1/a.gguf", "https://h/1/v.safetensors" } });
     models_ini_add(d, { "pixel", true, { d + "/p.safetensors" }, { "https://h/p.safetensors" } });
+    named_model far;
+    far.acronym = "gpt"; far.oai = "https://h/v1"; far.token = "sk-a=b,c"; far.model = "big";
+    models_ini_add(d, far);
+    assert(models_ini_read(d).back().token == "sk-a=b,c" && models_ini_read(d).back().oai == "https://h/v1" && models_ini_read(d).back().model == "big");
+    assert(!models_ini_drop(d, "muse") && models_ini_drop(d, "gpt") && !models_ini_drop(d, "gpt")); // only a remote one
     const auto k = models_ini_read(d);
     assert(k.size() == 2 && k[0].acronym == "muse" && !k[0].lora && k[0].files.size() == 2 && k[0].urls[1] == "https://h/1/v.safetensors" && k[1].lora && k[1].files[0] == d + "/p.safetensors");
     assert(models_place(d, k, "https://h/1/a.gguf", "a.gguf") == d + "/a.gguf" && models_place(d, k, "https://h/2/a.gguf", "a.gguf") == d + "/2-a.gguf" && models_place(d, k, "https://h/b.gguf", "b.gguf") == d + "/b.gguf");

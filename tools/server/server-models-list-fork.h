@@ -44,9 +44,11 @@ struct named_model {
     std::string acronym;
     bool lora = false;
     std::vector<std::string> files, urls; // one address for each file, "" for a file that was here
+    std::string oai, token, model;        // or a model of another server that speaks as OpenAI's: its address up to /v1, what it lets in, its name there
 };
 std::vector<named_model> models_ini_read(const std::string & folder);
 void models_ini_add(const std::string & folder, const named_model & entry);
+bool models_ini_drop(const std::string & folder, const std::string & acronym); // the entry of a remote model, false: there is none
 
 // a name for a file that comes, beside those that are there
 std::string models_new_name(std::vector<listed_model> there, const std::string & file, bool lora);

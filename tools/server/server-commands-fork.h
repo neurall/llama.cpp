@@ -28,6 +28,7 @@ struct chat_commands {
     bool only = false; // the last message is nothing but a command: the server answers
     long long frame = 0;              // the last message asks to see this frame of the last clip
     std::vector<std::string> sound;   // the last message puts a sound on a clip: "set" or "append", and the names behind it
+    std::vector<std::string> remote;  // the last message adds a model of another server or removes it: "add", address, token, name, model there; "remove", name
     std::string list;                 // "models", "loras", "stats" or "unload": what the last message asks of the server
     std::vector<std::string> folders; // that the chat named behind it, in all its messages
     std::vector<std::string> asked;   // and in the last one
@@ -173,6 +174,10 @@ inline bool chat_command_of(std::string & text, std::string & command, const std
             known = alone || next[0] == '/' || next.compare(std::min<size_t>(1, next.size()), 1, ":") == 0 || text.find('"', from) < end;
         } else if (word == "reload" || word == "s" || word == "stats" || word == "unload") {
             known = alone;
+        } else if (word == "add") {
+            known = next == "oai";
+        } else if (word == "remove") { // nothing behind it: "remove hats" may be a wish for a picture
+            known = words.size() == 2 && text.find_first_not_of(space, end + sep.size()) == std::string::npos;
         } else if ((word == "set" || word == "append") && next == "audio") {
             known = std::all_of(words.begin() + 2, words.end(), [](const std::string & w) { const size_t dot = w.rfind('.'); return dot != std::string::npos && dot + 1 < w.size(); });
         }
@@ -305,15 +310,20 @@ struct chat_stream_more {
     std::function<std::string(const std::string & said)> more;
     std::string rest, said;
     bool done = false;
+    std::string shown; // the name the answer goes under, "" as it came
 
     std::string take(const std::string & piece, bool last) {
-        rest += piece;
+        std::copy_if(piece.begin(), piece.end(), std::back_inserter(rest), [](char c) { return c != '\r'; }); // some servers end their lines with it
         std::string out;
         for (size_t end; (end = rest.find("\n\n")) != std::string::npos;) {
-            const std::string event = rest.substr(0, end + 2);
+            std::string event = rest.substr(0, end + 2);
             rest.erase(0, end + 2);
-            json data = event.compare(0, 7, "data: {") == 0 && !done ? json::parse_no_throw(event.substr(6)) : json();
-            if (data.is_object() && data.contains("choices") && data["choices"].is_array() && !data["choices"].empty()) {
+            json data = event.compare(0, 7, "data: {") == 0 && (!done || !shown.empty()) ? json::parse_no_throw(event.substr(6)) : json();
+            if (!shown.empty() && data.is_object()) {
+                data["model"] = shown;
+                event = "data: " + safe_json_to_str(data) + "\n\n";
+            }
+            if (!done && data.is_object() && data.contains("choices") && data["choices"].is_array() && !data["choices"].empty()) {
                 json & choice = data["choices"][0];
                 const json delta = json_value(choice, "delta", json::object());
                 said += json_value(delta, "content", std::string());
@@ -334,6 +344,88 @@ struct chat_stream_more {
         return out;
     }
 };
+
+// add oai ADDRESS [TOKEN] NAME [MODEL] -> add, ADDRESS up to /v1, TOKEN or "", NAME, MODEL or ""; remove NAME
+inline std::vector<std::string> chat_remote_of(std::vector<std::string> words) {
+    for (const auto & w : words) {
+        if (w.empty() || std::any_of(w.begin(), w.end(), [](char c) { return (unsigned char) c < 32; })) { throw std::invalid_argument("an address, a token or a name is empty or has a line end in it"); }
+    }
+    if (words[0] == "add") {
+        if (words.size() < 4 || words.size() > 6 || !chat_is_url(words[2])) { throw std::invalid_argument("add oai takes the address, the token and a short name for it, https://api.example.com/v1 TOKEN NAME, and behind them the model when the server has several"); }
+        words.erase(words.begin() + 1);
+        if (words.size() == 3) { words.insert(words.begin() + 2, ""); } // no token
+        if (words.size() == 4) { words.push_back(""); }
+        if (words[2] == "none") { words[2].clear(); }
+        std::string & url = words[1];
+        const std::string end = "/chat/completions";
+        while (url.back() == '/') { url.pop_back(); }
+        if (url.size() > end.size() && url.compare(url.size() - end.size(), end.size(), end) == 0) { url.resize(url.size() - end.size()); }
+        if (url.find('/', url.find("://") + 3) == std::string::npos) { url += "/v1"; }
+        if (url.find_first_of("@?#") != std::string::npos) { throw std::invalid_argument("the address holds a name, a password or a question; the token stands behind it"); }
+    }
+    std::string & name = words[words[0] == "add" ? 3 : 1];
+    if (name[0] == '@') { name.erase(0, 1); }
+    static const std::regex good("[A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9_]");
+    if (!std::regex_match(name, good)) { throw std::invalid_argument("a name has two or more letters, digits, - . or _"); }
+    return words;
+}
+
+// "ask @olmo how much is 1+1": what the last message wants to know from other models, { name, question }. The text behind a name is its question, names with only "and" or a
+// comma between them share one, and a name at the end gets the whole message. known: there is a model of that name; any other @word is text
+inline std::vector<std::pair<std::string, std::string>> chat_asks_of(const std::string & text, const std::function<bool(const std::string &)> & known) {
+    static const std::regex name(R"((^|[\s(,])@([A-Za-z0-9][\w.-]*\w))"), joins(R"([\s,&:;]*(and|or)?[\s,&:;]*)", std::regex::icase);
+    std::vector<std::pair<std::string, std::string>> res;
+    std::vector<std::pair<size_t, size_t>> at; // where the name stands, with its @
+    for (std::sregex_iterator it(text.begin(), text.end(), name), end; it != end; ++it) {
+        if (!known((*it)[2].str())) { continue; }
+        res.push_back({ (*it)[2].str(), "" });
+        at.push_back({ (size_t) it->position(2) - 1, (size_t) it->position(2) + it->length(2) });
+    }
+    for (size_t i = res.size(); i-- > 0;) {
+        const std::string behind = text.substr(at[i].second, (i + 1 < res.size() ? at[i + 1].first : text.size()) - at[i].second);
+        if (!std::regex_match(behind, joins) && behind.find_first_not_of(" \t\r\n.?!") != std::string::npos) {
+            res[i].second = behind.substr(behind.find_first_not_of(" \t\r\n,:;"));
+        } else if (i + 1 < res.size()) {
+            res[i].second = res[i + 1].second;
+        } else {
+            res[i].second = text;
+            for (size_t k = at.size(); k-- > 0;) { res[i].second.erase(at[k].first, 1); } // no @: it asks nobody again
+        }
+    }
+    return res;
+}
+
+// What was said between the user and one model before, "@olmo ..." and "**olmo:** ...", for the next question to it. The rest of the chat stays here
+inline json chat_thread_of(const json & messages, const std::string & name) {
+    json res = json::array();
+    const std::string to = "@" + name, from = "**" + name + ":** ";
+    for (size_t i = 0; i + 1 < messages.size(); i++) {
+        const json & q = messages[i], & a = messages[i + 1];
+        if (json_value(q, "role", std::string()) != "user" || json_value(a, "role", std::string()) != "assistant" || !q.contains("content") || !a.contains("content") || !q["content"].is_string() || !a["content"].is_string()) { continue; }
+        const std::string ask = q["content"], said = a["content"];
+        const size_t at = ask.find_first_not_of(" \t\r\n");
+        if (at == std::string::npos || ask.compare(at, to.size(), to) != 0 || said.compare(0, from.size(), from) != 0) { continue; }
+        const auto asks = chat_asks_of(ask, [&](const std::string & w) { return w == name; });
+        if (asks.size() != 1) { continue; }
+        res.push_back({ {"role", "user"}, {"content", asks[0].second} });
+        res.push_back({ {"role", "assistant"}, {"content", said.substr(from.size())} });
+    }
+    return res;
+}
+
+// the text of the last message, nullptr when it is not from the user or has none
+inline json * chat_last_text(json & body) {
+    if (!body.contains("messages") || !body["messages"].is_array() || body["messages"].empty()) { return nullptr; }
+    json & m = body["messages"].back();
+    if (json_value(m, "role", std::string()) != "user" || !m.contains("content")) { return nullptr; }
+    if (m["content"].is_string()) { return &m["content"]; }
+    if (m["content"].is_array()) {
+        for (auto & part : m["content"]) {
+            if (json_value(part, "type", std::string()) == "text" && part.contains("text") && part["text"].is_string()) { return &part["text"]; }
+        }
+    }
+    return nullptr;
+}
 
 // reads the commands of a chat request and takes them out of it
 inline chat_commands chat_commands_of(json & body, chat_state start, const std::string & sep, const std::function<int(const std::string &)> & named = nullptr) {
@@ -383,6 +475,10 @@ inline chat_commands chat_commands_of(json & body, chat_state start, const std::
                         words.erase(words.begin() + 1);
                         if (i + 1 == messages.size()) { res.sound = words; }
                         sound = true;
+                        continue;
+                    }
+                    if (words[0] == "add" || words[0] == "remove") {
+                        if (i + 1 == messages.size()) { res.remote = chat_remote_of(words); }
                         continue;
                     }
                     if (words[0] == "models" || words[0] == "loras") {

@@ -204,6 +204,37 @@ int main() {
         b = chat({ {"user", "x"}, {"assistant", "Not done: a model may say so"}, {"user", "y"} });
         assert(!read(b).any && b["messages"].size() == 3);
     }
+    {   // one model asks another
+        const auto known = [](const std::string & w) { return w == "olmo" || w == "gemma-4"; };
+        using asks = std::vector<std::pair<std::string, std::string>>;
+        assert((chat_asks_of("ask @olmo how much is 1+1", known) == asks { { "olmo", "how much is 1+1" } }));
+        assert((chat_asks_of("@olmo, @gemma-4 and @olmo: a colour?", known) == asks { { "olmo", "a colour?" }, { "gemma-4", "a colour?" }, { "olmo", "a colour?" } }));
+        assert((chat_asks_of("ask @olmo 1+1? and\n@gemma-4 2+2?", known) == asks { { "olmo", "1+1? and\n" }, { "gemma-4", "2+2?" } }));
+        assert((chat_asks_of("Is 7 prime? Ask @olmo.", known) == asks { { "olmo", "Is 7 prime? Ask olmo." } }));
+        assert(chat_asks_of("mail me@olmo or @someone, @", known).empty() && chat_asks_of("", known).empty());
+        json b = chat({ {"user", "a"}, {"assistant", "@olmo x"} });
+        assert(!chat_last_text(b));
+        b = chat({ {"user", "a"} });
+        assert(*chat_last_text(b) == "a");
+    }
+    {   // models of other servers
+        using words = std::vector<std::string>;
+        const auto last = [&](const std::string & text) { json b = chat({ {"user", text} }); return read(b).remote; };
+        assert((last(".. add oai https://api.x.com/v1/ sk-1 gpt ..") == words { "add", "https://api.x.com/v1", "sk-1", "gpt", "" }));
+        assert((last(".. add oai http://10.0.0.2:8080 none @box big ..") == words { "add", "http://10.0.0.2:8080/v1", "", "box", "big" }));
+        assert((last(".. add oai https://x/v1/chat/completions gpt ..") == words { "add", "https://x/v1", "", "gpt", "" }));
+        assert((last(".. remove gpt ..") == words { "remove", "gpt" }) && last(".. remove hats .. from the picture").empty());
+        for (const char * text : { ".. add oai gpt ..", ".. add oai https://x/v1 t g;x ..", ".. add oai https://x/v1 \"a\nb\" gpt ..", ".. add oai https://me:pw@x/v1 t gpt .." }) { assert(refused(text)); }
+        // an old one is not done again and the token reaches no model
+        json b = chat({ {"user", ".. add oai https://x/v1 sk-1 gpt .."}, {"assistant", std::string(CHAT_OWN) + "`gpt` is"}, {"user", "hi"} });
+        assert(read(b).remote.empty() && b.dump().find("sk-1") == std::string::npos);
+        b = chat({ {"user", "secret"}, {"assistant", "yes"}, {"user", "@gpt 1+1"}, {"assistant", "**gpt:** 2"}, {"user", "ask @gpt x"}, {"assistant", "**gpt:** y"}, {"user", "@gpt and 2+2"} });
+        assert((chat_thread_of(b["messages"], "gpt") == chat({ {"user", "1+1"}, {"assistant", "2"} })["messages"]));
+        chat_stream_more m { [](const std::string &) { return std::string(); } };
+        m.shown = "sparky";
+        const std::string out = m.take("data: {\"model\":\"far\",\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\r\n\r\ndata: [DONE]\r\n\r\n", true);
+        assert(out.find("far") == std::string::npos && out.find("sparky") != std::string::npos && out.find("data: [DONE]\n\n") != std::string::npos);
+    }
     // told, not swallowed
     for (const char * text : { ".. --steps 0 ..", ".. --steps x .. a", ".. -m ..", ".. -m x --port 80 ..", ".. -m x --log-file /etc/x ..", ".. --temp warm ..", ".. -m \"x ..\"" }) {
         if (std::string(text) == ".. -m \"x ..\"") { continue; } // the quote holds the end, no command
