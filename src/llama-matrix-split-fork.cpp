@@ -94,6 +94,7 @@ struct state {
     std::set<int> alone;                    // and those without a twin on every other card
     // --moe dense-ram=cut: the model's layers come and go in the pool. Those on a card stay whole there, and a layer in RAM is cut: each card is sent its part when a graph reads it
     bool ram = false;
+    parts come;                             // --moe dense-stream: weights of a card's layers that wait in RAM for good, each card is sent its part ahead of the piece that reads it
     parts same, states;                     // memory taken once, before the pool: what every card holds whole (norms), and the recurrent states' parts
     std::vector<bool> lay;                  // which weights lay in RAM when the parts were made
     bool w_on = false;                      // the weights lie in parts now (the KV may be whole: read outside a graph between two calls of an answer)
@@ -740,7 +741,7 @@ void parts_changed(state & s) {
     s.cut.clear();
     s.need.clear();
     s.of.clear();
-    for (const parts * ps : { &s.w, &s.same, &s.fixed, &s.kv, &s.rot }) { for (const placed & p : ps->t) { s.of[p.t] = &p; } }
+    for (const parts * ps : { &s.w, &s.same, &s.come, &s.fixed, &s.kv, &s.rot }) { for (const placed & p : ps->t) { s.of[p.t] = &p; } }
 }
 
 // the caches of a memory this mode knows; none: it stays on whole layers
@@ -766,7 +767,7 @@ const llama_memory_recurrent * recurrent_of(const llama_memory_i * m) {
 
 bool refuse(state & s, const char * why) {
     s.off = true;
-    for (parts * ps : { &s.w, &s.fixed, &s.same, &s.states }) { *ps = parts(); }
+    for (parts * ps : { &s.w, &s.fixed, &s.same, &s.states, &s.come }) { *ps = parts(); }
     LLAMA_LOG_WARN("matrix split: %s: every call stays on whole layers per card\n", why);
     return false;
 }
@@ -819,6 +820,7 @@ void drop_weights(matrix_split_ctx & c, state & s) {
     matrix_merge_fork(c, true);
     s.w = parts();
     s.fixed = parts();
+    s.come = parts();
     s.cards.clear();
     s.in.clear();
     parts_changed(s);
@@ -849,20 +851,41 @@ bool make_weights(matrix_split_ctx & c, state & s) {
     if (lie(st) != ON_CARDS) { return refuse(s, "states of recurrent layers lie in RAM"); }
     const char * way = llama_moe_get_opt("dense-ram");
     s.ram = way && strcmp(way, "cut") == 0;
-    tensor_list ts;
+    tensor_list ts, waits;
+    const char * ds = llama_moe_get_opt("dense-stream");
+    const bool stream = ds && strcmp(ds, "0") != 0;
     // experts in RAM: the cache runs them on their layer's card, so the router and the projections into and out of them stay whole there too (lone_card), without a copy on the others
     const bool streams = std::any_of(c.model.tensors_by_name.begin(), c.model.tensors_by_name.end(), [](const auto & o) {
         return o.second && o.second->buffer && strstr(o.second->name, "_exps") && ggml_backend_buffer_is_host(o.second->buffer); });
     for (const auto & one : c.model.tensors_by_name) {
         ggml_tensor * t = one.second;
-        if (!t || !t->buffer || s.ram || (streams && (strstr(t->name, ".ffn_routed_") || strstr(t->name, ".ffn_gate_inp")))) { continue; }
+        if (!t || !t->buffer || s.ram || (streams && !(stream && ggml_backend_buffer_is_host(t->buffer)) && (strstr(t->name, ".ffn_routed_") || strstr(t->name, ".ffn_gate_inp")))) { continue; }
         if (!ggml_backend_buffer_is_host(t->buffer)) { ts.push_back({ t, nullptr }); continue; }
         int il = -1;
-        if (sscanf(t->name, "blk.%d.", &il) == 1 && !strstr(t->name, "_exps") && ggml_backend_dev_is_gpu(c.model.dev_layer(il))) { return refuse(s, "a layer's matrices lie in RAM"); }   // the layer comes and goes
+        if (sscanf(t->name, "blk.%d.", &il) == 1 && !strstr(t->name, "_exps") && ggml_backend_dev_is_gpu(c.model.dev_layer(il))) {
+            if (!stream) { return refuse(s, "a layer's matrices lie in RAM"); }
+            waits.push_back({ t, nullptr });
+        }   // the layer comes and goes
     }
     if (!s.land || (s.ram && !(make_ram_weights(s, c) && make_ram_states(s, c)))) { return refuse(s, "no parts of the weights in RAM"); }
     if (!s.ram && !make_parts(s, c, ts, s.w, 2)) { return refuse(s, "no parts of the weights"); }
     if (!s.ram && !make_parts(s, c, st, s.fixed, 1)) { return refuse(s, "no parts of the weights"); }
+    s.come = parts();
+    for (const auto & one : waits) {   // behind make_parts: it says which layers have no twin
+        ggml_tensor * t = one.first;
+        int il = -1;
+        sscanf(t->name, "blk.%d.", &il);
+        size_t home = 0;
+        while (home < s.n && c.model.dev_layer(il) != c.model.devices[home].dev) { ++home; }
+        if (home == s.n) { return refuse(s, "a layer in RAM belongs to no card of the model"); }
+        placed p = { t, rule_of(s, c.model, t), std::vector<ggml_tensor *>(s.n, nullptr), nullptr, home };
+        if (strstr(t->name, ".ffn_routed_")) {   // into and out of the experts, which run on their layer's card
+            p.st = { GGML_BACKEND_SPLIT_AXIS_NONE, {0}, {1}, 1 };
+            p.st.ne[home] = 1;
+        } else if (const int al = attn_layer(t, c.model); one_axis(p.st) && (s.whole.count(al) || s.alone.count(al))) { all_on(p, s.n, home); }
+        p.comes = true;
+        s.come.t.push_back(std::move(p));
+    }
     s.cards = cards;
     s.host = c.backends.back();
     s.in.clear();
@@ -1092,8 +1115,8 @@ bool matrix_split_cut_fork(const void * key, ggml_cgraph * gf, const std::vector
     if (!m) {
         m = ggml_msplit_new(s.cards.data(), s.n, s.host, leaf_of, part_of, &s);
         const char * dp = llama_moe_get_opt("dense-prefetch");
-        ggml_msplit_late(m, s.ram);
-        ggml_msplit_late_ahead(m, s.ram && !(dp && atoi(dp) == 0));
+        ggml_msplit_late(m, s.ram || !s.come.t.empty());
+        ggml_msplit_late_ahead(m, (s.ram || !s.come.t.empty()) && !(dp && atoi(dp) == 0));
     }
     s.cut.erase(gf);
     if (cut_came_back(s)) { LLAMA_LOG_ERROR("matrix split: a cut matrix came to a card while a graph was cut\n"); return false; }
