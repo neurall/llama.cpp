@@ -5,8 +5,8 @@
 #include <vector>
 
 static int fails = 0;
-static void is(std::vector<const char *> args, const std::string & want) {
-    args.insert(args.begin(), "sparky");
+static void is(std::vector<const char *> args, const std::string & want, const char * program = "sparky") {
+    args.insert(args.begin(), program);
     const char * got = sparky_command((int) args.size(), args.data());
     if ((got ? got : "") != want) { printf("FAIL: %s: %s, not %s\n", args.size() > 1 ? args[1] : "nothing", got ? got : "nothing", want.c_str()); fails++; }
 }
@@ -20,6 +20,13 @@ int main() {
     is({ "serve", "-m", "model.gguf" }, "");
     is({ "cli", "--port", "1" }, "");
     is({}, ""); is({ "--help" }, ""); is({ "-h" }, ""); is({ "--version" }, "");
+    // links with the old names
+    is({ "-m", "model.gguf" }, "serve-child", "/a/llama-server");
+    is({}, "serve-child", "llama-server");
+    is({ "--help" }, "cli", "C:\\x\\llama-cli.exe");
+    is({ "-m", "m", "--port", "1" }, "cli", "./llama-cli");
+    is({ "x" }, "quantize", "/a/llama-quantize");
+    is({}, "", "/a/llama");
     printf("%s\n", fails ? "FAILED" : "one program: all passed");
     return fails != 0;
 }

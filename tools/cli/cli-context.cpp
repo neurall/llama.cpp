@@ -39,15 +39,10 @@ static bool should_stop() {
 
 static constexpr size_t FILE_GLOB_MAX_RESULTS = 100;
 
-const char * LLAMA_ASCII_LOGO = R"(
-▄▄ ▄▄
-██ ██
-██ ██  ▀▀█▄ ███▄███▄  ▀▀█▄    ▄████ ████▄ ████▄
-██ ██ ▄█▀██ ██ ██ ██ ▄█▀██    ██    ██ ██ ██ ██
-██ ██ ▀█▄██ ██ ██ ██ ▀█▄██ ██ ▀████ ████▀ ████▀
-                                    ██    ██
-                                    ▀▀    ▀▀
-)";
+// fork: the program's own name, and whose work it builds on
+static const char * SPARKY_BANNER_FORK =
+    "Sparky, on the shoulders of llama.cpp by Georgi Gerganov and contributors\n"
+    "and stable-diffusion.cpp by leejet and contributors\n";
 
 // number of values an arg consumes on the command line
 static int arg_num_values(const common_arg & opt) {
@@ -462,7 +457,7 @@ int cli_context::run() {
 
     std::string banner;
     banner += "\n";
-    banner += LLAMA_ASCII_LOGO;
+    banner += SPARKY_BANNER_FORK;
     banner += "\n";
     banner += "build      : " + build_info + "\n";
     banner += "model      : " + model_name + "\n";

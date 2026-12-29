@@ -2,9 +2,26 @@
 // fork: one program for all (user 2026-12-29: "cant we have just one? sparky? and server is deduced via port switch?"). Options without a command in front:
 // --port or --host make it the server, anything else is the command line of llama-cli (chat, pictures, clips, speech by the model's files)
 #include <cstring>
+#include <string>
+
+// a link with the name of an old program does what that program did
+inline const char * sparky_command_of_link(const char * path) {
+    std::string name = path;
+    name = name.substr(name.find_last_of("/\\") + 1);
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) { name.resize(name.size() - 4); }
+    static const char * const known[][2] = { { "llama-server", "serve-child" }, { "llama-cli", "cli" }, { "llama-completion", "completion" }, { "llama-bench", "bench" },
+        { "llama-batched-bench", "batched-bench" }, { "llama-fit-params", "fit-params" }, { "llama-quantize", "quantize" }, { "llama-perplexity", "perplexity" } };
+    for (const auto & k : known) {
+        if (name == k[0]) { return k[1]; }
+    }
+    return nullptr;
+}
 
 // the command that the options ask for, nullptr: there is a command, or nothing at all
 inline const char * sparky_command(int argc, const char * const * argv) {
+    if (const char * link = argc > 0 ? sparky_command_of_link(argv[0]) : nullptr) {
+        return link;
+    }
     if (argc < 2 || argv[1][0] != '-' || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h") || !strcmp(argv[1], "--version") || !strcmp(argv[1], "--licenses") || !strcmp(argv[1], "--credits")) {
         return nullptr;
     }

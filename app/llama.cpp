@@ -144,7 +144,21 @@ static bool matches(std::string arg, const command & cmd) {
 int main(int argc, char ** argv) {
     progname = argv[0];
 
-    const char * deduced = sparky_command(argc, argv);   // options without a command
+    // alone, by its own name: the server without a model, a chat names one
+    const std::string self = argc > 0 ? std::string(argv[0]).substr(std::string(argv[0]).find_last_of("/\\") + 1) : "";
+    static char chat_commands[] = "-sint";
+    char * alone[] = { argc > 0 ? argv[0] : chat_commands, chat_commands, nullptr };
+    if (argc == 1 && self.rfind("sparky", 0) == 0) {
+        printf("sparky stands on the shoulders of llama.cpp by Georgi Gerganov and contributors\n"
+               "and stable-diffusion.cpp by leejet and contributors\n\n"
+               "No model is given, so this is the server without one. Open the address shown below behind \"listening on\" or give it to a chat program, and begin a message with\n"
+               "    .. -m /models/model.gguf .. Hello\n"
+               "A model from the command line: sparky -m model.gguf, with --port 8080 as a server. All options: sparky --help\n\n");
+        fflush(stdout);
+        argc = 2;
+        argv = alone;
+    }
+    const char * deduced = argc == 2 && argv == alone ? "serve-child" : sparky_command(argc, argv);   // options without a command
     const std::string arg = deduced ? deduced : argc < 2 || std::string(argv[1]) == "-h" ? "help" : argv[1];
 
     for (const auto & cmd : cmds) {
