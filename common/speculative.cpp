@@ -4,6 +4,7 @@
 #include "spec-nprev-fork.h"
 #include "spec-cum-fork.h"
 #include "spec-mtp-fork.h"   // common_spec_mtp_arch_runs_fork
+#include "spec-rest-fork.h"
 
 #include "common.h"
 #include "ggml.h"
@@ -263,6 +264,9 @@ struct common_speculative_impl {
     virtual void draft(common_speculative_draft_params_vec & dparams) = 0;
 
     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
+
+    // fork: the model draft rests (common/spec-joint-fork.h): the rows it would follow the target with are kept and go in many at a time. false: all of them now
+    virtual void rest(bool /*on*/) {}
 
     // fork, --moe draft-overlap=1: draft work that runs beside the target's verify decode (started right before it, joined right after it)
     virtual void overlap_start() {}
@@ -2721,6 +2725,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         cum_t_us = 0;   // the prompt is not a round
 
         if (fold) { return; }
+        rest_catch_up();   // the last rows of a prompt may be few enough to have been kept
         auto * ctx_dft = this->params.ctx_dft;
         if (n_keep_prompt > 0 && seq_id < (llama_seq_id) kept_rows.size()) {
             mtp_answering[seq_id]   = 1;
@@ -2796,6 +2801,55 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         return true;
     }
 
+    // fork: the draft rests while several users answer (common/spec-rest-fork.h)
+    spec_rest_fork rest_rows;
+    bool resting = false;
+
+    void rest(bool on) override {
+        resting = on && !is_mem_shared && !fold && n_keep_prompt <= 0;
+        if (resting) { rest_rows.most = std::min(llama_n_ubatch(this->params.ctx_dft), llama_n_batch(this->params.ctx_dft)); }
+        else         { rest_catch_up(); }
+    }
+    void rest_catch_up() {
+        if (!rest_rows.any()) { return; }
+        auto * ctx_dft = this->params.ctx_dft;
+        const bool ok = rest_rows.out([&](size_t seq_id, const std::deque<spec_rest_fork::row> & rows, bool empty_first) {
+            if (empty_first) { llama_memory_seq_rm(llama_get_memory(ctx_dft), (llama_seq_id) seq_id, -1, -1); }
+            return rows.empty() || inject_rows((llama_seq_id) seq_id, rows);
+        });
+        if (!ok) { SPC_WRN("%s", "the rows kept while the draft rested could not go into it: drafts may degrade\n"); }
+        llama_draft_area_shrink_fork(ctx_dft);   // what the call grew goes back to the experts
+    }
+    // an answer round's rows, kept. false: not kept, the caller runs the draft on them (what was kept before is in it by then)
+    bool rest_keep(const common_batch & batch_in) {
+        if (!resting) { return false; }
+        bool ok = true;
+        for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) { ok = ok && i_batch_end[s] - i_batch_beg[s] <= std::max(this->n_max, this->n_round); }   // more: a prompt
+        for (int32_t k = 0; ok && k < batch_in.size(); ++k) { ok = batch_in.tokens[k].id != LLAMA_TOKEN_NULL; }
+        std::vector<float> h;
+        for (llama_seq_id s = 0; ok && s < (llama_seq_id) n_seq; ++s) {   // row k of a user pairs with the target's row k - 1, the first with the round before
+            const int32_t beg = i_batch_beg[s], n = beg < 0 ? -1 : i_batch_end[s] - beg;
+            if (n < 0) { continue; }
+            h.resize((size_t) n * n_embd);
+            if (n > 0 && dev_rows) {
+                ok = llama_get_embeddings_nextn_rows(this->params.ctx_tgt, h_nextn_tail_row(beg, n_call_tgt, n_tail_rows), n, h.data());
+            } else if (n > 0) {
+                const float * ht = llama_get_embeddings_nextn(this->params.ctx_tgt);
+                ok = ht != nullptr;
+                if (ok) { std::memcpy(h.data(), ht + (size_t) beg * n_embd, h.size() * sizeof(float)); }
+            }
+            rest_rows.from(s, batch_in.tokens[beg].pos[0]);
+            for (int32_t k = 0; ok && k <= n; ++k) {
+                rest_rows.add(s, batch_in.tokens[beg + k].id, batch_in.tokens[beg + k].pos[0], k == 0 ? pending_h[s].data() : h.data() + (size_t) (k - 1) * n_embd, n_embd);
+            }
+        }
+        if (!ok) {   // the draft reads this call itself, after what waits
+            for (llama_seq_id s = 0; s < (llama_seq_id) n_seq; ++s) { if (i_batch_beg[s] >= 0) { rest_rows.from(s, batch_in.tokens[i_batch_beg[s]].pos[0]); } }
+            rest_catch_up();
+        }
+        return ok;
+    }
+
     // the answer starts: the kept rows go into the draft's KV in one call
     bool inject_kept_rows(llama_seq_id seq_id, int32_t n_prompt) {
         auto & kp = kept_rows[seq_id];
@@ -2805,6 +2859,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         if (kp.empty()) {
             return true;
         }
+        const bool ok = inject_rows(seq_id, kp);
+        kp.clear();
+        return ok;
+    }
+    template <class rows> bool inject_rows(llama_seq_id seq_id, const rows & kp) {
         auto * ctx_dft = this->params.ctx_dft;
         llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, kp.front().pos, -1);
         batch.clear();
@@ -2821,7 +2880,6 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
         }
         if (chain_heads) { llama_set_nextn_layer_offset(ctx_dft, 0); }
-        kp.clear();
         return rc == 0;
     }
 
@@ -2859,7 +2917,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         const size_t row_bytes = (size_t) n_embd * sizeof(float);
 
         // if kv is shared with target (e.g Gemma4), then we can skip this catch-up decode
-        if (!is_mem_shared && !keep_prompt_rows(batch_in)) {
+        if (!is_mem_shared && !rest_keep(batch_in) && !keep_prompt_rows(batch_in)) {
             batch.clear();
 
             // pair each token with the tgt embedding shifted right by one position, and
@@ -3230,6 +3288,7 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         }
 
         const int32_t i_h = std::min<int32_t>(n_accepted, n_rows - 1);
+        rest_rows.refused(seq_id, n_rows - 1 - i_h);
         if (dev_rows) {
             // process() already fetched the last row
             if (i_h != n_rows - 1) {
@@ -3801,7 +3860,18 @@ struct common_speculative {
     std::vector<double> synth_probs;
 
     llama_context * ctx_tgt = nullptr, * ctx_dft = nullptr;   // fork: for spec_prompt_timer_fork
+    bool rest = false;   // fork: no model draft this round, copies only (common_speculative_rest_fork)
 };
+
+// fork: off: the model drafts make no draft until this says otherwise. keep: nor do they follow the target every round
+void common_speculative_rest_fork(common_speculative * spec, bool off, bool keep) {
+    spec->rest = off;
+    for (auto & impl : spec->impls) { impl->rest(off && keep); }
+}
+// what a resting draft has not read yet goes into it now: before a user's text is saved, copied, shifted or cut
+void common_speculative_catch_up_fork(common_speculative * spec) {
+    for (auto & impl : spec->impls) { impl->rest(false); }
+}
 // this user's round holds rows nobody drafted (common/spec-pad-fork.h): no drafter is told how they held
 void common_speculative_filled_fork(common_speculative * spec, llama_seq_id seq_id) { spec->impl_last[seq_id] = nullptr; }
 
@@ -4638,6 +4708,7 @@ void common_speculative_draft(common_speculative * spec) {
     }
 
     for (auto & impl : spec->impls) {
+        if (spec->rest && !common_speculative_is_lookup_fork(impl->type)) { continue; }
         {
             common_time_meas tm(impl->t_draft_us, !impl->gen_perf);
             impl->draft(dparams);

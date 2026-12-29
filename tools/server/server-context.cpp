@@ -36,6 +36,9 @@ extern "C" void ggml_pheap_lent_fork(bool on);
 #include "speculative.h"
 #include "spec-depth-fork.h"
 #include "spec-pad-fork.h"
+#include "spec-joint-fork.h"
+void common_speculative_rest_fork(common_speculative * spec, bool off, bool keep);   // common/speculative.cpp
+void common_speculative_catch_up_fork(common_speculative * spec);
 void common_speculative_filled_fork(common_speculative * spec, llama_seq_id seq_id);
 #include "spec-start-text-fork.h"
 #include "spec-trigram-fork.h"
@@ -528,6 +531,19 @@ struct server_slot {
     mutable spec_window_fork spec_win;       // fork: the verify window of a lookup draft, picked per round (common/spec-depth-fork.h)
     mutable spec_window_fork spec_win_mtp;   // fork: the same for a model draft (MTP head, draft model): its own round costs, each of its drafts is a step of its own
     mutable size_t spec_fence_pos = 0; mutable int spec_fence_n = 0;   // fork: "```" fences in the answer so far (scanned up to spec_fence_pos): odd = inside code
+    // fork: rounds shared with other users take their own window tables: such a round's time says nothing of one user's round, nor whether the draft pays alone
+    spec_window_fork spec_win_other[2];
+    bool spec_win_shared = false, spec_win_split = false;
+    const spec_window_fork & spec_win_alone() const { return spec_win_shared ? spec_win_other[1] : spec_win_mtp; }
+    void spec_win_users(bool shared, double others) {
+        if (shared != spec_win_shared) {
+            if (!spec_win_split) { spec_win_split = true; spec_win_other[0] = spec_win; spec_win_other[1] = spec_win_mtp; }
+            std::swap(spec_win, spec_win_other[0]); std::swap(spec_win_mtp, spec_win_other[1]);
+            spec_win.begin(); spec_win_mtp.begin();
+            spec_win_shared = shared;
+        }
+        spec_win.others = spec_win_mtp.others = shared ? others : 0.0;
+    }
     bool spec_win_prior = false;             // fork: the stored window prior was read into spec_win / spec_win_mtp (the slot's first request)
     mutable int spec_arb[2] = {};            // fork: lookup proposals dropped for the model draft / kept, this request (--moe spec-arbiter=1)
     // fork: the lookup gate (common/spec-trigram-fork.h): lookup drafts run only while the trigram guesses of this request's generated tokens pay the
@@ -654,6 +670,7 @@ struct server_slot {
     uint64_t     preempt_epoch = 0;
 
     bool prompt_save(server_prompt_cache & prompt_cache) const {
+        if (spec) { common_speculative_catch_up_fork(spec); }   // fork: what the resting draft has not read yet belongs to the text
         if (prompt.tokens.size() == 0) {
             return false;
         }
@@ -757,6 +774,7 @@ struct server_slot {
 
         spec_is_replay = false;
         spec_tune.begin();   // fork: what the rounds before showed is kept, the pause is no round
+        spec_win_users(false, 0.0);
         spec_win.begin();
         spec_win_mtp.begin();
         spec_fence_pos = 0; spec_fence_n = 0;
@@ -1102,6 +1120,7 @@ struct server_slot {
             state = SLOT_STATE_IDLE;
 
             if (spec) {   // fork: before the prompt is cleared below
+                common_speculative_catch_up_fork(spec);
                 void common_speculative_remember_fork(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & text);
                 common_speculative_remember_fork(spec, id, prompt.tokens.get_text_tokens());
             }
@@ -1324,7 +1343,7 @@ struct server_slot {
                 }
                 if (!t.empty() && !g_spec_depth_key.first.empty()) {   // fork: the next process starts from this (ratios and chances, spec_window_fork::save)
                     const std::string st = w->save();
-                    if (!st.empty()) { llama_state_set(g_spec_depth_key.first.c_str(), (g_spec_depth_key.second + (w == &spec_win ? " window lookup" : " window model")).c_str(), st.c_str()); }
+                    if (!st.empty() && !spec_win_shared) { llama_state_set(g_spec_depth_key.first.c_str(), (g_spec_depth_key.second + (w == &spec_win ? " window lookup" : " window model")).c_str(), st.c_str()); }
                 }
                 std::string m;   // drafts by the proposal's match length, when its drafter says it
                 static const char * const len[spec_window_fork::NB] = { "3", "4-7", "8-15", "16+" };
@@ -1386,6 +1405,7 @@ struct server_slot {
 
     // the other slot continues from the tokens processed so far
     void copy_prompt_to(server_slot & other) const {
+        if (spec) { common_speculative_catch_up_fork(spec); }   // fork: a resting draft reads what it kept first
         mem.seq_rm(other.id,     -1, -1);
         mem.seq_cp(id, other.id, -1, -1);
 
@@ -1395,6 +1415,7 @@ struct server_slot {
     // the other slot continues from the first n_tokens tokens, no data is copied: the cells are shared
     // only for a unified KV cache, see can_share_prompt
     void copy_prefix_to(server_slot & other, int32_t n_tokens, bool exact) {
+        if (spec) { common_speculative_catch_up_fork(spec); }
         mem.seq_rm(other.id, -1, -1);
 
         other.prompt.tokens = prompt.tokens.clone();
@@ -1415,6 +1436,7 @@ struct server_slot {
     void copy_state_to(server_slot & other) const {
         GGML_ASSERT(state == SLOT_STATE_DONE_PROMPT);
 
+        if (spec) { common_speculative_catch_up_fork(spec); }
         mem.seq_rm(other.id,     -1, -1);
         mem.seq_cp(id, other.id, -1, -1);
 
@@ -2145,7 +2167,7 @@ private:
                         auto * self = (server_context_impl *) ud;
                         if (seq < 0 || (size_t) seq >= self->slots.size()) { return true; }
                         server_slot & slot = self->slots[seq];
-                        if (!slot.spec_window_on()) { return true; }
+                        if (!slot.spec_window_on() || self->joint_rests) { return true; }   // a resting draft is no other choice
                         const int n_max = common_speculative_get_draft_params(self->spec.get(), seq).n_max;
                         slot.spec_win.beside = &slot.spec_win_mtp;
                         slot.spec_win_mtp.n_conf = 0;   // the confidences of the last round's drafts say nothing about this one
@@ -4546,6 +4568,29 @@ private:
     }
     // With other requests running the draft cannot go at once (user 2026-12-23: "unload on all req end and dont start new ones until unload"): new requests wait
     // in SLOT_STATE_STARTED, the running ones end, the draft goes at the top of update_slots, the waiting ones start
+    // several users answer with a model draft loaded: is it worth its time this round (common/spec-joint-fork.h)? true: it rests
+    spec_joint_fork joint;
+    int64_t joint_t = 0, joint_built = 0;
+    double  joint_tok = 0.0;
+    size_t  joint_who = 0;
+    bool    joint_busy = false, joint_rests = false;
+    bool spec_joint_round_fork() {
+        if (!ctx_dft || ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL || ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) { return false; }
+        int users = 0; double tok = 0.0; size_t who = 0; bool busy = false;
+        for (const auto & s : slots) {
+            if (s.state == SLOT_STATE_IDLE) { continue; }
+            if (s.state != SLOT_STATE_GENERATING || !s.can_speculate() || !s.draft_req || !s.spec_window_on() || s.task->type == SERVER_TASK_TYPE_TTS || s.task->type == SERVER_TASK_TYPE_REALTIME) { busy = true; continue; }
+            users++; tok += s.stats.n_gen; who = who * 1000003 + (size_t) s.task->id + 1;
+        }
+        const int64_t now = ggml_time_us(), built = llama_graph_built_us_fork();
+        if (joint_t > 0) { joint.round(users, (double) (now - joint_t), tok - joint_tok, busy || joint_busy || who != joint_who, (double) (built - joint_built)); }
+        joint_t = now; joint_built = built; joint_tok = tok; joint_who = who; joint_busy = busy;
+        if (joint.why[0]) { SRV_WRN("DECISION joint_draft: %s\n", joint.why); joint.why[0] = 0; }
+        for (auto & s : slots) { if (s.state == SLOT_STATE_GENERATING) { s.spec_win_users(users > 1, (users - 1) * joint.tokens_each(users)); } }
+        const bool rests = users > 1 && !joint.on(users);
+        common_speculative_rest_fork(spec.get(), rests, !busy);
+        return rests;
+    }
     double pad_pass_us = 0.0, pad_row_us = 0.0;   // a pass and each of its rows, measured at the start (0: not known, no draft is filled up)
     long   pad_rounds  = 0;
     // joint draft rounds of users with drafts of different lengths (common/spec-pad-fork.h): called when every draft of the round is made
@@ -4616,7 +4661,7 @@ private:
         for (const auto & slot : slots) {
             if (slot_runs_fork(slot)) { busy = true; continue; }
             if (no_room || slow_prompts) { lost = &slot; continue; }
-            const auto & sw = slot.spec_win_mtp;
+            const auto & sw = slot.spec_win_alone();
             // measured times only: the price of the experts its VRAM keeps off the cards is a forecast (GLM 5.3 on 8 GB, 2026-12-23: 92.7 ms a token promised without
             // the draft, 94.9 with it, so it went; the next answer took 110). It is said below, it does not decide
             const int p = sw.pays(0.0, prompt_us);
@@ -4635,7 +4680,7 @@ private:
             SRV_WRN("%s", "the draft does not pay: new requests wait until the running ones end and it is unloaded\n");
             return;
         }
-        const auto & w = lost->spec_win_mtp;
+        const auto & w = lost->spec_win_alone();
         if (no_room) { SRV_WRN("%s", "DECISION draft_unload: the pool has no room for the draft's weights: unloaded, the answers run without it\n"); }
         else if (slow_prompts) {
             SRV_WRN("DECISION draft_unload: --prefer input: the draft took %.0f ms of the prompts' %.0f ms: unloaded, the answers go on with copies only (--prefer output keeps it)\n", draft_us / 1e3, prompts_us / 1e3);
@@ -5210,6 +5255,7 @@ private:
 
                 SLT_WRN(slot, "slot context shift, n_keep = %d, n_left = %d, n_discard = %d\n", n_keep, n_left, n_discard);
 
+                if (spec) { common_speculative_catch_up_fork(spec.get()); }
                 slot.mem.seq_rm (slot.id, n_keep            , n_keep + n_discard);
                 slot.mem.seq_add(slot.id, n_keep + n_discard, slot.prompt.tokens.pos_next(), -n_discard);
 
@@ -5241,6 +5287,8 @@ private:
 
         std::vector<server_slot *> generating;
         std::vector<server_slot *> drafting;
+
+        const bool spec_rests = joint_rests = spec && spec_joint_round_fork();
 
         // determine which slots are generating and drafting
         iterate(slots, [&](server_slot & slot) {
@@ -5307,7 +5355,7 @@ private:
 
                         const bool spec_reject = slot.use_spec_rejection();
 
-                        const int n_max_model = slot.spec_window_on() && slot.ctx_dft && !slot.spec_signal_on() ? slot.spec_win_mtp.best(n_draft_max) : -1;
+                        const int n_max_model = !spec_rests && slot.spec_window_on() && slot.ctx_dft && !slot.spec_signal_on() ? slot.spec_win_mtp.best(n_draft_max) : -1;
                         if (slot.spec_win_mtp.why[0]) { SLT_INF(slot, "%s (model draft, before drafting)\n", slot.spec_win_mtp.why); slot.spec_win_mtp.why[0] = 0; }
                         common_speculative_get_draft_params(spec.get(), slot.id) = {
                             /* .drafting = */ true,
@@ -5368,6 +5416,7 @@ private:
                 if (win.why[0]) { SLT_INF(slot, "%s (%s)\n", win.why, lookup ? "lookup" : "model draft"); win.why[0] = 0; }
                 if (draft.size() > j) { draft.resize(j); }
                 if (slot.spec_draft_q.size() > j) { slot.spec_draft_q.resize(j); }
+                if (lookup && !draft.empty()) { joint_busy = true; }   // a round with a copy says nothing about the model draft
             }
 
             slot.stats.n_draft_tokens += draft.size();
@@ -5420,6 +5469,7 @@ private:
                 }
             }
         });
+
         spec_pad_round_fork(generating);
 
         // update the batch with the sampled/drafted tokens
@@ -6870,6 +6920,7 @@ private:
                             GGML_ASSERT(ckpt.load_dft(slot.ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
                         }
 
+                        common_speculative_catch_up_fork(spec.get());   // the refused rows too are in the draft now, and go with the target's
                         slot.mem.seq_rm(slot.id, ckpt.pos_max + 1, -1);
 
                         slot.prompt.tokens.keep_first(ckpt.n_tokens);

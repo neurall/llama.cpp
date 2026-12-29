@@ -233,6 +233,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-spec-start-text-fork.cpp)   # the draft start check asks through the chat template (common/spec-start-text-fork.h), no GPU
     llama_build_and_test(test-spec-window-fork.cpp)     # the lookup draft's verify window per round (common/spec-depth-fork.h, spec_window_fork), a simulated slot, no GPU
     llama_build_and_test(test-spec-pad-fork.cpp)        # joint draft rounds: when a shorter draft is filled up (common/spec-pad-fork.h), no GPU
+    llama_build_and_test(test-spec-joint-fork.cpp)      # several users and a model draft: weighed by whole rounds (common/spec-joint-fork.h), no GPU
+    llama_build_and_test(test-spec-rest-fork.cpp)       # a resting draft keeps the rows it has not read and catches up in one call (common/spec-rest-fork.h), no GPU
     set_source_files_properties(test-gguf-compat-fork.cpp PROPERTIES COMPILE_DEFINITIONS "VOCAB_QWEN2=\"${PROJECT_SOURCE_DIR}/models/ggml-vocab-qwen2.gguf\"")
     llama_build_and_test(test-gguf-compat-fork.cpp)     # a draft file without a tokenizer takes its target's (src/llama-gguf-compat-fork.h), no GPU
     llama_build_and_test(test-spec-trigram-fork.cpp)    # the lookup draft on/off: right guesses from the trigram before each generated token vs the spec path cost (common/spec-trigram-fork.h), no GPU

@@ -538,9 +538,10 @@ struct spec_window_fork {
         if (k - 1 < n_conf) { const int b = pbucket(conf[k - 1]); if (ptested[b] >= 1.0) { return (ptaken[b] + 1.0) / (ptested[b] + 2.0); } }
         return q(k);
     }
+    double others = 0.0;   // tokens the other users get in the same round (spec-joint-fork.h): a longer window makes them wait too
     double tokens(int j, int match = 0) const {
         const double qm = q_match(match);
-        double t = 1.0, p = 1.0;
+        double t = 1.0 + others, p = 1.0;
         for (int k = 1; k <= j; ++k) { p *= qm >= 0.0 ? qm : q_conf(k); t += p; }
         return t;
     }
