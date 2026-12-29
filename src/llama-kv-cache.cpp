@@ -3365,6 +3365,13 @@ ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_co
     return gf;
 }
 
+// fork: a user's state in parts by position (the server's stored prompts, server-parts-fork.h). While a range is set on this thread, a write of one sequence
+// holds only the cells at positions [p0, p1), and a read adds its cells to the sequence; only the part that starts at 0 empties it first
+static thread_local llama_pos t_part_p0 = -1, t_part_p1 = -1;   // -1: no range, the whole state
+// What keeps no old positions (a sliding window, a recurrent state) is not in a part: the server's saved points (LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) hold it
+LLAMA_API void llama_state_seq_part_fork(llama_pos p0, llama_pos p1) { t_part_p0 = p0; t_part_p1 = p1; }
+bool llama_state_seq_part_on_fork() { return t_part_p0 >= 0; }
+
 void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
     if (other) {
@@ -3372,6 +3379,10 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
     }
 
     if ((flags & LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) && swa_type == LLAMA_SWA_TYPE_NONE) {
+        return;
+    }
+
+    if (t_part_p0 >= 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
         return;
     }
 
@@ -3394,12 +3405,14 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
         // Count the number of cells with the specified seq_id
         // Find all the ranges of cells with this seq id (or all, when -1)
         uint32_t cell_range_begin = cells.size();
+        const uint32_t n_used = cells.used_max_p1();   // fork: no cell is in use behind it (a store in parts walks here once a part, over up to 1M cells)
 
-        for (uint32_t i = 0; i < cells.size(); ++i) {
+        for (uint32_t i = 0; i < n_used; ++i) {
             bool add_cell = true;
 
             add_cell = add_cell && !cells.is_empty(i);
             add_cell = add_cell && (seq_id == -1 || cells.seq_has(i, seq_id));
+            if (add_cell && seq_id != -1 && t_part_p0 >= 0) { add_cell = cells.pos_get(i) >= t_part_p0 && cells.pos_get(i) < t_part_p1; }
 
             // check the cell is not SWA-masked
             if (add_cell && seq_id != -1) {
@@ -3422,7 +3435,7 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
         }
 
         if (cell_range_begin != cells.size()) {
-            cr.data.emplace_back(cell_range_begin, cells.size());
+            cr.data.emplace_back(cell_range_begin, n_used);
         }
 
         // DEBUG CHECK: Sum of cell counts in ranges should equal the total cell count
@@ -3460,6 +3473,10 @@ const slot_info_vec_t *   sinfos_in) {
     }
 
     if ((flags & LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) && swa_type == LLAMA_SWA_TYPE_NONE) {
+        return;
+    }
+
+    if (t_part_p0 >= 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
         return;
     }
 
@@ -3677,7 +3694,7 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
             return false;
         }
 
-        seq_rm(dest_seq_id, -1, -1);
+        if (t_part_p0 <= 0) { seq_rm(dest_seq_id, -1, -1); }   // a later part joins the ones before it
 
         llama_batch_allocr balloc(hparams.n_pos_per_embd());
 

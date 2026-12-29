@@ -870,7 +870,9 @@ size_t llama_memory_recurrent::size_p_bytes() const {
     return size_p_bytes;
 }
 
+bool llama_state_seq_part_on_fork();   // llama-kv-cache.cpp (no header edit)
 void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
+    if (llama_state_seq_part_on_fork()) { return; }   // fork: a part by position: the saved points hold the recurrent state
     GGML_UNUSED(flags);
 
     if (io.layout_only()) {
@@ -958,6 +960,7 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
 }
 
 void llama_memory_recurrent::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
+    if (llama_state_seq_part_on_fork()) { return; }   // fork: a part by position: the saved points hold the recurrent state
     GGML_UNUSED(flags);
 
     uint32_t cell_count;

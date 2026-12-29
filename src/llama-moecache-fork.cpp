@@ -12308,6 +12308,7 @@ GGML_FORK_API size_t ggml_rampool_resize_give_fork(size_t bytes, void (*free_chu
 GGML_FORK_API size_t ggml_rampool_shrink_now_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 GGML_FORK_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t));   // ggml-backend.cpp
 GGML_FORK_API void ggml_backend_host_pin_hook_fork(size_t (*f)(size_t));
+GGML_FORK_API size_t ggml_backend_host_prompts_ask_fork(size_t bytes);   // the server's stored prompts give RAM: the bytes freed
 GGML_FORK_API void ggml_backend_host_over_floor_hook_fork(size_t (*f)(void));   // ggml-backend.cpp: RAM over the floor for self-sizing pins (xstage)    // ggml-backend.cpp: pins outside any buffer (CUDA staging) ask the pool first
 GGML_FORK_API size_t ggml_rampool_trim_idle_fork(size_t bytes, void (*free_chunk)(void * chunk, void * ud));
 GGML_FORK_API void ggml_rampool_shrink_stats_fork(uint64_t * moved, uint64_t * dropped, bool reset);
@@ -13902,7 +13903,8 @@ static void rp_resize(moe_cache * mc) {
         ggml_rampool_graph_fork();
         ggml_rampool_graph_fork();
         const size_t ask = std::max(low < floor ? floor - low : 0, swap_back);
-        const size_t freed = rp_size_change(rp_size_lock(true), RP_RESIZE_GIVE, ask);
+        const size_t less = ggml_backend_host_prompts_ask_fork(ask);   // stored prompts give before any expert
+        const size_t freed = less < ask ? rp_size_change(rp_size_lock(true), RP_RESIZE_GIVE, ask - less) : 0;
         grown -= std::min(grown, freed);
         const std::string line = tr_fmt("resize: %.2f GiB given back of %.2f GiB asked: RAM available fell to %.2f GiB since the last resize, floor %.2f GiB, %.2f GiB swapped out; pool %.1f GiB",
                 freed / G, ask / G, low / G, floor / G, swp_b / G, (st0.bytes - std::min<uint64_t>(st0.bytes, freed)) / G);
@@ -14858,7 +14860,9 @@ static void rp_repay(size_t released, size_t dec_buf, size_t add_lent) {
     }
     const size_t pre = g_rp_pre.exchange(0);
     if (pre == 0) { return; }
-    const size_t lent = g_rp_lent.load(), free_now = ram_avail_bytes();
+    const size_t lent = g_rp_lent.load();
+    size_t free_now = ram_avail_bytes();
+    if (const size_t due = lent + rp_grow_floor() + dec_buf; due > free_now && ggml_backend_host_prompts_ask_fork(due - free_now) > 0) { free_now = ram_avail_bytes(); }   // stored prompts go before experts stay out
     // the grow's floor and the decode buffer; RAM another program took during the prompt shows in free_now (rp_repay_bytes repays at most what is free above them)
     const size_t want = rp_repay_bytes(lent, free_now, rp_grow_floor() + dec_buf);
     uint64_t queued = 0;

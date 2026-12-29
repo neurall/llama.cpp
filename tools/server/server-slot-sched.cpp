@@ -1,5 +1,7 @@
 #include "server-slot-sched.h"
 #include "server-spare-fork.h"
+#include <thread>
+#include <unordered_set>
 
 #include "common.h"
 #include "file-lock.h"
@@ -653,11 +655,238 @@ std::string server_prompt_cache_disk_compat(const common_params & params, uint64
 size_t server_prompt_cache::size() const {
     size_t res = spare_bytes;
 
+    std::unordered_set<const void *> seen;
     for (const auto & state : states) {
-        res += state.size();
+        if (state.parts.empty()) { res += state.size(); continue; }
+        for (const auto & c : state.prompt.checkpoints) {
+            if (seen.insert(c.get()).second) { res += c->size(); }
+        }
+        for (const auto & p : state.parts) {
+            if (seen.insert(p.get()).second) { res += p->size(); }
+        }
     }
 
     return res;
+}
+
+LLAMA_API int64_t  llama_ram_spare_fork(uint64_t n_cells);                                  // src/llama-context.cpp: RAM no expert and no pass wants
+LLAMA_API int      llama_state_seq_can_part_fork(const llama_context * ctx);    // src/llama-context.cpp: 0 whole only, 1 parts, 2 parts and a saved point
+LLAMA_API void     llama_state_seq_part_fork(llama_pos p0, llama_pos p1);       // src/llama-kv-cache.cpp
+extern "C" void ggml_backend_host_prompts_hook_fork(size_t (*f)(size_t));           // ggml-backend.cpp
+
+static server_prompt_cache * g_cache_gives = nullptr;
+static std::thread::id       g_cache_thread;
+
+void server_prompt_cache::auto_ram_on() {
+    auto_ram       = true;
+    limit_size     = 0;
+    limit_tokens   = 0;
+    g_cache_gives  = this;
+    g_cache_thread = std::this_thread::get_id();
+    ggml_backend_host_prompts_hook_fork([](size_t bytes) -> size_t {
+        server_prompt_cache * c = g_cache_gives;
+        if (!c || c->busy || std::this_thread::get_id() != g_cache_thread) { return 0; }   // the list is the server thread's
+        size_t got = 0;
+        while (got < bytes && !c->states.empty()) { got += c->drop_coldest(); }
+        if (got) { SRV_WRN(" - stored prompts gave %.3f MiB of RAM (%.3f MiB asked), %zu prompts are left\n", got / (1024.0 * 1024.0), bytes / (1024.0 * 1024.0), c->states.size()); }
+        return got;
+    });
+}
+
+server_prompt_cache::~server_prompt_cache() {
+    if (g_cache_gives == this) {
+        ggml_backend_host_prompts_hook_fork(nullptr);
+        g_cache_gives = nullptr;
+    }
+}
+
+int32_t server_prompt_cache_state::n_usable(int32_t lcp, int32_t n_new, std::shared_ptr<const common_prompt_checkpoint> * point) const {
+    const int32_t n = std::min(lcp, parts.empty() ? 0 : parts.back()->n1);
+    if (!needs_point) {
+        return n;
+    }
+    int32_t best = 0;
+    for (const auto & c : prompt.checkpoints) {
+        if (c->n_tokens > best && c->n_tokens <= std::min(n, n_new - 1)) {   // one token of the new prompt is left to compute: this memory cannot step back for it
+            best = (int32_t) c->n_tokens;
+            if (point) { *point = c; }
+        }
+    }
+    return best;
+}
+
+size_t server_prompt_cache::drop_coldest() {
+    auto best = states.end();
+    int64_t t_best = 0;
+    int32_t n_best = 0;
+    for (auto it = states.begin(); it != states.end(); ++it) {
+        const int64_t t = it->parts.empty() ? it->t_used : it->parts.back()->t_used;
+        const int32_t n = it->parts.empty() ? it->prompt.n_tokens() : it->parts.back()->n1;
+        if (best == states.end() || server_part_colder_fork(t, n, t_best, n_best)) { best = it; t_best = t; n_best = n; }
+    }
+    if (best == states.end()) {
+        return 0;
+    }
+    if (best->parts.empty()) {
+        const size_t freed = best->size();
+        save_to_disk(*best);
+        states.erase(best);
+        return freed;
+    }
+    // counted: what only this prompt holds
+    size_t freed = 0;
+    auto & parts  = best->parts;
+    auto & points = best->prompt.checkpoints;
+    const auto drop_end = [&]() {
+        if (parts.back().use_count() == 1) { freed += parts.back()->size(); }
+        parts.pop_back();
+        const int32_t n_end = parts.empty() ? 0 : parts.back()->n1;
+        for (auto c = points.begin(); c != points.end();) {
+            if ((*c)->n_tokens <= n_end) { ++c; continue; }
+            if (c->use_count() == 1) { freed += (*c)->size(); }
+            c = points.erase(c);
+        }
+    };
+    drop_end();
+    // behind the last saved point nothing can be used
+    while (best->needs_point && !parts.empty() && (points.empty() || parts.back()->n0 >= points.back()->n_tokens)) { drop_end(); }
+    if (parts.empty()) {
+        states.erase(best);
+    } else {
+        best->prompt.tokens.keep_first(parts.back()->n1);
+    }
+    return freed;
+}
+
+bool server_prompt_cache::make_room(size_t need, size_t n_tokens) {
+    while (limit_size > 0 && !states.empty() && size() + need > limit_size) { drop_coldest(); }
+    if (limit_size > 0 && size() + need > limit_size) {
+        return false;
+    }
+    if (auto_ram) {
+        // counted, not read again: what a drop frees inside the pool's range does not show in the system's free RAM
+        int64_t room = llama_ram_spare_fork(n_tokens);
+        while (room < (int64_t) need && !states.empty()) { room += (int64_t) drop_coldest(); }
+        return room >= (int64_t) need;
+    }
+    return true;
+}
+
+bool server_prompt_cache::save_parts(const server_prompt & prompt, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id, int32_t dft_hole, bool & saved) {
+    saved = false;
+    const int kind_tgt = disk || prompt.tokens.n_media() > 0 ? 0 : llama_state_seq_can_part_fork(ctx_tgt);
+    const int kind_dft = ctx_dft ? llama_state_seq_can_part_fork(ctx_dft) : 1;
+    if (kind_tgt == 0 || kind_dft == 0 || (kind_tgt == 1 && kind_dft == 2)) {   // the last: the server makes no saved points for a target that keeps every position
+        return false;
+    }
+    const int32_t n_mem = llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), id) + 1;
+    const int32_t n     = std::min<int32_t>(prompt.n_tokens(), n_mem);   // the last token may have no cell yet
+    if (n <= 0) {
+        return true;
+    }
+    const int64_t now = ggml_time_us();
+
+    using part = server_part_fork<common_state_data>;
+    const auto has_dft = [&](const part & p) { return p.dft_cells && (!ctx_dft || p.dft_ctx); };
+
+    server_parts_fork<common_state_data> parts;
+    for (const auto & s : states) {
+        if (s.parts.empty() || !are_lora_equal(s.prompt.lora, prompt.lora)) {
+            continue;
+        }
+        auto same = server_parts_shared_fork(s.parts, std::min<int32_t>(n, s.prompt.tokens.get_common_prefix(prompt.tokens)));
+        // a part without the draft's cells does not stand for one that has them
+        for (size_t i = 0; i < same.size(); ++i) {
+            if (!has_dft(*same[i]) && (dft_hole < 0 || same[i]->n1 <= dft_hole)) { same.resize(i); }
+        }
+        if (!same.empty() && (parts.empty() || same.back()->n1 > parts.back()->n1)) { parts = std::move(same); }
+    }
+    server_parts_touch_fork(parts, n, now);
+    const int32_t n_same   = parts.empty() ? 0 : parts.back()->n1;
+    const size_t  i_new    = parts.size();
+    const int32_t n_system = std::min(n, std::max(n_same, prompt.n_system));   // a cut at the system prompt's end: the start most prompts share
+
+    struct guard {   // no stored prompt goes for the store's own memory (make_room did that), and the range ends with this call
+        bool & b;
+        explicit guard(bool & x) : b(x) {}
+        ~guard() { b = false; llama_state_seq_part_fork(-1, -1); }
+    } in_use(busy);
+
+    // 256: the shortest common start worth sharing (n_donor_min)
+    auto cuts = server_parts_cut_fork(n_same, n_system, 256);
+    for (const auto & c : server_parts_cut_fork(n_system, n, 256)) { cuts.push_back(c); }
+    size_t need = 0;
+    std::vector<std::pair<size_t, size_t>> bytes;
+    for (const auto & c : cuts) {
+        auto p = std::make_shared<part>();
+        p->n0 = c.first; p->n1 = c.second; p->t_used = now;
+        p->dft_cells = dft_hole < 0 || p->n1 <= dft_hole;
+        p->dft_ctx   = ctx_dft != nullptr;
+        llama_state_seq_part_fork(p->n0, p->n1);
+        bytes.emplace_back(llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE), ctx_dft ? llama_state_seq_get_size_ext(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0);
+        need += bytes.back().first + bytes.back().second;
+        parts.push_back(std::move(p));
+    }
+    llama_state_seq_part_fork(-1, -1);
+
+    // the state at the end is a saved point too: the chat goes on from there
+    auto points = prompt.checkpoints;
+    points.remove_if([&](const std::shared_ptr<const common_prompt_checkpoint> & c) { return c->n_tokens > n; });
+    const bool at_end = kind_tgt == 2 && n_mem == n && (points.empty() || points.back()->n_tokens < n);
+    if (at_end) {
+        need += llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        need += ctx_dft ? llama_state_seq_get_size_ext(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) : 0;
+    }
+    if (need > 0 && !make_room(need, n)) {
+        SRV_WRN(" - no RAM to spare for the %.3f MiB of this prompt, not stored\n", need / (1024.0 * 1024.0));
+        return true;
+    }
+    busy = true;
+    for (size_t i = i_new; i < parts.size(); ++i) {
+        auto & p = *parts[i];
+        const auto & b = bytes[i - i_new];
+        const bool asked = ggml_backend_host_ask_fork(b.first + b.second);
+        bool ok = true;
+        try {
+            p.main.resize(b.first);
+            p.drft.resize(b.second);
+        } catch (const std::bad_alloc &) {
+            ok = false;
+        }
+        if (asked) { ggml_pheap_lent_fork(false); }
+        llama_state_seq_part_fork(p.n0, p.n1);
+        ok = ok && llama_state_seq_get_data_ext(ctx_tgt, p.main.data(), b.first, id, LLAMA_STATE_SEQ_FLAGS_NONE) == b.first;
+        ok = ok && (!ctx_dft || llama_state_seq_get_data_ext(ctx_dft, p.drft.data(), b.second, id, LLAMA_STATE_SEQ_FLAGS_NONE) == b.second);
+        if (!ok) {
+            SRV_ERR("failed to store the tokens %d to %d of a prompt\n", p.n0, p.n1);
+            return true;
+        }
+    }
+    llama_state_seq_part_fork(-1, -1);
+    if (at_end) {
+        auto c = std::make_shared<common_prompt_checkpoint>();
+        const auto * mem = llama_get_memory(ctx_tgt);
+        c->update_pos(n, llama_memory_seq_pos_min(const_cast<llama_memory_t>(mem), id), n - 1);
+        c->update_tgt(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        c->update_dft(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        points.push_back(std::move(c));
+    }
+    // a stored prompt that is a start of this one is this one now
+    states.remove_if([&](const server_prompt_cache_state & s) {
+        return !s.parts.empty() && are_lora_equal(s.prompt.lora, prompt.lora) && s.prompt.n_tokens() <= n &&
+            (int) s.prompt.tokens.get_common_prefix(prompt.tokens) == s.prompt.n_tokens();
+    });
+    server_prompt_cache_state res;
+    res.prompt = prompt.clone();
+    res.prompt.tokens.keep_first(n);
+    res.prompt.checkpoints = kind_tgt == 2 ? std::move(points) : decltype(points)();   // else every position is in the parts
+    res.parts       = std::move(parts);
+    res.needs_point = kind_tgt == 2;
+    states.push_back(std::move(res));
+    saved = true;
+    SRV_WRN(" - prompt of %d tokens stored in %.2f ms: the first %d shared with a stored prompt, %.3f MiB new, %zu saved points; %zu prompts in %.3f MiB\n", n, (ggml_time_us() - now) / 1000.0,
+            n_same, need / (1024.0 * 1024.0), states.back().prompt.checkpoints.size(), states.size(), size() / (1024.0 * 1024.0));
+    return true;
 }
 
 size_t server_prompt_cache::n_tokens() const {
@@ -722,6 +951,11 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         }
     }
 
+    if (auto_ram && !make_room(state_size_new, prompt.tokens.size())) {
+        SRV_WRN(" - no RAM to spare for the %.3f MiB of this prompt, not stored\n", state_size_new / (1024.0 * 1024.0));
+        return nullptr;
+    }
+
     if (limit_size > 0) {
         // make room before allocating the new vectors to avoid breaching the limit
         while (!states.empty() && size() + state_size_new > limit_size) {
@@ -738,8 +972,8 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
             SRV_WRN(" - prompt state size %.3f MiB does not fit beside a prompt pass, skipping\n", state_size_new / (1024.0 * 1024.0));
             return nullptr;
         }
-        SRV_WRN(" - making room for a prompt pass, removing oldest prompt cache entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
-        states.pop_front();
+        const size_t freed = drop_coldest();
+        SRV_WRN(" - making room for a prompt pass, the end of the prompt unused for longest goes (%.3f MiB)\n", freed / (1024.0 * 1024.0));
     }
 
     common_state_data state_data_dft;
@@ -755,6 +989,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
         if (asked) { ggml_pheap_lent_fork(false); }
         SRV_ERR("failed to allocate memory for prompt cache state: %s\n", e.what());
 
+        if (auto_ram) { return nullptr; }   // the next save asks the free RAM anew
         limit_size = std::max<size_t>(1, 0.4*size());
 
         SRV_WRN(" - cache size limit reduced to %.3f MiB\n", limit_size / (1024.0 * 1024.0));
@@ -770,6 +1005,8 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
             /*.main =*/ std::move(state_data_tgt),
             /*.drft =*/ std::move(state_data_dft),
         },
+        /*.parts  =*/ {},
+        /*.t_used =*/ ggml_time_us(),
     });
 
     return &states.back();
@@ -812,14 +1049,16 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
             continue;
         }
 
-        const int lcp_cur = it->prompt.tokens.get_common_prefix(tokens_new);
+        int lcp_cur = it->prompt.tokens.get_common_prefix(tokens_new);
+        if (!it->parts.empty()) { lcp_cur = it->n_usable(lcp_cur, tokens_new.size()); }
 
         const float f_keep_cur = float(lcp_cur) / it->prompt.tokens.size();
         const float f_sim_cur  = float(lcp_cur) / tokens_new.size();
 
         SRV_TRC("   - prompt with length %7zu, lcp = %7d, f_keep = %.3f, f_sim = %.3f\n", it->prompt.tokens.size(), lcp_cur, f_keep_cur, f_sim_cur);
 
-        if (is_better_match(lcp_cur, f_keep_cur, lcp, f_keep_best)) {
+        // fork: a prompt in parts stays stored when it is used, so how much of it matches does not matter: a long chat gives its system prompt too
+        if (it->parts.empty() ? is_better_match(lcp_cur, f_keep_cur, lcp, f_keep_best) : lcp_cur >= lcp + 256) {
             f_keep_best = f_keep_cur;
             f_sim_best  = f_sim_cur;
             lcp         = lcp_cur;
@@ -845,7 +1084,7 @@ bool server_prompt_cache::has_better(const server_prompt & prompt, const server_
     return disk && !lora_should_clear_cache(disk->lora, lora_new) && disk->has_better(tokens_new, lcp, n_ctx_slot, f_keep);
 }
 
-bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot) {
+bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot, int32_t * dft_hole) {
     int lcp_best = 0;
     float f_keep_best = -1.0f;
     auto it_found = find_better(prompt, tokens_new, lora_new, lcp_best, f_keep_best);
@@ -866,6 +1105,45 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 
     if (it_best != states.end()) {
         const int64_t t_start = ggml_time_us();
+
+        if (!it_best->parts.empty()) {
+            struct guard { bool & b; explicit guard(bool & x) : b(x) { b = true; } ~guard() { b = false; llama_state_seq_part_fork(-1, -1); } } in_use(busy);
+            std::shared_ptr<const common_prompt_checkpoint> point;
+            const int32_t n = it_best->n_usable(lcp_best, tokens_new.size(), &point);
+            auto * mem_tgt = llama_get_memory(ctx_tgt);
+            auto * mem_dft = ctx_dft ? llama_get_memory(ctx_dft) : nullptr;
+            server_parts_touch_fork(it_best->parts, n, t_start);
+            llama_memory_seq_rm(mem_tgt, id_slot, -1, -1);
+            if (mem_dft) { llama_memory_seq_rm(mem_dft, id_slot, -1, -1); }
+            int32_t hole = -1;   // the first token the draft has no cells for
+            bool ok = true;
+            for (const auto & p : it_best->parts) {
+                if (p->n0 >= n || !ok) { break; }
+                if (hole < 0 && (!p->dft_cells || (ctx_dft && !p->dft_ctx))) { hole = p->n0; }
+                llama_state_seq_part_fork(p->n0, p->n1);
+                ok = llama_state_seq_set_data_ext(ctx_tgt, p->main.data(), p->main.size(), id_slot, LLAMA_STATE_SEQ_FLAGS_NONE) == p->main.size();
+                if (ctx_dft && hole < 0 && !p->drft.empty()) {
+                    ok = ok && llama_state_seq_set_data_ext(ctx_dft, p->drft.data(), p->drft.size(), id_slot, LLAMA_STATE_SEQ_FLAGS_NONE) == p->drft.size();
+                }
+            }
+            llama_state_seq_part_fork(-1, -1);
+            if (point) {
+                ok = ok && point->load_tgt(ctx_tgt, id_slot, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) && (hole >= 0 || point->load_dft(ctx_dft, id_slot, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+            }
+            ok = ok && llama_memory_seq_rm(mem_tgt, id_slot, n, -1);
+            if (ok && mem_dft && !llama_memory_seq_rm(mem_dft, id_slot, n, -1)) { llama_memory_seq_rm(mem_dft, id_slot, -1, -1); hole = 0; }
+            if (!ok) {
+                SRV_ERR("failed to restore the first %d tokens of a stored prompt of %d\n", n, it_best->prompt.n_tokens());
+                if (++it_best->n_failed > 1) { states.erase(it_best); }   // the caller tries again once with more free cells
+                return false;
+            }
+            prompt = it_best->prompt.clone();
+            prompt.tokens.keep_first(n);
+            prompt.checkpoints.remove_if([&](const std::shared_ptr<const common_prompt_checkpoint> & c) { return c->n_tokens > n; });
+            if (dft_hole) { *dft_hole = hole; }
+            SRV_WRN(" - slot %d takes the first %d tokens from a stored prompt of %d in %.2f ms, it stays stored\n", id_slot, n, it_best->prompt.n_tokens(), (ggml_time_us() - t_start) / 1000.0);
+            return true;
+        }
 
         const bool has_draft_state = !it_best->data.drft.empty();
         if (has_draft_state != (ctx_dft != nullptr)) {
@@ -907,9 +1185,16 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
             SRV_DBG("%s", "__TEST_TAG_PROMPT_CACHE_FULL_RESTORE__\n");
         }
 
-        prompt = std::move(it_best->prompt);
+        if (auto_ram) {   // fork: the next user with this start finds it here too
+            prompt = it_best->prompt.clone();
+            it_best->t_used = ggml_time_us();
+            if (dft_hole) { *dft_hole = it_best->dft_hole; }
+        } else {
+            if (dft_hole) { *dft_hole = it_best->dft_hole; }
+            prompt = std::move(it_best->prompt);
 
-        states.erase(it_best);
+            states.erase(it_best);
+        }
 
         SRV_TRC("slot %d: prompt cache restore took %.2f ms\n", id_slot, (ggml_time_us() - t_start) / 1000.0);
     }
@@ -918,6 +1203,10 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 }
 
 void server_prompt_cache::update() {
+    if (auto_ram) {   // fork: the limit is the free RAM (make_room): what another program took since goes back here
+        make_room(0, 0);
+        return;
+    }
     if (limit_size > 0) {
         while (!states.empty() && size() > limit_size) {
             SRV_WRN(" - cache size limit reached, removing oldest entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
@@ -1107,7 +1396,8 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
 }
 
 void server_prompt_cache::spare_prepare(size_t n_tokens, size_t need) {
-    const size_t n = server_spare_bytes_fork(need, spare_bytes, size(), limit_size, llama_moe_ram_short_fork(n_tokens, need));
+    const size_t n = server_spare_bytes_fork(need, spare_bytes, size(), limit_size,
+            llama_moe_ram_short_fork(n_tokens, need) || (auto_ram && llama_ram_spare_fork(n_tokens) < (int64_t) need));   // no expert goes for a spare
     if (n == 0) {
         return;
     }

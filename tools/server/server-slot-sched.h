@@ -2,6 +2,7 @@
 
 #include "server-common.h"
 #include "server-task.h"
+#include "server-parts-fork.h"
 
 #include <future>
 #include <filesystem>
@@ -80,8 +81,16 @@ struct server_prompt_data {
 struct server_prompt_cache_state {
     server_prompt prompt;
     server_prompt_data data;
+    server_parts_fork<common_state_data> parts;   // fork: the state in parts by position, `data` is empty then (server-parts-fork.h)
+    int64_t t_used = 0;                           // fork: last use of a state that is one piece
+    int32_t dft_hole = -1;                        // fork: of a state that is one piece: no draft cells from this token on (server_slot::dft_hole)
+    int32_t n_failed = 0;                         // fork: restores in parts that failed
+    bool    needs_point = false;                  // fork: the memory keeps no old positions (recurrent, sliding window): a start is usable only at a saved point
 
-    size_t size() const {
+    // fork: the tokens a prompt of n_new tokens can start from when its first lcp are this one's; point: the saved point to restore there
+    int32_t n_usable(int32_t lcp, int32_t n_new, std::shared_ptr<const common_prompt_checkpoint> * point = nullptr) const;
+
+    size_t size() const {   // without the parts: prompts share them, server_prompt_cache::size() counts each once
         size_t res = data.main.capacity() + data.drft.capacity();   // fork: a state saved into the prompt cache's spare may hold more than it uses (server-spare-fork.h)
 
         for (const auto & ckpt : prompt.checkpoints) {
@@ -174,6 +183,21 @@ struct server_prompt_cache {
         this->limit_size   = 1024ull*1024ull*(limit_size_mib < 0 ? 0 : limit_size_mib);
         this->limit_tokens = limit_tokens;
     }
+    ~server_prompt_cache();
+
+    // fork: no --cache-ram: the limit is the RAM nobody else wants, asked anew at each save, and RAM the engine asks for later comes from here before any expert goes
+    bool auto_ram = false;
+    void auto_ram_on();
+
+    // fork: the end of the prompt that was not used for longest goes (server-parts-fork.h); returns the bytes freed (0: other prompts hold that part too)
+    size_t drop_coldest();
+
+    // fork: room for `need` more bytes by the rules above; false: there is none
+    bool make_room(size_t need, size_t n_tokens);
+
+    // fork: the state of slot `id` in parts, the start it shares with a stored prompt is stored once. false: this state is stored in one piece (alloc)
+    bool save_parts(const server_prompt & prompt, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id, int32_t dft_hole, bool & saved);
+    bool busy = false;   // fork: a state is being restored: nothing is dropped now
 
     std::list<server_prompt_cache_state> states;
 
@@ -202,7 +226,7 @@ struct server_prompt_cache {
 
     // restore the result of find_better into the slot `id_slot`
     // n_ctx_slot: longer prompts are not loaded from the disk
-    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot);
+    bool load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot, int32_t n_ctx_slot, int32_t * dft_hole = nullptr);
 
     void update();
 

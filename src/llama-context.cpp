@@ -198,6 +198,7 @@ static std::string joint_cards_note(ggml_backend_sched_t sched, std::vector<doub
     return s + format("; %d merges", std::max(0, n_step - 1));
 }
 #include "llama-kv-cache.h"
+#include <typeinfo>
 #include "llama-moestate-fork.h"
 
 #include "ggml.h"
@@ -646,6 +647,31 @@ static uint64_t host_avail_fork() {
     }
     return avail - std::min<uint64_t>(avail, cma_b);
 #endif
+}
+
+static uint64_t ram_margin_bytes();
+// fork: the RAM the server's stored prompts may take, below 0: what they must give back. They are the lowest claim on RAM, no expert and no pass's buffer goes for
+// them (user 2026-12-29). With a RAM pool: what is free above its floor (a pass's buffer asks them first, host_ask and the pass cut). Without: what is free above
+// the margin beside a full pass at n_cells cells
+extern "C" size_t ggml_backend_host_over_floor_fork(void);          // ggml-backend.cpp, SIZE_MAX: no RAM pool
+extern "C" size_t ggml_backend_host_prompts_ask_fork(size_t bytes); // ggml-backend.cpp: stored prompts give RAM, the bytes freed
+LLAMA_API int64_t llama_ram_spare_fork(uint64_t n_cells) {
+    if (const size_t over = ggml_backend_host_over_floor_fork(); over != SIZE_MAX) { return (int64_t) over; }
+    uint64_t avail = host_avail_fork();
+    { const char * h = llama_moe_get_opt("sim-ram-held"); avail -= ggml_sim_ram_sub_fork((size_t) avail, h ? (size_t) strtoull(h, nullptr, 10) : 0); }
+    const double pass = g_host_ok ? (double) g_host_ub * std::max(1.0, g_host_a * (double) n_cells + g_host_b) + g_host_d * (double) n_cells + g_host_c - (double) g_host_held : 0.0;
+    return (int64_t) avail - (int64_t) ram_margin_bytes() - (int64_t) std::max(0.0, pass);
+}
+// fork: can one user's state be stored in parts by position (llama_state_seq_part_fork)? 0: no, whole states only; 1: yes, the memory keeps every position;
+// 2: its plain part, a saved point (LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) must go with it
+LLAMA_API int llama_state_seq_can_part_fork(const llama_context * ctx) {
+    const llama_memory_t mem = llama_get_memory(ctx);
+    if (mem == nullptr) { return 0; }
+    const auto & t = typeid(*mem);
+    if (t == typeid(llama_kv_cache)) { return static_cast<const llama_kv_cache *>(mem)->swa_fork() ? 0 : 1; }
+    if (t == typeid(llama_kv_cache_iswa)) { return 2; }
+    if (t == typeid(llama_memory_hybrid) || t == typeid(llama_memory_hybrid_idx)) { return static_cast<const llama_memory_hybrid *>(mem)->get_mem_attn()->swa_fork() ? 0 : 2; }
+    return t == typeid(llama_memory_hybrid_iswa) ? 2 : 0;
 }
 
 static uint64_t ram_margin_bytes() {
@@ -9154,6 +9180,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
                     pass_tok_max = pass_tokens_max(pr);
                 }
                 uint32_t lim = n_ubatch_lim;
+                if (need(lim) > room) { room += (double) ggml_backend_host_prompts_ask_fork((size_t) (need(lim) - room)); }   // stored prompts go first
                 if (need(lim) > room && cparams.moe_cache) {
                     room += (double) llama_moe_cache_rp_give_fork((size_t) (need(lim) - room), sched.get());   // the RAM pool gives way before the pass is cut
                 }

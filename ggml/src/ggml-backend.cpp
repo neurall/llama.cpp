@@ -264,6 +264,10 @@ GGML_FORK_API void ggml_backend_host_room_hook_fork(size_t (*f)(size_t)) { g_hos
 // a pin beside a pool sized to the RAM left drops the free RAM by the pin (Ergo two cards 2026-12-07: 13 staging blocks, 10 GiB outside the pool, the RAM guard
 // killed the run). The expert cache sets the hook (a shrink that keeps the blocks this graph and the one before read); 0 without a pool.
 static size_t (*g_host_pin_hook)(size_t) = nullptr;
+// fork: the server's stored prompts give RAM first, before any expert (server-slot-sched.cpp): asked for bytes, returns the bytes freed
+static size_t (*g_host_prompts_hook)(size_t) = nullptr;
+GGML_FORK_API void   ggml_backend_host_prompts_hook_fork(size_t (*f)(size_t)) { g_host_prompts_hook = f; }
+GGML_FORK_API size_t ggml_backend_host_prompts_ask_fork(size_t bytes) { return g_host_prompts_hook != nullptr && bytes > 0 ? g_host_prompts_hook(bytes) : 0; }
 GGML_FORK_API void   ggml_backend_host_pin_hook_fork(size_t (*f)(size_t)) { g_host_pin_hook = f; }
 GGML_FORK_API size_t ggml_backend_host_pin_ask_fork(size_t bytes) { return g_host_pin_hook != nullptr && bytes > 0 ? g_host_pin_hook(bytes) : 0; }
 // RAM available over the floor, for pins that size themselves (the CUDA cross-card staging, xstage-piece-fork.h); set by the RAM pool's owner
@@ -303,7 +307,9 @@ static bool host_ask(size_t size, bool any_size, size_t * gave) {
     const size_t m = ggml_rampool_block_min_fork();
     if (m == 0 || (size < m && !any_size)) { return false; }
     const size_t over = ggml_backend_host_over_floor_fork();
-    const size_t got = size > over ? g_host_pin_hook(size - over) : 0;
+    // shortcut: stored prompts go before the pool's idle blocks too; when a pool with many idle blocks is seen to cost prompts: ask for those blocks first
+    const size_t less = size > over ? ggml_backend_host_prompts_ask_fork(size - over) : 0;
+    const size_t got = size > over && less < size - over ? g_host_pin_hook(size - over - less) : 0;
     if (gave) { *gave = got; }
     ggml_pheap_lent_fork(true);
     return true;

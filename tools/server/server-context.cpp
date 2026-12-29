@@ -3,6 +3,7 @@
 bool llama_mtp_fold_on_fork(const llama_model * model);   // fork: src/models/qwen4exp.cpp (the MTP layer folded into the target graph)
 // ggml-backend.cpp: host memory asks the RAM pool first (bug-log 30); declared here, no header edit
 extern "C" bool ggml_backend_host_ask_fork(size_t size);
+LLAMA_API int llama_state_seq_can_part_fork(const llama_context * ctx);   // src/llama-context.cpp
 extern "C" void ggml_pheap_lent_fork(bool on);
 #include "server-call-fork.h"
 #include "server-pause-fork.h"
@@ -655,6 +656,11 @@ struct server_slot {
             return false;
         }
 
+        bool saved = false;
+        if (prompt_cache.save_parts(prompt, ctx_tgt, ctx_dft, id, dft_hole, saved)) {   // fork: in parts by position (server-parts-fork.h)
+            return saved;
+        }
+
         const int64_t t_start = ggml_time_us();
 
         const size_t cur_size_tgt =           llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE);
@@ -678,13 +684,19 @@ struct server_slot {
             return false;
         }
 
+        cur->dft_hole = dft_hole;
+
         SLT_TRC(*this, "prompt cache save took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
 
         return true;
     }
 
     bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new) {
-        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, n_ctx);
+        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id, n_ctx, &dft_hole);
+        // fork: a stored prompt that starts at a saved point: the draft's own state of that point
+        if (const auto & c = prompt.checkpoints; res && spec && !c.empty() && c.back()->n_tokens == prompt.n_tokens() && !c.back()->data_spec.empty()) {
+            common_speculative_set_state(spec, id, c.back()->data_spec);
+        }
         if (!res) {
             SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
         }
@@ -2244,7 +2256,7 @@ private:
                 queue_tasks.pop_deferred_tasks(id_slot);
                 // fork: the next save of this slot's state lands in a buffer touched now (server-spare-fork.h)
                 const server_slot * s = get_slot_by_id(id_slot);
-                if (prompt_cache && ctx_tgt && s && s->prompt.tokens.size() > 0) {
+                if (prompt_cache && ctx_tgt && s && s->prompt.tokens.size() > 0 && !llama_state_seq_can_part_fork(ctx_tgt)) {   // a save in parts writes only what is new
                     prompt_cache->spare_prepare(s->prompt.tokens.size(), llama_state_seq_get_size_ext(ctx_tgt, id_slot, LLAMA_STATE_SEQ_FLAGS_NONE));
                 }
             };
@@ -2310,6 +2322,7 @@ private:
             SRV_TRC("%s", "use `--cache-ram 0` to disable the prompt cache\n");
 
             prompt_cache = std::make_unique<server_prompt_cache>(params_base.cache_ram_mib, n_ctx);
+            if (!params_base.cache_ram_explicit && params_base.cache_disk_path.empty()) { prompt_cache->auto_ram_on(); }   // fork: as much as no expert and no pass wants
 
             if (!params_base.cache_disk_path.empty()) {
                 const size_t limit_size = 1024ull*1024ull*(params_base.cache_disk_max_size_mib < 0 ? 0 : params_base.cache_disk_max_size_mib);
@@ -2713,7 +2726,7 @@ private:
         }
         n_ctx = llama_n_ctx(ctx_tgt);
         for (auto & slot : slots) { slot.n_ctx = n_ctx_slot(); }
-        if (prompt_cache) { prompt_cache->limit_tokens = n_ctx; }
+        if (prompt_cache && !prompt_cache->auto_ram) { prompt_cache->limit_tokens = n_ctx; }
         return ok;
     }
 
