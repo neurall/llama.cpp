@@ -1629,7 +1629,7 @@ static server_http_res_ptr chat_commands_run(server_models & models, const std::
         }
         std::string where;
         for (const auto & f : c.asked.empty() ? folders : c.asked) { where += (where.empty() ? "" : ", ") + f; }
-        if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("models /models") + " looks in another folder, `sparky --models-dir /models` always.\n\n"; }
+        if (some.empty()) { return "No " + std::string(loras ? "LoRA" : "model") + " lies in " + (where.empty() ? "the folder where sparky was started" : where) + ". " + cmd("models /models") + " looks in another folder, `sparky -sint --models-dir /models` always.\n\n"; }
         std::string away;
         for (const auto & e : loras ? std::vector<named_model>() : chat_remotes(params)) { away += "| `@" + e.acronym + "` | " + e.model + " | " + e.oai + " |\n"; }
         return models_table(some) + (away.empty() ? "" : "\n**Remote**\n\n| name | model | address |\n|---|---|---|\n" + away) + "\n";

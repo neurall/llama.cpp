@@ -1,4 +1,5 @@
 #include "server-pictures-fork.h"
+#include "server-commands-fork.h"
 #include "server-connect.h"
 #include "llama-fork.h"   // fork API
 #include "server-context.h"
@@ -463,6 +464,10 @@ static bool server_on_listening(server_http_context & ctx_http, const common_par
         if (std::find(addresses.begin(), it, *it) == it) {
             SRV_INF("listening on %s\n", it->c_str());
         }
+    }
+    if (params.ui && std::getenv("LLAMA_SERVER_ROUTER_PORT") == nullptr) { // fork: not for a model's own process behind the router
+        const auto & h = params.hostnames;
+        LOG("%s", chat_page_told(addresses, params.api_prefix, std::all_of(h.begin(), h.end(), [](const std::string & x) { return x == "127.0.0.1" || x == "::1" || x == "localhost"; })).c_str());
     }
 
     if (params.server_connect && !connect_proc.start(params, ctx_http.port)) {

@@ -266,6 +266,9 @@ int main() {
         json b4 = chat({ {"user", ".. teach rules @far .. a book"}, {"assistant", "**far:** x"}, {"user", "hi"} });
         const auto c4 = chat_commands_of(b4, {}, "..", distant, [] { return std::string("RULES"); });
         assert(c4.state.model.empty() && b4["messages"][0]["content"] == "@far a book" && b4["messages"][2]["content"] == "hi");
+        const std::string page = chat_page_told({ "unix:///tmp/a", "http://localhost:9931" }, "", true);
+        assert(page.find("Chat page:     http://localhost:9931/ ") != std::string::npos && page.find("http://localhost:9931/v1 ") != std::string::npos && page.find("--host 0.0.0.0") != std::string::npos);
+        assert(chat_page_told({ "http://0.0.0.0:80" }, "/a", false).find("Chat page:     http://localhost:80/a/ ") == 1 && chat_page_told({ "unix:///tmp/a" }, "", true).empty());
         const json told = chat({ {"user", chat_rules("..", "Text: olmo")}, {"assistant", "clip-1-aaaaaaaa.mp4"}, {"user", chat_rules("..", "Text: olmo")} });
         assert(!chat_looks(told) && chat_frames_asked(told).empty());
         chat_stream_more h { [](const std::string &) { return std::string(); } };

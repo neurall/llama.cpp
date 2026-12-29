@@ -16,6 +16,11 @@ int main() {
     is({ "-m", "model.gguf", "--port", "8080" }, "serve-child");
     is({ "--host", "0.0.0.0", "-m", "model.gguf" }, "serve-child");
     is({ "--port", "8080" }, "serve-child");
+    is({ "--models-dir", "/models" }, "serve-child");
+    is({ "--models-preset", "models.ini" }, "serve-child");
+    is({ "-sint", "--models-dir", "/models" }, "serve-child");
+    is({ "-m", "model.gguf", "--chat-commands" }, "serve-child");
+    is({ "-m", "model.gguf", "-p", "--models-dir" }, "cli");
     is({ "-m", "model.gguf", "-p", "--port" }, "cli");
     is({ "serve", "-m", "model.gguf" }, "");
     is({ "cli", "--port", "1" }, "");

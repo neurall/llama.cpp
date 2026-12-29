@@ -151,7 +151,7 @@ int main(int argc, char ** argv) {
     if (argc == 1 && self.rfind("sparky", 0) == 0) {
         printf("sparky stands on the shoulders of llama.cpp by Georgi Gerganov and contributors\n"
                "and stable-diffusion.cpp by leejet and contributors\n\n"
-               "No model is given, so this is the server without one. Open the address shown below behind \"listening on\" or give it to a chat program, and begin a message with\n"
+               "No model is given, so this is the server without one. Open the chat page shown at the end, and begin a message with\n"
                "    .. -m /models/model.gguf .. Hello\n"
                "A model from the command line: sparky -m model.gguf, with --port 8080 as a server. All options: sparky --help\n\n");
         fflush(stdout);

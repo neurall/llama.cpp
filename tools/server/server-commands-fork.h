@@ -677,6 +677,20 @@ inline bool chat_media_allowed(const std::string & file, bool local, const std::
     return false;
 }
 
+// the last words of a start: where the chat page is. Other computers reach it only when the server listens for them (--host 0.0.0.0)
+inline std::string chat_page_told(const std::vector<std::string> & addresses, const std::string & prefix, bool local) {
+    for (std::string a : addresses) {
+        if (a.compare(0, 4, "http") == 0) {
+            for (const char * any : { "://0.0.0.0:", "://[::]:" }) { // "every address": a browser wants one
+                if (const size_t at = a.find(any); at != std::string::npos) { a.replace(at, std::string(any).size(), "://localhost:"); }
+            }
+            return "\nChat page:     " + a + prefix + "/     (open it in your browser)\nChat programs: " + a + prefix + "/v1     (OpenAI address)\n" +
+                   (local ? "Only this computer reaches it. For others in your network start with --host 0.0.0.0 --api-key YOUR_SECRET\n" : "") + "\n";
+        }
+    }
+    return "";
+}
+
 // the files a chat names must be on the drive, and in the folder of the models when others than this computer reach the server. Empty: all right
 inline std::string chat_files_refused(const chat_state & state, bool local, const std::vector<std::string> & folders) {
     namespace fs = std::filesystem;
