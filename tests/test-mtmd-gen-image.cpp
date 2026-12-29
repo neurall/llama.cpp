@@ -1087,6 +1087,34 @@ static void test_loras(testing & t) {
     t.assert_true("a LoRA of another model is refused", parts_refused(model + "," + other));
     t.assert_true("other sizes are refused", write_lora(other, { { "blocks.0.ffn.0.", 64, 256, 1.0f, 1.0f, 0, "lora_A.weight", "lora_B.weight" } }) && parts_refused(model + "," + other));
     t.assert_true("other kinds are refused", write_lora(other, { { "blocks.0.ffn.0.", 128, 256, 1.0f, 1.0f, 0, "hada_w1_a", "hada_w1_b" } }) && parts_refused(model + "," + other));
+    {   // the vision file of the text encoder beside them, as a model that edits pictures needs it. The files may come in any order
+        const std::string eyes = dir + "eyes.gguf";
+        ggml_context_ptr ctx(ggml_init({ 1 << 20, nullptr, false }));
+        gguf_context_ptr g(gguf_init_empty());
+        gguf_set_val_str (g.get(), "general.architecture", "clip");
+        gguf_set_val_str (g.get(), "general.name", "eyes");
+        gguf_set_val_bool(g.get(), "clip.has_vision_encoder", true);
+        gguf_set_val_str (g.get(), "clip.projector_type", "qwen3vl_merger");
+        gguf_set_val_u32 (g.get(), "clip.vision.block_count", 27);
+        for (const char * name : { "v.blk.0.ln1.weight", "mm.0.weight" }) {
+            ggml_tensor * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, 40);
+            ggml_set_name(x, name);
+            for (int i = 0; i < 40; i++) { ((float *) x->data)[i] = (float) i + (name[0] == 'm' ? 100.0f : 0.0f); }
+            gguf_add_tensor(g.get(), x);
+        }
+        t.assert_true("vision file written", gguf_write_to_file(g.get(), eyes.c_str(), false));
+        const auto parts = mtmd_parts_open(eyes + "," + model + "," + first);
+        const auto str = [&](const char * key) { const int64_t k = gguf_find_key(parts.gguf.get(), key); return std::string(k < 0 ? "" : gguf_get_val_str(parts.gguf.get(), k)); };
+        t.assert_true("each part has its own projector", str("clip.projector_type").empty() && str("clip.vision.projector_type") == "qwen3vl_merger" && str("clip.gen.image.projector_type") == "wan");
+        t.assert_true("the model keeps its name", str("general.name") == "Wan");
+        t.assert_true("the settings of the vision part are there", gguf_find_key(parts.gguf.get(), "clip.vision.block_count") >= 0 && gguf_find_key(parts.gguf.get(), "clip.has_vision_encoder") >= 0);
+        t.assert_true("all tensors are in the header", gguf_get_n_tensors(parts.gguf.get()) == (int64_t) parts.offsets.size());
+        const auto v = values_of(parts, "mm.0.weight"), w = values_of(parts, "v.blk.0.ln1.weight");
+        t.assert_true("its tensors are read from its file", v.size() == 40 && w.size() == 40 && v[39] == 139.0f && w[39] == 39.0f);
+        check("the network beside it is read as before", parts, "v.gen.dit_high.blocks.0.cross_attn.o.weight", 0.5f, 128, 0.0f);
+        t.assert_true("two vision files are refused", parts_refused(eyes + "," + eyes + "," + model));
+        std::remove(eyes.c_str());
+    }
     for (const auto & f : { low, high, vae, first, second, second_low, other, gguf }) {
         std::remove(f.c_str());
     }

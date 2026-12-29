@@ -1018,13 +1018,72 @@ static void unpack_mixed(mtmd_parts & parts) {
 
 static mtmd_parts open_model(const std::vector<std::string> & paths, const std::string & list);
 
+// the file that lets the text encoder see pictures (the mmproj of its text model): a picture model that edits needs it
+static bool only_sees(const std::string & path) {
+    gguf_context_ptr gguf;
+    ggml_context_ptr meta;
+    open_gguf(path, gguf, meta);
+    return gguf_find_key(gguf.get(), "clip.has_vision_encoder") >= 0 && gguf_find_key(gguf.get(), "clip.has_gen_image_encoder") < 0;
+}
+
+static void add_vision(mtmd_parts & parts, const std::string & path) {
+    gguf_context_ptr gguf;
+    ggml_context_ptr meta;
+    open_gguf(path, gguf, meta);
+    if (gguf_find_key(parts.gguf.get(), "clip.has_vision_encoder") >= 0) {
+        throw std::runtime_error(path + ": the model can see pictures already");
+    }
+    // the settings: its projector is not the one of the whole file any more
+    if (const int64_t k = gguf_find_key(gguf.get(), "clip.projector_type"); k >= 0) {
+        const std::string type = gguf_get_val_str(gguf.get(), k);
+        gguf_remove_key(gguf.get(), "clip.projector_type");
+        gguf_set_val_str(gguf.get(), "clip.vision.projector_type", type.c_str());
+    }
+    std::vector<std::string> general;
+    for (int64_t i = 0; i < gguf_get_n_kv(gguf.get()); i++) {
+        if (const std::string key = gguf_get_key(gguf.get(), i); key.rfind("clip.", 0) != 0) {
+            general.push_back(key);
+        }
+    }
+    for (const auto & key : general) {
+        gguf_remove_key(gguf.get(), key.c_str());
+    }
+    gguf_set_kv(parts.gguf.get(), gguf.get());
+
+    const size_t at = GGML_PAD(parts.size, GRID), size = file_size(path);
+    ggml_context_ptr all(ggml_init({ ggml_tensor_overhead() * (size_t) (gguf_get_n_tensors(parts.gguf.get()) + gguf_get_n_tensors(gguf.get()) + 1), nullptr, true }));
+    for (ggml_tensor * t = ggml_get_first_tensor(parts.meta.get()); t; t = ggml_get_next_tensor(parts.meta.get(), t)) {
+        ggml_set_name(ggml_dup_tensor(all.get(), t), t->name);
+    }
+    int64_t i = 0;
+    for (ggml_tensor * t = ggml_get_first_tensor(meta.get()); t; t = ggml_get_next_tensor(meta.get(), t), i++) {
+        if (parts.offsets.count(t->name)) {
+            throw std::runtime_error(path + ": the model has a tensor " + t->name + " already");
+        }
+        ggml_tensor * x = ggml_dup_tensor(all.get(), t);
+        ggml_set_name(x, t->name);
+        gguf_add_tensor(parts.gguf.get(), x);
+        parts.offsets[t->name] = at + gguf_get_data_offset(gguf.get()) + gguf_get_tensor_offset(gguf.get(), i);
+    }
+    parts.meta = std::move(all);
+    parts.files.push_back({ path, at, size });
+    parts.size = at + size;
+}
+
 mtmd_parts mtmd_parts_open(const std::string & list) {
-    std::vector<std::string> model, loras;
+    std::vector<std::string> model, loras, eyes;
     const auto entries = split_list(list);
     for (const auto & entry : entries) {
-        (entries.size() > 1 && kind_of(entry) == PART_LORA ? loras : model).push_back(entry);
+        const part_kind kind = entries.size() > 1 ? kind_of(entry) : PART_PACKED;
+        (kind == PART_LORA ? loras : entries.size() > 1 && kind == PART_PACKED && only_sees(entry) ? eyes : model).push_back(entry);
+    }
+    if (eyes.size() > 1 || model.empty()) {
+        throw std::runtime_error("a picture or video model is its network and its VAE (safetensors), or one file with both: " + list);
     }
     mtmd_parts res = open_model(model, list);
+    if (!eyes.empty()) {
+        add_vision(res, eyes[0]);
+    }
     for (size_t i = 0; i < loras.size(); i++) {
         const auto [path, strength] = with_strength(loras[i]);
         mix_in(res, path, strength);
