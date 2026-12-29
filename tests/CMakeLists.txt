@@ -247,6 +247,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
     llama_build_and_test(test-sched-grow-fork.cpp)      # the scheduler table grows in place with its entries (ggml-backend.cpp set_graph_size), CPU only
     llama_build_and_test(test-fa-tiled-quant-fork.cpp)  # CPU flash attention over a quantized cache: tiled path against the vec path (ggml-cpu/ops.cpp), CPU only
     llama_build_and_test(test-kvrot-fork.cpp)           # KV conversion round trip over every cache kind (src/llama-kvrot-fork.h), no GPU
+    llama_build_and_test(test-kvpad-fork.cpp)           # the growing KV: cells, zone, windows of several users (src/llama-kvzone-fork.h, llama-kvpad-fork.h), no GPU
     llama_build_and_test(test-run2d-fork.cpp)           # 2D copy runs: pitch at least the width (bug-log 28, class strided-copy), no GPU
     llama_build_and_test(test-io-queued-fork.cpp)       # a state saved inside a prompt: a tensor's rows are one copy, not one each (33.5 s, Glimmer 2026-12-26), no GPU
     llama_build_and_test(test-xstage-piece-fork.cpp)    # cross-card staging piece within the RAM over the floor (bug-log #470), no GPU
