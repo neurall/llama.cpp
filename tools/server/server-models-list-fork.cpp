@@ -1,0 +1,305 @@
+#include "server-models-list-fork.h"
+
+#include "common.h"
+#include "ggml-cpp.h"
+#include "gguf.h"
+#include "mtmd-parts.h"
+#include "mtmd.h"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <map>
+#include <mutex>
+#include <regex>
+#include <set>
+
+namespace fs = std::filesystem;
+
+static const std::vector<std::string> TYPES = { "Text", "Text, reads pictures or sound", "Speech", "Pictures and clips", "LoRA" };
+
+static std::string lower(std::string s) {
+    for (char & c : s) { c = (char) std::tolower((unsigned char) c); }
+    return s;
+}
+
+static bool holds(const std::string & text, const char * word) {
+    return text.find(word) != std::string::npos;
+}
+
+std::vector<std::string> model_folders(const std::string & list) {
+    std::error_code ec;
+    if (list.empty() || fs::is_directory(fs::u8path(list), ec)) {
+        return list.empty() ? std::vector<std::string>() : std::vector<std::string> { list };
+    }
+    std::vector<std::string> res;
+    for (const auto & folder : string_split<std::string>(list, ',')) {
+        if (!folder.empty()) { res.push_back(folder); }
+    }
+    return res;
+}
+
+// what one file is
+struct file_facts {
+    unsigned long long size = 0;
+    fs::file_time_type time {};
+    mtmd_file_kind kind = MTMD_FILE_UNKNOWN;
+    bool chats = false, sees = false, hears = false, speaks = false, makes_pictures = false;
+    bool whole = false; // a network that has its text encoder and VAE in the same file
+    long long width = 0; // of a text model's rows, of what a projector gives
+};
+
+static file_facts read_facts(const std::string & path) {
+    file_facts res;
+    res.kind = mtmd_file_kind_of(path);
+    if (res.kind != MTMD_FILE_TEXT && res.kind != MTMD_FILE_PACKED && res.kind != MTMD_FILE_NETWORK) {
+        return res;
+    }
+    gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+    if (!gguf) {
+        res.kind = MTMD_FILE_UNKNOWN;
+        return res;
+    }
+    if (res.kind == MTMD_FILE_NETWORK) {
+        for (int64_t i = 0; i < gguf_get_n_tensors(gguf.get()) && !res.whole; i++) {
+            res.whole = holds(gguf_get_tensor_name(gguf.get(), i), "first_stage_model.");
+        }
+        return res;
+    }
+    const auto number = [&](const std::string & key) -> long long {
+        const int64_t i = gguf_find_key(gguf.get(), key.c_str());
+        return i >= 0 && gguf_get_kv_type(gguf.get(), i) == GGUF_TYPE_UINT32 ? gguf_get_val_u32(gguf.get(), i) : 0;
+    };
+    const auto flag = [&](const char * key) {
+        const int64_t i = gguf_find_key(gguf.get(), key);
+        return i >= 0 && gguf_get_kv_type(gguf.get(), i) == GGUF_TYPE_BOOL && gguf_get_val_bool(gguf.get(), i);
+    };
+    if (res.kind == MTMD_FILE_PACKED) {
+        res.sees   = flag("clip.has_vision_encoder");
+        res.hears  = flag("clip.has_audio_encoder");
+        res.speaks = gguf_find_key(gguf.get(), "clip.has_gen_audio_encoder") >= 0;
+        res.makes_pictures = gguf_find_key(gguf.get(), "clip.has_gen_image_encoder") >= 0;
+        res.width  = std::max({ number("clip.vision.projection_dim"), number("clip.audio.projection_dim"), number("clip.projection_dim") });
+        return res;
+    }
+    const int64_t arch = gguf_find_key(gguf.get(), "general.architecture");
+    if (arch < 0 || gguf_find_key(gguf.get(), "tokenizer.ggml.model") < 0) {
+        res.kind = MTMD_FILE_UNKNOWN; // a draft without words of its own, a part of a model
+        return res;
+    }
+    res.width = number(std::string(gguf_get_val_str(gguf.get(), arch)) + ".embedding_length");
+    res.chats = gguf_find_key(gguf.get(), "tokenizer.chat_template") >= 0;
+    return res;
+}
+
+static file_facts facts_of(const fs::path & path, unsigned long long size, fs::file_time_type time) {
+    static std::mutex mutex;
+    static std::map<std::string, file_facts> kept;
+    const std::string key = path.u8string();
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto it = kept.find(key);
+    if (it != kept.end() && it->second.size == size && it->second.time == time) {
+        return it->second;
+    }
+    file_facts res;
+    try {
+        res = read_facts(key);
+    } catch (const std::exception &) {
+        // not a file of a model
+    }
+    res.size = size;
+    res.time = time;
+    kept[key] = res;
+    return res;
+}
+
+struct found_file {
+    std::string path, folder, name;
+    file_facts facts;
+    unsigned long long size; // with its shards
+};
+
+// the projector for a text model: beside it, else one of the same width that begins with the same word
+static const found_file * eyes_of(const found_file & text, const std::vector<found_file> & files) {
+    const auto word = [](const std::string & name) {
+        std::string s = lower(name);
+        if (s.rfind("mmproj", 0) == 0) { s = s.substr(std::min<size_t>(s.size(), 7)); }
+        s = s.substr(0, s.find_first_of("-_ "));
+        s.erase(std::remove(s.begin(), s.end(), '.'), s.end());
+        return s;
+    };
+    const auto in_folder = [](const std::string & folder, const std::string & w) { // qwen36 is not of qwen3, gemma31 is of gemma
+        for (size_t at = 0; !w.empty() && (at = folder.find(w, at)) != std::string::npos; at++) {
+            const size_t end = at + w.size();
+            if (!std::isdigit((unsigned char) w.back()) || end == folder.size() || !std::isdigit((unsigned char) folder[end])) { return true; }
+        }
+        return false;
+    };
+    const found_file * best = nullptr;
+    int points = 0;
+    for (const auto & f : files) {
+        if (f.facts.kind != MTMD_FILE_PACKED || f.facts.makes_pictures || (f.facts.width && f.facts.width != text.facts.width)) { continue; }
+        const bool beside = f.folder == text.folder;
+        const bool alike = word(f.name) == word(text.name) || in_folder(lower(f.folder), word(text.name));
+        const int p = beside && alike ? 3 : beside && f.facts.width ? 2 : alike && f.facts.width ? 1 : 0;
+        if (p > points || (p && p == points && f.size < best->size)) {
+            best = &f;
+            points = p;
+        }
+    }
+    return best;
+}
+
+std::vector<listed_model> models_find(const std::vector<std::string> & folders) {
+    static const std::regex shard("(.*)-([0-9]{5})-of-[0-9]{5}");
+    std::vector<found_file> files;
+    std::map<std::string, unsigned long long> shards;
+    std::set<std::string> seen;
+    for (const auto & folder : folders) {
+        std::error_code ec;
+        const auto opts = fs::directory_options::skip_permission_denied;
+        for (auto it = fs::recursive_directory_iterator(fs::u8path(folder), opts, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code e;
+            const fs::path & p = it->path();
+            const std::string end = lower(p.extension().u8string());
+            if ((end != ".gguf" && end != ".safetensors") || !it->is_regular_file(e)) { continue; }
+            const std::string real = fs::weakly_canonical(p, e).u8string();
+            if (!seen.insert(real).second) { continue; }
+            found_file f;
+            f.path   = p.u8string();
+            f.folder = p.parent_path().u8string();
+            f.name   = p.stem().u8string();
+            f.size   = it->file_size(e);
+            std::smatch m;
+            if (std::regex_match(f.name, m, shard)) {
+                shards[f.folder + "/" + m[1].str()] += f.size;
+                if (m[2] != "00001") { continue; }
+                f.name = m[1];
+            }
+            const std::string name = lower(f.name);
+            if (holds(name, "imatrix") || holds(name, "draft") || holds(name, "dflash") || holds(name, "dspark") || holds(name, "eagle") || name.rfind("mtp", 0) == 0) { continue; }
+            f.facts  = facts_of(p, f.size, it->last_write_time(e));
+            files.push_back(std::move(f));
+        }
+    }
+    for (auto & f : files) {
+        const auto all = shards.find(f.folder + "/" + f.name);
+        if (all != shards.end()) { f.size = all->second; }
+    }
+
+    std::vector<listed_model> res;
+    std::set<std::string> parts; // text models that belong to a picture model
+    for (const auto & f : files) {
+        if (f.facts.kind != MTMD_FILE_NETWORK && !(f.facts.kind == MTMD_FILE_PACKED && f.facts.makes_pictures)) { continue; }
+        if (mtmd_noise_level(f.path) == 1) { // the high noise levels: found by the name of the other file
+            const std::string other = mtmd_noise_other(f.path);
+            if (std::any_of(files.begin(), files.end(), [&](const found_file & x) { return x.path == other; })) { continue; }
+        }
+        listed_model m { TYPES[3], f.name, "", f.path, "", f.size };
+        if (lower(m.name).rfind("mmproj-", 0) == 0) { m.name = m.name.substr(7); }
+        if (!f.facts.whole) {
+            const bool packed = f.facts.kind == MTMD_FILE_PACKED; // it has its VAE
+            bool text = false, vae = packed;
+            std::string list = f.path;
+            for (const auto & x : files) { // beside it or below
+                if (x.path == f.path || (x.folder != f.folder && x.folder.rfind(f.folder + "/", 0) != 0 && x.folder.rfind(f.folder + "\\", 0) != 0)) { continue; }
+                const bool writes = x.facts.kind == MTMD_FILE_TEXT || x.facts.kind == MTMD_FILE_TEXT_TO_ROWS;
+                if ((writes && text) || (!writes && packed)) { continue; }
+                if (!writes && x.facts.kind != MTMD_FILE_VAE && x.facts.kind != MTMD_FILE_TO_ROWS && x.facts.kind != MTMD_FILE_SOUND) { continue; }
+                text = text || writes;
+                vae  = vae  || x.facts.kind == MTMD_FILE_VAE;
+                list += "," + x.path;
+                m.size += x.size;
+                if (writes) { parts.insert(x.path); }
+            }
+            m.path = list;
+            m.missing = text && vae ? "" : text ? "its VAE" : vae ? "its text encoder" : "its text encoder and VAE";
+        }
+        res.push_back(std::move(m));
+    }
+    for (const auto & f : files) {
+        if (f.facts.kind == MTMD_FILE_LORA) {
+            res.push_back({ TYPES[4], f.name, "", f.path, "", f.size });
+        } else if (f.facts.kind == MTMD_FILE_TEXT && !parts.count(f.path)) {
+            const found_file * eyes = eyes_of(f, files);
+            listed_model m { eyes ? eyes->facts.speaks && !f.facts.chats ? TYPES[2] : TYPES[1] : TYPES[0], f.name, "", f.path, "", f.size };
+            if (eyes) {
+                m.path += "," + eyes->path;
+                m.size += eyes->size;
+            }
+            res.push_back(std::move(m));
+        }
+    }
+    std::stable_sort(res.begin(), res.end(), [](const listed_model & a, const listed_model & b) {
+        const auto rank = [](const listed_model & m) { return std::find(TYPES.begin(), TYPES.end(), m.type) - TYPES.begin(); };
+        return rank(a) != rank(b) ? rank(a) < rank(b) : a.size < b.size;
+    });
+    models_name(res);
+    return res;
+}
+
+void models_name(std::vector<listed_model> & models) {
+    // the begins of a name at its - and _
+    const auto begins = [](const std::string & name) {
+        std::vector<std::string> res;
+        std::string s = lower(name);
+        string_replace_all(s, "stable-diffusion", "sd");
+        for (size_t at = 0; at != std::string::npos;) {
+            at = s.find_first_of("-_ ", at + 1);
+            res.push_back(s.substr(0, at));
+        }
+        return res;
+    };
+    std::map<std::string, int> used;
+    for (const auto & m : models) {
+        for (const auto & b : begins(m.name)) { used[b]++; }
+    }
+    std::map<std::string, int> given;
+    for (auto & m : models) {
+        const auto all = begins(m.name);
+        m.acronym = all.back();
+        for (const auto & b : all) {
+            if (used[b] == 1 && b.size() > 2) {
+                m.acronym = b;
+                break;
+            }
+        }
+        std::replace(m.acronym.begin(), m.acronym.end(), ' ', '-');
+        const int n = ++given[m.acronym]; // the same name in two folders
+        if (n > 1) { m.acronym += "-" + std::to_string(n); }
+    }
+}
+
+std::vector<listed_model> models_meant(const std::vector<listed_model> & models, const std::string & word, bool loras) {
+    const std::string w = lower(word);
+    std::vector<listed_model> begins, inside;
+    if (w.empty()) { return begins; }
+    for (const auto & m : models) { // sd-xl is known as stable-diffusion-xl and as sdxl too
+        std::string joined = m.acronym;
+        joined.erase(std::remove(joined.begin(), joined.end(), '-'), joined.end());
+        if ((m.type == TYPES[4]) == loras && joined == w) { return { m }; }
+    }
+    for (const auto & m : models) {
+        if ((m.type == TYPES[4]) != loras) { continue; }
+        if (m.acronym == w || lower(m.name) == w) { return { m }; }
+        if (m.acronym.rfind(w, 0) == 0 || lower(m.name).rfind(w, 0) == 0) { begins.push_back(m); }
+        else if (w.size() > 2 && holds(lower(m.name), w.c_str()))         { inside.push_back(m); }
+    }
+    return begins.empty() ? inside : begins;
+}
+
+std::string models_table(const std::vector<listed_model> & models) {
+    std::string res, type;
+    for (const auto & m : models) {
+        if (m.type != type) {
+            res += (type.empty() ? "**" : "\n**") + m.type + "**\n\n| size | name | path |\n|---:|---|---|\n";
+            type = m.type;
+        }
+        const double gib = (double) m.size / (1024.0 * 1024.0 * 1024.0);
+        std::string path = m.path;
+        string_replace_all(path, "|", "\\|");
+        string_replace_all(path, ",", ", ");
+        res += "| " + (gib < 1.0 ? string_format("%.0f MiB", gib * 1024.0) : string_format("%.1f GiB", gib)) + " | `" + m.acronym + "` | " + path + (m.missing.empty() ? "" : " (not found beside it: " + m.missing + ")") + " |\n";
+    }
+    return res;
+}

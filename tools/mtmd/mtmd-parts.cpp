@@ -304,6 +304,11 @@ static part_kind kind_of(const std::string & entry) {
     return key >= 0 && std::string(gguf_get_val_str(gguf.get(), key)) == "clip" ? PART_PACKED : PART_TEXT;
 }
 
+mtmd_file_kind mtmd_file_kind_of(const std::string & path) {
+    static_assert((int) PART_TEXT == MTMD_FILE_TEXT && (int) PART_LORA == MTMD_FILE_LORA, "the same order");
+    return (mtmd_file_kind) kind_of(path);
+}
+
 static std::vector<std::string> split_list(const std::string & list) {
     std::error_code ec;
     if (std::filesystem::exists(std::filesystem::u8path(list), ec)) {

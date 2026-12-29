@@ -1,10 +1,17 @@
 // What a chat request asks of a picture model: the prompt and the options of the picture. Checked here, they come from outside.
 #pragma once
 
+#include "base64.hpp"
 #include "server-common.h"
 #include "gen-image-run-fork.h"
 
 #include <cmath>
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
 #include <map>
 
 // the text of the last message of the user
@@ -110,4 +117,215 @@ inline gen_image_options picture_options_of(const json & body, gen_image_options
         o.negative_given  = true;
     }
     return o;
+}
+
+// a chat shows what a picture, video or speech model made: the answer is a link to /media with the file's name below, and the history that comes back with the
+// next message holds both
+static constexpr const char * MEDIA_PAGE = "/media?file=";
+
+// "image", "audio" or "video" for a name that was made here, nullptr for every other: no folder, no other file. The random end keeps the names from being
+// guessed, the page asks for no key
+inline const char * media_kind(const std::string & name) {
+    static const std::vector<std::array<const char *, 3>> known = { { "picture-", ".png", "image" }, { "picture-", ".jpg", "image" }, { "clip-", ".mp4", "video" }, { "clip-", ".gif", "preview" }, { "sound-", ".wav", "audio" } };
+    for (const auto & [start, end, kind] : known) {
+        const size_t a = std::strlen(start), b = std::strlen(end);
+        if (name.size() > a + b && name.compare(0, a, start) == 0 && name.compare(name.size() - b, b, end) == 0 &&
+                name.substr(a, name.size() - a - b).find_first_not_of("0123456789abcdef-") == std::string::npos) {
+            return kind;
+        }
+    }
+    return nullptr;
+}
+
+// what is shown, and the name below it. A chat page draws no video in a text: a clip moves as a .gif, its name leads to the clip
+inline std::string media_answer(const std::string & url, const std::string & name, bool preview = false) {
+    const std::string kind = media_kind(name), link = "[" + name + "](" + url + name + ")";
+    return kind == "image" ? "![picture](" + url + name + ")\n\n" + link : preview ? "![clip](" + url + name.substr(0, name.size() - 4) + ".gif)\n\n" + link : link;
+}
+
+inline std::string media_read(const std::string & path) {
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+}
+
+// links to what was made here become the bare names
+inline std::string media_unlink(std::string text) {
+    for (size_t at = 0; (at = text.find(MEDIA_PAGE, at)) != std::string::npos;) {
+        const size_t name_at = at + std::strlen(MEDIA_PAGE), end = text.find(')', name_at), open = text.rfind('[', at);
+        const std::string name = end == std::string::npos ? "" : text.substr(name_at, end - name_at);
+        const char * kind = media_kind(name);
+        if (open == std::string::npos || !kind) {
+            at = name_at;
+            continue;
+        }
+        const size_t from = open > 0 && text[open - 1] == '!' ? open - 1 : open;
+        size_t to = end + 1;
+        const bool shown = from < open && text.compare(to, 3, "\n\n[") == 0; // the name follows below
+        if (shown) { to += 2; }
+        const std::string instead = shown ? "" : name;
+        text.replace(from, to - from, instead);
+        at = from + instead.size();
+    }
+    return text;
+}
+
+inline std::vector<std::string> media_names(const std::string & text) {
+    std::vector<std::string> res;
+    const char * in = "abcdefghijklmnopqrstuvwxyz0123456789-.";
+    for (size_t at = 0; (at = text.find_first_of(in, at)) != std::string::npos;) {
+        const size_t end = std::min(text.find_first_not_of(in, at), text.size());
+        std::string word = text.substr(at, end - at);
+        while (!word.empty() && word.back() == '.') { word.pop_back(); } // end of a sentence
+        if (media_kind(word) && std::strcmp(media_kind(word), "preview") != 0) { res.push_back(word); }
+        at = end;
+    }
+    return res;
+}
+
+// "3": the first, the middle and the last frame, "1" the first alone. "25%": every fourth, "100%": all. {n, 1} for a number, {n, 100} for a share, {0, 0}: neither
+inline std::pair<int, int> frames_share(const std::string & spec) {
+    const size_t digits = std::min(spec.find_first_not_of("0123456789"), spec.size());
+    const bool share = digits + 1 == spec.size() && spec[digits] == '%';
+    if (digits == 0 || digits > 6 || (digits != spec.size() && !share)) { return { 0, 0 }; }
+    const int n = std::stoi(spec.substr(0, digits));
+    return n < 1 || (share && n > 100) ? std::pair<int, int> { 0, 0 } : std::pair<int, int> { n, share ? 100 : 1 };
+}
+
+// a frame is taken where frame * first / second passes a whole number, and the first one always. A number of frames reaches from the first to the last one
+inline std::pair<long long, long long> frames_step(const std::string & spec, long long total) {
+    const auto [n, of] = frames_share(spec);
+    if (of == 100) { return { n, 100 }; }
+    return { std::min<long long>(n, std::max(1LL, total)) - 1, std::max(1LL, total - 1) };
+}
+
+inline bool frame_taken(const std::string & spec, long long frame, long long total) {
+    if (spec[0] == '#') { return frame + 1 == std::atoll(spec.c_str() + 1); } // this one alone, counted from 1
+    const auto [n, all] = frames_step(spec, total);
+    return frame == 0 || frame * n / all > (frame - 1) * n / all;
+}
+
+// the same rule for ffmpeg
+inline std::string frames_filter(const std::string & spec, long long total) {
+    if (spec[0] == '#') { return "select='eq(n," + std::to_string(std::atoll(spec.c_str() + 1) - 1) + ")'"; }
+    const auto [n, all] = frames_step(spec, total);
+    return "select='eq(n,0)+gt(floor(n*" + std::to_string(n) + "/" + std::to_string(all) + "),floor((n-1)*" + std::to_string(n) + "/" + std::to_string(all) + "))'";
+}
+
+struct clip_frame {
+    long long number = 0; // in its clip, from 1
+    std::string data;
+};
+
+// the last clip of a chat and whether it was made here. Before media_feed, which takes the links out
+inline std::pair<std::string, bool> media_last_clip(const json & body) {
+    std::pair<std::string, bool> res;
+    for (const auto & m : json_value(body, "messages", json::array())) {
+        for (const auto & given : json_value(m, "media_fork", json::array())) {
+            if (given.at(0) == "video") { res = { given.at(1).get<std::string>(), false }; }
+        }
+        const json content = json_value(m, "content", json());
+        const auto look = [&](const std::string & text) {
+            for (const auto & name : media_names(text)) { if (std::strcmp(media_kind(name), "video") == 0) { res = { name, true }; } }
+        };
+        if (content.is_string()) { look(content.get<std::string>()); }
+        if (content.is_array())  { for (const auto & part : content) { look(json_value(part, "text", std::string())); } }
+    }
+    return res;
+}
+
+// Gives a model the files of a chat: what was made here (its name stands in the text) and what --image, --audio and --video of a message named (field "media_fork",
+// written by chat_commands_of alone). Each file once, with the user's message that named it or came after it.
+// takes: the kinds the model reads. read: the file, empty when it is not there or not allowed
+inline void media_feed(json & body, const std::vector<std::string> & takes, const std::function<std::string(const std::string & file, bool made_here)> & read,
+        const std::function<std::vector<clip_frame>(const std::string & file, bool made_here, const std::string & spec)> & frames = nullptr) {
+    if (!body.contains("messages") || !body["messages"].is_array()) {
+        return;
+    }
+    std::vector<std::string> seen;
+    json waiting = json::array();
+    std::string clip;       // the last one of the chat
+    bool clip_here = false;
+    size_t clip_from = 0, clip_to = 0; // its place in waiting
+    auto extract = [&](const std::string & spec, bool must) {
+        const bool can = std::find(takes.begin(), takes.end(), "image") != takes.end();
+        const auto pictures = can && frames && !clip.empty() ? frames(clip, clip_here, spec) : std::vector<clip_frame>();
+        if (pictures.empty()) {
+            if (must) { throw std::invalid_argument(clip.empty() ? "there is no clip in this chat to take frames from" : !can ? "this model does not read image files" : spec[0] == '#' ? clip + " has no frame " + spec.substr(1) : "no frames came out of " + clip + ", is ffmpeg installed?"); }
+            return;
+        }
+        json now = json::array();
+        for (size_t i = 0; i < waiting.size(); i++) { if (i < clip_from || i >= clip_to) { now.push_back(waiting[i]); } } // the frames instead of the clip
+        clip_from = now.size();
+        now.push_back({ {"type", "text"}, {"text", clip.substr(clip.find_last_of("/\\") + 1) + ", " + std::to_string(pictures.size()) + (pictures.size() == 1 ? " frame:" : " frames in order, a frame is called frame and its number:")} });
+        for (const auto & [number, data] : pictures) { // its number, so that the model can name one
+            now.push_back({ {"type", "text"}, {"text", "\nframe " + std::to_string(number) + ":\n"} });
+            now.push_back({ {"type", "image_url"}, {"image_url", { {"url", "data:image/any;base64," + base64::encode(data)} }} });
+        }
+        now.push_back({ {"type", "text"}, {"text", "\n"} });
+        clip_to = now.size();
+        waiting = std::move(now);
+    };
+    auto add = [&](const std::string & file, const std::string & kind, bool made_here, bool must) {
+        if (std::find(seen.begin(), seen.end(), file) != seen.end()) { return; }
+        if (kind == "video") { clip = file; clip_here = made_here; clip_from = clip_to = waiting.size(); }
+        const bool can = std::find(takes.begin(), takes.end(), kind) != takes.end();
+        if (kind == "video" && made_here) { // a clip of this chat: all its frames, unless the message says extract
+            extract("100%", false);
+            if (clip_to > clip_from) {
+                seen.push_back(file);
+                return;
+            }
+        }
+        const std::string data = can ? read(file, made_here) : "";
+        if (data.empty() && must) { throw std::invalid_argument(can ? "there is no file " + file : "this model does not read " + kind + " files"); }
+        seen.push_back(file);
+        const std::string name = file.substr(file.find_last_of("/\\") + 1);
+        waiting.push_back({ {"type", "text"}, {"text", name + (!can ? " (" + kind + ", this model cannot read it)" : data.empty() ? " (the file is gone)" : ":") + "\n"} });
+        if (kind == "video") { clip_to = clip_from + 1; }
+        if (data.empty()) { return; }
+        const std::string uri = "data:" + kind + "/any;base64," + base64::encode(data);
+        if (kind == "image")      { waiting.push_back({ {"type", "image_url"},   {"image_url",   { {"url",  uri} }} }); }
+        else if (kind == "audio") { waiting.push_back({ {"type", "input_audio"}, {"input_audio", { {"data", uri} }} }); }
+        else                      { waiting.push_back({ {"type", "input_video"}, {"input_video", { {"data", uri} }} }); }
+        waiting.push_back({ {"type", "text"}, {"text", "\n"} });
+        if (kind == "video") { clip_to = waiting.size(); }
+    };
+    for (size_t i = 0; i < body["messages"].size(); i++) {
+        json & m = body["messages"][i];
+        const bool user = json_value(m, "role", std::string()) == "user", last = i + 1 == body["messages"].size();
+        const json own = json_value(m, "media_fork", json::array());
+        m.erase("media_fork");
+        for (const auto & given : own) {
+            const std::string kind = given.at(0).get<std::string>(), file = given.at(1).get<std::string>();
+            if (kind != "extract") {
+                const bool taken_apart = kind == "video" && own.back().at(0).get<std::string>() == "extract"; // its frames are read, the clip need not be
+                add(file, kind, media_kind(file) != nullptr, last && !taken_apart);
+            }
+        }
+        if (!m.contains("content")) { continue; }
+        auto text_of = [&](json & text) {
+            text = media_unlink(text.get<std::string>());
+            for (const auto & name : media_names(text.get<std::string>())) { add(name, media_kind(name), true, false); }
+        };
+        if (m["content"].is_string()) {
+            text_of(m["content"]);
+        } else if (m["content"].is_array()) {
+            for (auto & part : m["content"]) {
+                if (json_value(part, "type", std::string()) == "text" && part.contains("text") && part["text"].is_string()) { text_of(part["text"]); }
+            }
+        }
+        for (const auto & given : own) {
+            if (given.at(0).get<std::string>() == "extract") { extract(given.at(1).get<std::string>(), last); }
+        }
+        if (user && !waiting.empty()) {
+            if (m["content"].is_string()) {
+                if (!m["content"].get<std::string>().empty()) { waiting.push_back({ {"type", "text"}, {"text", m["content"]} }); }
+            } else {
+                for (const auto & part : m["content"]) { waiting.push_back(part); }
+            }
+            m["content"] = std::move(waiting);
+            waiting = json::array();
+            clip_from = clip_to = 0;
+        }
+    }
 }

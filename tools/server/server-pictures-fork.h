@@ -9,6 +9,14 @@
 // a picture model in -m: takes --steps and the other picture options out of the arguments, they are the defaults of the requests. false: one is wrong, told
 bool server_take_picture_flags_fork(int & argc, char ** argv);
 
+// GET /media?file=NAME: a picture or clip that was made here, and the address a chat gets for it
+server_http_res_ptr media_page_fork(const common_params & params, const server_http_req & req);
+std::string media_new_name(const char * start, const char * end); // start, the time, a random number, end
+// frames of a clip as pictures (frames_share), empty when ffmpeg is not there or cannot read it
+struct clip_frame; // server-picture-request-fork.h
+std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec);
+std::string media_url_fork(const common_params & params, const server_http_req & req);
+
 // -m names a picture or video model
 bool server_makes_pictures_fork(const common_params & params);
 

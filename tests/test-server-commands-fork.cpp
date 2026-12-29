@@ -1,0 +1,189 @@
+// options inside a chat message (tools/server/server-commands-fork.h), no model needed
+#include "server-commands-fork.h"
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+
+static json chat(std::vector<std::pair<std::string, std::string>> m) {
+    json res = { {"messages", json::array()} };
+    for (auto & [role, text] : m) { res["messages"].push_back({ {"role", role}, {"content", text} }); }
+    return res;
+}
+static chat_commands read(json & b, chat_state s = {}, const std::string & sep = "|") { return chat_commands_of(b, s, sep); }
+static bool refused(const std::string & text) {
+    try { json b = chat({ {"user", text} }); read(b); } catch (const std::exception &) { return true; }
+    return false;
+}
+
+int main() {
+    {   // a command before the text: taken out, the settings go into the request
+        json b = chat({ {"user", "|-m \"/a b/x.gguf\" --lora style --steps 8 --temp 0.5| a red fox"} });
+        const auto c = read(b);
+        assert(c.any && !c.only && c.state.model.at("-m") == "/a b/x.gguf" && c.state.model.at("--lora") == "style");
+        assert(b["steps"] == 8 && b["temperature"] == 0.5 && b["messages"][0]["content"] == "a red fox");
+        assert(chat_model_args(c.state) == (std::vector<std::string> { "--lora", "style", "-m", "/a b/x.gguf" }));
+    }
+    {   // the whole chat is sent again: the setting holds, the command and the server's own answer are gone, the rest reaches the new model
+        json b = chat({ {"system", "s"}, {"user", "my name is Ada"}, {"assistant", "hello Ada"}, {"user", "|-m other.gguf|"}, {"assistant", "loaded"}, {"user", "what is my name?"} });
+        const auto c = read(b);
+        assert(c.any && !c.only && c.state.model.at("-m") == "other.gguf" && b["messages"].size() == 4);
+        assert(b["messages"][2]["content"] == "hello Ada" && b["messages"][3]["content"] == "what is my name?");
+    }
+    {   // nothing but a command: the server answers
+        json b = chat({ {"user", "hi"}, {"assistant", "hi"}, {"user", " |--lora x| "} });
+        assert(read(b).only && b["messages"].size() == 2);
+    }
+    {   // a later one replaces, another model drops LoRA and settings, --lora none too
+        chat_state start; start.model["-m"] = "first.gguf";
+        json b = chat({ {"user", "|--lora a --steps 4| x"}, {"assistant", "y"}, {"user", "|--lora-scaled b:0.5| x"} });
+        auto c = read(b, start);
+        assert(c.state.model.at("-m") == "first.gguf" && !c.state.model.count("--lora") && c.state.model.at("--lora-scaled") == "b:0.5" && b["steps"] == 4);
+        b = chat({ {"user", "|--lora a --steps 4| x"}, {"assistant", "y"}, {"user", "|-m n.gguf| x"} });
+        c = read(b, start);
+        assert(c.state.model.size() == 1 && c.state.model.at("-m") == "n.gguf" && !b.contains("steps"));
+        b = chat({ {"user", "|--lora a| x"}, {"assistant", "y"}, {"user", "|--lora none| x"} });
+        c = read(b, {});
+        chat_fill(c.state, { { "-m", "first.gguf" }, { "--lora", "start" } });
+        assert(chat_model_args(c.state) == (std::vector<std::string> { "-m", "first.gguf" }));
+        chat_state none;
+        chat_fill(none, { { "-m", "first.gguf" }, { "--lora", "start" } });
+        assert(none.model.size() == 2);
+        chat_fill(none = [] { chat_state s; s.model["-m"] = "n.gguf"; return s; }(), { { "-m", "first.gguf" }, { "--lora", "start" } });
+        assert(none.model.size() == 1);
+    }
+    {   // the field "params", and content in parts
+        json b = chat({ {"user", "x"} }); b["params"] = "--steps 3";
+        assert(read(b).any && b["steps"] == 3 && !b.contains("params"));
+        b = json::parse(R"({"messages":[{"role":"user","content":[{"type":"text","text":"|--steps 5| look"},{"type":"image_url","image_url":{"url":"u"}}]}]})");
+        assert(read(b).any && b["steps"] == 5 && b["messages"][0]["content"][0]["text"] == "look" && b["messages"][0]["content"].size() == 2);
+    }
+    {   // files for the model that sees or hears: with their own message each time the chat is sent, not with later ones; a message of files alone goes to the model
+        json b = chat({ {"user", "|--image /a/x.png,/a/y.png| what?"}, {"assistant", "a fox"}, {"user", "|--audio s.wav|"} });
+        b["messages"][1]["media_fork"] = json::array({ json::array({ "image", "/etc/passwd" }) }); // a sender cannot write it
+        const auto c = read(b);
+        assert(c.any && !c.only && b["messages"].size() == 3 && b["messages"][0]["media_fork"] == json::parse(R"([["image","/a/x.png"],["image","/a/y.png"]])"));
+        assert(!b["messages"][1].contains("media_fork") && b["messages"][2]["media_fork"] == json::parse(R"([["audio","s.wav"]])") && b["messages"][2]["content"] == "");
+        for (const char * text : { ".. extract 25% .. what happens?", "..extract 25%.. what happens?", ".. --extract 25% .. what happens?" }) {
+            b = chat({ {"user", text} });
+            assert(read(b, {}, "..").any && b["messages"][0]["media_fork"] == json::parse(R"([["extract","25%"]])") && b["messages"][0]["content"] == "what happens?");
+        }
+        for (const char * text : { ".. frame 450 ..", "..frame 450..", ".. --frame 450 .." }) {
+            json b = chat({ {"user", text} });
+            const auto c = read(b, {}, "..");
+            assert(c.frame == 450 && !c.only && b["messages"][0]["content"] == "Show frame 450 of the clip." && !b["messages"][0].contains("media_fork"));
+        }
+        using named = std::vector<std::string>;
+        assert(chat_frames_named("450") == named { "450" } && chat_frames_named("**12**.\n") == named { "12" } && chat_frames_named("**Frame 12** is the best, frame 3 the worst") == (named { "12", "3" }));
+        assert(chat_frames_named("Of 33 frames, frame #7. In frame 7 it jumps") == named { "7" } && chat_frames_named("In frames 1, 17 and 33 it runs") == (named { "1", "17", "33" }));
+        assert(chat_frames_named("clip-2026-1a.mp4 has it at 4.5 s").empty() && chat_frames_named("The frame rate is 24").empty() && chat_frames_named("").empty());
+        const std::string clip = "![clip](http://h/media?file=clip-1-a.gif)\n\n[clip-1-a.mp4](http://h/media?file=clip-1-a.mp4)";
+        assert(chat_frames_asked(chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "In which Frame is it largest?"} })) == "clip-1-a.mp4");
+        for (const json & no : { chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "What happens?"} }), chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "how many frames?"} }),
+                chat({ {"user", "a fox"}, {"assistant", clip}, {"user", "which frame?"}, {"assistant", "9"}, {"user", "and the worst frame?"} }), chat({ {"user", "which frame?"} }) }) { assert(chat_frames_asked(no).empty()); }
+        // a streamed answer cut anywhere: the text goes before the event that ends it, the rest stays as it is
+        const std::string a1 = "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"content\":\"fra\"}}],\"id\":\"1\"}\n\n", b1 = "data: {\"choices\":[{\"finish_reason\":null,\"index\":0,\"delta\":{\"content\":\"me 9\"}}]}\n\n",
+            e = "data: {\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"delta\":{}}],\"timings\":{\"x\":1}}\n\ndata: [DONE]\n\n", all = a1 + b1 + e;
+        for (size_t cut = 1; cut < all.size(); cut++) {
+            chat_stream_more add { [](const std::string & said) { return said == "frame 9" ? " SEE" : ""; } };
+            const std::string got = add.take(all.substr(0, cut), false) + add.take(all.substr(cut), true);
+            const size_t at = got.find(" SEE");
+            assert(at != std::string::npos && got.compare(0, a1.size() + b1.size(), a1 + b1) == 0 && got.compare(got.size() - e.size(), e.size(), e) == 0 && got.find("timings") > at);
+            chat_stream_more nothing { [](const std::string &) { return ""; } };
+            assert(nothing.take(all.substr(0, cut), false) + nothing.take(all.substr(cut), true) == all);
+        }
+        json best = chat({ {"user", "which is best?"}, {"assistant", "17"}, {"user", ".. s .."} });
+        assert(read(best, {}, "..").frame == 17 && best["messages"][2]["content"] == "Show frame 17 of the clip.");
+        best = chat({ {"user", "which is best?"}, {"assistant", "17"}, {"user", ".. s .."}, {"assistant", "![picture](http://h/media?file=picture-1-a.jpg)"}, {"user", ".. s .. what is good in it?"} });
+        assert(!read(best, {}, "..").frame && best["messages"][4]["media_fork"] == json::parse(R"([["extract","#17"]])"));
+        json shown = chat({ {"user", ".. frame 45 .. what is wrong here?"}, {"assistant", "a"}, {"user", ".. frame 9 .."}, {"assistant", "picture-1-a.jpg"}, {"user", "and now?"} });
+        const auto after = read(shown, {}, "..");
+        assert(!after.frame && shown["messages"].size() == 5 && shown["messages"][0]["media_fork"] == json::parse(R"([["extract","#45"]])") && shown["messages"][3]["content"] == "picture-1-a.jpg");
+        assert(refused("|--frame 25%| x") && refused("|--frame 0| x"));
+        for (const char * text : { ".. extract the names .. x", ".. extract 1", ".. extract 0 .. x", ".. extracts 1 .. x" }) {
+            b = chat({ {"user", text} });
+            assert(!read(b, {}, "..").any && b["messages"][0]["content"] == text);
+        }
+        assert(refused("|--extract all| x"));
+        b = chat({ {"user", "|--image /a/x.png -m n.gguf| what?"} });
+        assert(read(b).state.model.at("-m") == "n.gguf" && b["messages"][0]["media_fork"].size() == 1);
+    }
+    {   // short names: a model by its word, with switches alone behind it
+        const auto named = [](const std::string & w) { return w == "olmo" || w == "gemma"; };
+        for (const char * text : { ".. olmo .. hi", "..olmo.. hi", ".. olmo --temp 0.5 .. hi" }) {
+            json b = chat({ {"user", text} });
+            const auto c = chat_commands_of(b, {}, "..", named);
+            assert(c.any && c.state.model.at("-m") == "olmo" && b["messages"][0]["content"] == "hi");
+        }
+        for (const char * text : { ".. so .. hi", ".. olmo is a model .. hi", ".. olmo", ".. modelsx .. hi", ".. models of things .. hi", ".. lora x .. hi" }) {
+            json b = chat({ {"user", text} });
+            assert(!chat_commands_of(b, {}, "..", named).any);
+        }
+        json b = chat({ {"user", ".. models /m,/n .."}, {"assistant", "a table"}, {"user", ".. gemma .. hi"}, {"assistant", "ho"}, {"user", ".. loras .."} });
+        const auto c = chat_commands_of(b, {}, "..", named);
+        assert(c.only && c.list == "loras" && c.folders == (std::vector<std::string> { "/m", "/n" }) && c.state.model.at("-m") == "gemma" && b["messages"].size() == 2);
+        b = chat({ {"user", ".. models .."}, {"assistant", "a table"}, {"user", "hi"} });
+        json r = chat({ {"user", ".. gemma --lora-scaled a:0.5 .. hi"}, {"assistant", "ho"}, {"user", ".. reload .."} });
+        const auto e = chat_commands_of(r, {}, "..", named);
+        assert(e.only && chat_model_args(e.state) == (std::vector<std::string> { "-m", "gemma" }));
+        r = chat({ {"user", ".. reload the page .. hi"} });
+        assert(!chat_commands_of(r, {}, "..", named).any);
+        const auto d = chat_commands_of(b, {}, "..", named);
+        assert(!d.only && d.list.empty() && b["messages"].size() == 1);
+    }
+    // text that is no command stays as it is
+    for (const char * text : { "| a | b |\n|---|---|\n| 1 | 2 |", "|---|---|", "|--|", "<|im_start|>", "ls | grep -m 1 x | wc", "|-x 1| y", "|-m without an end", "|-m a\n| b", "a |-m x| b", "" }) {
+        json b = chat({ {"user", text} });
+        const json before = b;
+        assert(!read(b).any && b == before);
+    }
+    // the default separator: with and without spaces, a path may go up, the end stands before a space
+    for (const char * text : { ".. -m ../a/x.gguf --steps 5 .. a fox", "..-m ../a/x.gguf --steps 5.. a fox", " .. -m \"../a/x.gguf\" --steps 5 ..\na fox" }) {
+        json b = chat({ {"user", text} });
+        const auto c = read(b, {}, "..");
+        assert(c.any && c.state.model.at("-m") == "../a/x.gguf" && b["steps"] == 5 && b["messages"][0]["content"] == "a fox");
+    }
+    for (const char * text : { "... -m x .. y", ".. and so on", ".. - one .. two", "..", ".. ", ".. -x 1 .. y", ".. -m ../x", "cd .. -m x .. y", "../run -m x .. y", "|-m x| y" }) {
+        json b = chat({ {"user", text} });
+        const json before = b;
+        assert(!read(b, {}, "..").any && b == before);
+    }
+    {
+        json b = chat({ {"user", ":: --lora x ::"} });
+        assert(read(b, {}, "::").only);
+        b = chat({ {"user", "| -n | 5 |"} });
+        assert(!read(b).any);
+    }
+    {   // what the server itself said and what it was asked for reach no model; a command that failed then does not hold now
+        const std::string own = CHAT_OWN;
+        json b = chat({ {"user", "Hello"}, {"assistant", own + "No model is loaded. These are here: a long table"}, {"user", "|-m a.gguf| hi"}, {"assistant", "hi"},
+            {"user", "|-m none.gguf| what?"}, {"assistant", own + CHAT_NOT_DONE + "there is no file none.gguf"}, {"user", "go on"} });
+        const auto c = read(b);
+        assert(c.state.model.at("-m") == "a.gguf" && b["messages"].size() == 3 && b["messages"][0]["content"] == "hi" && b["messages"][2]["content"] == "go on");
+        b = chat({ {"user", "x"}, {"assistant", "Not done: a model may say so"}, {"user", "y"} });
+        assert(!read(b).any && b["messages"].size() == 3);
+    }
+    // told, not swallowed
+    for (const char * text : { "|--steps 0|", "|--steps x| a", "|-m|", "|-m x --port 80|", "|-m x --log-file /etc/x|", "|--temp warm|", "|-m \"x|\"" }) {
+        if (std::string(text) == "|-m \"x|\"") { continue; } // the quote holds the bar: no end, no command
+        assert(refused(text));
+    }
+    assert(chat_from_own_page({ { "Host", "localhost:9931" } }) && chat_from_own_page({ { "Host", "localhost:9931" }, { "Origin", "http://localhost:9931" } }));
+    assert(!chat_from_own_page({ { "Host", "localhost:9931" }, { "origin", "https://example.org" } }) && !chat_from_own_page({ { "Host", "localhost:9931" }, { "Origin", "null" } }));
+    assert(!chat_from_own_page({ { "Host", "localhost:9931" }, { "Origin", "http://localhost:3000" } }));
+    {   // files
+        const std::string dir = std::filesystem::temp_directory_path().string() + "/test-server-commands-fork-" + std::to_string(std::time(nullptr)), in = dir + "/models";
+        std::filesystem::create_directories(in);
+        for (const std::string & f : { in + "/m.gguf", in + "/l.safetensors", dir + "/out.gguf" }) { std::ofstream(f) << "x"; }
+        auto why = [&](std::map<std::string, std::string> model, bool local, const std::string & folder) { chat_state s; s.model = std::move(model); return chat_files_refused(s, local, { folder }); };
+        assert(why({ { "-m", in + "/m.gguf" }, { "--lora", in + "/l" } }, true, "").empty());
+        assert(!why({ { "-m", in + "/none.gguf" } }, true, "").empty());
+        assert(why({ { "-m", in + "/m.gguf" }, { "--lora-scaled", in + "/l:0.5" } }, false, in).empty());
+        assert(!why({ { "-m", in + "/../out.gguf" } }, false, in).empty());
+        assert(!why({ { "-m", in + "/m.gguf," + dir + "/out.gguf" } }, false, in).empty());
+        assert(!why({ { "-m", in + "/m.gguf" } }, false, "").empty());
+        assert(chat_media_allowed(dir + "/out.gguf", true, {}) && chat_media_allowed(in + "/m.gguf", false, { "", in }) && !chat_media_allowed(in + "/../out.gguf", false, { "", in }) && !chat_media_allowed(dir + "/out.gguf", false, {}));
+        std::filesystem::remove_all(dir);
+    }
+    printf("ok\n");
+}

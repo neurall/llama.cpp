@@ -64,6 +64,9 @@ mtmd_models_given mtmd_models_sort(const std::string & list);
 // what the files of -m make beside text: a picture or clip, or speech (its text model writes no chat). Files that cannot be read make nothing
 enum mtmd_makes { MTMD_MAKES_TEXT, MTMD_MAKES_PICTURES, MTMD_MAKES_SPEECH };
 mtmd_makes mtmd_models_make(const std::string & list);
+// what one file is. PACKED: a GGUF of the kind "clip", TO_ROWS: between a text model and a network. Throws when it cannot be read
+enum mtmd_file_kind { MTMD_FILE_TEXT, MTMD_FILE_NETWORK, MTMD_FILE_VAE, MTMD_FILE_PACKED, MTMD_FILE_TO_ROWS, MTMD_FILE_TEXT_TO_ROWS, MTMD_FILE_SOUND, MTMD_FILE_LORA, MTMD_FILE_UNKNOWN };
+mtmd_file_kind mtmd_file_kind_of(const std::string & path);
 
 // models with two networks have a file for high and one for low noise levels, the names differ in that word alone.
 // 1 = high, -1 = low, 0 = the name says nothing

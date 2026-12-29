@@ -493,6 +493,17 @@ static std::vector<common_download_task> build_url_tasks(const common_params_mod
 
 // fork: -m takes all files of a sound model, in any order: the text model and the file that hears or speaks. The second one goes where --mmproj would put it.
 // The files of a picture or video model stay together, the picture mode of the server reads them (server-pictures-fork.cpp)
+static bool        g_chat_commands_fork = false;  // -sint
+static std::string g_chat_separator_fork = "..";  // -ssep
+const std::string & common_chat_separator_fork();
+const std::string & common_chat_separator_fork() {
+    return g_chat_separator_fork;
+}
+bool common_chat_commands_fork();
+bool common_chat_commands_fork() {
+    return g_chat_commands_fork;
+}
+
 void common_models_split_fork(common_params & params);
 void common_models_split_fork(common_params & params) {
     std::error_code ec;
@@ -4061,6 +4072,26 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.models_preset = value;
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MODELS_PRESET"));
+    add_opt(common_arg(
+        {"-sint", "--chat-commands"},
+        "options at the start of a chat message are carried out: .. -m other.gguf --lora style --steps 8 .. text. A chat can so change the model, its LoRAs and its settings\n"
+        "while it goes on; off by default. Files outside --models-dir only when no other computer reaches the server",
+        [](common_params & params) {
+            g_chat_commands_fork = true;
+            params.models_max = 1; // a model takes the whole card
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"-ssep", "--chat-separator"}, "TEXT",
+        "what stands before and after the options in a chat message (default: \"..\"), for example -ssep \"|\" for |-m other.gguf| text; used with -sint",
+        [](common_params &, const std::string & value) {
+            const std::string sep = string_strip(value);
+            if (sep.empty() || sep[0] == '-' || sep.find_first_of(" \t\r\n\"'") != std::string::npos) {
+                throw std::invalid_argument("a separator has no spaces or quotes inside and does not begin with -");
+            }
+            g_chat_separator_fork = sep;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
     add_opt(common_arg(
         {"--models-max"}, "N",
         string_format("for router server, maximum number of models to load simultaneously (default: %d, 0 = unlimited)", params.models_max),

@@ -122,9 +122,14 @@ static server_http_context::handler_t ex_wrapper(server_http_context::handler_t 
 // shared by every role
 //
 
+bool common_chat_commands_fork(); // arg.cpp, -sint
+
 static server_role_type server_role_detect(const common_params & params, server_role & role) {
     if (role.is_managed_by_router()) {
         return role.get_role();
+    }
+    if (common_chat_commands_fork()) {
+        return SERVER_ROLE_ROUTER; // fork: a chat may change the model, so each one runs in a process of its own
     }
     // a server given no model is a router
     const bool has_model = !params.model.path.empty()
@@ -635,7 +640,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
     routes.post_props                  = models_routes->proxy_post;
     routes.post_completions            = models_routes->proxy_post;
     routes.post_completions_oai        = models_routes->proxy_post;
-    routes.post_chat_completions       = models_routes->proxy_post;
+    routes.post_chat_completions       = models_routes->post_chat_fork;
     routes.post_control                = models_routes->proxy_post;
     routes.post_responses_oai          = models_routes->proxy_post;
     routes.post_transcriptions_oai     = models_routes->proxy_post;
@@ -669,6 +674,7 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
         ctx.post("/models/load",          ex_wrapper(models_routes->post_router_models_load));
         ctx.post("/models/unload",        ex_wrapper(models_routes->post_router_models_unload));
         ctx.get ("/models/sse",           ex_wrapper(models_routes->get_router_models_sse));
+        ctx.get ("/media",                ex_wrapper([&params](const server_http_req & req) { return media_page_fork(params, req); }));
         ctx.del ("/models",               ex_wrapper(models_routes->del_router_models));
 
         server_register_routes(ctx, routes);

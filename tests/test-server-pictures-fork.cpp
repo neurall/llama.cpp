@@ -27,6 +27,77 @@ int main() {
     assert(o.width == 640 && o.height == 368 && o.n_steps == 4 && o.seed == 7);
     assert(o.negative_given && o.negative_prompt.empty()); // an empty one is not the model's own
 
+    // links to what was made here
+    assert(!strcmp(media_kind("picture-20261229-101500-0a1b2c3d.png"), "image") && !strcmp(media_kind("clip-20261229-101500-0a1b2c3d.mp4"), "video") && !strcmp(media_kind("sound-1-a.wav"), "audio"));
+    for (const char * bad : { "", "picture-.png", "../picture-1.png", "picture-../../etc/x.png", "picture-1/2.png", "picture-1.mp4", "key.png", "picture-1.png.txt", "picture-1\\2.png" }) { assert(!media_kind(bad)); }
+    {
+        const std::string url = "http://h:1/media?file=", fox = media_answer(url, "picture-1-a.png"), clip = media_answer(url, "clip-1-a.mp4", true), sound = media_answer(url, "sound-1-a.wav");
+        assert(fox == "![picture](http://h:1/media?file=picture-1-a.png)\n\n[picture-1-a.png](http://h:1/media?file=picture-1-a.png)");
+        assert(media_unlink("see " + fox + " and " + clip + ", " + sound + ".") == "see picture-1-a.png and clip-1-a.mp4, sound-1-a.wav.");
+        const json chat = { {"messages", json::array({ { {"role", "user"}, {"content", "a fox"} }, { {"role", "assistant"}, {"content", fox} }, { {"role", "user"}, {"content", "describe picture-1-a.png"} },
+            { {"role", "assistant"}, {"content", clip + "\n" + sound} }, { {"role", "user"}, {"content", "x"} } })} };
+        int reads = 0;
+        const auto read = [&](const std::string & name, bool here) { reads++; return here || name == "/a/b.wav" ? "DATA" : ""; };
+        json all = chat, eyes = chat, blind = chat, gone = chat;
+        media_feed(all, { "text", "image", "audio", "video" }, read);
+        const json & second = all["messages"][2]["content"], & third = all["messages"][4]["content"];
+        assert(reads == 3 && all["messages"][1]["content"] == "picture-1-a.png"); // once each, though named twice
+        assert(second[0]["text"] == "picture-1-a.png:\n" && second[1]["image_url"]["url"] == "data:image/any;base64,REFUQQ==" && second.back()["text"] == "describe picture-1-a.png");
+        assert(third[1]["type"] == "input_video" && third[4]["type"] == "input_audio" && third.back()["text"] == "x");
+        media_feed(eyes, { "text", "image" }, read);
+        assert(eyes["messages"][2]["content"][1]["type"] == "image_url" && eyes["messages"][4]["content"][0]["text"] == "clip-1-a.mp4 (video, this model cannot read it)\n");
+        media_feed(blind, { "text" }, read);
+        for (const auto & m : blind["messages"]) { if (m["content"].is_array()) { for (const auto & part : m["content"]) { assert(part["type"] == "text"); } } }
+        media_feed(gone, { "image" }, [](const std::string &, bool) { return std::string(); });
+        assert(gone["messages"][2]["content"][0]["text"] == "picture-1-a.png (the file is gone)\n");
+        // a file of --audio: in an earlier message it may be gone, in the last one that is told
+        json given = { {"messages", json::array({ { {"role", "user"}, {"content", "listen"}, {"media_fork", json::array({ json::array({ "audio", "/a/b.wav" }) })} } })} }, missing = given, deaf = given;
+        media_feed(given, { "audio" }, read);
+        assert(given["messages"][0]["content"][0]["text"] == "b.wav:\n" && given["messages"][0]["content"][1]["input_audio"]["data"] == "data:audio/any;base64,REFUQQ==" && !given["messages"][0].contains("media_fork"));
+        for (auto * bad : { &missing, &deaf }) {
+            bool told = false;
+            try { media_feed(*bad, { bad == &deaf ? "image" : "audio" }, [](const std::string &, bool) { return std::string(); }); } catch (const std::exception &) { told = true; }
+            assert(told);
+        }
+        // frames of the last clip instead of it, for this message and again when the chat is sent the next time
+        assert(frames_share("1") == std::make_pair(1, 1) && frames_share("25%") == std::make_pair(25, 100) && frames_share("100%").first == 100);
+        for (const char * bad : { "", "0", "0%", "101%", "%", "-1", "1.5", "1%%", "all", "9999999" }) { assert(frames_share(bad).second == 0); }
+        for (const auto & [spec, total, want] : std::vector<std::tuple<std::string, int, int>> { { "1", 33, 1 }, { "5", 33, 5 }, { "50", 33, 33 }, { "100%", 33, 33 }, { "25%", 33, 9 }, { "1%", 33, 1 } }) {
+            int got = 0;
+            for (long long f = 0; f < total; f++) { got += frame_taken(spec, f, total); }
+            assert(got == want);
+        }
+        assert(frames_filter("5", 33) == "select='eq(n,0)+gt(floor(n*4/32),floor((n-1)*4/32))'");
+        for (const int total : { 2, 3, 33, 121 }) { assert(frame_taken("3", 0, total) && frame_taken("3", total - 1, total) && !frame_taken("1", total - 1, total)); }
+        assert(frame_taken("#33", 32, 33) && !frame_taken("#33", 31, 33) && !frame_taken("#34", 32, 33) && frames_filter("#450", 0) == "select='eq(n,449)'");
+        assert(media_last_clip({ {"messages", json::array({ { {"role", "assistant"}, {"content", "[clip-1-a.mp4](/media?file=clip-1-a.mp4) and clip-2-b.mp4."} } })} }) == std::make_pair(std::string("clip-2-b.mp4"), true));
+        assert(frame_taken("3", 16, 33) && !frame_taken("3", 15, 33) && !frame_taken("3", 17, 33));
+        const auto cut = [](const std::string & file, bool, const std::string & spec) { return file == "clip-1-a.mp4" && spec == "2" ? std::vector<clip_frame> { { 1, "A" }, { 33, "B" } } : std::vector<clip_frame>(); };
+        json apart = chat;
+        apart["messages"][4]["media_fork"] = json::array({ json::array({ "extract", "2" }) });
+        const json none = { {"messages", json::array({ { {"role", "user"}, {"content", "x"}, {"media_fork", json::array({ json::array({ "extract", "2" }) })} } })} };
+        json sees = apart, hears = apart, empty = none;
+        media_feed(sees, { "image", "video" }, read, cut);
+        const json & parts = sees["messages"][4]["content"];
+        assert(parts[0]["text"] == "sound-1-a.wav (audio, this model cannot read it)\n" && parts[1]["text"] == "clip-1-a.mp4, 2 frames in order, a frame is called frame and its number:" && parts[2]["text"] == "\nframe 1:\n" && parts[3]["type"] == "image_url" && parts[4]["text"] == "\nframe 33:\n" && parts[5]["type"] == "image_url" && parts.back()["text"] == "x");
+        for (const auto & part : parts) { assert(part["type"] != "input_video"); }
+        // without a word about it: all frames
+        json all_frames = chat;
+        media_feed(all_frames, { "image", "video" }, read, [](const std::string &, bool here, const std::string & spec) { return here && spec == "100%" ? std::vector<clip_frame>(33, { 1, "A" }) : std::vector<clip_frame>(); });
+        int pictures = 0;
+        for (const auto & part : all_frames["messages"][4]["content"]) { pictures += part["type"] == "image_url"; assert(part["type"] != "input_video"); }
+        assert(pictures == 33);
+        for (auto * bad : { &hears, &empty }) {
+            bool told = false;
+            try { media_feed(*bad, { bad == &hears ? "audio" : "image" }, read, cut); } catch (const std::exception &) { told = true; }
+            assert(told);
+        }
+        json other = { {"messages", json::array({ { {"role", "user"}, {"content", "see http://h/media?file=../x) and [a](http://h/media?file=/etc/passwd) picture-x.png"} } })} };
+        const json before = other;
+        media_feed(other, { "image" }, read);
+        assert(other == before);
+    }
+
     // options at the start are what a request without that field gets
     {
         std::vector<std::string> args = { "server", "-m", "a,b", "--steps", "8", "-W", "512", "--cfg-scale", "1.5", "--negative-prompt", "--blur", "--port", "8080" };

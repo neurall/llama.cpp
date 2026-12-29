@@ -343,6 +343,7 @@ bool server_http_context::init_listener(const common_params & params) {
             "/health",
             "/v1/health",
             "/status",
+            "/media", // fork: pictures made here; a page cannot send a key for them, their names are random
         };
         endpoints.insert(frontend_paths.begin(), frontend_paths.end());
         return endpoints;

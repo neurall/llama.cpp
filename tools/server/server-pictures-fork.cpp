@@ -6,6 +6,7 @@
 #include "server-common.h"
 #include "server-picture-request-fork.h"
 
+#include <random>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -48,6 +49,131 @@ bool server_take_picture_flags_fork(int & argc, char ** argv) {
     return true;
 }
 
+std::string media_url_fork(const common_params & params, const server_http_req & req) {
+    std::string host = params.hostnames.empty() ? "127.0.0.1" : params.hostnames[0];
+    host += ":" + std::to_string(params.port);
+    for (const auto & [k, v] : req.headers) {
+        if (k.size() == 4 && string_starts_with(std::string { (char) std::tolower(k[0]), (char) std::tolower(k[1]), (char) std::tolower(k[2]), (char) std::tolower(k[3]) }, "host")) {
+            host = v;
+        }
+    }
+    return (params.ssl_file_cert.empty() ? "http://" : "https://") + host + params.api_prefix + MEDIA_PAGE;
+}
+
+server_http_res_ptr media_page_fork(const common_params & params, const server_http_req & req) {
+    auto res = std::make_unique<server_http_res>();
+    const std::string name = req.get_param("file");
+    res->data = media_kind(name) ? media_read(params.media_path + name) : "";
+    if (res->data.empty()) {
+        res->status = 404;
+        res->data = safe_json_to_str({ {"error", format_error_response("there is no such file", ERROR_TYPE_NOT_FOUND)} });
+        return res;
+    }
+    const std::string end = name.substr(name.size() - 4);
+    res->content_type = end == ".png" ? "image/png" : end == ".jpg" ? "image/jpeg" : end == ".gif" ? "image/gif" : end == ".wav" ? "audio/wav" : "video/mp4";
+    return res;
+}
+
+std::string media_new_name(const char * start, const char * end) {
+    char when[32];
+    const std::time_t now = std::time(nullptr);
+    std::strftime(when, sizeof(when), "%Y%m%d-%H%M%S", std::localtime(&now));
+    return std::string(start) + when + string_format("-%08x", std::random_device{}()) + end;
+}
+
+// runs a program of ffmpeg; its output
+static bool run_ffmpeg(const std::vector<std::string> & cmd, std::string & said) {
+    common_subproc proc;
+    if (!proc.create(cmd, subprocess_option_search_user_path | subprocess_option_inherit_environment | subprocess_option_combined_stdout_stderr | subprocess_option_no_window)) {
+        return false;
+    }
+    char line[512];
+    while (std::fgets(line, sizeof(line), proc.stdout_file())) { said += line; }
+    return proc.join() == 0;
+}
+
+// every clip made here keeps its frames as clip-.../000001.jpg in a folder beside it
+static std::string frames_folder(const std::string & clip) {
+    return clip.substr(0, clip.size() - 4);
+}
+
+static std::vector<std::string> frames_kept(const std::string & clip) {
+    std::vector<std::string> res;
+    std::error_code ec;
+    if (clip.size() > 4) {
+        for (const auto & e : std::filesystem::directory_iterator(std::filesystem::u8path(frames_folder(clip)), ec)) {
+            if (e.path().extension() == ".jpg") { res.push_back(e.path().u8string()); }
+        }
+    }
+    std::sort(res.begin(), res.end());
+    return res;
+}
+
+// from the frames that write_result left beside the clip, which are large and go
+static void keep_frames(const std::string & clip, int n_frames) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::string said;
+    const fs::path dir = fs::u8path(frames_folder(clip));
+    fs::create_directory(dir, ec);
+    if (!run_ffmpeg({ "ffmpeg", "-y", "-loglevel", "error", "-i", clip + ".%04d.pam", "-q:v", "2", (dir / "%06d.jpg").u8string() }, said)) {
+        SRV_WRN("the frames of %s are not kept as pictures: %s\n", clip.c_str(), said.c_str());
+        return;
+    }
+    for (int i = 1; i <= n_frames; i++) { fs::remove(fs::u8path(clip + string_format(".%04d.pam", i)), ec); }
+}
+
+std::vector<clip_frame> media_frames(const std::string & clip, const std::string & spec) {
+    namespace fs = std::filesystem;
+    std::vector<clip_frame> res;
+    std::string said;
+    if (const auto kept = frames_kept(clip); !kept.empty()) { // a clip that was made here
+        for (size_t i = 0; i < kept.size(); i++) {
+            if (frame_taken(spec, (long long) i, (long long) kept.size())) { res.push_back({ (long long) i + 1, media_read(kept[i]) }); }
+        }
+        return res;
+    }
+    const std::string file = "file:" + clip; // a path, never an address
+    long long total = 0;
+    if (frames_share(spec).second == 1 && spec != "1") {
+        if (!run_ffmpeg({ "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", file }, said)) {
+            SRV_WRN("ffprobe %s: %s\n", clip.c_str(), said.c_str());
+            return res;
+        }
+        total = std::atoll(said.c_str());
+    }
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path(ec) / media_new_name("sparky-frames-", "");
+    if (!fs::create_directory(dir, ec)) { return res; }
+    std::vector<std::string> cmd = { "ffmpeg", "-y", "-loglevel", "error", "-i", file, "-map", "0:v:0", "-vf", frames_filter(spec, total), "-vsync", "0" };
+    if (spec == "1" || spec[0] == '#') { cmd.insert(cmd.end(), { "-frames:v", "1" }); }
+    cmd.insert(cmd.end(), { "-q:v", "2", (dir / "%06d.jpg").string() });
+    said.clear();
+    if (run_ffmpeg(cmd, said)) {
+        std::vector<std::string> files;
+        for (const auto & e : fs::directory_iterator(dir, ec)) { files.push_back(e.path().u8string()); }
+        std::sort(files.begin(), files.end());
+        long long i = 0; // ffmpeg took the frames by the same rule
+        for (const auto & f : files) {
+            while (!frame_taken(spec, i, total)) { i++; }
+            res.push_back({ ++i, media_read(f) });
+        }
+    } else {
+        SRV_WRN("ffmpeg %s: %s\n", clip.c_str(), said.c_str());
+    }
+    fs::remove_all(dir, ec);
+    return res;
+}
+
+// the clip as a small moving picture beside it, for the page of a chat
+static bool write_preview(const std::string & clip) {
+    const std::string gif = clip.substr(0, clip.size() - 4) + ".gif";
+    std::string said;
+    const bool ok = run_ffmpeg({ "ffmpeg", "-y", "-loglevel", "error", "-i", clip, "-vf", "scale='min(480,iw)':-2,split[a][b];[a]palettegen[p];[b][p]paletteuse", "-loop", "0", gif }, said);
+    if (!ok) { SRV_WRN("ffmpeg: %s\n", said.c_str()); }
+    return ok;
+}
+
 static json answer_of(const std::string & model, const std::string & id, const std::string & text, bool chunk) {
     json choice = { {"index", 0}, {"finish_reason", "stop"} };
     choice[chunk ? "delta" : "message"] = { {"role", "assistant"}, {"content", text} };
@@ -66,7 +192,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
 
     // the requests are computed one after the other on this thread, as those of a text model
     struct work {
-        std::string prompt, id;
+        std::string prompt, id, url;
         gen_image_options o;
         std::string file, error;
         bool done = false;
@@ -96,6 +222,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
         job->prompt = picture_prompt_of(body);
         job->o      = picture_options_of(body, g_defaults);
         job->id     = gen_chatcmplid();
+        job->url    = managed && body.contains("media_url") ? body.at("media_url").get<std::string>() : media_url_fork(params, req);
         {
             std::unique_lock<std::mutex> lock(mutex);
             queue.push_back(job);
@@ -106,13 +233,14 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             throw std::runtime_error(job->done ? job->error : "the server stops");
         }
         if (!json_value(body, "stream", false)) {
-            return ok(answer_of(name, job->id, job->file, false));
+            return ok(answer_of(json_value(body, "model_shown", name), job->id, job->file, false));
         }
         auto res = std::make_unique<server_http_res>();
         res->content_type = "text/event-stream";
-        res->data = "data: " + safe_json_to_str(answer_of(name, job->id, job->file, true)) + "\n\ndata: [DONE]\n\n";
+        res->data = "data: " + safe_json_to_str(answer_of(json_value(body, "model_shown", name), job->id, job->file, true)) + "\n\ndata: [DONE]\n\n";
         return res;
     });
+    http.get("/media", wrap([&params](const server_http_req & req) { return media_page_fork(params, req); }));
     for (const char * path : { "/health", "/v1/health" }) {
         http.get(path, health);
     }
@@ -153,7 +281,6 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             res = 1;
         }
         const gen_image_options own = run.o;
-        int n_made = 0;
         while (started) {
             std::shared_ptr<work> job;
             {
@@ -170,14 +297,12 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             }
             const auto t0 = std::chrono::steady_clock::now();
             std::string file, error;
+            bool preview = false;
             try {
                 run.o = job->o;
                 const auto gp = run.make_params();
                 std::vector<unsigned char> out;
-                char when[32];
-                const std::time_t now = std::time(nullptr);
-                std::strftime(when, sizeof(when), "%Y%m%d-%H%M%S", std::localtime(&now));
-                file = std::string(gp.n_frames > 1 ? "clip-" : "picture-") + when + "-" + std::to_string(++n_made) + (gp.n_frames > 1 ? ".mp4" : ".png");
+                file = gp.n_frames > 1 ? media_new_name("clip-", ".mp4") : media_new_name("picture-", ".png");
                 if (!run.make(job->prompt, out)) {
                     error = "the picture was not made, the server's log says why";
                 } else {
@@ -186,6 +311,9 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
                     const float * sound = mtmd_gen_image_sound(run.ctx.get(), 0, &n_samples, &rate);
                     if (!write_result(params.media_path + file, gp.width, gp.height, gp.n_frames, run.o.fps, out.data(), sound, n_samples, rate) || !std::filesystem::exists(std::filesystem::u8path(params.media_path + file))) {
                         error = "failed to write " + params.media_path + file + (gp.n_frames > 1 ? " (a clip needs ffmpeg)" : "");
+                    } else {
+                        preview = gp.n_frames > 1 && write_preview(params.media_path + file);
+                        if (gp.n_frames > 1) { keep_frames(params.media_path + file, gp.n_frames); }
                     }
                 }
             } catch (const std::exception & e) {
@@ -195,7 +323,7 @@ int server_run_pictures_fork(common_params & params, server_role & role, std::fu
             SRV_INF("%s%s in %.2f s\n", (params.media_path + file).c_str(), error.empty() ? "" : (" FAILED: " + error).c_str(),
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
             std::lock_guard<std::mutex> lock(mutex);
-            job->file  = file;
+            job->file  = error.empty() ? media_answer(job->url, file, preview) : "";
             job->error = error;
             job->done  = true;
             changed.notify_all();

@@ -7353,7 +7353,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             // OAI-compat
             task.params.res_type          = res_type;
             task.params.oaicompat_cmpl_id = completion_id;
-            task.params.oaicompat_model   = meta->model_name;
+            task.params.oaicompat_model   = json_value(data, "model_shown", meta->model_name); // fork: post_chat_fork
 
             // prepare child tasks
             if (task.params.n_cmpl > 1) {

@@ -31,6 +31,8 @@ add_library(${TARGET} STATIC
     server-schema.h
     server-slot-sched.cpp
     server-slot-sched.h
+    server-models-list-fork.cpp
+    server-models-list-fork.h
 )
 
 if (BUILD_SHARED_LIBS)
