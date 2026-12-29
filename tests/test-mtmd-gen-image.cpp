@@ -1050,11 +1050,11 @@ static void test_loras(testing & t) {
         }
     }
     {   // a type whose levels are too coarse for a weak LoRA: with lora-bits the weight stays in more bits and has it as it is. Two networks, so the second file's places count too
-        auto small = network;
-        for (auto & w : small) {
+        auto coarse = network;
+        for (auto & w : coarse) {
             if (w.type == GGML_TYPE_Q8_0) { w.type = GGML_TYPE_Q4_0; }
         }
-        t.assert_true("model with 4-bit weights written", write_gguf(low, "wan", small, 0.0f) && write_gguf(high, "wan", small, 0.5f));
+        t.assert_true("model with 4-bit weights written", write_gguf(low, "wan", coarse, 0.0f) && write_gguf(high, "wan", coarse, 0.5f));
         const auto before = mtmd_parts_open(model);
         const size_t packed = before.size;
         for (const char * bits : { "0", "8", "16" }) {

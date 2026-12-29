@@ -96,6 +96,12 @@ endfunction()
 # - WORKING_DIRECTORY
 # - LINK: libraries to link against (defaults to llama-common, which also brings llama)
 function(llama_build_and_test source)
+    if (WIN32)   # a test that calls Linux itself (fork, popen, unistd.h) and has no Windows way: Windows runs the others
+        file(READ ${source} text)
+        if ("${text}" MATCHES "<(unistd|sys/wait|sys/mman|dirent)\\.h>|popen\\(|P_tmpdir" AND NOT "${text}" MATCHES "_WIN32")
+            return()
+        endif()
+    endif()
     include(CMakeParseArguments)
     set(options)
     set(oneValueArgs NAME LABEL WORKING_DIRECTORY)
