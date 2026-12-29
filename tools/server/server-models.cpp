@@ -1520,7 +1520,11 @@ static std::string chat_rules_here(const std::vector<listed_model> & there) {
     std::map<std::string, std::string> names;
     for (const auto & m : there) { if (m.missing.empty()) { std::string & all = names[m.type]; all += (all.empty() ? "" : ", ") + m.acronym; } }
     std::string res;
-    for (const auto & [type, all] : names) { res += type + ": " + all + "\n"; }
+    for (const auto & [type, all] : names) {
+        const std::string does = type == "Pictures and clips" ? "Draw or change pictures and clips, cannot answer a question" : type == "Text, reads pictures or sound" ? "See pictures and answer questions about them, answer text too" :
+            type == "Text" ? "Answer text only, see no picture" : type == "Speech" ? "Speak TEXT" : type;
+        res += does + ": " + all + "\n";
+    }
     return chat_rules(common_chat_separator_fork(), res);
 }
 
@@ -2138,16 +2142,20 @@ static server_http_res_ptr chat_others(server_models & models, const common_para
     for (const auto & [name, question] : asks) {
         json messages = direct ? chat_thread_of(told_to["messages"], name) : json::array();
         messages.push_back({ {"role", "user"}, {"content", question} });
+        json asked = { {"messages", messages}, {"stream", stream} };
+        for (const char * field : { "max_tokens", "reasoning_effort", "chat_template_kwargs" }) { if (body.contains(field)) { asked[field] = body[field]; } } // length and thinking hold for whoever answers
         server_http_res_ptr got;
         if (const auto to = remote(name); to != remotes.end()) {
             try {
-                got = chat_remote(*to, "/chat/completions", { {"model", to->model}, {"messages", messages}, {"stream", stream} }, req.should_stop);
+                asked["model"] = to->model;
+                got = chat_remote(*to, "/chat/completions", asked, req.should_stop);
             } catch (const std::exception & e) { return not_done(name + " was not reached: " + e.what()); }
             if (got->status != 200) { const std::string data = chat_all_of(*got); return not_done(chat_refusal(name, got->status, data)); }
         } else {
-            messages[0]["content"] = sep + " -m " + name + " " + sep + " " + messages[0]["content"].get<std::string>();
+            asked["model"] = shown;
+            asked["messages"][0]["content"] = sep + " -m " + name + " " + sep + " " + messages[0]["content"].get<std::string>();
             server_http_req one = req;
-            one.body = safe_json_to_str({ {"model", shown}, {"messages", messages}, {"stream", stream} });
+            one.body = safe_json_to_str(asked);
             got = here(one);
             if (got->status != 200) { const std::string data = chat_all_of(*got); return not_done(chat_refusal(name, got->status, data)); }
             if (!got->is_stream() && got->data.find(CHAT_OWN) != std::string::npos) { return got; } // why it did not start

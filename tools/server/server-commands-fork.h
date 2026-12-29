@@ -474,7 +474,7 @@ inline std::string chat_rules(const std::string & sep, const std::string & model
         "gives TEXT to the model NAME. A model for pictures or clips draws TEXT, so say in it all that is to be seen; it knows nothing else of your answer. A text model answers TEXT.\n" +
         line("NAME --steps 20 --seed 7 -W 1024 -H 768", "TEXT") + "with settings, all of them optional.\n" +
         line("NAME LORA", "TEXT") + "with a LoRA.\n" +
-        line("NAME", "What is in the picture?") + "asks a model that reads pictures about the last picture; it may stand right behind the command that makes it.\n" +
+        line("NAME", "What is in the picture?") + "asks about the last picture; NAME must be one that sees pictures. It may stand right behind the command that makes the picture.\n" +
         line("set audio", "") + "puts the last sound on the last clip.\n\n"
         "Write only the commands that the task needs, with names from this list, and never an example of one.\n\n" + models;
 }
