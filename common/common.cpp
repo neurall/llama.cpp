@@ -3082,7 +3082,8 @@ static std::vector<offload_min_fork_t> offload_min_procs() {   // empty: a card'
     }
     return r;
 }
-static int common_dense_ram_way(const common_params & params, int n_layer, int n_fit, bool own_split) {
+// n_threads: the count the answer starts with, not the pool's limit (64 threads on 32 cores took 10.4 ms a layer, 32 take 2.8: the CPU's way lost with 415 ms claimed for 117)
+static int common_dense_ram_way(const common_params & params, int n_threads, int n_layer, int n_fit, bool own_split) {
     const char * given = llama_moe_get_opt("dense-ram");
     int hand = -1;
     for (int w = 0; w < DENSE_N_WAYS && given; ++w) { if (strcmp(given, dense_way_name(w)) == 0) { hand = w; } }
@@ -3113,7 +3114,7 @@ static int common_dense_ram_way(const common_params & params, int n_layer, int n
     }
     // the probe's layer may lie in the CPU's cache, a model's never does: no faster than the RAM is read
     const auto & topo = common_cpu_topo_get_fork();
-    in.cpu_us = llama_cpu_probe_layer_fork(type, g_dense_src_fork.n_embd, in.layer_b, params.cpuparams.n_threads > 0 ? params.cpuparams.n_threads : topo.plateau_threads);
+    in.cpu_us = llama_cpu_probe_layer_fork(type, g_dense_src_fork.n_embd, in.layer_b, n_threads);
     if (in.cpu_us > 0.0 && topo.plateau_gbs > 0.0) { in.cpu_us = std::max(in.cpu_us, in.layer_b / topo.plateau_gbs / 1e3); }
     const dense_way_bids b = dense_way_pick(in, can);
     const int way = hand >= 0 && can[hand] ? hand : b.pick;
@@ -3121,9 +3122,9 @@ static int common_dense_ram_way(const common_params & params, int n_layer, int n
     std::string bids, each;
     for (int w = 0; w < DENSE_N_WAYS; ++w) { bids += string_format("%s%s ", w ? ", " : "", dense_way_name(w)) + (std::isinf(b.us[w]) ? std::string("no claim") : string_format("%.1f ms", b.us[w] / 1e3)); }
     for (size_t j = 0; j < N; ++j) { each += string_format("%s%.0f us and %.1f GB/s", j ? ", " : "", j < in.card_us.size() ? in.card_us[j] : 0.0, in.link_bps[j] / 1e9); }
-    decide_fork("dense_ram", dense_way_name(way), string_format("a token of the answer: %s%s; measured here: a layer of %.0f MiB on each card and its link %s, cut over the cards %.0f us%s%s, on the CPU %.0f us; "
+    decide_fork("dense_ram", dense_way_name(way), string_format("a token of the answer: %s%s; measured here: a layer of %.0f MiB on each card and its link %s, cut over the cards %.0f us%s%s, on the CPU %.0f us with %d threads; "
                 "%d of %d layers on the cards, %.0f with all the KV there (%.2f s; --moe dense-ram=cpu|sent|cut)", bids.c_str(), way == b.pick ? "" : " (set by hand)", in.layer_b / 1048576.0, each.c_str(),
-                in.cut_us, no_cut ? ": " : "", no_cut ? no_cut : "", in.cpu_us, n_fit, n_layer, dense_fit_with_kv(in), (ggml_time_us() - t0) / 1e6));
+                in.cut_us, no_cut ? ": " : "", no_cut ? no_cut : "", in.cpu_us, n_threads, n_fit, n_layer, dense_fit_with_kv(in), (ggml_time_us() - t0) / 1e6));
     return way;
 }
 
@@ -4615,7 +4616,7 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
                         "leave for %s and come back for the answer; %.1f GiB of RAM for the whole model, %.1f GiB free (--moe dense-layers=stay: fixed layers)",
                         whole_moves ? "the model is whole on the cards, the KV of its longest context does not fit beside it in q4_0" : "the model is not whole on the cards",
                         n_card - 1, g_dense_movable_fork, whole_moves ? "a KV that needs their room" : "a prompt's larger pass", copy_b / 1073741824.0, ram_b / 1073741824.0).c_str());
-            const int way = whole_moves ? (int) DENSE_CPU : common_dense_ram_way(params, g_dense_movable_fork, n_card - 1, ts_before_fit);
+            const int way = whole_moves ? (int) DENSE_CPU : common_dense_ram_way(params, cparams.n_threads, g_dense_movable_fork, n_card - 1, ts_before_fit);
             if (way != DENSE_CPU) {   // every layer is a card's, its KV lies there, and the pool holds the weights of as many as fit; the others wait in pinned RAM
                 whole_moves = true;
                 n_card = mparams.n_gpu_layers = g_dense_movable_fork + 1;

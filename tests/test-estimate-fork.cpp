@@ -1387,8 +1387,8 @@ int main() {
         const bool all[DENSE_N_WAYS] = { true, true, true };
         const auto near = [](double a, double b) { return fabs(a - b) < 1.0; };
         check("layers in RAM: the CPU's way is its layers on the CPU and the others on the cards", near(estimate_dense_cpu_time_per_token(m), 36 * 330.0 + 29 * 2680.0));
-        check("layers in RAM: sent whole, a layer takes as long as its way over the link", near(estimate_dense_sent_time_per_token(m), 36 * 330.0 + 29 * 252e6 / 26.7e9 * 1e6));
-        check("layers in RAM: cut, two links send half each at the same time", near(estimate_dense_cut_time_per_token(m), 36 * 330.0 + 29 * 126e6 / 26.7e9 * 1e6));
+        check("layers in RAM: sent whole, each link carries its half while the cards compute, the first layer is waited for", near(estimate_dense_sent_time_per_token(m), (29 / 2.0 + 1) * 252e6 / 26.7e9 * 1e6));
+        check("layers in RAM: cut, two links send half each at the same time", near(estimate_dense_cut_time_per_token(m), 30 * 126e6 / 26.7e9 * 1e6));
         check("layers in RAM: eight channels of memory beat two links: the CPU computes them", dense_way_pick(m, all).pick == DENSE_CPU);
         dense_way_in pc = m;   // two channels of DDR4, about 40 GB/s
         pc.cpu_us = 6300;
@@ -1410,8 +1410,18 @@ int main() {
         check("layers in RAM: a speed nobody measured is no claim", std::isinf(estimate_dense_sent_time_per_token(not_measured)) && std::isinf(estimate_dense_cut_time_per_token(not_measured)) &&
               dense_way_pick(not_measured, all).pick == DENSE_CPU);
         dense_way_in close = m;
-        close.cpu_us = 252e6 / 2 / 26.7e9 * 1e6 * 1.01;
+        close.cpu_us = (estimate_dense_cut_time_per_token(m) * 1.01 - 36 * 330.0) / 29;
         check("layers in RAM: claims nearer than 3 % are equal: the CPU's way stays", dense_way_pick(close, all).pick == DENSE_CPU);
+        // the claims against the clock, RTX 3090 cards given 8 GB, 2026-12-28 and 12-29: ms a token of the answer
+        const auto off = [](double us, double ms) { return fabs(us / 1e3 / ms - 1.0); };
+        dense_way_in q1;   // Qwen3.8 27B, one card at 100 W
+        q1.n_layer = 65; q1.layer_b = 240 * 1048576.0; q1.n_fit = 27; q1.card_us = { 1062 }; q1.link_bps = { 26.5e9 }; q1.cpu_us = 2913;
+        check("layers in RAM: one 8 GB card, sent whole: 375 ms measured", off(estimate_dense_sent_time_per_token(q1), 375) < 0.05);
+        check("layers in RAM: one 8 GB card: the CPU computes them (117 ms against 375)", dense_way_pick(q1, all).pick == DENSE_CPU);
+        dense_way_in q2 = q1;   // the same on two cards
+        q2.n_fit = 58; q2.card_us = { 320, 719 }; q2.link_bps = { 26.5e9, 26.5e9 }; q2.cut_us = 445;
+        check("layers in RAM: two 8 GB cards: sent 43.8 ms, cut 38.2, CPU 45.5 measured: the cut wins", off(estimate_dense_sent_time_per_token(q2), 43.8) < 0.05 &&
+              off(estimate_dense_cut_time_per_token(q2), 38.2) < 0.05 && off(estimate_dense_cpu_time_per_token(q2), 45.5) < 0.15 && dense_way_pick(q2, all).pick == DENSE_CUT);
     }
     printf(g_fail ? "%d failed\n" : "estimators: all passed\n", g_fail);
     return g_fail ? 1 : 0;
