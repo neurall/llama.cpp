@@ -2397,7 +2397,7 @@ static int test_quant_k(const std::string & arch_filter, const size_t seed, cons
     int n_fail = 0, n_ok = 0;
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) { continue; }
-        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY) { continue; }
         const bool moe = moe_mandatory(arch);
         if (verbosity >= LOG_LEVEL_INFO) { LOG_INF("test_quant_k %s: arch %d ...\n", mode_name, (int) arch); }   // names the arch before an abort inside it
         ud.n_rot_err = 0;
@@ -2473,7 +2473,7 @@ static int test_window_blocks(const std::string & arch_filter, const size_t seed
     std::string whole;   // the architectures whose window layers do not attend in blocks
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
-        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY) { continue; }
         std::vector<float> l[2];   // passes of 64 tokens, one pass
         bool made = true, long_window = false;
         int64_t read = 0, of = 0;   // the long pass's last block read `read` of `of` cells; 0 of 0: no blocks
@@ -2574,7 +2574,7 @@ static int test_kv_file(const std::string & arch_filter, const size_t seed, cons
     std::string none;   // the architectures that keep no layer in the file
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
-        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY) { continue; }
         std::vector<float> l[2];   // K/V in the file, on the card
         uint64_t gathers = 0;
         std::string error;
@@ -2655,7 +2655,7 @@ static int test_token_ranges(const std::string & arch_filter, const size_t seed,
     int n_fail = 0, n_ok = 0;
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
-        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || !(llm_arch_caps_fork(arch) & 1)) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY || !(llm_arch_caps_fork(arch) & 1)) { continue; }
         double cross_f16 = 0;
         for (const ggml_type type : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
             std::vector<float> l[6];   // passes of 48 tokens, two split passes, the same with rollback states, then layer by layer with them, then behind 6 tokens a rollback kept (copying is on by default; Kimi K3.1 and GLM 5 ran whole with it)
@@ -2780,7 +2780,7 @@ static int test_matrix_parts(const std::string & arch_filter, const size_t seed,
     llama_moe_set_opt("dense-ram", ram ? "cut" : "");
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch) || arch_encodes(arch)) { continue; }
-        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY) { continue; }
         for (const bool moe : { false, true }) {
             if (moe ? !moe_implemented(arch) || ram : moe_mandatory(arch)) { continue; }
             // named before it runs: an op a card does not have aborts
@@ -2858,7 +2858,7 @@ static int test_graph_size(const std::string & arch_filter, const size_t seed, c
     int n_fail = 0, n_ok = 0, n_skip = 0;
     for (const llm_arch & arch : llama_arch_all()) {
         if (arch == LLM_ARCH_UNKNOWN || !arch_matches(arch_filter, arch) || !arch_supported(arch)) { continue; }
-        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT) { continue; }
+        if (arch == LLM_ARCH_EAGLE3 || arch == LLM_ARCH_DFLASH || arch == LLM_ARCH_GEMMA4_ASSISTANT || arch == LLM_ARCH_HY_V4_NEXT_DFLY) { continue; }
         for (bool moe : {false, true}) {
             if ((moe && !moe_implemented(arch)) || (!moe && moe_mandatory(arch))) { continue; }
             double g[2] = { 0, 0 };   // growth per cell at t_lo, t_hi

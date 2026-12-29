@@ -211,7 +211,7 @@ static std::string joint_cards_note(ggml_backend_sched_t sched, std::vector<doub
 #include "llama-io.h"
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-dsa.h"
-#include "llama-kv-cache-dsa-iswa.h"
+#include "llama-memory-idx-iswa.h"
 #include "llama-memory.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-hybrid-iswa.h"
@@ -7906,14 +7906,14 @@ g_st_m[7] = ggml_time_us();     if (ubatch.n_tokens > 1) { lm_graph_us_add((doub
 
 // the MLA cache of an HY4 Flash context
 static llama_kv_cache * dfly_kv(const llama_context * target) {
-    return static_cast<llama_kv_cache_dsa_iswa *>(target->get_memory())->get_dsa()->get_mla();
+    return static_cast<llama_memory_idx_iswa *>(target->get_memory())->get_mem_attn()->get_base();   // fork: the sparse layers' cache beside the pooled indexer
 }
 
 void llama_context::dfly_init(llama_context * target) {
     if (target == nullptr) {
         throw std::runtime_error("DFly2 requires ctx_other to be set (this warning is normal during memory fitting)");
     }
-    if (target->model.arch != LLM_ARCH_HY_V4_FLASH || !dynamic_cast<llama_kv_cache_dsa_iswa *>(target->get_memory())) {
+    if (target->model.arch != LLM_ARCH_HY_V4_FLASH || !dynamic_cast<llama_memory_idx_iswa *>(target->get_memory())) {
         throw std::runtime_error("DFly2 requires a paired HY4 Flash target with a DSA cache");
     }
     if (target->cparams.kv_quantized || !target->cparams.causal_attn) {
@@ -7956,8 +7956,8 @@ void llama_context::dfly_init(llama_context * target) {
         }
         auto * k = dfly_kv(target)->get_k_storage(il);
         if (!k || (k->type != GGML_TYPE_F16 && k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) ||
-            k->ne[0] != hp.n_lora_kv + hp.n_rot() || !ggml_is_matrix(k) || !ggml_is_contiguous(k)) {
-            throw std::runtime_error("DFly2 requires contiguous F16, BF16 or F32 MLA keys");
+            k->ne[0] != hp.n_lora_kv + hp.n_rot() || !ggml_is_matrix(k)) {   // fork: rows of the growing record lie a whole record apart, the draft picks them by their stride
+            throw std::runtime_error("DFly2 requires F16, BF16 or F32 MLA keys");
         }
         if (target->model.get_rope_params(target->cparams, il).n_rot != (int32_t) draft.n_rot()) {
             throw std::runtime_error("DFly2 requires matching rotary dimensions on every target layer");
@@ -8096,6 +8096,13 @@ bool llama_context::dfly_draft(std::vector<llama_dfly_request> & requests, int32
     }
     auto * target = cparams.ctx_other;
     target->synchronize();
+    for (size_t i = 0; i < dfly_inputs->keys.size(); ++i) {   // fork: a full card packs the KV to q8_0 while the server runs: those rows are rotated, no draft from them
+        const auto * k = dfly_kv(target)->get_k_storage(model.target_layer_ids[i]);
+        if (k != dfly_inputs->keys[i] || ggml_is_quantized(k->type)) {
+            for (auto & r : requests) { r.tokens.clear(); r.confidence.clear(); }
+            return true;
+        }
+    }
     dfly_inputs->n_draft = n_draft;
     llama_batch_ext batch(this);
     std::vector<llama_dfly_request *> active;
