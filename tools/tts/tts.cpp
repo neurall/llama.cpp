@@ -36,7 +36,7 @@ struct tts_timings {
 
 static void print_usage(int, char ** argv) {
     LOG("\nexample usage:\n");
-    LOG("\n    %s -m backbone.gguf -mm mmproj.gguf -p \"text to speak\" -o output.wav", argv[0]);
+    LOG("\n    %s -m backbone.gguf,mmproj.gguf -p \"text to speak\" -o output.wav", argv[0]);
     LOG("\n    %s -hf user/model -p \"text to speak\" -o output.wav\n", argv[0]);
     LOG("\nsettings of some models, the others reject them:\n");
     LOG("    --tts-speed F      speaking speed, 1 = the pace of the model\n");
@@ -76,7 +76,9 @@ static bool take_model_settings(int & argc, char ** argv, mtmd_helper_gen_audio_
     return true;
 }
 
-int main(int argc, char ** argv) {
+int llama_speech(int argc, char ** argv); // tools/cli/cli.cpp
+
+int llama_speech(int argc, char ** argv) {
     common_params params;
 
     common_init();
@@ -319,3 +321,9 @@ int main(int argc, char ** argv) {
     llama_backend_free();
     return 0;
 }
+
+#ifndef LLAMA_PART_OF_CLI
+int main(int argc, char ** argv) {
+    return llama_speech(argc, argv);
+}
+#endif

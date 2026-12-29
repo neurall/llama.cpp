@@ -61,6 +61,9 @@ mtmd_parts mtmd_parts_open(const std::string & list);
 // what -m names, in any order: the text model and the rest for mtmd_parts_open
 struct mtmd_models_given { std::string text, media; int n_media = 0; }; // n_media: without the LoRAs
 mtmd_models_given mtmd_models_sort(const std::string & list);
+// what the files of -m make beside text: a picture or clip, or speech (its text model writes no chat). Files that cannot be read make nothing
+enum mtmd_makes { MTMD_MAKES_TEXT, MTMD_MAKES_PICTURES, MTMD_MAKES_SPEECH };
+mtmd_makes mtmd_models_make(const std::string & list);
 
 // models with two networks have a file for high and one for low noise levels, the names differ in that word alone.
 // 1 = high, -1 = low, 0 = the name says nothing

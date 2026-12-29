@@ -143,6 +143,7 @@ struct gen_image_options {
     float strength   = -1.0f;
     uint32_t    seed      = UINT32_MAX;
     bool        std_noise = false;
+    std::string prompt, out; // of the program
     std::string sampler, schedule, init_img, pool, models, loras; // loras: a comma before each one
     std::string negative_prompt;
     bool        negative_given = false;

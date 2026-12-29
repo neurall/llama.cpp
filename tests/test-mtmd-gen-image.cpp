@@ -1112,6 +1112,23 @@ static void test_loras(testing & t) {
         const auto v = values_of(parts, "mm.0.weight"), w = values_of(parts, "v.blk.0.ln1.weight");
         t.assert_true("its tensors are read from its file", v.size() == 40 && w.size() == 40 && v[39] == 139.0f && w[39] == 39.0f);
         check("the network beside it is read as before", parts, "v.gen.dit_high.blocks.0.cross_attn.o.weight", 0.5f, 128, 0.0f);
+        // what llama-cli and the server do with -m: the files say it
+        const std::string text = dir + "text.gguf", speak = dir + "speak.gguf", chat = dir + "chat.gguf";
+        auto write = [](const std::string & path, const char * arch, const char * has, const char * tmpl) {
+            gguf_context_ptr f(gguf_init_empty());
+            gguf_set_val_str(f.get(), "general.architecture", arch);
+            if (has)  { gguf_set_val_bool(f.get(), has, true); }
+            if (tmpl) { gguf_set_val_str(f.get(), "tokenizer.chat_template", tmpl); }
+            return gguf_write_to_file(f.get(), path.c_str(), true);
+        };
+        t.assert_true("text and sound files written", write(text, "kokoro", nullptr, nullptr) && write(chat, "qwen3", nullptr, "x") && write(speak, "clip", "clip.has_gen_audio_encoder", nullptr));
+        t.assert_true("a picture model",                 mtmd_models_make(text + "," + model) == MTMD_MAKES_PICTURES);
+        t.assert_true("a text model", mtmd_models_make(chat) == MTMD_MAKES_TEXT);
+        t.assert_true("a text model that sees",          mtmd_models_make(chat + "," + eyes) == MTMD_MAKES_TEXT);
+        t.assert_true("a speech model",                  mtmd_models_make(speak + "," + text) == MTMD_MAKES_SPEECH);
+        t.assert_true("a chat model that speaks too",    mtmd_models_make(chat + "," + speak) == MTMD_MAKES_TEXT);
+        t.assert_true("a missing file",                  mtmd_models_make(dir + "missing.gguf") == MTMD_MAKES_TEXT);
+        for (const auto & f : { text, speak, chat }) { std::remove(f.c_str()); }
         t.assert_true("two vision files are refused", parts_refused(eyes + "," + eyes + "," + model));
         std::remove(eyes.c_str());
     }

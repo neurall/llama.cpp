@@ -27,11 +27,7 @@ bool server_makes_pictures_fork(const common_params & params) {
     if (params.model.path.empty() || !params.mmproj.path.empty()) {
         return false;
     }
-    try {
-        return mtmd_models_sort(params.model.path).n_media > 0;
-    } catch (const std::exception &) {
-        return false; // the loading of a text model says what is wrong
-    }
+    return mtmd_models_make(params.model.path) == MTMD_MAKES_PICTURES;
 }
 
 static json answer_of(const std::string & model, const std::string & id, const std::string & text, bool chunk) {

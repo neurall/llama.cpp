@@ -3,6 +3,7 @@
 #include "log.h"
 
 #include "cli-context.h"
+#include "mtmd-parts.h"
 
 #include <signal.h>
 
@@ -30,7 +31,21 @@ static void signal_handler(int) {
 // satisfies -Wmissing-declarations
 int llama_cli(int argc, char ** argv);
 
+int llama_pictures(int argc, char ** argv); // tools/mtmd/debug/mtmd-gen-image.cpp
+int llama_speech(int argc, char ** argv);   // tools/tts/tts.cpp
+
 int llama_cli(int argc, char ** argv) {
+    // fork: the model says what it makes. Pictures, clips and speech have options of their own
+    // shortcut: a model named by -m only; one of -hf is not on the drive yet
+    for (int i = 1; i + 1 < argc; i++) {
+        if (const std::string arg = argv[i]; arg == "-m" || arg == "--model") {
+            const auto makes = mtmd_models_make(argv[i + 1]);
+            if (makes != MTMD_MAKES_TEXT) {
+                return makes == MTMD_MAKES_PICTURES ? llama_pictures(argc, argv) : llama_speech(argc, argv);
+            }
+        }
+    }
+
     common_params params;
 
     params.verbosity = LOG_LEVEL_ERROR; // by default, less verbose logs

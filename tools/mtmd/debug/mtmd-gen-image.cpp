@@ -2,9 +2,10 @@
 
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <stdexcept>
 
-// INTERNAL TOOL FOR DEBUGGING PURPOSES ONLY
+// Pictures and clips of llama-cli (-m with the files of a picture or video model, -p, -o), and llama-mtmd-gen-image, which tests the parts by hand
 // writes pictures as PAM (RGBA) or PNG by the name of <out>; a video model writes <out>.0001.pam and so on, and <out> with ffmpeg when that is installed
 // vae with --video-frames moves the picture a little from frame to frame
 
@@ -60,6 +61,8 @@ static std::string known_name(const std::string & value, const char * (*name)(in
 static const std::vector<option> & all_options() {
     static const std::vector<option> res = {
         { "",   "--cpu",             nullptr,   "run the picture model on the CPU",                          [](options & o, const std::string &)   { o.use_cpu = true; } },
+        { "-p", "--prompt",          "TEXT",    "what the picture or clip shows",                            [](options & o, const std::string & v) { o.prompt = v; } },
+        { "-o", "--output",          "FILE",    "picture (png) or clip (mp4) to write; default: picture-DATE-TIME.png or clip-DATE-TIME.mp4", [](options & o, const std::string & v) { o.out = v; } },
         { "-m", "--model",           "A,B,...", "all files of the model in any order: text encoder, network, VAE. Of two networks (high noise, low noise) one is enough, the other one is found by its name", [](options & o, const std::string & v) { o.models = v; } },
         { "",   "--lora",            "A,B,...", "LoRAs (safetensors or GGUF, the ending may be left out), mixed into the weights while these are read; of two files for high and low noise one is enough. Too weak in a small packed network: --moe lora-bits=8 (or 16) keeps the weights it changes in 8 (16) bits, slower and with more memory", [](options & o, const std::string & v) { o.loras += "," + v; } },
         { "-lora-s", "--lora-scaled", "A:S,...", "the same with a strength for each",                          [](options & o, const std::string & v) { o.loras += "," + v; } },
@@ -106,7 +109,7 @@ static const std::vector<option> & all_options() {
 }
 
 static void print_usage(const char * program) {
-    std::printf("usage: %s -m <files> [options] gen <prompt> <out>\n"
+    std::printf("usage: %s -m <files> [options] -p <prompt> [-o <out>]\n"
                 "       %s [options] gen <mmproj> <text model> <prompt> <out>\n"
                 "       %s [options] gen <mmproj> <text model> <prompt> <width> <height> <steps, 0 = default> <seed> <out>\n"
                 "       %s [options] vae <mmproj> <picture> <out>\n", program, program, program, program);
@@ -125,7 +128,9 @@ static std::string batch_path(const std::string & path, int k, int n) {
     return path.substr(0, end) + "-" + std::to_string(k + 1) + path.substr(end);
 }
 
-int main(int argc, char ** argv) {
+int llama_pictures(int argc, char ** argv); // tools/cli/cli.cpp
+
+int llama_pictures(int argc, char ** argv) {
     const auto t_begin = std::chrono::steady_clock::now();
     options o;
     std::vector<std::string> args;
@@ -150,6 +155,9 @@ int main(int argc, char ** argv) {
             } catch (const std::exception & e) {
                 throw std::runtime_error(arg + ": " + e.what());
             }
+        }
+        if (!o.prompt.empty() && args.empty()) {
+            args = { "gen", o.prompt, o.out };
         }
         if (!o.models.empty() && args.size() == 3 && args[0] == "gen") {
             const auto given = mtmd_models_sort(o.models + o.loras);
@@ -216,6 +224,13 @@ int main(int argc, char ** argv) {
             std::printf("warning: --fps has no effect on a picture\n");
         }
 
+        if (args.back().empty()) {
+            char when[32];
+            const std::time_t now = std::time(nullptr);
+            std::strftime(when, sizeof(when), "%Y%m%d-%H%M%S", std::localtime(&now));
+            args.back() = std::string(gp.n_frames > 1 ? "clip-" : "picture-") + when + (gp.n_frames > 1 ? ".mp4" : ".png");
+        }
+
         std::string times;
         const size_t n_result = (size_t) gp.width * gp.height * 4 * gp.n_frames;
         std::vector<unsigned char> out, first;
@@ -244,3 +259,9 @@ int main(int argc, char ** argv) {
     }
     return res;
 }
+
+#ifndef LLAMA_PART_OF_CLI
+int main(int argc, char ** argv) {
+    return llama_pictures(argc, argv);
+}
+#endif

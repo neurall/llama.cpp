@@ -339,6 +339,27 @@ mtmd_models_given mtmd_models_sort(const std::string & list) {
     return res;
 }
 
+mtmd_makes mtmd_models_make(const std::string & list) {
+    bool speaks = false, chats = false;
+    try {
+        for (const auto & path : split_list(list)) {
+            const part_kind kind = kind_of(path);
+            if (kind != PART_TEXT && kind != PART_PACKED) {
+                return MTMD_MAKES_PICTURES;
+            }
+            gguf_context_ptr gguf(gguf_init_from_file_long_names(path.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }));
+            if (gguf_find_key(gguf.get(), "clip.has_gen_image_encoder") >= 0) {
+                return MTMD_MAKES_PICTURES;
+            }
+            speaks = speaks || gguf_find_key(gguf.get(), "clip.has_gen_audio_encoder") >= 0;
+            chats  = chats  || gguf_find_key(gguf.get(), "tokenizer.chat_template") >= 0;
+        }
+    } catch (const std::exception &) {
+        return MTMD_MAKES_TEXT; // the load says what is wrong
+    }
+    return speaks && !chats ? MTMD_MAKES_SPEECH : MTMD_MAKES_TEXT;
+}
+
 //
 // the converted tensors
 //
