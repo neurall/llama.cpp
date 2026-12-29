@@ -1,5 +1,8 @@
 # KV cache at the tail of the expert pool (design)
 
+> Design note of the first version. Today the growing KV cache is the default for expert models and dense models, with one user and with several (`-np N`).
+> What the switches do now: [fork-knobs.md](fork-knobs.md#context-and-kv-cache).
+
 Goal: a context only pays VRAM for the cells it uses. Today `-c N` reserves N cells of K and V for every layer at start; with a large `-c` and a short prompt
 that reserve is expert cache lost (the expert cache hit rate is what the decode speed follows).
 
@@ -38,7 +41,7 @@ first real decode, a warm-up decode would run on a KV without memory: with `kv-t
 
 * `--moe kv-tail=1` (needs `kv-token-major=2`, flash attention): the tail layout; no memory is reserved for the context. Without `-c` a request may use as many tokens as the buffer holds (up to the model's trained maximum); an explicit `-c N` is the cap of a request, prompt plus answer (it stops an answer like `-n`), and costs nothing in VRAM. If `-n` is also given, `-n` bounds the answer and `-c` is not applied.
 * `--moe kv-auto-ctx=0` (with kv-tail=1): the context is always `-c` (or the default 17408), as the size of the virtual record.
-* `--moe kv-tail=0` (default): the normal KV cache, `-c` as always.
+* `--moe kv-tail=0` (the default when this was written): the normal KV cache, `-c` as always.
 * Quantized K and V (`-ctk q8_0 -ctv q8_0`, ...) work in the record: rows of whole blocks, one extra alignment unit per cell in the record; the gather between cards uses the row size of the type.
 * Flash attention is required: without it V is stored transposed (one row per dimension, not per token), which cannot be a record per cell; the cache then keeps the old layout and says so.
 * Dense models (no expert pool on a card): one buffer of the card's free VRAM less the margin is allocated once at the first real decode and the record sits at its tail (kv-arena);

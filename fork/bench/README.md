@@ -14,7 +14,7 @@ on other machines over ssh, and appends every run to `run-history.csv`. This dir
 ## Reproduce a README number against a running server
 
 ```sh
-llama-server -m GLM-5.3-Flash-GSQ-RCO-3.0bit-q4kattn.gguf -c 131072   # -c only needed for 128k
+sparky -m GLM-5.3-Flash-GSQ-RCO-3.0bit-q4kattn.gguf --port 9931   # no -c: the context grows with the request
 python3 fork/run.py prompt short     # 1500-token chat reply; also: 12k, 128k, chatv (varied prompts), code
 ```
 
