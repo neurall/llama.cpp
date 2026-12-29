@@ -403,9 +403,10 @@ static inline size_t need_drop_estimates(TokMap & tok, CellMap & cells, EstSet &
     est.clear();
     return n;
 }
-// the graph bytes at u tokens on the line through two probes (u0, s0) and (u1, s1), u0 < u1; a falling line is held flat at s1
+// the graph bytes at u tokens on the line through two probes (u0, s0) and (u1, s1), u0 < u1; a falling line is held flat at s1. One size probed twice (with and without
+// token pieces): through the origin, or every smaller size looks as large as that one (DeepSeek V4.1, two users: 512 tokens "predicted at 100595 MiB", no start, 2026-12-29)
 static inline double probe_predict_fork(uint32_t u0, size_t s0, uint32_t u1, size_t s1, uint32_t u) {
-    if (u1 <= u0) { return (double) s1; }
+    if (u1 <= u0) { return (double) s1 * u / u1; }
     const double b = s1 > s0 ? (double) (s1 - s0) / (double) (u1 - u0) : 0.0;
     return (double) s1 + b * ((double) u - (double) u1);
 }

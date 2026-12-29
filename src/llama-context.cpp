@@ -3683,7 +3683,9 @@ void llama_context::sched_reserve() {
         void llama_graph_cs_pieces_set_fork(bool on);   // llama-graph.cpp (no header edit)
         llama_graph_cs_pieces_set_fork(false);
         // under the pipeline the scheduler's copies make the graph grow fast with the pass: two small probes first, so the line can rule out sizes no card holds
-        if (cparams.pipeline_parallel && hi > 1024) { fits(512); fits(1024); }
+        // the same when the first reserve's graph was larger than a card (several users of DeepSeek V4.1: a mask over the whole context each)
+        const bool huge = std::any_of(gi.begin(), gi.end(), [&](const auto & g) { return card_tot[g.first] > 0 && lt[g.first] > card_tot[g.first]; });
+        if ((cparams.pipeline_parallel || huge) && hi > 1024) { fits(512); fits(1024); }
         int n_probe = probes;
         const bool hi_plain = fits(hi);
         bool hi_ok = hi_plain, pieces_on = false;

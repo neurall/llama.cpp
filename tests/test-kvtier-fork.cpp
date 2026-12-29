@@ -223,6 +223,8 @@ static void test_capacity_and_host() {
         const double p16k = probe_predict_fork(512, 14000 * MiB, 1024, 15900 * MiB, 16384);
         report("probe line: 16384 tokens predicted above a 24 GB card (skipped, no SIZE ALARM)", p16k > (double) card);
         report("probe line: 1536 tokens predicted inside the card (probed)", probe_predict_fork(512, 14000 * MiB, 1024, 15900 * MiB, 1536) < (double) card);
+        report("probe line: one size probed twice: a small pass is still probed", probe_predict_fork(16384, 100000 * MiB, 16384, 100100 * MiB, 1024) < (double) card &&
+                probe_predict_fork(16384, 100000 * MiB, 16384, 100100 * MiB, 8192) > (double) card);
         report("probe line: a falling line stays flat", probe_predict_fork(512, 9000 * MiB, 1024, 8000 * MiB, 16384) == (double) (8000 * MiB));
     }
     {   // Llama 4: the pipeline's start-up estimate of 64.5 GB at 16384 tokens must not survive the retry without it; a graph that ran stays
