@@ -514,7 +514,10 @@ void llama_dsplit_mirror_place_fork(const llama_model & model, const std::vector
         // (--moe staging=0: of what it lends beside a stream pass's ring of whole layers, llama_moe_cache_split_room_fork)
         // a dense model has no experts to leave room for: one pass with its KV behind the copies is enough (Qwen3.8 27B, 7 GiB of copies in a 12 GiB pool: never split)
         size_t llama_moe_cache_dense_pass_fork(ggml_backend_dev_t dev);   // llama-moecache-fork.cpp
-        const size_t room_b = pb ? std::min(pb->capacity, llama_moe_cache_split_room_fork(kv.first)) : 0, pass_b = llama_moe_cache_dense_pass_fork(kv.first);
+        const size_t room_b = pb ? std::min(pb->capacity, llama_moe_cache_split_room_fork(kv.first)) : 0;
+        // beside experts by the half alone unless asked (--moe split-copies=1): GLM 5.4 on two 24 GB cards read no faster with the split, and the warm-up's passes doubled its start (70 to 150 s)
+        const char * by_pass = llama_moe_get_opt("split-copies");
+        const size_t pass_b = model.hparams.n_expert == 0 || (by_pass && atoi(by_pass) != 0) ? llama_moe_cache_dense_pass_fork(kv.first) : 0;
         if (pb != nullptr) {
             LLAMA_LOG_WARN("%s: dense split: %s: copies %.1f MiB, room %.1f MiB, the largest pass with its KV %.1f MiB\n", __func__, ggml_backend_dev_name(kv.first),
                     c.bytes / 1048576.0, room_b / 1048576.0, pass_b / 1048576.0);
